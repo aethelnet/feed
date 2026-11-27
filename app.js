@@ -1,0 +1,12637 @@
+/* Feed — Geordnetes 2D-Grid × Infinite Pinch-Zoom-In (Z) × Collage-Transklusion & Provenienz
+ * Core paradigm ("Infinite Zoom-In statt Infinite Scroll nach unten"):
+ *   - Every card snaps cleanly onto an aligned 2D grid (zero messy overlaps).
+ *   - Pan freely in ALL 4 directions (mouse drag, 1-finger touch, trackpad horizontal swipe, WASD / Arrows).
+ *   - Zoom IN continuously anywhere on the grid (2-finger touch pinch, trackpad pinch, mouse wheel, or double-click):
+ *     Crossing the optical threshold seamlessly opens a BRAND-NEW ordered 2D cluster centered on THAT exact card!
+ *   - Any card/slice can be collected ("Sammeln") into a Collage Post carrying verifiable blake3 provenance pointers:
+ *     Zooming INTO a Collage Card unfolds its entire Provenance Graph (all original sources + exact clipped slices)!
+ *   - Every Space IS a shareable recipe (#recipe=...) with grouped #hashtag weights & Fix/Adaptive mode.
+ */
+(() => {
+  "use strict";
+
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => Array.from(document.querySelectorAll(s));
+  const DATA = window.FEED_DATA;
+  const ENG = window.FEED_ENGINE;
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+  const fmtW = (n) => {
+    const r = Math.round(Number(n || 0) * 100) / 100;
+    return `${r >= 0 ? "+" : ""}${r.toFixed(2).replace(/\.?0+$/, (m) => (m === ".00" ? "" : m))}`;
+  };
+
+  // Deterministic lightweight blake3-style content identifier for provenance tracking
+  function makeCid(input) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    const str = String(input || "");
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
+    }
+    return `blake3:${h1.toString(16).padStart(8, "0").slice(0, 4)}${h2.toString(16).padStart(8, "0").slice(0, 4)}`;
+  }
+
+  const isMobile = () => window.innerWidth <= 780;
+  const cellW = () => (isMobile() ? 294 : 342);
+  const cellH = () => (isMobile() ? 284 : 298);
+
+  const ZOOM_IN_THRESHOLD = 1.54;
+  const ZOOM_OUT_THRESHOLD = 0.64;
+
+  // Ordered outward spiral coordinates starting at (0, 0)
+  function spiralCoords(count) {
+    const out = [{ gx: 0, gy: 0 }];
+    let gx = 0, gy = 0, step = 1;
+    const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    let d = 0;
+    while (out.length < count) {
+      for (let rep = 0; rep < 2 && out.length < count; rep++) {
+        const [dx, dy] = dirs[d % 4];
+        for (let s = 0; s < step && out.length < count; s++) {
+          gx += dx;
+          gy += dy;
+          out.push({ gx, gy });
+        }
+        d++;
+      }
+      step++;
+    }
+    return out;
+  }
+
+  const FORMAT_DEFS = [
+    { id: "audio", label: "Audio" },
+    { id: "image", label: "Bild" },
+    { id: "text", label: "Text" },
+    { id: "reply", label: "Reaktion" },
+    { id: "paper", label: "Paper" },
+    { id: "forum", label: "Forum" },
+    { id: "archive", label: "Archiv" },
+    { id: "collage", label: "Collage" },
+    { id: "video", label: "Video/Reel" },
+  ];
+  const VALID_FMT_IDS = new Set(FORMAT_DEFS.map((f) => f.id));
+
+  // ==================== ORTHOGONAL SOCIAL RADIUS (0 = NUR FREUNDE .. 3 = OFFENE WELT) ====================
+  const SOCIAL_RADIUS_DEFS = [
+    { level: 0, short: "Freunde", label: "Nur Freunde", color: "#368470", desc: "Nur direkte Kontakte (1. Grad · E2EE) & eigene Karten — kompletter Rest ausgeblendet" },
+    { level: 1, short: "2. Grad", label: "Über Freunde", color: "#4d86a8", desc: "Freunde + öffentliche Posts von Kontakten deiner Freunde zu deinen Interessen" },
+    { level: 2, short: "Themen", label: "Themen-Netz", color: "#5e56a6", desc: "Dein kuratiertes Themen-Rezept (RSS, Archive, Indie-Communities)" },
+    { level: 3, short: "Welt", label: "Offene Welt", color: "#b4783c", desc: "Weit weg von deinem Umfeld — der breite öffentliche Strom" },
+  ];
+
+  // Deterministic social-graph defaults for demo cards that don't explicitly carry socialDegree
+  const SECOND_DEGREE_VIA_BY_ID = {
+    "wk-zdf-rust": "über Lena",
+    "wk-hardware": "über Lena",
+    "wk-local-vault": "über Mira",
+    "col-kpop-sound-study": "über Jonas",
+    "cur-tarek-on-bts": "über Lena",
+    "cur-yuna-on-forum2007": "über Jonas",
+    "of-calm-essay": "über Mira",
+  };
+  const GLOBAL_STREAM_IDS = new Set(["of-hype-demo", "kp-drama-demo", "gw-global-stadium-debate", "gw-global-coffee-price"]);
+
+  function activeSocialRadius(sp = activeSpace()) {
+    if (sp && typeof sp.socialRadius === "number" && !Number.isNaN(sp.socialRadius)) {
+      return clamp(Math.round(sp.socialRadius), 0, 3);
+    }
+    return sp && sp.id === "wohnzimmer" ? 0 : 2;
+  }
+
+  function cardSocialMeta(card) {
+    if (!card) return { degree: 2, via: "" };
+    if (typeof card.socialDegree === "number") {
+      return { degree: clamp(Math.round(card.socialDegree), 0, 3), via: card.socialVia || "" };
+    }
+    if (card.pool === "freunde" || card.isUserLocal || card.visibility === "e2ee" && card.pool === "freunde") {
+      return { degree: 0, via: card.isUserLocal ? "Deine Karte" : "Freund · 1. Grad" };
+    }
+    if (SECOND_DEGREE_VIA_BY_ID[card.id]) {
+      return { degree: 1, via: SECOND_DEGREE_VIA_BY_ID[card.id] };
+    }
+    if (GLOBAL_STREAM_IDS.has(card.id)) {
+      return { degree: 3, via: "Offene Welt" };
+    }
+    return { degree: 2, via: "" };
+  }
+
+  function cardMatchesSocialRadius(card, sp = activeSpace(), tw = null, pinnedIds = null) {
+    if (!card) return false;
+    if (pinnedIds && pinnedIds.has(card.id)) return true;
+    const rad = activeSocialRadius(sp);
+    const meta = cardSocialMeta(card);
+    if (rad === 0) {
+      // Pure Social Mode: ONLY direct friends (1st degree) + user's own local/forged cards!
+      return meta.degree === 0;
+    }
+    if (rad === 1) {
+      // 2nd Degree x Shared Interests: Friends + public posts from friends-of-friends overlapping our interests!
+      if (meta.degree === 0) return true;
+      if (meta.degree !== 1) return false;
+      // Strict one-way privacy: never surface private E2EE cards of 2nd-degree strangers (public posts only!)
+      if (card.visibility === "e2ee" && !card.isUserLocal) return false;
+      const weights = tw || flattenedTags(sp);
+      const posKeys = Object.entries(weights)
+        .filter(([, w]) => Number(w) > 0.08)
+        .map(([k]) => k);
+      if (!posKeys.length) return true;
+      return (card.tags || []).some((tg) => posKeys.includes(tg));
+    }
+    if (rad === 2) {
+      // Curated Topic Network: excludes unrequested global mainstream stream (degree 3)
+      return meta.degree <= 2;
+    }
+    // Level 3: Open World — everything allowed, including global public stream far from your circle!
+    return true;
+  }
+
+  function renderSocialRadiusBar(sp = activeSpace()) {
+    const bar = $("#social-radius-bar");
+    if (!bar) return;
+    const rad = activeSocialRadius(sp);
+    const def = SOCIAL_RADIUS_DEFS[rad] || SOCIAL_RADIUS_DEFS[2];
+    bar.dataset.radius = String(rad);
+    const dot = $("#sr-dot");
+    if (dot) dot.style.background = def.color;
+    const lbl = $("#sr-label");
+    if (lbl) lbl.textContent = def.label;
+    const slider = $("#social-radius-slider");
+    if (slider && Number(slider.value) !== rad) slider.value = String(rad);
+    bar.querySelectorAll(".sr-tick").forEach((b) => {
+      b.classList.toggle("is-active", Number(b.dataset.sr) === rad);
+    });
+    bar.title = `${def.label}: ${def.desc}`;
+  }
+
+  function normalizeFormatFilter(ff) {
+    const raw = ff && typeof ff === "object" ? ff : {};
+    const inc = Array.isArray(raw.include) ? Array.from(new Set(raw.include.filter((x) => VALID_FMT_IDS.has(x)))) : [];
+    const exc = Array.isArray(raw.exclude) ? Array.from(new Set(raw.exclude.filter((x) => VALID_FMT_IDS.has(x) && !inc.includes(x)))) : [];
+    return { include: inc, exclude: exc };
+  }
+
+  function detectCardFormats(card) {
+    if (!card) return ["text"];
+    const set = new Set();
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    const tags = card.tags || [];
+    if (card.format === "audio" || blocks.some((b) => b.type === "audio")) set.add("audio");
+    if (
+      card.format === "image" ||
+      blocks.some((b) => b.type === "image") ||
+      Number(card.galleryFrameCount || 0) > 0 ||
+      (card.cardStyle && (card.cardStyle.bgImageBlobCid || card.cardStyle.bgImageUrl))
+    ) {
+      set.add("image");
+    }
+    if (card.format === "paper" || blocks.some((b) => b.type === "formula")) set.add("paper");
+    if (card.format === "forum" || (blocks.some((b) => b.type === "quote") && blocks.some((b) => b.type === "code"))) set.add("forum");
+    if (card.isArchiveHarvest) set.add("archive");
+    if (card.isCollage || card.isForgeDoc) set.add("collage");
+    if (card.replyTo || card.isCuratorReaction) set.add("reply");
+    if (card.format === "video" || tags.some((t) => ["video", "reel", "reels", "choreo", "clip"].includes(t))) set.add("video");
+    if (!set.size || blocks.some((b) => b.type === "text")) set.add("text");
+    return Array.from(set);
+  }
+
+  function cardMatchesFormatFilter(card, sp) {
+    const ff = normalizeFormatFilter(sp && sp.formatFilter);
+    if (!ff.include.length && !ff.exclude.length) return true;
+    const fmts = detectCardFormats(card);
+    if (ff.include.length && !fmts.some((f) => ff.include.includes(f))) return false;
+    if (ff.exclude.length && fmts.some((f) => ff.exclude.includes(f))) return false;
+    return true;
+  }
+
+  function formatFilterSummary(sp) {
+    const ff = normalizeFormatFilter(sp && sp.formatFilter);
+    const lbl = (id) => (FORMAT_DEFS.find((f) => f.id === id) || { label: id }).label;
+    const parts = [];
+    if (ff.include.length) parts.push(`Nur ${ff.include.map(lbl).join(" + ")}`);
+    if (ff.exclude.length) parts.push(`Ohne ${ff.exclude.map(lbl).join(", ")}`);
+    return parts.join(" · ");
+  }
+
+  const allKnownTags = Array.from(new Set(DATA.cards.flatMap((c) => c.tags || []))).sort();
+  const DEMO_CARD_IDS = new Set((DATA.cards || []).map((c) => c.id));
+  function isBuiltInDemoCard(card) {
+    if (!card) return false;
+    return DEMO_CARD_IDS.has(card.id) && !card.isUserLocal && !card.isRssItem && !card.isForgeDoc;
+  }
+  function loadRssSubsLocal() {
+    try {
+      const raw = localStorage.getItem("feed_rss_subs_v1");
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+  function persistRssSubs() {
+    try {
+      localStorage.setItem("feed_rss_subs_v1", JSON.stringify(state.rssSubs.slice(0, 60)));
+    } catch {}
+  }
+  function loadHideDemosLocal() {
+    try {
+      return localStorage.getItem("feed_hide_demos_v1") === "1";
+    } catch {
+      return false;
+    }
+  }
+  function persistHideDemos() {
+    try {
+      localStorage.setItem("feed_hide_demos_v1", state.hideDemoCards ? "1" : "0");
+    } catch {}
+  }
+  const cloneSpace = (sp) => ({
+    ...sp,
+    sources: [...(sp.sources || [])],
+    tagGroups: (sp.tagGroups || []).map((g) => ({ name: g.name, tags: { ...(g.tags || {}) } })),
+  });
+
+  function loadSavedStylesLocal() {
+    try {
+      const raw = localStorage.getItem("feed_saved_styles_v1");
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+  function persistSavedStyles() {
+    try {
+      localStorage.setItem("feed_saved_styles_v1", JSON.stringify(state.savedStyles.slice(0, 12)));
+    } catch {}
+  }
+
+  function loadRoomStylesLocal() {
+    try {
+      const raw = localStorage.getItem("feed_room_styles_v1");
+      const obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === "object" ? obj : {};
+    } catch {
+      return {};
+    }
+  }
+  function persistRoomStyles() {
+    try {
+      const out = {};
+      for (const sp of state.spaces) {
+        if (sp.roomStyle) out[sp.id] = sp.roomStyle;
+      }
+      localStorage.setItem("feed_room_styles_v1", JSON.stringify(out));
+    } catch {}
+  }
+
+  function loadCustomFontsLocal() {
+    try {
+      const raw = localStorage.getItem("feed_custom_fonts_v1");
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+  function persistCustomFonts() {
+    try {
+      localStorage.setItem("feed_custom_fonts_v1", JSON.stringify(state.customFonts.slice(0, 16)));
+    } catch {}
+  }
+
+  function defaultStarterPlaylists() {
+    return [
+      {
+        id: "pl-starter-1",
+        name: "Sound & Handwerk Tour",
+        items: ["ia-byte-magazine-1975-09", "wk-forum-2007", "wk-zdf-rust", "kp-bts-encore"],
+      },
+    ];
+  }
+  function loadPlaylistsLocal() {
+    try {
+      const raw = localStorage.getItem("feed_playlists_v1");
+      const arr = raw ? JSON.parse(raw) : null;
+      return Array.isArray(arr) && arr.length ? arr : defaultStarterPlaylists();
+    } catch {
+      return defaultStarterPlaylists();
+    }
+  }
+  function persistPlaylists() {
+    try {
+      localStorage.setItem("feed_playlists_v1", JSON.stringify(state.playlists.slice(0, 20)));
+    } catch {}
+  }
+
+  function loadRecipeSnapshotsLocal() {
+    try {
+      const raw = localStorage.getItem("feed_recipe_snapshots_v1");
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+  function persistRecipeSnapshots() {
+    try {
+      localStorage.setItem("feed_recipe_snapshots_v1", JSON.stringify(state.recipeSnapshots.slice(0, 24)));
+    } catch {}
+  }
+
+  function loadFeedPresetsLocal() {
+    try {
+      const raw = localStorage.getItem("feed_presets_v1");
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+  function persistFeedPresets() {
+    try {
+      localStorage.setItem("feed_presets_v1", JSON.stringify(state.feedPresets.slice(0, 24)));
+    } catch {}
+  }
+
+  function loadFeedBaselineLocal() {
+    try {
+      const raw = localStorage.getItem("feed_baseline_v1");
+      const obj = raw ? JSON.parse(raw) : null;
+      return obj && typeof obj === "object" && obj.tags ? obj : null;
+    } catch {
+      return null;
+    }
+  }
+  function persistFeedBaseline() {
+    try {
+      if (state.feedBaseline) localStorage.setItem("feed_baseline_v1", JSON.stringify(state.feedBaseline));
+      else localStorage.removeItem("feed_baseline_v1");
+    } catch {}
+  }
+
+  function loadHighlightsLocal() {
+    try {
+      const raw = localStorage.getItem("feed_highlights_v1");
+      const obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : {};
+    } catch {
+      return {};
+    }
+  }
+  function persistHighlights() {
+    try {
+      localStorage.setItem("feed_highlights_v1", JSON.stringify(state.highlightsByCard));
+    } catch {}
+  }
+
+  function defaultLinkRepairs() {
+    return {
+      "wk-forum-2007": [
+        {
+          id: "rep-seed-milo-2026",
+          linkId: "lnk-musicdsp-2007",
+          by: "Milo",
+          newUrl: "https://www.musicdsp.org/en/latest/Filters/24-moog.html",
+          note: "Altes Columbia-Archiv ist umgezogen — hier liegt der vollständige 2007er Thread inkl. neuer C++/Rust-Anmerkungen.",
+          createdAt: Date.now() - 1000 * 60 * 42,
+          accepted: false,
+          connected: false,
+          incoming: true,
+        },
+      ],
+    };
+  }
+  function loadLinkRepairsLocal() {
+    try {
+      const raw = localStorage.getItem("feed_link_repairs_v1");
+      const obj = raw ? JSON.parse(raw) : null;
+      return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : defaultLinkRepairs();
+    } catch {
+      return defaultLinkRepairs();
+    }
+  }
+  function persistLinkRepairs() {
+    try {
+      localStorage.setItem("feed_link_repairs_v1", JSON.stringify(state.linkRepairsByCard));
+    } catch {}
+  }
+  function getCardOutgoingLinks(card) {
+    if (!card) return [];
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const list = [];
+    if (Array.isArray(base.outgoingLinks)) {
+      for (const lnk of base.outgoingLinks) list.push({ ...lnk });
+    }
+    if (base.archiveUrl && !list.some((x) => x.url === base.archiveUrl)) {
+      list.push({
+        id: `lnk-arch-${base.id}`,
+        label: "Internet Archive · Original-Quelle",
+        url: base.archiveUrl,
+        status: "ok",
+        archiveFallback: base.archiveUrl,
+      });
+    }
+    return list;
+  }
+  function getLinkRepairsFor(baseId, linkId = null) {
+    const arr = (state.linkRepairsByCard && state.linkRepairsByCard[baseId]) || [];
+    return linkId ? arr.filter((r) => r.linkId === linkId) : arr;
+  }
+  function allCareRepairs() {
+    const out = [];
+    for (const [baseId, list] of Object.entries(state.linkRepairsByCard || {})) {
+      const card = DATA.cards.find((c) => c.id === baseId);
+      if (!card) continue;
+      for (const rep of list || []) {
+        out.push({ baseId, card, rep });
+      }
+    }
+    return out.sort((a, b) => (b.rep.createdAt || 0) - (a.rep.createdAt || 0));
+  }
+
+  const DEFAULT_DISPLAY_LENS = {
+    active: false,
+    activeSavedId: null,
+    bg: "#f3efe6",
+    surface: "#fbf8f1",
+    text: "#1c2421",
+    accent: "#368470",
+    media: "full", // "full" | "soft" | "mono" | "tint"
+    font: "auto", // "auto" | "mono" | "serif"
+    fx: "none", // "none" | "scanlines" | "grain"
+    allowColors: true,
+    allowTextures: true,
+    allowFonts: true,
+  };
+
+  function hexToRgb(hex) {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+    if (!m) return [54, 132, 112];
+    const n = parseInt(m[1], 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function hexLuminance(hex) {
+    const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  function hexToHueDeg(hex) {
+    const [r, g, b] = hexToRgb(hex).map((v) => v / 255);
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    if (d < 0.001) return 38;
+    let h = 0;
+    if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+    else if (max === g) h = ((b - r) / d + 2) * 60;
+    else h = ((r - g) / d + 4) * 60;
+    return Math.round(h);
+  }
+  function hslToHex(h, s, l) {
+    const sn = s / 100;
+    const ln = l / 100;
+    const k = (n) => (n + h / 30) % 12;
+    const a = sn * Math.min(ln, 1 - ln);
+    const f = (n) => Math.round(255 * (ln - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)))));
+    return "#" + [f(0), f(8), f(4)].map((x) => x.toString(16).padStart(2, "0")).join("");
+  }
+
+  function normalizeDisplayLens(raw) {
+    const o = raw && typeof raw === "object" ? raw : {};
+    const validHex = (v, fb) => (/^#[0-9a-f]{6}$/i.test(String(v || "")) ? v : fb);
+    return {
+      active: !!o.active,
+      activeSavedId: o.activeSavedId || null,
+      bg: validHex(o.bg, DEFAULT_DISPLAY_LENS.bg),
+      surface: validHex(o.surface, DEFAULT_DISPLAY_LENS.surface),
+      text: validHex(o.text, DEFAULT_DISPLAY_LENS.text),
+      accent: validHex(o.accent, DEFAULT_DISPLAY_LENS.accent),
+      media: ["full", "soft", "mono", "tint"].includes(o.media) ? o.media : "full",
+      font: ["auto", "mono", "serif"].includes(o.font) ? o.font : "auto",
+      fx: ["none", "scanlines", "grain"].includes(o.fx) ? o.fx : "none",
+      allowColors: o.allowColors !== false,
+      allowTextures: o.allowTextures !== false,
+      allowFonts: o.allowFonts !== false,
+    };
+  }
+  function loadDisplayLensLocal() {
+    try {
+      const raw = localStorage.getItem("feed_display_lens_v2");
+      return raw ? normalizeDisplayLens(JSON.parse(raw)) : { ...DEFAULT_DISPLAY_LENS };
+    } catch {
+      return { ...DEFAULT_DISPLAY_LENS };
+    }
+  }
+  function persistDisplayLens() {
+    try {
+      localStorage.setItem("feed_display_lens_v2", JSON.stringify(state.displayLens));
+    } catch {}
+  }
+  function loadSavedDisplayLensesLocal() {
+    try {
+      const raw = localStorage.getItem("feed_saved_display_lenses_v1");
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+  function persistSavedDisplayLenses() {
+    try {
+      localStorage.setItem("feed_saved_display_lenses_v1", JSON.stringify(state.savedDisplayLenses.slice(0, 20)));
+    } catch {}
+  }
+
+  function applyDisplayLensToBody() {
+    const dl = normalizeDisplayLens(state.displayLens);
+    const body = document.body;
+    body.classList.remove("dlens-custom", "dlmedia-soft", "dlmedia-mono", "dlmedia-tint", "dlfont-mono", "dlfont-serif", "dlfx-scanlines", "dlfx-grain");
+    if (dl.active) {
+      body.classList.add("dlens-custom");
+      if (dl.media !== "full") body.classList.add(`dlmedia-${dl.media}`);
+      if (dl.font !== "auto") body.classList.add(`dlfont-${dl.font}`);
+      if (dl.fx !== "none") body.classList.add(`dlfx-${dl.fx}`);
+      body.style.setProperty("--dl-bg", dl.bg);
+      body.style.setProperty("--dl-surface", dl.surface);
+      body.style.setProperty("--dl-text", dl.text);
+      body.style.setProperty("--dl-accent", dl.accent);
+      body.style.setProperty("--dl-prim-ink", hexLuminance(dl.accent) > 0.56 ? "#111614" : "#ffffff");
+      const hueShift = ((hexToHueDeg(dl.accent) - 38) % 360 + 360) % 360;
+      body.style.setProperty("--dl-hue-shift", `${hueShift}deg`);
+    } else {
+      body.style.removeProperty("--dl-bg");
+      body.style.removeProperty("--dl-surface");
+      body.style.removeProperty("--dl-text");
+      body.style.removeProperty("--dl-accent");
+      body.style.removeProperty("--dl-prim-ink");
+      body.style.removeProperty("--dl-hue-shift");
+    }
+    body.classList.toggle("ro-no-colors", !dl.allowColors);
+    body.classList.toggle("ro-no-textures", !dl.allowTextures);
+    body.classList.toggle("ro-no-fonts", !dl.allowFonts);
+  }
+
+  // Bridge: active Ausgabe-Stil automatically seeds the starting style of every new Forge note!
+  function forgeStyleFromActiveDisplayLens(fallbackSpaceColor = "#368470") {
+    const dl = normalizeDisplayLens(state.displayLens);
+    if (!dl.active) {
+      return { ...BASE_CLEAN_STYLE, accent: fallbackSpaceColor || "#368470" };
+    }
+    return {
+      ...BASE_CLEAN_STYLE,
+      bg: dl.surface,
+      ink: dl.text,
+      accent: dl.accent,
+      font: dl.font === "mono" ? "mono" : dl.font === "serif" ? "editorial" : "modern",
+      pattern: dl.fx === "scanlines" ? "crt" : dl.fx === "grain" ? "grain" : "none",
+    };
+  }
+
+  const savedRoomStylesInit = loadRoomStylesLocal();
+  const initialPlaylists = loadPlaylistsLocal();
+  const state = {
+    spaces: DATA.defaultSpaces.map((sp) => {
+      const cl = cloneSpace(sp);
+      if (savedRoomStylesInit[cl.id]) cl.roomStyle = { ...savedRoomStylesInit[cl.id] };
+      return cl;
+    }),
+    savedStyles: loadSavedStylesLocal(), // User-owned & cloned styles — ZERO pre-baked app presets!
+    recipeSnapshots: loadRecipeSnapshotsLocal(), // Explicitly extracted Feeds / Albums
+    feedPresets: loadFeedPresetsLocal(), // User-poured 1-click Feed Presets from Delta comparisons!
+    feedBaseline: loadFeedBaselineLocal(), // Personal default baseline config for Delta comparisons
+    displayLens: loadDisplayLensLocal(), // Free user-tunable & saveable Ausgabe-Stil (zero hardcoded app skins!)
+    savedDisplayLenses: loadSavedDisplayLensesLocal(), // User's own saved output display lenses
+    displayLensWorkbenchOpen: false,
+    highlightsByCard: loadHighlightsLocal(), // Persisted inline passage clips/highlights per card!
+    linkRepairsByCard: loadLinkRepairsLocal(), // Self-healing outgoing link mirrors & warm stewardship entries!
+    repairFormLinkId: null, // Active inline link-repair form inside unfolded Reader!
+    unfoldedCard: null, // In-board Labyrinth unfolded card: { baseId, uid, card }
+    pulseTargetPassage: null, // { baseId, passage } temporarily pulsed when jumping via Art-Photo / Word-Link!
+    boardDragRef: null, // Live cross-card drag payload when dragging a card or selected word onto unfolded Forge!
+    modalSelection: null, // Active text selection inside active Reader: { text, blockIndex, cardId }
+    modalReplyCustomPassage: null, // Exact selected passage when replying from text selection!
+    activePresetId: null,
+    drawerTab: "tuning", // "tuning" | "extracts"
+    deltaCompare: { extractId: null, baseMode: "baseline", selectedKeys: new Set(), presetName: "" },
+    customFonts: loadCustomFontsLocal(), // Locally uploaded .woff2/.ttf/.otf fonts (IndexedDB blobs!)
+    loadedFontFamilies: new Set(),
+    playlists: initialPlaylists,
+    activePlaylistId: initialPlaylists[0].id,
+    kioskDrawerOpen: false,
+    traceDrawerOpen: false,
+    sourcesDrawerOpen: false,
+    localCompanionOnline: false,
+    rssSubs: loadRssSubsLocal(),
+    hideDemoCards: loadHideDemosLocal(),
+    traceTab: "discussions", // "discussions" | "care" | "interacted" | "seen"
+    kiosk: {
+      active: false,
+      paused: false,
+      mode: "space", // "space" | "playlist"
+      stops: [], // [{ baseId, spaceId }]
+      idx: 0,
+      secPerStop: 7,
+      autoAudio: true,
+      stopStartedAt: 0,
+      timerId: null,
+      activeBaseId: null,
+    },
+    tagColors: { ...(DATA.defaultTagColors || {}) },
+    activeSpaceId: "archiv-regal",
+    floorZ: 0, // +1 = Weitwinkel, 0 = Kompass-Lichtung, -1, -2, -3, ... unlimited dive stack!
+    diveStack: [], // [{ anchorTile, parentCamX, parentCamY, returnFloorZ }]
+    originReturn: null, // { spaceId, spaceName, topicCard } when Spatial Surfacing lands you in a new Space/region!
+    lastExitBaseId: null, // highlights the exact tile you just surfaced out of!
+    dailyCalmMode: false,
+    drawerOpen: false,
+    collageDrawerOpen: false,
+    galleryDrawerOpen: false,
+    galleryTab: "saved", // "saved" | "trail" | "shelf"
+    forgeView: "edit", // "edit" | "preview"
+    formatBarExpanded: false, // Shows 5 core lenses by default; "···" expands all 9 formats!
+    moreMenuOpen: false, // Clean overflow popover for secondary tools!
+    inlineForgeOpen: false, // Live Inline-Forge directly inside Kompass-Lichtung (0, 0)!
+    inlineForgeCadOpen: false, // Collapsed by default inside (0, 0) too!
+    activeToothGapKey: null, // "gx,gy" of an expanded Zahnlücke reply composer on the 2D Grid!
+    compositeModeBySpace: {}, // spaceId -> "blend" | "intersect"
+    ramMixerOpen: false, // Compact RAM-Mixer / Feed Composites popover!
+    toothGapVis: "local",
+    modalReplyBlockIdx: null, // Block index inside Reader currently answering a specific passage!
+    modalReplyVis: "local",
+    forgeCadOpen: false, // Profi-CAD Document & Tile Studio: collapsed by default for calm simple edits!
+    openBlockCadIdx: null, // Per-block CAD inspector index: collapsed by default!
+    forgeReaderCalm: false, // 1-click reader calm-style override in preview!
+    forgeSearch: "",
+    forgeDocs: [],
+    activeForgeId: null,
+    activeForgeSecIdx: 0,
+    dragForgeState: null, // { kind: "shelf", baseId } | { kind: "brick", idx }
+    archiveDrawerOpen: false,
+    collageVisibility: "e2ee", // "local" | "e2ee" | "public"
+    collageTray: [], // collected provenance snippets across any Space / floor!
+    pinsBySpace: {}, // spaceId -> [{ uid, baseId, cid, author, cluster, color, title, body, artifact, tags }]
+    placementsBySpace: {}, // spaceId -> { [baseId]: { gx, gy, neighbors: [...] } } (Mahjong x Labyrinth!)
+    placingCard: null, // { card } when placing a carefully forged card into an exact gap!
+    labyrinthDrag: null, // live pointer drag-push state on 2D grid
+    seenByCid: {}, // cid -> persistent Kieselstein trail record (IndexedDB)
+    savedByBaseId: {}, // baseId -> persistent 0-Click Galerie record (IndexedDB)
+    modal: null, // { mode: "read"|"edit", card, draft, isNew }
+    blobUrls: {}, // blobCid -> objectURL hydrated from IndexedDB
+    adaptiveDelta: {},
+    votes: {},
+    // Continuous 2D camera + optical zoom lens
+    cam: { x: 0, y: 0 },
+    target: { x: 0, y: 0 },
+    vel: { x: 0, y: 0 },
+    zoom: 1,
+    targetZoom: 1,
+    zoomFocal: null,
+    zoomTargetTile: null,
+    autoZoom: null,
+    zoomLockUntil: 0,
+    currentTiles: [],
+  };
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $("#toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 2400);
+  }
+
+  function activeSpace() {
+    return state.spaces.find((s) => s.id === state.activeSpaceId) || state.spaces[0];
+  }
+
+  function shortLabel(text, max = 26) {
+    const s = String(text || "").trim();
+    return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  }
+
+  // ==================== TAG-COMPOSITION FARBZIRKEL ENGINE ====================
+  const FALLBACK_TAG_PALETTE = ["#368470", "#3d6b7d", "#7c5cbf", "#c88b3a", "#c25982", "#4d86a8", "#b45f3c", "#5e56a6", "#6c8c58", "#a66353"];
+  function tagColor(tag) {
+    const key = String(tag || "").toLowerCase().replace(/^#/, "");
+    if (state.tagColors[key]) return state.tagColors[key];
+    let h = 0;
+    for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
+    return FALLBACK_TAG_PALETTE[h % FALLBACK_TAG_PALETTE.length];
+  }
+
+  function buildConicRing(segments, fallbackColor = "#368470") {
+    const clean = (segments || []).filter((s) => s && s.weight > 0 && s.color);
+    if (!clean.length) return { css: fallbackColor, tooltip: "" };
+    const total = clean.reduce((acc, s) => acc + s.weight, 0);
+    let cursor = 0;
+    const stops = [];
+    const parts = [];
+    clean.forEach((s) => {
+      const pct = (s.weight / total) * 100;
+      const start = cursor;
+      const end = cursor + pct;
+      stops.push(`${s.color} ${start.toFixed(1)}% ${end.toFixed(1)}%`);
+      parts.push(`${Math.round(pct)} % ${s.label}`);
+      cursor = end;
+    });
+    return {
+      css: `conic-gradient(from -90deg, ${stops.join(", ")})`,
+      tooltip: `Farbzirkel: ${parts.join(" · ")}`,
+    };
+  }
+
+  function buildTileRing(tile, tw) {
+    // Collage cards show the exact provenance DNA colors of their sources!
+    if (tile.isCollage && tile.provenance && tile.provenance.length) {
+      const segs = tile.provenance.map((p) => ({
+        color: p.originColor || tagColor(p.originCluster),
+        weight: 1,
+        label: p.originCluster || p.originAuthor,
+      }));
+      return buildConicRing(segs, tile.color);
+    }
+    const tags = (tile.tags || []).slice(0, 5);
+    if (!tags.length) return { css: tile.color, tooltip: tile.cluster };
+    const segs = tags.map((tg) => {
+      const w = Number(tw[tg] || 0);
+      return {
+        color: tagColor(tg),
+        weight: Math.abs(w) > 0.05 ? Math.max(0.3, Math.abs(w)) : 0.22,
+        label: `#${tg}`,
+      };
+    });
+    return buildConicRing(segs, tile.color);
+  }
+
+  function buildSpaceRing(sp) {
+    const tw = flattenedTags(sp);
+    const segs = Object.entries(tw)
+      .filter(([, w]) => w > 0.05)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([tg, w]) => ({ color: tagColor(tg), weight: w, label: `#${tg}` }));
+    return buildConicRing(segs, sp.color);
+  }
+
+  // ==================== SHAREABLE RECIPE ENCODE / DECODE ====================
+  function encodeRecipe(sp) {
+    const usedTags = Array.from(new Set((sp.tagGroups || []).flatMap((g) => Object.keys(g.tags || {}))));
+    const tagColors = {};
+    for (const tg of usedTags) {
+      if (state.tagColors[tg]) tagColors[tg] = state.tagColors[tg];
+    }
+    const json = JSON.stringify({
+      v: 1,
+      name: sp.name,
+      color: sp.color,
+      roomStyle: sp.roomStyle || null,
+      mode: sp.mode,
+      socialRadius: activeSocialRadius(sp),
+      freshness: sp.freshness,
+      substancePref: Number(sp.substancePref ?? 0),
+      formatFilter: normalizeFormatFilter(sp.formatFilter),
+      curators: sp.curators || {},
+      sources: sp.sources,
+      tagGroups: sp.tagGroups,
+      tagColors,
+    });
+    const bytes = new TextEncoder().encode(json);
+    let bin = "";
+    bytes.forEach((b) => (bin += String.fromCharCode(b)));
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function decodeRecipe(raw) {
+    let tok = String(raw || "").trim();
+    const m = tok.match(/#recipe=([A-Za-z0-9_-]+)/);
+    if (m) tok = m[1];
+    if (tok.startsWith("{")) return JSON.parse(tok);
+    const pad = tok.length % 4 ? "=".repeat(4 - (tok.length % 4)) : "";
+    const bin = atob(tok.replace(/-/g, "+").replace(/_/g, "/") + pad);
+    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+
+  function importRecipeObject(obj, suffix = "") {
+    if (!obj || typeof obj !== "object" || !obj.name) throw new Error("Ungültiges Rezept");
+    const sp = {
+      id: `sp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      name: String(obj.name).slice(0, 42) + suffix,
+      color: /^#[0-9a-f]{6}$/i.test(obj.color || "") ? obj.color : "#3d6b7d",
+      roomStyle:
+        obj.roomStyle && typeof obj.roomStyle === "object"
+          ? {
+              bg: /^#[0-9a-f]{6}$/i.test(obj.roomStyle.bg || "") ? obj.roomStyle.bg : "",
+              pattern: ["none", "grain", "halftone", "grid", "stripes", "crt"].includes(obj.roomStyle.pattern)
+                ? obj.roomStyle.pattern
+                : "none",
+            }
+          : null,
+      mode: obj.mode === "fixed" ? "fixed" : "adaptive",
+      socialRadius: typeof obj.socialRadius === "number" ? clamp(Math.round(obj.socialRadius), 0, 3) : 2,
+      freshness: clamp(Number(obj.freshness ?? 0.5), 0, 1),
+      substancePref: clamp(Number(obj.substancePref ?? 0), -1, 1),
+      formatFilter: normalizeFormatFilter(obj.formatFilter),
+      curators:
+        obj.curators && typeof obj.curators === "object"
+          ? Object.fromEntries(
+              Object.entries(obj.curators).map(([k, v]) => [String(k).slice(0, 32), clamp(Number(v || 0), -1.5, 2.0)])
+            )
+          : {},
+      sources: Array.isArray(obj.sources) && obj.sources.length ? obj.sources.filter((s) => DATA.pools[s]) : ["fanclub"],
+      tagGroups: Array.isArray(obj.tagGroups)
+        ? obj.tagGroups.map((g) => ({
+            name: String(g.name || "Fokus"),
+            tags: Object.fromEntries(
+              Object.entries(g.tags || {}).map(([k, v]) => [String(k).toLowerCase().replace(/^#/, ""), clamp(Number(v || 0), -1.5, 1.5)])
+            ),
+          }))
+        : [{ name: "Fokus", tags: {} }],
+    };
+    if (obj.tagColors && typeof obj.tagColors === "object") {
+      for (const [k, v] of Object.entries(obj.tagColors)) {
+        if (/^#[0-9a-f]{6}$/i.test(String(v || ""))) {
+          state.tagColors[String(k).toLowerCase().replace(/^#/, "")] = v;
+        }
+      }
+    }
+    state.spaces.push(sp);
+    return sp;
+  }
+
+  // ==================== SCORING & ORDERED 2D SURFACE GRID (WITH LIVE PIN ALGO-GRAVITY!) ====================
+  function activePins(sp = activeSpace()) {
+    return (state.pinsBySpace[sp.id] ||= []);
+  }
+
+  function isTilePinned(tile, sp = activeSpace()) {
+    return activePins(sp).some((p) => p.uid === tile.uid || p.baseId === tile.baseId);
+  }
+
+  const CRAFTED_VECTOR_PRECISION = 2.2;
+  const RAW_PIN_PRECISION = 1.0;
+
+  function activeCompositeMode(sp = activeSpace()) {
+    return state.compositeModeBySpace[sp.id] || "blend";
+  }
+
+  function extractVectorFromPin(pin) {
+    if (pin && pin.vector && pin.vector.tags && Object.keys(pin.vector.tags).length) {
+      return {
+        tags: pin.vector.tags,
+        curators: pin.vector.curators || {},
+        sources: Array.isArray(pin.vector.sources) ? pin.vector.sources : [],
+        substancePref: Number(pin.vector.substancePref ?? 0),
+        isCrafted: true,
+      };
+    }
+    const tags = {};
+    for (const rawTg of pin?.tags || []) {
+      const k = String(rawTg || "").toLowerCase().replace(/^#/, "").trim();
+      if (k) tags[k] = 0.55;
+    }
+    return {
+      tags,
+      curators: {},
+      sources: pin?.pool ? [pin.pool] : [],
+      substancePref: 0,
+      isCrafted: false,
+    };
+  }
+
+  function computeRamComposite(sp = activeSpace()) {
+    const pins = activePins(sp);
+    if (!pins.length) {
+      return {
+        count: 0,
+        craftedCount: 0,
+        rawCount: 0,
+        guestCount: 0,
+        sharpnessPct: 0,
+        blendedTags: {},
+        blendedCurators: {},
+        blendedSources: [],
+        blendedSubstancePref: 0,
+        pinEntries: [],
+      };
+    }
+    const pinEntries = [];
+    let totalEffW = 0;
+    let craftedCount = 0;
+    let rawCount = 0;
+    let guestCount = 0;
+    let sharpnessMass = 0;
+    const tagAcc = {};
+    const tagMass = {};
+    const curAcc = {};
+    const srcSet = new Set();
+    let subAcc = 0;
+    let subMass = 0;
+
+    for (const pin of pins) {
+      const vec = extractVectorFromPin(pin);
+      const isCrafted = pin.kind === "crafted" || vec.isCrafted;
+      const precision = Number(pin.precision || (isCrafted ? CRAFTED_VECTOR_PRECISION : RAW_PIN_PRECISION));
+      const mixWeight = clamp(Number(pin.mixWeight ?? 1.0), 0.25, 2.0);
+      const effWeight = precision * mixWeight;
+      totalEffW += effWeight;
+      if (isCrafted) {
+        craftedCount += 1;
+        sharpnessMass += 1.05 * mixWeight;
+      } else {
+        rawCount += 1;
+        sharpnessMass += 0.42 * mixWeight;
+      }
+      if (pin.isGuest) guestCount += 1;
+
+      for (const [k, rawV] of Object.entries(vec.tags || {})) {
+        const v = Number(rawV || 0);
+        if (Math.abs(v) < 0.01) continue;
+        tagAcc[k] = (tagAcc[k] || 0) + v * effWeight;
+        tagMass[k] = (tagMass[k] || 0) + effWeight;
+      }
+      for (const [ck, cv] of Object.entries(vec.curators || {})) {
+        curAcc[ck] = (curAcc[ck] || 0) + Number(cv || 0) * effWeight;
+      }
+      for (const s of vec.sources || []) srcSet.add(s);
+      if (isCrafted) {
+        subAcc += Number(vec.substancePref || 0) * effWeight;
+        subMass += effWeight;
+      }
+      pinEntries.push({ pin, vec, isCrafted, precision, mixWeight, effWeight });
+    }
+
+    // Precision-weighted blend: crafted cards (2.2x) cleanly dominate fine axes & negative filters over raw RSS tiles (1.0x)
+    const blendedTags = {};
+    const normDenom = Math.max(1.0, totalEffW * 0.65);
+    for (const [k, acc] of Object.entries(tagAcc)) {
+      const val = clamp(acc / normDenom, -1.8, 2.4);
+      if (Math.abs(val) >= 0.04) blendedTags[k] = Math.round(val * 100) / 100;
+    }
+    const blendedCurators = {};
+    for (const [ck, acc] of Object.entries(curAcc)) {
+      const val = clamp(acc / Math.max(1.0, totalEffW), -1.5, 2.0);
+      if (Math.abs(val) >= 0.05) blendedCurators[ck] = Math.round(val * 100) / 100;
+    }
+    // Monotonic moodboard sharpness: grows fast with crafted Feed-Cards, slower with raw RSS tiles
+    const sharpnessPct = Math.min(99, Math.round((1 - Math.exp(-sharpnessMass * 0.88)) * 100));
+    return {
+      count: pins.length,
+      craftedCount,
+      rawCount,
+      guestCount,
+      sharpnessPct,
+      blendedTags,
+      blendedCurators,
+      blendedSources: Array.from(srcSet),
+      blendedSubstancePref: subMass > 0 ? Math.round((subAcc / subMass) * 100) / 100 : 0,
+      pinEntries,
+    };
+  }
+
+  function flattenedTags(sp) {
+    const map = {};
+    for (const g of sp.tagGroups || []) {
+      for (const [k, v] of Object.entries(g.tags || {})) map[k] = (map[k] || 0) + Number(v || 0);
+    }
+    if (sp.mode === "adaptive") {
+      const ad = state.adaptiveDelta[sp.id] || {};
+      for (const [k, v] of Object.entries(ad)) map[k] = (map[k] || 0) + Number(v || 0);
+    }
+    // Live RAM Composite Vector Gravity: crafted Feed-Cards (2.2x) bring fine +/- weights; raw RSS pins (1.0x) nudge broadly!
+    const pins = activePins(sp);
+    if (pins.length) {
+      const comp = computeRamComposite(sp);
+      const isIntersect = activeCompositeMode(sp) === "intersect" && pins.length >= 2;
+      // When mixing 2+ crafted cards (or Intersection mode), dampen passive background space noise so the RAM vectors shine!
+      const bgScale = isIntersect ? 0.35 : comp.craftedCount >= 2 ? 0.55 : comp.craftedCount >= 1 ? 0.78 : 1.0;
+      if (bgScale < 1.0) {
+        for (const k of Object.keys(map)) map[k] = Math.round(map[k] * bgScale * 100) / 100;
+      }
+      for (const [tg, ramW] of Object.entries(comp.blendedTags)) {
+        const cur = Number(map[tg] || 0);
+        if (ramW > 0) {
+          map[tg] = cur < 0 ? Math.max(cur + ramW * 1.9, ramW * 0.85) : clamp(cur + ramW, -1.8, 3.0);
+        } else {
+          // Negative precision filter carried by a crafted Feed-Card (e.g. #drama -1.5, #hype -1.4)!
+          map[tg] = clamp(cur + ramW * 0.9, -2.0, 2.5);
+        }
+      }
+    }
+    return map;
+  }
+
+  // ==================== SUBSTANCE TRANSPARENCY (FACTUAL VOLUME + QUALITY WITHOUT CORPORATE JURY) ====================
+  function fmtSubstancePref(val) {
+    const v = Number(val || 0);
+    if (v >= 0.2) return `Tief & Belegt (+${Math.round(v * 100)} %)`;
+    if (v <= -0.2) return `Leicht & Roh (${Math.round(v * 100)} %)`;
+    return "Ausgewogen";
+  }
+
+  function computeCardSubstance(card) {
+    if (!card || card.isClearing) return { tier: 1, substanceScore: 0, summary: "", isRawNoise: false };
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    const imgCount = Math.max(
+      Number(card.galleryFrameCount || 0),
+      blocks.filter((b) => b.type === "image").length
+    );
+    const audioCount = blocks.filter((b) => b.type === "audio").length;
+    const codeCount = blocks.filter((b) => b.type === "code").length;
+    const formulaCount = blocks.filter((b) => b.type === "formula").length;
+    const srcCount = Array.isArray(card.provenance) ? card.provenance.length : 0;
+    const depthLayers = card.depthFloors ? Object.keys(card.depthFloors).length : 0;
+    const brickCount = Number(card.brickCount || blocks.length || 0);
+    const tags = card.tags || [];
+    const wordCount = String(card.body || "").trim().split(/\s+/).filter(Boolean).length;
+
+    const isNoiseTag = tags.some((t) => ["hype", "hot-take", "drama", "gerüchte"].includes(t));
+    const isRawNoise = isNoiseTag && srcCount === 0 && !card.isArchiveHarvest && codeCount === 0 && formulaCount === 0;
+
+    // 1. Archive books & magazines
+    if (card.isArchiveHarvest) {
+      const yearM = String(card.meta || card.artifact || "").match(/\b(1[89]\d\d|20\d\d)\b/);
+      const filesM = String(card.artifact || "").match(/(\d+\s*Dateien)/i);
+      const parts = ["Archiv-Werk"];
+      if (yearM) parts.push(yearM[1]);
+      if (filesM) parts.push(filesM[1]);
+      else parts.push("Volltext / Tiefe");
+      return { tier: 4, substanceScore: 1.0, summary: parts.join(" · "), isRawNoise: false };
+    }
+
+    // 2. Forge dossiers / multi-brick works / sourced collages
+    if (card.isForgeDoc || (srcCount >= 2 && (brickCount >= 2 || card.isCollage))) {
+      const parts = [card.isForgeDoc ? "Dossier" : "Collage"];
+      if (imgCount > 1) parts.push(`${imgCount} Bilder`);
+      else if (imgCount === 1) parts.push("1 Bild");
+      if (audioCount > 0) parts.push("Audio");
+      if (srcCount > 0) parts.push(`${srcCount} Quelle${srcCount === 1 ? "" : "n"}`);
+      else if (brickCount >= 3) parts.push(`${brickCount} Bausteine`);
+      const tier = srcCount >= 3 || brickCount >= 4 ? 4 : 3;
+      return { tier, substanceScore: tier === 4 ? 0.95 : 0.72, summary: parts.join(" · "), isRawNoise: false };
+    }
+
+    // 3. Scientific papers with formula / deep research
+    if (formulaCount > 0 || (depthLayers >= 2 && (codeCount > 0 || audioCount > 0))) {
+      const parts = [formulaCount > 0 ? "Paper" : codeCount > 0 ? "Werkstatt-Tiefe" : "Live-Set"];
+      if (formulaCount > 0) parts.push("Formel");
+      if (codeCount > 0) parts.push("Code");
+      if (audioCount > 0) parts.push("Audio");
+      if (depthLayers >= 2) parts.push("Quellen-Tiefe");
+      const tier = formulaCount > 0 || depthLayers >= 2 ? 4 : 3;
+      return { tier, substanceScore: tier === 4 ? 0.9 : 0.65, summary: parts.join(" · "), isRawNoise: false };
+    }
+
+    // 4. Unverified raw web noise (honestly labeled without punishment!)
+    if (isRawNoise) {
+      return { tier: 1, substanceScore: -0.85, summary: "Web-Fund · ungesichtet · 0 Quellen", isRawNoise: true };
+    }
+
+    // 5. Medium sets: photo essay, forum thread, audio clip, code post
+    if (imgCount > 0 || audioCount > 0 || codeCount > 0 || srcCount === 1 || depthLayers >= 1) {
+      const parts = [];
+      if (imgCount > 1) parts.push(`Galerie · ${imgCount} Bilder`);
+      else if (imgCount === 1) parts.push("Foto-Notiz");
+      if (audioCount > 0) parts.push("Audio-Ausschnitt");
+      if (codeCount > 0) parts.push("Thread · Code");
+      if (!parts.length) parts.push("Beitrag");
+      if (srcCount === 1) parts.push("1 Quelle");
+      else if (depthLayers >= 1) parts.push("mit Kontext");
+      return { tier: 2, substanceScore: 0.25, summary: parts.join(" · "), isRawNoise: false };
+    }
+
+    // 6. Lightweight quick thought / short snippet (welcome & valuable!)
+    const sec = Math.max(15, Math.round((wordCount / 3.2) / 5) * 5);
+    return { tier: 1, substanceScore: -0.35, summary: `Schnipsel · ~${sec}s`, isRawNoise: false };
+  }
+
+  function scoreBaseCard(card, sp, isWeitwinkel) {
+    const tw = flattenedTags(sp);
+    const rad = activeSocialRadius(sp);
+    const sm = cardSocialMeta(card);
+    const pins = activePins(sp);
+    const comp = pins.length ? computeRamComposite(sp) : null;
+    const isIntersect = !!(comp && pins.length >= 2 && activeCompositeMode(sp) === "intersect");
+    const directPin = pins.some((p) => p.baseId === card.id);
+    const samePinCluster = !directPin && pins.some((p) => p.cluster && p.cluster === card.cluster);
+    const inRamSource = !!(comp && comp.blendedSources.includes(card.pool));
+    const weightScale = rad === 3 ? 0.42 : isWeitwinkel ? 0.35 : 1.0;
+    let tagSum = 0;
+    for (const tg of card.tags || []) {
+      const w = Number(tw[tg] || 0);
+      if (Math.abs(w) > 0.01) tagSum += w;
+    }
+    // Count per-pin vector hits for Intersection ("Schnittmenge") synergy & live pin badge!
+    let ramMatchCount = 0;
+    let ramPositiveWeight = 0;
+    if (comp && comp.pinEntries.length) {
+      const cardTags = card.tags || [];
+      for (const pe of comp.pinEntries) {
+        let hitScore = 0;
+        for (const tg of cardTags) {
+          const w = Number(pe.vec.tags[tg] || 0);
+          if (w > 0.05) hitScore += w;
+        }
+        if (pe.pin.cluster && pe.pin.cluster === card.cluster) hitScore += 0.35;
+        if (hitScore >= 0.35) {
+          ramMatchCount += 1;
+          ramPositiveWeight += Math.min(2.2, hitScore) * (pe.isCrafted ? 1.25 : 0.7);
+        }
+      }
+    }
+    const inPool = (sp.sources || []).includes(card.pool) || inRamSource || directPin || (comp && ramMatchCount >= 1);
+    const recency = Math.exp(-Math.max(0, Number(card.minutesAgo || 60)) / 90);
+    const sub = computeCardSubstance(card);
+    const baseSubPref = Number(sp.substancePref ?? 0);
+    const subPref = comp && comp.craftedCount > 0 ? baseSubPref * 0.45 + comp.blendedSubstancePref * 0.55 : baseSubPref;
+    // Cultural Curator Boost (Space + RAM Composite curators!)
+    let curatorBoost = 0;
+    const curators = { ...(sp.curators || {}) };
+    if (comp) {
+      for (const [ck, cw] of Object.entries(comp.blendedCurators || {})) {
+        curators[ck] = Number(curators[ck] || 0) + Number(cw || 0);
+      }
+    }
+    const authLower = String(card.author || "").toLowerCase();
+    for (const [cName, cWeight] of Object.entries(curators)) {
+      if (authLower && authLower.includes(String(cName).toLowerCase())) {
+        curatorBoost += Number(cWeight || 0) * (card.replyTo || card.isCuratorReaction ? 1.45 : 1.05);
+      }
+    }
+    let score =
+      tagSum * weightScale +
+      curatorBoost +
+      Number(sp.freshness || 0.4) * recency * 0.9 +
+      subPref * sub.substanceScore * 0.95 +
+      (inPool ? 0.4 : -0.35);
+    if (isIntersect && !directPin) {
+      // Strongly reward cards sitting at the intersection of 2+ pinned RAM vectors!
+      if (ramMatchCount >= 2) score += 1.35 * (ramMatchCount - 1) + 0.35 * ramPositiveWeight;
+      else if (ramMatchCount === 1) score -= 0.45;
+      else score -= 1.0;
+    } else if (comp && pins.length >= 2 && ramMatchCount >= 2 && !directPin) {
+      score += 0.45 * (ramMatchCount - 1);
+    }
+    if (directPin) score += 2.2;
+    else if (samePinCluster) score += 0.55;
+    if (rad === 3 && sm.degree === 3) score += 1.05;
+    if (rad === 1 && sm.degree === 0) score += 0.55;
+    if (card._pinnedTop) score += 2.5;
+    if (state.dailyCalmMode && !directPin) score += card.calmFriendly ? 0.35 : -1.5;
+    return {
+      score: Math.round(score * 100) / 100,
+      isHorizonGuest: !inPool,
+      directPin,
+      substance: sub,
+      ramMatchCount,
+      ramTotalPins: pins.length,
+    };
+  }
+
+  // ==================== MAHJONG × DAS VERRÜCKTE LABYRINTH ENGINE ====================
+  function spacePlacements(sp = activeSpace()) {
+    if (!state.placementsBySpace[sp.id]) state.placementsBySpace[sp.id] = {};
+    return state.placementsBySpace[sp.id];
+  }
+
+  function applyLabyrinthMove(sp, movingBaseId, targetGx, targetGy, originGx = null, originGy = null) {
+    if (targetGx === 0 && targetGy === 0) return { ok: false, reason: "clearing" };
+    if (originGx !== null && originGy !== null && targetGx === originGx && targetGy === originGy) {
+      return { ok: false, reason: "same" };
+    }
+
+    const pinnedSet = new Set(activePins(sp).map((p) => p.baseId));
+    const posMap = new Map();
+    const occMap = new Map();
+    const prevPlace = spacePlacements(sp);
+
+    for (const t of state.currentTiles) {
+      if (t.isClearing || t.isToothGap) continue;
+      posMap.set(t.baseId, { gx: t.gx, gy: t.gy });
+      occMap.set(`${t.gx},${t.gy}`, t.baseId);
+    }
+
+    const targetKey = `${targetGx},${targetGy}`;
+    const existingTargetId = occMap.get(targetKey);
+    if (existingTargetId && existingTargetId !== movingBaseId && pinnedSet.has(existingTargetId)) {
+      return { ok: false, reason: "pinned", blockedBaseId: existingTargetId };
+    }
+
+    // Lift moving card from its old cell if already on the board
+    if (posMap.has(movingBaseId)) {
+      const oldPos = posMap.get(movingBaseId);
+      if (occMap.get(`${oldPos.gx},${oldPos.gy}`) === movingBaseId) {
+        occMap.delete(`${oldPos.gx},${oldPos.gy}`);
+      }
+    }
+
+    let pushedCount = 0;
+    if (existingTargetId && existingTargetId !== movingBaseId) {
+      // Determine dominant Labyrinth push direction (dx, dy)
+      let dx = 1;
+      let dy = 0;
+      if (originGx !== null && originGy !== null && (originGx !== targetGx || originGy !== targetGy)) {
+        const diffX = targetGx - originGx;
+        const diffY = targetGy - originGy;
+        if (Math.abs(diffX) >= Math.abs(diffY)) {
+          dx = Math.sign(diffX) || 1;
+          dy = 0;
+        } else {
+          dx = 0;
+          dy = Math.sign(diffY) || 1;
+        }
+      } else {
+        if (Math.abs(targetGx) >= Math.abs(targetGy)) {
+          dx = Math.sign(targetGx) || 1;
+          dy = 0;
+        } else {
+          dx = 0;
+          dy = Math.sign(targetGy) || 1;
+        }
+      }
+
+      // Walk along the ray collecting unpinned cards, hopping over (0,0) & Mahjong pinned stones!
+      const chain = [];
+      const destSlots = [];
+      let cx = targetGx;
+      let cy = targetGy;
+      for (let step = 0; step < 36; step++) {
+        const key = `${cx},${cy}`;
+        const isClearingCell = cx === 0 && cy === 0;
+        const occupant = occMap.get(key);
+        const isLockedPin = occupant && pinnedSet.has(occupant);
+        if (!isClearingCell && !isLockedPin) {
+          if (step > 0) destSlots.push({ gx: cx, gy: cy });
+          if (occupant && occupant !== movingBaseId) {
+            chain.push(occupant);
+          } else {
+            break;
+          }
+        }
+        cx += dx;
+        cy += dy;
+      }
+
+      // Shift each collected unpinned card forward into the next free/unpinned slot along the ray!
+      for (const id of chain) {
+        const oldP = posMap.get(id);
+        if (oldP && occMap.get(`${oldP.gx},${oldP.gy}`) === id) occMap.delete(`${oldP.gx},${oldP.gy}`);
+      }
+      chain.forEach((id, i) => {
+        const dst = destSlots[i] || { gx: targetGx + dx * (i + 1), gy: targetGy + dy * (i + 1) };
+        posMap.set(id, dst);
+        occMap.set(`${dst.gx},${dst.gy}`, id);
+      });
+      pushedCount = chain.length;
+    }
+
+    posMap.set(movingBaseId, { gx: targetGx, gy: targetGy });
+    occMap.set(targetKey, movingBaseId);
+
+    // Semantic Neighbor Learning: discover orthogonal neighbors around the new spot!
+    const neighbors = [];
+    for (const [nx, ny] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nId = occMap.get(`${targetGx + nx},${targetGy + ny}`);
+      if (!nId || nId === movingBaseId) continue;
+      const nCard = DATA.cards.find((c) => c.id === nId) || state.currentTiles.find((t) => t.baseId === nId);
+      if (nCard) neighbors.push(shortLabel(nCard.author || nCard.cluster || nCard.title, 18));
+    }
+
+    const nextPositions = {};
+    for (const [id, pos] of posMap.entries()) {
+      const prevRec = prevPlace[id];
+      nextPositions[id] = {
+        gx: pos.gx,
+        gy: pos.gy,
+        neighbors: id === movingBaseId ? neighbors.slice(0, 3) : (prevRec && prevRec.neighbors) || null,
+      };
+    }
+    state.placementsBySpace[sp.id] = nextPositions;
+    ENG.saveSpacePlacements({ spaceId: sp.id, positions: nextPositions, updatedAt: Date.now() });
+    return { ok: true, pushedCount, neighbors: neighbors.slice(0, 3) };
+  }
+
+  function computeFrontierSlots(tiles) {
+    const occ = new Map();
+    for (const t of tiles) {
+      if (!t.isToothGap) occ.set(`${t.gx},${t.gy}`, t);
+    }
+    const gaps = new Map();
+    for (const t of tiles) {
+      if (t.isToothGap) continue;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const gx = t.gx + dx;
+        const gy = t.gy + dy;
+        const key = `${gx},${gy}`;
+        if ((gx === 0 && gy === 0) || occ.has(key)) continue;
+        if (!gaps.has(key)) gaps.set(key, { gx, gy, neighbors: [] });
+        if (!t.isClearing) {
+          const lbl = shortLabel(t.author || t.cluster, 16);
+          if (!gaps.get(key).neighbors.includes(lbl)) gaps.get(key).neighbors.push(lbl);
+        }
+      }
+    }
+    // Sort gaps with 2+ neighbors first ("between two voices"!) then outward
+    return Array.from(gaps.values())
+      .sort((a, b) => b.neighbors.length - a.neighbors.length || (Math.abs(a.gx) + Math.abs(a.gy)) - (Math.abs(b.gx) + Math.abs(b.gy)))
+      .slice(0, 14);
+  }
+
+  function buildSurfaceTiles(sp, isWeitwinkel) {
+    const pins = activePins(sp);
+    const pinnedIds = new Set(pins.map((p) => p.baseId));
+    const comp = pins.length ? computeRamComposite(sp) : null;
+    const rad = activeSocialRadius(sp);
+    const tw = flattenedTags(sp);
+    const ramSources = new Set(comp ? comp.blendedSources : []);
+    const ramPosTags = new Set(
+      comp
+        ? Object.entries(comp.blendedTags)
+            .filter(([, w]) => w > 0.15)
+            .map(([k]) => k)
+        : []
+    );
+
+    const poolCards = DATA.cards
+      .filter((c) => {
+        if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
+        if (!cardMatchesFormatFilter(c, sp)) return false;
+        if (!cardMatchesSocialRadius(c, sp, tw, pinnedIds)) return false;
+        // Real user-added RSS / distilled web / archive items show cleanly on the active Space!
+        if (c.isRssItem || (c.isUserLocal && c.outgoingLinks && c.outgoingLinks.length)) return true;
+        // On Pure Friends (0), 2nd Degree (1), or Open World (3), the Social Radius governs who enters across pools!
+        if (rad === 0 || rad === 1 || rad === 3) return true;
+        if (isWeitwinkel || (sp.sources || []).includes(c.pool) || pinnedIds.has(c.id)) return true;
+        if (!comp) return false;
+        if (ramSources.has(c.pool)) return true;
+        return (c.tags || []).some((tg) => ramPosTags.has(tg));
+      })
+      .map((c) => ({ ...c, _eval: scoreBaseCard(c, sp, isWeitwinkel) }));
+
+    let ordered = [];
+    if (pins.length > 0) {
+      // Live Pin Gravity: Feed always rebuilds directly around what's pinned (pinned anchors + highest-scoring matches radiate from (0,0)!)
+      ordered = [...poolCards].sort((a, b) => {
+        const dp = (b._eval.directPin ? 1 : 0) - (a._eval.directPin ? 1 : 0);
+        if (dp !== 0) return dp;
+        if (b._eval.score !== a._eval.score) return b._eval.score - a._eval.score;
+        return (b._eval.ramMatchCount || 0) - (a._eval.ramMatchCount || 0);
+      });
+    } else {
+      const clusterMap = new Map();
+      for (const c of poolCards) {
+        const key = c.cluster || c.pool;
+        if (!clusterMap.has(key)) clusterMap.set(key, []);
+        clusterMap.get(key).push(c);
+      }
+      const orderedClusters = Array.from(clusterMap.entries())
+        .map(([name, list]) => {
+          list.sort((a, b) => b._eval.score - a._eval.score);
+          return { name, list, topScore: list[0]._eval.score };
+        })
+        .sort((a, b) => b.topScore - a.topScore);
+
+      for (const cl of orderedClusters) for (const card of cl.list) ordered.push(card);
+    }
+
+    // Reserve (0, 0) as Kompass-Lichtung, respect saved Labyrinth placements (pinned stones stay anchored during live pin-rebuild; unpinned cards flow freely!)
+    const savedMap = spacePlacements(sp);
+    const used = new Set(["0,0"]);
+    const assignedCoords = new Map();
+    for (const base of ordered) {
+      if (pins.length > 0 && !pinnedIds.has(base.id)) continue;
+      const p = savedMap[base.id];
+      if (p && typeof p.gx === "number" && typeof p.gy === "number" && !(p.gx === 0 && p.gy === 0)) {
+        const key = `${p.gx},${p.gy}`;
+        if (!used.has(key)) {
+          used.add(key);
+          assignedCoords.set(base.id, { gx: p.gx, gy: p.gy, neighbors: p.neighbors || null, manual: true });
+        }
+      }
+    }
+    const spiralPool = spiralCoords(ordered.length + used.size + 18).slice(1);
+    // Reserve 2 subtle breathing "Zahnlücken" (tooth-gap slots) near interesting cards when unoccupied!
+    const toothGapCoords = [];
+    if (!isWeitwinkel && ordered.length >= 3) {
+      for (const idx of [2, 6]) {
+        const candidate = spiralPool[idx];
+        if (candidate && !used.has(`${candidate.gx},${candidate.gy}`)) {
+          used.add(`${candidate.gx},${candidate.gy}`);
+          toothGapCoords.push(candidate);
+        }
+      }
+    }
+
+    let spIdx = 0;
+    for (const base of ordered) {
+      if (assignedCoords.has(base.id)) continue;
+      while (spIdx < spiralPool.length && used.has(`${spiralPool[spIdx].gx},${spiralPool[spIdx].gy}`)) spIdx++;
+      const c = spiralPool[spIdx++] || { gx: ordered.length, gy: 0 };
+      used.add(`${c.gx},${c.gy}`);
+      assignedCoords.set(base.id, { gx: c.gx, gy: c.gy, neighbors: null, manual: false });
+    }
+
+    const clearingTile = {
+      uid: `clearing::${sp.id}`,
+      cid: `clearing:${sp.id}`,
+      gx: 0,
+      gy: 0,
+      cluster: sp.name,
+      baseId: `clearing::${sp.id}`,
+      color: sp.color,
+      title: sp.name,
+      isClearing: true,
+      tags: [],
+    };
+
+    const cardTiles = ordered.map((base) => {
+      const slot = assignedCoords.get(base.id);
+      return {
+        uid: `surf::${base.id}`,
+        cid: base.cid || makeCid(base.id + base.title),
+        gx: slot.gx,
+        gy: slot.gy,
+        spatialNeighbors: slot.neighbors,
+        isManualPlaced: slot.manual,
+        cluster: base.cluster || base.pool,
+        baseId: base.id,
+        color: base.color,
+        author: base.author,
+        initials: base.initials,
+        meta: base.meta,
+        badge:
+          isWeitwinkel && base._eval.isHorizonGuest
+            ? `Weitwinkel · ${base.source}`
+            : base.isCompositeCard
+            ? `Composite · 2.2×`
+            : base.isUserLocal
+            ? `${base.isCollage ? "Collage" : "Lokal"} · ${ENG.visibilityShort(base.visibility)}`
+            : base.isCollage
+            ? `Collage · ${(base.provenance || []).length} Quellen`
+            : base.minutesAgo <= 15 && base._eval.score > 0.2
+            ? `Neu · ${base.meta}`
+            : base.source,
+        badgeCls:
+          isWeitwinkel && base._eval.isHorizonGuest
+            ? "deep"
+            : base.isCompositeCard
+            ? "deep"
+            : base.visibility === "e2ee"
+            ? "e2ee"
+            : base.isCollage || base.isUserLocal
+            ? "deep"
+            : base.minutesAgo <= 15 && base._eval.score > 0.2
+            ? "fresh"
+            : "",
+        title: base.title,
+        body: base.body,
+        artifact: base.artifact,
+        format: base.format || null,
+        blocks: base.blocks || null,
+        isUserLocal: !!base.isUserLocal,
+        isArchiveHarvest: !!base.isArchiveHarvest,
+        isCompositeCard: !!base.isCompositeCard,
+        feedVector: base.feedVector || null,
+        socialDegree: cardSocialMeta(base).degree,
+        socialVia: cardSocialMeta(base).via,
+        ramMatchCount: Number(base._eval.ramMatchCount || 0),
+        ramTotalPins: Number(base._eval.ramTotalPins || 0),
+        archiveIdentifier: base.archiveIdentifier || null,
+        archiveUrl: base.archiveUrl || null,
+        tags: base.tags,
+        score: base._eval.score,
+        substance: base._eval.substance || computeCardSubstance(base),
+        isCollage: !!base.isCollage,
+        isForgeDoc: !!base.isForgeDoc,
+        forgeDocId: base.forgeDocId || null,
+        galleryFrameCount: Number(base.galleryFrameCount || 0),
+        galleryPreviewItems: Array.isArray(base.galleryPreviewItems) ? base.galleryPreviewItems : null,
+        forkedFrom: base.forkedFrom || null,
+        replyTo: base.replyTo || null,
+        cardStyle: base.cardStyle || null,
+        stripStyleForPublic: !!base.stripStyleForPublic,
+        visibility: base.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
+        provenance: base.provenance || null,
+        isMuted: !base._eval.directPin && base._eval.score < -0.15,
+        isHorizon: isWeitwinkel && base._eval.isHorizonGuest,
+        isDeep: false,
+        e2eeOverlay: !!(base.visibility === "e2ee" && (base.isCollage || base.isUserLocal)),
+      };
+    });
+    // Build quiet Zahnlücken placeholder tiles anchored to their immediate neighbor's sharpest passage!
+    const byCoord = new Map(cardTiles.map((ct) => [`${ct.gx},${ct.gy}`, ct]));
+    const toothGapTiles = toothGapCoords
+      .map((gc, gi) => {
+        const adj = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+          .map(([dx, dy]) => byCoord.get(`${gc.gx + dx},${gc.gy + dy}`))
+          .filter(Boolean);
+        const anchor = adj[0] || cardTiles[gi] || cardTiles[0];
+        if (!anchor) return null;
+        const pInfo = extractKeyPassage(anchor);
+        return {
+          uid: `tooth::${sp.id}::${gc.gx},${gc.gy}`,
+          cid: `tooth:${gc.gx},${gc.gy}`,
+          gx: gc.gx,
+          gy: gc.gy,
+          gapKey: `${gc.gx},${gc.gy}`,
+          isToothGap: true,
+          isClearing: false,
+          cluster: anchor.cluster,
+          baseId: `tooth::${gc.gx},${gc.gy}`,
+          color: anchor.color,
+          title: `Antwort zu ${anchor.author}`,
+          tags: [...(anchor.tags || [])],
+          anchorCard: anchor,
+          passage: pInfo.passage,
+          blockIndex: pInfo.blockIndex,
+        };
+      })
+      .filter(Boolean);
+
+    return [clearingTile, ...cardTiles, ...toothGapTiles];
+  }
+
+  function extractKeyPassage(card, explicitBlockIdx = null) {
+    const blocks = Array.isArray(card && card.blocks) ? card.blocks : [];
+    const textFromBlock = (b) => {
+      if (!b) return "";
+      if (b.type === "quote") return b.text || "";
+      if (b.type === "formula") return b.tex || b.note || "";
+      if (b.type === "audio") return `${b.label || "Audio"} (${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)})`;
+      if (b.type === "code") return (b.code || "").split("\n")[0];
+      if (b.type === "image") return b.caption || card.title || "";
+      return String(b.text || "").replace(/[*`>]/g, "").trim();
+    };
+    if (explicitBlockIdx !== null && blocks[explicitBlockIdx]) {
+      return { passage: shortLabel(textFromBlock(blocks[explicitBlockIdx]) || card.body || card.title, 150), blockIndex: explicitBlockIdx };
+    }
+    const qIdx = blocks.findIndex((b) => b.type === "quote" && (b.text || "").trim());
+    if (qIdx >= 0) return { passage: shortLabel(textFromBlock(blocks[qIdx]), 150), blockIndex: qIdx };
+    const fIdx = blocks.findIndex((b) => b.type === "formula");
+    if (fIdx >= 0) return { passage: shortLabel(textFromBlock(blocks[fIdx]), 150), blockIndex: fIdx };
+    const aIdx = blocks.findIndex((b) => b.type === "audio");
+    if (aIdx >= 0) return { passage: shortLabel(textFromBlock(blocks[aIdx]), 150), blockIndex: aIdx };
+    if (blocks.length) return { passage: shortLabel(textFromBlock(blocks[0]) || card.body || card.title, 150), blockIndex: 0 };
+    return { passage: shortLabel(card.body || card.title || "", 150), blockIndex: 0 };
+  }
+
+  async function createPassageReplyPost({ anchorCard, passage, blockIndex = 0, title, text, visibility = "local", targetCoord = null }) {
+    const sp = activeSpace();
+    const base = DATA.cards.find((c) => c.id === (anchorCard.baseId || anchorCard.id)) || anchorCard;
+    const origVis = base.visibility || (base.pool === "freunde" ? "e2ee" : "public");
+    const origCid = base.cid || makeCid(base.id + base.title);
+    const prov = [
+      {
+        originBaseId: base.id,
+        originCid: origCid,
+        originAuthor: base.author,
+        originCluster: base.cluster,
+        originColor: base.color,
+        originTitle: base.title,
+        originVisibility: origVis,
+        sliceMode: "quote",
+        sliceText: `Passage: „${shortLabel(passage, 90)}“`,
+      },
+    ];
+    const guard = ENG.checkPublicAllowed(prov, DATA.cards);
+    const vis = visibility === "public" && !guard.allowed ? "e2ee" : visibility;
+    const replyBody = String(text || "").trim();
+    if (!replyBody) {
+      toast("Schreib erst kurz deinen Antwort-Gedanken!");
+      return null;
+    }
+    const replyId = `reply-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`;
+    const replyTitle = (title || "").trim() || `Zu ${shortLabel(base.author, 18)}: ${shortLabel(replyBody, 42)}`;
+    const cid = makeCid(replyId + replyTitle + replyBody + origCid);
+    const card = {
+      id: replyId,
+      cid,
+      pool: base.pool || (sp.sources && sp.sources[0]) || "werkstatt",
+      cluster: base.cluster || sp.name,
+      minutesAgo: 0,
+      author: `Du · ${ENG.visibilityShort(vis)}`,
+      initials: "DU",
+      meta: `Antwort-Post · ${ENG.visibilityShort(vis)}`,
+      source: `Antwort · ${ENG.visibilityShort(vis)}`,
+      color: base.color || sp.color,
+      isUserLocal: true,
+      isCollage: true,
+      visibility: vis,
+      provenance: prov,
+      replyTo: {
+        baseId: base.id,
+        cid: origCid,
+        author: base.author,
+        title: base.title,
+        passage: shortLabel(passage, 150),
+        blockIndex,
+      },
+      title: replyTitle,
+      body: replyBody,
+      blocks: [
+        { type: "quote", text: shortLabel(passage, 150), cite: `${base.author} · ${shortLabel(base.title, 36)}` },
+        { type: "text", text: replyBody },
+      ],
+      artifact: `${cid} · Antwort auf ${shortLabel(base.author, 16)}`,
+      tags: [...(base.tags || [])].slice(0, 4),
+      calmFriendly: true,
+      depthFloors: {},
+    };
+
+    DATA.cards.unshift(card);
+    await ENG.saveLocalCard(card);
+
+    // Pin the new reply post right into the clicked Zahnlücke (or an adjacent free slot next to the parent card)!
+    let slot = targetCoord;
+    if (!slot) {
+      const parentTile = state.currentTiles.find((t) => t.baseId === base.id);
+      const occReal = new Set(state.currentTiles.filter((t) => !t.isToothGap).map((t) => `${t.gx},${t.gy}`));
+      if (parentTile) {
+        const adj = [[1, 0], [0, 1], [-1, 0], [0, -1]]
+          .map(([dx, dy]) => ({ gx: parentTile.gx + dx, gy: parentTile.gy + dy }))
+          .find((p) => !(p.gx === 0 && p.gy === 0) && !occReal.has(`${p.gx},${p.gy}`));
+        if (adj) slot = adj;
+      }
+    }
+    if (slot) {
+      applyLabyrinthMove(sp, card.id, slot.gx, slot.gy, null, null);
+    }
+    return card;
+  }
+
+  function openPassageReplyInForge(anchorCard, passage, blockIndex = 0) {
+    const base = DATA.cards.find((c) => c.id === (anchorCard.baseId || anchorCard.id)) || anchorCard;
+    const origVis = base.visibility || (base.pool === "freunde" ? "e2ee" : "public");
+    const origCid = base.cid || makeCid(base.id + base.title);
+    const nd = {
+      id: `forge-reply-${Date.now().toString(36)}`,
+      title: `Antwort an ${shortLabel(base.author, 20)}`,
+      subtitle: `Zur Passage in „${shortLabel(base.title, 44)}“`,
+      tags: [...(base.tags || [])].slice(0, 4),
+      visibility: "local",
+      style: { ...BASE_CLEAN_STYLE, accent: base.color || "#368470" },
+      seeding: true,
+      seedCount: 1,
+      bricks: [
+        {
+          type: "quote",
+          text: shortLabel(passage, 180),
+          originBaseId: base.id,
+          originAuthor: base.author,
+          originCid: origCid,
+          originColor: base.color || "#368470",
+          note: `Passage (Block #${blockIndex + 1})`,
+        },
+        { type: "text", heading: "", text: "" },
+      ],
+      citations: [
+        {
+          baseId: base.id,
+          cid: origCid,
+          author: base.author,
+          title: base.title,
+          cluster: base.cluster || "Original",
+          color: base.color || "#368470",
+          url: base.archiveUrl || "",
+          note: `Beantwortete Passage (Block #${blockIndex + 1})`,
+          visibility: origVis,
+        },
+      ],
+      updatedAt: Date.now(),
+    };
+    state.forgeDocs.unshift(nd);
+    state.activeForgeId = nd.id;
+    state.forgeCadOpen = false;
+    state.openBlockCadIdx = null;
+    state.activeToothGapKey = null;
+    persistActiveForgeDoc();
+    closeCardModal();
+    setGalleryDrawerOpen(true);
+    toast(`Antwort-Post zur Passage von „${shortLabel(base.author, 18)}“ in Forge geöffnet!`);
+  }
+
+  // ==================== FRACTAL CLUSTER SPAWNER (INCLUDING COLLAGE PROVENANCE UNFOLD!) ====================
+  function buildFocusedClusterTiles(anchor, depthZ, sp) {
+    const base = DATA.cards.find((c) => c.id === anchor.baseId) || DATA.cards[0];
+    const depthN = Math.abs(depthZ);
+    const items = [];
+    const seenTitles = new Set();
+
+    const pushItem = (obj) => {
+      if (!obj || seenTitles.has(obj.title)) return;
+      seenTitles.add(obj.title);
+      items.push(obj);
+    };
+
+    // SPECIAL CASE: Zooming INTO a Collage Post unfolds its full Cryptographic Provenance Graph on the 2D Grid!
+    const provList = anchor.provenance && anchor.provenance.length ? anchor.provenance : null;
+    if (provList) {
+      const isPrivate = anchor.visibility === "e2ee";
+      // Center (0, 0): Collage Provenance Hub
+      pushItem({
+        baseId: anchor.baseId,
+        cid: anchor.cid || makeCid(anchor.title),
+        cluster: anchor.cluster,
+        color: anchor.color,
+        author: anchor.author,
+        initials: anchor.initials,
+        meta: `${anchor.cid || makeCid(anchor.title)} · ${isPrivate ? "E2EE Privat" : "Öffentlich signiert"}`,
+        badge: `Provenienz · ${provList.length} Quellen`,
+        badgeCls: isPrivate ? "e2ee" : "deep",
+        title: anchor.title,
+        body: anchor.body,
+        artifact: isPrivate
+          ? "Einbahnstraße: Privat im Wohnzimmer (0 Backlinks an Fremde)"
+          : "Signierter Collage-DAG · Alle Quellen verifiziert",
+        tags: anchor.tags || [],
+        isDeep: true,
+        isAnchorTile: true,
+        isCollage: false,
+        e2eeOverlay: isPrivate,
+        isHorizon: false,
+        isMuted: false,
+      });
+
+      // Immediately surrounding (0, 0): EVERY cited Original Source Card with exact clipped slice highlighted!
+      provList.forEach((p, idx) => {
+        const srcCard = DATA.cards.find((c) => c.id === p.originBaseId);
+        pushItem({
+          baseId: p.originBaseId,
+          cid: p.originCid,
+          cluster: p.originCluster || (srcCard && srcCard.cluster) || anchor.cluster,
+          color: p.originColor || (srcCard && srcCard.color) || "#3d6b7d",
+          author: p.originAuthor || (srcCard && srcCard.author) || "Originalquelle",
+          initials: srcCard ? srcCard.initials : (p.originAuthor || "QU").slice(0, 2).toUpperCase(),
+          meta: `Originalquelle · ${p.originCid}`,
+          badge: `Quelle ${idx + 1}/${provList.length}`,
+          badgeCls: "deep",
+          title: p.originTitle || (srcCard && srcCard.title) || "Original-Karte",
+          body: srcCard ? srcCard.body : `Verifizierte Herkunft (${p.originCid}) — weiter reinzoomen für Rohdaten & Unter-Cluster.`,
+          artifact: srcCard ? srcCard.artifact : `${p.originAuthor} · ${p.originCid}`,
+          quotedSlice: p.sliceText,
+          tags: srcCard ? srcCard.tags : anchor.tags || [],
+          isDeep: true,
+          isProvSource: true,
+          e2eeOverlay: false,
+          isHorizon: false,
+          isMuted: false,
+        });
+      });
+
+      // E2EE circle note anchored directly on this Collage
+      pushItem({
+        baseId: anchor.baseId,
+        cluster: anchor.cluster,
+        color: "#368470",
+        author: "Wohnzimmer (E2EE)",
+        initials: "E2",
+        meta: "Gespräch zur Collage",
+        badge: "E2EE · Dein Kreis",
+        badgeCls: "e2ee",
+        title: `Freundes-Notizen zu „${shortLabel(anchor.title, 34)}“`,
+        body: "Kommentare und weitere Schnipsel-Vorschläge aus deinem Kreis — kryptografisch isoliert von öffentlichen Quellen.",
+        artifact: "AES-256-GCM · Safety by Cryptography",
+        tags: [...new Set([...(anchor.tags || []).slice(0, 2), "freunde"])],
+        isDeep: true,
+        e2eeOverlay: true,
+        isHorizon: false,
+        isMuted: false,
+      });
+
+      // Outside the Collage's real provenance sources, apply the same honest spatial thinning (Zahnlücken + distant bridges!)
+      const provIds = new Set(provList.map((p) => p.originBaseId));
+      const anchorTags = new Set(anchor.tags || []);
+      const depthLevel = Math.abs(depthZ);
+      const bridges = DATA.cards
+        .filter((c) => c.id !== anchor.baseId && !provIds.has(c.id) && cardMatchesSocialRadius(c, sp))
+        .map((c) => {
+          const shared = (c.tags || []).filter((t) => anchorTags.has(t)).length;
+          return { c, shared, rank: shared * 1.4 + scoreBaseCard(c, sp, false).score };
+        })
+        .sort((a, b) => b.rank - a.rank);
+
+      const spiral = spiralCoords(40);
+      const usedC = new Set();
+      let cursor = 0;
+      const takeSlot = (skip = 0) => {
+        cursor += skip;
+        while (cursor < spiral.length && usedC.has(`${spiral[cursor].gx},${spiral[cursor].gy}`)) cursor++;
+        const s = spiral[cursor] || { gx: cursor, gy: 0 };
+        cursor++;
+        usedC.add(`${s.gx},${s.gy}`);
+        return s;
+      };
+
+      const outTiles = items.map((it, idx) => {
+        const s = takeSlot(0);
+        return {
+          ...it,
+          uid: `prov::${depthZ}::${idx}::${it.baseId}`,
+          cid: it.cid || makeCid(it.baseId + it.title),
+          gx: s.gx,
+          gy: s.gy,
+        };
+      });
+
+      const gapCount = clamp(1 + Math.max(0, depthLevel - 1) + Math.max(0, 3 - provList.length), 1, 5);
+      const pInfo = extractKeyPassage(anchor);
+      for (let g = 0; g < gapCount; g++) {
+        const s = takeSlot(g > 0 && depthLevel >= 3 ? 1 : 0);
+        outTiles.push({
+          uid: `provgap::${depthZ}::${s.gx},${s.gy}`,
+          cid: `provgap:${depthZ}:${s.gx},${s.gy}`,
+          gx: s.gx,
+          gy: s.gy,
+          gapKey: `${s.gx},${s.gy}`,
+          isToothGap: true,
+          isClearing: false,
+          isDeep: true,
+          cluster: anchor.cluster,
+          baseId: `provgap::${depthZ}::${s.gx},${s.gy}`,
+          color: anchor.color,
+          title: `Lücke bei ${anchor.cluster}`,
+          tags: [...(anchor.tags || [])],
+          anchorCard: anchor,
+          passage: pInfo.passage,
+          blockIndex: pInfo.blockIndex,
+        });
+      }
+
+      const nearBridges = bridges.filter((b) => b.shared > 0).slice(0, 3);
+      const farBridges = bridges.filter((b) => b.shared === 0).slice(0, Math.min(4, 2 + depthLevel));
+      nearBridges.forEach(({ c }, idx) => {
+        const s = takeSlot(idx === 0 ? 1 : 0);
+        outTiles.push({
+          baseId: c.id,
+          uid: `prov::${depthZ}::n${idx}::${c.id}`,
+          cid: c.cid || makeCid(c.id + c.title),
+          gx: s.gx,
+          gy: s.gy,
+          cluster: c.cluster,
+          color: c.color,
+          author: c.author,
+          initials: c.initials,
+          meta: `Verwandt · ${c.cluster}`,
+          badge: `Nachbar · ${c.cluster}`,
+          badgeCls: "",
+          title: c.title,
+          body: c.body,
+          artifact: c.artifact,
+          tags: c.tags,
+          isDeep: true,
+          e2eeOverlay: false,
+          isHorizon: true,
+          isMuted: false,
+        });
+      });
+      farBridges.forEach(({ c }, idx) => {
+        const s = takeSlot(idx === 0 ? 2 : 1);
+        const nativeSp = findNativeSpaceForCard(c, sp);
+        outTiles.push({
+          baseId: c.id,
+          uid: `prov::${depthZ}::f${idx}::${c.id}`,
+          cid: c.cid || makeCid(c.id + c.title),
+          gx: s.gx,
+          gy: s.gy,
+          cluster: c.cluster,
+          color: c.color,
+          author: c.author,
+          initials: c.initials,
+          meta: `Weiter draußen · ${nativeSp.name}`,
+          badge: `Fern · ${c.cluster}`,
+          badgeCls: "",
+          title: c.title,
+          body: c.body,
+          artifact: c.artifact,
+          tags: c.tags,
+          isDeep: true,
+          e2eeOverlay: false,
+          isHorizon: true,
+          isDistantDrift: true,
+          isMuted: false,
+        });
+      });
+      return outTiles;
+    }
+
+    // STANDARD CARD / DEEP TILE CLUSTER SPAWNER WITH HONEST SPATIAL THINNING ("ZAHNLÜCKEN & AUSFRANSEN"):
+    // - Zero fake filler cards: only real curated depth items, real provenance/replies, and real unvisited cards!
+    // - As direct matches thin out deeper down, more breathing Zahnlücken open near (0,0) and remaining real cards
+    //   drift further outward into thematically more distant territory (still always discoverable & diveable!).
+    const depthLevel = Math.abs(depthZ);
+    const visitedInStack = new Set(
+      (state.diveStack || [])
+        .slice(0, -1)
+        .map((d) => d.anchorTile && d.anchorTile.baseId)
+        .filter(Boolean)
+    );
+    const anchorCardTile = {
+      baseId: anchor.baseId,
+      cid: anchor.cid || makeCid(anchor.title),
+      cluster: anchor.cluster,
+      color: anchor.color,
+      author: anchor.author,
+      initials: anchor.initials,
+      meta: "Einstieg · Rauszoomen kehrt zurück",
+      badge: "Einstieg",
+      badgeCls: "deep",
+      title: anchor.title,
+      body: anchor.body,
+      artifact: anchor.artifact || `${anchor.cluster} · Einstiegs-Anker`,
+      blocks: anchor.blocks || base.blocks || null,
+      archiveIdentifier: anchor.archiveIdentifier || base.archiveIdentifier || null,
+      archiveUrl: anchor.archiveUrl || base.archiveUrl || null,
+      tags: anchor.tags || base.tags,
+      isDeep: true,
+      isAnchorTile: true,
+      e2eeOverlay: !!anchor.e2eeOverlay,
+      isHorizon: false,
+      isMuted: false,
+    };
+
+    const usedIds = new Set([anchor.baseId]);
+    const coreItems = [];
+    const nearItems = [];
+    const farItems = [];
+    const pushUnique = (arr, item) => {
+      const k = `${item.baseId}::${item.title}`;
+      if (usedIds.has(k)) return;
+      usedIds.add(k);
+      arr.push(item);
+    };
+
+    // 1. Real curated depth items (or live-hydrated archive.org tracks/files) for THIS exact depth
+    const curatedAtZ = base.depthFloors && base.depthFloors[String(depthZ)];
+    if (curatedAtZ && curatedAtZ.length) {
+      for (const item of curatedAtZ) {
+        pushUnique(coreItems, {
+          baseId: base.id,
+          cluster: anchor.cluster,
+          color: anchor.color,
+          author: item.author,
+          initials: item.initials,
+          meta: `${anchor.cluster} · Detail`,
+          badge: item.badge,
+          badgeCls: item.e2eeOverlay ? "e2ee" : "deep",
+          title: item.title,
+          body: item.body,
+          artifact: item.artifact,
+          blocks: item.blocks || null,
+          archiveUrl: item.archiveUrl || null,
+          tags: item.tags || anchor.tags || base.tags,
+          isDeep: true,
+          e2eeOverlay: !!item.e2eeOverlay,
+          isHorizon: false,
+          isMuted: false,
+        });
+      }
+    }
+
+    // 2. Real next-floor primary source if explicitly authored on this card (never faked!)
+    const nextFloorCurated = base.depthFloors && base.depthFloors[String(depthZ - 1)];
+    if (nextFloorCurated && nextFloorCurated.length) {
+      const nxt = nextFloorCurated[0];
+      pushUnique(coreItems, {
+        baseId: base.id,
+        cluster: anchor.cluster,
+        color: anchor.color,
+        author: nxt.author,
+        initials: nxt.initials,
+        meta: `${anchor.cluster} · Primärquelle`,
+        badge: "Quelle",
+        badgeCls: "deep",
+        title: nxt.title,
+        body: nxt.body,
+        artifact: nxt.artifact,
+        tags: nxt.tags || base.tags,
+        isDeep: true,
+        e2eeOverlay: !!nxt.e2eeOverlay,
+        isHorizon: false,
+        isMuted: false,
+      });
+    }
+
+    // 3. Classify all real unvisited cards in DATA.cards by true semantic proximity to anchor (strictly respecting Social Radius!)
+    const anchorTags = new Set(anchor.tags || base.tags || []);
+    const deepTw = flattenedTags(sp);
+    const seedSalt = String(anchor.baseId || anchor.title || "").length + depthLevel * 7;
+    const candidates = DATA.cards
+      .filter((c) => (!state.hideDemoCards || !isBuiltInDemoCard(c)) && c.id !== anchor.baseId && c.id !== base.id && !visitedInStack.has(c.id) && cardMatchesSocialRadius(c, sp, deepTw))
+      .map((c, ci) => {
+        const shared = (c.tags || []).filter((t) => anchorTags.has(t)).length;
+        const sameCl = c.cluster === anchor.cluster;
+        const isReplyToAnchor = !!(c.replyTo && c.replyTo.baseId === anchor.baseId);
+        const ev = scoreBaseCard(c, sp, false);
+        const jitter = (((ci + seedSalt) * 2654435761) >>> 0) / 4294967295 * 0.28;
+        return { c, shared, sameCl, isReplyToAnchor, score: ev.score, jitter };
+      });
+
+    // Core tier: real replies, same-cluster cards (at shallow depth), or strong tag overlap (>= 2 shared tags)
+    const coreCands = candidates
+      .filter((x) => x.isReplyToAnchor || x.shared >= 2 || (x.sameCl && depthLevel <= 2))
+      .sort((a, b) => (b.isReplyToAnchor ? 3 : 0) - (a.isReplyToAnchor ? 3 : 0) || (b.sameCl ? 1.5 : 0) - (a.sameCl ? 1.5 : 0) || b.shared - a.shared || b.score - a.score);
+    // Deeper dives naturally exhaust direct core matches faster so spatial thinning becomes genuinely palpable!
+    const coreCap = Math.max(0, 5 - Math.max(0, depthLevel - 1) * 2);
+    for (const { c, sameCl, isReplyToAnchor } of coreCands) {
+      if (coreItems.length >= coreCap && curatedAtZ && curatedAtZ.length) break;
+      if (!curatedAtZ && coreItems.length >= coreCap) break;
+      const d = depthLevel === 1 && sameCl && c.depthFloors && c.depthFloors["-1"] && c.depthFloors["-1"][0];
+      pushUnique(coreItems, {
+        baseId: c.id,
+        cid: c.cid || makeCid(c.id + c.title),
+        cluster: c.cluster,
+        color: c.color,
+        author: d ? d.author : c.author,
+        initials: d ? d.initials : c.initials,
+        meta: isReplyToAnchor ? "Direkte Antwort" : sameCl ? `${c.cluster} · nah` : `Überschneidung · ${c.cluster}`,
+        badge: isReplyToAnchor ? "Antwort" : d ? d.badge : sameCl ? `${c.cluster}` : `Nah · ${c.cluster}`,
+        badgeCls: d && d.e2eeOverlay ? "e2ee" : "deep",
+        title: d ? d.title : c.title,
+        body: d ? d.body : c.body,
+        artifact: d ? d.artifact : c.artifact,
+        tags: c.tags,
+        isDeep: true,
+        isCollage: !!c.isCollage && !d,
+        provenance: !d ? c.provenance || null : null,
+        visibility: c.visibility || "public",
+        e2eeOverlay: !!(d && d.e2eeOverlay),
+        isHorizon: false,
+        isMuted: false,
+      });
+    }
+
+    const pickedBaseIds = new Set([anchor.baseId, base.id, ...coreItems.map((x) => x.baseId)]);
+
+    // Near tier: real cards sharing 1 tag (adjacent thematic bridge)
+    const nearCands = candidates
+      .filter((x) => !pickedBaseIds.has(x.c.id) && (x.shared === 1 || x.sameCl))
+      .sort((a, b) => b.shared - a.shared || (b.score + b.jitter) - (a.score + a.jitter));
+    const nearCap = Math.max(1, 4 - Math.max(0, depthLevel - 2));
+    for (const { c } of nearCands.slice(0, nearCap)) {
+      pickedBaseIds.add(c.id);
+      const nativeSp = findNativeSpaceForCard(c, sp);
+      const isCross = nativeSp.id !== sp.id;
+      pushUnique(nearItems, {
+        baseId: c.id,
+        cid: c.cid || makeCid(c.id + c.title),
+        cluster: c.cluster,
+        color: c.color,
+        author: c.author,
+        initials: c.initials,
+        meta: isCross ? `Brücke → ${nativeSp.name}` : `Verwandter Ast · ${c.cluster}`,
+        badge: isCross ? `${nativeSp.name} · ${c.cluster}` : `Nachbar · ${c.cluster}`,
+        badgeCls: "",
+        title: c.title,
+        body: c.body,
+        artifact: c.artifact,
+        tags: c.tags,
+        isDeep: true,
+        e2eeOverlay: false,
+        isHorizon: true,
+        isMuted: false,
+      });
+    }
+
+    // Far tier: real cards thematically further away (0 shared tags / cross-topic horizon drift!)
+    const farCands = candidates
+      .filter((x) => !pickedBaseIds.has(x.c.id))
+      .sort((a, b) => (b.score * 0.4 + b.jitter) - (a.score * 0.4 + a.jitter));
+    const farCap = Math.min(5, 2 + depthLevel);
+    for (const { c } of farCands.slice(0, farCap)) {
+      const nativeSp = findNativeSpaceForCard(c, sp);
+      pushUnique(farItems, {
+        baseId: c.id,
+        cid: c.cid || makeCid(c.id + c.title),
+        cluster: c.cluster,
+        color: c.color,
+        author: c.author,
+        initials: c.initials,
+        meta: `Weiter draußen · ${nativeSp.name}`,
+        badge: `Fern · ${c.cluster}`,
+        badgeCls: "",
+        title: c.title,
+        body: c.body,
+        artifact: c.artifact,
+        tags: c.tags,
+        isDeep: true,
+        e2eeOverlay: false,
+        isHorizon: true,
+        isDistantDrift: true,
+        isMuted: false,
+      });
+    }
+
+    // Spatial Thinning Layout:
+    // As direct core items thin out / depth increases, more Zahnlücken open right near (0,0),
+    // pushing adjacent bridges into Ring 2 and distant horizon cards further outward into Ring 2–3!
+    const sparseFactor = Math.max(0, 3 - coreItems.length) + Math.max(0, depthLevel - 1);
+    const spiral = spiralCoords(48);
+    const outTiles = [];
+    const usedCoords = new Set(["0,0"]);
+    let cursor = 1;
+    const takeSlot = (skip = 0) => {
+      cursor += skip;
+      while (cursor < spiral.length && usedCoords.has(`${spiral[cursor].gx},${spiral[cursor].gy}`)) cursor++;
+      const slot = spiral[cursor] || { gx: cursor, gy: 0 };
+      cursor++;
+      usedCoords.add(`${slot.gx},${slot.gy}`);
+      return slot;
+    };
+
+    // (0, 0) Anchor card
+    outTiles.push({
+      ...anchorCardTile,
+      uid: `deep::${depthZ}::0::${anchorCardTile.baseId}`,
+      cid: anchorCardTile.cid || makeCid(anchorCardTile.baseId + anchorCardTile.title),
+      gx: 0,
+      gy: 0,
+    });
+
+    // Core items sit tightly around (0, 0)
+    coreItems.forEach((it, idx) => {
+      const slot = takeSlot(0);
+      outTiles.push({
+        ...it,
+        uid: `deep::${depthZ}::c${idx}::${it.baseId}`,
+        cid: it.cid || makeCid(it.baseId + it.title),
+        gx: slot.gx,
+        gy: slot.gy,
+      });
+    });
+
+    // Interactive Zahnlücken open progressively as direct matches thin out!
+    const gapCount = clamp(1 + sparseFactor, 1, 6);
+    const pInfo = extractKeyPassage(anchorCardTile);
+    for (let g = 0; g < gapCount; g++) {
+      // Spread inner gaps around Ring 1 / inner Ring 2 so emptiness feels organic & spatial
+      const slot = takeSlot(g > 0 && sparseFactor >= 3 ? 1 : 0);
+      outTiles.push({
+        uid: `deepgap::${depthZ}::${slot.gx},${slot.gy}`,
+        cid: `deepgap:${depthZ}:${slot.gx},${slot.gy}`,
+        gx: slot.gx,
+        gy: slot.gy,
+        gapKey: `${slot.gx},${slot.gy}`,
+        isToothGap: true,
+        isClearing: false,
+        isDeep: true,
+        cluster: anchorCardTile.cluster,
+        baseId: `deepgap::${depthZ}::${slot.gx},${slot.gy}`,
+        color: anchorCardTile.color,
+        title: `Lücke bei ${anchorCardTile.cluster}`,
+        tags: [...(anchorCardTile.tags || [])],
+        anchorCard: anchorCardTile,
+        passage: pInfo.passage,
+        blockIndex: pInfo.blockIndex,
+      });
+    }
+
+    // Near bridges sit outside the core + gaps (with subtle spacing when sparse)
+    const nearSkip = sparseFactor >= 3 ? 1 : 0;
+    nearItems.forEach((it, idx) => {
+      const slot = takeSlot(idx === 0 && sparseFactor >= 2 ? 1 : nearSkip);
+      outTiles.push({
+        ...it,
+        uid: `deep::${depthZ}::n${idx}::${it.baseId}`,
+        cid: it.cid || makeCid(it.baseId + it.title),
+        gx: slot.gx,
+        gy: slot.gy,
+      });
+    });
+
+    // Far horizon cards drift distinctly further outward into outer rings (separated by open space!)
+    const farLeadGap = clamp(1 + Math.floor(sparseFactor / 2), 1, 4);
+    farItems.forEach((it, idx) => {
+      const slot = takeSlot(idx === 0 ? farLeadGap : 1 + (sparseFactor >= 4 ? 1 : 0));
+      outTiles.push({
+        ...it,
+        uid: `deep::${depthZ}::f${idx}::${it.baseId}`,
+        cid: it.cid || makeCid(it.baseId + it.title),
+        gx: slot.gx,
+        gy: slot.gy,
+      });
+    });
+
+    return outTiles;
+  }
+
+  // ==================== KIESELSTEIN-SPUR, 0-CLICK GALERIE & LIVE ARCHIVE HARVESTING ====================
+  function isCardSeen(tile) {
+    if (!tile || tile.isClearing) return false;
+    return !!(state.seenByCid[tile.cid] || Object.values(state.seenByCid).some((v) => v.baseId === tile.baseId));
+  }
+
+  function findAlreadySeenRepostSource(tile) {
+    if (!tile || !tile.provenance || !tile.provenance.length || isCardSeen(tile)) return null;
+    for (const p of tile.provenance) {
+      if (state.seenByCid[p.originCid] || Object.values(state.seenByCid).some((v) => v.baseId === p.originBaseId)) {
+        return p.originAuthor || p.originCluster || "bekannte Quelle";
+      }
+    }
+    return null;
+  }
+
+  function recordVisit(tile) {
+    if (!tile || tile.isClearing) return;
+    const cid = tile.cid || makeCid((tile.baseId || tile.id) + tile.title);
+    const sp = activeSpace();
+    const crumbs = [sp.name, ...state.diveStack.map((d) => d.anchorTile.cluster)];
+    const prev = state.seenByCid[cid];
+    const entry = {
+      cid,
+      baseId: tile.baseId || tile.id,
+      title: tile.title,
+      author: tile.author,
+      cluster: tile.cluster,
+      color: tile.color || sp.color,
+      spaceId: sp.id,
+      seenAt: Date.now(),
+      count: (prev ? prev.count : 0) + 1,
+      path: crumbs.join(" › "),
+      tags: [...(tile.tags || [])],
+      archiveUrl: tile.archiveUrl || null,
+    };
+    state.seenByCid[cid] = entry;
+    ENG.saveTrailEntry(entry);
+    if (state.galleryDrawerOpen) renderGalleryDrawer();
+  }
+
+  function isCardSaved(tile) {
+    if (!tile || tile.isClearing) return false;
+    return !!state.savedByBaseId[tile.baseId || tile.id];
+  }
+
+  function toggleSaveGallery(tile) {
+    if (!tile || tile.isClearing) return;
+    const bid = tile.baseId || tile.id;
+    if (state.savedByBaseId[bid]) {
+      delete state.savedByBaseId[bid];
+      ENG.deleteGalleryItem(bid);
+      toast("Aus Galerie entfernt");
+    } else {
+      const sp = activeSpace();
+      const albumExtract = buildFeedExtract(sp, tile);
+      const rec = {
+        baseId: bid,
+        cid: tile.cid || makeCid(bid + tile.title),
+        title: tile.title,
+        author: tile.author,
+        cluster: tile.cluster,
+        color: tile.color || sp.color,
+        spaceId: sp.id,
+        savedAt: Date.now(),
+        tags: [...(tile.tags || [])],
+        artifact: tile.artifact || "",
+        archiveUrl: tile.archiveUrl || null,
+        feedExtract: albumExtract,
+      };
+      state.savedByBaseId[bid] = rec;
+      ENG.saveGalleryItem(rec);
+      toast(`Gemerkt inkl. Feed-Gewichten (Album): „${shortLabel(tile.title, 26)}“`);
+    }
+    updateGalleryBadge();
+    renderGrid();
+    if (state.galleryDrawerOpen) renderGalleryDrawer();
+    if (state.drawerOpen) renderRecipeDrawer();
+  }
+
+  function activeForgeStagedCount() {
+    if (!state.forgeDocs || !state.forgeDocs.length) return 0;
+    const doc = state.forgeDocs.find((d) => d.id === state.activeForgeId) || state.forgeDocs[0];
+    if (!doc || doc.publishedAt || doc.isStarter) return 0;
+    const firstTxtIdx = (doc.bricks || []).findIndex((b) => b.type === "text");
+    const stagedBricks = (doc.bricks || []).filter((b, i) => i !== firstTxtIdx).length;
+    return Math.max(stagedBricks, (doc.citations || []).length);
+  }
+
+  function updateGalleryBadge() {
+    const pill = $("#gallery-count");
+    const n = activeForgeStagedCount();
+    if (pill) {
+      pill.textContent = String(n);
+      pill.classList.toggle("hidden", n === 0);
+    }
+  }
+
+  function updateMoreMenuDot() {
+    const dot = $("#more-menu-dot");
+    if (!dot) return;
+    const active = !!state.kiosk.active;
+    dot.classList.toggle("hidden", !active);
+  }
+
+  function closeAllSideDrawers(except = null) {
+    if (state.moreMenuOpen) setMoreMenuOpen(false);
+    if (except !== "recipe" && state.drawerOpen) { state.drawerOpen = false; $("#recipe-drawer").classList.add("hidden"); }
+    if (except !== "gallery" && state.galleryDrawerOpen) { state.galleryDrawerOpen = false; $("#forge-overlay").classList.add("hidden"); }
+    if (except !== "archive" && state.archiveDrawerOpen) { state.archiveDrawerOpen = false; $("#archive-drawer").classList.add("hidden"); }
+    if (except !== "kiosk" && state.kioskDrawerOpen) { state.kioskDrawerOpen = false; $("#kiosk-drawer").classList.add("hidden"); }
+    if (except !== "sources" && state.sourcesDrawerOpen) { state.sourcesDrawerOpen = false; $("#sources-drawer")?.classList.add("hidden"); }
+    if (except !== "trace" && state.traceDrawerOpen) {
+      state.traceDrawerOpen = false;
+      const td = $("#trace-drawer");
+      if (td) td.classList.add("hidden");
+      const tb = $("#btn-trace-drawer");
+      if (tb) tb.classList.remove("is-active");
+    }
+  }
+
+  // ==================== LOCAL CUSTOM FONT UPLOADS (.woff2 / .ttf / .otf via FontFace + IndexedDB) ====================
+  const SAFE_FONT_FAM_RE = /^feed-font-[a-z0-9_-]{4,24}$/i;
+
+  async function registerFontBuffer(family, buf) {
+    if (!SAFE_FONT_FAM_RE.test(family) || !buf) return false;
+    if (state.loadedFontFamilies.has(family)) return true;
+    if (typeof FontFace === "undefined" || !document.fonts) return false;
+    try {
+      const face = new FontFace(family, buf);
+      await face.load();
+      document.fonts.add(face);
+      state.loadedFontFamilies.add(family);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function hydrateCustomFontEntry(entry) {
+    if (!entry || !entry.cid || !entry.family) return false;
+    if (state.loadedFontFamilies.has(entry.family)) return true;
+    const buf = await ENG.getBlobBuffer(entry.cid);
+    if (!buf) return false;
+    return await registerFontBuffer(entry.family, buf);
+  }
+
+  async function uploadCustomFontFile(file) {
+    if (!file) return null;
+    const buf = await file.arrayBuffer();
+    const cid = makeCid("font:" + file.name + file.size + Date.now() + Math.random());
+    const safeHash = cid.replace(/[^a-z0-9]/gi, "").slice(-10);
+    const family = `feed-font-${safeHash}`;
+    const ok = await registerFontBuffer(family, buf);
+    if (!ok) {
+      toast("Schriftart konnte nicht geladen werden (bitte .woff2, .ttf oder .otf wählen)");
+      return null;
+    }
+    await ENG.putBlob(cid, file, { name: file.name, type: file.type || "font/woff2" });
+    const label = shortLabel(file.name.replace(/\.[^.]+$/, ""), 18) || "Eigene Schrift";
+    const entry = { cid, family, label };
+    state.customFonts = [entry, ...state.customFonts.filter((f) => f.cid !== cid)].slice(0, 16);
+    persistCustomFonts();
+    return entry;
+  }
+
+  // ==================== PLAYLISTS & AUTO-KIOSK TOUR ENGINE ====================
+  // ==================== CULTURAL CURATORS & RECIPE-SNAPSHOT DRY/WET BLENDING ====================
+  function normalizeCuratorKey(author) {
+    return String(author || "")
+      .split("·")[0]
+      .replace(/\(Collage\)/i, "")
+      .trim()
+      .slice(0, 28);
+  }
+
+  function isFollowingCurator(author, sp = activeSpace()) {
+    const key = normalizeCuratorKey(author);
+    return !!(key && sp && sp.curators && Object.prototype.hasOwnProperty.call(sp.curators, key));
+  }
+
+  function toggleFollowCurator(author, sp = activeSpace()) {
+    const key = normalizeCuratorKey(author);
+    if (!key) return;
+    sp.curators ||= {};
+    if (Object.prototype.hasOwnProperty.call(sp.curators, key)) {
+      delete sp.curators[key];
+      toast(`Curator „${key}“ aus „${sp.name}“ entfernt`);
+    } else {
+      sp.curators[key] = 1.0;
+      toast(`Curator „${key}“ (+1.0) in „${sp.name}“ abonniert — Reaktionen & Posts rücken nach vorn!`);
+    }
+    renderGrid();
+    if (state.drawerOpen) renderRecipeDrawer();
+  }
+
+  function round2(n) {
+    return Math.round(Number(n || 0) * 100) / 100;
+  }
+
+  function spaceToConfig(sp) {
+    const effTags = {};
+    for (const [k, v] of Object.entries(flattenedTags(sp))) {
+      const rv = round2(clamp(v, -1.5, 1.5));
+      if (Math.abs(rv) >= 0.01) effTags[k] = rv;
+    }
+    return {
+      name: sp.name || "Feed",
+      color: sp.color || "#368470",
+      mode: sp.mode === "fixed" ? "fixed" : "adaptive",
+      freshness: round2(clamp(Number(sp.freshness ?? 0.5), 0, 1)),
+      substancePref: round2(clamp(Number(sp.substancePref ?? 0), -1, 1)),
+      formatFilter: normalizeFormatFilter(sp.formatFilter),
+      curators: Object.fromEntries(
+        Object.entries(sp.curators || {}).map(([k, v]) => [k, round2(clamp(v, -1.5, 2.0))])
+      ),
+      sources: [...(sp.sources || [])],
+      tags: effTags,
+      roomStyle: sp.roomStyle ? { ...sp.roomStyle } : null,
+    };
+  }
+
+  function getBaselineConfig(mode = "baseline") {
+    if (mode === "active") return spaceToConfig(activeSpace());
+    if (state.feedBaseline && state.feedBaseline.tags) return state.feedBaseline;
+    const defSp = DATA.defaultSpaces[0];
+    const baseTags = {};
+    for (const g of defSp.tagGroups || []) {
+      for (const [k, v] of Object.entries(g.tags || {})) baseTags[k] = round2(v);
+    }
+    return {
+      isDefault: true,
+      name: `Standard (${defSp.name})`,
+      color: defSp.color || "#368470",
+      mode: defSp.mode || "adaptive",
+      freshness: round2(defSp.freshness ?? 0.5),
+      substancePref: round2(defSp.substancePref ?? 0),
+      formatFilter: normalizeFormatFilter(defSp.formatFilter),
+      curators: { ...(defSp.curators || {}) },
+      sources: [...(defSp.sources || [])],
+      tags: baseTags,
+      roomStyle: defSp.roomStyle ? { ...defSp.roomStyle } : null,
+    };
+  }
+
+  function setActiveSpaceAsBaseline() {
+    const sp = activeSpace();
+    const cfg = spaceToConfig(sp);
+    cfg.name = `Basis (${shortLabel(sp.name, 18)})`;
+    cfg.savedAt = Date.now();
+    state.feedBaseline = cfg;
+    persistFeedBaseline();
+    if (state.deltaCompare.extractId && state.deltaCompare.baseMode === "baseline") {
+      syncDeltaSelectionDefaults();
+    }
+    if (state.drawerOpen) renderRecipeDrawer();
+    toast(`„${sp.name}“ als deine persönliche Basis-Config gespeichert`);
+  }
+
+  function buildFeedExtract(sp = activeSpace(), anchorTile = null, customName = null) {
+    const cfg = spaceToConfig(sp);
+    const mergedTags = { ...(cfg.tags || {}) };
+    if (anchorTile && Array.isArray(anchorTile.tags)) {
+      for (const rawTg of anchorTile.tags) {
+        const tg = String(rawTg || "").toLowerCase().replace(/^#/, "").trim();
+        if (!tg) continue;
+        // Include the card's own signature tags so saving a card captures BOTH the whole Feed AND the card's pull!
+        if (!Object.prototype.hasOwnProperty.call(mergedTags, tg) || mergedTags[tg] < 0.5) {
+          mergedTags[tg] = round2(Math.max(Number(mergedTags[tg] || 0), 0.55));
+        }
+      }
+    }
+    const pins = activePins(sp);
+    const trailParts = [sp.name, ...state.diveStack.map((d) => d.anchorTile.cluster)];
+    if (pins.length) trailParts.push(`${pins.length} Pin${pins.length > 1 ? "s" : ""}`);
+    const fmtSum = formatFilterSummary(sp);
+    if (fmtSum) trailParts.push(fmtSum);
+    const topTagNames = Object.entries(mergedTags)
+      .filter(([, w]) => w > 0.2)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([k]) => `#${k}`);
+    const defaultLabel = anchorTile
+      ? `Album: ${shortLabel(anchorTile.title, 26)}`
+      : `Extrakt: ${shortLabel(sp.name, 18)}${topTagNames.length ? ` (${topTagNames.slice(0, 2).join(" ")})` : ""}`;
+
+    return {
+      id: `snap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+      name: customName || defaultLabel,
+      color: (anchorTile && anchorTile.color) || cfg.color,
+      originTrail: trailParts.join(" · "),
+      mode: cfg.mode,
+      tags: mergedTags,
+      curators: cfg.curators,
+      freshness: cfg.freshness,
+      substancePref: cfg.substancePref,
+      formatFilter: cfg.formatFilter,
+      sources: cfg.sources,
+      roomStyle: cfg.roomStyle,
+      anchorCard: anchorTile
+        ? {
+            baseId: anchorTile.baseId || anchorTile.id,
+            title: anchorTile.title,
+            author: anchorTile.author,
+            cluster: anchorTile.cluster,
+            tags: [...(anchorTile.tags || [])],
+          }
+        : null,
+      savedAt: Date.now(),
+    };
+  }
+
+  function captureRecipeSnapshot(customName = null, anchorTile = null, openCompare = false) {
+    const snap = buildFeedExtract(activeSpace(), anchorTile, customName);
+    state.recipeSnapshots.unshift(snap);
+    state.recipeSnapshots = state.recipeSnapshots.slice(0, 24);
+    persistRecipeSnapshots();
+    if (openCompare) {
+      openDeltaCompare(snap.id, true);
+    } else if (state.drawerOpen) {
+      renderRecipeDrawer();
+    }
+    toast(`Feed-Extrakt „${shortLabel(snap.name, 30)}“ gesichert!`);
+    return snap;
+  }
+
+  function synthesizeFallbackExtractFromSaved(rec) {
+    const full = DATA.cards.find((c) => c.id === rec.baseId);
+    const sp = state.spaces.find((s) => s.id === rec.spaceId) || activeSpace();
+    const baseCfg = spaceToConfig(sp);
+    const tags = { ...(baseCfg.tags || {}) };
+    for (const tg of rec.tags || (full && full.tags) || []) {
+      const k = String(tg || "").toLowerCase().replace(/^#/, "").trim();
+      if (k) tags[k] = round2(Math.max(Number(tags[k] || 0), 0.6));
+    }
+    const sources = [...baseCfg.sources];
+    if (full && full.pool && DATA.pools[full.pool] && !sources.includes(full.pool)) sources.push(full.pool);
+    return {
+      id: `album::${rec.baseId}`,
+      kind: "album",
+      baseId: rec.baseId,
+      name: `Album: ${shortLabel(rec.title, 28)}`,
+      color: rec.color || baseCfg.color,
+      originTrail: `${sp.name} · ${rec.cluster || "Gemerkt"}`,
+      mode: baseCfg.mode,
+      tags,
+      curators: baseCfg.curators,
+      freshness: baseCfg.freshness,
+      substancePref: baseCfg.substancePref,
+      formatFilter: baseCfg.formatFilter,
+      sources,
+      roomStyle: baseCfg.roomStyle,
+      anchorCard: { baseId: rec.baseId, title: rec.title, author: rec.author, cluster: rec.cluster, tags: rec.tags || [] },
+      savedAt: rec.savedAt || Date.now(),
+    };
+  }
+
+  function listAllExtracts() {
+    const out = [];
+    const seen = new Set();
+    for (const sn of state.recipeSnapshots || []) {
+      seen.add(sn.id);
+      out.push({ ...sn, kind: sn.anchorCard ? "album" : "extract" });
+    }
+    for (const rec of Object.values(state.savedByBaseId || {})) {
+      const albumId = `album::${rec.baseId}`;
+      if (seen.has(albumId)) continue;
+      const ex = rec.feedExtract
+        ? {
+            ...rec.feedExtract,
+            id: albumId,
+            kind: "album",
+            baseId: rec.baseId,
+            name: `Album: ${shortLabel(rec.title, 28)}`,
+            savedAt: rec.savedAt || rec.feedExtract.savedAt || Date.now(),
+          }
+        : synthesizeFallbackExtractFromSaved(rec);
+      out.push(ex);
+    }
+    return out.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+  }
+
+  function findExtractById(id) {
+    return listAllExtracts().find((x) => x.id === id) || null;
+  }
+
+  function formatStateOf(ff, fid) {
+    const n = normalizeFormatFilter(ff);
+    if (n.include.includes(fid)) return "include";
+    if (n.exclude.includes(fid)) return "exclude";
+    return "neutral";
+  }
+
+  function fmtFormatStateLabel(st) {
+    return st === "include" ? "Fokus" : st === "exclude" ? "Ausgeblendet" : "Neutral";
+  }
+
+  function computeFeedDelta(baseCfg, targetCfg) {
+    const items = [];
+    const bTags = baseCfg.tags || {};
+    const tTags = targetCfg.tags || {};
+    const tagKeys = Array.from(new Set([...Object.keys(bTags), ...Object.keys(tTags)]));
+    const tagItems = [];
+    for (const k of tagKeys) {
+      const bv = round2(bTags[k] || 0);
+      const tv = round2(tTags[k] || 0);
+      const diff = round2(tv - bv);
+      if (Math.abs(diff) < 0.05) continue;
+      const isNew = Math.abs(bv) < 0.01 && Math.abs(tv) >= 0.05;
+      const isRem = Math.abs(tv) < 0.01 && Math.abs(bv) >= 0.05;
+      tagItems.push({
+        key: `tag:${k}`,
+        kind: "tag",
+        tag: k,
+        label: `#${k}`,
+        baseVal: bv,
+        targetVal: tv,
+        delta: diff,
+        isPositive: diff > 0,
+        valsText: `${fmtW(bv)} → ${fmtW(tv)}`,
+        badgeText: isNew ? `NEU ${fmtW(tv)}` : isRem ? "ENTFERNT" : `Δ ${fmtW(diff)}`,
+        badgeCls: diff > 0 ? "is-up" : "is-down",
+      });
+    }
+    tagItems.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+    items.push(...tagItems);
+
+    const bSub = round2(baseCfg.substancePref ?? 0);
+    const tSub = round2(targetCfg.substancePref ?? 0);
+    if (Math.abs(tSub - bSub) >= 0.05) {
+      const diff = round2(tSub - bSub);
+      items.push({
+        key: "meta:substance",
+        kind: "substance",
+        label: "Substanz-Fokus",
+        baseVal: bSub,
+        targetVal: tSub,
+        delta: diff,
+        isPositive: diff > 0,
+        valsText: `${fmtSubstancePref(bSub)} → ${fmtSubstancePref(tSub)}`,
+        badgeText: `Δ ${fmtW(diff)}`,
+        badgeCls: diff > 0 ? "is-up" : "is-down",
+      });
+    }
+
+    const bFresh = round2(baseCfg.freshness ?? 0.5);
+    const tFresh = round2(targetCfg.freshness ?? 0.5);
+    if (Math.abs(tFresh - bFresh) >= 0.05) {
+      const diffPct = Math.round((tFresh - bFresh) * 100);
+      items.push({
+        key: "meta:freshness",
+        kind: "freshness",
+        label: "Live-Aktualität",
+        baseVal: bFresh,
+        targetVal: tFresh,
+        delta: round2(tFresh - bFresh),
+        isPositive: diffPct > 0,
+        valsText: `${Math.round(bFresh * 100)} % → ${Math.round(tFresh * 100)} %`,
+        badgeText: `Δ ${diffPct > 0 ? "+" : ""}${diffPct} %`,
+        badgeCls: diffPct > 0 ? "is-up" : "is-down",
+      });
+    }
+
+    for (const f of FORMAT_DEFS) {
+      const bs = formatStateOf(baseCfg.formatFilter, f.id);
+      const ts = formatStateOf(targetCfg.formatFilter, f.id);
+      if (bs !== ts) {
+        items.push({
+          key: `fmt:${f.id}`,
+          kind: "format",
+          formatId: f.id,
+          label: `Format: ${f.label}`,
+          baseState: bs,
+          targetState: ts,
+          isPositive: ts === "include",
+          valsText: `${fmtFormatStateLabel(bs)} → ${fmtFormatStateLabel(ts)}`,
+          badgeText: ts === "include" ? "+ Fokus" : ts === "exclude" ? "− Aus" : "Reset",
+          badgeCls: ts === "include" ? "is-up" : ts === "exclude" ? "is-down" : "is-shift",
+        });
+      }
+    }
+
+    const bCur = baseCfg.curators || {};
+    const tCur = targetCfg.curators || {};
+    for (const ck of Array.from(new Set([...Object.keys(bCur), ...Object.keys(tCur)]))) {
+      const bv = round2(bCur[ck] || 0);
+      const tv = round2(tCur[ck] || 0);
+      if (Math.abs(tv - bv) < 0.05) continue;
+      const diff = round2(tv - bv);
+      items.push({
+        key: `cur:${ck}`,
+        kind: "curator",
+        curator: ck,
+        label: `Curator @${ck}`,
+        baseVal: bv,
+        targetVal: tv,
+        delta: diff,
+        isPositive: diff > 0,
+        valsText: `${fmtW(bv)} → ${fmtW(tv)}`,
+        badgeText: bv === 0 ? `NEU ${fmtW(tv)}` : `Δ ${fmtW(diff)}`,
+        badgeCls: diff > 0 ? "is-up" : "is-down",
+      });
+    }
+
+    const bSrc = new Set(baseCfg.sources || []);
+    const tSrc = new Set(targetCfg.sources || []);
+    for (const p of Object.values(DATA.pools)) {
+      const hasB = bSrc.has(p.id);
+      const hasT = tSrc.has(p.id);
+      if (hasB !== hasT) {
+        items.push({
+          key: `src:${p.id}`,
+          kind: "source",
+          poolId: p.id,
+          label: `Pool: ${p.label}`,
+          baseOn: hasB,
+          targetOn: hasT,
+          isPositive: hasT,
+          valsText: hasT ? "Aus → Aktiv" : "Aktiv → Aus",
+          badgeText: hasT ? "+ Aktiv" : "− Aus",
+          badgeCls: hasT ? "is-up" : "is-down",
+        });
+      }
+    }
+
+    const bMode = baseCfg.mode === "fixed" ? "fixed" : "adaptive";
+    const tMode = targetCfg.mode === "fixed" ? "fixed" : "adaptive";
+    if (bMode !== tMode) {
+      items.push({
+        key: "meta:mode",
+        kind: "mode",
+        label: "Feed-Modus",
+        baseVal: bMode,
+        targetVal: tMode,
+        isPositive: true,
+        valsText: `${bMode === "fixed" ? "Fix" : "Adaptiv"} → ${tMode === "fixed" ? "Fix" : "Adaptiv"}`,
+        badgeText: tMode === "fixed" ? "Fix" : "Adaptiv",
+        badgeCls: "is-shift",
+      });
+    }
+
+    const bRs = baseCfg.roomStyle || { bg: "", pattern: "none" };
+    const tRs = targetCfg.roomStyle || { bg: "", pattern: "none" };
+    if ((bRs.bg || "") !== (tRs.bg || "") || (bRs.pattern || "none") !== (tRs.pattern || "none")) {
+      items.push({
+        key: "meta:roomStyle",
+        kind: "roomStyle",
+        label: "Raum-Atmosphäre",
+        baseVal: bRs,
+        targetVal: tRs,
+        isPositive: true,
+        valsText: `${bRs.pattern || "glatt"} → ${tRs.pattern || "glatt"}${tRs.bg ? ` (${tRs.bg})` : ""}`,
+        badgeText: "Stil",
+        badgeCls: "is-shift",
+      });
+    }
+
+    return items;
+  }
+
+  function synthesizeConfigFromDelta(baseCfg, targetCfg, selectedKeys) {
+    const out = {
+      name: targetCfg.name || "Neues Preset",
+      color: targetCfg.color || baseCfg.color || "#368470",
+      mode: baseCfg.mode === "fixed" ? "fixed" : "adaptive",
+      freshness: round2(baseCfg.freshness ?? 0.5),
+      substancePref: round2(baseCfg.substancePref ?? 0),
+      formatFilter: normalizeFormatFilter(baseCfg.formatFilter),
+      curators: { ...(baseCfg.curators || {}) },
+      sources: [...(baseCfg.sources || [])],
+      tags: { ...(baseCfg.tags || {}) },
+      roomStyle: baseCfg.roomStyle ? { ...baseCfg.roomStyle } : null,
+    };
+    const deltas = computeFeedDelta(baseCfg, targetCfg);
+    for (const d of deltas) {
+      if (!selectedKeys.has(d.key)) continue;
+      if (d.kind === "tag") {
+        if (Math.abs(d.targetVal) < 0.01) delete out.tags[d.tag];
+        else out.tags[d.tag] = d.targetVal;
+      } else if (d.kind === "substance") {
+        out.substancePref = d.targetVal;
+      } else if (d.kind === "freshness") {
+        out.freshness = d.targetVal;
+      } else if (d.kind === "format") {
+        out.formatFilter.include = out.formatFilter.include.filter((x) => x !== d.formatId);
+        out.formatFilter.exclude = out.formatFilter.exclude.filter((x) => x !== d.formatId);
+        if (d.targetState === "include") out.formatFilter.include.push(d.formatId);
+        if (d.targetState === "exclude") out.formatFilter.exclude.push(d.formatId);
+      } else if (d.kind === "curator") {
+        if (Math.abs(d.targetVal) < 0.01) delete out.curators[d.curator];
+        else out.curators[d.curator] = d.targetVal;
+      } else if (d.kind === "source") {
+        if (d.targetOn && !out.sources.includes(d.poolId)) out.sources.push(d.poolId);
+        if (!d.targetOn) out.sources = out.sources.filter((x) => x !== d.poolId);
+      } else if (d.kind === "mode") {
+        out.mode = d.targetVal;
+      } else if (d.kind === "roomStyle") {
+        out.roomStyle = d.targetVal ? { ...d.targetVal } : null;
+      }
+    }
+    if (!out.sources.length) out.sources = [...(baseCfg.sources || ["werkstatt"])];
+    return out;
+  }
+
+  function syncDeltaSelectionDefaults() {
+    const ex = findExtractById(state.deltaCompare.extractId);
+    if (!ex) return;
+    const baseCfg = getBaselineConfig(state.deltaCompare.baseMode);
+    const deltas = computeFeedDelta(baseCfg, ex);
+    state.deltaCompare.selectedKeys = new Set(deltas.map((d) => d.key));
+  }
+
+  function openDeltaCompare(extractId, openDrawer = true) {
+    const ex = findExtractById(extractId);
+    if (!ex) {
+      toast("Kein Feed-Extrakt für diese Karte gefunden");
+      return;
+    }
+    state.drawerTab = "extracts";
+    state.deltaCompare.extractId = ex.id;
+    const clean = ex.name.replace(/^(Album|Extrakt|Sweetspot):\s*/i, "").trim();
+    state.deltaCompare.presetName = shortLabel(clean || "Mein Preset", 26);
+    syncDeltaSelectionDefaults();
+    if (openDrawer) setDrawerOpen(true);
+    else if (state.drawerOpen) renderRecipeDrawer();
+  }
+
+  function applyConfigToActiveSpace(cfg, presetId = null, toastLabel = "") {
+    if (!cfg) return;
+    const sp = activeSpace();
+    const cleanTags = {};
+    for (const [k, v] of Object.entries(cfg.tags || {})) {
+      const rv = round2(clamp(v, -1.5, 1.5));
+      if (Math.abs(rv) >= 0.01) cleanTags[k] = rv;
+    }
+    sp.tagGroups = [{ name: toastLabel ? `Preset: ${shortLabel(toastLabel, 20)}` : "Fokus", tags: cleanTags }];
+    sp.freshness = round2(clamp(Number(cfg.freshness ?? 0.5), 0, 1));
+    sp.substancePref = round2(clamp(Number(cfg.substancePref ?? 0), -1, 1));
+    sp.formatFilter = normalizeFormatFilter(cfg.formatFilter);
+    sp.curators = { ...(cfg.curators || {}) };
+    sp.mode = cfg.mode === "fixed" ? "fixed" : "adaptive";
+    if (Array.isArray(cfg.sources) && cfg.sources.length) sp.sources = [...cfg.sources];
+    if (cfg.roomStyle !== undefined) {
+      sp.roomStyle = cfg.roomStyle ? { ...cfg.roomStyle } : null;
+      persistRoomStyles();
+    }
+    state.adaptiveDelta[sp.id] = {};
+    state.activePresetId = presetId;
+    renderGrid();
+    if (state.drawerOpen) renderRecipeDrawer();
+    toast(toastLabel ? `Preset „${shortLabel(toastLabel, 26)}“ auf „${sp.name}“ angewendet` : `Feed-Stand angewendet`);
+  }
+
+  function pourDeltaIntoPreset(applyNow = true) {
+    const ex = findExtractById(state.deltaCompare.extractId);
+    if (!ex) return;
+    const baseCfg = getBaselineConfig(state.deltaCompare.baseMode);
+    const synthesized = synthesizeConfigFromDelta(baseCfg, ex, state.deltaCompare.selectedKeys);
+    const inp = $("#delta-preset-name");
+    const rawName = (inp ? inp.value : state.deltaCompare.presetName || "").trim();
+    const presetName = shortLabel(rawName || ex.name.replace(/^(Album|Extrakt|Sweetspot):\s*/i, ""), 30) || "Neues Preset";
+    const preset = {
+      ...synthesized,
+      id: `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+      name: presetName,
+      createdAt: Date.now(),
+    };
+    state.feedPresets.unshift(preset);
+    state.feedPresets = state.feedPresets.slice(0, 24);
+    persistFeedPresets();
+    if (applyNow) {
+      applyConfigToActiveSpace(preset, preset.id, preset.name);
+      toast(`Preset „${preset.name}“ gegossen & aktiviert!`);
+    } else {
+      if (state.drawerOpen) renderRecipeDrawer();
+      toast(`Preset „${preset.name}“ gegossen — oben jederzeit per 1 Klick wählbar`);
+    }
+    return preset;
+  }
+
+  function applyDeltaDirectlyToActiveSpace() {
+    const ex = findExtractById(state.deltaCompare.extractId);
+    if (!ex) return;
+    const baseCfg = getBaselineConfig(state.deltaCompare.baseMode);
+    const synthesized = synthesizeConfigFromDelta(baseCfg, ex, state.deltaCompare.selectedKeys);
+    applyConfigToActiveSpace(synthesized, null, `Δ ${ex.name.replace(/^(Album|Extrakt|Sweetspot):\s*/i, "")}`);
+  }
+
+  function blendSnapshotIntoActiveSpace(snapId, alpha = 0.25) {
+    const snap = findExtractById(snapId);
+    if (!snap) return;
+    const sp = activeSpace();
+    const curFlat = flattenedTags(sp);
+    const snapTags = snap.tags || {};
+    const allKeys = new Set([...Object.keys(curFlat), ...Object.keys(snapTags)]);
+    const existingKeys = new Set((sp.tagGroups || []).flatMap((g) => Object.keys(g.tags || {})));
+
+    // Blend existing tags in-place across groups
+    for (const g of sp.tagGroups || []) {
+      for (const k of Object.keys(g.tags || {})) {
+        const curW = Number(g.tags[k] || 0);
+        const targetW = Number(snapTags[k] ?? 0);
+        g.tags[k] = Math.round(clamp(curW * (1 - alpha) + targetW * alpha, -1.5, 1.5) * 20) / 20;
+      }
+    }
+    // Add newly introduced snapshot tags proportionally in a dedicated blended group!
+    const newlyAdded = {};
+    for (const k of allKeys) {
+      if (!existingKeys.has(k) && Math.abs(Number(snapTags[k] || 0)) > 0.05) {
+        const blended = Math.round(clamp(Number(snapTags[k]) * alpha, -1.5, 1.5) * 20) / 20;
+        if (Math.abs(blended) >= 0.05) newlyAdded[k] = blended;
+      }
+    }
+    if (Object.keys(newlyAdded).length) {
+      const grpName = `Eingemischt (${Math.round(alpha * 100)} %)`;
+      let grp = (sp.tagGroups || []).find((g) => g.name === grpName);
+      if (!grp) {
+        grp = { name: grpName, tags: {} };
+        sp.tagGroups.push(grp);
+      }
+      Object.assign(grp.tags, newlyAdded);
+    }
+
+    // Dry/Wet interpolate freshness, substancePref & curators!
+    sp.freshness = Math.round(clamp(Number(sp.freshness ?? 0.5) * (1 - alpha) + Number(snap.freshness ?? 0.5) * alpha, 0, 1) * 20) / 20;
+    sp.substancePref = Math.round(clamp(Number(sp.substancePref ?? 0) * (1 - alpha) + Number(snap.substancePref ?? 0) * alpha, -1, 1) * 10) / 10;
+    sp.curators ||= {};
+    for (const [ck, cw] of Object.entries(snap.curators || {})) {
+      const curC = Number(sp.curators[ck] || 0);
+      sp.curators[ck] = Math.round(clamp(curC * (1 - alpha) + Number(cw) * alpha, -1.5, 2.0) * 20) / 20;
+    }
+    for (const src of snap.sources || []) {
+      if (DATA.pools[src] && !(sp.sources || []).includes(src)) sp.sources.push(src);
+    }
+
+    state.activePresetId = null;
+    renderGrid();
+    if (state.drawerOpen) renderRecipeDrawer();
+    toast(`${Math.round(alpha * 100)} % von „${shortLabel(snap.name, 26)}“ in „${sp.name}“ eingemischt!`);
+  }
+
+  function spawnSpaceFromConfig(cfg, fallbackName = "Neuer Feed") {
+    if (!cfg) return;
+    const newSp = {
+      id: `sp-${Date.now().toString(36)}`,
+      name: shortLabel((cfg.name || fallbackName).replace(/^(Album|Extrakt|Sweetspot):\s*/i, ""), 28),
+      color: cfg.color || "#368470",
+      roomStyle: cfg.roomStyle ? { ...cfg.roomStyle } : null,
+      mode: cfg.mode === "fixed" ? "fixed" : "adaptive",
+      freshness: Number(cfg.freshness ?? 0.5),
+      substancePref: Number(cfg.substancePref ?? 0),
+      formatFilter: normalizeFormatFilter(cfg.formatFilter),
+      curators: { ...(cfg.curators || {}) },
+      sources: cfg.sources && cfg.sources.length ? [...cfg.sources] : ["werkstatt"],
+      tagGroups: [{ name: "Feed-Kern", tags: { ...(cfg.tags || {}) } }],
+    };
+    state.spaces.push(newSp);
+    state.activeSpaceId = newSp.id;
+    state.activePresetId = null;
+    state.diveStack = [];
+    state.floorZ = 0;
+    state.target.x = state.cam.x = 0;
+    state.target.y = state.cam.y = 0;
+    renderGrid("up");
+    if (state.drawerOpen) renderRecipeDrawer();
+    toast(`Neuer Feed-Tab „${newSp.name}“ erstellt!`);
+  }
+
+  function spawnSpaceFromSnapshot(snapId) {
+    spawnSpaceFromConfig(findExtractById(snapId));
+  }
+
+  function activePlaylist() {
+    if (!state.playlists.length) state.playlists = defaultStarterPlaylists();
+    return state.playlists.find((p) => p.id === state.activePlaylistId) || state.playlists[0];
+  }
+
+  function isCardInActivePlaylist(baseId) {
+    const pl = activePlaylist();
+    return !!(pl && (pl.items || []).includes(baseId));
+  }
+
+  function toggleCardInActivePlaylist(baseId) {
+    if (!baseId) return;
+    const pl = activePlaylist();
+    pl.items ||= [];
+    const idx = pl.items.indexOf(baseId);
+    const card = DATA.cards.find((c) => c.id === baseId);
+    if (idx >= 0) {
+      pl.items.splice(idx, 1);
+      toast(`Aus Playlist „${pl.name}“ entfernt`);
+    } else {
+      pl.items.push(baseId);
+      toast(`„${shortLabel((card && card.title) || baseId, 26)}“ zu „${pl.name}“ hinzugefügt`);
+    }
+    persistPlaylists();
+    if (state.kioskDrawerOpen) renderKioskDrawer();
+  }
+
+  function setKioskDrawerOpen(open) {
+    state.kioskDrawerOpen = open;
+    if (open) closeAllSideDrawers("kiosk");
+    $("#kiosk-drawer").classList.toggle("hidden", !open);
+    if (open) renderKioskDrawer();
+  }
+
+  function renderKioskDrawer() {
+    const sp = activeSpace();
+    const visibleCnt = state.currentTiles.filter((t) => !t.isClearing && !t.isToothGap).length;
+    const fmt = formatFilterSummary(sp);
+    $("#kd-space-summary").textContent = `${sp.name} · ${visibleCnt} Karten${fmt ? ` (${fmt})` : ""}`;
+
+    const pl = activePlaylist();
+    state.activePlaylistId = pl.id;
+    $("#pl-select").innerHTML = state.playlists
+      .map((p) => `<option value="${esc(p.id)}" ${p.id === pl.id ? "selected" : ""}>${esc(shortLabel(p.name, 26))} (${(p.items || []).length})</option>`)
+      .join("");
+    $("#pl-name-inp").value = pl.name || "";
+    $("#pl-item-count").textContent = String((pl.items || []).length);
+    $("#btn-pl-delete").disabled = state.playlists.length <= 1;
+
+    const host = $("#pl-items");
+    if (!(pl.items || []).length) {
+      host.innerHTML = `<div class="cd-empty">Noch keine Stationen — klicke oben auf <strong>+ Karte aus Mitte</strong> oder im Karten-Reader auf <strong>+ Playlist</strong>.</div>`;
+      return;
+    }
+    host.innerHTML = pl.items
+      .map((bid, i) => {
+        const c = DATA.cards.find((x) => x.id === bid);
+        const title = c ? c.title : bid;
+        const sub = c ? `${c.author} · ${c.cluster}` : "Lokal";
+        const col = c ? c.color : sp.color;
+        const isNow = state.kiosk.active && state.kiosk.activeBaseId === bid;
+        return `
+        <div class="pl-stop-row ${isNow ? "is-now" : ""}" style="--sc:${esc(col)}">
+          <span class="mono sm muted">${i + 1}.</span>
+          <div class="pl-stop-meta">
+            <div class="pl-stop-title">${esc(shortLabel(title, 42))}</div>
+            <div class="mono sm muted">${esc(sub)}</div>
+          </div>
+          <div style="display:flex;gap:3px;flex-shrink:0;">
+            <button type="button" class="cm-fmt-btn" data-pl-go="${esc(bid)}" title="Zu dieser Station fliegen">Hin</button>
+            <button type="button" class="cm-fmt-btn" data-pl-mv="${i}:-1" ${i === 0 ? "disabled" : ""}>↑</button>
+            <button type="button" class="cm-fmt-btn" data-pl-mv="${i}:1" ${i === pl.items.length - 1 ? "disabled" : ""}>↓</button>
+            <button type="button" class="ts-del" data-pl-rm="${i}" title="Entfernen">×</button>
+          </div>
+        </div>`;
+      })
+      .join("");
+  }
+
+  function updateKioskDockUi() {
+    const k = state.kiosk;
+    const dock = $("#kiosk-dock");
+    if (!dock) return;
+    dock.classList.toggle("hidden", !k.active);
+    const topBtn = $("#btn-kiosk-drawer");
+    if (topBtn) topBtn.classList.toggle("primary", k.active);
+    updateMoreMenuDot();
+    if (!k.active) return;
+
+    const cur = k.stops[k.idx];
+    const card = cur ? DATA.cards.find((c) => c.id === cur.baseId) : null;
+    const lbl = card ? shortLabel(card.author || card.title, 20) : "Station";
+    $("#kd-dot").classList.toggle("paused", k.paused);
+    $("#kd-status").textContent = k.paused
+      ? `Pausiert (du steuerst) · ${k.idx + 1}/${k.stops.length} · ${lbl}`
+      : `Kiosk · ${k.idx + 1}/${k.stops.length} · ${lbl}`;
+    $("#btn-kd-playpause").textContent = k.paused ? "Weiter" : "Pause";
+    $("#btn-kd-audio").classList.toggle("is-active", k.autoAudio);
+    $$("#kd-speed-switch .seg-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.kdSec) === k.secPerStop));
+    if (k.paused) $("#kd-prog-fill").style.width = "0%";
+  }
+
+  function highlightKioskActiveTile() {
+    const bid = state.kiosk.active ? state.kiosk.activeBaseId : null;
+    $$("#grid-tiles .tile").forEach((el) => {
+      el.classList.toggle("is-kiosk-active", !!(bid && el.dataset.baseId === bid));
+    });
+  }
+
+  function gotoKioskStop(index) {
+    const k = state.kiosk;
+    if (!k.active || !k.stops.length) return;
+    k.idx = ((index % k.stops.length) + k.stops.length) % k.stops.length;
+    const stop = k.stops[k.idx];
+    k.activeBaseId = stop.baseId;
+    k.stopStartedAt = Date.now();
+    ENG.stopAudio();
+
+    const card = DATA.cards.find((c) => c.id === stop.baseId);
+    const spNow = activeSpace();
+    if (stop.spaceId && stop.spaceId !== spNow.id && state.spaces.some((s) => s.id === stop.spaceId)) {
+      state.activeSpaceId = stop.spaceId;
+    } else if (card && !(spNow.sources || []).includes(card.pool)) {
+      const targetSp = findNativeSpaceForCard(card, spNow);
+      if (targetSp && targetSp.id !== spNow.id) state.activeSpaceId = targetSp.id;
+    }
+    state.diveStack = [];
+    state.floorZ = 0;
+    state.inlineForgeOpen = false;
+    renderGrid();
+
+    const landed = state.currentTiles.find((t) => t.baseId === stop.baseId);
+    if (landed) {
+      state.target.x = landed.wx;
+      state.target.y = landed.wy;
+      state.targetZoom = 1.0;
+      state.vel.x = state.vel.y = 0;
+      if (k.autoAudio && !k.paused && Array.isArray(landed.blocks)) {
+        const audioBlk = landed.blocks.find((b) => b.type === "audio");
+        if (audioBlk) ENG.togglePlayAudio(`kiosk::${landed.uid}`, audioBlk);
+      }
+    }
+    highlightKioskActiveTile();
+    updateKioskDockUi();
+    if (state.kioskDrawerOpen) renderKioskDrawer();
+  }
+
+  function scheduleKioskTicker() {
+    clearInterval(state.kiosk.timerId);
+    state.kiosk.timerId = setInterval(() => {
+      const k = state.kiosk;
+      if (!k.active || k.paused) return;
+      const elapsed = Date.now() - k.stopStartedAt;
+      const dur = k.secPerStop * 1000;
+      const pct = clamp((elapsed / dur) * 100, 0, 100);
+      const fill = $("#kd-prog-fill");
+      if (fill) fill.style.width = `${pct.toFixed(1)}%`;
+      if (elapsed >= dur) {
+        gotoKioskStop(k.idx + 1);
+      }
+    }, 120);
+  }
+
+  function startKiosk(mode = "space") {
+    const sp = activeSpace();
+    let stops = [];
+    if (mode === "playlist") {
+      const pl = activePlaylist();
+      stops = (pl.items || [])
+        .map((bid) => {
+          const c = DATA.cards.find((x) => x.id === bid);
+          if (!c) return null;
+          const nativeSp = findNativeSpaceForCard(c, sp);
+          return { baseId: c.id, spaceId: nativeSp.id };
+        })
+        .filter(Boolean);
+    } else {
+      stops = state.currentTiles
+        .filter((t) => !t.isClearing && !t.isToothGap)
+        .map((t) => ({ baseId: t.baseId, spaceId: sp.id }));
+    }
+    if (!stops.length) {
+      toast(mode === "playlist" ? "Diese Playlist hat noch keine Stationen" : "Keine sichtbaren Karten für den Kiosk (Filter prüfen)");
+      return;
+    }
+    setKioskDrawerOpen(false);
+    state.kiosk.active = true;
+    state.kiosk.paused = false;
+    state.kiosk.mode = mode;
+    state.kiosk.stops = stops;
+    state.kiosk.idx = 0;
+    gotoKioskStop(0);
+    scheduleKioskTicker();
+    toast(mode === "playlist" ? `Playlist „${activePlaylist().name}“ im Kiosk gestartet` : `Kiosk-Modus für „${sp.name}“ gestartet`);
+  }
+
+  function pauseKiosk(byUser = false) {
+    if (!state.kiosk.active || state.kiosk.paused) return;
+    state.kiosk.paused = true;
+    ENG.stopAudio();
+    updateKioskDockUi();
+    if (byUser) toast("Kiosk pausiert — du steuerst das Brett");
+  }
+
+  function resumeKiosk() {
+    if (!state.kiosk.active) return;
+    state.kiosk.paused = false;
+    state.kiosk.stopStartedAt = Date.now();
+    gotoKioskStop(state.kiosk.idx);
+    scheduleKioskTicker();
+  }
+
+  function stopKiosk() {
+    clearInterval(state.kiosk.timerId);
+    state.kiosk.timerId = null;
+    state.kiosk.active = false;
+    state.kiosk.paused = false;
+    state.kiosk.activeBaseId = null;
+    ENG.stopAudio();
+    highlightKioskActiveTile();
+    updateKioskDockUi();
+    if (state.kioskDrawerOpen) renderKioskDrawer();
+  }
+
+  const BASE_CLEAN_STYLE = {
+    bg: "#fbf8f1",
+    ink: "#1c2421",
+    accent: "#368470",
+    pattern: "none",
+    border: "clean",
+    font: "editorial",
+    width: "magazine",
+    stamp: "",
+    stampTilt: "flat",
+    stampAngle: 0,
+    tileMode: "card",
+    fontSize: 15,
+    lineHeight: 1.55,
+    tracking: 0,
+    pad: 24,
+    radius: 14,
+    borderWidth: null,
+    shadowX: null,
+    shadowY: null,
+    customCss: "",
+    bgImageBlobCid: null,
+    bgImageUrl: "",
+    bgImageFit: "cover", // "cover" | "repeat" | "contain"
+    bgImageDim: 38, // 0..85 % overlay veil (0 = full blazing raw poster/legend!)
+    customFontCid: null,
+    customFontFamily: "",
+    customFontLabel: "",
+  };
+
+  function resolveBgImageUrl(st) {
+    if (!st) return "";
+    if (st.bgImageBlobCid && state.blobUrls[st.bgImageBlobCid]) return state.blobUrls[st.bgImageBlobCid];
+    const u = String(st.bgImageUrl || "").trim();
+    if (/^(https?:\/\/|blob:)/i.test(u)) return u;
+    return "";
+  }
+
+  function bgImageCls(st) {
+    const u = resolveBgImageUrl(st);
+    if (!u) return "";
+    const fit = ["cover", "repeat", "contain"].includes(st.bgImageFit) ? st.bgImageFit : "cover";
+    return `has-bg-image bgfit-${fit}`;
+  }
+
+  function bgImageCssVars(st) {
+    const u = resolveBgImageUrl(st);
+    if (!u) return "";
+    const safeU = u.replace(/'/g, "%27").replace(/"/g, "%22");
+    const dim = clamp(Number(st.bgImageDim ?? 38), 0, 85);
+    return `--cs-bg-img:url('${safeU}');--cs-bg-dim:${dim}%`;
+  }
+
+  async function hydrateBlobCid(cid) {
+    if (!cid || state.blobUrls[cid]) return false;
+    const url = await ENG.getBlobUrl(cid);
+    if (url) {
+      state.blobUrls[cid] = url;
+      return true;
+    }
+    return false;
+  }
+
+  const SAFE_CSS_PROP_RE = /^(background|background-color|background-image|background-size|background-position|color|border|border-[a-z-]+|outline|outline-[a-z-]+|box-shadow|text-shadow|letter-spacing|word-spacing|text-transform|text-decoration|text-align|font-size|font-weight|font-style|font-family|line-height|writing-mode|clip-path|filter|backdrop-filter|transform|opacity|mix-blend-mode|padding|padding-[a-z-]+|margin|margin-[a-z-]+|gap|border-radius|max-width|aspect-ratio|object-fit)$/;
+  const UNSAFE_CSS_VAL_RE = /(url\s*\(|@import|expression\s*\(|javascript:|behavior:|binding:|data:|<|>|\\)/i;
+
+  function sanitizeSafeCss(raw) {
+    if (!raw || typeof raw !== "string") return "";
+    const out = [];
+    for (const part of raw.slice(0, 600).split(";")) {
+      const idx = part.indexOf(":");
+      if (idx <= 0) continue;
+      const prop = part.slice(0, idx).trim().toLowerCase();
+      const val = part.slice(idx + 1).trim();
+      if (!val || !SAFE_CSS_PROP_RE.test(prop) || UNSAFE_CSS_VAL_RE.test(val)) continue;
+      out.push(`${prop}:${val}`);
+    }
+    return out.join(";");
+  }
+
+  function buildSheetInlineStyle(st) {
+    const parts = [
+      `--cs-bg:${st.bg}`,
+      `--cs-ink:${st.ink}`,
+      `--cs-accent:${st.accent}`,
+      `font-size:${clamp(Number(st.fontSize || 15), 12, 22)}px`,
+      `line-height:${clamp(Number(st.lineHeight || 1.55), 1.15, 2.0)}`,
+      `letter-spacing:${clamp(Number(st.tracking || 0), -0.04, 0.16)}em`,
+      `padding:${clamp(Number(st.pad ?? 24), 10, 44)}px`,
+      `border-radius:${clamp(Number(st.radius ?? 14), 0, 28)}px`,
+    ];
+    if (st.borderWidth !== null && st.borderWidth !== undefined && st.borderWidth !== "") {
+      parts.push(`border-width:${clamp(Number(st.borderWidth), 0, 6)}px`);
+    }
+    if (
+      (st.shadowX !== null && st.shadowX !== undefined && Number(st.shadowX) !== 0) ||
+      (st.shadowY !== null && st.shadowY !== undefined && Number(st.shadowY) !== 0)
+    ) {
+      parts.push(`box-shadow:${clamp(Number(st.shadowX || 0), -12, 14)}px ${clamp(Number(st.shadowY || 0), -12, 14)}px 0 ${st.accent}`);
+    }
+    const bgV = bgImageCssVars(st);
+    if (bgV) parts.push(bgV);
+    if (st.customFontFamily && SAFE_FONT_FAM_RE.test(st.customFontFamily)) {
+      parts.push(`font-family:'${st.customFontFamily}', var(--sans)`);
+    }
+    const safe = sanitizeSafeCss(st.customCss);
+    if (safe) parts.push(safe);
+    return parts.join(";");
+  }
+
+  function buildTileCustomCssVars(cs) {
+    const parts = [
+      `--cs-bg:${cs.bg}`,
+      `--cs-ink:${cs.ink}`,
+      `--cs-accent:${cs.accent}`,
+    ];
+    if (cs.radius !== null && cs.radius !== undefined && cs.tileMode !== "mosaic") {
+      parts.push(`border-radius:${clamp(Number(cs.radius), 0, 28)}px`);
+    }
+    if (cs.tracking) parts.push(`letter-spacing:${clamp(Number(cs.tracking), -0.04, 0.16)}em`);
+    if (cs.customFontFamily && SAFE_FONT_FAM_RE.test(cs.customFontFamily)) {
+      parts.push(`font-family:'${cs.customFontFamily}', var(--sans)`);
+    }
+    const bgV = bgImageCssVars(cs);
+    if (bgV) parts.push(bgV);
+    const safe = sanitizeSafeCss(cs.customCss);
+    if (safe) parts.push(safe);
+    return parts.join(";") + ";";
+  }
+
+  function buildBlockCadRender(b) {
+    const cad = b && b.cad && typeof b.cad === "object" ? b.cad : null;
+    if (!cad) return { hasCad: false, cls: "", style: "" };
+    const cls = [];
+    const parts = [];
+    if (cad.bg && /^#[0-9a-f]{6}$/i.test(cad.bg)) {
+      cls.push("has-custom-style");
+      parts.push(`--cs-bg:${cad.bg}`);
+      parts.push(`background-color:${cad.bg}`);
+    }
+    if (cad.ink && /^#[0-9a-f]{6}$/i.test(cad.ink)) {
+      parts.push(`--cs-ink:${cad.ink}`);
+      parts.push(`color:${cad.ink}`);
+    }
+    if (cad.accent && /^#[0-9a-f]{6}$/i.test(cad.accent)) {
+      parts.push(`--cs-accent:${cad.accent}`);
+    }
+    if (cad.pattern && cad.pattern !== "none") cls.push(`pat-${cad.pattern}`);
+    if (typeof cad.pad === "number") parts.push(`padding:${clamp(cad.pad, 0, 36)}px`);
+    if (typeof cad.radius === "number") parts.push(`border-radius:${clamp(cad.radius, 0, 28)}px`);
+    if (typeof cad.borderW === "number") {
+      parts.push(`border:${clamp(cad.borderW, 0, 6)}px solid ${cad.accent || "var(--border-strong)"}`);
+    }
+    if (typeof cad.rotate === "number" && Math.abs(cad.rotate) > 0.05) {
+      parts.push(`transform:rotate(${clamp(cad.rotate, -4.5, 4.5)}deg)`);
+    }
+    if (typeof cad.opacity === "number" && cad.opacity < 100) {
+      parts.push(`opacity:${(clamp(cad.opacity, 30, 100) / 100).toFixed(2)}`);
+    }
+    if (cad.align && ["left", "center", "right"].includes(cad.align)) {
+      parts.push(`text-align:${cad.align}`);
+    }
+    const safe = sanitizeSafeCss(cad.customCss);
+    if (safe) parts.push(safe);
+    const hasCad = parts.length > 0 || cls.length > 0;
+    if (hasCad) cls.push("has-block-cad");
+    return { hasCad, cls: cls.join(" "), style: parts.join(";") };
+  }
+
+  function hslToHex(h, s, l) {
+    s /= 100;
+    l /= 100;
+    const k = (n) => (n + h / 30) % 12;
+    const a = s * Math.min(l, 1 - l);
+    const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+    return "#" + [f(0), f(8), f(4)].map((x) => Math.round(255 * x).toString(16).padStart(2, "0")).join("");
+  }
+
+  function generateRandomFreeStyle() {
+    const dark = Math.random() < 0.5;
+    const h = Math.floor(Math.random() * 360);
+    const bg = hslToHex(h, dark ? 22 + Math.random() * 24 : 24 + Math.random() * 30, dark ? 9 + Math.random() * 10 : 88 + Math.random() * 8);
+    const ink = dark ? hslToHex((h + 25) % 360, 28, 92) : hslToHex((h + 180) % 360, 20, 12);
+    const accent = hslToHex((h + 110 + Math.random() * 120) % 360, 62 + Math.random() * 25, dark ? 64 : 44);
+    const pats = ["none", "grain", "halftone", "grid", "stripes", "crt"];
+    const bdrs = ["clean", "zine", "double", "dashed", "bleed"];
+    const fonts = ["editorial", "modern", "mono", "poster"];
+    const modes = ["card", "poster", "mosaic"];
+    return {
+      bg,
+      ink,
+      accent,
+      pattern: pats[Math.floor(Math.random() * pats.length)],
+      border: bdrs[Math.floor(Math.random() * bdrs.length)],
+      font: fonts[Math.floor(Math.random() * fonts.length)],
+      tileMode: modes[Math.floor(Math.random() * modes.length)],
+      stampTilt: Math.random() < 0.5 ? "tilt" : "flat",
+    };
+  }
+
+  function saveStyleToDrawer(label, styleObj) {
+    const clean = normalizeCardStyle(styleObj);
+    const name = shortLabel(String(label || clean.stamp || `Stil ${state.savedStyles.length + 1}`).trim() || "Mein Stil", 20);
+    const id = `st-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`;
+    state.savedStyles.unshift({ id, label: name, style: clean });
+    state.savedStyles = state.savedStyles.slice(0, 12);
+    persistSavedStyles();
+  }
+
+  function isDarkHex(hex) {
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || "").trim());
+    if (!m) return false;
+    const [r, g, b] = [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)];
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 132;
+  }
+
+  function normalizeCardStyle(st) {
+    const raw = st && typeof st === "object" ? st : {};
+    const validHex = (v, fb) => (/^#[0-9a-f]{6}$/i.test(String(v || "").trim()) ? String(v).trim() : fb);
+    const stampTilt = raw.stampTilt === "tilt" ? "tilt" : "flat";
+    const stampAngle =
+      typeof raw.stampAngle === "number" ? clamp(raw.stampAngle, -18, 18) : stampTilt === "tilt" ? -4 : 0;
+    return {
+      bg: validHex(raw.bg, BASE_CLEAN_STYLE.bg),
+      ink: validHex(raw.ink, BASE_CLEAN_STYLE.ink),
+      accent: validHex(raw.accent, BASE_CLEAN_STYLE.accent),
+      pattern: ["none", "grain", "halftone", "grid", "stripes", "crt"].includes(raw.pattern) ? raw.pattern : BASE_CLEAN_STYLE.pattern,
+      border: ["clean", "zine", "double", "dashed", "bleed"].includes(raw.border) ? raw.border : BASE_CLEAN_STYLE.border,
+      font: ["editorial", "modern", "mono", "poster"].includes(raw.font) ? raw.font : BASE_CLEAN_STYLE.font,
+      width: ["focus", "magazine", "wide"].includes(raw.width) ? raw.width : "magazine",
+      stamp: typeof raw.stamp === "string" ? raw.stamp.slice(0, 24) : "",
+      stampTilt,
+      stampAngle,
+      tileMode: ["card", "poster", "mosaic"].includes(raw.tileMode) ? raw.tileMode : BASE_CLEAN_STYLE.tileMode,
+      fontSize: typeof raw.fontSize === "number" ? clamp(raw.fontSize, 12, 22) : 15,
+      lineHeight: typeof raw.lineHeight === "number" ? clamp(raw.lineHeight, 1.15, 2.0) : 1.55,
+      tracking: typeof raw.tracking === "number" ? clamp(raw.tracking, -0.04, 0.16) : 0,
+      pad: typeof raw.pad === "number" ? clamp(raw.pad, 10, 44) : 24,
+      radius: typeof raw.radius === "number" ? clamp(raw.radius, 0, 28) : 14,
+      borderWidth: typeof raw.borderWidth === "number" ? clamp(raw.borderWidth, 0, 6) : null,
+      shadowX: typeof raw.shadowX === "number" ? clamp(raw.shadowX, -12, 14) : null,
+      shadowY: typeof raw.shadowY === "number" ? clamp(raw.shadowY, -12, 14) : null,
+      customCss: typeof raw.customCss === "string" ? raw.customCss.slice(0, 600) : "",
+      bgImageBlobCid: typeof raw.bgImageBlobCid === "string" && raw.bgImageBlobCid ? raw.bgImageBlobCid : null,
+      bgImageUrl: typeof raw.bgImageUrl === "string" ? raw.bgImageUrl.slice(0, 400) : "",
+      bgImageFit: ["cover", "repeat", "contain"].includes(raw.bgImageFit) ? raw.bgImageFit : "cover",
+      bgImageDim: typeof raw.bgImageDim === "number" ? clamp(raw.bgImageDim, 0, 85) : 38,
+      customFontCid: typeof raw.customFontCid === "string" && raw.customFontCid ? raw.customFontCid : null,
+      customFontFamily: typeof raw.customFontFamily === "string" && SAFE_FONT_FAM_RE.test(raw.customFontFamily) ? raw.customFontFamily : "",
+      customFontLabel: typeof raw.customFontLabel === "string" ? raw.customFontLabel.slice(0, 24) : "",
+    };
+  }
+
+  function applyRoomStyle(sp) {
+    const vp = $("#grid-viewport");
+    if (!vp) return;
+    vp.classList.remove("has-room-style", "has-room-bg-img", "roomfit-repeat", "pat-none", "pat-grain", "pat-halftone", "pat-grid", "pat-stripes", "pat-crt");
+    const rs = sp && sp.roomStyle;
+    const roomImg = rs && rs.bgImageBlobCid && state.blobUrls[rs.bgImageBlobCid];
+    if (!rs || (!rs.bg && (!rs.pattern || rs.pattern === "none") && !roomImg)) {
+      vp.style.removeProperty("--room-bg");
+      vp.style.removeProperty("--room-bg-img");
+      vp.style.removeProperty("--cs-ink");
+      vp.style.removeProperty("--cs-accent");
+      return;
+    }
+    vp.classList.add("has-room-style");
+    if (rs.bg) {
+      vp.style.setProperty("--room-bg", rs.bg);
+      vp.style.setProperty("--cs-ink", isDarkHex(rs.bg) ? "#f2f0eb" : "#1a1f1d");
+    } else {
+      vp.style.removeProperty("--room-bg");
+      vp.style.removeProperty("--cs-ink");
+    }
+    vp.style.setProperty("--cs-accent", sp.color || "#368470");
+    if (roomImg) {
+      vp.classList.add("has-room-bg-img");
+      if (rs.bgImageFit === "repeat") vp.classList.add("roomfit-repeat");
+      vp.style.setProperty("--room-bg-img", `url("${roomImg.replace(/"/g, "%22")}")`);
+    } else {
+      vp.style.removeProperty("--room-bg-img");
+      if (rs.pattern && rs.pattern !== "none") vp.classList.add(`pat-${rs.pattern}`);
+    }
+  }
+
+  function defaultStarterForgeDoc() {
+    return {
+      id: "forge-starter-1",
+      title: "Release-Breakdown: Cover-Design, Workflow & Song vom Kollegen",
+      subtitle: "Wie wir das Grafikdesign zum neuen Analog-Release gebaut haben — vom ersten Bleistift-Raster bis zum fertigen Cover, direkt mit dem Song im Ohr.",
+      tags: ["design", "audio", "handwerk", "dsp"],
+      visibility: "local",
+      style: {
+        bg: "#f5f0e1",
+        ink: "#151515",
+        accent: "#c84b31",
+        pattern: "grain",
+        border: "zine",
+        font: "editorial",
+        width: "magazine",
+        stamp: "RISO #04",
+        stampTilt: "tilt",
+        tileMode: "poster",
+      },
+      seeding: true,
+      seedCount: 1,
+      bricks: [
+        {
+          type: "audio",
+          label: "Release-Track vom Kollegen (Tarek · ZDF Analog Master)",
+          durationSec: 36,
+          startSec: 8,
+          endSec: 22,
+          synthPreset: "zdf",
+          originBaseId: "wk-zdf-rust",
+          originAuthor: "Tarek",
+          originCid: makeCid("wk-zdf-rustZero-Delay Feedback Filter in 90 Zeilen Rust — ohne Zipper-Noise"),
+        },
+        {
+          type: "gallery",
+          layout: "strip", // "strip" | "grid" | "large"
+          items: [
+            { svgScene: "sketch", caption: "01 Bleistift-Skizze & Proportionen" },
+            { svgScene: "grid-typo", caption: "02 Raster-System & Farbfelder" },
+            { svgScene: "riso-proof", caption: "03 Risograph-Überdruck Test" },
+            { svgScene: "final-cover", caption: "04 Finales Release-Cover (300 dpi)" },
+          ],
+        },
+        {
+          type: "quote",
+          span: "half",
+          text: "Has anyone solved the 1-sample feedback delay in 4-pole ladders without running at 8x oversampling?",
+          originBaseId: "wk-forum-2007",
+          originAuthor: "mystran · music-dsp (2007)",
+          originCid: makeCid("wk-forum-2007Re: Cheap non-linear zero-delay ladder filter (music-dsp Archiv 2007)"),
+          originColor: "#967448",
+          note: "Markierter Ausschnitt aus dem 2007er Foren-Thread",
+        },
+        {
+          type: "steps",
+          span: "half",
+          heading: "Prozess & Workflow-Schritte",
+          steps: [
+            "Gemeinsame Hörsession auf Tareks rohem Analog-Master — Stimmung direkt als Farbzirkel notiert [1].",
+            "Geometrisches Raster im 12-Spalten-System aufgebaut und auf 4 Risograph-Farben reduziert.",
+            "Alle 4 Prozess-Frames liegen lokal auf unserer Platte (blake3-Chunks) — sobald der Post poppt, seedet der Schwarm automatisch mit.",
+          ],
+          tools: ["Blender 5.3", "darktable", "Scribus", "Ardour"],
+        },
+        {
+          type: "text",
+          heading: "Warum wir es wieder als eigenen Blog bauen",
+          text: "Statt 10 Bilder totkomprimiert in einen Werbe-Carousel zu werfen, bleibt hier **jedes Bild verlustfrei**, der Song vom Kollegen [1] läuft direkt mit und jedes Zitat [2] führt per Klick exakt zurück an die markierte Stelle im Original-Post.",
+        },
+      ],
+      citations: [
+        {
+          baseId: "wk-zdf-rust",
+          cid: makeCid("wk-zdf-rustZero-Delay Feedback Filter in 90 Zeilen Rust — ohne Zipper-Noise"),
+          author: "Tarek",
+          title: "Zero-Delay Feedback Filter in 90 Zeilen Rust — ohne Zipper-Noise",
+          cluster: "Audio & DSP",
+          color: "#3d6b7d",
+          url: "",
+          note: "Release-Audio & Sounddesign",
+          visibility: "public",
+        },
+        {
+          baseId: "wk-forum-2007",
+          cid: makeCid("wk-forum-2007Re: Cheap non-linear zero-delay ladder filter (music-dsp Archiv 2007)"),
+          author: "mystran · music-dsp (2007)",
+          title: "Re: Cheap non-linear zero-delay ladder filter (music-dsp Archiv 2007)",
+          cluster: "Audio & DSP",
+          color: "#967448",
+          url: "",
+          note: "Markiertes Live-Zitat (Thread #4821)",
+          visibility: "public",
+        },
+      ],
+      updatedAt: Date.now(),
+    };
+  }
+
+  function normalizeForgeDoc(doc) {
+    if (!doc) return defaultStarterForgeDoc();
+    doc.style = normalizeCardStyle(doc.style);
+    if (typeof doc.seeding !== "boolean") doc.seeding = true;
+    if (typeof doc.seedCount !== "number") doc.seedCount = 1;
+    // Migrate legacy sections[] docs seamlessly into canonical bricks[]
+    if (!Array.isArray(doc.bricks)) {
+      doc.bricks = (doc.sections || [{ heading: "Einleitung", body: "" }]).map((s) => ({
+        type: "text",
+        heading: s.heading || "",
+        text: s.body || "",
+      }));
+    }
+    if (!doc.bricks.length) doc.bricks.push({ type: "text", heading: "", text: "" });
+    doc.citations ||= [];
+    return doc;
+  }
+
+  function ensureForgeDocs() {
+    if (!state.forgeDocs.length) {
+      const starter = defaultStarterForgeDoc();
+      starter.isStarter = true;
+      state.forgeDocs = [starter];
+    }
+    if (!state.activeForgeId || !state.forgeDocs.some((d) => d.id === state.activeForgeId)) {
+      state.activeForgeId = state.forgeDocs[0].id;
+    }
+    const found = state.forgeDocs.find((d) => d.id === state.activeForgeId) || state.forgeDocs[0];
+    return normalizeForgeDoc(found);
+  }
+
+  // Ensures a clean, unpublished working Forge draft when silently staging passages (prevents eternal Clip Graveyard!)
+  function ensureWorkingForgeDraft() {
+    const cur = ensureForgeDocs();
+    if (!cur.publishedAt && !cur.isStarter) return cur;
+    const sp = activeSpace();
+    const fresh = normalizeForgeDoc({
+      id: `forge-${Date.now().toString(36)}`,
+      title: "",
+      subtitle: "",
+      tags: Object.keys(flattenedTags(sp)).slice(0, 2),
+      visibility: "local",
+      style: forgeStyleFromActiveDisplayLens(sp.color),
+      seeding: true,
+      seedCount: 1,
+      bricks: [{ type: "text", heading: "", text: "" }],
+      citations: [],
+      updatedAt: Date.now(),
+    });
+    state.forgeDocs.unshift(fresh);
+    state.activeForgeId = fresh.id;
+    ENG.saveForgeDoc(fresh);
+    return fresh;
+  }
+
+  // ==================== PULL-BASED DISCUSSION & INTERACTION TRACE ("DEINE SPUR") ====================
+  function getCardTraceSummary(baseId) {
+    const replies = DATA.cards.filter((x) => x.replyTo && x.replyTo.baseId === baseId);
+    const myReplies = replies.filter((r) => r.isUserLocal);
+    const curDoc = state.forgeDocs.find((d) => d.id === state.activeForgeId);
+    const inForgeDraft = !!(
+      curDoc &&
+      !curDoc.publishedAt &&
+      !curDoc.isStarter &&
+      ((curDoc.citations || []).some((c) => c.baseId === baseId) ||
+        (curDoc.bricks || []).some((b) => b.originBaseId === baseId))
+    );
+    const isSaved = !!state.savedByBaseId[baseId];
+    const isPinned = Object.values(state.pinsBySpace).some((arr) => (arr || []).some((p) => p.baseId === baseId));
+    const seenRec = Object.values(state.seenByCid).find((s) => s.baseId === baseId) || null;
+    return {
+      replies,
+      myReplies,
+      totalReplies: replies.length,
+      otherRepliesCount: replies.length - myReplies.length,
+      inForgeDraft,
+      isSaved,
+      isPinned,
+      seenRec,
+    };
+  }
+
+  function collectTraceThreads() {
+    const byAnchor = new Map();
+    for (const c of DATA.cards) {
+      if (!c.replyTo || !c.replyTo.baseId) continue;
+      const aid = c.replyTo.baseId;
+      if (!byAnchor.has(aid)) byAnchor.set(aid, []);
+      byAnchor.get(aid).push(c);
+    }
+    const threads = [];
+    for (const [aid, replies] of byAnchor.entries()) {
+      const anchor = DATA.cards.find((x) => x.id === aid);
+      if (!anchor) continue;
+      const myReplies = replies.filter((r) => r.isUserLocal);
+      const sorted = [...replies].sort((a, b) => (a.minutesAgo || 0) - (b.minutesAgo || 0));
+      threads.push({
+        anchor,
+        replies: sorted,
+        myReplies,
+        hasUserReply: myReplies.length > 0,
+        latest: sorted[0] || null,
+      });
+    }
+    // User's own discussions first, then active discussions on the board!
+    return threads.sort((a, b) => Number(b.hasUserReply) - Number(a.hasUserReply) || b.replies.length - a.replies.length);
+  }
+
+  function updateTraceBadge() {
+    const pill = $("#trace-count");
+    if (!pill) return;
+    const threads = collectTraceThreads();
+    const myDiscCount = threads.filter((t) => t.hasUserReply).length;
+    const pendingCare = allCareRepairs().filter((x) => !x.rep.accepted).length;
+    const total = (myDiscCount || threads.length) + pendingCare;
+    pill.textContent = String(total);
+    pill.classList.toggle("hidden", total === 0);
+  }
+
+  function setTraceDrawerOpen(open) {
+    state.traceDrawerOpen = open;
+    if (open) closeAllSideDrawers("trace");
+    const td = $("#trace-drawer");
+    if (td) td.classList.toggle("hidden", !open);
+    const tb = $("#btn-trace-drawer");
+    if (tb) tb.classList.toggle("is-active", open);
+    if (open) renderTraceDrawer();
+  }
+
+  function renderTraceDrawer() {
+    const listEl = $("#td-list");
+    if (!listEl) return;
+    $$("#td-tabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.tdTab === state.traceTab));
+
+    const careList = allCareRepairs();
+    const openCareCount = careList.filter((x) => x.rep.incoming && !x.rep.accepted).length;
+    const carePill = $("#td-care-count");
+    if (carePill) {
+      carePill.textContent = String(careList.length);
+      carePill.classList.toggle("hidden", !careList.length);
+    }
+
+    if (state.traceTab === "care") {
+      if (!careList.length) {
+        listEl.innerHTML = `<div class="cd-empty">Noch keine Link-Pflege — öffne eine Karte mit defektem Quellen-Link und reiche eine <strong>Link-Reparatur</strong> ein.</div>`;
+        return;
+      }
+      listEl.innerHTML = careList
+        .map(({ baseId, card, rep }) => {
+          const linkObj = getCardOutgoingLinks(card).find((l) => l.id === rep.linkId);
+          return `
+          <div class="trace-card is-care-card" style="--tc:${esc(card.color || "#368470")}">
+            <div class="trace-card-head">
+              <span class="trace-card-title">${esc(shortLabel(card.title, 40))}</span>
+              <span class="t-trace-chip ${rep.accepted ? "is-friend-deg" : "is-comment"}">${rep.accepted ? "Übernommen ✓" : rep.incoming ? "Neue Pflege" : "Eingereicht"}</span>
+            </div>
+            <div class="trace-card-meta">${esc(rep.by)} hat einen Link repariert${linkObj ? ` · ${esc(shortLabel(linkObj.label, 30))}` : ""}</div>
+            ${rep.note ? `<div class="trace-reply-snip"><strong>${esc(rep.by)}:</strong> ${esc(rep.note)}</div>` : ""}
+            <div class="care-url-line">
+              <a href="${esc(rep.newUrl)}" target="_blank" rel="noopener noreferrer" class="mono sm" style="color:var(--accent);word-break:break-all;">↗ ${esc(rep.newUrl)}</a>
+            </div>
+            <div class="trace-card-foot" style="flex-wrap:wrap;gap:5px;">
+              ${
+                !rep.accepted
+                  ? `<button type="button" class="btn primary sm" data-care-accept="${esc(baseId)}::${esc(rep.id)}">Reparatur übernehmen</button>`
+                  : `<span class="mono sm" style="color:#2f7d65;">Aktiv als Mirror</span>`
+              }
+              <button type="button" class="btn sm ${rep.connected ? "ghost" : ""}" data-care-connect="${esc(baseId)}::${esc(rep.id)}">${rep.connected ? `Mit ${esc(rep.by)} verknüpft ✓` : `Bedanken & Austauschen`}</button>
+              <button type="button" class="btn ghost sm" data-td-open="${esc(baseId)}">Karte öffnen</button>
+            </div>
+          </div>`;
+        })
+        .join("");
+      return;
+    }
+
+    if (state.traceTab === "discussions") {
+      const threads = collectTraceThreads();
+      if (!threads.length) {
+        listEl.innerHTML = `<div class="cd-empty">Noch keine Diskussionen — öffne eine Karte, markiere eine Stelle und klicke <strong>Antworten</strong>.</div>`;
+        return;
+      }
+      listEl.innerHTML = threads
+        .map((th) => {
+          const mine = th.myReplies[0];
+          const latestOther = th.replies.find((r) => !r.isUserLocal);
+          return `
+          <div class="trace-card" style="--tc:${esc(th.anchor.color || "#368470")}">
+            <div class="trace-card-head">
+              <span class="trace-card-title">${esc(shortLabel(th.anchor.title, 40))}</span>
+              <span class="t-trace-chip ${th.hasUserReply ? "is-comment" : ""}">${th.hasUserReply ? "Du dabei" : "Thread"} · ${th.replies.length}</span>
+            </div>
+            <div class="trace-card-meta">${esc(th.anchor.author)} · ${esc(th.anchor.cluster)}</div>
+            ${mine ? `<div class="trace-reply-snip"><strong>Du:</strong> ${esc(shortLabel(mine.body, 110))}</div>` : ""}
+            ${latestOther ? `<div class="trace-reply-snip"><strong>${esc(shortLabel(latestOther.author, 18))}:</strong> ${esc(shortLabel(latestOther.body, 110))}</div>` : ""}
+            <div class="trace-card-foot">
+              <span class="mono sm muted">${th.replies.length} Antwort${th.replies.length === 1 ? "" : "en"} im Thread</span>
+              <button type="button" class="btn sm" data-td-open="${esc(th.anchor.id)}">Im Labyrinth öffnen</button>
+            </div>
+          </div>`;
+        })
+        .join("");
+      return;
+    }
+
+    if (state.traceTab === "interacted") {
+      const seenIds = new Set();
+      const entries = [];
+      const addCard = (baseId, badge, cls = "") => {
+        const c = DATA.cards.find((x) => x.id === baseId);
+        if (!c) return;
+        let hit = entries.find((e) => e.card.id === baseId);
+        if (!hit) {
+          hit = { card: c, badges: [] };
+          entries.push(hit);
+          seenIds.add(baseId);
+        }
+        if (!hit.badges.some((b) => b.label === badge)) hit.badges.push({ label: badge, cls });
+      };
+      const curDoc = state.forgeDocs.find((d) => d.id === state.activeForgeId);
+      if (curDoc && !curDoc.publishedAt && !curDoc.isStarter) {
+        for (const ct of curDoc.citations || []) addCard(ct.baseId, "In Forge", "is-forge");
+        for (const br of curDoc.bricks || []) if (br.originBaseId) addCard(br.originBaseId, "In Forge", "is-forge");
+      }
+      for (const arr of Object.values(state.pinsBySpace)) {
+        for (const p of arr || []) addCard(p.baseId, "Gepinnt", "is-comment");
+      }
+      for (const rec of Object.values(state.savedByBaseId)) addCard(rec.baseId, "Gemerkt", "");
+
+      if (!entries.length) {
+        listEl.innerHTML = `<div class="cd-empty">Noch keine Interaktionen — markiere Text für <strong>In Forge</strong>, pinne Karten oder klicke <strong>Merken</strong>.</div>`;
+        return;
+      }
+      listEl.innerHTML = entries
+        .map(
+          (en) => `
+        <div class="trace-card" style="--tc:${esc(en.card.color || "#368470")}">
+          <div class="trace-card-head">
+            <span class="trace-card-title">${esc(shortLabel(en.card.title, 42))}</span>
+          </div>
+          <div class="t-trace-row">
+            ${en.badges.map((b) => `<span class="t-trace-chip ${b.cls}">${esc(b.label)}</span>`).join("")}
+            <span class="trace-card-meta">${esc(en.card.author)}</span>
+          </div>
+          <div class="trace-card-foot">
+            <span class="mono sm muted">${esc(en.card.cluster)}</span>
+            <button type="button" class="btn sm" data-td-open="${esc(en.card.id)}">Im Labyrinth öffnen</button>
+          </div>
+        </div>`
+        )
+        .join("");
+      return;
+    }
+
+    // "seen" reading trail
+    const trail = Object.values(state.seenByCid).sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0));
+    if (!trail.length) {
+      listEl.innerHTML = `<div class="cd-empty">Noch keine gelesenen Karten — klicke eine Karte auf dem Brett auf, dann wächst deine Spur hier automatisch mit.</div>`;
+      return;
+    }
+    listEl.innerHTML = trail
+      .map(
+        (t) => `
+      <div class="trace-card" style="--tc:${esc(t.color || "#368470")}">
+        <div class="trace-card-head">
+          <span class="trace-card-title">${esc(shortLabel(t.title, 42))}</span>
+          <span class="t-trace-chip">${t.count || 1}× gelesen</span>
+        </div>
+        <div class="trace-card-meta">${esc(t.author || "")} · ${esc(t.path || t.cluster || "")}</div>
+        <div class="trace-card-foot">
+          <span class="mono sm muted">${esc(t.cid || "")}</span>
+          <button type="button" class="btn sm" data-td-open="${esc(t.baseId)}">Im Labyrinth öffnen</button>
+        </div>
+      </div>`
+      )
+      .join("");
+  }
+
+  function persistActiveForgeDoc() {
+    const doc = ensureForgeDocs();
+    doc.updatedAt = Date.now();
+    ENG.saveForgeDoc(doc);
+  }
+
+  function setGalleryDrawerOpen(open, tab = null) {
+    state.galleryDrawerOpen = open;
+    if (tab) state.galleryTab = tab;
+    if (open) closeAllSideDrawers("gallery");
+    $("#forge-overlay").classList.toggle("hidden", !open);
+    if (open) {
+      ensureForgeDocs();
+      renderGalleryDrawer();
+      renderForgeCanvas();
+    }
+  }
+
+  function setArchiveDrawerOpen(open) {
+    state.archiveDrawerOpen = open;
+    if (open) closeAllSideDrawers("archive");
+    $("#archive-drawer").classList.toggle("hidden", !open);
+    if (open) renderArchiveDrawer();
+  }
+
+  function flyToSavedOrTrailItem(baseId, spaceId) {
+    closeAllSideDrawers();
+    const card = DATA.cards.find((c) => c.id === baseId);
+    if (card) {
+      const targetSp = state.spaces.find((s) => s.id === spaceId && (s.sources || []).includes(card.pool)) || findNativeSpaceForCard(card, activeSpace());
+      state.activeSpaceId = targetSp.id;
+    } else if (spaceId && state.spaces.some((s) => s.id === spaceId)) {
+      state.activeSpaceId = spaceId;
+    }
+    state.diveStack = [];
+    state.floorZ = 0;
+    state.lastExitBaseId = baseId;
+    renderGrid("up");
+    const landed = state.currentTiles.find((t) => t.baseId === baseId);
+    state.cam.x = state.target.x = landed ? landed.wx : 0;
+    state.cam.y = state.target.y = landed ? landed.wy : 0;
+    state.vel.x = state.vel.y = 0;
+    updateHudNow();
+    if (landed) toast(`Wiedergefunden: „${shortLabel(landed.title, 30)}“`);
+  }
+
+  function forgeShelfItems() {
+    const q = (state.forgeSearch || "").trim().toLowerCase();
+    let list = [];
+    if (state.galleryTab === "clips") {
+      list = (state.collageTray || []).map((sn, idx) => ({
+        baseId: sn.originBaseId,
+        cid: sn.originCid || makeCid(sn.originBaseId + sn.sliceText),
+        title: sn.sliceText || sn.originTitle,
+        author: sn.originAuthor,
+        cluster: sn.originCluster,
+        color: sn.originColor || "#368470",
+        spaceId: "",
+        body: sn.originTitle || "",
+        tags: sn.tags || [],
+        url: "",
+        visibility: sn.originVisibility || "public",
+        canUnsave: false,
+        clipIdx: idx,
+        clipSnippet: sn,
+        sub: `Clip · ${sn.originAuthor} · ${sn.originCluster}`,
+      }));
+    } else if (state.galleryTab === "saved") {
+      list = Object.values(state.savedByBaseId)
+        .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0))
+        .map((s) => {
+          const full = DATA.cards.find((c) => c.id === s.baseId);
+          return {
+            baseId: s.baseId,
+            cid: s.cid,
+            title: s.title,
+            author: s.author,
+            cluster: s.cluster,
+            color: s.color,
+            spaceId: s.spaceId || "",
+            body: full ? full.body : s.artifact || "",
+            tags: s.tags || (full && full.tags) || [],
+            url: s.archiveUrl || (full && full.archiveUrl) || "",
+            visibility: (full && full.visibility) || (full && full.pool === "freunde" ? "e2ee" : "public"),
+            canUnsave: true,
+            sub: `${s.author} · ${s.cluster}`,
+          };
+        });
+    } else if (state.galleryTab === "trail") {
+      list = Object.values(state.seenByCid)
+        .sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0))
+        .map((t) => {
+          const full = DATA.cards.find((c) => c.id === t.baseId);
+          return {
+            baseId: t.baseId,
+            cid: t.cid,
+            title: t.title,
+            author: t.author,
+            cluster: t.cluster,
+            color: t.color,
+            spaceId: t.spaceId || "",
+            body: full ? full.body : t.path || "",
+            tags: t.tags || (full && full.tags) || [],
+            url: t.archiveUrl || (full && full.archiveUrl) || "",
+            visibility: (full && full.visibility) || (full && full.pool === "freunde" ? "e2ee" : "public"),
+            canUnsave: false,
+            sub: `${t.path || t.cluster} · ${t.count}×`,
+          };
+        });
+    } else {
+      list = DATA.cards.map((c) => ({
+        baseId: c.id,
+        cid: c.cid || makeCid(c.id + c.title),
+        title: c.title,
+        author: c.author,
+        cluster: c.cluster,
+        color: c.color,
+        spaceId: "",
+        body: c.body || "",
+        tags: c.tags || [],
+        url: c.archiveUrl || "",
+        visibility: c.visibility || (c.pool === "freunde" ? "e2ee" : "public"),
+        canUnsave: false,
+        sub: `${c.source || c.cluster} · ${ENG.visibilityShort(c.visibility || (c.pool === "freunde" ? "e2ee" : "public"))}`,
+      }));
+    }
+    if (!q) return list;
+    return list.filter((it) =>
+      `${it.title} ${it.author} ${it.cluster} ${(it.tags || []).join(" ")}`.toLowerCase().includes(q)
+    );
+  }
+
+  function renderGalleryDrawer() {
+    $$("#gd-tabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.gdTab === state.galleryTab));
+    const clipsTabBtn = $("#gd-tab-clips");
+    if (clipsTabBtn) {
+      const cn = (state.collageTray || []).length;
+      clipsTabBtn.textContent = cn ? `Clips (${cn})` : "Clips";
+    }
+    const listEl = $("#gd-list");
+    const tw = flattenedTags(activeSpace());
+    const doc = ensureForgeDocs();
+    const items = forgeShelfItems();
+    const nextRef = (doc.citations || []).length + 1;
+
+    $("#gd-sub").textContent =
+      state.galleryTab === "clips"
+        ? `${items.length} Clips bereit zum Einbauen`
+        : state.galleryTab === "saved"
+        ? `${items.length} dauerhaft gemerkt (Bibliothek + Feed-Alben)`
+        : state.galleryTab === "trail"
+        ? `${items.length} Kieselsteine`
+        : `${items.length} Funde im Lager`;
+
+    if (!items.length) {
+      const msg =
+        state.galleryTab === "clips"
+          ? "Noch keine Clips auf dem Arbeits-Tablett — klicke auf beliebigen Karten unten auf <strong>+ Clip</strong> oder markiere Text im Reader."
+          : state.galleryTab === "saved"
+          ? "Noch nichts gemerkt — klicke auf Karten oben rechts auf <strong>Merken</strong> (dauerhafte Bibliothek + Feed-Album) oder wechsle auf <strong>Alle</strong>."
+          : state.galleryTab === "trail"
+          ? "Deine Kieselstein-Spur füllt sich automatisch beim Lesen &amp; Reinzoomen."
+          : "Keine passenden Funde für diesen Filter.";
+      listEl.innerHTML = `<div class="cd-empty">${msg}</div>`;
+      return;
+    }
+
+    const importAllClipsBar =
+      state.galleryTab === "clips" && items.length > 0
+        ? `<div style="margin-bottom:8px;">
+            <button type="button" class="btn primary sm" data-forge-import-all-clips="1" style="width:100%;">${
+              items.length === 1 ? "+ Clip in Artikel übernehmen" : `+ Alle ${items.length} Clips in Artikel übernehmen`
+            }</button>
+          </div>`
+        : "";
+
+    listEl.innerHTML =
+      importAllClipsBar +
+      items
+      .map((it) => {
+        const ring = buildTileRing(it, tw);
+        const existingIdx = (doc.citations || []).findIndex((c) => c.baseId === it.baseId);
+        const refNum = existingIdx >= 0 ? existingIdx + 1 : nextRef;
+        const isClip = typeof it.clipIdx === "number";
+        return `
+        <div class="fs-card" draggable="true" data-drag-shelf-id="${esc(it.baseId)}" style="--sc:${esc(it.color)}" title="In den Artikel ziehen oder unten per Klick einfügen">
+          <div class="fs-card-top">
+            <span class="tdot is-ring" style="--c:${esc(it.color)};--ring:${esc(ring.css)}"></span>
+            <div style="min-width:0;flex:1;">
+              <div class="fs-card-title">${esc(shortLabel(it.title, 62))}</div>
+              <div class="gd-item-meta">${esc(it.sub)} · ${esc(it.cid)}</div>
+            </div>
+            ${
+              isClip
+                ? `<button type="button" class="ts-del" data-forge-rm-clip="${it.clipIdx}" title="Clip vom Tablett entfernen">×</button>`
+                : it.canUnsave
+                ? `<button type="button" class="ts-del" data-gd-unsave="${esc(it.baseId)}" title="Aus Gemerkt entfernen">×</button>`
+                : ""
+            }
+          </div>
+          ${it.body ? `<div class="fs-card-snippet">${esc(it.body)}</div>` : ""}
+          <div class="fs-card-acts">
+            ${
+              isClip
+                ? `<button type="button" class="cm-fmt-btn" data-forge-drop-clip="${it.clipIdx}" title="Genau diesen Clip inkl. Provenienz-Zitat in den Artikel einfügen">+ In Artikel</button>`
+                : `<button type="button" class="cm-fmt-btn" data-forge-drop="${esc(it.baseId)}" title="Als Baustein (Audio / Bild / klickbares Live-Zitat) in den Artikel einfügen">+ Brick</button>`
+            }
+            <button type="button" class="cm-fmt-btn" data-forge-cite="${esc(it.baseId)}" title="Fußnote [${refNum}] einfügen &amp; unten bei Quellen eintragen">+ [${refNum}]</button>
+            ${it.canUnsave ? `<button type="button" class="cm-fmt-btn" data-gd-compare="${esc(it.baseId)}" title="Mitgespeicherte Feed-Gewichte dieses Albums gegen deine Basis vergleichen">Feed Δ</button>` : ""}
+            <button type="button" class="cm-fmt-btn" data-gd-fly="${esc(it.baseId)}" data-gd-sp="${esc(it.spaceId)}">Hin</button>
+          </div>
+        </div>`;
+      })
+      .join("");
+  }
+
+  function resolveShelfOrCardItem(baseId) {
+    const all = forgeShelfItems();
+    const hit = all.find((x) => x.baseId === baseId);
+    const full = DATA.cards.find((x) => x.id === baseId);
+    if (!hit && !full) return null;
+    const base = hit || {};
+    return {
+      baseId: (full && full.id) || base.baseId,
+      cid: (full && full.cid) || base.cid || makeCid(baseId),
+      title: (full && full.title) || base.title || "Quelle",
+      author: (full && full.author) || base.author || "Autor",
+      cluster: (full && full.cluster) || base.cluster || "Archiv",
+      color: (full && full.color) || base.color || "#368470",
+      body: (full && full.body) || base.body || "",
+      tags: (full && full.tags) || base.tags || [],
+      url: (full && full.archiveUrl) || base.url || "",
+      coverUrl: (full && full.coverUrl) || null,
+      blocks: (full && full.blocks) || null,
+      visibility: (full && full.visibility) || base.visibility || (full && full.pool === "freunde" ? "e2ee" : "public"),
+    };
+  }
+
+  function ensureCitationOnDoc(doc, item, note = "") {
+    doc.citations ||= [];
+    let idx = doc.citations.findIndex((c) => c.baseId === item.baseId);
+    if (idx < 0) {
+      doc.citations.push({
+        baseId: item.baseId,
+        cid: item.cid,
+        author: item.author,
+        title: item.title,
+        cluster: item.cluster,
+        color: item.color,
+        url: item.url || "",
+        note,
+        visibility: item.visibility || "public",
+      });
+      idx = doc.citations.length - 1;
+    }
+    doc.tags = Array.from(new Set([...(doc.tags || []), ...(item.tags || []).slice(0, 2)])).slice(0, 6);
+    return idx + 1;
+  }
+
+  function dropCardAsBrickIntoForge(baseId, insertIdx = null) {
+    const doc = ensureForgeDocs();
+    const item = resolveShelfOrCardItem(baseId);
+    if (!item) return;
+
+    const audioBlk = Array.isArray(item.blocks) && item.blocks.find((b) => b.type === "audio");
+    const imgBlk = Array.isArray(item.blocks) && item.blocks.find((b) => b.type === "image");
+    let newBrick;
+    if (audioBlk) {
+      newBrick = {
+        type: "audio",
+        label: audioBlk.label || item.title,
+        durationSec: audioBlk.durationSec || 60,
+        startSec: audioBlk.startSec || 0,
+        endSec: audioBlk.endSec || 30,
+        synthPreset: audioBlk.synthPreset || "tape",
+        audioUrl: audioBlk.audioUrl || null,
+        blobCid: audioBlk.blobCid || null,
+        originBaseId: item.baseId,
+        originAuthor: item.author,
+        originCid: item.cid,
+      };
+      ensureCitationOnDoc(doc, item, "Eingebettetes Audio");
+    } else if (imgBlk || item.coverUrl) {
+      newBrick = {
+        type: "gallery",
+        layout: "strip",
+        items: [
+          {
+            imageUrl: (imgBlk && imgBlk.imageUrl) || item.coverUrl || null,
+            blobCid: (imgBlk && imgBlk.blobCid) || null,
+            svgScene: (imgBlk && imgBlk.svgScene) || "canal",
+            caption: (imgBlk && imgBlk.caption) || item.title,
+            originBaseId: item.baseId,
+          },
+        ],
+      };
+      ensureCitationOnDoc(doc, item, "Eingebettetes Bild / Cover");
+    } else {
+      newBrick = {
+        type: "quote",
+        text: shortLabel(item.body || item.title, 220),
+        originBaseId: item.baseId,
+        originAuthor: item.author,
+        originCid: item.cid,
+        originColor: item.color,
+        note: `Markiert aus „${shortLabel(item.title, 42)}“`,
+      };
+      ensureCitationOnDoc(doc, item, "Klickbares Live-Zitat");
+    }
+
+    if (insertIdx !== null && insertIdx >= 0 && insertIdx <= doc.bricks.length) {
+      doc.bricks.splice(insertIdx, 0, newBrick);
+    } else {
+      doc.bricks.push(newBrick);
+    }
+    persistActiveForgeDoc();
+    renderGalleryDrawer();
+    renderForgeCanvas();
+    toast(`Baustein von ${item.author} reingezogen & automatisch als Quelle vermerkt`);
+  }
+
+  function citeItemInForge(baseId) {
+    const doc = ensureForgeDocs();
+    const item = resolveShelfOrCardItem(baseId);
+    if (!item) return;
+    const refNum = ensureCitationOnDoc(doc, item, "");
+    let textBrick = doc.bricks[state.activeForgeSecIdx];
+    if (!textBrick || textBrick.type !== "text") {
+      textBrick = doc.bricks.find((b) => b.type === "text");
+    }
+    if (!textBrick) {
+      textBrick = { type: "text", heading: "Notizen", text: "" };
+      doc.bricks.push(textBrick);
+    }
+    const sep = textBrick.text && !/\s$/.test(textBrick.text) ? " " : "";
+    textBrick.text = `${textBrick.text || ""}${sep}[${refNum}]`;
+    persistActiveForgeDoc();
+    renderGalleryDrawer();
+    renderForgeCanvas();
+    toast(`Quelle [${refNum}] (${item.author}) zitiert & unten vermerkt`);
+  }
+
+  function renderBrickPreviewHtml(b, bi, doc) {
+    if (b.type === "text") {
+      return `
+        <section id="wiki-sec-${bi}">
+          ${b.heading ? `<h2 class="wiki-h2">${esc(b.heading)}</h2>` : ""}
+          <div>${ENG.renderRichText(b.text || "")}</div>
+        </section>`;
+    }
+    if (b.type === "audio") {
+      const playKey = `forge::${doc.id}::${bi}`;
+      const playing = ENG.isAudioPlaying(playKey);
+      const dur = Math.max(1, Number(b.durationSec || 60));
+      const sSec = clamp(Number(b.startSec || 0), 0, dur - 1);
+      const eSec = clamp(Number(b.endSec || dur), sSec + 1, dur);
+      const peaks = b.peaks || ENG.syntheticPeaks(doc.id + b.label, 42);
+      return `
+        <div class="cm-audio-box">
+          <div class="cm-audio-top">
+            <div>
+              <strong style="font-size:13.5px;">${esc(b.label || "Song / Audio")}</strong>
+              <div class="mono sm muted">${ENG.fmtTime(sSec)}–${ENG.fmtTime(eSec)}${b.originAuthor ? ` · von ${esc(b.originAuthor)}` : ""}</div>
+            </div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-forge-play="${bi}">${playing ? "Stop" : "Play"}</button>
+              ${b.originBaseId ? `<button type="button" class="live-quote-jump" data-gd-fly="${esc(b.originBaseId)}" data-gd-sp="">→ Zum Release-Post</button>` : ""}
+            </div>
+          </div>
+          <div class="cm-audio-bars">${ENG.renderWaveformBars(peaks, dur, sSec, eSec)}</div>
+        </div>`;
+    }
+    if (b.type === "gallery") {
+      const cls = b.layout === "grid" ? "brick-gallery-grid" : b.layout === "large" ? "brick-gallery-large" : "brick-gallery-strip";
+      const frames = (b.items || [])
+        .map((im) => {
+          const url = im.imageUrl || (im.blobCid ? state.blobUrls[im.blobCid] : null);
+          const vis = url
+            ? `<img src="${esc(url)}" alt="${esc(im.caption || "")}" loading="lazy" onerror="this.style.display='none'" />`
+            : ENG.renderBuiltInScene(im.svgScene || "sketch");
+          return `<figure class="bg-frame" style="margin:0;">${vis}${im.caption ? `<figcaption class="bg-frame-foot"><span>${esc(im.caption)}</span></figcaption>` : ""}</figure>`;
+        })
+        .join("");
+      return `<div class="${cls}">${frames}</div>`;
+    }
+    if (b.type === "quote") {
+      return `
+        <blockquote class="live-quote-box" style="--fq-col:${esc(b.originColor || doc.style.accent)}">
+          <div style="font-size:14.5px;line-height:1.5;">„${esc(b.text || "")}“</div>
+          <div class="mono sm muted">— ${esc(b.originAuthor || "Quelle")}${b.note ? ` · ${esc(b.note)}` : ""}${b.originCid ? ` · ${esc(b.originCid)}` : ""}</div>
+          ${b.originBaseId ? `<button type="button" class="live-quote-jump" data-gd-fly="${esc(b.originBaseId)}" data-gd-sp="">→ Zur markierten Stelle im Original-Post</button>` : ""}
+        </blockquote>`;
+    }
+    if (b.type === "steps") {
+      return `
+        <section id="wiki-sec-${bi}">
+          ${b.heading ? `<h2 class="wiki-h2">${esc(b.heading)}</h2>` : ""}
+          <ol class="workflow-ol">${(b.steps || []).filter(Boolean).map((st) => `<li>${ENG.renderRichText(st)}</li>`).join("")}</ol>
+          ${(b.tools || []).length ? `<div class="tool-chips">${b.tools.map((t) => `<span class="tool-chip">${esc(t)}</span>`).join("")}</div>` : ""}
+        </section>`;
+    }
+    if (b.type === "code") {
+      return `<pre class="cm-code"><code>${esc(b.code || "")}</code></pre>`;
+    }
+    return "";
+  }
+
+  function renderForgeCanvas() {
+    const doc = ensureForgeDocs();
+    const tw = flattenedTags(activeSpace());
+    const st = doc.style;
+
+    $("#forge-doc-select").innerHTML = state.forgeDocs
+      .map((d) => `<option value="${esc(d.id)}" ${d.id === doc.id ? "selected" : ""}>${esc(shortLabel(d.title || "Unbenannt", 32))}</option>`)
+      .join("");
+    $$("#forge-view-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.forgeView === state.forgeView));
+
+    const provProxy = (doc.citations || []).map((c) => ({
+      originBaseId: c.baseId,
+      originAuthor: c.author,
+      originVisibility: c.visibility,
+    }));
+    const guard = ENG.checkPublicAllowed(provProxy, DATA.cards);
+    if (!guard.allowed && doc.visibility === "public") doc.visibility = "e2ee";
+
+    const ring = buildTileRing({ tags: doc.tags || [], color: st.accent }, tw);
+    const host = $("#forge-canvas");
+    const sheetInlineStyle = buildSheetInlineStyle(st);
+    const miniInlineStyle = buildTileCustomCssVars(st);
+    const bgCls = bgImageCls(st);
+    const hasBgImg = !!resolveBgImageUrl(st);
+    const sheetCls = `opus-sheet has-custom-style pat-${st.pattern} bdr-${st.border} f-${st.font} w-${st.width} ${bgCls} ${state.forgeView === "preview" && state.forgeReaderCalm ? "reader-calm" : ""}`;
+    const miniCls = `forge-tile-mini has-custom-style pat-${st.pattern} bdr-${st.border} f-${st.font} tm-${st.tileMode} ${bgCls}`;
+
+    const savedChipsHtml = state.savedStyles.length
+      ? state.savedStyles
+          .map(
+            (s) => `
+          <span class="saved-style-chip" data-apply-saved-style="${esc(s.id)}" title="Deinen gespeicherten Stil anwenden">
+            <span class="saved-style-swatch" style="--sw-bg:${esc(s.style.bg)};--sw-acc:${esc(s.style.accent)}"></span>
+            <span>${esc(s.label)}</span>
+            <button type="button" class="ts-del" data-del-saved-style="${esc(s.id)}" title="Aus Schublade entfernen">×</button>
+          </span>`
+          )
+          .join("")
+      : `<span class="mono sm muted">Noch leer — bau frei &amp; klicke <strong>+ Stil merken</strong> oder übernimm einen vom Grid</span>`;
+
+    const docFrames = (doc.bricks || []).reduce((acc, b) => acc + (b.type === "gallery" ? (b.items || []).length : 0), 0);
+    const docAudio = (doc.bricks || []).some((b) => b.type === "audio");
+    const miniSubSummary = [
+      docFrames > 0 ? `${docFrames} Bilder` : null,
+      docAudio ? "Audio" : null,
+      (doc.citations || []).length ? `${doc.citations.length} Quellen` : `${(doc.bricks || []).length} Baustein${(doc.bricks || []).length === 1 ? "" : "e"}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    const cadActiveSummary = [
+      st.stamp ? st.stamp : null,
+      st.pattern !== "none" ? st.pattern : null,
+      st.tileMode !== "card" ? st.tileMode : null,
+      st.customCss ? "CSS" : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    const quietBarHtml = `
+      <div class="forge-quiet-bar">
+        <div class="fqb-left">
+          <button type="button" class="cad-toggle-btn ${state.forgeCadOpen ? "open" : ""}" id="btn-toggle-doc-cad" title="Design &amp; Profi-CAD für Blatt, Schrift, Hintergrundbild &amp; CSS aufklappen">
+            <span class="cad-swatch-dot" style="--sw-bg:${esc(st.bg)};--sw-acc:${esc(st.accent)}"></span>
+            <span>Design &amp; CAD ${state.forgeCadOpen ? "▾" : "▸"}</span>
+          </button>
+          <span class="mono sm muted">${cadActiveSummary ? esc(cadActiveSummary) : "Ruhiger Standard — einfache Edits ohne Werkzeug-Überladung"}</span>
+        </div>
+        ${
+          state.forgeView === "preview"
+            ? `<button type="button" class="btn sm ${state.forgeReaderCalm ? "primary" : "ghost"}" id="btn-reader-calm">${state.forgeReaderCalm ? "Mein Ruhe-Stil aktiv" : "Original-Stil"}</button>`
+            : ""
+        }
+      </div>`;
+
+    const cadStudioHtml = state.forgeCadOpen
+      ? `
+      <div class="forge-style-studio" id="forge-cad-panel">
+        <div class="fss-controls">
+          <div class="fss-row">
+            <span class="fsb-lbl">Farben</span>
+            <label class="fss-color-chip" title="Hintergrundfarbe frei wählen"><input type="color" id="opus-bg-inp" value="${esc(st.bg)}" />Bg</label>
+            <label class="fss-color-chip" title="Textfarbe frei wählen"><input type="color" id="opus-ink-inp" value="${esc(st.ink)}" />Text</label>
+            <label class="fss-color-chip" title="Akzent-, Rahmen- &amp; Stempelfarbe"><input type="color" id="opus-accent-inp" value="${esc(st.accent)}" />Akzent</label>
+            <span class="fsb-lbl" style="margin-left:4px;">Stempel</span>
+            <input type="text" id="opus-stamp-inp" class="fss-stamp-inp" maxlength="24" value="${esc(st.stamp || "")}" placeholder="z. B. RISO #04…" />
+            <label class="fss-color-chip" title="Stempel-Winkel"><span>${st.stampAngle}°</span><input type="range" id="opus-cad-stampAngle" min="-18" max="18" step="1" value="${st.stampAngle}" style="width:54px;height:12px;" /></label>
+          </div>
+          <div class="fss-row">
+            <span class="fsb-lbl">Textur</span>
+            <div class="seg-switch" role="group">
+              ${[["none", "Glatt"], ["grain", "Korn"], ["halftone", "Halftone"], ["grid", "Grid"], ["stripes", "Streifen"], ["crt", "CRT"]]
+                .map(([k, lbl]) => `<button type="button" class="seg-btn ${st.pattern === k ? "active" : ""}" data-opus-pattern="${k}">${lbl}</button>`)
+                .join("")}
+            </div>
+            <span class="fsb-lbl">Rahmen</span>
+            <div class="seg-switch" role="group">
+              ${[["clean", "Klar"], ["zine", "Zine"], ["double", "Doppel"], ["dashed", "Strich"], ["bleed", "Randlos"]]
+                .map(([k, lbl]) => `<button type="button" class="seg-btn ${st.border === k ? "active" : ""}" data-opus-border="${k}">${lbl}</button>`)
+                .join("")}
+            </div>
+          </div>
+          <div class="fss-row">
+            <span class="fsb-lbl">Schrift</span>
+            <div class="seg-switch" role="group">
+              ${[["editorial", "Editorial"], ["modern", "Modern"], ["mono", "Mono"], ["poster", "Poster"]]
+                .map(([k, lbl]) => `<button type="button" class="seg-btn ${!st.customFontFamily && st.font === k ? "active" : ""}" data-opus-font="${k}">${lbl}</button>`)
+                .join("")}
+            </div>
+            <label class="cm-file-label" style="padding:2px 7px;font-size:10.5px;" title="Eigene lokale Schriftart (.woff2 / .ttf / .otf) in IndexedDB laden">+ Font<input type="file" accept=".woff2,.woff,.ttf,.otf,font/*" id="opus-font-upload" /></label>
+            ${state.customFonts
+              .map(
+                (cf) => `<button type="button" class="custom-font-chip ${st.customFontFamily === cf.family ? "active" : ""}" data-opus-cfont="${esc(cf.cid)}" style="font-family:'${esc(cf.family)}',var(--sans)">${esc(cf.label)}</button>`
+              )
+              .join("")}
+            <span class="fsb-lbl">Breite</span>
+            <div class="seg-switch" role="group">
+              ${[["focus", "Fokus"], ["magazine", "Magazin"], ["wide", "Breit"]]
+                .map(([k, lbl]) => `<button type="button" class="seg-btn ${st.width === k ? "active" : ""}" data-opus-width="${k}">${lbl}</button>`)
+                .join("")}
+            </div>
+            <span class="fsb-lbl">Kachel</span>
+            <div class="seg-switch" role="group">
+              ${[["card", "Karte"], ["poster", "Poster"], ["mosaic", "Mosaik"]]
+                .map(([k, lbl]) => `<button type="button" class="seg-btn ${st.tileMode === k ? "active" : ""}" data-opus-tmode="${k}">${lbl}</button>`)
+                .join("")}
+            </div>
+          </div>
+          <div class="fss-row">
+            <span class="fsb-lbl">Bild-HG</span>
+            <label class="cm-file-label" style="padding:2px 8px;font-size:11px;">${hasBgImg ? "Bild ersetzen" : "+ Hintergrundbild (Platte)"}<input type="file" accept="image/*" id="opus-bgimg-upload" /></label>
+            <div class="seg-switch" role="group">
+              ${[["cover", "Füllen"], ["repeat", "Kacheln"], ["contain", "Einpassen"]]
+                .map(([k, lbl]) => `<button type="button" class="seg-btn ${st.bgImageFit === k ? "active" : ""}" data-opus-bgfit="${k}">${lbl}</button>`)
+                .join("")}
+            </div>
+            <label class="fss-color-chip" title="Abdunkeln (0 % = grelles rohes Poster/Zeichen)"><span>Dim ${st.bgImageDim}%</span><input type="range" id="opus-cad-bgdim" min="0" max="85" step="5" value="${st.bgImageDim}" style="width:54px;height:12px;" /></label>
+            ${hasBgImg ? `<button type="button" class="cm-fmt-btn danger-txt" id="btn-opus-bgimg-clear" title="Hintergrundbild entfernen">× Bild</button>` : ""}
+          </div>
+          <div class="cad-slider-grid">
+            <label class="cad-metric"><span class="cad-metric-top"><span>Größe</span><span id="cad-val-fontSize">${st.fontSize}px</span></span><input type="range" data-cad-num="fontSize" min="12" max="22" step="1" value="${st.fontSize}" /></label>
+            <label class="cad-metric"><span class="cad-metric-top"><span>Zeile</span><span id="cad-val-lineHeight">${st.lineHeight}</span></span><input type="range" data-cad-num="lineHeight" min="1.15" max="2.0" step="0.05" value="${st.lineHeight}" /></label>
+            <label class="cad-metric"><span class="cad-metric-top"><span>Tracking</span><span id="cad-val-tracking">${st.tracking}em</span></span><input type="range" data-cad-num="tracking" min="-0.04" max="0.16" step="0.01" value="${st.tracking}" /></label>
+            <label class="cad-metric"><span class="cad-metric-top"><span>Padding</span><span id="cad-val-pad">${st.pad}px</span></span><input type="range" data-cad-num="pad" min="10" max="44" step="2" value="${st.pad}" /></label>
+            <label class="cad-metric"><span class="cad-metric-top"><span>Radius</span><span id="cad-val-radius">${st.radius}px</span></span><input type="range" data-cad-num="radius" min="0" max="28" step="2" value="${st.radius}" /></label>
+            <label class="cad-metric"><span class="cad-metric-top"><span>Rahmen</span><span id="cad-val-borderWidth">${st.borderWidth ?? "auto"}</span></span><input type="range" data-cad-num="borderWidth" min="0" max="6" step="1" value="${st.borderWidth ?? 1}" /></label>
+            <label class="cad-metric"><span class="cad-metric-top"><span>Schatten X</span><span id="cad-val-shadowX">${st.shadowX ?? 0}px</span></span><input type="range" data-cad-num="shadowX" min="-12" max="14" step="1" value="${st.shadowX ?? 0}" /></label>
+            <label class="cad-metric"><span class="cad-metric-top"><span>Schatten Y</span><span id="cad-val-shadowY">${st.shadowY ?? 0}px</span></span><input type="range" data-cad-num="shadowY" min="-12" max="14" step="1" value="${st.shadowY ?? 0}" /></label>
+          </div>
+          <div>
+            <div class="rd-row-between" style="margin-bottom:3px;">
+              <span class="fsb-lbl">Eigenes CSS (Sandbox · Blatt &amp; Kachel)</span>
+              <span class="mono sm muted">clip-path, gradient, writing-mode, text-shadow … (null url/script)</span>
+            </div>
+            <textarea id="opus-custom-css" class="cad-css-inp" rows="2" placeholder="z. B. clip-path: polygon(0 0, 96% 0, 100% 8%, 100% 100%, 0 100%); text-shadow: 0 0 6px currentColor;">${esc(st.customCss || "")}</textarea>
+          </div>
+          <div class="fss-row saved-styles-bar">
+            <span class="fsb-lbl">Deine Stile</span>
+            <button type="button" class="cm-fmt-btn" id="btn-save-style" title="Diesen selbst gestalteten Look lokal in deiner Stil-Schublade ablegen">+ Stil merken</button>
+            <button type="button" class="cm-fmt-btn" id="btn-random-style" title="Freie Zufalls-Kombination würfeln">Zufall</button>
+            <button type="button" class="cm-fmt-btn" id="btn-reset-style" title="Zurück auf schlichtes ungestyltes Blatt">Basis</button>
+            ${savedChipsHtml}
+          </div>
+        </div>
+        <div class="fss-preview-col">
+          <span class="fsb-lbl">Eingeklappte Grid-Kachel (Live)</span>
+          <div id="forge-tile-mini" class="${miniCls}" style="${esc(miniInlineStyle)}">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+              <span class="ftm-meta">Du · ${esc(st.tileMode)}</span>
+              ${st.stamp ? `<span class="card-stamp" id="ftm-stamp" style="transform:rotate(${st.stampAngle}deg)">${esc(st.stamp)}</span>` : `<span class="card-stamp hidden" id="ftm-stamp"></span>`}
+            </div>
+            <div class="ftm-title" id="ftm-title">${esc(doc.title || "Unbenannter Beitrag")}</div>
+            <div class="ftm-meta">${esc(miniSubSummary)}</div>
+          </div>
+        </div>
+      </div>`
+      : "";
+
+    const styleBarHtml = quietBarHtml + cadStudioHtml;
+
+    const sc = typeof doc.seedCount === "number" ? doc.seedCount : 1;
+    const seedLbl = sc === 0 ? "0 Seeds (pausiert)" : sc === 1 ? "1 Seed (deine Platte)" : `${sc} Seeds (aktiv)`;
+    const swarmBarHtml = `
+      <div class="swarm-bar">
+        <span>P2P-Swarm: <strong>${seedLbl}</strong> · blake3-Chunks · ${doc.visibility === "public" ? "öffentlich seedbar" : "nur lokal / E2EE"}</span>
+        <button type="button" class="cm-fmt-btn ${doc.seeding ? "saved" : ""}" id="btn-forge-seed" title="Mit-Seeden = das neue Like: hält Bilder &amp; Audio im Schwarm blitzschnell">${doc.seeding ? "Seede mit" : "Mit-Seeden"}</button>
+      </div>`;
+
+    const bibHtml = `
+      <section class="forge-bib" id="forge-bib">
+        <div class="rd-row-between">
+          <span class="rd-lbl">Quellen &amp; Credits (${(doc.citations || []).length})</span>
+          <span class="mono sm muted">automatisch aus Songs, Bildern &amp; Zitaten</span>
+        </div>
+        ${
+          !(doc.citations || []).length
+            ? `<div class="cd-empty">Ziehe links eine beliebige Karte per Drag &amp; Drop herüber — Credits &amp; Quellen sammeln sich hier automatisch.</div>`
+            : `<ol class="forge-bib-list">${doc.citations
+                .map(
+                  (c, idx) => `
+              <li class="forge-bib-item" id="forge-ref-${idx + 1}">
+                <div style="display:flex;gap:8px;min-width:0;flex:1;">
+                  <span class="forge-bib-num">[${idx + 1}]</span>
+                  <div style="min-width:0;flex:1;">
+                    <div><strong>${esc(c.author)}</strong> — <em>${esc(c.title)}</em></div>
+                    <div class="mono sm muted">${esc(c.cid)} · ${esc(c.cluster)}${c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:var(--accent);">Original öffnen</a>` : ""}</div>
+                    ${
+                      state.forgeView === "edit"
+                        ? `<input type="text" class="forge-bib-note" data-bib-note="${idx}" value="${esc(c.note || "")}" placeholder="Rolle / Stelle (z. B. Release-Song, Grafik, S. 19)…" />`
+                        : c.note
+                        ? `<div class="mono sm" style="margin-top:2px;">${esc(c.note)}</div>`
+                        : ""
+                    }
+                  </div>
+                </div>
+                <div style="display:flex;gap:4px;flex-shrink:0;">
+                  <button type="button" class="cm-fmt-btn" data-gd-fly="${esc(c.baseId)}" data-gd-sp="">Zum Post</button>
+                  ${state.forgeView === "edit" ? `<button type="button" class="ts-del" data-rm-bib="${idx}" title="Quelle entfernen">×</button>` : ""}
+                </div>
+              </li>`
+                )
+                .join("")}</ol>`
+        }
+      </section>`;
+
+    if (state.forgeView === "preview") {
+      const tocEntries = (doc.bricks || [])
+        .map((b, bi) => ({ bi, heading: b.heading }))
+        .filter((x) => x.heading);
+      const bodyHtml = (doc.bricks || [])
+        .map((b, bi) => {
+          const bc = buildBlockCadRender(b);
+          return `<div class="wiki-brick ${b.span === "half" ? "is-half" : ""} ${bc.cls}" style="${esc(bc.style)}">${renderBrickPreviewHtml(b, bi, doc)}</div>`;
+        })
+        .join("");
+
+      host.innerHTML = `
+        ${styleBarHtml}
+        <article class="${sheetCls}" style="${esc(sheetInlineStyle)}">
+          <div class="wiki-article" style="max-width:none;">
+            <div class="forge-article-head">
+              <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">FG</span></span>
+              <div class="mono sm muted" style="flex:1;">${esc(ENG.visibilityLabel(doc.visibility))} · ${(doc.bricks || []).length} Bausteine · ${(doc.citations || []).length} Quellen</div>
+              ${st.stamp ? `<span class="card-stamp" style="transform:rotate(${st.stampAngle}deg)">${esc(st.stamp)}</span>` : ""}
+            </div>
+            <h1 class="wiki-h1">${esc(doc.title || "Unbenannter Beitrag")}</h1>
+            ${doc.subtitle ? `<p class="wiki-lead">${esc(doc.subtitle)}</p>` : ""}
+            <div class="t-tags">${(doc.tags || []).map((tg) => `<span class="t-tag"><span class="tag-dot" style="--tc:${esc(tagColor(tg))}"></span>#${esc(tg)}</span>`).join("")}</div>
+            ${tocEntries.length ? `<nav class="wiki-toc"><span class="wiki-toc-title">Inhalt</span>${tocEntries.map((x, i) => `<a href="#wiki-sec-${x.bi}">${i + 1}. ${esc(x.heading)}</a>`).join("")}<a href="#forge-bib">${tocEntries.length + 1}. Quellen &amp; Credits</a></nav>` : ""}
+            <div class="wiki-body-grid">${bodyHtml}</div>
+            ${swarmBarHtml}
+            ${bibHtml}
+          </div>
+        </article>`;
+      return;
+    }
+
+    // WRITE / 7-BRICK DRAG & DROP BUILDER MODE
+    const bricksEdHtml = (doc.bricks || [])
+      .map((b, bi) => {
+        let inner = "";
+        if (b.type === "text") {
+          inner = `
+            <input type="text" class="forge-sec-head-inp" data-brick-field="heading" data-bi="${bi}" value="${esc(b.heading || "")}" placeholder="Abschnitts-Überschrift (optional)…" />
+            <textarea class="cm-textarea" rows="3" data-brick-field="text" data-bi="${bi}" placeholder="Text schreiben (**fett**, *kursiv*, \`code\`, [1] für Quelle)…">${esc(b.text || "")}</textarea>`;
+        } else if (b.type === "gallery") {
+          const lay = b.layout || "strip";
+          const cls = lay === "grid" ? "brick-gallery-grid" : lay === "large" ? "brick-gallery-large" : "brick-gallery-strip";
+          const frames = (b.items || [])
+            .map((im, ii, arr) => {
+              const url = im.imageUrl || (im.blobCid ? state.blobUrls[im.blobCid] : null);
+              const vis = url
+                ? `<img src="${esc(url)}" alt="${esc(im.caption || "")}" onerror="this.style.display='none'" />`
+                : ENG.renderBuiltInScene(im.svgScene || "sketch");
+              return `
+              <div class="bg-frame" draggable="true" data-gal-frame="${bi}:${ii}" title="Ziehen oder ← / → zum Umsortieren">
+                ${vis}
+                <div class="bg-frame-foot">
+                  <input type="text" class="bg-cap-inp" data-gal-cap="${bi}:${ii}" value="${esc(im.caption || "")}" placeholder="Bild-Notiz…" />
+                  <span class="bg-frame-acts">
+                    <button type="button" class="bg-mv-btn" data-gal-mv="${bi}:${ii}:-1" ${ii === 0 ? "disabled" : ""} title="Nach links">←</button>
+                    <button type="button" class="bg-mv-btn" data-gal-mv="${bi}:${ii}:1" ${ii === arr.length - 1 ? "disabled" : ""} title="Nach rechts">→</button>
+                    <button type="button" class="ts-del" data-gal-rm="${bi}:${ii}" title="Bild entfernen">×</button>
+                  </span>
+                </div>
+              </div>`;
+            })
+            .join("");
+          inner = `
+            <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
+              <div class="seg-switch" role="group">
+                ${[["strip", "Filmstreifen"], ["grid", "Raster"], ["large", "Groß"]]
+                  .map(([k, lbl]) => `<button type="button" class="seg-btn ${lay === k ? "active" : ""}" data-gal-lay="${bi}:${k}">${lbl}</button>`)
+                  .join("")}
+              </div>
+              <label class="cm-file-label">+ Bilder von Platte (1–10)<input type="file" accept="image/*" multiple data-gal-upload="${bi}" /></label>
+            </div>
+            <div class="${cls}">${frames}</div>`;
+        } else if (b.type === "audio") {
+          const playKey = `forge::${doc.id}::${bi}`;
+          const playing = ENG.isAudioPlaying(playKey);
+          const peaks = b.peaks || ENG.syntheticPeaks(doc.id + b.label, 36);
+          inner = `
+            <div class="t-wave-strip">
+              <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-forge-play="${bi}">${playing ? "Stop" : "Play"}</button>
+              <div class="wf-bars">${ENG.renderWaveformBars(peaks, b.durationSec || 60, b.startSec || 0, b.endSec || 30)}</div>
+              <span class="wf-slice-lbl">${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)}</span>
+            </div>
+            <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
+              <input type="text" class="cm-input" style="flex:1;min-width:160px;" data-brick-field="label" data-bi="${bi}" value="${esc(b.label || "")}" placeholder="Song-Titel / Credits…" />
+              <label class="cm-file-label">Lokale Audio-Datei<input type="file" accept="audio/*" data-forge-audio="${bi}" /></label>
+              ${b.originBaseId ? `<button type="button" class="live-quote-jump" data-gd-fly="${esc(b.originBaseId)}" data-gd-sp="">→ Release-Post</button>` : ""}
+            </div>`;
+        } else if (b.type === "quote") {
+          inner = `
+            <div class="live-quote-box" style="--fq-col:${esc(b.originColor || st.accent)}">
+              <textarea class="cm-textarea" rows="2" data-brick-field="text" data-bi="${bi}" placeholder="Markierter Zitat-Ausschnitt…">${esc(b.text || "")}</textarea>
+              <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
+                <span class="mono sm muted">${esc(b.originAuthor || "Eigenes Zitat")}${b.originCid ? ` · ${esc(b.originCid)}` : ""}</span>
+                ${b.originBaseId ? `<button type="button" class="live-quote-jump" data-gd-fly="${esc(b.originBaseId)}" data-gd-sp="">→ Zum Original-Post</button>` : ""}
+              </div>
+            </div>`;
+        } else if (b.type === "steps") {
+          inner = `
+            <input type="text" class="forge-sec-head-inp" data-brick-field="heading" data-bi="${bi}" value="${esc(b.heading || "")}" placeholder="Überschrift (z. B. Prozess &amp; Tools)…" />
+            <textarea class="cm-textarea" rows="3" data-brick-steps="${bi}" placeholder="Pro Zeile ein Workflow-Schritt…">${esc((b.steps || []).join("\n"))}</textarea>
+            <input type="text" class="cm-input mono" data-brick-tools="${bi}" value="${esc((b.tools || []).join(", "))}" placeholder="Tools (kommagetrennt, z. B. Blender, darktable, Scribus)…" />`;
+        } else if (b.type === "code") {
+          inner = `
+            <textarea class="cm-textarea mono" rows="3" data-brick-field="code" data-bi="${bi}" placeholder="Code oder Formel…">${esc(b.code || "")}</textarea>`;
+        }
+
+        const kindLabels = { text: "TEXT", gallery: "BILD-REIHE", audio: "SONG / AUDIO", quote: "LIVE-ZITAT", steps: "PROZESS & TOOLS", code: "CODE / FORMEL" };
+        const isHalf = b.span === "half";
+        const bc = buildBlockCadRender(b);
+        const cadOpen = state.openBlockCadIdx === bi;
+        const isMinimal = doc.bricks.length === 1 && !bc.hasCad && !cadOpen && b.type === "text";
+        const cad = b.cad || {};
+        const blockCadHtml = cadOpen
+          ? `
+          <div class="brick-cad-panel" data-bcad-panel="${bi}">
+            <div class="fss-row">
+              <span class="fsb-lbl">Block-CAD</span>
+              <label class="fss-color-chip"><input type="color" data-bcad-color="bg" data-bi="${bi}" value="${esc(cad.bg || st.bg)}" />Bg</label>
+              <label class="fss-color-chip"><input type="color" data-bcad-color="ink" data-bi="${bi}" value="${esc(cad.ink || st.ink)}" />Text</label>
+              <label class="fss-color-chip"><input type="color" data-bcad-color="accent" data-bi="${bi}" value="${esc(cad.accent || st.accent)}" />Akzent</label>
+              <div class="seg-switch" role="group">
+                ${[["left", "Links"], ["center", "Mitte"], ["right", "Rechts"]]
+                  .map(([k, lbl]) => `<button type="button" class="seg-btn ${(cad.align || "left") === k ? "active" : ""}" data-bcad-align="${bi}:${k}">${lbl}</button>`)
+                  .join("")}
+              </div>
+              <button type="button" class="cm-fmt-btn danger-txt" data-bcad-reset="${bi}" style="margin-left:auto;">Reset</button>
+            </div>
+            <div class="fss-row">
+              <span class="fsb-lbl">Textur</span>
+              <div class="seg-switch" role="group">
+                ${[["none", "Keine"], ["grain", "Korn"], ["halftone", "Halftone"], ["grid", "Grid"], ["stripes", "Streifen"], ["crt", "CRT"]]
+                  .map(([k, lbl]) => `<button type="button" class="seg-btn ${(cad.pattern || "none") === k ? "active" : ""}" data-bcad-pat="${bi}:${k}">${lbl}</button>`)
+                  .join("")}
+              </div>
+            </div>
+            <div class="cad-slider-grid">
+              <label class="cad-metric"><span class="cad-metric-top"><span>Padding</span><span>${cad.pad ?? 10}px</span></span><input type="range" data-bcad-num="pad" data-bi="${bi}" min="0" max="36" step="2" value="${cad.pad ?? 10}" /></label>
+              <label class="cad-metric"><span class="cad-metric-top"><span>Radius</span><span>${cad.radius ?? 11}px</span></span><input type="range" data-bcad-num="radius" data-bi="${bi}" min="0" max="28" step="2" value="${cad.radius ?? 11}" /></label>
+              <label class="cad-metric"><span class="cad-metric-top"><span>Rahmen</span><span>${cad.borderW ?? 1}px</span></span><input type="range" data-bcad-num="borderW" data-bi="${bi}" min="0" max="6" step="1" value="${cad.borderW ?? 1}" /></label>
+              <label class="cad-metric"><span class="cad-metric-top"><span>Neigung</span><span>${cad.rotate ?? 0}°</span></span><input type="range" data-bcad-num="rotate" data-bi="${bi}" min="-4.5" max="4.5" step="0.5" value="${cad.rotate ?? 0}" /></label>
+              <label class="cad-metric"><span class="cad-metric-top"><span>Deckkraft</span><span>${cad.opacity ?? 100}%</span></span><input type="range" data-bcad-num="opacity" data-bi="${bi}" min="30" max="100" step="5" value="${cad.opacity ?? 100}" /></label>
+            </div>
+            <textarea class="cad-css-inp" rows="2" data-bcad-css="${bi}" placeholder="Eigenes Block-CSS (Sandbox, z. B. clip-path: polygon(...); text-transform: uppercase;)">${esc(cad.customCss || "")}</textarea>
+          </div>`
+          : "";
+
+        return `
+          <div class="brick-card ${isHalf ? "is-half" : ""} ${isMinimal ? "is-minimal" : ""}" data-brick-idx="${bi}">
+            <div class="cm-ed-head">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="brick-handle" title="Nur hier greifen zum Umsortieren">⋮⋮</span>
+                <span class="mono sm muted">${kindLabels[b.type] || b.type.toUpperCase()}</span>
+              </div>
+              <div style="display:flex;gap:3px;">
+                <button type="button" class="cm-fmt-btn ${cadOpen || bc.hasCad ? "is-active" : ""}" data-brick-cad="${bi}" title="Profi-CAD-Werkzeuge nur für diesen Block aufklappen">CAD</button>
+                <button type="button" class="cm-fmt-btn ${isHalf ? "is-active" : ""}" data-brick-span="${bi}" title="Volle Breite (1/1) oder nebeneinander (1/2)">${isHalf ? "1/2" : "1/1"}</button>
+                <button type="button" class="cm-fmt-btn" data-brick-mv="-1" data-bi="${bi}" ${bi === 0 ? "disabled" : ""}>↑</button>
+                <button type="button" class="cm-fmt-btn" data-brick-mv="1" data-bi="${bi}" ${bi === doc.bricks.length - 1 ? "disabled" : ""}>↓</button>
+                ${doc.bricks.length > 1 ? `<button type="button" class="cm-fmt-btn danger-txt" data-brick-del="${bi}">×</button>` : ""}
+              </div>
+            </div>
+            ${blockCadHtml}
+            <div class="brick-preview-body ${bc.cls}" style="${esc(bc.style)}">
+              ${inner}
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    host.innerHTML = `
+      ${styleBarHtml}
+      <div class="${sheetCls}" style="${esc(sheetInlineStyle)}">
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="forge-article-head">
+            <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">FG</span></span>
+            <div style="flex:1;min-width:0;">
+              <input type="text" id="forge-title-inp" class="forge-title-inp" value="${esc(doc.title || "")}" placeholder="Titel deines Artikels / Fan-Blogs…" />
+              <input type="text" id="forge-sub-inp" class="forge-sub-inp" value="${esc(doc.subtitle || "")}" placeholder="Kurze Einleitung / Kontext…" />
+            </div>
+          </div>
+
+          <div class="cm-grid-2">
+            <div class="cm-field">
+              <label for="forge-tags-inp">#Tags (Farbzirkel &amp; Space-Zuordnung)</label>
+              <input type="text" id="forge-tags-inp" class="cm-input mono" value="${esc((doc.tags || []).map((t) => `#${t}`).join(" "))}" placeholder="#design #audio #handwerk" />
+            </div>
+            <div class="cm-field">
+              <label>Sichtbarkeit</label>
+              <div class="seg-switch" id="forge-vis-switch" role="group">
+                <button type="button" class="seg-btn ${doc.visibility === "local" ? "active" : ""}" data-forge-vis="local">Lokal</button>
+                <button type="button" class="seg-btn ${doc.visibility === "e2ee" ? "active" : ""}" data-forge-vis="e2ee">E2EE</button>
+                <button type="button" class="seg-btn ${doc.visibility === "public" ? "active" : ""}" data-forge-vis="public" ${guard.allowed ? "" : "disabled"}>Öffentlich</button>
+              </div>
+            </div>
+          </div>
+          ${!guard.allowed ? `<div class="vis-guard-note">Öffentlich gesperrt: Beitrag zitiert private Quelle (${esc(guard.blockedBy.join(", "))}). Erst entfernen, um öffentlich freizugeben.</div>` : ""}
+
+          <div class="brick-list" id="forge-brick-list">${bricksEdHtml}</div>
+
+          <div class="brick-add-bar">
+            <span class="mono sm muted" style="margin-right:4px;">+ Baustein (oder links reinziehen):</span>
+            <button type="button" class="cm-fmt-btn" data-add-fbrick="gallery">+ Bild-Reihe</button>
+            <button type="button" class="cm-fmt-btn" data-add-fbrick="audio">+ Song / Audio</button>
+            <button type="button" class="cm-fmt-btn" data-add-fbrick="quote">+ Live-Zitat</button>
+            <button type="button" class="cm-fmt-btn" data-add-fbrick="steps">+ Prozess &amp; Tools</button>
+            <button type="button" class="cm-fmt-btn" data-add-fbrick="text">+ Text</button>
+            <button type="button" class="cm-fmt-btn" data-add-fbrick="code">+ Code / Formel</button>
+            ${state.forgeDocs.length > 1 ? `<button type="button" class="cm-fmt-btn danger-txt" id="btn-forge-del-doc" style="margin-left:auto;">Dokument löschen</button>` : ""}
+          </div>
+
+          ${swarmBarHtml}
+          ${bibHtml}
+        </div>
+      </div>`;
+  }
+
+  function setPlacingCardMode(cardOrNull) {
+    state.placingCard = cardOrNull ? { card: cardOrNull } : null;
+    document.body.classList.toggle("placing-card", !!state.placingCard);
+    const banner = $("#placement-banner");
+    if (banner) {
+      banner.classList.toggle("hidden", !state.placingCard);
+      if (state.placingCard) {
+        $("#pb-text").innerHTML = `<strong>Labyrinth-Modus:</strong> Setze „${esc(shortLabel(cardOrNull.title, 28))}“ in eine freie Lücke (<code>+</code>) oder klicke eine Karte zum Reinschieben`;
+      }
+    }
+  }
+
+  async function commitPlacedForgeCardAt(gx, gy) {
+    if (!state.placingCard) return;
+    const card = state.placingCard.card;
+    const sp = activeSpace();
+    if (sp.sources && sp.sources[0]) card.pool = sp.sources[0];
+    const res = applyLabyrinthMove(sp, card.id, gx, gy, null, null);
+    if (!res.ok) {
+      if (res.reason === "pinned") toast("Mahjong-Anker: Gepinnte Karte bleibt fix — wähle eine Lücke daneben!");
+      return;
+    }
+    DATA.cards.forEach((c) => { delete c._pinnedTop; });
+    const idx = DATA.cards.findIndex((c) => c.id === card.id);
+    if (idx >= 0) DATA.cards[idx] = card;
+    else DATA.cards.unshift(card);
+    await ENG.saveLocalCard(card);
+    setPlacingCardMode(null);
+    renderGrid();
+    const landed = state.currentTiles.find((t) => t.baseId === card.id);
+    if (landed) {
+      state.cam.x = state.target.x = landed.wx;
+      state.cam.y = state.target.y = landed.wy;
+    }
+    updateHudNow();
+    const nbTxt = res.neighbors && res.neighbors.length ? ` · neben ${res.neighbors.join(" & ")}` : "";
+    const pushTxt = res.pushedCount ? ` (${res.pushedCount} Karte${res.pushedCount > 1 ? "n" : ""} weitergeschoben)` : "";
+    toast(`Karte ins Labyrinth gesetzt${nbTxt}${pushTxt}!`);
+  }
+
+  function openInBoardForge(focusTitle = false, opts = {}) {
+    if (focusTitle) ensureWorkingForgeDraft();
+    else ensureForgeDocs();
+    closeAllSideDrawers();
+    if (state.modal) closeCardModal();
+    if (!opts.keepUnfolded) {
+      state.unfoldedCard = null;
+    }
+    hideSelectionPopover();
+    state.floorZ = 0;
+    state.diveStack = [];
+    state.inlineForgeOpen = true;
+    renderGrid(null, { animateLabyrinth: true });
+    if (state.unfoldedCard) {
+      const dock = forgeDockLayout(state.unfoldedCard.dockSide || "right");
+      state.target.x = dock.camX;
+      state.target.y = dock.camY;
+    } else {
+      state.target.x = 0;
+      state.target.y = 0;
+    }
+    state.targetZoom = 1.0;
+    state.vel.x = state.vel.y = 0;
+    if (focusTitle) {
+      const ti = $("#if-title-inp");
+      if (ti) ti.focus();
+    }
+  }
+
+  function closeInBoardForge(animate = true) {
+    if (!state.inlineForgeOpen) return;
+    state.inlineForgeOpen = false;
+    state.inlineForgeCadOpen = false;
+    if (state.unfoldedCard) {
+      state.unfoldedCard.dockSide = null;
+    }
+    renderGrid(null, { animateLabyrinth: animate });
+    if (state.unfoldedCard) {
+      const landed = state.currentTiles.find((t) => t.isUnfolded);
+      if (landed) {
+        state.target.x = landed.wx;
+        state.target.y = landed.wy;
+        state.targetZoom = 1.0;
+        state.vel.x = state.vel.y = 0;
+      }
+    }
+  }
+
+  function addBacklinkToForgeDoc({ card, passage = "", scope = "passage", preferredMode = null, photoBlobCid = null, svgScene = "canvas" }) {
+    if (!card) return -1;
+    const doc = ensureWorkingForgeDraft();
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const origCid = base.cid || makeCid(base.id + base.title);
+    const cleanPassage = String(passage || "").replace(/\s+/g, " ").trim().slice(0, 260);
+    const effScope = scope === "post" || !cleanPassage ? "post" : "passage";
+    const wordCount = cleanPassage ? cleanPassage.split(/\s+/).filter(Boolean).length : 0;
+    const mode = preferredMode || (effScope === "passage" && wordCount > 0 && wordCount <= 3 ? "word" : "quote");
+
+    const item = resolveShelfOrCardItem(base.id) || {
+      baseId: base.id,
+      cid: origCid,
+      title: base.title,
+      author: base.author,
+      cluster: base.cluster,
+      color: base.color || "#368470",
+      body: base.body || "",
+      tags: base.tags || [],
+      url: base.archiveUrl || "",
+      visibility: base.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
+    };
+    const citeNote = effScope === "passage" ? `Stelle: „${shortLabel(cleanPassage, 95)}“` : "Ganzer Post";
+    const refNum = ensureCitationOnDoc(doc, item, citeNote);
+    const citeObj = (doc.citations || []).find((x) => x.baseId === base.id);
+    if (citeObj) {
+      if (cleanPassage) citeObj.passage = cleanPassage;
+      citeObj.scope = effScope;
+    }
+
+    const brick = {
+      type: mode === "photo" ? "linked-photo" : "quote",
+      displayAs: mode, // "quote" | "word" | "photo" | "source-only"
+      linkScope: effScope, // "passage" | "post"
+      linkLabel: shortLabel(cleanPassage || base.title, 42),
+      text: cleanPassage || base.artifact || shortLabel(base.body, 150) || base.title,
+      originBaseId: base.id,
+      originAuthor: base.author,
+      originTitle: base.title,
+      originCid: origCid,
+      originColor: base.color || "#368470",
+      originPassage: cleanPassage,
+      blobCid: photoBlobCid || null,
+      imageUrl: null,
+      svgScene: svgScene || "canvas",
+      caption: "",
+      note: `[${refNum}]`,
+    };
+    doc.bricks ||= [];
+    doc.bricks.push(brick);
+    persistActiveForgeDoc();
+    return doc.bricks.length - 1;
+  }
+
+  function buildLinkableTargetsList() {
+    const out = [];
+    for (const sn of state.collageTray || []) {
+      const pTxt = String(sn.sliceText || "").replace(/^[„"]|[“"]$/g, "").trim();
+      out.push({
+        value: `clip::${sn.snippetId}`,
+        label: `Clip: „${shortLabel(pTxt, 32)}“ (${shortLabel(sn.originAuthor, 14)})`,
+        baseId: sn.originBaseId,
+        passage: pTxt,
+        scope: "passage",
+      });
+    }
+    const seen = new Set();
+    for (const rec of Object.values(state.savedByBaseId || {})) {
+      if (seen.has(rec.baseId)) continue;
+      seen.add(rec.baseId);
+      out.push({
+        value: `card::${rec.baseId}`,
+        label: `Gemerkt: ${shortLabel(rec.title, 34)}`,
+        baseId: rec.baseId,
+        passage: "",
+        scope: "post",
+      });
+    }
+    for (const t of state.currentTiles || []) {
+      if (t.isClearing || t.isToothGap || !t.baseId || seen.has(t.baseId)) continue;
+      seen.add(t.baseId);
+      out.push({
+        value: `card::${t.baseId}`,
+        label: `Brett: ${shortLabel(t.title, 34)}`,
+        baseId: t.baseId,
+        passage: "",
+        scope: "post",
+      });
+    }
+    return out;
+  }
+
+  function jumpToLinkedPassage(baseId, passage = "", scope = "passage") {
+    if (!baseId) return;
+    const card = DATA.cards.find((c) => c.id === baseId);
+    if (!card) {
+      toast("Verlinkte Ziel-Karte nicht gefunden");
+      return;
+    }
+    state.inlineForgeOpen = false;
+    state.inlineForgeCadOpen = false;
+    closeAllSideDrawers();
+    if (state.modal) closeCardModal();
+    const targetSp = findNativeSpaceForCard(card, activeSpace());
+    state.activeSpaceId = targetSp.id;
+    state.floorZ = 0;
+    state.diveStack = [];
+    state.unfoldedCard = null;
+    const cleanP = String(passage || "").replace(/\s+/g, " ").trim();
+    state.pulseTargetPassage = scope === "passage" && cleanP.length >= 2 ? { baseId: card.id, passage: cleanP } : null;
+    renderGrid();
+    const landed = state.currentTiles.find((t) => t.baseId === card.id);
+    if (landed) {
+      openCardReader(landed);
+      setTimeout(() => {
+        const mark = $("#grid-tiles .tile.is-unfolded mark.is-target-pulse");
+        if (mark) mark.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 120);
+      setTimeout(() => {
+        if (state.pulseTargetPassage && state.pulseTargetPassage.baseId === card.id) {
+          state.pulseTargetPassage = null;
+        }
+      }, 3200);
+      toast(
+        scope === "passage" && cleanP
+          ? `Gesprungen zur Stelle „${shortLabel(cleanP, 32)}“ in ${shortLabel(card.author, 18)}`
+          : `Gesprungen zu „${shortLabel(card.title, 34)}“`
+      );
+    } else {
+      flyToSavedOrTrailItem(card.id, targetSp.id);
+    }
+  }
+
+  function effectiveCardStyle(c) {
+    if (!c) return null;
+    const base = DATA.cards.find((x) => x.id === (c.baseId || c.id));
+    const vis = c.visibility || (base && base.visibility) || "public";
+    const stripped = !!(c.stripStyleForPublic || (base && base.stripStyleForPublic));
+    const rawStyle = c.cardStyle || (base && base.cardStyle) || null;
+    if (!rawStyle) return null;
+    if (vis === "public" && stripped) return null;
+    return normalizeCardStyle(rawStyle);
+  }
+
+  async function publishForgeDocToGrid(enterPlaceMode = false) {
+    const doc = ensureForgeDocs();
+    const sp = activeSpace();
+    const provProxy = (doc.citations || []).map((c) => ({
+      originBaseId: c.baseId,
+      originAuthor: c.author,
+      originVisibility: c.visibility,
+    }));
+    const guard = ENG.checkPublicAllowed(provProxy, DATA.cards);
+    const vis = doc.visibility === "public" && !guard.allowed ? "e2ee" : doc.visibility;
+
+    const cardId = doc.publishedCardId || `art-${doc.id}`;
+    doc.publishedCardId = cardId;
+    doc.publishedAt = Date.now();
+    doc.isStarter = false;
+    persistActiveForgeDoc();
+    updateGalleryBadge();
+
+    const prov = (doc.citations || []).map((c, idx) => ({
+      originBaseId: c.baseId,
+      originCid: c.cid,
+      originAuthor: c.author,
+      originCluster: c.cluster,
+      originColor: c.color,
+      originTitle: c.title,
+      originVisibility: c.visibility || "public",
+      originPassage: c.passage || "",
+      linkScope: c.scope || (c.passage ? "passage" : "post"),
+      sliceMode: "quote",
+      sliceText: `[${idx + 1}] ${c.note ? `${c.note} — ` : ""}${c.title}`,
+    }));
+
+    const blocks = [];
+    let galleryFrameCount = 0;
+    const galleryPreviewItems = [];
+    for (const b of doc.bricks || []) {
+      const disp = b.displayAs || (b.type === "linked-photo" ? "photo" : null);
+      if (disp === "source-only") continue; // Stays cleanly in collapsible Quellen & Verweise!
+      if (disp === "photo" || b.type === "linked-photo") {
+        if (galleryPreviewItems.length < 4) {
+          galleryPreviewItems.push({ blobCid: b.blobCid || null, imageUrl: b.imageUrl || null, svgScene: b.svgScene || "canvas", caption: b.caption || b.linkLabel || "" });
+        }
+        galleryFrameCount += 1;
+        blocks.push({
+          type: "linked-photo",
+          blobCid: b.blobCid || null,
+          imageUrl: b.imageUrl || null,
+          svgScene: b.svgScene || "canvas",
+          caption: b.caption || "",
+          originBaseId: b.originBaseId || null,
+          originAuthor: b.originAuthor || "",
+          originTitle: b.originTitle || "",
+          originCid: b.originCid || "",
+          originPassage: b.originPassage || "",
+          linkScope: b.linkScope || (b.originPassage ? "passage" : "post"),
+        });
+      } else if (disp === "word") {
+        blocks.push({
+          type: "word-link",
+          linkLabel: b.linkLabel || shortLabel(b.text || b.originTitle || "Verweis", 42),
+          originBaseId: b.originBaseId || null,
+          originAuthor: b.originAuthor || "",
+          originTitle: b.originTitle || "",
+          originCid: b.originCid || "",
+          originPassage: b.originPassage || b.text || "",
+          linkScope: b.linkScope || (b.originPassage ? "passage" : "post"),
+        });
+      } else if (b.type === "audio") blocks.push({ ...b });
+      else if (b.type === "gallery" && b.items && b.items[0]) {
+        galleryFrameCount += b.items.length;
+        for (const im of b.items) {
+          if (galleryPreviewItems.length < 4) galleryPreviewItems.push({ ...im });
+        }
+        blocks.push({
+          type: b.originBaseId ? "linked-photo" : "image",
+          ...b.items[0],
+          originBaseId: b.originBaseId || null,
+          originAuthor: b.originAuthor || "",
+          originTitle: b.originTitle || "",
+          originPassage: b.originPassage || "",
+          linkScope: b.linkScope || "post",
+        });
+      } else if (b.type === "quote") {
+        blocks.push({
+          type: "quote",
+          text: b.text,
+          cite: b.originAuthor,
+          originBaseId: b.originBaseId || null,
+          originTitle: b.originTitle || "",
+          originPassage: b.originPassage || b.text || "",
+          linkScope: b.linkScope || (b.originPassage ? "passage" : "post"),
+        });
+      } else if (b.type === "text") blocks.push({ type: "text", text: b.heading ? `**${b.heading}**\n${b.text || ""}` : b.text || "" });
+      else if (b.type === "steps") blocks.push({ type: "text", text: `**${b.heading || "Workflow"}**\n${(b.steps || []).map((s, i) => `${i + 1}. ${s}`).join("\n")}` });
+      else if (b.type === "code") blocks.push({ type: "code", code: b.code || "" });
+    }
+    const cid = makeCid(cardId + doc.title + prov.map((p) => p.originCid).join("|"));
+    const targetPool = (sp.sources && sp.sources[0]) || "archive";
+    const spCfgForCard = spaceToConfig(sp);
+    const inheritedVec = doc.feedVector && doc.feedVector.tags && Object.keys(doc.feedVector.tags).length ? doc.feedVector : null;
+    const forgeVecTags = inheritedVec ? { ...inheritedVec.tags } : { ...(spCfgForCard.tags || {}) };
+    for (const tg of doc.tags || []) {
+      const k = String(tg || "").toLowerCase().replace(/^#/, "").trim();
+      if (k) forgeVecTags[k] = round2(Math.max(Number(forgeVecTags[k] || 0), 1.05));
+    }
+    const finalFeedVector = {
+      tags: forgeVecTags,
+      curators: inheritedVec ? { ...(inheritedVec.curators || {}) } : { ...(spCfgForCard.curators || {}) },
+      sources: inheritedVec && Array.isArray(inheritedVec.sources) && inheritedVec.sources.length
+        ? [...inheritedVec.sources]
+        : [...(spCfgForCard.sources || [targetPool])],
+      substancePref: inheritedVec ? Number(inheritedVec.substancePref ?? 0) : (spCfgForCard.substancePref ?? 0),
+      precision: CRAFTED_VECTOR_PRECISION,
+      mode: inheritedVec ? inheritedVec.mode || "blend" : "blend",
+      sharpnessPct: inheritedVec ? Number(inheritedVec.sharpnessPct || 0) : 0,
+      fromPins: !!inheritedVec,
+      pinCount: inheritedVec ? Number(inheritedVec.pinCount || 0) : 0,
+      hasGuest: !!(inheritedVec && inheritedVec.hasGuest),
+      label: inheritedVec ? inheritedVec.label || "Forge-Mix (2.2×)" : "Gestaltete Forge-Karte",
+    };
+    const outgoingLinks = Array.isArray(doc.outgoingLinks) ? doc.outgoingLinks.filter((l) => l && l.url) : [];
+    const card = {
+      id: cardId,
+      cid,
+      pool: targetPool,
+      outgoingLinks: outgoingLinks.length ? outgoingLinks : undefined,
+      cluster: "Forge-Blog",
+      minutesAgo: 0,
+      author: inheritedVec && inheritedVec.hasGuest ? `Gemeinsam · ${ENG.visibilityShort(vis)}` : `Du · ${ENG.visibilityShort(vis)}`,
+      initials: "FG",
+      meta: inheritedVec
+        ? `Forge · 2.2× Mix (${inheritedVec.pinCount || prov.length} Pins · ${prov.length} Quellen)`
+        : `Forge · ${doc.seedCount ?? 1} Seed · ${prov.length} Quellen`,
+      source: inheritedVec ? `Forge · 2.2×` : `Blog · ${prov.length} Quellen`,
+      color: vis === "public" && doc.stripStyleForPublic ? "#368470" : doc.style.accent || "#368470",
+      cardStyle: { ...normalizeCardStyle(doc.style) },
+      stripStyleForPublic: !!doc.stripStyleForPublic,
+      publicCardStyle: doc.stripStyleForPublic ? null : { ...normalizeCardStyle(doc.style) },
+      forkedFrom: doc.forkedFrom || null,
+      isCollage: prov.length > 0,
+      isForgeDoc: true,
+      forgeDocId: doc.id,
+      feedVector: finalFeedVector,
+      vectorOwner: inheritedVec && inheritedVec.hasGuest ? "Gemeinsam" : "Du",
+      galleryFrameCount,
+      galleryPreviewItems,
+      brickCount: (doc.bricks || []).length,
+      isUserLocal: true,
+      visibility: vis,
+      provenance: prov.length ? prov : null,
+      title: doc.title || "Unbenannter Forge-Beitrag",
+      body: doc.subtitle || "In der Forge komponierter Beitrag.",
+      blocks,
+      artifact: `${cid} · ${doc.seedCount ?? 1} Seed · ${prov.length} Quellen`,
+      tags: doc.tags && doc.tags.length ? doc.tags : ["design"],
+      calmFriendly: true,
+      _pinnedTop: true,
+      depthFloors: {},
+    };
+
+    if (enterPlaceMode) {
+      setGalleryDrawerOpen(false);
+      state.diveStack = [];
+      state.floorZ = 0;
+      setPlacingCardMode(card);
+      renderGrid("up");
+      toast("Wähle auf dem Brett eine freie Lücke (+) oder schiebe deine Karte direkt in eine Reihe!");
+      return;
+    }
+
+    DATA.cards.forEach((c) => { delete c._pinnedTop; });
+    const idx = DATA.cards.findIndex((c) => c.id === cardId);
+    if (idx >= 0) DATA.cards[idx] = card;
+    else DATA.cards.unshift(card);
+    await ENG.saveLocalCard(card);
+
+    setPlacingCardMode(null);
+    setGalleryDrawerOpen(false);
+    state.diveStack = [];
+    state.floorZ = 0;
+    renderGrid("up");
+    const landed = state.currentTiles.find((t) => t.baseId === cardId);
+    state.cam.x = state.target.x = landed ? landed.wx : 0;
+    state.cam.y = state.target.y = landed ? landed.wy : 0;
+    updateHudNow();
+    toast(`Beitrag ins Grid gepostet — Reinzoomen entfaltet alle ${prov.length} Quellen!`);
+  }
+
+  function renderArchiveDrawer() {
+    $("#ad-presets").innerHTML = ENG.ARCHIVE_PRESETS.map(
+      (pr) => `
+      <button type="button" class="ad-preset-btn" data-ad-preset="${esc(pr.id)}">
+        <span>${esc(pr.label)}</span>
+        <span class="mono sm muted">${pr.mediatype === "audio" ? "Audio" : "Bücher"}</span>
+      </button>`
+    ).join("");
+  }
+
+  async function runArchiveHarvest(e) {
+    if (e) e.preventDefault();
+    const status = $("#ad-status");
+    const runBtn = $("#btn-ad-run");
+    runBtn.disabled = true;
+    status.textContent = "Ernte live von archive.org …";
+    try {
+      const res = await ENG.harvestInternetArchive({
+        query: $("#ad-query").value,
+        mediatype: $("#ad-mediatype").value,
+        yearFrom: $("#ad-year-from").value,
+        yearTo: $("#ad-year-to").value,
+        sort: $("#ad-sort").value,
+        rows: Number($("#ad-rows").value || 6),
+        cluster: $("#ad-cluster").value || "Internet Archive",
+        targetPool: "archive",
+      });
+      let added = 0;
+      let known = 0;
+      for (const card of res.cards) {
+        if (DATA.cards.some((x) => x.id === card.id || x.cid === card.cid)) {
+          known++;
+          continue;
+        }
+        DATA.cards.unshift(card);
+        await ENG.saveLocalCard(card);
+        added++;
+      }
+      status.textContent = `${added} neue Karten geerntet (${known} schon im Regal · ${res.totalFound.toLocaleString("de-DE")} Treffer auf archive.org).`;
+      state.activeSpaceId = "archiv-regal";
+      state.diveStack = [];
+      state.floorZ = 0;
+      state.cam.x = state.target.x = 0;
+      state.cam.y = state.target.y = 0;
+      renderGrid("up");
+      toast(`${added} neue Internet-Archive-Karten dauerhaft lokal geerntet!`);
+    } catch (err) {
+      status.textContent = `Fehler beim Ernten: ${err.message}`;
+      toast(`Archiv-Ernte fehlgeschlagen: ${err.message}`);
+    } finally {
+      runBtn.disabled = false;
+    }
+  }
+
+  // Live archive.org/metadata/<id> enrichment when zooming INTO a harvested book/audio card!
+  async function hydrateArchiveDepthForCard(card) {
+    if (!card || !card.archiveIdentifier) return;
+    const base = DATA.cards.find((c) => c.id === (card.baseId || card.id));
+    if (!base || base._archiveMetaLoaded) return;
+    base._archiveMetaLoaded = true;
+    try {
+      const meta = await ENG.fetchArchiveDetails(card.archiveIdentifier);
+      if (!meta) return;
+      const items = [];
+      if (meta.audioTracks && meta.audioTracks.length) {
+        meta.audioTracks.forEach((tr, i) => {
+          items.push({
+            badge: `Track ${i + 1} · archive.org`,
+            author: base.author,
+            initials: base.initials,
+            title: tr.name,
+            body: `Direkter freier Audio-Stream aus dem Internet Archive (${ENG.fmtTime(tr.durationSec)}) — direkt hier spielbar & schneidbar.`,
+            artifact: `${tr.fileName} · ${ENG.fmtTime(tr.durationSec)}`,
+            blocks: [
+              { type: "audio", label: tr.name, durationSec: tr.durationSec, startSec: 0, endSec: Math.min(tr.durationSec, 30), audioUrl: tr.audioUrl },
+            ],
+            tags: base.tags,
+          });
+        });
+      }
+      if (meta.readableFiles && meta.readableFiles.length) {
+        meta.readableFiles.slice(0, 2).forEach((rf) => {
+          items.push({
+            badge: `Datei · ${rf.format}`,
+            author: base.author,
+            initials: "IA",
+            title: `${meta.title} (${rf.format})`,
+            body: `Direkt abrufbare Datei aus archive.org${meta.pages ? ` · ${meta.pages} Seiten` : ""}${meta.publisher ? ` · Verlag: ${meta.publisher}` : ""}.`,
+            artifact: rf.fileName,
+            archiveUrl: rf.url,
+            tags: base.tags,
+          });
+        });
+      }
+      if (meta.subjects && meta.subjects.length) {
+        items.push({
+          badge: "Archiv-Themen",
+          author: "Internet Archive",
+          initials: "TH",
+          title: `Schlagworte & Kontext: ${meta.subjects.slice(0, 4).join(" · ")}`,
+          body: meta.description || base.body,
+          artifact: `${meta.language || "Archiv"}${meta.pages ? ` · ${meta.pages} S.` : ""}`,
+          archiveUrl: meta.readerUrl,
+          tags: base.tags,
+        });
+      }
+      if (items.length) {
+        base.depthFloors = { ...(base.depthFloors || {}), "-1": items };
+        if (state.floorZ < 0) renderGrid();
+      }
+    } catch {}
+  }
+
+  function renderTrailSvg() {
+    const svg = $("#trail-svg");
+    if (!svg) return;
+    const walked = state.currentTiles
+      .filter((t) => !t.isClearing && isCardSeen(t))
+      .map((t) => {
+        const rec = state.seenByCid[t.cid] || Object.values(state.seenByCid).find((v) => v.baseId === t.baseId);
+        return { wx: t.wx + 3000, wy: t.wy + 3000, ts: rec ? rec.seenAt : 0 };
+      })
+      .sort((a, b) => a.ts - b.ts);
+    if (walked.length < 2) {
+      svg.innerHTML = walked.length === 1
+        ? `<circle class="trail-pebble" cx="${walked[0].wx}" cy="${walked[0].wy}" r="5"></circle>`
+        : "";
+      return;
+    }
+    const d = walked.map((p, i) => `${i === 0 ? "M" : "L"}${p.wx} ${p.wy}`).join(" ");
+    const dots = walked.map((p) => `<circle class="trail-pebble" cx="${p.wx}" cy="${p.wy}" r="4.5"></circle>`).join("");
+    svg.innerHTML = `<path class="trail-path" d="${d}"></path>${dots}`;
+  }
+
+  // ==================== PER-SPACE RAM-MIXER / FEED COMPOSITES (2.2x CRAFTED VS 1.0x RAW) ====================
+  function encodeCompositeHash(name, vector, owner = "Du") {
+    const payload = {
+      v: 1,
+      n: String(name || "Composite").slice(0, 48),
+      o: String(owner || "Gast").slice(0, 24),
+      t: vector.tags || {},
+      c: vector.curators || {},
+      s: vector.sources || [],
+      sub: round2(vector.substancePref ?? 0),
+    };
+    const json = JSON.stringify(payload);
+    const bytes = new TextEncoder().encode(json);
+    let bin = "";
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    const b64 = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return `#composite=${b64}`;
+  }
+
+  function decodeCompositeOrRecipeToken(rawStr) {
+    const str = String(rawStr || "").trim();
+    if (!str) return null;
+    const cm = str.match(/#?composite=([A-Za-z0-9_-]+)/);
+    if (cm) {
+      try {
+        const b64 = cm[1].replace(/-/g, "+").replace(/_/g, "/");
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const obj = JSON.parse(new TextDecoder().decode(bytes));
+        if (obj && obj.t && typeof obj.t === "object") {
+          return {
+            name: String(obj.n || "Freundes-Composite").slice(0, 48),
+            owner: String(obj.o || "Gast").slice(0, 24),
+            vector: {
+              tags: obj.t,
+              curators: obj.c || {},
+              sources: Array.isArray(obj.s) ? obj.s : [],
+              substancePref: Number(obj.sub ?? 0),
+              precision: CRAFTED_VECTOR_PRECISION,
+            },
+          };
+        }
+      } catch {}
+    }
+    try {
+      const rec = decodeRecipe(str);
+      if (rec && (rec.tagGroups || rec.name)) {
+        const tags = {};
+        for (const g of rec.tagGroups || []) {
+          for (const [k, v] of Object.entries(g.tags || {})) tags[k] = round2(v);
+        }
+        return {
+          name: rec.name || "Geteiltes Rezept",
+          owner: "Gast",
+          color: rec.color,
+          vector: {
+            tags,
+            curators: rec.curators || {},
+            sources: rec.sources || [],
+            substancePref: Number(rec.substancePref ?? 0),
+            precision: CRAFTED_VECTOR_PRECISION,
+          },
+        };
+      }
+    } catch {}
+    return null;
+  }
+
+  function listCraftedVectorCards() {
+    const out = [];
+    const seen = new Set();
+    // 1. Frozen Composite-Cards & published Forge-Cards with compressed vectors
+    for (const c of DATA.cards || []) {
+      if ((c.isCompositeCard || c.isForgeDoc) && c.feedVector && c.feedVector.tags) {
+        const key = `card::${c.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          ramId: key,
+          baseId: c.id,
+          title: c.title,
+          color: c.color || "#368470",
+          cluster: c.cluster || "Composite",
+          kind: "crafted",
+          badge: c.isCompositeCard ? "Composite 2.2×" : "Forge 2.2×",
+          vector: c.feedVector,
+          owner: c.vectorOwner || "Du",
+        });
+      }
+    }
+    // 2. Saved Feed-Extracts / Snapshots
+    for (const sn of state.recipeSnapshots || []) {
+      const key = `snap::${sn.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        ramId: key,
+        baseId: (sn.anchorCard && sn.anchorCard.baseId) || key,
+        title: sn.name,
+        color: sn.color || "#3d6b7d",
+        cluster: sn.originTrail || "Extrakt",
+        kind: "crafted",
+        badge: "Extrakt 2.2×",
+        vector: {
+          tags: sn.tags || {},
+          curators: sn.curators || {},
+          sources: sn.sources || [],
+          substancePref: Number(sn.substancePref ?? 0),
+          precision: CRAFTED_VECTOR_PRECISION,
+        },
+        owner: "Du",
+      });
+    }
+    // 3. Crafted Space Recipes (always ready to intersect 2–3 of your interest hubs!)
+    for (const sp of state.spaces || []) {
+      const key = `space::${sp.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cfg = spaceToConfig(sp);
+      out.push({
+        ramId: key,
+        baseId: key,
+        title: sp.name,
+        color: sp.color || "#368470",
+        cluster: sp.name,
+        kind: "crafted",
+        badge: "Feed 2.2×",
+        vector: {
+          tags: cfg.tags || {},
+          curators: cfg.curators || {},
+          sources: cfg.sources || [],
+          substancePref: Number(cfg.substancePref ?? 0),
+          precision: CRAFTED_VECTOR_PRECISION,
+        },
+        owner: "Du",
+      });
+    }
+    return out;
+  }
+
+  function toggleCraftedVectorInRam(item, opts = {}) {
+    const sp = activeSpace();
+    const pins = activePins(sp);
+    const uid = item.ramId || `vec::${item.baseId || makeCid(item.title)}`;
+    const idx = pins.findIndex((p) => p.uid === uid || (item.baseId && p.baseId === item.baseId));
+    if (idx >= 0) {
+      const removed = pins.splice(idx, 1)[0];
+      toast(`Aus RAM entfernt: „${shortLabel(removed.title, 26)}“`);
+    } else {
+      const topTags = Object.entries((item.vector && item.vector.tags) || {})
+        .filter(([, w]) => Number(w) > 0.1)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6)
+        .map(([k]) => k);
+      pins.push({
+        uid,
+        baseId: item.baseId || uid,
+        cid: makeCid(uid + item.title),
+        author: opts.isGuest ? `Gast: ${item.owner || "Freund"}` : item.owner || "Du",
+        cluster: item.cluster || item.title,
+        color: item.color || (opts.isGuest ? "#8e5ea2" : "#368470"),
+        title: item.title,
+        body: `Komprimierter Feed-Vektor (${CRAFTED_VECTOR_PRECISION}× Präzision)`,
+        artifact: `${Object.keys((item.vector && item.vector.tags) || {}).length} Gewichte`,
+        tags: topTags,
+        kind: "crafted",
+        precision: CRAFTED_VECTOR_PRECISION,
+        mixWeight: 1.0,
+        isGuest: !!opts.isGuest,
+        owner: item.owner || (opts.isGuest ? "Gast" : "Du"),
+        vector: item.vector,
+      });
+      // Auto-switch to Intersection when user deliberately throws 2+ crafted Feeds into RAM for the first time!
+      if (!state.compositeModeBySpace[sp.id] && pins.filter((p) => p.kind === "crafted").length >= 2) {
+        state.compositeModeBySpace[sp.id] = "intersect";
+      }
+      toast(
+        opts.isGuest
+          ? `Gast-Karte „${shortLabel(item.title, 24)}“ (2.2×) dazugepinnt — Feed baut sich live um!`
+          : `Gestaltete Karte „${shortLabel(item.title, 24)}“ (2.2×) gepinnt — Feed baut sich live um!`
+      );
+    }
+    renderPinRail();
+    if (state.ramMixerOpen) renderRamMixerPopover();
+    renderGrid();
+  }
+
+  function setRamMixerOpen(open) {
+    state.ramMixerOpen = !!open;
+    const pop = $("#ram-mixer-popover");
+    if (pop) pop.classList.toggle("hidden", !state.ramMixerOpen);
+    const btn = $("#btn-ram-mixer");
+    if (btn) btn.classList.toggle("active", state.ramMixerOpen);
+    if (state.ramMixerOpen) renderRamMixerPopover();
+  }
+
+  function renderRamMixerPopover() {
+    const body = $("#rmp-body");
+    if (!body) return;
+    const sp = activeSpace();
+    const pins = activePins(sp);
+    const comp = computeRamComposite(sp);
+    const mode = activeCompositeMode(sp);
+    const craftedPool = listCraftedVectorCards();
+    const activePinIds = new Set(pins.flatMap((p) => [p.uid, p.baseId].filter(Boolean)));
+
+    const activeSectionHtml = pins.length
+      ? `<div>
+          <div class="rmp-sec-lbl">
+            <span>Aktive Pins (${pins.length})</span>
+            <span class="mono" style="color:var(--accent);">Schärfe ${comp.sharpnessPct} % · ${comp.craftedCount}× 2.2× / ${comp.rawCount}× 1.0×</span>
+          </div>
+          <div class="rmp-sharp-bar"><div class="rmp-sharp-fill" style="width:${comp.sharpnessPct}%"></div></div>
+          ${pins
+            .map((p, idx) => {
+              const isCrafted = p.kind === "crafted" || !!(p.vector && p.vector.tags);
+              const prec = Number(p.precision || (isCrafted ? CRAFTED_VECTOR_PRECISION : RAW_PIN_PRECISION));
+              const mw = clamp(Number(p.mixWeight ?? 1.0), 0.25, 2.0);
+              const rowCls = p.isGuest ? "is-guest" : isCrafted ? "is-crafted" : "";
+              const badgeTxt = p.isGuest
+                ? `Gast · ${prec.toFixed(1)}×`
+                : isCrafted
+                ? `Gestaltet · ${prec.toFixed(1)}×`
+                : `Roh-Pin · ${prec.toFixed(1)}×`;
+              return `
+              <div class="rmp-active-row ${rowCls}">
+                <div class="rmp-active-top">
+                  <span style="display:flex;align-items:center;gap:6px;min-width:0;">
+                    <span class="tdot" style="background:${esc(p.color || "#368470")};flex-shrink:0;"></span>
+                    <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.title)}</strong>
+                  </span>
+                  <span style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                    <span class="mono sm muted">${esc(badgeTxt)}</span>
+                    <button type="button" class="pr-chip-x" data-rmp-unpin="${idx}" title="Entfernen">×</button>
+                  </span>
+                </div>
+                <div class="rmp-slider-row">
+                  <span class="mono sm muted">Gewicht</span>
+                  <input type="range" min="0.25" max="2.0" step="0.05" value="${mw.toFixed(2)}" data-rmp-weight="${idx}" />
+                  <span class="mono sm" style="min-width:34px;text-align:right;">${mw.toFixed(2)}×</span>
+                </div>
+              </div>`;
+            })
+            .join("")}
+          <div class="rmp-vec-preview">
+            ${Object.entries(comp.blendedTags)
+              .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+              .slice(0, 8)
+              .map(([k, w]) => `<span class="rmp-vec-tag ${w >= 0 ? "pos" : "neg"}">${w >= 0 ? "+" : ""}${w.toFixed(2)} #${esc(k)}</span>`)
+              .join("")}
+          </div>
+        </div>`
+      : `<div class="muted sm" style="font-size:12px;line-height:1.45;">
+           Noch nichts gepinnt — pinne Karten direkt auf dem Brett (1.0×) oder wirf unten <strong>eigene Forge-/Feed-Karten</strong> (2.2×) rein. Der Feed baut sich sofort live um deine Pins auf.
+         </div>`;
+
+    const poolChipsHtml = craftedPool
+      .slice(0, 12)
+      .map((it) => {
+        const inRam = activePinIds.has(it.ramId) || activePinIds.has(it.baseId);
+        return `
+        <button type="button" class="rmp-pick-chip ${inRam ? "is-in-ram" : ""}" data-rmp-toggle-crafted="${esc(it.ramId)}" title="${esc(it.badge)} · ${Object.keys((it.vector && it.vector.tags) || {}).length} Gewichte">
+          <span class="tdot" style="background:${esc(it.color)}"></span>
+          <span>${esc(shortLabel(it.title, 22))}</span>
+          <span class="mono sm muted" style="font-size:9.5px;">${inRam ? "✓" : "2.2×"}</span>
+        </button>`;
+      })
+      .join("");
+
+    body.innerHTML = `
+      ${activeSectionHtml}
+      <div>
+        <div class="rmp-sec-lbl">
+          <span>Eigene Forge- &amp; Feed-Karten dazupinnen (2.2×)</span>
+          <span class="mono sm muted">${pins.length >= 2 ? (mode === "intersect" ? "Schnittmenge aktiv" : "Live-Mix") : "2–3 kombinieren"}</span>
+        </div>
+        <div class="rmp-pick-grid">${poolChipsHtml}</div>
+      </div>
+      <div>
+        <div class="rmp-sec-lbl">
+          <span>Gemeinsam browsen · Freundes-Karte dazupinnen (Gast 2.2×)</span>
+        </div>
+        <div class="rmp-collab-row">
+          <input type="text" id="rmp-guest-name" style="flex:0 0 88px;min-width:74px;" placeholder="Name (opt.)" />
+          <input type="text" id="rmp-guest-link" placeholder="#composite=… oder #recipe=… einfügen" />
+          <button type="button" class="btn sm" id="btn-rmp-guest-add">Dazupinnen</button>
+        </div>
+        <div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;">
+          <button type="button" class="rmp-pick-chip" data-rmp-demo-guest="lea" title="Beispiel einer gestalteten Freundes-Karte für gemeinsames Browsen">+ Beispiel-Gast: Lea (Analog-Synth &amp; Zines)</button>
+          <button type="button" class="rmp-pick-chip" data-rmp-demo-guest="milo" title="Beispiel einer gestalteten Freundes-Karte für gemeinsames Browsen">+ Beispiel-Gast: Milo (Live-Vocals &amp; Fotografie)</button>
+        </div>
+      </div>
+      <div class="rmp-foot-actions">
+        <button type="button" class="btn primary sm" id="btn-rmp-to-forge" ${pins.length ? "" : "disabled"} title="Gepinnte Karten + komprimierten 2.2× Mix-Vektor direkt als neue Forge-Karte öffnen">→ Forge (erbt 2.2×)</button>
+        <button type="button" class="btn sm" id="btn-rmp-share" ${pins.length ? "" : "disabled"}>Pins teilen</button>
+        ${pins.length ? `<button type="button" class="btn ghost sm" id="btn-rmp-clear">Lösen</button>` : ""}
+      </div>
+    `;
+  }
+
+  function togglePinTile(tile) {
+    const sp = activeSpace();
+    const pins = activePins(sp);
+    const idx = pins.findIndex((p) => p.uid === tile.uid || p.baseId === tile.baseId);
+    if (idx >= 0) {
+      const removed = pins.splice(idx, 1)[0];
+      toast(`Abgepinnt: „${shortLabel(removed.title, 28)}“ — Space entspannt zurück aufs Rezept`);
+    } else {
+      const fullBase = DATA.cards.find((c) => c.id === tile.baseId);
+      const craftedVec = (tile.feedVector || (fullBase && fullBase.feedVector)) || null;
+      const isCrafted = !!(craftedVec && craftedVec.tags && Object.keys(craftedVec.tags).length);
+      const precision = isCrafted ? CRAFTED_VECTOR_PRECISION : RAW_PIN_PRECISION;
+      pins.push({
+        uid: tile.uid,
+        baseId: tile.baseId,
+        cid: tile.cid || makeCid(tile.baseId + tile.title),
+        author: tile.author,
+        cluster: tile.cluster,
+        color: tile.color,
+        pool: (fullBase && fullBase.pool) || tile.pool || null,
+        title: tile.title,
+        body: tile.body,
+        artifact: tile.artifact,
+        tags: [...(tile.tags || [])],
+        kind: isCrafted ? "crafted" : "raw",
+        precision,
+        mixWeight: 1.0,
+        isGuest: false,
+        owner: isCrafted ? "Du" : "RSS/Web",
+        vector: craftedVec,
+      });
+      toast(
+        isCrafted
+          ? `Gestaltete Karte angepinnt (2.2× Vektor-Präzision) — Moodboard schärft sich!`
+          : `Roh-Kachel angepinnt (1.0× Signal) — Algo in „${sp.name}“ zieht Richtung ${tile.cluster}`
+      );
+    }
+    renderPinRail();
+    if (state.ramMixerOpen) renderRamMixerPopover();
+    renderGrid();
+  }
+
+  function renderPinRail() {
+    const sp = activeSpace();
+    const pins = activePins(sp);
+    const rail = $("#pin-rail");
+    const has = pins.length > 0;
+    rail.classList.toggle("hidden", !has);
+    document.body.classList.toggle("has-pins", has);
+
+    // Update topbar Mixer badge
+    const mixerBadge = $("#ram-mixer-count");
+    if (mixerBadge) {
+      mixerBadge.textContent = String(pins.length);
+      mixerBadge.classList.toggle("hidden", !has);
+    }
+    if (!has) return;
+
+    const comp = computeRamComposite(sp);
+    const sharpEl = $("#pr-sharp");
+    if (sharpEl) {
+      sharpEl.textContent = `Schärfe ${comp.sharpnessPct} %`;
+      sharpEl.classList.remove("hidden");
+    }
+    const modeSw = $("#pr-mode-switch");
+    if (modeSw) {
+      modeSw.classList.toggle("hidden", pins.length < 2);
+      const curMode = activeCompositeMode(sp);
+      modeSw.querySelectorAll("[data-ram-mode]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.ramMode === curMode);
+      });
+    }
+
+    const tw = flattenedTags(sp);
+    $("#pr-chips").innerHTML = pins
+      .map((p, idx) => {
+        const ring = buildTileRing(p, tw);
+        const isCrafted = p.kind === "crafted" || !!(p.vector && p.vector.tags);
+        const prec = Number(p.precision || (isCrafted ? CRAFTED_VECTOR_PRECISION : RAW_PIN_PRECISION));
+        const mw = clamp(Number(p.mixWeight ?? 1.0), 0.25, 2.0);
+        const cls = p.isGuest ? "is-guest" : isCrafted ? "is-crafted" : "";
+        const precLabel = p.isGuest
+          ? `Gast ${prec.toFixed(1)}×`
+          : mw !== 1
+          ? `${prec.toFixed(1)}×·${mw.toFixed(1)}`
+          : `${prec.toFixed(1)}×`;
+        return `
+      <span class="pr-chip ${cls}">
+        <span class="tdot is-ring" style="--c:${esc(p.color)};--ring:${esc(ring.css)}"></span>
+        <button type="button" class="pr-chip-go" data-focus-pin="${idx}" title="Zu „${esc(p.title)}“ springen">${esc(shortLabel(p.title, 20))}</button>
+        <button type="button" class="pr-prec-btn" data-cycle-pin-weight="${idx}" title="${isCrafted ? "Gestaltete Feed-Karte (2.2× Präzision)" : "Roh-Kachel (1.0×)"} · Klick wechselt Misch-Gewicht (0.5× / 1.0× / 1.5×)">${esc(precLabel)}</button>
+        <button type="button" class="pr-chip-x" data-unpin-idx="${idx}" title="Aus RAM lösen">×</button>
+      </span>`;
+      })
+      .join("");
+  }
+
+  function focusPinnedCard(pin) {
+    if (!pin) return;
+    // Jump cleanly to Surface centered on this pinned card (or pan directly to it if already visible!)
+    const onScreen = state.currentTiles.find((t) => t.uid === pin.uid || t.baseId === pin.baseId);
+    if (onScreen) {
+      state.target.x = onScreen.wx;
+      state.target.y = onScreen.wy;
+      state.vel.x = state.vel.y = 0;
+      return;
+    }
+    state.diveStack = [];
+    state.floorZ = 0;
+    renderGrid("up");
+    const landed = state.currentTiles.find((t) => t.baseId === pin.baseId) || state.currentTiles[0];
+    state.cam.x = state.target.x = landed ? landed.wx : 0;
+    state.cam.y = state.target.y = landed ? landed.wy : 0;
+    state.vel.x = state.vel.y = 0;
+    updateHudNow();
+  }
+
+  function pinsToCollage() {
+    const sp = activeSpace();
+    const pins = activePins(sp);
+    if (!pins.length) return;
+    const comp = computeRamComposite(sp);
+    const mode = activeCompositeMode(sp);
+    const doc = ensureWorkingForgeDraft();
+    let added = 0;
+    for (const p of pins) {
+      const already = (doc.citations || []).some((c) => c.baseId === p.baseId);
+      if (already) continue;
+      addBacklinkToForgeDoc({ card: p, scope: "post", preferredMode: "quote" });
+      added++;
+    }
+    // Directly inherit the compressed 2.2x Mix Vector from the active pins — every Forge card IS a reusable composite!
+    doc.feedVector = {
+      tags: { ...comp.blendedTags },
+      curators: { ...comp.blendedCurators },
+      sources: comp.blendedSources.length ? [...comp.blendedSources] : [...(sp.sources || [])],
+      substancePref: comp.blendedSubstancePref,
+      precision: CRAFTED_VECTOR_PRECISION,
+      mode,
+      sharpnessPct: comp.sharpnessPct,
+      pinCount: pins.length,
+      hasGuest: comp.guestCount > 0,
+      pinNames: pins.map((p) => shortLabel(p.title, 20)),
+      label: comp.guestCount > 0 ? "Gemeinsamer Forge-Mix" : "Forge-Mix (2.2×)",
+    };
+    const topPosTags = Object.entries(comp.blendedTags)
+      .filter(([, w]) => w > 0.1)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([k]) => k);
+    if (topPosTags.length) {
+      doc.tags = Array.from(new Set([...(doc.tags || []), ...topPosTags])).slice(0, 7);
+    }
+    if (!doc.title || !doc.title.trim()) {
+      const names = pins.map((p) => shortLabel(p.title, 20)).slice(0, 3);
+      doc.title = names.length > 1 ? `Mix: ${names.join(" × ")}` : `Forge: ${names[0]}`;
+    }
+    persistActiveForgeDoc();
+    setRamMixerOpen(false);
+    updateGalleryBadge();
+    openInBoardForge(false);
+    toast(
+      added
+        ? `${added} Pin(s) + komprimierter 2.2× Mix-Vektor (${comp.sharpnessPct} %) in deine Forge übernommen!`
+        : `2.2× Mix-Vektor (${comp.sharpnessPct} %) in deinen Forge-Entwurf aktualisiert!`
+    );
+  }
+
+  // ==================== UNIFIED CLIP STAGING (DIRECT INTO WORKING FORGE DRAFT!) ====================
+  function getActiveWorkingForgeDraft() {
+    if (!state.forgeDocs || !state.forgeDocs.length) return null;
+    const doc = state.forgeDocs.find((d) => d.id === state.activeForgeId) || state.forgeDocs[0];
+    if (!doc || doc.publishedAt || doc.isStarter) return null;
+    return doc;
+  }
+
+  function isTileCollected(tile) {
+    const bid = tile && (tile.baseId || tile.id);
+    if (!bid) return false;
+    const doc = getActiveWorkingForgeDraft();
+    if (!doc) return false;
+    return (
+      (doc.citations || []).some((c) => c.baseId === bid) ||
+      (doc.bricks || []).some((b) => b.originBaseId === bid)
+    );
+  }
+
+  function toggleCollectTile(tile) {
+    const bid = tile && (tile.baseId || tile.id);
+    if (!bid) return;
+    const existingDraft = getActiveWorkingForgeDraft();
+    const alreadyStaged =
+      existingDraft &&
+      ((existingDraft.citations || []).some((c) => c.baseId === bid) ||
+        (existingDraft.bricks || []).some((b) => b.originBaseId === bid));
+
+    if (alreadyStaged && existingDraft) {
+      existingDraft.bricks = (existingDraft.bricks || []).filter((b) => b.originBaseId !== bid);
+      if (!existingDraft.bricks.some((b) => b.type === "text")) {
+        existingDraft.bricks.unshift({ type: "text", heading: "", text: "" });
+      }
+      existingDraft.citations = (existingDraft.citations || []).filter((c) => c.baseId !== bid);
+      persistActiveForgeDoc();
+      updateGalleryBadge();
+      renderGrid();
+      if (state.galleryDrawerOpen) {
+        renderGalleryDrawer();
+        renderForgeCanvas();
+      }
+      toast(`Clip entfernt (${activeForgeStagedCount()} im Forge-Entwurf)`);
+      return;
+    }
+
+    addBacklinkToForgeDoc({ card: tile, scope: "post", preferredMode: "quote" });
+    updateGalleryBadge();
+    renderGrid();
+    if (state.galleryDrawerOpen) {
+      renderGalleryDrawer();
+      renderForgeCanvas();
+    }
+    const n = activeForgeStagedCount();
+    toast(
+      state.inlineForgeOpen || state.galleryDrawerOpen
+        ? `Direkt in offene Forge geclippt (${n})!`
+        : `Als Clip in Forge-Entwurf gelegt (${n}) — oben auf „Forge“ oder im Brett öffnen`
+    );
+  }
+
+  function updateCollageBadge() {
+    updateGalleryBadge();
+    updateMoreMenuDot();
+  }
+
+  function setCollageDrawerOpen(open) {
+    if (open) openInBoardForge(false);
+  }
+
+  function renderCollageDrawer() {}
+
+  async function downloadActiveForgeHtml5() {
+    const doc = ensureForgeDocs();
+    const cids = new Set();
+    if (doc.style && doc.style.bgImageBlobCid) cids.add(doc.style.bgImageBlobCid);
+    for (const b of doc.bricks || []) {
+      if (b.blobCid) cids.add(b.blobCid);
+      for (const im of b.items || []) {
+        if (im.blobCid) cids.add(im.blobCid);
+      }
+    }
+    const blobDataUrls = {};
+    for (const cid of cids) {
+      const dataUrl = await ENG.blobCidToDataUrl(cid);
+      if (dataUrl) blobDataUrls[cid] = dataUrl;
+    }
+    const html = ENG.exportForgeHtml5(doc, blobDataUrls);
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const slug = String(doc.title || "feed-dokument")
+      .toLowerCase()
+      .replace(/[^a-z0-9äöüß]+/gi, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 48) || "feed-dokument";
+    const filename = `Feed_${slug}.html`;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast(`Vanilla-HTML5 exportiert: ${filename} (0 Framework · 0 Tracking)`);
+    return { filename, html };
+  }
+
+  function updateCollageBadge() {
+    const pill = $("#collage-count");
+    const n = state.collageTray.length;
+    if (pill) {
+      pill.textContent = String(n);
+      pill.classList.toggle("hidden", n === 0);
+    }
+    updateMoreMenuDot();
+  }
+
+  function setCollageDrawerOpen(open) {
+    state.collageDrawerOpen = open;
+    if (open) closeAllSideDrawers("collage");
+    $("#collage-drawer").classList.toggle("hidden", !open);
+    if (open) renderCollageDrawer();
+  }
+
+  function renderCollageDrawer() {
+    const sp = activeSpace();
+    const n = state.collageTray.length;
+    $("#cd-snip-count").textContent = String(n);
+    $("#cd-target-space").textContent = `Ziel: ${sp.name}`;
+    $("#btn-cd-publish").disabled = n === 0;
+    const toForgeBtn = $("#btn-cd-to-forge");
+    if (toForgeBtn) toForgeBtn.disabled = n === 0;
+
+    // Provenance Privacy Guard: refuse "public" if ANY snippet comes from an E2EE or local-only source!
+    const guard = ENG.checkPublicAllowed(state.collageTray, DATA.cards);
+    if (!guard.allowed && state.collageVisibility === "public") {
+      state.collageVisibility = "e2ee";
+    }
+    $$("#cd-vis-switch .seg-btn").forEach((b) => {
+      const isPub = b.dataset.vis === "public";
+      b.disabled = isPub && !guard.allowed;
+      b.classList.toggle("active", b.dataset.vis === state.collageVisibility);
+    });
+    const guardEl = $("#cd-vis-guard");
+    if (!guard.allowed) {
+      guardEl.textContent = `Öffentlich gesperrt: enthält privaten Schnipsel (${guard.blockedBy.join(", ")}). Erst entfernen, um öffentlich freizugeben.`;
+      guardEl.classList.remove("hidden");
+    } else {
+      guardEl.classList.add("hidden");
+    }
+    $("#cd-vis-hint").textContent =
+      state.collageVisibility === "local"
+        ? "Bleibt dauerhaft lokal in deinem Geräte-Vault (IndexedDB) — verlässt dein Gerät nicht."
+        : state.collageVisibility === "e2ee"
+        ? "Nur für dein Wohnzimmer (AES-256-GCM) — öffentliche Quellen leaken niemals private Backlinks."
+        : "Öffentlich erlaubt (Opt-in · signiert) — Original-Autoren erhalten nachvollziehbare Provenienz-Backlinks.";
+
+    const previewHash = n ? makeCid(state.collageTray.map((s) => s.originCid).join("+")) : "keine Schnipsel";
+    $("#cd-cid-preview").textContent = n ? previewHash : "Ablage leer";
+
+    if (!n) {
+      $("#cd-snippets").innerHTML = `<div class="cd-empty">Klicke auf beliebigen Karten (auch über verschiedene Spaces hinweg) auf <strong>+ Clip</strong>, um Schnipsel mit Provenienz fürs Arbeits-Tablett mitzunehmen — nutzbar als schnelle Collage oder direkt in der <strong>Forge</strong>.</div>`;
+      return;
+    }
+
+    $("#cd-snippets").innerHTML = state.collageTray
+      .map(
+        (sn, idx) => `
+      <div class="cd-snip-card" style="--sc:${esc(sn.originColor)}">
+        <div class="cd-snip-head">
+          <div class="cd-snip-meta">
+            <strong>${esc(sn.originAuthor)}</strong>
+            <span class="muted">· ${esc(sn.originCluster)}</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="cd-snip-cid">${esc(sn.originCid)}</span>
+            <button type="button" class="ts-del" data-rm-snip="${idx}" title="Schnipsel entfernen">×</button>
+          </div>
+        </div>
+        <div class="cd-snip-modes">
+          <button type="button" class="cd-mode-btn ${sn.sliceMode === "artifact" ? "active" : ""}" data-snip-mode="artifact" data-snip-idx="${idx}">Artefakt</button>
+          <button type="button" class="cd-mode-btn ${sn.sliceMode === "quote" ? "active" : ""}" data-snip-mode="quote" data-snip-idx="${idx}">Zitat</button>
+          <button type="button" class="cd-mode-btn ${sn.sliceMode === "full" ? "active" : ""}" data-snip-mode="full" data-snip-idx="${idx}">Beides</button>
+        </div>
+        <input type="text" class="cd-snip-input" value="${esc(sn.sliceText)}" data-snip-text="${idx}" aria-label="Ausgeschnittener Text" />
+      </div>`
+      )
+      .join("");
+  }
+
+  function publishCollagePost() {
+    if (!state.collageTray.length) return;
+    const sp = activeSpace();
+    const rawTitle = ($("#cd-title").value || "").trim();
+    const rawNote = ($("#cd-note").value || "").trim();
+    const clusters = Array.from(new Set(state.collageTray.map((s) => s.originCluster)));
+    const title = rawTitle || `Collage: ${clusters.slice(0, 2).join(" + ")} (${state.collageTray.length} Schnipsel)`;
+    const body =
+      rawNote ||
+      `Zusammengestellt aus ${state.collageTray.length} verifizierten Quellen — reinzoomen entfaltet den vollständigen Provenienz-Graph.`;
+    const tags = Array.from(new Set(state.collageTray.flatMap((s) => s.tags || []))).slice(0, 4);
+    const guard = ENG.checkPublicAllowed(state.collageTray, DATA.cards);
+    const finalVis = state.collageVisibility === "public" && !guard.allowed ? "e2ee" : state.collageVisibility;
+    const isPrivate = finalVis === "e2ee";
+    const prov = state.collageTray.map((s) => ({
+      originBaseId: s.originBaseId,
+      originCid: s.originCid,
+      originAuthor: s.originAuthor,
+      originCluster: s.originCluster,
+      originColor: s.originColor,
+      originTitle: s.originTitle,
+      originVisibility: s.originVisibility || "public",
+      sliceMode: s.sliceMode,
+      sliceText: s.sliceText,
+    }));
+    const newId = `col-${Date.now().toString(36)}`;
+    const cid = makeCid(newId + prov.map((p) => p.originCid).join("|"));
+    const targetPool = (sp.sources && sp.sources[0]) || "fanclub";
+
+    const newCard = {
+      id: newId,
+      cid,
+      pool: targetPool,
+      cluster: clusters[0] || sp.name,
+      minutesAgo: 0,
+      author: `Du · ${ENG.visibilityShort(finalVis)}`,
+      initials: "DU",
+      meta: `gerade · ${ENG.visibilityShort(finalVis)}`,
+      source: `Collage · ${prov.length} Quellen`,
+      color: isPrivate ? "#368470" : sp.color,
+      isCollage: true,
+      isUserLocal: true,
+      visibility: finalVis,
+      provenance: prov,
+      title,
+      body,
+      blocks: [{ type: "text", text: body }],
+      artifact: `${cid} · ${prov.length} Quellen · ${ENG.visibilityShort(finalVis)}`,
+      tags: tags.length ? tags : ["freunde"],
+      calmFriendly: true,
+      _pinnedTop: true,
+      depthFloors: {},
+    };
+    DATA.cards.forEach((c) => { delete c._pinnedTop; });
+    DATA.cards.unshift(newCard);
+    ENG.saveLocalCard(newCard);
+
+    // Reset tray & composer, jump to Ebene 0 right onto the newly posted Collage!
+    state.collageTray = [];
+    $("#cd-title").value = "";
+    $("#cd-note").value = "";
+    updateCollageBadge();
+    setCollageDrawerOpen(false);
+    state.floorZ = 0;
+    state.diveStack = [];
+    state.cam.x = state.target.x = 0;
+    state.cam.y = state.target.y = 0;
+    state.vel.x = state.vel.y = 0;
+    state.zoom = state.targetZoom = 1.0;
+    renderGrid("up");
+    toast(`Collage gepostet (${cid}) — zoom rein, um alle ${prov.length} Quellen zu entfalten.`);
+  }
+
+  // ==================== RENDERING ====================
+  function renderSpacePills() {
+    $("#space-pills").innerHTML = state.spaces
+      .map((sp) => {
+        const ring = buildSpaceRing(sp);
+        return `
+      <button type="button" class="tpill ${sp.id === state.activeSpaceId ? "active" : ""}" data-select-space="${esc(sp.id)}" title="${esc(ring.tooltip || sp.name)}">
+        <span class="tdot is-ring" style="--c:${esc(sp.color)};--ring:${esc(ring.css)}"></span>
+        <span>${esc(sp.name)}</span>
+        ${sp.mode === "fixed" ? `<span class="tbadge">Fix</span>` : ""}
+      </button>`;
+      })
+      .join("");
+  }
+
+  function renderElevator() {
+    $("#btn-floor-up").disabled = state.floorZ >= 1;
+  }
+
+  function renderBreadcrumbs() {
+    const sp = activeSpace();
+    const parts = [
+      `<button type="button" class="crumb-btn ${state.diveStack.length === 0 ? "current" : ""}" data-crumb-depth="0" title="Zur Space-Oberfläche">${esc(sp.name)}</button>`,
+    ];
+    state.diveStack.forEach((entry, idx) => {
+      const isLast = idx === state.diveStack.length - 1;
+      const lbl = `${entry.anchorTile.cluster}: ${shortLabel(entry.anchorTile.title, 22)}`;
+      parts.push(`<span class="crumb-sep">›</span>`);
+      parts.push(
+        `<button type="button" class="crumb-btn ${isLast ? "current" : ""}" data-crumb-depth="${idx + 1}" title="${esc(entry.anchorTile.title)}">${esc(lbl)}</button>`
+      );
+    });
+    $("#dive-breadcrumbs").innerHTML = parts.join("");
+  }
+
+  function renderTileMidHtml(t) {
+    // 1. Collage card: provenance snippet stack
+    if (t.isCollage && t.provenance && t.provenance.length) {
+      const rows = t.provenance
+        .slice(0, 2)
+        .map(
+          (p) => `
+        <div class="t-snip-row" style="--sc:${esc(p.originColor || t.color)}">
+          <span class="t-snip-text">${esc(p.sliceText)}</span>
+          <span class="t-snip-src">← ${esc(p.originAuthor)} · ${esc(p.originCid)}</span>
+        </div>`
+        )
+        .join("");
+      const more =
+        t.provenance.length > 2
+          ? `<div class="t-snip-src">+ ${t.provenance.length - 2} weitere Quelle(n) · Reinzoomen entfaltet alle</div>`
+          : "";
+      return `<div class="t-collage-stack">${rows}${more}</div>`;
+    }
+
+    // 2. Unfolded provenance source card: highlight the exact quoted slice!
+    if (t.quotedSlice) {
+      return `
+        <p class="t-body short">${esc(t.body)}</p>
+        <div class="t-quoted-bar">Ausschnitt: „${esc(t.quotedSlice)}“</div>
+      `;
+    }
+
+    const blocks = Array.isArray(t.blocks) ? t.blocks : [];
+    const audioBlk = blocks.find((b) => b.type === "audio");
+    if (audioBlk) {
+      const playKey = `tile::${t.uid}`;
+      const playing = ENG.isAudioPlaying(playKey);
+      const peaks = audioBlk.peaks || ENG.syntheticPeaks(t.baseId + audioBlk.label, 30);
+      const sliceLbl = `${ENG.fmtTime(audioBlk.startSec)}–${ENG.fmtTime(audioBlk.endSec)}`;
+      return `
+        <div class="t-wave-strip">
+          <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="Audio-Ausschnitt abspielen">${playing ? "Stop" : "Play"}</button>
+          <div class="wf-bars">${ENG.renderWaveformBars(peaks, audioBlk.durationSec, audioBlk.startSec, audioBlk.endSec)}</div>
+          <span class="wf-slice-lbl">${esc(sliceLbl)}</span>
+        </div>
+        <p class="t-body short">${esc(t.body)}</p>
+      `;
+    }
+
+    const formulaBlk = blocks.find((b) => b.type === "formula");
+    if (formulaBlk) {
+      return `
+        <div class="t-formula-strip">${esc(formulaBlk.tex)}</div>
+        <p class="t-body short">${esc(t.body)}</p>
+      `;
+    }
+
+    const quoteBlk = blocks.find((b) => b.type === "quote");
+    const codeBlk = blocks.find((b) => b.type === "code");
+    if (quoteBlk && codeBlk) {
+      return `
+        <div class="t-forum-strip">
+          <div class="t-forum-quote">› ${esc(quoteBlk.text)}</div>
+          <pre class="t-code-mini">${esc(codeBlk.code.split("\n")[0])}</pre>
+        </div>
+      `;
+    }
+
+    const imgBlk = blocks.find((b) => b.type === "image");
+    if (imgBlk) {
+      const url = imgBlk.imageUrl || (imgBlk.blobCid ? state.blobUrls[imgBlk.blobCid] : null);
+      const visual = url
+        ? `<img src="${esc(url)}" alt="${esc(imgBlk.caption || t.title)}" loading="lazy" onerror="this.style.display='none'" />`
+        : ENG.renderBuiltInScene(imgBlk.svgScene || "canal");
+      return `
+        <div class="t-img-strip">${visual}${imgBlk.caption ? `<span class="t-img-cap">${esc(shortLabel(imgBlk.caption, 34))}</span>` : ""}</div>
+        <p class="t-body short">${esc(t.body)}</p>
+      `;
+    }
+
+    if (codeBlk) {
+      return `
+        <pre class="t-code-mini">${esc(codeBlk.code.split("\n")[0])}</pre>
+        <p class="t-body short">${esc(t.body)}</p>
+      `;
+    }
+
+    return `
+      <p class="t-body">${esc(t.body)}</p>
+      <div class="t-artifact">${esc(t.artifact)}</div>
+    `;
+  }
+
+  const CORE_FORMAT_IDS = new Set(["audio", "image", "text", "reply"]);
+  function renderFormatBar(sp = activeSpace()) {
+    const bar = $("#format-bar");
+    if (!bar) return;
+    const ff = normalizeFormatFilter(sp.formatFilter);
+    const isAll = !ff.include.length && !ff.exclude.length;
+    const visibleDefs = FORMAT_DEFS.filter(
+      (f) => state.formatBarExpanded || CORE_FORMAT_IDS.has(f.id) || ff.include.includes(f.id) || ff.exclude.includes(f.id)
+    );
+    const hasMore = visibleDefs.length < FORMAT_DEFS.length;
+    bar.innerHTML =
+      `<button type="button" class="fmt-chip ${isAll ? "is-only" : ""}" data-fmt-all="1" title="Alle Formate anzeigen">Alle</button>` +
+      visibleDefs
+        .map((f) => {
+          const inc = ff.include.includes(f.id);
+          const exc = ff.exclude.includes(f.id);
+          const cls = inc ? "is-only" : exc ? "is-excluded" : "";
+          return `<button type="button" class="fmt-chip ${cls}" data-fmt-chip="${esc(f.id)}" title="Klick: Nur ${esc(f.label)} · Rechtsklick / Shift: ${esc(f.label)} ausblenden">${exc ? "− " : ""}${esc(f.label)}</button>`;
+        })
+        .join("") +
+      `<button type="button" class="fmt-chip" data-fmt-more="1" title="${hasMore ? "Weitere Formate (Paper, Forum, Archiv, Video/Reel)" : "Kompakt anzeigen"}">${hasMore ? "···" : "‹"}</button>`;
+  }
+
+  function unfoldedCardDims() {
+    const cw = cellW();
+    const ch = cellH();
+    const baseW = 324;
+    const baseH = 280;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const w = vw < 680 ? Math.min(vw - 24, 366) : Math.min(cw * 2 - 26, vw - 64, 650);
+    const h = Math.min(ch * 2 - 22, vh - 156, 586);
+    const fw = Math.max(baseW, Math.round(w));
+    const fh = Math.max(baseH, Math.round(h));
+    return {
+      w: fw,
+      h: fh,
+      pushX: Math.max(0, Math.round((fw - baseW) / 2)),
+      pushY: Math.max(0, Math.round((fh - baseH) / 2)),
+    };
+  }
+
+  function forgeDockLayout(preferredSide = "right") {
+    const cw = cellW();
+    const ch = cellH();
+    const halfTileW = isMobile() ? 140 : 162;
+    const halfTileH = isMobile() ? 135 : 140;
+    const innerEdgeX = cw - halfTileW;
+    const innerEdgeY = ch - halfTileH;
+    const clearGap = 18;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const gap = vw < 680 ? 14 : 20;
+
+    if (vw < 980) {
+      const w = Math.max(324, Math.round(vw < 680 ? Math.min(vw - 24, 366) : Math.min(cw * 2 - 26, vw - 48, 620)));
+      const halfAvailH = Math.max(255, Math.min(Math.round((vh - 156 - gap) / 2), 360));
+      const dockWy = Math.round(halfAvailH + gap);
+      const bottomEdge = dockWy + halfAvailH / 2;
+      return {
+        side: "below",
+        gap,
+        forgeW: w,
+        forgeH: halfAvailH,
+        cardW: w,
+        cardH: halfAvailH,
+        dockWx: 0,
+        dockWy,
+        camX: 0,
+        camY: Math.round(dockWy / 2),
+        pushLeft: Math.max(0, Math.round(w / 2 + clearGap - innerEdgeX)),
+        pushRight: Math.max(0, Math.round(w / 2 + clearGap - innerEdgeX)),
+        pushUp: Math.max(0, Math.round(halfAvailH / 2 + clearGap - innerEdgeY)),
+        pushDown: Math.max(0, Math.round(bottomEdge + clearGap - innerEdgeY)),
+      };
+    }
+
+    const side = preferredSide === "left" ? "left" : "right";
+    const pairMaxW = Math.min(vw - 56, 1200);
+    const eachW = Math.max(360, Math.min(580, Math.round((pairMaxW - gap) / 2)));
+    const h = Math.max(320, Math.min(ch * 2 - 22, vh - 156, 586));
+    const offsetX = Math.round(eachW + gap);
+    const dockWx = side === "left" ? -offsetX : offsetX;
+    const outerReach = offsetX + eachW / 2;
+    const pushFar = Math.max(0, Math.round(outerReach + clearGap - innerEdgeX));
+    const pushNear = Math.max(0, Math.round(eachW / 2 + clearGap - innerEdgeX));
+    const pushVert = Math.max(0, Math.round(h / 2 + clearGap - innerEdgeY));
+    return {
+      side,
+      gap,
+      forgeW: eachW,
+      forgeH: h,
+      cardW: eachW,
+      cardH: h,
+      dockWx,
+      dockWy: 0,
+      camX: Math.round(dockWx / 2),
+      camY: 0,
+      pushLeft: side === "left" ? pushFar : pushNear,
+      pushRight: side === "right" ? pushFar : pushNear,
+      pushUp: pushVert,
+      pushDown: pushVert,
+    };
+  }
+
+  function renderGrid(transitionDir = null, opts = {}) {
+    renderSpacePills();
+    renderElevator();
+    renderBreadcrumbs();
+    renderPinRail();
+    renderSocialRadiusBar();
+    renderFormatBar();
+    updateCollageBadge();
+    updateGalleryBadge();
+    updateTraceBadge();
+
+    const sp = activeSpace();
+    applyRoomStyle(sp);
+    const tw = flattenedTags(sp);
+    let rawTiles;
+    if (state.floorZ >= 0) {
+      rawTiles = buildSurfaceTiles(sp, state.floorZ > 0);
+    } else {
+      const topAnchor = state.diveStack[state.diveStack.length - 1];
+      rawTiles = buildFocusedClusterTiles(topAnchor.anchorTile, state.floorZ, sp);
+    }
+
+    const cw = cellW();
+    const ch = cellH();
+    const allTiles = rawTiles.map((t) => ({
+      ...t,
+      wx: t.gx * cw,
+      wy: t.gy * ch,
+      isParted: false,
+      isUnfolded: false,
+    }));
+
+    // In-board Das-Verrückte-Labyrinth unfolding:
+    // Supports (A) Center-Forge (0,0) alone, (B) single unfolded card alone, OR
+    // (C) Magnetic Forge-Docking: while Forge is open, any unfolded card temporarily docks right next to (or under) the Forge!
+    let forgeTile = null;
+    let unfoldedTile = null;
+    let forgeDims = null;
+    let cardDims = null;
+    let dockSpec = null;
+    const isBoardForgeOpen = !!(state.inlineForgeOpen && state.floorZ === 0);
+
+    if (isBoardForgeOpen) {
+      forgeTile = allTiles.find((t) => t.isClearing) || null;
+    }
+    if (state.unfoldedCard) {
+      unfoldedTile = allTiles.find(
+        (t) => !t.isClearing && !t.isToothGap && (t.baseId === state.unfoldedCard.baseId || t.uid === state.unfoldedCard.uid)
+      ) || null;
+      if (!unfoldedTile) {
+        state.unfoldedCard = null;
+        hideSelectionPopover();
+      }
+    }
+
+    if (forgeTile && unfoldedTile) {
+      // Magnetic Forge-Docking pair!
+      const prefSide = state.unfoldedCard.dockSide || (unfoldedTile.gx < 0 ? "left" : "right");
+      dockSpec = forgeDockLayout(prefSide);
+      state.unfoldedCard.dockSide = dockSpec.side;
+      forgeTile.isUnfoldedForge = true;
+      unfoldedTile.isUnfolded = true;
+      unfoldedTile.isForgeDocked = true;
+      unfoldedTile.dockSide = dockSpec.side;
+      forgeDims = { w: dockSpec.forgeW, h: dockSpec.forgeH };
+      cardDims = { w: dockSpec.cardW, h: dockSpec.cardH };
+      unfoldedTile.wx = dockSpec.dockWx;
+      unfoldedTile.wy = dockSpec.dockWy;
+
+      for (const t of allTiles) {
+        if (t === forgeTile || t === unfoldedTile) continue;
+        const sx = t.gx > 0 ? dockSpec.pushRight : t.gx < 0 ? -dockSpec.pushLeft : 0;
+        const sy = t.gy > 0 ? dockSpec.pushDown : t.gy < 0 ? -dockSpec.pushUp : 0;
+        t.wx += sx;
+        t.wy += sy;
+        t.isParted = sx !== 0 || sy !== 0;
+      }
+    } else if (forgeTile) {
+      forgeTile.isUnfoldedForge = true;
+      const d = unfoldedCardDims();
+      forgeDims = d;
+      for (const t of allTiles) {
+        if (t === forgeTile) continue;
+        const sx = t.gx > forgeTile.gx ? d.pushX : t.gx < forgeTile.gx ? -d.pushX : 0;
+        const sy = t.gy > forgeTile.gy ? d.pushY : t.gy < forgeTile.gy ? -d.pushY : 0;
+        t.wx += sx;
+        t.wy += sy;
+        t.isParted = sx !== 0 || sy !== 0;
+      }
+    } else if (unfoldedTile) {
+      unfoldedTile.isUnfolded = true;
+      const d = unfoldedCardDims();
+      cardDims = d;
+      for (const t of allTiles) {
+        if (t === unfoldedTile) continue;
+        const sx = t.gx > unfoldedTile.gx ? d.pushX : t.gx < unfoldedTile.gx ? -d.pushX : 0;
+        const sy = t.gy > unfoldedTile.gy ? d.pushY : t.gy < unfoldedTile.gy ? -d.pushY : 0;
+        t.wx += sx;
+        t.wy += sy;
+        t.isParted = sx !== 0 || sy !== 0;
+      }
+    }
+    state.currentTiles = allTiles;
+    const topForgeBtn = $("#btn-gallery-drawer");
+    if (topForgeBtn) topForgeBtn.classList.toggle("primary", isBoardForgeOpen || state.galleryDrawerOpen);
+
+    // Preserve previous positions for smooth FLIP Labyrinth glide + preserve unfolded card/forge scroll position!
+    const tilesHost = $("#grid-tiles");
+    const prevBoxes = new Map();
+    let prevScrollTop = null;
+    let prevForgeScrollTop = null;
+    if (tilesHost) {
+      const existingUnfolded = tilesHost.querySelector(".tile.is-unfolded");
+      if (existingUnfolded && unfoldedTile && existingUnfolded.dataset.baseId === unfoldedTile.baseId) {
+        const sc = existingUnfolded.querySelector(".uf-scroll");
+        if (sc) prevScrollTop = sc.scrollTop;
+      }
+      const existingForgeScroll = tilesHost.querySelector(".tile.is-inline-forging .if-scroll");
+      if (existingForgeScroll && isBoardForgeOpen) {
+        prevForgeScrollTop = existingForgeScroll.scrollTop;
+      }
+      if (opts && opts.animateLabyrinth) {
+        tilesHost.querySelectorAll(".tile[data-base-id]").forEach((el) => {
+          prevBoxes.set(el.dataset.baseId, {
+            left: el.style.left,
+            top: el.style.top,
+            width: el.style.width || `${el.offsetWidth}px`,
+            height: el.style.height || `${el.offsetHeight}px`,
+          });
+        });
+      }
+    }
+
+    const plane = $("#grid-plane");
+    plane.classList.remove("floor-transition-down", "floor-transition-up");
+    if (transitionDir) {
+      void plane.offsetWidth;
+      plane.classList.add(transitionDir === "down" ? "floor-transition-down" : "floor-transition-up");
+    }
+
+    const spRing = buildSpaceRing(sp);
+    const realTiles = allTiles.filter((t) => !t.isClearing && !t.isToothGap);
+    const seenCount = realTiles.filter((t) => isCardSeen(t)).length;
+    const savedTotal = Object.keys(state.savedByBaseId).length;
+    const lastTrail = Object.values(state.seenByCid).sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0))[0];
+
+    const spFmt = normalizeFormatFilter(sp.formatFilter);
+    const activeLens = state.floorZ === 0 && spFmt.include.length === 1 ? spFmt.include[0] : null;
+
+    const hasCustomBoard = Object.keys(spacePlacements(sp)).length > 0;
+    const tilesHtml = allTiles
+      .map((t) => {
+        if (t.isClearing) {
+          if (state.inlineForgeOpen && state.floorZ === 0) {
+            const fdoc = ensureForgeDocs();
+            const fst = fdoc.style;
+            const fBgCls = bgImageCls(fst);
+            const fHasBg = !!resolveBgImageUrl(fst);
+            const fVars = buildTileCustomCssVars(fst);
+            const firstTxtBrick = (fdoc.bricks || []).find((b) => b.type === "text") || { text: "" };
+            const ifCadHtml = state.inlineForgeCadOpen
+              ? `
+              <div class="if-cad-box">
+                <div class="fss-row">
+                  <label class="fss-color-chip"><input type="color" id="if-bg-inp" value="${esc(fst.bg)}" />Bg</label>
+                  <label class="fss-color-chip"><input type="color" id="if-ink-inp" value="${esc(fst.ink)}" />Text</label>
+                  <label class="fss-color-chip"><input type="color" id="if-accent-inp" value="${esc(fst.accent)}" />Akz</label>
+                  <input type="text" id="if-stamp-inp" class="fss-stamp-inp" style="width:94px;" maxlength="24" value="${esc(fst.stamp || "")}" placeholder="Stempel…" />
+                </div>
+                <div class="fss-row">
+                  <div class="seg-switch" role="group">
+                    ${[["none", "Glatt"], ["grain", "Korn"], ["halftone", "Dots"], ["grid", "Grid"], ["stripes", "Tape"], ["crt", "CRT"]]
+                      .map(([k, lbl]) => `<button type="button" class="seg-btn ${fst.pattern === k ? "active" : ""}" data-if-pat="${k}">${lbl}</button>`)
+                      .join("")}
+                  </div>
+                </div>
+                <div class="fss-row">
+                  <div class="seg-switch" role="group">
+                    ${[["card", "Karte"], ["poster", "Poster"], ["mosaic", "Mosaik"]]
+                      .map(([k, lbl]) => `<button type="button" class="seg-btn ${fst.tileMode === k ? "active" : ""}" data-if-tmode="${k}">${lbl}</button>`)
+                      .join("")}
+                  </div>
+                  <div class="seg-switch" role="group">
+                    ${[["cover", "Füllen"], ["repeat", "Kacheln"], ["contain", "Zeichen"]]
+                      .map(([k, lbl]) => `<button type="button" class="seg-btn ${fst.bgImageFit === k ? "active" : ""}" data-if-bgfit="${k}">${lbl}</button>`)
+                      .join("")}
+                  </div>
+                </div>
+                <div class="fss-row">
+                  <label class="cm-file-label" style="padding:2px 7px;font-size:10.5px;">${fHasBg ? "HG ersetzen" : "+ Hintergrundbild"}<input type="file" accept="image/*" id="if-bgimg-upload" /></label>
+                  <label class="cm-file-label" style="padding:2px 7px;font-size:10.5px;" title="Eigene Schriftart (.woff2/.ttf/.otf)">${fst.customFontLabel ? `Font: ${esc(shortLabel(fst.customFontLabel, 10))}` : "+ Font"}<input type="file" accept=".woff2,.woff,.ttf,.otf,font/*" id="if-font-upload" /></label>
+                  <label class="fss-color-chip"><span>Dim ${fst.bgImageDim}%</span><input type="range" id="if-bgdim" min="0" max="85" step="5" value="${fst.bgImageDim}" style="width:48px;height:12px;" /></label>
+                  ${state.displayLens && state.displayLens.active ? `<button type="button" class="cm-fmt-btn" data-if-act="sync-lens" title="Aktiven Ausgabe-Stil als Grundlage in diese Karte übernehmen">Aus Linse</button>` : ""}
+                  ${fHasBg ? `<button type="button" class="cm-fmt-btn danger-txt" data-if-act="clear-bg">×</button>` : ""}
+                </div>
+              </div>`
+              : "";
+            const linkTargets = buildLinkableTargetsList();
+            const firstTxtIdx = (fdoc.bricks || []).findIndex((b) => b.type === "text");
+            const extraBricksHtml = (fdoc.bricks || [])
+              .map((b, bi) => {
+                if (bi === firstTxtIdx) return "";
+                const hasLink = !!b.originBaseId;
+                const disp = b.displayAs || (b.type === "linked-photo" || b.type === "image" || b.type === "gallery" ? "photo" : "quote");
+                const scope = b.linkScope || (b.originPassage ? "passage" : "post");
+                const photoUrl = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
+                const photoVis = photoUrl
+                  ? `<img src="${esc(photoUrl)}" alt="${esc(b.caption || b.linkLabel || "Kunstfoto")}" />`
+                  : ENG.renderBuiltInScene(b.svgScene || "canvas");
+
+                const morphBar = hasLink
+                  ? `<div class="seg-switch" role="group">
+                      ${[["quote", "Zitat"], ["word", "Wort-Link"], ["photo", "Foto-Link"], ["source-only", "Nur Quelle"]]
+                        .map(([k, lbl]) => `<button type="button" class="seg-btn ${disp === k ? "active" : ""}" data-if-morph="${bi}:${k}">${lbl}</button>`)
+                        .join("")}
+                    </div>`
+                  : `<span class="mono sm muted">${disp === "photo" ? "Kunstfoto / Bild" : "Baustein"}</span>`;
+
+                const scopeBar = hasLink
+                  ? `<div class="seg-switch" role="group" title="Wohin der Link springt: exakt zur markierten Stelle oder zum ganzen Post">
+                      <button type="button" class="seg-btn ${scope === "passage" ? "active" : ""}" data-if-scope="${bi}:passage" ${b.originPassage ? "" : "disabled"}>Stelle</button>
+                      <button type="button" class="seg-btn ${scope === "post" ? "active" : ""}" data-if-scope="${bi}:post">Ganzer Post</button>
+                    </div>`
+                  : "";
+
+                const linkBindRow = !hasLink && disp === "photo"
+                  ? `<div class="if-morph-row">
+                      <select class="if-link-select" data-if-link-select="${bi}">
+                        <option value="">+ Mit markierter Stelle / Karte verknüpfen…</option>
+                        ${linkTargets.map((lt) => `<option value="${esc(lt.value)}">${esc(lt.label)}</option>`).join("")}
+                      </select>
+                    </div>`
+                  : "";
+
+                let bodyHtml = "";
+                if (disp === "photo") {
+                  bodyHtml = `
+                    <div class="if-photo-preview">${photoVis}</div>
+                    <div class="if-morph-row">
+                      <label class="cm-file-label" style="padding:2px 7px;font-size:10.5px;">${photoUrl ? "Foto ersetzen" : "+ Eigenes Foto"}<input type="file" accept="image/*" data-if-photo-upload="${bi}" /></label>
+                      ${!photoUrl ? `<div class="seg-switch" role="group">${[["canvas", "Atelier"], ["brass", "Messing"], ["canal", "Licht"], ["tape", "Tape"]].map(([sc, sl]) => `<button type="button" class="seg-btn ${(b.svgScene || "canvas") === sc ? "active" : ""}" data-if-scene="${bi}:${sc}">${sl}</button>`).join("")}</div>` : ""}
+                    </div>
+                    <input type="text" class="if-word-inp" style="font-weight:400;font-size:11.5px;" data-if-brick-cap="${bi}" value="${esc(b.caption || "")}" placeholder="Bildtitel / kurze Notiz (Klick aufs Foto springt zur verknüpften Stelle)…" />
+                    ${linkBindRow}`;
+                } else if (disp === "word") {
+                  bodyHtml = `
+                    <input type="text" class="if-word-inp" data-if-brick-label="${bi}" value="${esc(b.linkLabel || b.text || "")}" placeholder="Wort oder Begriff (wie Wikipedia-Link)…" />`;
+                } else if (disp === "source-only") {
+                  bodyHtml = `<div class="muted sm" style="font-size:11px;">Im Karten-Layout ausgeblendet — bleibt sauber unten unter <strong>Quellen &amp; Verweise</strong> aufklappbar.</div>`;
+                } else {
+                  bodyHtml = `<textarea class="if-text-inp" rows="2" data-if-brick-text="${bi}" placeholder="Zitat / Ausschnitt…">${esc(b.text || "")}</textarea>`;
+                }
+
+                const linkMeta = hasLink
+                  ? `<div class="if-link-meta">
+                      <span>↗ ${scope === "passage" && b.originPassage ? `Stelle: „${esc(shortLabel(b.originPassage, 48))}“` : `Ganzer Post: ${esc(shortLabel(b.originTitle || b.originAuthor, 38))}`}</span>
+                      <span>· ${esc(shortLabel(b.originAuthor || "", 18))}</span>
+                    </div>`
+                  : "";
+
+                return `
+                <div class="if-brick-item" data-if-bi="${bi}">
+                  <div class="if-brick-top">
+                    <div class="if-morph-row">${morphBar}${scopeBar}</div>
+                    <button type="button" class="ts-del" data-if-del-brick="${bi}" title="Baustein entfernen">×</button>
+                  </div>
+                  ${bodyHtml}
+                  ${linkMeta}
+                </div>`;
+              })
+              .join("");
+
+            const forgeCitesHtml =
+              fdoc.citations && fdoc.citations.length
+                ? `<details class="cm-sources-details">
+                    <summary>Quellen &amp; Verweise (${fdoc.citations.length})</summary>
+                    <div class="cm-sources-list">
+                      ${fdoc.citations
+                        .map(
+                          (ct, ci) => `
+                        <div class="cm-src-row" style="--sc:${esc(ct.color || "#368470")}">
+                          <div class="cm-src-main">
+                            <span class="cm-src-txt">[${ci + 1}] ${esc(ct.passage ? `„${shortLabel(ct.passage, 68)}“` : ct.title)}</span>
+                            <span class="cm-src-meta">${esc(ct.author)} · ${ct.scope === "post" ? "Ganzer Post" : "Markierte Stelle"}</span>
+                          </div>
+                        </div>`
+                        )
+                        .join("")}
+                    </div>
+                  </details>`
+                : "";
+
+    const inheritedVecStrip =
+      fdoc.feedVector && fdoc.feedVector.tags && Object.keys(fdoc.feedVector.tags).length
+        ? `<div class="if-vec-strip" title="Diese Forge-Karte trägt den komprimierten 2.2× Mix-Vektor deiner aktiven Pins — beim späteren Pinnen zieht sie sofort mit voller Schärfe">
+            <span class="mono sm" style="color:var(--accent);font-weight:700;">2.2× Mix-Vektor geerbt</span>
+            <span class="mono sm muted">${fdoc.feedVector.mode === "intersect" ? "Schnittmenge" : "Mix"}${fdoc.feedVector.sharpnessPct ? ` · ${fdoc.feedVector.sharpnessPct} %` : ""}</span>
+            <span class="if-vec-tags">${Object.entries(fdoc.feedVector.tags)
+              .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+              .slice(0, 4)
+              .map(([k, w]) => `<span class="rmp-vec-tag ${w >= 0 ? "pos" : "neg"}">${w >= 0 ? "+" : ""}${Number(w).toFixed(1)} #${esc(k)}</span>`)
+              .join("")}</span>
+            <button type="button" class="pr-chip-x" data-if-act="clear-vec" title="Geerbten Mix-Vektor entfernen">×</button>
+          </div>`
+        : "";
+            const ufW = forgeDims ? forgeDims.w : 650;
+            const ufH = forgeDims ? forgeDims.h : 580;
+            return `
+            <article class="tile is-clearing-tile is-inline-forging is-unfolded-forge${dockSpec ? ` has-docked-card dock-${dockSpec.side}` : ""} has-custom-style pat-${fst.pattern} bdr-${fst.border} f-${fst.font} tm-${fst.tileMode} ${fBgCls}" style="${esc(fVars)}width:${ufW}px;height:${ufH}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="0" data-gy="0" data-cluster="${esc(sp.name)}" data-base-id="${esc(t.baseId)}">
+              ${fst.stamp ? `<div class="tile-stamp-wrap" style="top:38px;right:12px;"><span class="card-stamp" id="if-stamp-badge" style="transform:rotate(${fst.stampAngle}deg)">${esc(fst.stamp)}</span></div>` : ""}
+              <div class="inline-forge-body">
+                <div class="if-head">
+                  <span class="mono sm" style="opacity:0.82;"><strong>Forge</strong> · direkt im Labyrinth (${(fdoc.citations || []).length} Quellen)</span>
+                  <div style="display:flex;gap:4px;">
+                    <button type="button" class="cm-fmt-btn ${state.inlineForgeCadOpen ? "is-active" : ""}" data-if-act="cad" title="Design, Hintergrundbild &amp; Schrift ausklappen">Design ${state.inlineForgeCadOpen ? "▾" : "▸"}</button>
+                    <button type="button" class="cm-fmt-btn" data-if-act="fullscreen" title="Große 2-Pane-Werkbank öffnen">⤢ Vollbild</button>
+                    <button type="button" class="cm-fmt-btn" data-if-act="close" title="Einklappen (Esc)">×</button>
+                  </div>
+                </div>
+                <div class="if-scroll">
+                  <input type="text" id="if-title-inp" class="if-title-inp" style="font-size:17px;" value="${esc(fdoc.title || "")}" placeholder="Titel deiner Karte…" />
+                  ${inheritedVecStrip}
+                  <input type="url" id="if-source-url-inp" class="if-source-url-inp" value="${esc((fdoc.outgoingLinks && fdoc.outgoingLinks[0] && fdoc.outgoingLinks[0].url) || "")}" placeholder="Externe Quelle / URL (optional — bleibt durch Community reparierbar)" />
+                  <textarea id="if-text-inp" class="if-text-inp" rows="3" placeholder="Schreib deinen Gedanken — oder zieh einfach eine Nachbarkarte bzw. ein markiertes Wort vom Brett hier rein…">${esc(firstTxtBrick.text || "")}</textarea>
+                  ${ifCadHtml}
+                  <div class="if-drop-hint">
+                    <span>Nachbarkarte oder <strong>einzelnes markiertes Wort</strong> vom Brett hier reinziehen — inkl. Backlink.</span>
+                    <div class="if-add-strip">
+                      ${(state.collageTray || []).length ? `<button type="button" class="cm-fmt-btn is-active" data-if-act="import-clips" title="Alle geclippten Stellen vom Arbeits-Tablett direkt in diese Karte übernehmen">+ ${state.collageTray.length} ${state.collageTray.length === 1 ? "Clip" : "Clips"}</button>` : ""}
+                      <label class="cm-file-label" style="padding:2px 8px;font-size:11px;">+ Kunstfoto<input type="file" accept="image/*" id="if-add-photo-inp" /></label>
+                      <button type="button" class="cm-fmt-btn" data-if-act="add-photo-scene" title="Kunstfoto-Rahmen hinzufügen &amp; direkt mit einer Stelle verknüpfen">+ Foto-Link</button>
+                    </div>
+                  </div>
+                  ${extraBricksHtml ? `<div class="if-bricks-list">${extraBricksHtml}</div>` : ""}
+                  ${forgeCitesHtml}
+                </div>
+                <div class="if-foot" style="flex-direction:column;align-items:stretch;gap:6px;">
+                  <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
+                    <div class="seg-switch" role="group" title="Sichtbarkeit beim Posten">
+                      ${[["local", "Lokal"], ["e2ee", "E2EE"], ["public", "Öffentlich"]]
+                        .map(([vk, vl]) => `<button type="button" class="seg-btn ${(fdoc.visibility || "local") === vk ? "active" : ""}" data-if-vis="${vk}">${vl}</button>`)
+                        .join("")}
+                    </div>
+                    <button type="button" class="cm-fmt-btn ${fdoc.stripStyleForPublic ? "is-active" : ""}" data-if-act="toggle-strip-style" title="Wenn aktiv, sieht die Öffentlichkeit nur sauberen neutralen Inhalt — dein wilder Stil &amp; private Hintergrundfotos bleiben lokal/E2EE">
+                      ${fdoc.stripStyleForPublic ? "Public: Neutral (Stil privat)" : "Public: Mit Stil"}
+                    </button>
+                  </div>
+                  ${fHasBg && fdoc.visibility === "public" ? `<div class="mono sm" style="font-size:10px;opacity:0.82;">${fdoc.stripStyleForPublic ? "Privates Hintergrundfoto &amp; Stil werden für Öffentlichkeit gestrippt." : "Hinweis: Enthält lokales Hintergrundfoto — ggf. auf „Neutral (Stil privat)“ schalten."}</div>` : ""}
+                  <div class="rd-row-between" style="gap:5px;">
+                    <div style="display:flex;gap:5px;align-items:center;">
+                      <label class="cm-file-label" style="padding:2px 7px;font-size:10.5px;" title="Hintergrundbild direkt von deiner Platte auf diese Karte legen">${fHasBg ? "HG aktiv" : "+ Bild-HG"}<input type="file" accept="image/*" id="if-quick-bgimg" /></label>
+                      <button type="button" class="cm-fmt-btn" data-if-act="export-html" title="Eigenständige Vanilla-HTML5-Webseite (.html) herunterladen">HTML5 ↓</button>
+                    </div>
+                    <div style="display:flex;gap:5px;">
+                      <button type="button" class="btn sm" data-if-act="place" title="Gezielt in eine freie Lücke auf dem Brett setzen">Auf Brett setzen</button>
+                      <button type="button" class="btn primary sm" data-if-act="publish" title="Sofort ins Grid posten">Posten</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </article>`;
+          }
+          return `
+          <article class="tile is-clearing-tile" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="0" data-gy="0" data-cluster="${esc(sp.name)}" data-base-id="${esc(t.baseId)}">
+            <div class="clearing-ring" style="--ring:${esc(spRing.css)}" title="${esc(spRing.tooltip)}">
+              <span class="clearing-ring-inner">${seenCount}/${realTiles.length}</span>
+            </div>
+            <h3 class="clearing-title">${esc(sp.name)}</h3>
+            <div class="clearing-stats">${seenCount} von ${realTiles.length} gesehen · ${savedTotal} gemerkt${formatFilterSummary(sp) ? ` · <strong>${esc(formatFilterSummary(sp))}</strong>` : ""}</div>
+            <div class="clearing-actions">
+              <button type="button" class="btn primary sm" data-clearing-act="inline-forge" title="Direkt hier in der Mitte eine neue Karte gestalten">+ Neue Karte</button>
+              <button type="button" class="btn sm" data-clearing-act="sources" title="Echte RSS/Atom-Feeds abonnieren &amp; Web-Links entschlacken">+ RSS / Link</button>
+              <button type="button" class="btn sm" data-clearing-act="archive" title="Bücher &amp; Magazine live aus archive.org ernten">Archiv</button>
+              <button type="button" class="btn sm" data-clearing-act="kiosk" title="Diesen Space im ruhigen Kiosk-Modus abspielen">Kiosk</button>
+              ${formatFilterSummary(sp) ? `<button type="button" class="btn ghost sm" data-clearing-act="clear-fmt" title="Format-Filter zurücksetzen">Alle Formate</button>` : ""}
+              ${hasCustomBoard ? `<button type="button" class="btn ghost sm" data-clearing-act="reset-board" title="Verschiebungen in diesem Space zurücksetzen">Reset</button>` : ""}
+            </div>
+          </article>`;
+        }
+
+        if (t.isToothGap) {
+          if (state.placingCard) return "";
+          const isOpen = state.activeToothGapKey === t.gapKey;
+          const origVis = (t.anchorCard && t.anchorCard.visibility) || "public";
+          const pubAllowed = origVis !== "e2ee" && origVis !== "local";
+          const vis = state.toothGapVis === "public" && !pubAllowed ? "e2ee" : state.toothGapVis;
+          if (isOpen) {
+            return `
+            <article class="tile is-tooth-gap is-open" style="--card-col:${esc(t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-tooth-key="${esc(t.gapKey)}">
+              <div class="tg-composer">
+                <div class="tg-kicker">
+                  <span>Antwort-Platz · zu ${esc(shortLabel(t.anchorCard.author, 16))}</span>
+                  <button type="button" class="ts-del" data-tg-close="1" title="Schließen">×</button>
+                </div>
+                <div class="tg-quote">„${esc(shortLabel(t.passage, 105))}“</div>
+                <input type="text" id="tg-title-inp" class="cm-input" style="font-size:12px;padding:4px 7px;" placeholder="Überschrift (optional)…" />
+                <textarea id="tg-body-inp" class="if-text-inp" rows="3" placeholder="Dein Antwort-Post direkt in diese Lücke (wird eine vollwertige Karte)…"></textarea>
+                <div class="rd-row-between" style="flex-wrap:wrap;gap:4px;">
+                  <div class="seg-switch" role="group">
+                    <button type="button" class="seg-btn ${vis === "local" ? "active" : ""}" data-tg-vis="local">Lokal</button>
+                    <button type="button" class="seg-btn ${vis === "e2ee" ? "active" : ""}" data-tg-vis="e2ee">E2EE</button>
+                    <button type="button" class="seg-btn ${vis === "public" ? "active" : ""}" data-tg-vis="public" ${pubAllowed ? "" : "disabled"}>Öffentlich</button>
+                  </div>
+                  <div style="display:flex;gap:4px;">
+                    <button type="button" class="cm-fmt-btn" data-tg-forge="${esc(t.gapKey)}" title="In der Forge mit Bildern, Audio &amp; CAD ausbauen">In Forge</button>
+                    <button type="button" class="btn primary sm" data-tg-submit="${esc(t.gapKey)}">Als Post einsetzen</button>
+                  </div>
+                </div>
+              </div>
+            </article>`;
+          }
+          return `
+          <article class="tile is-tooth-gap ${t.isParted ? "is-parted" : ""}" style="--card-col:${esc(t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-tooth-key="${esc(t.gapKey)}">
+            <div class="tg-kicker">
+              <span>Antwort-Platz · zu ${esc(shortLabel(t.anchorCard.author, 18))}</span>
+              <span>Antwort = Post</span>
+            </div>
+            <div class="tg-quote">„${esc(shortLabel(t.passage, 130))}“</div>
+            <div class="t-foot" style="border-top:none;padding-top:0;">
+              <span class="mono sm muted">Platz für deine Perspektive</span>
+              <div class="t-actions">
+                <button type="button" class="t-open-btn" data-tg-forge="${esc(t.gapKey)}" title="Antwort direkt in der Forge gestalten">Forge</button>
+                <button type="button" class="btn primary sm" data-tg-open="${esc(t.gapKey)}">+ Antworten</button>
+              </div>
+            </div>
+          </article>`;
+        }
+
+        if (t.isUnfolded && state.unfoldedCard && cardDims) {
+          const base = DATA.cards.find((c) => c.id === t.baseId) || t;
+          const prevCard = state.unfoldedCard.card || {};
+          const mergedCard = {
+            ...base,
+            ...t,
+            id: base.id || t.baseId,
+            blocks: prevCard.id === (base.id || t.baseId) && Array.isArray(prevCard.blocks) ? prevCard.blocks : buildBlocksFallback(t.blocks ? t : base),
+            isUserLocal: !!(base.isUserLocal || t.isUserLocal),
+            visibility: base.visibility || t.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
+            provenance: t.provenance || base.provenance || null,
+            archiveUrl: t.archiveUrl || base.archiveUrl || null,
+          };
+          state.unfoldedCard.card = mergedCard;
+          state.unfoldedCard.uid = t.uid;
+          const cs = effectiveCardStyle(mergedCard);
+          const ufStyleCls = cs ? `has-custom-style pat-${cs.pattern} bdr-${cs.border} f-${cs.font} ${bgImageCls(cs)}` : "";
+          const ufStyleVars = cs ? buildTileCustomCssVars(cs) : "";
+          const dockCls = t.isForgeDocked ? ` is-forge-docked dock-${t.dockSide || "right"}` : "";
+          const dockStripHtml = t.isForgeDocked
+            ? `<div class="uf-dock-strip">
+                <span class="uf-dock-label">${t.dockSide === "below" ? "⇅ Unter Forge angedockt" : t.dockSide === "left" ? "⇄ Links an Forge angedockt" : "⇄ Rechts an Forge angedockt"}</span>
+                <div class="uf-dock-actions">
+                  <span class="uf-dock-drag" draggable="true" data-drag-card-handle="${esc(t.baseId)}" title="Ganze Karte per Drag &amp; Drop in die offene Forge ziehen">⋮⋮ In Forge ziehen</span>
+                  <button type="button" class="cm-fmt-btn" data-dock-cite-card="${esc(t.baseId)}" title="Ganze Karte mit Backlink direkt in die offene Forge übernehmen">→ Zitieren</button>
+                </div>
+              </div>`
+            : "";
+          return `
+          <article class="tile is-unfolded${dockCls} ${ufStyleCls}" style="--card-col:${esc(t.color)};${esc(ufStyleVars)}width:${cardDims.w}px;height:${cardDims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}">
+            ${dockStripHtml}
+            ${buildReaderInnerHtml(mergedCard, sp, tw, true)}
+          </article>`;
+        }
+
+        const vote = state.votes[`${sp.id}::${t.baseId}`] || 0;
+        const collected = isTileCollected(t);
+        const pinned = isTilePinned(t, sp);
+        const saved = isCardSaved(t);
+        const seen = isCardSeen(t);
+        const repostAuthor = findAlreadySeenRepostSource(t);
+        const isLastExit = !t.isAnchorTile && state.lastExitBaseId && state.lastExitBaseId === t.baseId;
+        const cs = effectiveCardStyle(t);
+        const sub = t.substance || computeCardSubstance(t);
+        const stackCls = sub.tier >= 4 ? "is-stack-4" : sub.tier === 3 ? "is-stack-3" : "";
+        const cls = [
+          "tile",
+          stackCls,
+          cs ? `has-custom-style pat-${cs.pattern} bdr-${cs.border} f-${cs.font} tm-${cs.tileMode} ${bgImageCls(cs)}` : "",
+          t.isDeep ? "is-deep-tile" : "",
+          t.isAnchorTile ? "is-anchor-tile" : "",
+          t.e2eeOverlay ? "is-e2ee-overlay" : "",
+          t.isCollage ? "is-collage-tile" : "",
+          t.isProvSource ? "is-prov-source" : "",
+          pinned ? "is-pinned" : "",
+          seen && !t.isAnchorTile ? "is-seen" : "",
+          isLastExit ? "is-last-exit" : "",
+          t.isHorizon ? "is-horizon-tile" : "",
+          t.isDistantDrift ? "is-distant-drift" : "",
+          t.isMuted ? "is-muted" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+
+        const midHtml = renderTileMidHtml(t);
+        const repostHtml = repostAuthor
+          ? `<div class="t-repost-bar">Quelle schon gesehen (${esc(repostAuthor)})</div>`
+          : "";
+        const labyrinthHtml =
+          t.spatialNeighbors && t.spatialNeighbors.length
+            ? `<div class="t-labyrinth-bar">Platziert neben: ${esc(t.spatialNeighbors.join(" · "))}</div>`
+            : "";
+        const forkHtml = t.forkedFrom
+          ? `<div class="t-fork-bar" title="Original bleibt unverändert — Reinzoomen öffnet das Original">Fork von: ${esc(shortLabel(t.forkedFrom.author, 22))} · Original beim Reinzoomen</div>`
+          : "";
+        const replyHtml = t.replyTo
+          ? `<div class="t-reply-bar" title="Antwort-Post verankert an Passage von ${esc(t.replyTo.author)}">Antwort auf ${esc(shortLabel(t.replyTo.author, 16))}: „${esc(shortLabel(t.replyTo.passage, 40))}“</div>`
+          : "";
+        const gripHtml =
+          !t.isDeep && !t.isAnchorTile && state.floorZ === 0
+            ? `<span class="t-drag-grip ${pinned ? "is-locked" : ""}" data-drag-tile="${esc(t.baseId)}" title="${pinned ? "Mahjong-Anker (gepinnt — bleibt beim Schieben fix)" : "Ziehen zum Schieben (Das Verrückte Labyrinth)"}">${pinned ? "ANKER" : "⋮⋮"}</span>`
+            : "";
+        const stampHtml =
+          cs && cs.stamp
+            ? `<div class="tile-stamp-wrap"><span class="card-stamp" style="transform:rotate(${cs.stampAngle ?? (cs.stampTilt === "tilt" ? -4 : 0)}deg)">${esc(cs.stamp)}</span></div>`
+            : "";
+
+        const ring = buildTileRing(t, tw);
+        const csVars = cs ? buildTileCustomCssVars(cs) : "";
+
+        // ==================== FORMAT-LENS MODE (LIVE MEDIUM-FOCUSED LENS ON THE EXACT SAME DOCUMENT!) ====================
+        if (activeLens === "audio") {
+          const audioBlk = (Array.isArray(t.blocks) && t.blocks.find((b) => b.type === "audio")) || {
+            label: t.title,
+            durationSec: 60,
+            startSec: 0,
+            endSec: 30,
+            synthPreset: "tape",
+          };
+          const playKey = `tile::${t.uid}`;
+          const playing = ENG.isAudioPlaying(playKey);
+          const peaks = audioBlk.peaks || ENG.syntheticPeaks(t.baseId + (audioBlk.label || t.title), 42);
+          const sliceLbl = `${ENG.fmtTime(audioBlk.startSec)}–${ENG.fmtTime(audioBlk.endSec)}`;
+          return `
+          <article class="${cls} lens-audio" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="audio" data-sub-tier="${sub.tier}">
+            <div class="t-top">
+              <div class="t-who">
+                <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">${esc(t.initials)}</span></span>
+                <div style="min-width:0;">
+                  <div class="t-author">${esc(t.author)}</div>
+                  <div class="t-meta">${esc(shortLabel(audioBlk.label || t.cluster, 26))}</div>
+                </div>
+              </div>
+              <div class="t-top-right">
+                ${gripHtml}
+                <button type="button" class="t-open-btn" data-open-uid="${esc(t.uid)}" title="Vollständiges gestaltetes Dokument öffnen">Dokument</button>
+              </div>
+            </div>
+            <div class="lens-wave-deck">
+              <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, audioBlk.durationSec || 60, audioBlk.startSec || 0, audioBlk.endSec || 30)}</div>
+              <div class="lens-wave-foot">
+                <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-play-tile="${esc(t.uid)}">${playing ? "Stop" : "Play"}</button>
+                <span class="mono sm">${esc(sliceLbl)}</span>
+                <span class="mono sm muted">${esc(t.cluster)}</span>
+              </div>
+            </div>
+            <div class="t-foot">
+              <span class="t-coord" style="max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.title)}</span>
+              <div class="t-actions">
+                <button type="button" class="t-act ${saved ? "collected" : ""}" data-save-uid="${esc(t.uid)}">${saved ? "Gemerkt" : "Merken"}</button>
+                <button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}">Rein</button>
+              </div>
+            </div>
+          </article>`;
+        }
+
+        if (activeLens === "image") {
+          const blocks = Array.isArray(t.blocks) ? t.blocks : [];
+          const galFrames = Array.isArray(t.galleryPreviewItems) && t.galleryPreviewItems.length >= 2
+            ? t.galleryPreviewItems.slice(0, 4)
+            : blocks.filter((b) => b.type === "image").slice(0, 4);
+          const renderFrameVis = (im) => {
+            const url = im.imageUrl || (im.blobCid ? state.blobUrls[im.blobCid] : null);
+            return url
+              ? `<img src="${esc(url)}" alt="${esc(im.caption || t.title)}" loading="lazy" onerror="this.style.display='none'" />`
+              : ENG.renderBuiltInScene(im.svgScene || "sketch");
+          };
+          let visualHtml = "";
+          if (galFrames.length >= 2) {
+            visualHtml = `<div class="lens-contact-grid">${galFrames.map((im) => `<div class="lens-contact-cell">${renderFrameVis(im)}</div>`).join("")}</div>`;
+          } else if (galFrames.length === 1) {
+            visualHtml = `<div class="lens-full-visual">${renderFrameVis(galFrames[0])}</div>`;
+          } else {
+            const bgU = cs ? resolveBgImageUrl(cs) : "";
+            visualHtml = `<div class="lens-full-visual">${bgU ? `<img src="${esc(bgU)}" alt="${esc(t.title)}" />` : ENG.renderBuiltInScene("final-cover")}</div>`;
+          }
+          const cntLbl = t.galleryFrameCount > 1 ? `${t.galleryFrameCount} Bilder` : t.isArchiveHarvest ? "Archiv-Cover" : "Bild";
+          return `
+          <article class="${cls} lens-image" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="image" data-sub-tier="${sub.tier}">
+            ${visualHtml}
+            <div class="lens-img-top">
+              <span class="lens-img-pill">${esc(cntLbl)} · ${esc(shortLabel(t.author, 18))}</span>
+              ${gripHtml}
+            </div>
+            <div class="lens-img-overlay">
+              <h3 class="t-title">${esc(shortLabel(t.title, 54))}</h3>
+              <div class="t-foot" style="border-top:none;padding-top:0;">
+                <span class="mono sm" style="opacity:0.85;">${esc(t.cluster)}</span>
+                <div class="t-actions">
+                  <button type="button" class="t-open-btn" data-open-uid="${esc(t.uid)}" title="Ganzes gestaltetes Dokument öffnen">Dokument</button>
+                  <button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}">Rein</button>
+                </div>
+              </div>
+            </div>
+          </article>`;
+        }
+
+        if (activeLens === "reply") {
+          const rep = t.replyTo || null;
+          const qTxt = rep ? rep.passage : (Array.isArray(t.blocks) && t.blocks.find((b) => b.type === "quote")?.text) || t.title;
+          const origLbl = rep ? `${rep.author} · ${shortLabel(rep.title, 34)}` : t.cluster;
+          return `
+          <article class="${cls} lens-reading" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="reply" data-sub-tier="${sub.tier}">
+            <div class="t-top">
+              <div class="t-who">
+                <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">${esc(t.initials)}</span></span>
+                <div style="min-width:0;">
+                  <div class="t-author">${esc(t.author)}</div>
+                  <div class="t-meta">Reaktion auf ${esc(shortLabel(origLbl, 28))}</div>
+                </div>
+              </div>
+              <div class="t-top-right">
+                ${gripHtml}
+                <button type="button" class="t-open-btn" data-open-uid="${esc(t.uid)}">Dokument</button>
+              </div>
+            </div>
+            <div class="tg-quote" style="margin:0;">„${esc(shortLabel(qTxt, 110))}“</div>
+            <div class="lens-read-body" style="-webkit-line-clamp:3;">${esc(t.body)}</div>
+            <div class="t-foot">
+              <span class="t-coord">${esc(t.cluster)}</span>
+              <div class="t-actions">
+                ${rep && rep.baseId ? `<button type="button" class="t-open-btn" data-jump-parent="${esc(rep.baseId)}" title="Direkt zur beantworteten Original-Karte springen">→ Original</button>` : ""}
+                <button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}">Rein</button>
+              </div>
+            </div>
+          </article>`;
+        }
+
+        if (activeLens === "paper" || activeLens === "forum" || activeLens === "text") {
+          const blocks = Array.isArray(t.blocks) ? t.blocks : [];
+          const fBlk = blocks.find((b) => b.type === "formula");
+          const qBlk = blocks.find((b) => b.type === "quote");
+          const cBlk = blocks.find((b) => b.type === "code");
+          const lensBody =
+            activeLens === "paper" && fBlk
+              ? `<div class="lens-formula-hero">${esc(fBlk.tex)}</div>`
+              : activeLens === "forum" && (qBlk || cBlk)
+              ? `<div class="t-forum-strip" style="flex:1;justify-content:center;">${qBlk ? `<div class="t-forum-quote">› ${esc(qBlk.text)}</div>` : ""}${cBlk ? `<pre class="t-code-mini">${esc(cBlk.code.split("\n").slice(0, 2).join("\n"))}</pre>` : ""}</div>`
+              : `<div class="lens-read-body">${esc(t.body)}</div>`;
+          return `
+          <article class="${cls} lens-reading" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="${esc(activeLens)}" data-sub-tier="${sub.tier}">
+            <div class="t-top">
+              <div class="t-who">
+                <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">${esc(t.initials)}</span></span>
+                <div style="min-width:0;">
+                  <div class="t-author">${esc(t.author)}</div>
+                  <div class="t-meta">${esc(sub.summary || t.meta)}</div>
+                </div>
+              </div>
+              <div class="t-top-right">
+                ${gripHtml}
+                <button type="button" class="t-open-btn" data-open-uid="${esc(t.uid)}" title="Ganzes gestaltetes Dokument öffnen">Dokument</button>
+              </div>
+            </div>
+            <h3 class="t-title">${esc(t.title)}</h3>
+            ${lensBody}
+            <div class="t-foot">
+              <span class="t-coord">${esc(t.cluster)}</span>
+              <div class="t-actions">
+                <button type="button" class="t-act ${saved ? "collected" : ""}" data-save-uid="${esc(t.uid)}">${saved ? "Gemerkt" : "Merken"}</button>
+                <button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}">Rein</button>
+              </div>
+            </div>
+          </article>`;
+        }
+
+        const subBarsHtml = sub.summary
+          ? `<div class="t-substance-row ${sub.tier >= 3 ? "is-rich" : ""} ${sub.isRawNoise ? "is-raw" : ""}" data-sub-tier="${sub.tier}" title="Umfang &amp; Quellen-Substanz dieser Karte">
+              <span class="sub-bars" aria-hidden="true">${[1, 2, 3, 4].map((n) => `<i class="${n <= sub.tier ? "on" : ""}"></i>`).join("")}</span>
+              <span>${esc(sub.summary)}</span>
+            </div>`
+          : "";
+        const trace = getCardTraceSummary(t.baseId);
+        const traceChips = [];
+        if (trace.myReplies.length) {
+          traceChips.push(
+            `<span class="t-trace-chip is-comment">Dein Kommentar${trace.totalReplies > 1 ? ` · ${trace.totalReplies} im Thread` : ""}</span>`
+          );
+        } else if (trace.totalReplies > 0) {
+          traceChips.push(`<span class="t-trace-chip">Diskussion · ${trace.totalReplies}</span>`);
+        }
+        if (trace.inForgeDraft) {
+          traceChips.push(`<span class="t-trace-chip is-forge">In Forge</span>`);
+        }
+        if (t.isCompositeCard || (t.isForgeDoc && t.feedVector && t.feedVector.fromPins)) {
+          traceChips.push(`<span class="t-trace-chip is-composite">Forge · 2.2× Mix-Vektor</span>`);
+        }
+        const curRad = activeSocialRadius(sp);
+        const sMeta = cardSocialMeta(t);
+        if (sMeta.degree === 0 && (curRad <= 1 || t.pool === "freunde")) {
+          traceChips.push(`<span class="t-trace-chip is-friend-deg">1. Grad · ${esc(sMeta.via || "Freund")}</span>`);
+        } else if (sMeta.degree === 1 && sMeta.via && curRad <= 2) {
+          traceChips.push(`<span class="t-trace-chip is-second-deg">2. Grad · ${esc(sMeta.via)}</span>`);
+        } else if (sMeta.degree === 3 && curRad === 3) {
+          traceChips.push(`<span class="t-trace-chip is-world-deg">Offene Welt</span>`);
+        }
+        if (t.ramTotalPins >= 2 && t.ramMatchCount >= 2) {
+          traceChips.push(`<span class="t-trace-chip is-ram-hit">${t.ramMatchCount}/${t.ramTotalPins} Schnitt</span>`);
+        }
+        if (t.isUserLocal && t.visibility === "public" && t.stripStyleForPublic) {
+          traceChips.push(`<span class="t-trace-chip">Public · neutral</span>`);
+        }
+        const traceHtml = traceChips.length ? `<div class="t-trace-row">${traceChips.join("")}</div>` : "";
+        return `
+        <article class="${cls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" ${isBoardForgeOpen ? `draggable="true"` : ""} style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}">
+          ${stampHtml}
+          <div class="t-top">
+            <div class="t-who">
+              <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">${esc(t.initials)}</span></span>
+              <div style="min-width:0;">
+                <div class="t-author">${esc(t.author)}</div>
+                <div class="t-meta">${esc(t.meta)}${seen ? ` · <span class="t-seen-tag">Gesehen</span>` : ""}</div>
+              </div>
+            </div>
+            <div class="t-top-right">
+              ${isBoardForgeOpen ? `<button type="button" class="t-forge-drop-pill" data-add-to-forge="${esc(t.baseId)}" title="Diese Karte direkt als Verweis in deine offene Forge übernehmen">+ Forge</button>` : ""}
+              ${gripHtml}
+              <span class="t-badge ${t.badgeCls}">${esc(t.badge)}</span>
+              <button type="button" class="t-open-btn ${saved ? "saved" : ""}" data-save-uid="${esc(t.uid)}" title="Dauerhaft merken (Bibliothek + Feed-Album, ohne Algo-Verzerrung)">${saved ? "Gemerkt" : "Merken"}</button>
+            </div>
+          </div>
+          <h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>
+          ${traceHtml}
+          ${repostHtml}
+          ${replyHtml}
+          ${forkHtml}
+          ${labyrinthHtml}
+          ${midHtml}
+          ${subBarsHtml}
+          <div class="t-tags">
+            ${(t.tags || [])
+              .slice(0, 4)
+              .map((tg) => {
+                const w = Number(tw[tg] || 0);
+                const c = w > 0.05 ? "hit-pos" : w < -0.05 ? "hit-neg" : "";
+                const tc = tagColor(tg);
+                return `<button type="button" class="t-tag ${c}" data-tune-tag="${esc(tg)}" title="#${esc(tg)} im Rezept tunen"><span class="tag-dot" style="--tc:${esc(tc)}"></span>#${esc(tg)}${Math.abs(w) > 0.05 ? ` ${fmtW(w)}` : ""}</button>`;
+              })
+              .join("")}
+          </div>
+          <div class="t-foot">
+            <span class="t-coord">${esc(t.cluster)}</span>
+            <div class="t-actions">
+              <button type="button" class="t-act ${pinned ? "pinned" : ""}" data-pin-uid="${esc(t.uid)}" title="Anpinnen: fester Anker &amp; Algo-Fokus">${pinned ? "Gepinnt" : "Pinnen"}</button>
+              <button type="button" class="t-act ${collected ? "collected" : ""}" data-collect-uid="${esc(t.uid)}" title="Als Provenienz-Clip direkt in deinen aktiven Forge-Entwurf legen">${collected ? "Geclippt" : "+ Clip"}</button>
+              ${t.isAnchorTile ? `<button type="button" class="t-act dive" data-exit-anchor="1" title="Wieder rauszoomen">Raus</button>` : `<button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}" title="Tiefer in diese Karte reinzoomen">Rein</button>`}
+            </div>
+          </div>
+        </article>`;
+      })
+      .join("");
+
+    let frontierHtml = "";
+    if (state.placingCard && state.floorZ === 0) {
+      const gaps = computeFrontierSlots(allTiles);
+      frontierHtml = gaps
+        .map((g) => {
+          const wx = g.gx * cw;
+          const wy = g.gy * ch;
+          const nb = g.neighbors.length ? `neben ${g.neighbors.slice(0, 3).join(" · ")}` : "Freie Lücke";
+          return `
+          <button type="button" class="frontier-slot" data-place-gap="${g.gx},${g.gy}" style="left:${wx}px;top:${wy}px;transform:translate(-50%,-50%);">
+            <span class="frontier-plus">+</span>
+            <span class="frontier-lbl">Hier einsetzen</span>
+            <span class="frontier-nb">${esc(nb)}</span>
+          </button>`;
+        })
+        .join("");
+    }
+    $("#grid-tiles").innerHTML = tilesHtml + frontierHtml;
+
+    // Apply inline passage highlights & restore scroll inside unfolded in-board card or unfolded Forge!
+    if (isBoardForgeOpen && prevForgeScrollTop !== null) {
+      const fsc = $("#grid-tiles .tile.is-inline-forging .if-scroll");
+      if (fsc) fsc.scrollTop = prevForgeScrollTop;
+    }
+    if (unfoldedTile && state.unfoldedCard) {
+      const ufEl = $("#grid-tiles .tile.is-unfolded");
+      if (ufEl) {
+        const ufBaseId = state.unfoldedCard.card.baseId || state.unfoldedCard.card.id;
+        const ufReplies = DATA.cards.filter((x) => x.replyTo && x.replyTo.baseId === ufBaseId);
+        applyReaderHighlights(ufEl, state.unfoldedCard.card, ufReplies);
+        if (prevScrollTop !== null) {
+          const sc = ufEl.querySelector(".uf-scroll");
+          if (sc) sc.scrollTop = prevScrollTop;
+        }
+      }
+    }
+
+    // Smooth FLIP Labyrinth Glide when unfolding or folding a card so neighbors physically slide aside & back!
+    if (opts && opts.animateLabyrinth && prevBoxes.size && tilesHost) {
+      const gliding = [];
+      tilesHost.querySelectorAll(".tile[data-base-id]").forEach((el) => {
+        const prev = prevBoxes.get(el.dataset.baseId);
+        if (!prev) return;
+        const target = {
+          left: el.style.left,
+          top: el.style.top,
+          width: el.style.width || "324px",
+          height: el.style.height || "280px",
+          clearSizeAfter: !el.style.width,
+        };
+        if (prev.left === target.left && prev.top === target.top && prev.width === target.width && prev.height === target.height) return;
+        el.style.transition = "none";
+        el.style.left = prev.left;
+        el.style.top = prev.top;
+        el.style.width = prev.width;
+        el.style.height = prev.height;
+        gliding.push({ el, target });
+      });
+      if (gliding.length) {
+        void tilesHost.offsetWidth;
+        for (const { el, target } of gliding) {
+          el.classList.add("is-labyrinth-glide");
+          el.style.transition = "";
+          el.style.left = target.left;
+          el.style.top = target.top;
+          el.style.width = target.width;
+          el.style.height = target.height;
+        }
+        setTimeout(() => {
+          for (const { el, target } of gliding) {
+            el.classList.remove("is-labyrinth-glide");
+            if (target.clearSizeAfter && !el.classList.contains("is-unfolded")) {
+              el.style.width = "";
+              el.style.height = "";
+            }
+          }
+        }, 420);
+      }
+    }
+
+    renderTrailSvg();
+    highlightKioskActiveTile();
+    updateHudNow();
+  }
+
+  function nearestTileToWorld(wx, wy) {
+    let nearest = null;
+    let bestD = Infinity;
+    for (const t of state.currentTiles) {
+      const d = Math.hypot(t.wx - wx, t.wy - wy);
+      if (d < bestD) {
+        bestD = d;
+        nearest = t;
+      }
+    }
+    return nearest;
+  }
+
+  function nearestDiveableTile(wx, wy) {
+    let nearest = null;
+    let bestD = Infinity;
+    for (const t of state.currentTiles) {
+      if (t.isClearing || t.isAnchorTile || t.isToothGap) continue;
+      const d = Math.hypot(t.wx - wx, t.wy - wy);
+      if (d < bestD) {
+        bestD = d;
+        nearest = t;
+      }
+    }
+    return nearest;
+  }
+
+  function updateHudNow() {
+    const sp = activeSpace();
+    const spRing = buildSpaceRing(sp);
+    const dot = $("#hud-space-dot");
+    dot.classList.add("is-ring");
+    dot.style.setProperty("--ring", spRing.css);
+    dot.style.setProperty("--c", sp.color);
+    dot.title = spRing.tooltip || sp.name;
+
+    const horizonBadge = $("#hud-horizon-badge");
+    if (horizonBadge) horizonBadge.classList.toggle("hidden", state.floorZ !== 1);
+
+    const nearest = nearestTileToWorld(state.cam.x, state.cam.y);
+    $("#hud-focus-sector").textContent = nearest ? nearest.cluster : "Freier Raum";
+
+    const zTargetUid = state.zoom > 1.08 && state.zoomTargetTile ? state.zoomTargetTile.uid : null;
+    $$("#grid-tiles .tile").forEach((el) => {
+      const isC = nearest && el.dataset.uid === nearest.uid;
+      el.classList.toggle("is-center-tile", !!isC);
+      el.classList.toggle("is-zoom-target", !!(zTargetUid && el.dataset.uid === zTargetUid));
+    });
+  }
+
+  function findNativeSpaceForCard(card, currentSp) {
+    if (!card) return currentSp;
+    if ((currentSp.sources || []).includes(card.pool)) return currentSp;
+    const match = state.spaces.find((s) => (s.sources || []).includes(card.pool));
+    return match || currentSp;
+  }
+
+  // Resolve WHERE Spatial Surfacing ("Hier auftauchen") will break the surface — zero numeric floor labels!
+  function resolveSurfacingPlan() {
+    if (state.floorZ >= 1) return null;
+    if (state.diveStack.length === 0) {
+      return { kind: "weitwinkel", label: "Weitwinkel öffnen" };
+    }
+
+    const popped = state.diveStack[state.diveStack.length - 1];
+    const center = nearestTileToWorld(state.cam.x, state.cam.y);
+    const sp = activeSpace();
+    const driftedAway =
+      center &&
+      (center.gx !== 0 || center.gy !== 0) &&
+      (center.baseId !== popped.anchorTile.baseId || center.cluster !== popped.anchorTile.cluster);
+
+    if (!driftedAway) {
+      if (state.diveStack.length === 1) {
+        const anchorBase = DATA.cards.find((c) => c.id === popped.anchorTile.baseId);
+        const anchorSpace = findNativeSpaceForCard(anchorBase, sp);
+        if (anchorSpace.id !== sp.id) {
+          return {
+            kind: "surface-here-0",
+            targetSpace: anchorSpace,
+            crossSpace: true,
+            originSpace: sp,
+            focusCard: anchorBase || popped.anchorTile,
+            cluster: popped.anchorTile.cluster,
+            label: `Auftauchen → ${anchorSpace.name}: ${popped.anchorTile.cluster}`,
+          };
+        }
+        return {
+          kind: "return-parent-surface",
+          space: sp,
+          parentCamX: popped.parentCamX || 0,
+          parentCamY: popped.parentCamY || 0,
+          returnFloorZ: popped.returnFloorZ !== undefined ? popped.returnFloorZ : 0,
+          label: `Raus → ${sp.name}`,
+        };
+      }
+      const prevAnchor = state.diveStack[state.diveStack.length - 2].anchorTile;
+      return {
+        kind: "return-parent-deep",
+        parentCamX: popped.parentCamX || 0,
+        parentCamY: popped.parentCamY || 0,
+        label: `Raus → ${prevAnchor.cluster}`,
+      };
+    }
+
+    const baseCard = DATA.cards.find((c) => c.id === center.baseId);
+    const targetSpace = findNativeSpaceForCard(baseCard, sp);
+    const crossSpace = targetSpace.id !== sp.id;
+
+    if (state.diveStack.length === 1) {
+      return {
+        kind: "surface-here-0",
+        targetSpace,
+        crossSpace,
+        originSpace: sp,
+        focusCard: baseCard || center,
+        cluster: center.cluster,
+        label: crossSpace
+          ? `Auftauchen → ${targetSpace.name}: ${center.cluster}`
+          : `Auftauchen → ${center.cluster}`,
+      };
+    }
+
+    return {
+      kind: "surface-here-deep",
+      targetSpace,
+      crossSpace,
+      originSpace: sp,
+      focusCard: baseCard || center,
+      cluster: center.cluster,
+      nextFloorZ: state.floorZ + 1,
+      label: `Auftauchen → ${center.cluster}`,
+    };
+  }
+
+  function updateOriginBanner() {
+    const wrap = $("#surfaced-origin");
+    if (!state.originReturn) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    $("#btn-origin-back").textContent = `← ${shortLabel(state.originReturn.spaceName, 16)}`;
+    wrap.classList.remove("hidden");
+  }
+
+  function updateZoomPortalHud() {
+    const hud = $("#zoom-portal-hud");
+    const lbl = $("#zp-label");
+    const fill = $("#zp-fill");
+    const z = state.zoom;
+
+    if (z > 1.07 && state.zoomTargetTile) {
+      const t = state.zoomTargetTile;
+      const pct = clamp(((z - 1.0) / (ZOOM_IN_THRESHOLD - 1.0)) * 100, 0, 100);
+      const actionLabel = t.provenance && t.provenance.length ? "Provenienz" : "Rein";
+      lbl.textContent = `${actionLabel} → ${t.cluster}: „${shortLabel(t.title, 34)}“`;
+      fill.style.width = `${pct.toFixed(0)}%`;
+      hud.classList.remove("hidden");
+    } else if (z < 0.93 && state.floorZ < 1) {
+      const pct = clamp(((1.0 - z) / (1.0 - ZOOM_OUT_THRESHOLD)) * 100, 0, 100);
+      const plan = resolveSurfacingPlan();
+      lbl.textContent = plan ? plan.label : "Rauszoomen";
+      fill.style.width = `${pct.toFixed(0)}%`;
+      hud.classList.remove("hidden");
+    } else {
+      hud.classList.add("hidden");
+    }
+  }
+
+  // ==================== FLOOR TRANSITIONS (INFINITE ZOOM-IN & ZOOM-OUT) ====================
+  function enterClusterForTile(tile) {
+    if (!tile || tile.isClearing || tile.isAnchorTile || tile.isToothGap) {
+      const nextReal = nearestDiveableTile(state.cam.x, state.cam.y);
+      if (nextReal) tile = nextReal;
+      else return;
+    }
+    recordVisit(tile);
+    state.lastExitBaseId = null;
+    state.zoomLockUntil = Date.now() + 380;
+    state.autoZoom = null;
+
+    if (state.floorZ === 1) {
+      const sp = activeSpace();
+      const baseCard = DATA.cards.find((c) => c.id === tile.baseId);
+      const inCurrentPool = baseCard && (sp.sources || []).includes(baseCard.pool);
+      if (inCurrentPool) {
+        state.floorZ = 0;
+        state.diveStack = [];
+        renderGrid("down");
+        const match = state.currentTiles.find((t) => t.baseId === tile.baseId) || state.currentTiles[0];
+        state.cam.x = state.target.x = match ? match.wx : 0;
+        state.cam.y = state.target.y = match ? match.wy : 0;
+        state.vel.x = state.vel.y = 0;
+        state.zoom = 0.74;
+        state.targetZoom = 1.0;
+        state.zoomTargetTile = null;
+        updateHudNow();
+        return;
+      }
+      state.diveStack = [
+        {
+          anchorTile: tile,
+          parentCamX: tile.wx,
+          parentCamY: tile.wy,
+          returnFloorZ: 1,
+        },
+      ];
+      state.floorZ = -1;
+    } else {
+      state.diveStack.push({
+        anchorTile: tile,
+        parentCamX: tile.wx,
+        parentCamY: tile.wy,
+        returnFloorZ: state.floorZ,
+      });
+      state.floorZ = -state.diveStack.length;
+    }
+
+    state.cam.x = state.target.x = 0;
+    state.cam.y = state.target.y = 0;
+    state.vel.x = state.vel.y = 0;
+    state.zoom = 0.72;
+    state.targetZoom = 1.0;
+    state.zoomTargetTile = null;
+    renderGrid("down");
+    hydrateArchiveDepthForCard(tile);
+  }
+
+  function exitFloorUp() {
+    if (state.floorZ >= 1) return;
+    const plan = resolveSurfacingPlan();
+    if (!plan) return;
+    state.zoomLockUntil = Date.now() + 380;
+    state.autoZoom = null;
+
+    if (plan.kind === "weitwinkel") {
+      state.floorZ = 1;
+      renderGrid("up");
+      state.zoom = 1.34;
+      state.targetZoom = 1.0;
+      state.zoomTargetTile = null;
+      updateHudNow();
+      return;
+    }
+
+    if (plan.kind === "return-parent-surface" || plan.kind === "return-parent-deep") {
+      const popped = state.diveStack.pop();
+      state.lastExitBaseId = popped && popped.anchorTile ? popped.anchorTile.baseId : null;
+      state.floorZ = plan.kind === "return-parent-surface" ? plan.returnFloorZ : -state.diveStack.length;
+      renderGrid("up");
+      state.cam.x = state.target.x = plan.parentCamX;
+      state.cam.y = state.target.y = plan.parentCamY;
+      state.vel.x = state.vel.y = 0;
+      state.zoom = 1.38;
+      state.targetZoom = 1.0;
+      state.zoomTargetTile = null;
+      updateHudNow();
+      return;
+    }
+
+    if (plan.kind === "surface-here-0") {
+      // SPATIAL SURFACING: break through to Ebene 0 vertically RIGHT ABOVE the new card/cluster!
+      state.diveStack = [];
+      state.floorZ = 0;
+      if (plan.crossSpace) {
+        if (!state.originReturn) {
+          state.originReturn = {
+            spaceId: plan.originSpace.id,
+            spaceName: plan.originSpace.name,
+            topicCard: plan.focusCard,
+          };
+        } else {
+          state.originReturn.topicCard = plan.focusCard;
+        }
+        state.activeSpaceId = plan.targetSpace.id;
+      }
+      renderGrid("up");
+      const targetId = plan.focusCard.id || plan.focusCard.baseId;
+      const landed = state.currentTiles.find((t) => t.baseId === targetId) || state.currentTiles[0];
+      state.cam.x = state.target.x = landed ? landed.wx : 0;
+      state.cam.y = state.target.y = landed ? landed.wy : 0;
+      state.vel.x = state.vel.y = 0;
+      state.zoom = 1.38;
+      state.targetZoom = 1.0;
+      state.zoomTargetTile = null;
+      updateOriginBanner();
+      updateHudNow();
+      toast(
+        plan.crossSpace
+          ? `Aufgetaucht in „${plan.targetSpace.name}“ bei ${plan.cluster}`
+          : `Aufgetaucht bei ${plan.cluster}`
+      );
+      return;
+    }
+
+    if (plan.kind === "surface-here-deep") {
+      // SPATIAL SURFACING at Z <= -2 -> Z+1: re-anchor the upper deep floor directly above THIS new topic!
+      state.diveStack.pop();
+      const fc = plan.focusCard;
+      const reAnchored = {
+        uid: `surf::${fc.id || fc.baseId}`,
+        cid: fc.cid || makeCid((fc.id || fc.baseId) + fc.title),
+        baseId: fc.id || fc.baseId,
+        cluster: fc.cluster || plan.cluster,
+        color: fc.color || "#3d6b7d",
+        author: fc.author || plan.cluster,
+        initials: fc.initials || plan.cluster.slice(0, 2).toUpperCase(),
+        title: fc.title,
+        body: fc.body,
+        artifact: fc.artifact,
+        tags: fc.tags || [],
+        isCollage: !!fc.isCollage,
+        provenance: fc.provenance || null,
+        visibility: fc.visibility || "public",
+      };
+      if (state.diveStack.length > 0) {
+        state.diveStack[state.diveStack.length - 1] = {
+          ...state.diveStack[state.diveStack.length - 1],
+          anchorTile: reAnchored,
+        };
+      }
+      if (plan.crossSpace && !state.originReturn) {
+        state.originReturn = {
+          spaceId: plan.originSpace.id,
+          spaceName: plan.originSpace.name,
+          topicCard: fc,
+        };
+      }
+      state.floorZ = -state.diveStack.length;
+      renderGrid("up");
+      state.cam.x = state.target.x = 0;
+      state.cam.y = state.target.y = 0;
+      state.vel.x = state.vel.y = 0;
+      state.zoom = 1.38;
+      state.targetZoom = 1.0;
+      state.zoomTargetTile = null;
+      updateOriginBanner();
+      updateHudNow();
+      toast(`Aufgetaucht in „${reAnchored.cluster}“`);
+    }
+  }
+
+  function jumpToBreadcrumbDepth(depth) {
+    if (depth === 0) {
+      if (state.floorZ === 0 && state.diveStack.length === 0) return;
+      const first = state.diveStack[0];
+      state.diveStack = [];
+      state.floorZ = 0;
+      renderGrid("up");
+      state.cam.x = state.target.x = first ? first.parentCamX : 0;
+      state.cam.y = state.target.y = first ? first.parentCamY : 0;
+      state.zoom = 1.32;
+      state.targetZoom = 1.0;
+      updateHudNow();
+      return;
+    }
+    if (depth >= state.diveStack.length) return;
+    const popped = state.diveStack[depth];
+    state.diveStack = state.diveStack.slice(0, depth);
+    state.floorZ = -state.diveStack.length;
+    renderGrid("up");
+    state.cam.x = state.target.x = popped ? popped.parentCamX : 0;
+    state.cam.y = state.target.y = popped ? popped.parentCamY : 0;
+    state.zoom = 1.32;
+    state.targetZoom = 1.0;
+    updateHudNow();
+  }
+
+  function animateDiveInto(tile) {
+    if (state.unfoldedCard) {
+      state.unfoldedCard = null;
+      hideSelectionPopover();
+    }
+    const candidate = tile && !tile.isClearing && !tile.isAnchorTile && !tile.isToothGap ? tile : null;
+    const targetTile = candidate || nearestDiveableTile(state.cam.x, state.cam.y);
+    if (!targetTile) return;
+    state.zoomTargetTile = targetTile;
+    state.target.x = targetTile.wx;
+    state.target.y = targetTile.wy;
+    state.vel.x = state.vel.y = 0;
+    state.autoZoom = { dir: "in", tile: targetTile };
+    state.targetZoom = ZOOM_IN_THRESHOLD + 0.12;
+  }
+
+  function animateZoomOut() {
+    if (state.unfoldedCard) {
+      closeUnfoldedCard(true);
+      return;
+    }
+    if (state.floorZ >= 1) return;
+    state.autoZoom = { dir: "out", tile: null };
+    state.targetZoom = ZOOM_OUT_THRESHOLD - 0.08;
+  }
+
+  // ==================== OPTICAL ZOOM AROUND ANY FOCAL SCREEN POINT ====================
+  const viewport = $("#grid-viewport");
+  const plane = $("#grid-plane");
+  let zoomSpringTimer = null;
+
+  function scheduleZoomSpringBack() {
+    clearTimeout(zoomSpringTimer);
+    zoomSpringTimer = setTimeout(() => {
+      if (activePointers.size < 2 && !state.autoZoom) {
+        state.targetZoom = 1.0;
+        state.zoomTargetTile = null;
+      }
+    }, 360);
+  }
+
+  function applyOpticalZoomFactor(factor, clientX, clientY, autoSpring = true) {
+    if (Date.now() < state.zoomLockUntil) return;
+    const rect = viewport.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const vw = rect.width;
+    const vh = rect.height;
+
+    const oldZ = state.targetZoom;
+    const minZ = state.floorZ >= 1 ? 0.88 : 0.56;
+    const newZ = clamp(oldZ * factor, minZ, 1.72);
+    if (Math.abs(newZ - oldZ) < 0.0005) return;
+
+    const wx = state.target.x + (sx - vw * 0.5) / oldZ;
+    const wy = state.target.y + (sy - vh * 0.5) / oldZ;
+    state.target.x = wx - (sx - vw * 0.5) / newZ;
+    state.target.y = wy - (sy - vh * 0.5) / newZ;
+    state.targetZoom = newZ;
+    state.vel.x = state.vel.y = 0;
+
+    if (newZ > 1.03) {
+      state.zoomTargetTile = nearestDiveableTile(wx, wy);
+    }
+
+    if (autoSpring) scheduleZoomSpringBack();
+  }
+
+  // ==================== 60FPS CAMERA + OPTICAL ZOOM LOOP ====================
+  const activePointers = new Map();
+  let isPanning = false;
+  let downX = 0;
+  let downY = 0;
+  let lastX = 0;
+  let lastY = 0;
+  let moved = false;
+  let panCapturedPointerId = null;
+  let pinchPrevDist = 0;
+  let pinchPrevMid = null;
+
+  function tick() {
+    if (!isPanning && activePointers.size === 0) {
+      if (Math.hypot(state.vel.x, state.vel.y) > 0.1) {
+        state.target.x += state.vel.x;
+        state.target.y += state.vel.y;
+        state.vel.x *= 0.9;
+        state.vel.y *= 0.9;
+      } else {
+        state.vel.x = 0;
+        state.vel.y = 0;
+      }
+    }
+
+    const prevX = state.cam.x;
+    const prevY = state.cam.y;
+    const prevZ = state.zoom;
+    const lerpSpeed = state.autoZoom ? 0.24 : 0.22;
+    state.cam.x += (state.target.x - state.cam.x) * lerpSpeed;
+    state.cam.y += (state.target.y - state.cam.y) * lerpSpeed;
+    state.zoom += (state.targetZoom - state.zoom) * (state.autoZoom ? 0.26 : 0.28);
+
+    if (Date.now() >= state.zoomLockUntil) {
+      if (state.zoom >= ZOOM_IN_THRESHOLD) {
+        const diveTile = (state.autoZoom && state.autoZoom.tile) || state.zoomTargetTile || nearestDiveableTile(state.cam.x, state.cam.y);
+        enterClusterForTile(diveTile);
+      } else if (state.zoom <= ZOOM_OUT_THRESHOLD && state.floorZ < 1) {
+        exitFloorUp();
+      }
+    }
+
+    const vw = viewport.clientWidth;
+    const vh = viewport.clientHeight;
+    const z = state.zoom;
+    const tx = vw * 0.5 - state.cam.x * z;
+    const ty = vh * 0.5 - state.cam.y * z;
+    plane.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${z.toFixed(4)})`;
+
+    const dotStep = Math.max(14, 28 * z);
+    viewport.style.backgroundSize = `${dotStep.toFixed(1)}px ${dotStep.toFixed(1)}px`;
+    viewport.style.backgroundPosition = `${(tx % dotStep).toFixed(1)}px ${(ty % dotStep).toFixed(1)}px`;
+
+    if (Math.hypot(state.cam.x - prevX, state.cam.y - prevY) > 0.7 || Math.abs(state.zoom - prevZ) > 0.005) {
+      updateHudNow();
+      updateZoomPortalHud();
+    }
+    requestAnimationFrame(tick);
+  }
+
+  // ==================== POINTER EVENTS: LABYRINTH CARD PUSH + 1-FINGER PAN + TRUE 2-FINGER PINCH ====================
+  function screenToWorld(clientX, clientY) {
+    const rect = viewport.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    return {
+      wx: state.cam.x + (sx - rect.width * 0.5) / state.zoom,
+      wy: state.cam.y + (sy - rect.height * 0.5) / state.zoom,
+    };
+  }
+
+  function updateLabyrinthGhost(wx, wy) {
+    const ld = state.labyrinthDrag;
+    if (!ld) return;
+    const cw = cellW();
+    const ch = cellH();
+    const gx = Math.round(wx / cw);
+    const gy = Math.round(wy / ch);
+    ld.targetGx = gx;
+    ld.targetGy = gy;
+
+    const ghost = $("#labyrinth-ghost");
+    ghost.style.left = `${gx * cw}px`;
+    ghost.style.top = `${gy * ch}px`;
+    ghost.style.transform = "translate(-50%,-50%)";
+    ghost.classList.remove("hidden", "is-push", "is-blocked");
+
+    const sp = activeSpace();
+    const pinnedSet = new Set(activePins(sp).map((p) => p.baseId));
+    const occTile = state.currentTiles.find((t) => !t.isClearing && t.gx === gx && t.gy === gy && t.baseId !== ld.baseId);
+    $$("#grid-tiles .tile").forEach((el) => el.classList.remove("is-push-target", "is-pin-locked-hit"));
+
+    if (gx === 0 && gy === 0) {
+      ghost.classList.add("is-blocked");
+      ghost.textContent = "Kompass-Lichtung (bleibt frei)";
+    } else if (occTile && pinnedSet.has(occTile.baseId)) {
+      ghost.classList.add("is-blocked");
+      ghost.textContent = "Mahjong-Anker (gepinnt · fix)";
+      const hitEl = $(`#grid-tiles .tile[data-base-id="${CSS.escape(occTile.baseId)}"]`);
+      if (hitEl) hitEl.classList.add("is-pin-locked-hit");
+    } else if (occTile) {
+      ghost.classList.add("is-push");
+      ghost.textContent = `→ Reihe schieben (${shortLabel(occTile.author, 16)} rückt weiter)`;
+      const hitEl = $(`#grid-tiles .tile[data-base-id="${CSS.escape(occTile.baseId)}"]`);
+      if (hitEl) hitEl.classList.add("is-push-target");
+    } else {
+      ghost.textContent = "+ Hier in Lücke einsetzen";
+    }
+  }
+
+  viewport.addEventListener("pointerdown", (e) => {
+    const grip = e.target.closest("[data-drag-tile]");
+    if (grip && state.floorZ === 0 && !state.placingCard) {
+      if (grip.classList.contains("is-locked")) {
+        toast("Mahjong-Anker: Gepinnte Karte bleibt fest stehen (erst abpinnen zum Schieben)");
+        return;
+      }
+      const tileEl = grip.closest(".tile");
+      const baseId = grip.dataset.dragTile;
+      const tileObj = state.currentTiles.find((t) => t.baseId === baseId);
+      if (tileEl && tileObj) {
+        e.preventDefault();
+        state.labyrinthDrag = {
+          pointerId: e.pointerId,
+          baseId,
+          originGx: tileObj.gx,
+          originGy: tileObj.gy,
+          targetGx: tileObj.gx,
+          targetGy: tileObj.gy,
+          el: tileEl,
+        };
+        tileEl.classList.add("is-labyrinth-dragging");
+        try { viewport.setPointerCapture(e.pointerId); } catch {}
+        const w = screenToWorld(e.clientX, e.clientY);
+        updateLabyrinthGhost(w.wx, w.wy);
+        return;
+      }
+    }
+
+    if (e.target.closest("button, input, textarea, select, label, a, .inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging")) return;
+    if (state.kiosk.active && !state.kiosk.paused) pauseKiosk(true);
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    state.autoZoom = null;
+
+    if (activePointers.size === 1) {
+      isPanning = true;
+      moved = false;
+      panCapturedPointerId = null;
+      downX = lastX = e.clientX;
+      downY = lastY = e.clientY;
+      state.vel.x = state.vel.y = 0;
+    } else if (activePointers.size === 2) {
+      isPanning = false;
+      moved = true;
+      try { viewport.setPointerCapture(e.pointerId); } catch {}
+      const pts = Array.from(activePointers.values());
+      pinchPrevDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchPrevMid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+      clearTimeout(zoomSpringTimer);
+    }
+  });
+
+  viewport.addEventListener("pointermove", (e) => {
+    if (state.labyrinthDrag && e.pointerId === state.labyrinthDrag.pointerId) {
+      const w = screenToWorld(e.clientX, e.clientY);
+      state.labyrinthDrag.el.style.left = `${w.wx}px`;
+      state.labyrinthDrag.el.style.top = `${w.wy}px`;
+      updateLabyrinthGhost(w.wx, w.wy);
+      return;
+    }
+
+    if (!activePointers.has(e.pointerId)) return;
+    activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointers.size === 2) {
+      const pts = Array.from(activePointers.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const mid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+      if (pinchPrevDist > 12 && dist > 12) {
+        if (pinchPrevMid) {
+          state.target.x -= (mid.x - pinchPrevMid.x) / state.targetZoom;
+          state.target.y -= (mid.y - pinchPrevMid.y) / state.targetZoom;
+        }
+        applyOpticalZoomFactor(dist / pinchPrevDist, mid.x, mid.y, false);
+      }
+      pinchPrevDist = dist;
+      pinchPrevMid = mid;
+      return;
+    }
+
+    if (!isPanning) return;
+    if (!moved) {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) <= 6) return;
+      moved = true;
+      viewport.classList.add("is-panning");
+      if (panCapturedPointerId === null) {
+        panCapturedPointerId = e.pointerId;
+        try { viewport.setPointerCapture(e.pointerId); } catch {}
+      }
+      lastX = e.clientX;
+      lastY = e.clientY;
+      return;
+    }
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    state.target.x -= dx / state.zoom;
+    state.target.y -= dy / state.zoom;
+    state.vel.x = (-dx / state.zoom) * 0.55;
+    state.vel.y = (-dy / state.zoom) * 0.55;
+    lastX = e.clientX;
+    lastY = e.clientY;
+  });
+
+  const endPointer = (e) => {
+    if (state.labyrinthDrag && e.pointerId === state.labyrinthDrag.pointerId) {
+      const ld = state.labyrinthDrag;
+      state.labyrinthDrag = null;
+      try { viewport.releasePointerCapture(e.pointerId); } catch {}
+      $("#labyrinth-ghost").classList.add("hidden");
+      $$("#grid-tiles .tile").forEach((el) => el.classList.remove("is-labyrinth-dragging", "is-push-target", "is-pin-locked-hit"));
+      const res = applyLabyrinthMove(activeSpace(), ld.baseId, ld.targetGx, ld.targetGy, ld.originGx, ld.originGy);
+      renderGrid();
+      if (res.ok) {
+        const nb = res.neighbors && res.neighbors.length ? ` · neben ${res.neighbors.join(" & ")}` : "";
+        const ps = res.pushedCount ? ` · ${res.pushedCount} Karte${res.pushedCount > 1 ? "n" : ""} weitergeschoben` : "";
+        toast(`Labyrinth-Schub${nb}${ps}`);
+      } else if (res.reason === "pinned") {
+        toast("Mahjong-Anker: Gepinnte Karte bleibt stehen — schiebe in eine Lücke daneben!");
+      }
+      return;
+    }
+
+    activePointers.delete(e.pointerId);
+    if (panCapturedPointerId === e.pointerId) {
+      panCapturedPointerId = null;
+      try { viewport.releasePointerCapture(e.pointerId); } catch {}
+    } else {
+      try { if (viewport.hasPointerCapture && viewport.hasPointerCapture(e.pointerId)) viewport.releasePointerCapture(e.pointerId); } catch {}
+    }
+    if (activePointers.size < 2) {
+      pinchPrevDist = 0;
+      pinchPrevMid = null;
+      if (Math.abs(state.targetZoom - 1.0) > 0.01 && !state.autoZoom) {
+        scheduleZoomSpringBack();
+      }
+    }
+    if (activePointers.size === 0) {
+      isPanning = false;
+      viewport.classList.remove("is-panning");
+    } else if (activePointers.size === 1) {
+      const rem = Array.from(activePointers.values())[0];
+      lastX = rem.x;
+      lastY = rem.y;
+      isPanning = true;
+    }
+  };
+  viewport.addEventListener("pointerup", endPointer);
+  viewport.addEventListener("pointercancel", endPointer);
+
+  // ==================== WHEEL & TRACKPAD PINCH: INFINITE ZOOM-IN AT CURSOR ====================
+  viewport.addEventListener(
+    "wheel",
+    (e) => {
+      if (e.target.closest(".inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging")) return;
+      if (state.kiosk.active && !state.kiosk.paused) pauseKiosk(true);
+      e.preventDefault();
+      state.autoZoom = null;
+
+      if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaX) > 4 && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.2) {
+        state.target.x += (e.deltaX * 1.05) / state.zoom;
+        state.target.y += (e.deltaY * 1.05) / state.zoom;
+        return;
+      }
+
+      const dy = clamp(e.deltaY, -140, 140);
+      const sensitivity = e.ctrlKey || e.metaKey ? 0.0105 : 0.0031;
+      const factor = Math.exp(-dy * sensitivity);
+      applyOpticalZoomFactor(factor, e.clientX, e.clientY, true);
+    },
+    { passive: false }
+  );
+
+  plane.addEventListener("dblclick", (e) => {
+    if (e.target.closest("button, input, textarea, select, label, a, .inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging")) return;
+    const cardEl = e.target.closest(".tile");
+    if (!cardEl) return;
+    const tile = state.currentTiles.find((t) => t.uid === cardEl.dataset.uid);
+    if (!tile || tile.isClearing) return;
+    if (tile.isAnchorTile) animateZoomOut();
+    else animateDiveInto(tile);
+  });
+
+  // ==================== FEED TUNER, PRESETS & DELTA COMPARATOR DRAWER ====================
+  function renderRecipeDrawer() {
+    const sp = activeSpace();
+    const allExtracts = listAllExtracts();
+    const exCntEl = $("#rd-extract-count");
+    if (exCntEl) {
+      exCntEl.textContent = String(allExtracts.length);
+      exCntEl.classList.toggle("hidden", allExtracts.length === 0);
+    }
+
+    // 2-Tab state: Tuning vs. Extrakte & Δ
+    $$("#rd-view-tabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.rdTab === state.drawerTab));
+    const paneTuning = $("#rd-pane-tuning");
+    const paneExtracts = $("#rd-pane-extracts");
+    if (paneTuning) paneTuning.classList.toggle("hidden", state.drawerTab !== "tuning");
+    if (paneExtracts) paneExtracts.classList.toggle("hidden", state.drawerTab !== "extracts");
+
+    // 1-Click Preset Bar (Basis + User-Poured Presets!)
+    const baseCfg = getBaselineConfig("baseline");
+    const presetsEl = $("#rd-presets-bar");
+    if (presetsEl) {
+      const basePill = `
+        <span class="preset-chip is-base ${state.activePresetId === "__baseline__" ? "is-active" : ""}" style="--pc:${esc(baseCfg.color || "#368470")}">
+          <button type="button" class="preset-chip-btn" data-apply-preset="__baseline__" title="Deine gespeicherte Basis-Config (${esc(baseCfg.name)}) direkt anwenden">
+            <span class="preset-chip-dot"></span><span>${esc(state.feedBaseline ? "Meine Basis" : "Standard-Basis")}</span>
+          </button>
+        </span>`;
+      const presetPills = (state.feedPresets || [])
+        .map(
+          (pr) => `
+          <span class="preset-chip ${state.activePresetId === pr.id ? "is-active" : ""}" style="--pc:${esc(pr.color || "#368470")}">
+            <button type="button" class="preset-chip-btn" data-apply-preset="${esc(pr.id)}" title="Preset „${esc(pr.name)}“ mit 1 Klick aktivieren">
+              <span class="preset-chip-dot"></span><span>${esc(shortLabel(pr.name, 22))}</span>
+            </button>
+            <button type="button" class="preset-chip-mini" data-preset-tab="${esc(pr.id)}" title="Dieses Preset als eigenen Feed-Tab oben anheften">+Tab</button>
+            <button type="button" class="preset-chip-mini is-del" data-del-preset="${esc(pr.id)}" title="Preset löschen">×</button>
+          </span>`
+        )
+        .join("");
+      presetsEl.innerHTML =
+        basePill +
+        (presetPills ||
+          `<span class="muted sm" style="font-size:11px;">Noch keine Presets — vergleiche unter <strong>Extrakte &amp; Δ</strong> und gieße einzelne Werte als Preset.</span>`);
+    }
+
+    $("#rd-name").value = sp.name;
+    $("#rd-color").value = sp.color;
+    $("#rd-color-wrap").style.background = sp.color;
+    const dl = normalizeDisplayLens(state.displayLens);
+    const lensChipsEl = $("#rd-lens-chips");
+    if (lensChipsEl) {
+      const origChip = `
+        <span class="preset-chip is-base ${!dl.active ? "is-active" : ""}" style="--pc:var(--accent)">
+          <button type="button" class="preset-chip-btn" data-apply-dlens="__original__">
+            <span class="preset-chip-dot"></span><span>Original</span>
+          </button>
+        </span>`;
+      const customLiveChip =
+        dl.active && !dl.activeSavedId
+          ? `<span class="preset-chip is-active" style="--pc:${esc(dl.accent)}">
+              <button type="button" class="preset-chip-btn" data-apply-dlens="__live__">
+                <span class="preset-chip-dot" style="background:${esc(dl.accent)};box-shadow:inset 0 0 0 1px ${esc(dl.text)}"></span><span>Aktiv (ungespeichert)</span>
+              </button>
+            </span>`
+          : "";
+      const savedChips = (state.savedDisplayLenses || [])
+        .map(
+          (sl) => `
+          <span class="preset-chip ${dl.active && dl.activeSavedId === sl.id ? "is-active" : ""}" style="--pc:${esc(sl.accent || "#368470")}">
+            <button type="button" class="preset-chip-btn" data-apply-dlens="${esc(sl.id)}" title="Ausgabe-Linse „${esc(sl.name)}“ aktivieren (gilt auch als Grundlage neuer Forge-Notizen)">
+              <span class="preset-chip-dot" style="background:${esc(sl.accent)};box-shadow:inset 0 0 0 1.5px ${esc(sl.bg)}"></span><span>${esc(shortLabel(sl.name, 20))}</span>
+            </button>
+            <button type="button" class="preset-chip-mini is-del" data-del-dlens="${esc(sl.id)}" title="Linse löschen">×</button>
+          </span>`
+        )
+        .join("");
+      lensChipsEl.innerHTML = origChip + customLiveChip + savedChips;
+    }
+    const wbEl = $("#rd-dlens-workbench");
+    const wbBtn = $("#btn-rd-dlens-edit");
+    if (wbEl) wbEl.classList.toggle("hidden", !state.displayLensWorkbenchOpen);
+    if (wbBtn) wbBtn.textContent = state.displayLensWorkbenchOpen ? "Anpassen ▾" : "Anpassen ▸";
+    if ($("#dl-bg")) $("#dl-bg").value = dl.bg;
+    if ($("#dl-surface")) $("#dl-surface").value = dl.surface;
+    if ($("#dl-text")) $("#dl-text").value = dl.text;
+    if ($("#dl-accent")) $("#dl-accent").value = dl.accent;
+    $$("#dl-media-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.dlMedia === dl.media));
+    $$("#dl-font-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.dlFont === dl.font));
+    $$("#dl-fx-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.dlFx === dl.fx));
+    $$("#rd-override-toggles [data-ro]").forEach((cb) => {
+      cb.checked = dl[cb.dataset.ro] !== false;
+    });
+    const rs = sp.roomStyle || { bg: "", pattern: "none" };
+    $("#rd-room-bg").value = /^#[0-9a-f]{6}$/i.test(rs.bg || "") ? rs.bg : "#f1ede2";
+    $("#rd-room-bg-wrap").style.background = rs.bg || "var(--bg)";
+    $$("#rd-room-pat-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.roomPat === (rs.pattern || "none")));
+    $$("#rd-room-imgfit-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.roomFit === (rs.bgImageFit || "cover")));
+    $("#btn-rd-room-img-clear").classList.toggle("hidden", !rs.bgImageBlobCid);
+    $$("#rd-mode-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === sp.mode));
+    $("#rd-mode-hint").textContent =
+      sp.mode === "fixed"
+        ? "Alle mit diesem Link sehen exakt dasselbe Grid & dieselbe Mitte (ideal für Freunde & Fan-Spaces)."
+        : "Dein Feed lernt lokal durch Pins & Klicks weiter — deine Basis bleibt unberührt.";
+    $("#rd-freshness").value = String(sp.freshness);
+    $("#rd-fresh-val").textContent = `${Math.round(sp.freshness * 100)} %`;
+    const subVal = Number(sp.substancePref ?? 0);
+    $("#rd-substance").value = String(subVal);
+    $("#rd-sub-val").textContent = fmtSubstancePref(subVal);
+
+    const ff = normalizeFormatFilter(sp.formatFilter);
+    $("#rd-formats").innerHTML = FORMAT_DEFS.map((f) => {
+      const isInc = ff.include.includes(f.id);
+      const isExc = ff.exclude.includes(f.id);
+      return `
+        <span class="rd-fmt-pill ${isInc ? "is-inc" : isExc ? "is-exc" : ""}">
+          <button type="button" class="rd-fmt-main" data-rd-fmt-inc="${esc(f.id)}" title="Format ein-/abwählen (kombiniert mehrere)">${esc(f.label)}</button>
+          <button type="button" class="rd-fmt-ban" data-rd-fmt-exc="${esc(f.id)}" title="${esc(f.label)} gezielt ausblenden">−</button>
+        </span>`;
+    }).join("");
+
+    $("#rd-sources").innerHTML = Object.values(DATA.pools)
+      .map(
+        (p) => `
+      <button type="button" class="tpill ${sp.sources.includes(p.id) ? "active" : ""}" data-rd-pool="${esc(p.id)}">
+        <span class="tdot" style="--c:${esc(p.color)}"></span><span>${esc(p.label)}</span>
+      </button>`
+      )
+      .join("");
+
+    $("#rd-tag-groups").innerHTML = (sp.tagGroups || [])
+      .map((g, gi) => {
+        const rows = Object.entries(g.tags || {})
+          .map(
+            ([tg, w]) => {
+              const tc = tagColor(tg);
+              return `
+          <div class="tag-slider-row">
+            <label class="tag-color-dot" style="background:${esc(tc)}" title="Farbe für #${esc(tg)} im Farbzirkel">
+              <input type="color" value="${esc(tc)}" data-tag-color="${esc(tg)}" />
+            </label>
+            <span class="ts-name">#${esc(tg)}</span>
+            <input type="range" min="-1.5" max="1.5" step="0.05" value="${w}" data-tg-gi="${gi}" data-tg-key="${esc(tg)}" />
+            <span class="ts-val ${w >= 0 ? "pos" : "neg"}" id="tsval-${gi}-${esc(tg)}">${fmtW(w)}</span>
+            <button type="button" class="ts-del" data-del-tag="${esc(tg)}" data-del-gi="${gi}">×</button>
+          </div>`;
+            }
+          )
+          .join("");
+        return `
+        <div class="tag-group-box">
+          <div class="tg-head">
+            <span>${esc(g.name)}</span>
+            ${sp.tagGroups.length > 1 ? `<button type="button" class="ts-del" data-del-group="${gi}">×</button>` : ""}
+          </div>
+          ${rows || `<div class="muted sm">Keine #hashtags in dieser Gruppe</div>`}
+        </div>`;
+      })
+      .join("");
+
+    $("#rd-new-tag-group").innerHTML = sp.tagGroups.map((g, gi) => `<option value="${gi}">${esc(g.name)}</option>`).join("");
+    const used = new Set(sp.tagGroups.flatMap((g) => Object.keys(g.tags || {})));
+    $("#known-tags-list").innerHTML = allKnownTags.map((t) => `<option value="#${esc(t)}"></option>`).join("");
+    $("#rd-quick-tags").innerHTML = allKnownTags
+      .filter((t) => !used.has(t))
+      .slice(0, 8)
+      .map((t) => `<button type="button" class="qtag-btn" data-quick-tag="${esc(t)}">+ #${esc(t)}</button>`)
+      .join("");
+
+    // Cultural Curators in this Space
+    const curEntries = Object.entries(sp.curators || {});
+    $("#rd-curators").innerHTML = curEntries.length
+      ? curEntries
+          .map(
+            ([ck, cw]) => `
+          <span class="curator-chip">
+            <span>@${esc(ck)} ${fmtW(cw)}</span>
+            <button type="button" class="ts-del" data-del-curator="${esc(ck)}" title="Curator entfernen">×</button>
+          </span>`
+          )
+          .join("")
+      : `<span class="muted sm">Noch keine Curators — öffne eine Karte &amp; klicke <strong>Curator folgen</strong>.</span>`;
+
+    // Delta Comparator Box (when an Extract / Album is selected!)
+    const deltaBox = $("#rd-delta-box");
+    const cmpEx = state.deltaCompare.extractId ? findExtractById(state.deltaCompare.extractId) : null;
+    if (deltaBox) {
+      if (!cmpEx) {
+        deltaBox.classList.add("hidden");
+        deltaBox.innerHTML = "";
+      } else {
+        deltaBox.classList.remove("hidden");
+        const cmpBase = getBaselineConfig(state.deltaCompare.baseMode);
+        const deltas = computeFeedDelta(cmpBase, cmpEx);
+        const selCount = deltas.filter((d) => state.deltaCompare.selectedKeys.has(d.key)).length;
+        const rowsHtml = deltas.length
+          ? deltas
+              .map((d) => {
+                const checked = state.deltaCompare.selectedKeys.has(d.key);
+                return `
+                <label class="delta-row ${checked ? "" : "is-unchecked"}">
+                  <input type="checkbox" data-delta-key="${esc(d.key)}" ${checked ? "checked" : ""} />
+                  <span class="delta-row-main">
+                    <span class="delta-row-lbl">${esc(d.label)}</span>
+                    <span class="delta-row-vals">${esc(d.valsText)}</span>
+                  </span>
+                  <span class="delta-badge ${d.badgeCls}">${esc(d.badgeText)}</span>
+                </label>`;
+              })
+              .join("")
+          : `<div class="muted sm" style="padding:4px 2px;">Identisch zu <strong>${esc(cmpBase.name)}</strong> — keine Unterschiede in den Gewichten.</div>`;
+
+        deltaBox.innerHTML = `
+          <div class="delta-head">
+            <div style="min-width:0;">
+              <div class="delta-title">Δ Vergleich: ${esc(shortLabel(cmpEx.name, 30))}</div>
+              <div class="delta-sub">Gegen ${esc(cmpBase.name)} · ${deltas.length} Unterschied${deltas.length === 1 ? "" : "e"} (${selCount} gewählt)</div>
+            </div>
+            <button type="button" class="ts-del" id="btn-delta-close" title="Vergleich schließen">×</button>
+          </div>
+          <div class="delta-controls">
+            <div class="seg-switch" id="delta-base-switch" role="group">
+              <button type="button" class="seg-btn ${state.deltaCompare.baseMode === "baseline" ? "active" : ""}" data-delta-base="baseline">Meine Basis</button>
+              <button type="button" class="seg-btn ${state.deltaCompare.baseMode === "active" ? "active" : ""}" data-delta-base="active">Aktiver Feed</button>
+            </div>
+            <div class="delta-quick-btns">
+              <button type="button" class="cm-fmt-btn" data-delta-sel="all">Alle</button>
+              <button type="button" class="cm-fmt-btn" data-delta-sel="pos">Nur +</button>
+              <button type="button" class="cm-fmt-btn" data-delta-sel="none">Keine</button>
+            </div>
+          </div>
+          <div class="delta-rows">${rowsHtml}</div>
+          <div class="delta-pour-box">
+            <div class="delta-pour-row">
+              <input type="text" id="delta-preset-name" value="${esc(state.deltaCompare.presetName || "")}" placeholder="Name für neues Preset…" />
+            </div>
+            <div class="delta-pour-acts">
+              <button type="button" class="btn primary sm" id="btn-delta-pour" ${selCount === 0 && deltas.length > 0 ? "disabled" : ""}>In neues Preset gießen (${selCount})</button>
+              <button type="button" class="btn sm" id="btn-delta-apply" ${selCount === 0 && deltas.length > 0 ? "disabled" : ""}>Direkt anwenden</button>
+            </div>
+          </div>`;
+      }
+    }
+
+    // Unified Extracts & Auto-Saved Albums list!
+    $("#rd-snapshots").innerHTML = allExtracts.length
+      ? allExtracts
+          .map((sn) => {
+            const topTags = Object.entries(sn.tags || {})
+              .filter(([, w]) => w > 0.15)
+              .sort((a, b) => b[1] - a[1])
+              .slice(0, 4)
+              .map(([k, w]) => `#${k} ${fmtW(w)}`)
+              .join(" · ");
+            const isAlbum = sn.kind === "album";
+            const isComparing = state.deltaCompare.extractId === sn.id;
+            return `
+            <div class="snap-row ${isComparing ? "is-comparing" : ""}" style="--sc:${esc(sn.color || "#368470")}">
+              <div class="snap-head">
+                <span class="extract-kind-badge ${isAlbum ? "is-album" : ""}">${isAlbum ? "Album" : "Extrakt"}</span>
+                <span class="snap-title" style="flex:1;">${esc(sn.name)}</span>
+                ${!isAlbum ? `<button type="button" class="ts-del" data-del-snap="${esc(sn.id)}" title="Extrakt löschen">×</button>` : ""}
+              </div>
+              <div class="snap-meta">${esc(sn.originTrail || "")}${topTags ? ` · ${esc(topTags)}` : ""}</div>
+              <div class="snap-acts">
+                <button type="button" class="cm-fmt-btn ${isComparing ? "is-active" : ""}" data-compare-snap="${esc(sn.id)}" title="Alle Gewichte gegen deine Basis vergleichen &amp; einzelne Werte als Preset gießen">Δ Vergleichen</button>
+                <button type="button" class="cm-fmt-btn" data-blend-snap="${esc(sn.id)}:0.25" title="25 % sanft in den aktiven Feed einmischen">+25 %</button>
+                <button type="button" class="cm-fmt-btn" data-blend-snap="${esc(sn.id)}:0.5" title="50 % in den aktiven Feed einmischen">+50 %</button>
+                <button type="button" class="cm-fmt-btn" data-spawn-snap="${esc(sn.id)}" title="Als eigenständigen Feed-Tab oben öffnen">Als Tab</button>
+              </div>
+            </div>`;
+          })
+          .join("")
+      : `<div class="cd-empty">Noch keine Extrakte oder Alben — klicke auf beliebigen Karten auf <strong>Merken</strong> (speichert die Feed-Gewichte automatisch mit) oder oben auf <strong>+ Extrahieren</strong>.</div>`;
+
+    $("#btn-delete-space").disabled = state.spaces.length <= 1;
+  }
+
+  function setDrawerOpen(open) {
+    state.drawerOpen = open;
+    if (open) closeAllSideDrawers("recipe");
+    $("#recipe-drawer").classList.toggle("hidden", !open);
+    if (open) renderRecipeDrawer();
+  }
+
+  async function shareActiveRecipe() {
+    const sp = activeSpace();
+    const hash = `#recipe=${encodeRecipe(sp)}`;
+    const url = `${location.origin}${location.pathname}${hash}`;
+    history.replaceState(null, "", hash);
+    let copied = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.style.cssText = "position:fixed;opacity:0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        ta.remove();
+      } catch {}
+    }
+    toast(copied ? `Rezept-Link für „${sp.name}“ kopiert!` : `Rezept-URL in Adresszeile gesetzt (#recipe=…)`);
+  }
+
+  // ==================== EVENT WIRING ====================
+  $("#space-pills").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-select-space]");
+    if (!btn) return;
+    state.unfoldedCard = null;
+    hideSelectionPopover();
+    state.activeSpaceId = btn.dataset.selectSpace;
+    state.floorZ = 0;
+    state.diveStack = [];
+    state.originReturn = null;
+    updateOriginBanner();
+    state.target.x = state.cam.x = 0;
+    state.target.y = state.cam.y = 0;
+    state.vel.x = state.vel.y = 0;
+    state.zoom = state.targetZoom = 1.0;
+    renderGrid();
+    if (state.drawerOpen) renderRecipeDrawer();
+    if (state.collageDrawerOpen) renderCollageDrawer();
+  });
+
+  $("#btn-origin-back").addEventListener("click", () => {
+    if (!state.originReturn) return;
+    const retId = state.originReturn.spaceId;
+    state.originReturn = null;
+    updateOriginBanner();
+    state.activeSpaceId = retId;
+    state.floorZ = 0;
+    state.diveStack = [];
+    state.target.x = state.cam.x = 0;
+    state.target.y = state.cam.y = 0;
+    state.zoom = state.targetZoom = 1.0;
+    renderGrid("up");
+    toast(`Zurück in „${activeSpace().name}“`);
+  });
+
+  $("#btn-origin-save").addEventListener("click", () => {
+    const card = state.originReturn && state.originReturn.topicCard;
+    if (!card) return;
+    const tagsObj = {};
+    (card.tags || []).slice(0, 4).forEach((t, i) => { tagsObj[t] = i === 0 ? 1.2 : 0.85; });
+    const newSp = {
+      id: `sp-${Date.now().toString(36)}`,
+      name: `Entdeckt: ${shortLabel(card.cluster || card.title, 22)}`,
+      color: card.color || "#3d6b7d",
+      mode: "adaptive",
+      freshness: 0.6,
+      sources: [card.pool && DATA.pools[card.pool] ? card.pool : "werkstatt"],
+      tagGroups: [{ name: "Entdeckter Kern", tags: tagsObj }],
+    };
+    state.spaces.push(newSp);
+    state.activeSpaceId = newSp.id;
+    state.originReturn = null;
+    updateOriginBanner();
+    state.floorZ = 0;
+    state.diveStack = [];
+    state.cam.x = state.target.x = 0;
+    state.cam.y = state.target.y = 0;
+    renderGrid();
+    toast(`Neuer Space „${newSp.name}“ gespeichert!`);
+  });
+
+  $("#dive-breadcrumbs").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-crumb-depth]");
+    if (!btn) return;
+    jumpToBreadcrumbDepth(Number(btn.dataset.crumbDepth));
+  });
+
+  if ($("#btn-collage-drawer")) $("#btn-collage-drawer").addEventListener("click", () => openInBoardForge(false));
+  if ($("#btn-cd-close")) $("#btn-cd-close").addEventListener("click", () => setCollageDrawerOpen(false));
+  if ($("#btn-cd-clear")) $("#btn-cd-clear").addEventListener("click", () => {
+    state.collageTray = [];
+    updateCollageBadge();
+    renderGrid();
+  });
+  if ($("#cd-vis-switch")) $("#cd-vis-switch").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-vis]");
+    if (!btn) return;
+    state.collageVisibility = btn.dataset.vis;
+  });
+  if ($("#cd-snippets")) $("#cd-snippets").addEventListener("click", () => {});
+  if ($("#cd-snippets")) $("#cd-snippets").addEventListener("input", () => {});
+  if ($("#btn-cd-publish")) $("#btn-cd-publish").addEventListener("click", publishCollagePost);
+
+  $("#btn-edit-active").addEventListener("click", () => setDrawerOpen(!state.drawerOpen));
+  $("#btn-rd-close").addEventListener("click", () => setDrawerOpen(false));
+  $("#btn-share-active").addEventListener("click", shareActiveRecipe);
+  $("#btn-share-recipe").addEventListener("click", shareActiveRecipe);
+
+  $("#btn-new-space").addEventListener("click", () => {
+    const sp = {
+      id: `sp-${Date.now().toString(36)}`,
+      name: "Mein Mix",
+      color: "#5c54a4",
+      mode: "fixed",
+      freshness: 0.7,
+      sources: ["fanclub", "werkstatt"],
+      tagGroups: [
+        { name: "Zentrum (+)", tags: { blackpink: 1.2, audio: 0.8 } },
+        { name: "Raus (−)", tags: { drama: -1.5, hype: -1.4 } },
+      ],
+    };
+    state.spaces.push(sp);
+    state.activeSpaceId = sp.id;
+    state.floorZ = 0;
+    state.diveStack = [];
+    state.target.x = state.cam.x = 0;
+    state.target.y = state.cam.y = 0;
+    renderGrid();
+    setDrawerOpen(true);
+    $("#rd-name").focus();
+    $("#rd-name").select();
+  });
+
+  $("#btn-import-recipe").addEventListener("click", () => {
+    const raw = prompt("Geteilten Feed-Rezept-Link (#recipe=...) einfügen:");
+    if (!raw || !raw.trim()) return;
+    try {
+      const sp = importRecipeObject(decodeRecipe(raw));
+      state.activeSpaceId = sp.id;
+      state.floorZ = 0;
+      state.diveStack = [];
+      state.target.x = state.cam.x = 0;
+      state.target.y = state.cam.y = 0;
+      renderGrid();
+      toast(`Rezept „${sp.name}“ geladen!`);
+    } catch (err) {
+      toast(`Ungültiges Rezept: ${err.message}`);
+    }
+  });
+
+  function setSocialRadius(level) {
+    const sp = activeSpace();
+    const next = clamp(Math.round(Number(level)), 0, 3);
+    if (activeSocialRadius(sp) === next) return;
+    sp.socialRadius = next;
+    const def = SOCIAL_RADIUS_DEFS[next];
+    renderGrid();
+    toast(`Sozialer Radius: ${def.label} — ${def.desc}`);
+  }
+  $("#social-radius-slider")?.addEventListener("input", (e) => setSocialRadius(e.target.value));
+  $("#social-radius-bar")?.addEventListener("click", (e) => {
+    const tk = e.target.closest("[data-sr]");
+    if (tk) setSocialRadius(tk.dataset.sr);
+  });
+
+  $("#btn-floor-up").addEventListener("click", () => animateZoomOut());
+  $("#btn-floor-down").addEventListener("click", () => animateDiveInto(nearestDiveableTile(state.cam.x, state.cam.y)));
+  $("#btn-grid-center").addEventListener("click", () => {
+    state.target.x = 0;
+    state.target.y = 0;
+    state.vel.x = state.vel.y = 0;
+  });
+
+  $("#pr-chips").addEventListener("click", (e) => {
+    const unpin = e.target.closest("[data-unpin-idx]");
+    if (unpin) {
+      const pins = activePins();
+      const removed = pins.splice(Number(unpin.dataset.unpinIdx), 1)[0];
+      renderPinRail();
+      if (state.ramMixerOpen) renderRamMixerPopover();
+      renderGrid();
+      if (removed) toast(`Aus RAM gelöst: „${shortLabel(removed.title, 26)}“`);
+      return;
+    }
+    const cyc = e.target.closest("[data-cycle-pin-weight]");
+    if (cyc) {
+      const pins = activePins();
+      const pin = pins[Number(cyc.dataset.cyclePinWeight)];
+      if (pin) {
+        const cur = Number(pin.mixWeight ?? 1.0);
+        pin.mixWeight = cur >= 1.45 ? 0.5 : cur >= 0.95 ? 1.5 : 1.0;
+        renderPinRail();
+        if (state.ramMixerOpen) renderRamMixerPopover();
+        renderGrid();
+        toast(`Gewicht für „${shortLabel(pin.title, 20)}“ → ${pin.mixWeight.toFixed(1)}×`);
+      }
+      return;
+    }
+    const go = e.target.closest("[data-focus-pin]");
+    if (go) focusPinnedCard(activePins()[Number(go.dataset.focusPin)]);
+  });
+  $("#pr-mode-switch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-ram-mode]");
+    if (!btn) return;
+    const sp = activeSpace();
+    state.compositeModeBySpace[sp.id] = btn.dataset.ramMode === "intersect" ? "intersect" : "blend";
+    renderPinRail();
+    if (state.ramMixerOpen) renderRamMixerPopover();
+    renderGrid();
+    toast(state.compositeModeBySpace[sp.id] === "intersect" ? "RAM-Modus: Schnittmenge (Fokus auf gemeinsame Treffer)" : "RAM-Modus: Moodboard-Mischung");
+  });
+  $("#btn-ram-mixer")?.addEventListener("click", () => setRamMixerOpen(!state.ramMixerOpen));
+  $("#btn-ram-add")?.addEventListener("click", () => setRamMixerOpen(!state.ramMixerOpen));
+  $("#btn-rmp-close")?.addEventListener("click", () => setRamMixerOpen(false));
+  $("#rmp-body")?.addEventListener("input", (e) => {
+    const rng = e.target.closest("[data-rmp-weight]");
+    if (!rng) return;
+    const idx = Number(rng.dataset.rmpWeight);
+    const pins = activePins();
+    if (!pins[idx]) return;
+    pins[idx].mixWeight = clamp(Number(rng.value || 1), 0.25, 2.0);
+    const valSpan = rng.parentElement && rng.parentElement.querySelector("span:last-child");
+    if (valSpan) valSpan.textContent = `${pins[idx].mixWeight.toFixed(2)}×`;
+    renderPinRail();
+    renderGrid();
+  });
+  $("#rmp-body")?.addEventListener("click", (e) => {
+    const unpin = e.target.closest("[data-rmp-unpin]");
+    if (unpin) {
+      const pins = activePins();
+      pins.splice(Number(unpin.dataset.rmpUnpin), 1);
+      renderPinRail();
+      renderRamMixerPopover();
+      renderGrid();
+      return;
+    }
+    const toggleCrafted = e.target.closest("[data-rmp-toggle-crafted]");
+    if (toggleCrafted) {
+      const rid = toggleCrafted.dataset.rmpToggleCrafted;
+      const item = listCraftedVectorCards().find((x) => x.ramId === rid);
+      if (item) toggleCraftedVectorInRam(item);
+      return;
+    }
+    const demoGuest = e.target.closest("[data-rmp-demo-guest]");
+    if (demoGuest) {
+      const who = demoGuest.dataset.rmpDemoGuest;
+      const guestCard =
+        who === "milo"
+          ? {
+              ramId: "guest::milo-live",
+              baseId: "guest::milo-live",
+              title: "Milo: Live-Vocals & Fotografie",
+              owner: "Milo",
+              color: "#8e5ea2",
+              cluster: "Gast: Milo",
+              vector: {
+                tags: { "live-vocals": 1.15, fotografie: 1.05, audio: 0.85, handwerk: 0.7, drama: -1.5, hype: -1.3 },
+                curators: {},
+                sources: ["fanclub", "freunde", "offen"],
+                substancePref: 0.35,
+                precision: CRAFTED_VECTOR_PRECISION,
+              },
+            }
+          : {
+              ramId: "guest::lea-synth",
+              baseId: "guest::lea-synth",
+              title: "Lea: Analog-Synth & 70s Zines",
+              owner: "Lea",
+              color: "#b45f3c",
+              cluster: "Gast: Lea",
+              vector: {
+                tags: { synth: 1.2, dsp: 0.95, magazin: 1.0, archiv: 0.85, handwerk: 0.8, hype: -1.4 },
+                curators: {},
+                sources: ["archive", "werkstatt"],
+                substancePref: 0.7,
+                precision: CRAFTED_VECTOR_PRECISION,
+              },
+            };
+      toggleCraftedVectorInRam(guestCard, { isGuest: true });
+      return;
+    }
+    if (e.target.closest("#btn-rmp-guest-add")) {
+      const raw = ($("#rmp-guest-link") && $("#rmp-guest-link").value) || "";
+      const nameOverride = ($("#rmp-guest-name") && $("#rmp-guest-name").value.trim()) || "";
+      const parsed = decodeCompositeOrRecipeToken(raw);
+      if (!parsed) {
+        toast("Bitte einen gültigen #composite=… oder #recipe=… Link einfügen");
+        return;
+      }
+      const owner = nameOverride || parsed.owner || "Gast";
+      const gid = `guest::${makeCid(raw).slice(0, 12)}`;
+      toggleCraftedVectorInRam(
+        {
+          ramId: gid,
+          baseId: gid,
+          title: `${owner}: ${parsed.name}`,
+          owner,
+          color: parsed.color || "#8e5ea2",
+          cluster: `Gast: ${owner}`,
+          vector: parsed.vector,
+        },
+        { isGuest: true }
+      );
+      if ($("#rmp-guest-link")) $("#rmp-guest-link").value = "";
+      return;
+    }
+    if (e.target.closest("#btn-rmp-to-forge")) {
+      pinsToCollage();
+      return;
+    }
+    if (e.target.closest("#btn-rmp-share")) {
+      const sp = activeSpace();
+      const pins = activePins(sp);
+      if (!pins.length) return;
+      const comp = computeRamComposite(sp);
+      const name = pins.map((p) => shortLabel(p.title, 16)).slice(0, 3).join(" × ");
+      const hash = encodeCompositeHash(
+        name,
+        {
+          tags: comp.blendedTags,
+          curators: comp.blendedCurators,
+          sources: comp.blendedSources,
+          substancePref: comp.blendedSubstancePref,
+        },
+        "Du"
+      );
+      const url = `${window.location.origin}${window.location.pathname}${hash}`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).catch(() => {});
+      }
+      toast(`Pin-Mix-Link kopiert (${hash.slice(0, 28)}…) — einfach bei Freunden dazupinnen!`);
+      return;
+    }
+    if (e.target.closest("#btn-rmp-clear")) {
+      state.pinsBySpace[activeSpace().id] = [];
+      renderPinRail();
+      renderRamMixerPopover();
+      renderGrid();
+      toast("Alle Pins gelöst — Space zurück auf Grundrezept");
+    }
+  });
+  $("#btn-pins-to-collage").addEventListener("click", pinsToCollage);
+  $("#btn-pins-snapshot")?.addEventListener("click", () => captureRecipeSnapshot(null, null, true));
+  $("#btn-rd-snap").addEventListener("click", () => captureRecipeSnapshot(null, null, true));
+  $("#btn-rd-set-baseline").addEventListener("click", setActiveSpaceAsBaseline);
+  $("#rd-view-tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-rd-tab]");
+    if (!b) return;
+    state.drawerTab = b.dataset.rdTab === "extracts" ? "extracts" : "tuning";
+    renderRecipeDrawer();
+  });
+  $("#rd-presets-bar").addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del-preset]");
+    if (del) {
+      const id = del.dataset.delPreset;
+      state.feedPresets = state.feedPresets.filter((p) => p.id !== id);
+      if (state.activePresetId === id) state.activePresetId = null;
+      persistFeedPresets();
+      renderRecipeDrawer();
+      toast("Preset gelöscht");
+      return;
+    }
+    const toTab = e.target.closest("[data-preset-tab]");
+    if (toTab) {
+      const pr = state.feedPresets.find((p) => p.id === toTab.dataset.presetTab);
+      if (pr) spawnSpaceFromConfig(pr, pr.name);
+      return;
+    }
+    const apply = e.target.closest("[data-apply-preset]");
+    if (apply) {
+      const pid = apply.dataset.applyPreset;
+      if (pid === "__baseline__") {
+        const base = getBaselineConfig("baseline");
+        applyConfigToActiveSpace(base, "__baseline__", base.name);
+      } else {
+        const pr = state.feedPresets.find((p) => p.id === pid);
+        if (pr) applyConfigToActiveSpace(pr, pr.id, pr.name);
+      }
+    }
+  });
+  $("#rd-delta-box").addEventListener("input", (e) => {
+    if (e.target.id === "delta-preset-name") {
+      state.deltaCompare.presetName = e.target.value;
+    }
+  });
+  $("#rd-delta-box").addEventListener("change", (e) => {
+    const cb = e.target.closest("[data-delta-key]");
+    if (!cb) return;
+    const k = cb.dataset.deltaKey;
+    if (cb.checked) state.deltaCompare.selectedKeys.add(k);
+    else state.deltaCompare.selectedKeys.delete(k);
+    renderRecipeDrawer();
+  });
+  $("#rd-delta-box").addEventListener("click", (e) => {
+    if (e.target.closest("#btn-delta-close")) {
+      state.deltaCompare.extractId = null;
+      renderRecipeDrawer();
+      return;
+    }
+    const baseBtn = e.target.closest("[data-delta-base]");
+    if (baseBtn) {
+      state.deltaCompare.baseMode = baseBtn.dataset.deltaBase === "active" ? "active" : "baseline";
+      syncDeltaSelectionDefaults();
+      renderRecipeDrawer();
+      return;
+    }
+    const selBtn = e.target.closest("[data-delta-sel]");
+    if (selBtn) {
+      const mode = selBtn.dataset.deltaSel;
+      const ex = findExtractById(state.deltaCompare.extractId);
+      if (!ex) return;
+      const deltas = computeFeedDelta(getBaselineConfig(state.deltaCompare.baseMode), ex);
+      if (mode === "all") state.deltaCompare.selectedKeys = new Set(deltas.map((d) => d.key));
+      else if (mode === "pos") state.deltaCompare.selectedKeys = new Set(deltas.filter((d) => d.isPositive).map((d) => d.key));
+      else state.deltaCompare.selectedKeys = new Set();
+      renderRecipeDrawer();
+      return;
+    }
+    if (e.target.closest("#btn-delta-pour")) {
+      pourDeltaIntoPreset(true);
+      return;
+    }
+    if (e.target.closest("#btn-delta-apply")) {
+      applyDeltaDirectlyToActiveSpace();
+    }
+  });
+  $("#rd-curators").addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del-curator]");
+    if (!del) return;
+    const sp = activeSpace();
+    if (sp.curators) delete sp.curators[del.dataset.delCurator];
+    renderRecipeDrawer();
+    renderGrid();
+  });
+  $("#rd-snapshots").addEventListener("click", (e) => {
+    const cmp = e.target.closest("[data-compare-snap]");
+    if (cmp) {
+      openDeltaCompare(cmp.dataset.compareSnap, false);
+      return;
+    }
+    const bl = e.target.closest("[data-blend-snap]");
+    if (bl) {
+      const [id, alpha] = bl.dataset.blendSnap.split(":");
+      blendSnapshotIntoActiveSpace(id, Number(alpha || 0.25));
+      return;
+    }
+    const spBtn = e.target.closest("[data-spawn-snap]");
+    if (spBtn) {
+      spawnSpaceFromSnapshot(spBtn.dataset.spawnSnap);
+      return;
+    }
+    const rm = e.target.closest("[data-del-snap]");
+    if (rm) {
+      const id = rm.dataset.delSnap;
+      state.recipeSnapshots = state.recipeSnapshots.filter((s) => s.id !== id);
+      if (state.deltaCompare.extractId === id) state.deltaCompare.extractId = null;
+      persistRecipeSnapshots();
+      renderRecipeDrawer();
+    }
+  });
+  $("#btn-pins-clear").addEventListener("click", () => {
+    state.pinsBySpace[activeSpace().id] = [];
+    renderPinRail();
+    if (state.ramMixerOpen) renderRamMixerPopover();
+    renderGrid();
+    toast("Alle Pins gelöst — Space zurück auf Grundrezept");
+  });
+
+  viewport.addEventListener("click", (e) => {
+    if (moved) return;
+    if (state.unfoldedCard && !e.target.closest(".tile")) {
+      closeUnfoldedCard(true);
+    } else if (state.inlineForgeOpen && !e.target.closest(".tile")) {
+      closeInBoardForge(true);
+    }
+  });
+
+  plane.addEventListener("click", async (e) => {
+    if (moved) return;
+    if (e.target.closest(".tile.is-unfolded") && state.unfoldedCard) {
+      await handleReaderClick(e, state.unfoldedCard.card, "board");
+      return;
+    }
+    const gapBtn = e.target.closest("[data-place-gap]");
+    if (gapBtn && state.placingCard) {
+      const [gx, gy] = gapBtn.dataset.placeGap.split(",").map(Number);
+      commitPlacedForgeCardAt(gx, gy);
+      return;
+    }
+    if (state.placingCard) {
+      const tileEl = e.target.closest(".tile:not(.is-clearing-tile)");
+      if (tileEl) {
+        commitPlacedForgeCardAt(Number(tileEl.dataset.gx), Number(tileEl.dataset.gy));
+        return;
+      }
+    }
+    const jumpPar = e.target.closest("[data-jump-parent]");
+    if (jumpPar) {
+      flyToSavedOrTrailItem(jumpPar.dataset.jumpParent, "");
+      return;
+    }
+    const tgOpen = e.target.closest("[data-tg-open]");
+    if (tgOpen) {
+      state.activeToothGapKey = tgOpen.dataset.tgOpen;
+      renderGrid();
+      const ta = $("#tg-body-inp");
+      if (ta) ta.focus();
+      return;
+    }
+    if (e.target.closest("[data-tg-close]")) {
+      state.activeToothGapKey = null;
+      renderGrid();
+      return;
+    }
+    const tgVis = e.target.closest("[data-tg-vis]");
+    if (tgVis && !tgVis.disabled) {
+      state.toothGapVis = tgVis.dataset.tgVis;
+      renderGrid();
+      return;
+    }
+    const tgForge = e.target.closest("[data-tg-forge]");
+    if (tgForge) {
+      const gap = state.currentTiles.find((t) => t.isToothGap && t.gapKey === tgForge.dataset.tgForge);
+      if (gap) openPassageReplyInForge(gap.anchorCard, gap.passage, gap.blockIndex);
+      return;
+    }
+    const tgSub = e.target.closest("[data-tg-submit]");
+    if (tgSub) {
+      const gap = state.currentTiles.find((t) => t.isToothGap && t.gapKey === tgSub.dataset.tgSubmit);
+      if (gap) {
+        const title = ($("#tg-title-inp") && $("#tg-title-inp").value) || "";
+        const text = ($("#tg-body-inp") && $("#tg-body-inp").value) || "";
+        createPassageReplyPost({
+          anchorCard: gap.anchorCard,
+          passage: gap.passage,
+          blockIndex: gap.blockIndex,
+          title,
+          text,
+          visibility: state.toothGapVis,
+          targetCoord: { gx: gap.gx, gy: gap.gy },
+        }).then((created) => {
+          if (!created) return;
+          state.activeToothGapKey = null;
+          renderGrid();
+          toast(`Antwort-Post in die Zahnlücke gesetzt (auch unter der Passage sichtbar)!`);
+        });
+      }
+      return;
+    }
+    const addForgeBtn = e.target.closest("[data-add-to-forge]");
+    if (addForgeBtn) {
+      const srcCard = DATA.cards.find((c) => c.id === addForgeBtn.dataset.addToForge);
+      if (srcCard) {
+        addBacklinkToForgeDoc({ card: srcCard, scope: "post", preferredMode: "quote" });
+        renderGrid();
+        toast(`„${shortLabel(srcCard.title, 28)}“ als Verweis in deine Forge übernommen`);
+      }
+      return;
+    }
+    const ifMorph = e.target.closest("[data-if-morph]");
+    if (ifMorph) {
+      const [biStr, mode] = ifMorph.dataset.ifMorph.split(":");
+      const doc = ensureForgeDocs();
+      const b = doc.bricks[Number(biStr)];
+      if (b) {
+        b.displayAs = mode;
+        b.type = mode === "photo" ? "linked-photo" : "quote";
+        if (mode === "word" && !b.linkLabel) b.linkLabel = shortLabel(b.originPassage || b.text || b.originTitle || "Begriff", 36);
+        persistActiveForgeDoc();
+        renderGrid();
+      }
+      return;
+    }
+    const ifScope = e.target.closest("[data-if-scope]");
+    if (ifScope && !ifScope.disabled) {
+      const [biStr, sc] = ifScope.dataset.ifScope.split(":");
+      const doc = ensureForgeDocs();
+      const b = doc.bricks[Number(biStr)];
+      if (b) {
+        b.linkScope = sc === "post" ? "post" : "passage";
+        const cite = (doc.citations || []).find((x) => x.baseId === b.originBaseId);
+        if (cite) cite.scope = b.linkScope;
+        persistActiveForgeDoc();
+        renderGrid();
+      }
+      return;
+    }
+    const ifScene = e.target.closest("[data-if-scene]");
+    if (ifScene) {
+      const [biStr, sc] = ifScene.dataset.ifScene.split(":");
+      const doc = ensureForgeDocs();
+      const b = doc.bricks[Number(biStr)];
+      if (b) {
+        b.svgScene = sc;
+        persistActiveForgeDoc();
+        renderGrid();
+      }
+      return;
+    }
+    const ifDelBrick = e.target.closest("[data-if-del-brick]");
+    if (ifDelBrick) {
+      const bi = Number(ifDelBrick.dataset.ifDelBrick);
+      const doc = ensureForgeDocs();
+      if (bi >= 0 && bi < (doc.bricks || []).length) {
+        doc.bricks.splice(bi, 1);
+        persistActiveForgeDoc();
+        renderGrid();
+      }
+      return;
+    }
+    const ifVis = e.target.closest("[data-if-vis]");
+    if (ifVis) {
+      const doc = ensureForgeDocs();
+      const nextVis = ifVis.dataset.ifVis;
+      const provProxy = (doc.citations || []).map((c) => ({ originBaseId: c.baseId, originAuthor: c.author, originVisibility: c.visibility }));
+      const guard = ENG.checkPublicAllowed(provProxy, DATA.cards);
+      if (nextVis === "public" && !guard.allowed) {
+        toast(`Öffentlich gesperrt: enthält privaten Verweis (${guard.blockedBy.join(", ")})`);
+        return;
+      }
+      doc.visibility = nextVis;
+      persistActiveForgeDoc();
+      renderGrid();
+      return;
+    }
+    const ifAct = e.target.closest("[data-if-act]");
+    if (ifAct) {
+      const act = ifAct.dataset.ifAct;
+      if (act === "toggle-strip-style") {
+        const doc = ensureForgeDocs();
+        doc.stripStyleForPublic = !doc.stripStyleForPublic;
+        persistActiveForgeDoc();
+        renderGrid();
+        toast(
+          doc.stripStyleForPublic
+            ? "Public-Stil gestrippt: Öffentlichkeit sieht neutralen Inhalt, dein Design bleibt lokal/E2EE"
+            : "Public-Stil aktiv: dein Karten-Design wird mitveröffentlicht"
+        );
+      } else if (act === "cad") {
+        state.inlineForgeCadOpen = !state.inlineForgeCadOpen;
+        renderGrid();
+      } else if (act === "fullscreen") {
+        state.inlineForgeOpen = false;
+        renderGrid();
+        setGalleryDrawerOpen(true);
+      } else if (act === "clear-vec") {
+        const doc = ensureForgeDocs();
+        delete doc.feedVector;
+        persistActiveForgeDoc();
+        renderGrid();
+        toast("Geerbter 2.2× Mix-Vektor aus diesem Entwurf entfernt");
+      } else if (act === "close") {
+        closeInBoardForge(true);
+      } else if (act === "import-clips") {
+        const n = importAllClipsIntoForge(true);
+        if (n > 0) toast(`${n} Clips direkt in die offene Forge übernommen!`);
+      } else if (act === "export-html") {
+        downloadActiveForgeHtml5();
+      } else if (act === "add-photo-scene") {
+        const doc = ensureForgeDocs();
+        doc.bricks ||= [];
+        doc.bricks.push({
+          type: "linked-photo",
+          displayAs: "photo",
+          svgScene: "canvas",
+          blobCid: null,
+          imageUrl: null,
+          caption: "",
+          originBaseId: null,
+          originPassage: "",
+          linkScope: "passage",
+        });
+        persistActiveForgeDoc();
+        renderGrid();
+        toast("Kunstfoto-Baustein hinzugefügt — wähle unten eine Stelle oder Karte zum Verknüpfen!");
+      } else if (act === "place") {
+        state.inlineForgeOpen = false;
+        state.inlineForgeCadOpen = false;
+        publishForgeDocToGrid(true);
+      } else if (act === "publish") {
+        state.inlineForgeOpen = false;
+        state.inlineForgeCadOpen = false;
+        publishForgeDocToGrid(false);
+      } else if (act === "sync-lens") {
+        const doc = ensureForgeDocs();
+        doc.style = { ...doc.style, ...forgeStyleFromActiveDisplayLens(activeSpace().color) };
+        persistActiveForgeDoc();
+        renderGrid();
+        toast("Aktiven Ausgabe-Stil als Karten-Grundlage übernommen — jetzt frei weiter schärfen!");
+      } else if (act === "clear-bg") {
+        const doc = ensureForgeDocs();
+        doc.style.bgImageBlobCid = null;
+        doc.style.bgImageUrl = "";
+        persistActiveForgeDoc();
+        renderGrid();
+      }
+      return;
+    }
+    const ifPat = e.target.closest("[data-if-pat]");
+    if (ifPat) {
+      const doc = ensureForgeDocs();
+      doc.style.pattern = ifPat.dataset.ifPat;
+      persistActiveForgeDoc();
+      renderGrid();
+      return;
+    }
+    const ifTm = e.target.closest("[data-if-tmode]");
+    if (ifTm) {
+      const doc = ensureForgeDocs();
+      doc.style.tileMode = ifTm.dataset.ifTmode;
+      persistActiveForgeDoc();
+      renderGrid();
+      return;
+    }
+    const ifFit = e.target.closest("[data-if-bgfit]");
+    if (ifFit) {
+      const doc = ensureForgeDocs();
+      doc.style.bgImageFit = ifFit.dataset.ifBgfit;
+      persistActiveForgeDoc();
+      renderGrid();
+      return;
+    }
+    const clearAct = e.target.closest("[data-clearing-act]");
+    if (clearAct) {
+      const act = clearAct.dataset.clearingAct;
+      if (act === "inline-forge") {
+        openInBoardForge(true);
+      } else if (act === "sources") setSourcesDrawerOpen(true);
+      else if (act === "gallery") setGalleryDrawerOpen(true, "saved");
+      else if (act === "archive") setArchiveDrawerOpen(true);
+      else if (act === "kiosk") startKiosk("space");
+      else if (act === "clear-fmt") {
+        activeSpace().formatFilter = { include: [], exclude: [] };
+        renderGrid();
+        if (state.drawerOpen) renderRecipeDrawer();
+        toast("Alle Formate wieder sichtbar");
+      } else if (act === "reset-board") {
+        const sp = activeSpace();
+        delete state.placementsBySpace[sp.id];
+        ENG.deleteSpacePlacements(sp.id);
+        renderGrid();
+        toast("Brett auf Space-Rezept zurückgesetzt");
+      } else if (act === "last") {
+        const last = Object.values(state.seenByCid).sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0))[0];
+        if (last) flyToSavedOrTrailItem(last.baseId, last.spaceId);
+      }
+      return;
+    }
+    const exitAnc = e.target.closest("[data-exit-anchor]");
+    if (exitAnc) {
+      animateZoomOut();
+      return;
+    }
+    const saveBtn = e.target.closest("[data-save-uid]");
+    if (saveBtn) {
+      const tile = state.currentTiles.find((t) => t.uid === saveBtn.dataset.saveUid);
+      if (tile) toggleSaveGallery(tile);
+      return;
+    }
+    const playBtn = e.target.closest("[data-play-tile]");
+    if (playBtn) {
+      const tile = state.currentTiles.find((t) => t.uid === playBtn.dataset.playTile);
+      const audioBlk = tile && Array.isArray(tile.blocks) && tile.blocks.find((b) => b.type === "audio");
+      if (tile && audioBlk) ENG.togglePlayAudio(`tile::${tile.uid}`, audioBlk);
+      return;
+    }
+    const openBtn = e.target.closest("[data-open-uid]");
+    if (openBtn) {
+      const tile = state.currentTiles.find((t) => t.uid === openBtn.dataset.openUid);
+      if (tile) openCardReader(tile);
+      return;
+    }
+    const pinBtn = e.target.closest("[data-pin-uid]");
+    if (pinBtn) {
+      const tile = state.currentTiles.find((t) => t.uid === pinBtn.dataset.pinUid);
+      if (tile) togglePinTile(tile);
+      return;
+    }
+    const colBtn = e.target.closest("[data-collect-uid]");
+    if (colBtn) {
+      const tile = state.currentTiles.find((t) => t.uid === colBtn.dataset.collectUid);
+      if (tile) toggleCollectTile(tile);
+      return;
+    }
+    const diveBtn = e.target.closest("[data-dive-uid]");
+    if (diveBtn) {
+      const tile = state.currentTiles.find((t) => t.uid === diveBtn.dataset.diveUid);
+      if (tile) animateDiveInto(tile);
+      return;
+    }
+    const tagBtn = e.target.closest("[data-tune-tag]");
+    if (tagBtn) {
+      const sp = activeSpace();
+      const tg = tagBtn.dataset.tuneTag;
+      if (!sp.tagGroups.some((g) => Object.prototype.hasOwnProperty.call(g.tags || {}, tg))) {
+        if (!sp.tagGroups.length) sp.tagGroups.push({ name: "Fokus", tags: {} });
+        sp.tagGroups[0].tags[tg] = 0.7;
+      }
+      renderGrid();
+      setDrawerOpen(true);
+      toast(`#${tg} im Rezept „${sp.name}“ bereit zum Tunen`);
+      return;
+    }
+    const voteBtn = e.target.closest("[data-vote]");
+    if (voteBtn) {
+      const sp = activeSpace();
+      if (sp.mode === "fixed") {
+        toast(`„${sp.name}“ ist Fix (gemeinsamer Feed) — im Rezept auf Adaptiv schalten oder #tags direkt tunen.`);
+        return;
+      }
+      const bid = voteBtn.dataset.baseId;
+      const dir = Number(voteBtn.dataset.vote);
+      const card = DATA.cards.find((c) => c.id === bid);
+      if (!card) return;
+      const key = `${sp.id}::${bid}`;
+      const prev = state.votes[key] || 0;
+      const next = prev === dir ? 0 : dir;
+      state.votes[key] = next;
+      const delta = (next - prev) * 0.25;
+      const ad = (state.adaptiveDelta[sp.id] ||= {});
+      for (const tg of card.tags || []) ad[tg] = clamp((ad[tg] || 0) + delta, -1.5, 1.5);
+      renderGrid();
+      toast(next === 1 ? "Resonanz (+ lokal gemerkt)" : next === -1 ? "Gedämpft (− lokal gemerkt)" : "Zurückgesetzt");
+      return;
+    }
+
+    // Whole-card click unfolds the Card Reader (unless clicking a control or dragging/selecting)!
+    if (!e.target.closest("button, a, input, textarea, select, label, [data-drag-tile], .inline-forge-body, .tg-composer")) {
+      const cardTileEl = e.target.closest(".tile:not(.is-clearing-tile):not(.is-tooth-gap)[data-uid]");
+      if (cardTileEl) {
+        const sel = window.getSelection ? window.getSelection() : null;
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 2) return;
+        const tile = state.currentTiles.find((t) => t.uid === cardTileEl.dataset.uid);
+        if (tile) openCardReader(tile);
+      }
+    }
+  });
+
+  // Recipe Drawer interactions
+  $("#rd-name").addEventListener("input", (e) => {
+    activeSpace().name = e.target.value || "Space";
+    renderGrid();
+  });
+  $("#rd-color").addEventListener("input", (e) => {
+    activeSpace().color = e.target.value;
+    $("#rd-color-wrap").style.background = e.target.value;
+    renderGrid();
+  });
+  // Delegated live inputs & local background-image upload inside Inline Center-Forge & Unfolded Cards!
+  $("#grid-tiles").addEventListener("input", (e) => {
+    if (e.target.closest(".tile.is-unfolded") && state.unfoldedCard) {
+      const rStart = e.target.closest("[data-slice-start]");
+      const rEnd = e.target.closest("[data-slice-end]");
+      if (rStart || rEnd) {
+        const bi = Number((rStart || rEnd).dataset.sliceStart ?? (rStart || rEnd).dataset.sliceEnd);
+        const b = state.unfoldedCard.card.blocks && state.unfoldedCard.card.blocks[bi];
+        if (b) {
+          if (rStart) b.startSec = Math.min(Number(rStart.value), Number(b.endSec || b.durationSec) - 1);
+          if (rEnd) b.endSec = Math.max(Number(rEnd.value), Number(b.startSec || 0) + 1);
+          renderGrid();
+        }
+        return;
+      }
+    }
+    if (!state.inlineForgeOpen) return;
+    const doc = ensureForgeDocs();
+    const cardEl = $("#grid-tiles .is-inline-forging");
+    if (e.target.id === "if-title-inp") {
+      doc.title = e.target.value;
+    } else if (e.target.id === "if-source-url-inp") {
+      const rawUrl = e.target.value.trim();
+      doc.outgoingLinks = rawUrl
+        ? [
+            {
+              id: `lnk-forge-${doc.id}`,
+              label: "Externe Primärquelle",
+              url: rawUrl,
+              status: "ok",
+              archiveFallback: `https://web.archive.org/web/*/${rawUrl}`,
+            },
+          ]
+        : [];
+    } else if (e.target.id === "if-text-inp") {
+      let tb = (doc.bricks || []).find((b) => b.type === "text");
+      if (!tb) {
+        tb = { type: "text", heading: "", text: "" };
+        doc.bricks.unshift(tb);
+      }
+      tb.text = e.target.value;
+    } else if (e.target.id === "if-bg-inp" || e.target.id === "if-ink-inp" || e.target.id === "if-accent-inp") {
+      const prop = e.target.id === "if-bg-inp" ? "bg" : e.target.id === "if-ink-inp" ? "ink" : "accent";
+      doc.style[prop] = e.target.value;
+      if (cardEl) cardEl.style.setProperty(`--cs-${prop}`, e.target.value);
+    } else if (e.target.id === "if-stamp-inp") {
+      doc.style.stamp = e.target.value.slice(0, 24);
+      const sb = $("#if-stamp-badge");
+      if (sb) sb.textContent = doc.style.stamp;
+      else if (doc.style.stamp) { persistActiveForgeDoc(); renderGrid(); return; }
+    } else if (e.target.id === "if-bgdim") {
+      doc.style.bgImageDim = clamp(Number(e.target.value || 0), 0, 85);
+      const lbl = e.target.previousElementSibling;
+      if (lbl) lbl.textContent = `Dim ${doc.style.bgImageDim}%`;
+      if (cardEl) cardEl.style.setProperty("--cs-bg-dim", `${doc.style.bgImageDim}%`);
+    } else if (e.target.dataset.ifBrickLabel != null) {
+      const b = doc.bricks[Number(e.target.dataset.ifBrickLabel)];
+      if (b) b.linkLabel = e.target.value;
+    } else if (e.target.dataset.ifBrickCap != null) {
+      const b = doc.bricks[Number(e.target.dataset.ifBrickCap)];
+      if (b) b.caption = e.target.value;
+    } else if (e.target.dataset.ifBrickText != null) {
+      const b = doc.bricks[Number(e.target.dataset.ifBrickText)];
+      if (b) b.text = e.target.value;
+    } else {
+      return;
+    }
+    persistActiveForgeDoc();
+  });
+
+  $("#grid-tiles").addEventListener("change", async (e) => {
+    if (e.target.dataset.ifLinkSelect != null) {
+      const bi = Number(e.target.dataset.ifLinkSelect);
+      const val = e.target.value;
+      if (!val) return;
+      const doc = ensureForgeDocs();
+      const b = doc.bricks[bi];
+      const target = buildLinkableTargetsList().find((t) => t.value === val);
+      const srcCard = target ? DATA.cards.find((c) => c.id === target.baseId) : null;
+      if (b && target && srcCard) {
+        const origCid = srcCard.cid || makeCid(srcCard.id + srcCard.title);
+        b.originBaseId = srcCard.id;
+        b.originAuthor = srcCard.author;
+        b.originTitle = srcCard.title;
+        b.originCid = origCid;
+        b.originColor = srcCard.color || "#368470";
+        b.originPassage = target.passage || "";
+        b.linkScope = target.passage ? "passage" : "post";
+        b.linkLabel = shortLabel(target.passage || srcCard.title, 42);
+        const item = resolveShelfOrCardItem(srcCard.id);
+        if (item) {
+          ensureCitationOnDoc(doc, item, target.passage ? `Foto-Link → „${shortLabel(target.passage, 80)}“` : "Foto-Link → Ganzer Post");
+          const citeObj = (doc.citations || []).find((x) => x.baseId === srcCard.id);
+          if (citeObj) {
+            if (target.passage) citeObj.passage = target.passage;
+            citeObj.scope = b.linkScope;
+          }
+        }
+        persistActiveForgeDoc();
+        renderGrid();
+        toast(`Kunstfoto verknüpft mit ${target.passage ? `Stelle in „${shortLabel(srcCard.author, 18)}“` : `„${shortLabel(srcCard.title, 26)}“`}`);
+      }
+      return;
+    }
+    if (e.target.id === "if-add-photo-inp") {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const doc = ensureForgeDocs();
+      const cid = makeCid("art:" + file.name + file.size + Date.now() + Math.random());
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      doc.bricks ||= [];
+      doc.bricks.push({
+        type: "linked-photo",
+        displayAs: "photo",
+        blobCid: cid,
+        imageUrl: null,
+        svgScene: "canvas",
+        caption: file.name.replace(/\.[^.]+$/, ""),
+        originBaseId: null,
+        originPassage: "",
+        linkScope: "passage",
+      });
+      persistActiveForgeDoc();
+      renderGrid();
+      toast(`Kunstfoto „${shortLabel(file.name, 22)}“ geladen — jetzt mit beliebiger Stelle verknüpfbar!`);
+      return;
+    }
+    if (e.target.dataset.ifPhotoUpload != null) {
+      const bi = Number(e.target.dataset.ifPhotoUpload);
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const doc = ensureForgeDocs();
+      const b = doc.bricks[bi];
+      if (!b) return;
+      const cid = makeCid("art:" + file.name + file.size + Date.now() + Math.random());
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      b.blobCid = cid;
+      b.imageUrl = null;
+      b.displayAs = "photo";
+      b.type = "linked-photo";
+      if (!b.caption) b.caption = file.name.replace(/\.[^.]+$/, "");
+      persistActiveForgeDoc();
+      renderGrid();
+      toast(`Foto „${shortLabel(file.name, 22)}“ auf den Verweis gelegt!`);
+      return;
+    }
+    if (e.target.id === "if-font-upload") {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const entry = await uploadCustomFontFile(file);
+      if (!entry) return;
+      const doc = ensureForgeDocs();
+      doc.style.customFontCid = entry.cid;
+      doc.style.customFontFamily = entry.family;
+      doc.style.customFontLabel = entry.label;
+      persistActiveForgeDoc();
+      renderGrid();
+      toast(`Eigene Schrift „${entry.label}“ lokal geladen!`);
+      return;
+    }
+    if (e.target.id !== "if-bgimg-upload" && e.target.id !== "if-quick-bgimg") return;
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const doc = ensureForgeDocs();
+    const cid = makeCid("bg:" + file.name + file.size + Date.now() + Math.random());
+    const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+    state.blobUrls[cid] = url;
+    doc.style.bgImageBlobCid = cid;
+    persistActiveForgeDoc();
+    renderGrid();
+    toast(`Hintergrundbild „${shortLabel(file.name, 22)}“ lokal auf Karte gelegt!`);
+  });
+
+  // Live Cross-Card Drag & Drop onto the Unfolded In-Board Forge (Whole Card, Selected Single Word, or Image File!)
+  $("#grid-tiles").addEventListener("dragstart", (e) => {
+    if (!state.inlineForgeOpen) return;
+    const rawTarget = e.target && e.target.nodeType === 1 ? e.target : e.target && e.target.parentElement;
+    if (!rawTarget) return;
+    const handleEl = rawTarget.closest("[data-drag-card-handle]");
+    if (handleEl) {
+      const baseId = handleEl.dataset.dragCardHandle;
+      state.boardDragRef = { kind: "card", baseId };
+      try { e.dataTransfer.setData("text/plain", `feed-card:${baseId}`); } catch {}
+      return;
+    }
+    const tileEl = rawTarget.closest(".tile:not(.is-clearing-tile):not(.is-tooth-gap)[data-base-id]");
+    if (!tileEl) return;
+    const baseId = tileEl.dataset.baseId;
+    const sel = window.getSelection ? window.getSelection() : null;
+    const selTxt = sel && !sel.isCollapsed ? sel.toString().replace(/\s+/g, " ").trim() : "";
+    if (selTxt.length >= 2) {
+      state.boardDragRef = { kind: "word", baseId, text: selTxt.slice(0, 260) };
+      try { e.dataTransfer.setData("text/plain", selTxt); } catch {}
+    } else {
+      state.boardDragRef = { kind: "card", baseId };
+      try { e.dataTransfer.setData("text/plain", `feed-card:${baseId}`); } catch {}
+    }
+  });
+  $("#grid-tiles").addEventListener("dragend", () => {
+    state.boardDragRef = null;
+    const fEl = $("#grid-tiles .tile.is-inline-forging");
+    if (fEl) fEl.classList.remove("is-drop-armed");
+  });
+  $("#grid-tiles").addEventListener("dragover", (e) => {
+    const fEl = e.target.closest(".tile.is-inline-forging");
+    if (!fEl) return;
+    e.preventDefault();
+    fEl.classList.add("is-drop-armed");
+  });
+  $("#grid-tiles").addEventListener("dragleave", (e) => {
+    const fEl = e.target.closest(".tile.is-inline-forging");
+    if (fEl && !fEl.contains(e.relatedTarget)) fEl.classList.remove("is-drop-armed");
+  });
+  $("#grid-tiles").addEventListener("drop", async (e) => {
+    const fEl = e.target.closest(".tile.is-inline-forging");
+    if (!fEl) return;
+    e.preventDefault();
+    fEl.classList.remove("is-drop-armed");
+
+    // 1. Dropped image file from disk -> Art Photo brick!
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length && /^image\//i.test(files[0].type)) {
+      const file = files[0];
+      const doc = ensureForgeDocs();
+      const cid = makeCid("art:" + file.name + file.size + Date.now() + Math.random());
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      doc.bricks ||= [];
+      doc.bricks.push({
+        type: "linked-photo",
+        displayAs: "photo",
+        blobCid: cid,
+        imageUrl: null,
+        svgScene: "canvas",
+        caption: file.name.replace(/\.[^.]+$/, ""),
+        originBaseId: null,
+        originPassage: "",
+        linkScope: "passage",
+      });
+      persistActiveForgeDoc();
+      renderGrid();
+      toast(`Kunstfoto „${shortLabel(file.name, 22)}“ per Drop in deine Forge gelegt!`);
+      return;
+    }
+
+    // 2. Dropped selected word/passage OR whole neighbor card from the 2D Board!
+    const drag = state.boardDragRef;
+    state.boardDragRef = null;
+    if (drag && drag.baseId) {
+      const srcCard = DATA.cards.find((c) => c.id === drag.baseId);
+      if (srcCard) {
+        if (drag.kind === "word" && drag.text) {
+          addBacklinkToForgeDoc({ card: srcCard, passage: drag.text, scope: "passage" });
+          renderGrid();
+          toast(`Markiertes Wort/Zitat „${shortLabel(drag.text, 28)}“ inkl. Backlink übernommen!`);
+        } else {
+          addBacklinkToForgeDoc({ card: srcCard, scope: "post", preferredMode: "quote" });
+          renderGrid();
+          toast(`Karte „${shortLabel(srcCard.title, 28)}“ per Drag & Drop verlinkt!`);
+        }
+      }
+    }
+  });
+
+  $("#rd-room-bg").addEventListener("input", (e) => {
+    const sp = activeSpace();
+    sp.roomStyle = { ...(sp.roomStyle || { pattern: "none" }), bg: e.target.value };
+    $("#rd-room-bg-wrap").style.background = e.target.value;
+    persistRoomStyles();
+    applyRoomStyle(sp);
+  });
+  $("#rd-room-pat-switch").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-room-pat]");
+    if (!btn) return;
+    const sp = activeSpace();
+    sp.roomStyle = { ...(sp.roomStyle || { bg: "" }), pattern: btn.dataset.roomPat };
+    persistRoomStyles();
+    renderRecipeDrawer();
+    applyRoomStyle(sp);
+  });
+  $("#rd-room-img-inp").addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const sp = activeSpace();
+    const cid = makeCid("roombg:" + file.name + file.size + Date.now() + Math.random());
+    const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+    state.blobUrls[cid] = url;
+    sp.roomStyle = { ...(sp.roomStyle || { bg: "#141414", pattern: "none" }), bgImageBlobCid: cid, bgImageFit: (sp.roomStyle && sp.roomStyle.bgImageFit) || "cover" };
+    persistRoomStyles();
+    renderRecipeDrawer();
+    applyRoomStyle(sp);
+    toast(`Raum-Hintergrundbild „${shortLabel(file.name, 22)}“ lokal gespeichert!`);
+  });
+  $("#rd-room-imgfit-switch").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-room-fit]");
+    if (!btn) return;
+    const sp = activeSpace();
+    sp.roomStyle = { ...(sp.roomStyle || { bg: "", pattern: "none" }), bgImageFit: btn.dataset.roomFit };
+    persistRoomStyles();
+    renderRecipeDrawer();
+    applyRoomStyle(sp);
+  });
+  $("#btn-rd-room-img-clear").addEventListener("click", () => {
+    const sp = activeSpace();
+    if (sp.roomStyle) delete sp.roomStyle.bgImageBlobCid;
+    persistRoomStyles();
+    renderRecipeDrawer();
+    applyRoomStyle(sp);
+    toast("Raum-Hintergrundbild entfernt");
+  });
+  $("#btn-rd-room-reset").addEventListener("click", () => {
+    const sp = activeSpace();
+    sp.roomStyle = null;
+    persistRoomStyles();
+    renderRecipeDrawer();
+    applyRoomStyle(sp);
+    toast("Raum-Atmosphäre zurückgesetzt");
+  });
+  $("#rd-mode-switch").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-mode]");
+    if (!btn) return;
+    activeSpace().mode = btn.dataset.mode;
+    renderRecipeDrawer();
+    renderGrid();
+  });
+  $("#rd-freshness").addEventListener("input", (e) => {
+    activeSpace().freshness = Number(e.target.value);
+    $("#rd-fresh-val").textContent = `${Math.round(activeSpace().freshness * 100)} %`;
+    renderGrid();
+  });
+  // Clean topbar overflow menu ("⋯") + auto-close on item click or outside click
+  function setMoreMenuOpen(open) {
+    state.moreMenuOpen = open;
+    const menu = $("#more-menu");
+    const btn = $("#btn-more-menu");
+    if (menu) menu.classList.toggle("hidden", !open);
+    if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  $("#btn-more-menu").addEventListener("click", (e) => {
+    e.stopPropagation();
+    setMoreMenuOpen(!state.moreMenuOpen);
+  });
+  $("#more-menu").addEventListener("click", () => setMoreMenuOpen(false));
+  document.addEventListener("click", (e) => {
+    if (state.moreMenuOpen && !e.target.closest(".more-menu-wrap")) setMoreMenuOpen(false);
+  });
+
+  // 1-Click Format Filter Bar (Click = Only this format · Right-click / Shift = Exclude format!)
+  $("#format-bar").addEventListener("click", (e) => {
+    const sp = activeSpace();
+    if (e.target.closest("[data-fmt-more]")) {
+      state.formatBarExpanded = !state.formatBarExpanded;
+      renderFormatBar(sp);
+      return;
+    }
+    if (e.target.closest("[data-fmt-all]")) {
+      sp.formatFilter = { include: [], exclude: [] };
+      renderGrid();
+      if (state.drawerOpen) renderRecipeDrawer();
+      return;
+    }
+    const chip = e.target.closest("[data-fmt-chip]");
+    if (!chip) return;
+    const fmt = chip.dataset.fmtChip;
+    const ff = normalizeFormatFilter(sp.formatFilter);
+    if (e.shiftKey) {
+      ff.include = ff.include.filter((x) => x !== fmt);
+      ff.exclude = ff.exclude.includes(fmt) ? ff.exclude.filter((x) => x !== fmt) : [...ff.exclude, fmt];
+    } else if (ff.include.length === 1 && ff.include[0] === fmt && !ff.exclude.length) {
+      ff.include = [];
+    } else {
+      ff.include = [fmt];
+      ff.exclude = ff.exclude.filter((x) => x !== fmt);
+    }
+    sp.formatFilter = ff;
+    state.floorZ = 0;
+    state.diveStack = [];
+    state.target.x = state.cam.x = 0;
+    state.target.y = state.cam.y = 0;
+    renderGrid();
+    if (state.drawerOpen) renderRecipeDrawer();
+    const sum = formatFilterSummary(sp);
+    toast(sum ? `Format-Filter: ${sum}` : "Alle Formate sichtbar");
+  });
+  $("#format-bar").addEventListener("contextmenu", (e) => {
+    const chip = e.target.closest("[data-fmt-chip]");
+    if (!chip) return;
+    e.preventDefault();
+    const sp = activeSpace();
+    const fmt = chip.dataset.fmtChip;
+    const ff = normalizeFormatFilter(sp.formatFilter);
+    ff.include = ff.include.filter((x) => x !== fmt);
+    ff.exclude = ff.exclude.includes(fmt) ? ff.exclude.filter((x) => x !== fmt) : [...ff.exclude, fmt];
+    sp.formatFilter = ff;
+    renderGrid();
+    if (state.drawerOpen) renderRecipeDrawer();
+    const sum = formatFilterSummary(sp);
+    toast(sum ? `Format-Filter: ${sum}` : "Alle Formate sichtbar");
+  });
+
+  $("#rd-formats").addEventListener("click", (e) => {
+    const sp = activeSpace();
+    const ff = normalizeFormatFilter(sp.formatFilter);
+    const incBtn = e.target.closest("[data-rd-fmt-inc]");
+    if (incBtn) {
+      const fmt = incBtn.dataset.rdFmtInc;
+      ff.exclude = ff.exclude.filter((x) => x !== fmt);
+      ff.include = ff.include.includes(fmt) ? ff.include.filter((x) => x !== fmt) : [...ff.include, fmt];
+      sp.formatFilter = ff;
+      renderRecipeDrawer();
+      renderGrid();
+      return;
+    }
+    const excBtn = e.target.closest("[data-rd-fmt-exc]");
+    if (excBtn) {
+      const fmt = excBtn.dataset.rdFmtExc;
+      ff.include = ff.include.filter((x) => x !== fmt);
+      ff.exclude = ff.exclude.includes(fmt) ? ff.exclude.filter((x) => x !== fmt) : [...ff.exclude, fmt];
+      sp.formatFilter = ff;
+      renderRecipeDrawer();
+      renderGrid();
+    }
+  });
+  $("#btn-rd-fmt-all").addEventListener("click", () => {
+    activeSpace().formatFilter = { include: [], exclude: [] };
+    renderRecipeDrawer();
+    renderGrid();
+    toast("Alle Formate aktiv");
+  });
+
+  $("#rd-substance").addEventListener("input", (e) => {
+    activeSpace().substancePref = Number(e.target.value);
+    $("#rd-sub-val").textContent = fmtSubstancePref(activeSpace().substancePref);
+    renderGrid();
+  });
+  $("#rd-sources").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-rd-pool]");
+    if (!btn) return;
+    const sp = activeSpace();
+    const pid = btn.dataset.rdPool;
+    if (sp.sources.includes(pid)) {
+      if (sp.sources.length > 1) sp.sources = sp.sources.filter((x) => x !== pid);
+    } else sp.sources.push(pid);
+    renderRecipeDrawer();
+    renderGrid();
+  });
+  $("#rd-tag-groups").addEventListener("input", (e) => {
+    const colInp = e.target.closest("[data-tag-color]");
+    if (colInp) {
+      const key = colInp.dataset.tagColor;
+      state.tagColors[key] = colInp.value;
+      const wrap = colInp.closest(".tag-color-dot");
+      if (wrap) wrap.style.background = colInp.value;
+      renderGrid();
+      return;
+    }
+    const inp = e.target.closest("[data-tg-key]");
+    if (!inp) return;
+    const sp = activeSpace();
+    const gi = Number(inp.dataset.tgGi);
+    const key = inp.dataset.tgKey;
+    const val = Number(inp.value);
+    sp.tagGroups[gi].tags[key] = val;
+    const lbl = $(`#tsval-${gi}-${CSS.escape(key)}`);
+    if (lbl) {
+      lbl.textContent = fmtW(val);
+      lbl.className = `ts-val ${val >= 0 ? "pos" : "neg"}`;
+    }
+    renderGrid();
+  });
+  $("#rd-tag-groups").addEventListener("click", (e) => {
+    const sp = activeSpace();
+    const dt = e.target.closest("[data-del-tag]");
+    if (dt) {
+      delete sp.tagGroups[Number(dt.dataset.delGi)].tags[dt.dataset.delTag];
+      renderRecipeDrawer();
+      renderGrid();
+      return;
+    }
+    const dg = e.target.closest("[data-del-group]");
+    if (dg && sp.tagGroups.length > 1) {
+      sp.tagGroups.splice(Number(dg.dataset.delGroup), 1);
+      renderRecipeDrawer();
+      renderGrid();
+    }
+  });
+  $("#btn-add-group").addEventListener("click", () => {
+    const name = prompt("Name der neuen #Hashtag-Gruppe:");
+    if (!name || !name.trim()) return;
+    activeSpace().tagGroups.push({ name: name.trim().slice(0, 28), tags: {} });
+    renderRecipeDrawer();
+  });
+  $("#rd-add-tag-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const sp = activeSpace();
+    const raw = $("#rd-new-tag").value.trim().toLowerCase().replace(/^#/, "");
+    if (!raw) return;
+    const gi = Number($("#rd-new-tag-group").value || 0);
+    if (!sp.tagGroups[gi]) sp.tagGroups.push({ name: "Fokus", tags: {} });
+    sp.tagGroups[gi].tags[raw] = /raus|0%|kein|drama/i.test(sp.tagGroups[gi].name) ? -1.2 : 0.85;
+    $("#rd-new-tag").value = "";
+    renderRecipeDrawer();
+    renderGrid();
+  });
+  $("#rd-quick-tags").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-quick-tag]");
+    if (!btn) return;
+    const sp = activeSpace();
+    const tg = btn.dataset.quickTag;
+    const gi = Number($("#rd-new-tag-group").value || 0);
+    if (!sp.tagGroups[gi]) sp.tagGroups.push({ name: "Fokus", tags: {} });
+    sp.tagGroups[gi].tags[tg] = /drama|gerüchte|hype|hot-take/i.test(tg) ? -1.3 : 0.85;
+    renderRecipeDrawer();
+    renderGrid();
+  });
+  $("#btn-fork-space").addEventListener("click", () => {
+    const copy = cloneSpace(activeSpace());
+    copy.id = `sp-${Date.now().toString(36)}`;
+    copy.name = `${copy.name} (Remix)`;
+    copy.mode = "adaptive";
+    state.spaces.push(copy);
+    state.activeSpaceId = copy.id;
+    state.floorZ = 0;
+    state.diveStack = [];
+    renderGrid();
+    renderRecipeDrawer();
+    toast(`Remix „${copy.name}“ erstellt!`);
+  });
+  $("#btn-delete-space").addEventListener("click", () => {
+    if (state.spaces.length <= 1) return;
+    const idx = state.spaces.findIndex((s) => s.id === state.activeSpaceId);
+    state.spaces.splice(idx, 1);
+    state.activeSpaceId = state.spaces[0].id;
+    state.floorZ = 0;
+    state.diveStack = [];
+    setDrawerOpen(false);
+    renderGrid();
+  });
+
+  $("#toggle-daily-calm").addEventListener("change", (e) => {
+    state.dailyCalmMode = !!e.target.checked;
+    $("#calm-led").classList.toggle("on", state.dailyCalmMode);
+    document.body.classList.toggle("calm-styles", state.dailyCalmMode);
+    renderGrid();
+    toast(state.dailyCalmMode ? "Ruhemodus aktiv (beruhigt auch Raum- & Karten-Stile)" : "Ruhemodus aus (volle Raum- & Karten-Stile)");
+  });
+
+  if ($("#btn-rd-dlens-edit")) {
+    $("#btn-rd-dlens-edit").addEventListener("click", () => {
+      state.displayLensWorkbenchOpen = !state.displayLensWorkbenchOpen;
+      renderRecipeDrawer();
+    });
+  }
+  if ($("#rd-lens-chips")) {
+    $("#rd-lens-chips").addEventListener("click", (e) => {
+      const del = e.target.closest("[data-del-dlens]");
+      if (del) {
+        const id = del.dataset.delDlens;
+        state.savedDisplayLenses = state.savedDisplayLenses.filter((x) => x.id !== id);
+        if (state.displayLens.activeSavedId === id) state.displayLens.activeSavedId = null;
+        persistSavedDisplayLenses();
+        persistDisplayLens();
+        renderRecipeDrawer();
+        toast("Ausgabe-Linse gelöscht");
+        return;
+      }
+      const ap = e.target.closest("[data-apply-dlens]");
+      if (!ap) return;
+      const id = ap.dataset.applyDlens;
+      if (id === "__original__") {
+        state.displayLens.active = false;
+        state.displayLens.activeSavedId = null;
+        applyDisplayLensToBody();
+        persistDisplayLens();
+        renderRecipeDrawer();
+        toast("Ausgabe-Stil: Original (volle Community-Stile)");
+      } else if (id === "__live__") {
+        state.displayLensWorkbenchOpen = true;
+        renderRecipeDrawer();
+      } else {
+        const sl = state.savedDisplayLenses.find((x) => x.id === id);
+        if (sl) {
+          state.displayLens = normalizeDisplayLens({
+            ...state.displayLens,
+            ...sl,
+            active: true,
+            activeSavedId: sl.id,
+          });
+          applyDisplayLensToBody();
+          persistDisplayLens();
+          renderRecipeDrawer();
+          toast(`Ausgabe-Linse „${sl.name}“ aktiv (auch Grundlage für neue Forge-Notizen)`);
+        }
+      }
+    });
+  }
+  const updateCustomLensField = (patch) => {
+    state.displayLens = normalizeDisplayLens({ ...state.displayLens, ...patch, active: true, activeSavedId: null });
+    applyDisplayLensToBody();
+    persistDisplayLens();
+  };
+  for (const [elId, prop] of [["#dl-bg", "bg"], ["#dl-surface", "surface"], ["#dl-text", "text"], ["#dl-accent", "accent"]]) {
+    const inp = $(elId);
+    if (inp) {
+      inp.addEventListener("input", (e) => {
+        updateCustomLensField({ [prop]: e.target.value });
+      });
+    }
+  }
+  if ($("#dl-media-switch")) {
+    $("#dl-media-switch").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-dl-media]");
+      if (!b) return;
+      updateCustomLensField({ media: b.dataset.dlMedia });
+      renderRecipeDrawer();
+    });
+  }
+  if ($("#dl-font-switch")) {
+    $("#dl-font-switch").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-dl-font]");
+      if (!b) return;
+      updateCustomLensField({ font: b.dataset.dlFont });
+      renderRecipeDrawer();
+    });
+  }
+  if ($("#dl-fx-switch")) {
+    $("#dl-fx-switch").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-dl-fx]");
+      if (!b) return;
+      updateCustomLensField({ fx: b.dataset.dlFx });
+      renderRecipeDrawer();
+    });
+  }
+  if ($("#btn-dl-random")) {
+    $("#btn-dl-random").addEventListener("click", () => {
+      const isDark = Math.random() < 0.65;
+      const h = Math.floor(Math.random() * 360);
+      const bg = isDark ? hslToHex(h, 28, 7) : hslToHex(h, 22, 94);
+      const surface = isDark ? hslToHex(h, 26, 11) : hslToHex(h, 28, 98);
+      const text = isDark ? hslToHex(h, 72, 74) : hslToHex(h, 24, 14);
+      const accent = isDark ? hslToHex(h, 88, 66) : hslToHex((h + 18) % 360, 56, 38);
+      const media = isDark ? "tint" : Math.random() < 0.5 ? "mono" : "soft";
+      const font = isDark ? "mono" : "serif";
+      const fx = isDark ? "scanlines" : "grain";
+      updateCustomLensField({ bg, surface, text, accent, media, font, fx });
+      renderRecipeDrawer();
+    });
+  }
+  if ($("#btn-dl-save")) {
+    $("#btn-dl-save").addEventListener("click", () => {
+      const inp = $("#dl-save-name");
+      const name = shortLabel((inp && inp.value.trim()) || `Linse ${state.savedDisplayLenses.length + 1}`, 26);
+      const dl = normalizeDisplayLens(state.displayLens);
+      const entry = {
+        id: `dlens-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
+        name,
+        bg: dl.bg,
+        surface: dl.surface,
+        text: dl.text,
+        accent: dl.accent,
+        media: dl.media,
+        font: dl.font,
+        fx: dl.fx,
+        allowColors: dl.allowColors,
+        allowTextures: dl.allowTextures,
+        allowFonts: dl.allowFonts,
+      };
+      state.savedDisplayLenses.unshift(entry);
+      state.savedDisplayLenses = state.savedDisplayLenses.slice(0, 20);
+      state.displayLens = normalizeDisplayLens({ ...dl, active: true, activeSavedId: entry.id });
+      persistSavedDisplayLenses();
+      persistDisplayLens();
+      applyDisplayLensToBody();
+      if (inp) inp.value = "";
+      renderRecipeDrawer();
+      toast(`Ausgabe-Linse „${name}“ gemerkt!`);
+    });
+  }
+  if ($("#btn-dl-to-room")) {
+    $("#btn-dl-to-room").addEventListener("click", () => {
+      const sp = activeSpace();
+      const dl = normalizeDisplayLens(state.displayLens);
+      sp.roomStyle = {
+        ...(sp.roomStyle || {}),
+        bg: dl.bg,
+        pattern: dl.fx === "scanlines" ? "crt" : dl.fx === "grain" ? "grain" : "none",
+      };
+      persistRoomStyles();
+      applyRoomStyle(sp);
+      renderRecipeDrawer();
+      toast(`Ausgabe-Stil als teilbaren Raum-Stil in „${sp.name}“ übernommen!`);
+    });
+  }
+  if ($("#rd-override-toggles")) {
+    $("#rd-override-toggles").addEventListener("change", (e) => {
+      const cb = e.target.closest("[data-ro]");
+      if (!cb) return;
+      state.displayLens[cb.dataset.ro] = !!cb.checked;
+      applyDisplayLensToBody();
+      persistDisplayLens();
+    });
+  }
+  applyDisplayLensToBody();
+
+  $("#btn-theme").addEventListener("click", () => {
+    document.body.classList.toggle("dark");
+    localStorage.setItem("feed_theme", document.body.classList.contains("dark") ? "dark" : "light");
+  });
+  if (localStorage.getItem("feed_theme") === "dark") document.body.classList.add("dark");
+
+  // ==================== CALM CARD READER & COMPOSABLE BLOCK EDITOR ====================
+  function hideSelectionPopover() {
+    state.modalSelection = null;
+    const pop = $("#sel-popover");
+    if (pop) pop.classList.add("hidden");
+  }
+
+  function recordCardHighlight(card, text, kind = "clip", blockIndex = 0, replyId = null) {
+    if (!card || !text) return;
+    const bid = card.baseId || card.id;
+    const clean = String(text).replace(/\s+/g, " ").trim().slice(0, 260);
+    if (clean.length < 2) return;
+    const arr = (state.highlightsByCard[bid] ||= []);
+    const exists = arr.find((h) => h.text.toLowerCase() === clean.toLowerCase() && h.kind === kind);
+    if (!exists) {
+      arr.unshift({ text: clean, kind, blockIndex, replyId, createdAt: Date.now() });
+      state.highlightsByCard[bid] = arr.slice(0, 24);
+      persistHighlights();
+    }
+  }
+
+  function applyReaderHighlights(hostEl, card, replies) {
+    if (!hostEl || !card) return;
+    const bid = card.baseId || card.id;
+    const marks = [];
+    if (state.pulseTargetPassage && state.pulseTargetPassage.baseId === bid && state.pulseTargetPassage.passage) {
+      marks.push({
+        text: state.pulseTargetPassage.passage,
+        kind: "target-pulse",
+        replyId: null,
+        blockIndex: null,
+        title: "Verlinkte Textstelle",
+      });
+    }
+    for (const r of replies || []) {
+      const p = r.replyTo && r.replyTo.passage ? String(r.replyTo.passage).trim() : "";
+      if (p.length >= 2) {
+        marks.push({
+          text: p,
+          kind: "reply",
+          replyId: r.id,
+          blockIndex: r.replyTo.blockIndex,
+          title: `Antwort-Post von ${r.author} — klicken zum Springen`,
+        });
+      }
+    }
+    for (const h of state.highlightsByCard[bid] || []) {
+      if (!h.text || h.text.length < 2) continue;
+      if (marks.some((m) => m.text.toLowerCase() === h.text.toLowerCase())) continue;
+      marks.push({
+        text: h.text,
+        kind: h.kind || "clip",
+        replyId: h.replyId || null,
+        blockIndex: h.blockIndex,
+        title: h.kind === "reply" ? "Beantwortete Stelle" : "Geclippte Textstelle",
+      });
+    }
+    if (!marks.length) return;
+
+    for (const m of marks) {
+      const needleLower = m.text.toLowerCase();
+      const scopeSel =
+        typeof m.blockIndex === "number"
+          ? `.cm-passage-wrap[data-passage-bi="${m.blockIndex}"] .cm-text, .cm-passage-wrap[data-passage-bi="${m.blockIndex}"] .rq, .cm-passage-wrap[data-passage-bi="${m.blockIndex}"] .cm-code`
+          : ".cm-passage-wrap .cm-text, .cm-passage-wrap .rq, .cm-passage-wrap .cm-code, .cm-title";
+      const containers = Array.from(hostEl.querySelectorAll(scopeSel));
+      let matched = false;
+      for (const box of containers) {
+        if (matched) break;
+        const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT, {
+          acceptNode(node) {
+            if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+            if (node.parentElement && node.parentElement.closest("mark.cm-hl-mark, .rq-cite")) return NodeFilter.FILTER_REJECT;
+            return NodeFilter.FILTER_ACCEPT;
+          },
+        });
+        const textNodes = [];
+        let n;
+        while ((n = walker.nextNode())) textNodes.push(n);
+        let fullText = "";
+        const segs = [];
+        for (const tn of textNodes) {
+          const s = fullText.length;
+          fullText += tn.nodeValue;
+          segs.push({ tn, start: s, end: fullText.length });
+        }
+        const matchStart = fullText.toLowerCase().indexOf(needleLower);
+        if (matchStart < 0) continue;
+        const matchEnd = matchStart + m.text.length;
+        // Wrap each overlapping text node slice cleanly (works even across <strong>, <em>, <code> boundaries!)
+        for (const seg of segs) {
+          if (seg.end <= matchStart || seg.start >= matchEnd) continue;
+          const localStart = Math.max(0, matchStart - seg.start);
+          const localEnd = Math.min(seg.tn.nodeValue.length, matchEnd - seg.start);
+          const val = seg.tn.nodeValue;
+          const before = val.slice(0, localStart);
+          const hit = val.slice(localStart, localEnd);
+          const after = val.slice(localEnd);
+          const frag = document.createDocumentFragment();
+          if (before) frag.appendChild(document.createTextNode(before));
+          const markEl = document.createElement("mark");
+          markEl.className = `cm-hl-mark ${m.kind === "target-pulse" ? "is-target-pulse" : m.kind === "reply" ? "is-reply" : "is-clip"}`;
+          markEl.textContent = hit;
+          markEl.title = m.title;
+          if (m.replyId) markEl.dataset.hlReplyId = m.replyId;
+          frag.appendChild(markEl);
+          if (after) frag.appendChild(document.createTextNode(after));
+          seg.tn.parentNode.replaceChild(frag, seg.tn);
+        }
+        matched = true;
+      }
+    }
+  }
+
+  function activeReaderCard() {
+    if (state.modal && state.modal.mode === "read" && state.modal.card) return state.modal.card;
+    if (state.unfoldedCard && state.unfoldedCard.card) return state.unfoldedCard.card;
+    return null;
+  }
+
+  function getActiveReaderHost() {
+    if (state.modal && state.modal.mode === "read") return $("#card-modal");
+    if (state.unfoldedCard) return $("#grid-tiles .tile.is-unfolded");
+    return null;
+  }
+
+  function refreshActiveReader() {
+    if (state.modal && state.modal.mode === "read") renderCardModal();
+    if (state.unfoldedCard) renderGrid();
+  }
+
+  function inspectReaderSelection() {
+    const readerCard = activeReaderCard();
+    const hostEl = getActiveReaderHost();
+    if (!readerCard || !hostEl) {
+      hideSelectionPopover();
+      return;
+    }
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      hideSelectionPopover();
+      return;
+    }
+    const raw = sel.toString().replace(/\s+/g, " ").trim();
+    if (raw.length < 2) {
+      hideSelectionPopover();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const toEl = (node) => (node && node.nodeType === 1 ? node : node && node.parentElement);
+    const startEl = toEl(range.startContainer);
+    const endEl = toEl(range.endContainer);
+    if (!startEl || !endEl || !hostEl.contains(startEl) || !hostEl.contains(endEl)) {
+      hideSelectionPopover();
+      return;
+    }
+    const forbidden = ".cm-passage-composer, .cm-reply-post-card, button, input, textarea, .cm-foot, .cm-head, .cm-reader-bar";
+    if (startEl.closest(forbidden) || endEl.closest(forbidden)) {
+      hideSelectionPopover();
+      return;
+    }
+    const readable = ".cm-text, .rq, .cm-code, .cm-formula, .cm-title";
+    if (!startEl.closest(readable) || !endEl.closest(readable)) {
+      hideSelectionPopover();
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    if (!rect || (rect.width < 2 && rect.height < 2)) {
+      hideSelectionPopover();
+      return;
+    }
+    const wrap = startEl.closest("[data-passage-bi]") || endEl.closest("[data-passage-bi]");
+    const blockIndex = wrap ? Number(wrap.dataset.passageBi) : 0;
+    const text = raw.slice(0, 280);
+    const pop = $("#sel-popover");
+    if (!pop) return;
+
+    pop.classList.remove("hidden", "is-below");
+    const pw = pop.offsetWidth || 236;
+    const ph = pop.offsetHeight || 36;
+    let top = rect.top - ph - 10;
+    let below = false;
+    if (top < 12) {
+      top = rect.bottom + 10;
+      below = true;
+    }
+    const left = clamp(rect.left + rect.width / 2 - pw / 2, 10, Math.max(10, window.innerWidth - pw - 10));
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+    pop.classList.toggle("is-below", below);
+
+    state.modalSelection = {
+      text,
+      blockIndex,
+      cardId: readerCard.baseId || readerCard.id,
+    };
+  }
+
+  function clipSelectedTextToCollage(card, selText, blockIndex = 0) {
+    return sendSelectedTextToForge(card, selText, blockIndex);
+  }
+
+  function sendSelectedTextToForge(card, selText, blockIndex = 0) {
+    if (!card || !selText) return;
+    const clean = String(selText).replace(/\s+/g, " ").trim().slice(0, 260);
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    addBacklinkToForgeDoc({ card: base, passage: clean, scope: "passage" });
+    recordCardHighlight(base, clean, "clip", blockIndex);
+    updateGalleryBadge();
+    updateTraceBadge();
+    refreshActiveReader();
+    if (state.traceDrawerOpen) renderTraceDrawer();
+    const n = activeForgeStagedCount();
+    toast(
+      state.inlineForgeOpen || state.galleryDrawerOpen
+        ? `Clip direkt in offene Forge übernommen (${n})!`
+        : `Als Clip in Forge-Entwurf gelegt (${n}) — oben „Forge“ öffnen`
+    );
+  }
+
+  function closeUnfoldedCard(animate = true) {
+    if (!state.unfoldedCard) return;
+    hideSelectionPopover();
+    state.modalReplyBlockIdx = null;
+    state.modalReplyCustomPassage = null;
+    state.unfoldedCard = null;
+    ENG.stopAudio(true);
+    renderGrid(null, { animateLabyrinth: animate });
+    if (state.inlineForgeOpen && state.floorZ === 0) {
+      state.target.x = 0;
+      state.target.y = 0;
+      state.targetZoom = 1.0;
+      state.vel.x = state.vel.y = 0;
+    }
+  }
+
+  function closeCardModal() {
+    hideSelectionPopover();
+    state.modalReplyBlockIdx = null;
+    state.modalReplyCustomPassage = null;
+    state.modal = null;
+    ENG.stopAudio(true);
+    $("#card-modal-backdrop").classList.add("hidden");
+  }
+
+  function buildBlocksFallback(card) {
+    if (Array.isArray(card.blocks) && card.blocks.length) return JSON.parse(JSON.stringify(card.blocks));
+    const list = [{ type: "text", text: card.body || "" }];
+    if (card.artifact) list.push({ type: "quote", text: card.artifact, cite: card.author || card.cluster });
+    return list;
+  }
+
+  async function hydrateBlobsForBlocks(blocks) {
+    let changed = false;
+    for (const b of blocks || []) {
+      if (b.blobCid && !state.blobUrls[b.blobCid]) {
+        const url = await ENG.getBlobUrl(b.blobCid);
+        if (url) {
+          state.blobUrls[b.blobCid] = url;
+          changed = true;
+        }
+      }
+      for (const im of b.items || []) {
+        if (im.blobCid && !state.blobUrls[im.blobCid]) {
+          const url = await ENG.getBlobUrl(im.blobCid);
+          if (url) {
+            state.blobUrls[im.blobCid] = url;
+            changed = true;
+          }
+        }
+      }
+    }
+    return changed;
+  }
+
+  function openCardReader(tile) {
+    hideSelectionPopover();
+    const keepForgeOpen = !!(state.inlineForgeOpen && state.floorZ === 0);
+    if (!keepForgeOpen) {
+      state.inlineForgeOpen = false;
+      state.inlineForgeCadOpen = false;
+    }
+    state.modalReplyBlockIdx = null;
+    state.modalReplyCustomPassage = null;
+    if (state.modal) {
+      state.modal = null;
+      $("#card-modal-backdrop").classList.add("hidden");
+    }
+    recordVisit(tile);
+    const base = DATA.cards.find((c) => c.id === tile.baseId) || tile;
+    const merged = {
+      ...base,
+      ...tile,
+      id: base.id || tile.baseId,
+      blocks: buildBlocksFallback(tile.blocks ? tile : base),
+      isUserLocal: !!(base.isUserLocal || tile.isUserLocal),
+      visibility: base.visibility || tile.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
+      provenance: tile.provenance || base.provenance || null,
+      archiveUrl: tile.archiveUrl || base.archiveUrl || null,
+    };
+    // Unfold IN-PLACE — or, while Forge is open, magnetically dock directly beside (or under) the Forge!
+    const dockSide = keepForgeOpen ? (tile.gx < 0 ? "left" : "right") : null;
+    state.unfoldedCard = { baseId: merged.id, uid: tile.uid, card: merged, dockSide };
+    renderGrid(null, { animateLabyrinth: true });
+    if (keepForgeOpen) {
+      const dock = forgeDockLayout(state.unfoldedCard.dockSide || "right");
+      state.target.x = dock.camX;
+      state.target.y = dock.camY;
+      state.targetZoom = 1.0;
+      state.vel.x = state.vel.y = 0;
+    } else {
+      const landed = state.currentTiles.find((t) => t.isUnfolded);
+      if (landed) {
+        state.target.x = landed.wx;
+        state.target.y = landed.wy;
+        state.targetZoom = 1.0;
+        state.vel.x = state.vel.y = 0;
+      }
+    }
+    hydrateBlobsForBlocks(merged.blocks).then((ch) => { if (ch && state.unfoldedCard) renderGrid(); });
+  }
+
+  function forkCardToForge(card) {
+    if (!card) return;
+    const base = DATA.cards.find((c) => c.id === (card.baseId || card.id)) || card;
+    const origVis = base.visibility || (base.pool === "freunde" ? "e2ee" : "public");
+    const origCid = base.cid || makeCid(base.id + base.title);
+    const srcBlocks = buildBlocksFallback(base);
+    const bricks = srcBlocks.map((b) => {
+      if (b.type === "audio") return { ...b, originBaseId: base.id, originAuthor: base.author, originCid: origCid };
+      if (b.type === "image") return { type: "gallery", layout: "strip", items: [{ imageUrl: b.imageUrl || null, blobCid: b.blobCid || null, svgScene: b.svgScene || "sketch", caption: b.caption || base.title }] };
+      if (b.type === "quote") return { type: "quote", text: b.text, originBaseId: base.id, originAuthor: b.cite || base.author, originCid: origCid, originColor: base.color };
+      if (b.type === "code") return { type: "code", lang: b.lang || "text", code: b.code || "" };
+      if (b.type === "formula") return { type: "code", lang: "tex", code: `${b.tex}${b.note ? `\n// ${b.note}` : ""}` };
+      return { type: "text", heading: "", text: b.text || "" };
+    });
+    if (!bricks.length) bricks.push({ type: "text", heading: "", text: base.body || "" });
+
+    const nd = {
+      id: `forge-fork-${Date.now().toString(36)}`,
+      title: base.title || "Fork",
+      subtitle: `Fork von ${base.author} — eigene Ergänzungen, Tags & Perspektive.`,
+      tags: [...(base.tags || [])],
+      visibility: "local",
+      style: base.cardStyle ? normalizeCardStyle(base.cardStyle) : { ...BASE_CLEAN_STYLE, accent: base.color || "#368470" },
+      seeding: true,
+      seedCount: 1,
+      forkedFrom: {
+        baseId: base.id,
+        cid: origCid,
+        author: base.author,
+        title: base.title,
+        color: base.color || "#368470",
+        cluster: base.cluster || "Original",
+      },
+      bricks,
+      citations: [
+        {
+          baseId: base.id,
+          cid: origCid,
+          author: base.author,
+          title: base.title,
+          cluster: base.cluster || "Original",
+          color: base.color || "#368470",
+          url: base.archiveUrl || "",
+          note: "Original-Karte (unveränderte Quelle dieses Forks)",
+          visibility: origVis,
+        },
+      ],
+      updatedAt: Date.now(),
+    };
+    state.forgeDocs.unshift(nd);
+    state.activeForgeId = nd.id;
+    state.forgeCadOpen = false;
+    state.openBlockCadIdx = null;
+    persistActiveForgeDoc();
+    closeCardModal();
+    setGalleryDrawerOpen(true);
+    toast(`Fork von „${shortLabel(base.author, 20)}“ in Forge angelegt — Original bleibt unberührt!`);
+  }
+
+  function openCardEditor(existingCard = null) {
+    hideSelectionPopover();
+    state.modalReplyBlockIdx = null;
+    state.modalReplyCustomPassage = null;
+    const sp = activeSpace();
+    const isNew = !existingCard;
+    const isFork = !!(existingCard && !existingCard.isUserLocal);
+    const baseOrig = existingCard ? DATA.cards.find((c) => c.id === (existingCard.baseId || existingCard.id)) || existingCard : null;
+    const origVis = baseOrig ? baseOrig.visibility || (baseOrig.pool === "freunde" ? "e2ee" : "public") : "public";
+    const origCid = baseOrig ? baseOrig.cid || makeCid(baseOrig.id + baseOrig.title) : null;
+    const forkProv = isFork
+      ? [
+          ...(existingCard.provenance ? JSON.parse(JSON.stringify(existingCard.provenance)) : []),
+          {
+            originBaseId: baseOrig.id,
+            originCid: origCid,
+            originAuthor: baseOrig.author,
+            originCluster: baseOrig.cluster,
+            originColor: baseOrig.color,
+            originTitle: baseOrig.title,
+            originVisibility: origVis,
+            sliceMode: "fork",
+            sliceText: `Fork-Basis: „${shortLabel(baseOrig.title, 48)}“ (${baseOrig.author})`,
+          },
+        ]
+      : existingCard && existingCard.provenance
+      ? JSON.parse(JSON.stringify(existingCard.provenance))
+      : null;
+
+    const draft = existingCard
+      ? {
+          id: existingCard.isUserLocal ? existingCard.id : `fork-${Date.now().toString(36)}`,
+          cid: existingCard.cid || makeCid(existingCard.title),
+          pool: existingCard.pool || (sp.sources && sp.sources[0]) || "werkstatt",
+          cluster: existingCard.cluster || sp.name,
+          title: existingCard.title || "",
+          tagsText: (existingCard.tags || []).map((t) => `#${t}`).join(" "),
+          visibility: existingCard.isUserLocal ? existingCard.visibility || "local" : "local",
+          color: existingCard.color || sp.color,
+          cardStyle: existingCard.cardStyle ? normalizeCardStyle(existingCard.cardStyle) : null,
+          stripStyleForPublic: !!existingCard.stripStyleForPublic,
+          isCollage: !!existingCard.isCollage || isFork,
+          forkedFrom: isFork
+            ? { baseId: baseOrig.id, cid: origCid, author: baseOrig.author, title: baseOrig.title, color: baseOrig.color, cluster: baseOrig.cluster }
+            : existingCard.forkedFrom || null,
+          provenance: forkProv,
+          blocks: buildBlocksFallback(existingCard),
+          isUserLocal: true,
+        }
+      : {
+          id: `usr-${Date.now().toString(36)}`,
+          cid: null,
+          pool: (sp.sources && sp.sources[0]) || "werkstatt",
+          cluster: sp.name,
+          title: "",
+          tagsText: Object.keys(flattenedTags(sp)).slice(0, 2).map((t) => `#${t}`).join(" ") || "#notiz",
+          visibility: "local", // Always starts strictly local on device!
+          color: sp.color,
+          cardStyle: null,
+          isCollage: false,
+          forkedFrom: null,
+          provenance: null,
+          blocks: [{ type: "text", text: "" }],
+          isUserLocal: true,
+        };
+    state.modal = { mode: "edit", card: existingCard, draft, isNew: isNew || !existingCard.isUserLocal };
+    $("#card-modal-backdrop").classList.remove("hidden");
+    renderCardModal();
+    hydrateBlobsForBlocks(draft.blocks).then((ch) => { if (ch && state.modal) renderCardModal(); });
+  }
+
+  function parseTagInput(raw) {
+    return Array.from(
+      new Set(
+        String(raw || "")
+          .split(/[\s,;]+/)
+          .map((x) => x.trim().toLowerCase().replace(/^#/, ""))
+          .filter(Boolean)
+      )
+    ).slice(0, 6);
+  }
+
+  function buildReaderInnerHtml(c, sp, tw, isUnfolded = false) {
+    const ring = buildTileRing(c, tw);
+    const guard = ENG.checkPublicAllowed(c.provenance, DATA.cards);
+    const baseCardId = c.baseId || c.id;
+    const cardReplies = DATA.cards.filter((x) => x.replyTo && x.replyTo.baseId === baseCardId);
+    const origVisForReply = c.visibility || (c.pool === "freunde" ? "e2ee" : "public");
+    const replyPubAllowed = origVisForReply !== "e2ee" && origVisForReply !== "local";
+    const curModalVis = state.modalReplyVis === "public" && !replyPubAllowed ? "e2ee" : state.modalReplyVis;
+
+    const blocksHtml = (c.blocks || [])
+      .map((b, bi) => {
+        let blkInner = "";
+        if (b.type === "text") blkInner = `<div class="cm-text">${ENG.renderRichText(b.text)}</div>`;
+        else if (b.type === "word-link") {
+          const sc = b.linkScope === "post" || !b.originPassage ? "post" : "passage";
+          const tip = sc === "passage" && b.originPassage ? `Springt zur Stelle „${shortLabel(b.originPassage, 70)}“ (${b.originAuthor || ""})` : `Springt zum Post „${b.originTitle || b.originAuthor || ""}“`;
+          blkInner = `
+            <div class="cm-word-link-row">
+              <button type="button" class="cm-word-link" data-jump-target="${esc(b.originBaseId || "")}" data-jump-passage="${esc(b.originPassage || "")}" data-jump-scope="${sc}" title="${esc(tip)}">↗ ${esc(b.linkLabel || b.originPassage || "Verweis")}</button>
+              ${b.originAuthor ? `<span class="mono sm muted">${esc(b.originAuthor)} · ${sc === "passage" ? "Stelle" : "Post"}</span>` : ""}
+            </div>`;
+        } else if (b.type === "linked-photo") {
+          const url = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
+          const visual = url
+            ? `<img src="${esc(url)}" alt="${esc(b.caption || b.originTitle || c.title)}" onerror="this.style.display='none'" />`
+            : ENG.renderBuiltInScene(b.svgScene || "canvas");
+          const hasTarget = !!b.originBaseId;
+          const sc = b.linkScope === "post" || !b.originPassage ? "post" : "passage";
+          const jumpAttrs = hasTarget
+            ? `data-jump-target="${esc(b.originBaseId)}" data-jump-passage="${esc(b.originPassage || "")}" data-jump-scope="${sc}" title="Klick aufs Bild → springt zu ${sc === "passage" && b.originPassage ? `„${shortLabel(b.originPassage, 60)}“` : b.originTitle || b.originAuthor}"`
+            : "";
+          blkInner = `
+            <figure class="cm-linked-photo" ${jumpAttrs}>
+              ${visual}
+              ${b.caption || hasTarget ? `<figcaption class="cm-linked-photo-cap"><span>${esc(b.caption || (b.originPassage ? `„${shortLabel(b.originPassage, 56)}“` : b.originTitle || ""))}</span>${hasTarget ? `<span class="cm-portal-badge">↗ ${sc === "passage" ? "Zur Stelle" : "Zum Post"}</span>` : ""}</figcaption>` : ""}
+            </figure>`;
+        } else if (b.type === "quote") {
+          const hasTarget = !!b.originBaseId;
+          const sc = b.linkScope === "post" || !b.originPassage ? "post" : "passage";
+          blkInner = `<blockquote class="rq">${esc(b.text)}${b.cite ? `<span class="rq-cite">— ${esc(b.cite)}</span>` : ""}${hasTarget ? `<div class="cm-quote-jump-bar"><span class="mono sm muted">${sc === "passage" ? "Markierte Stelle" : "Verlinkter Post"}</span><button type="button" class="cm-fmt-btn" data-jump-target="${esc(b.originBaseId)}" data-jump-passage="${esc(b.originPassage || b.text || "")}" data-jump-scope="${sc}">↗ ${sc === "passage" ? "Zur Stelle" : "Zum Post"}</button></div>` : ""}</blockquote>`;
+        } else if (b.type === "code") {
+          blkInner = `<pre class="cm-code"><code>${esc(b.code)}</code></pre>`;
+        } else if (b.type === "formula") {
+          blkInner = `<div class="cm-formula"><div class="cm-formula-tex">${esc(b.tex)}</div>${b.note ? `<div class="cm-formula-note">${esc(b.note)}</div>` : ""}</div>`;
+        } else if (b.type === "audio") {
+          const playKey = `modal::${c.id}::${bi}`;
+          const playing = ENG.isAudioPlaying(playKey);
+          const dur = Math.max(1, Number(b.durationSec || 60));
+          const sSec = clamp(Number(b.startSec || 0), 0, dur - 1);
+          const eSec = clamp(Number(b.endSec || dur), sSec + 1, dur);
+          const peaks = b.peaks || ENG.syntheticPeaks(c.id + b.label, 44);
+          blkInner = `
+            <div class="cm-audio-box" data-audio-bi="${bi}">
+              <div class="cm-audio-top">
+                <div>
+                  <strong style="font-size:13px;">${esc(b.label || "Audio-Spur")}</strong>
+                  <div class="mono sm muted">${ENG.fmtTime(sSec)} – ${ENG.fmtTime(eSec)} (Gesamt ${ENG.fmtTime(dur)})</div>
+                </div>
+                <div style="display:flex;gap:5px;">
+                  <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-modal-play="${bi}">${playing ? "Stop" : "Play Ausschnitt"}</button>
+                  <button type="button" class="btn sm" data-clip-audio="${bi}" title="Exakt diesen Zeit-Ausschnitt als Provenienz-Clip fürs Arbeits-Tablett (Forge &amp; Collage) mitnehmen">+ Audio-Clip</button>
+                </div>
+              </div>
+              <div class="cm-audio-bars" id="cm-wf-${bi}">${ENG.renderWaveformBars(peaks, dur, sSec, eSec)}</div>
+              <div class="cm-slice-row">
+                <span>Start ${ENG.fmtTime(sSec)}</span>
+                <input type="range" min="0" max="${dur - 1}" step="1" value="${sSec}" data-slice-start="${bi}" />
+                <span>Ende ${ENG.fmtTime(eSec)}</span>
+                <input type="range" min="1" max="${dur}" step="1" value="${eSec}" data-slice-end="${bi}" />
+              </div>
+            </div>`;
+        } else if (b.type === "image") {
+          const url = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
+          const visual = url
+            ? `<img src="${esc(url)}" alt="${esc(b.caption || c.title)}" onerror="this.style.display='none'" />`
+            : ENG.renderBuiltInScene(b.svgScene || "canal");
+          blkInner = `<div class="cm-img-box">${visual}${b.caption ? `<div class="cm-img-cap">${esc(b.caption)}</div>` : ""}</div>`;
+        }
+        if (!blkInner) return "";
+
+        const hereReplies = cardReplies.filter((r) => r.replyTo.blockIndex === bi || (bi === 0 && r.replyTo.blockIndex == null));
+        const repliesHtml = hereReplies
+          .map(
+            (r) => `
+          <div class="cm-reply-post-card" data-reply-card-id="${esc(r.id)}">
+            <div class="cm-reply-post-head">
+              <span><strong>${esc(r.author)}</strong> · Antwort-Post (${esc(ENG.visibilityShort(r.visibility))})</span>
+              <button type="button" class="cm-fmt-btn" data-cm-fly-reply="${esc(r.id)}">Auf Brett zeigen</button>
+            </div>
+            ${r.replyTo && r.replyTo.passage ? `<div class="cm-reply-quote">zu „${esc(shortLabel(r.replyTo.passage, 110))}“</div>` : ""}
+            <div class="cm-reply-post-body">${esc(r.body)}</div>
+          </div>`
+          )
+          .join("");
+
+        const isReplyingHere = state.modalReplyBlockIdx === bi;
+        const customQuoteHtml =
+          isReplyingHere && state.modalReplyCustomPassage
+            ? `<div class="cm-sel-quote-preview"><span>Markierte Stelle: „${esc(shortLabel(state.modalReplyCustomPassage, 150))}“</span><button type="button" class="ts-del" data-reply-clear-passage="1" title="Auf ganzen Block zurücksetzen">×</button></div>`
+            : "";
+        const composerHtml = isReplyingHere
+          ? `
+          <div class="cm-passage-composer">
+            <div class="rd-row-between">
+              <span class="mono sm muted">${state.modalReplyCustomPassage ? "Antwort-Post direkt auf deine markierte Textstelle" : "Antwort-Post genau auf diese Passage (erscheint hier &amp; als Post auf dem Brett)"}</span>
+              <button type="button" class="ts-del" data-reply-cancel="1">×</button>
+            </div>
+            ${customQuoteHtml}
+            <textarea id="cm-reply-text" class="cm-textarea" rows="2" placeholder="Deine Perspektive, Gegen-Argument oder Ergänzung zu dieser Stelle…"></textarea>
+            <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
+              <div class="seg-switch" role="group">
+                <button type="button" class="seg-btn ${curModalVis === "local" ? "active" : ""}" data-mrep-vis="local">Lokal</button>
+                <button type="button" class="seg-btn ${curModalVis === "e2ee" ? "active" : ""}" data-mrep-vis="e2ee">E2EE</button>
+                <button type="button" class="seg-btn ${curModalVis === "public" ? "active" : ""}" data-mrep-vis="public" ${replyPubAllowed ? "" : "disabled"}>Öffentlich</button>
+              </div>
+              <div style="display:flex;gap:5px;">
+                <button type="button" class="btn sm" data-reply-forge="${bi}">In Forge ausbauen</button>
+                <button type="button" class="btn primary sm" data-reply-submit="${bi}">Als Antwort-Post senden</button>
+              </div>
+            </div>
+          </div>`
+          : "";
+
+        return `
+        <div class="cm-passage-wrap" data-passage-bi="${bi}">
+          ${blkInner}
+          ${repliesHtml}
+          <div class="cm-passage-act-row">
+            <button type="button" class="cm-reply-trigger ${isReplyingHere ? "active" : ""}" data-reply-block="${bi}">Antworten${hereReplies.length ? ` (${hereReplies.length})` : ""}</button>
+            <button type="button" class="cm-reply-trigger" data-forge-block="${bi}" title="Diese Passage als Provenienz-Clip direkt in deinen Forge-Entwurf legen">+ Clip</button>
+          </div>
+          ${composerHtml}
+        </div>`;
+      })
+      .join("");
+
+    const outLinks = getCardOutgoingLinks(c);
+    const baseKey = c.baseId || c.id;
+    const outLinksHtml = outLinks.length
+      ? `<div class="cm-outlinks">
+          <div class="cm-outlinks-head">
+            <span class="mono sm" style="font-weight:700;">Externe Quellen (Self-Healing Links)</span>
+            <span class="mono sm muted">Original bleibt erhalten · Community-Mirrors möglich</span>
+          </div>
+          ${outLinks
+            .map((lnk) => {
+              const repairs = getLinkRepairsFor(baseKey, lnk.id);
+              const accepted = repairs.find((r) => r.accepted);
+              const pending = repairs.filter((r) => !r.accepted);
+              const isFormOpen = state.repairFormLinkId === `${baseKey}::${lnk.id}`;
+              const effectiveUrl = accepted ? accepted.newUrl : lnk.url;
+              const isBroken = lnk.status === "broken" && !accepted;
+              return `
+              <div class="cm-outlink-row ${isBroken ? "is-broken" : accepted ? "is-healed" : ""}">
+                <div class="cm-outlink-top">
+                  <div style="min-width:0;">
+                    <div class="cm-outlink-lbl">
+                      <span>${esc(lnk.label || "Externe Quelle")}</span>
+                      ${
+                        accepted
+                          ? `<span class="t-trace-chip is-friend-deg">Repariert von ${esc(accepted.by)} ✓</span>`
+                          : isBroken
+                          ? `<span class="t-trace-chip is-broken-chip">Defekt · ${esc(lnk.brokenReason || "404")}</span>`
+                          : `<span class="t-trace-chip">Aktiv</span>`
+                      }
+                    </div>
+                    <a href="${esc(effectiveUrl)}" target="_blank" rel="noopener noreferrer" class="cm-outlink-url mono sm">↗ ${esc(effectiveUrl)}</a>
+                    ${accepted ? `<div class="mono sm muted" style="font-size:10px;text-decoration:line-through;opacity:0.7;">Original: ${esc(lnk.url)}</div>` : ""}
+                  </div>
+                  <div class="cm-outlink-acts">
+                    ${lnk.archiveFallback ? `<a href="${esc(lnk.archiveFallback)}" target="_blank" rel="noopener noreferrer" class="cm-fmt-btn" title="Im Internet Archive (Wayback Machine) suchen">Wayback ↗</a>` : ""}
+                    <button type="button" class="cm-fmt-btn ${isBroken ? "is-active" : ""}" data-toggle-repair-link="${esc(baseKey)}::${esc(lnk.id)}">${isFormOpen ? "Abbrechen" : isBroken ? "Link reparieren" : "Mirror vorschlagen"}</button>
+                  </div>
+                </div>
+                ${
+                  pending.length
+                    ? `<div class="cm-repair-list">${pending
+                        .map(
+                          (rep) => `
+                        <div class="cm-repair-item">
+                          <div style="min-width:0;">
+                            <div class="mono sm"><strong>${esc(rep.by)}</strong> schlägt Ersatz-Link vor: <a href="${esc(rep.newUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">↗ ${esc(shortLabel(rep.newUrl, 48))}</a></div>
+                            ${rep.note ? `<div class="muted sm" style="font-size:11px;margin-top:2px;">„${esc(rep.note)}“</div>` : ""}
+                          </div>
+                          <div style="display:flex;gap:4px;flex-shrink:0;">
+                            <button type="button" class="btn primary sm" data-accept-repair="${esc(baseKey)}::${esc(rep.id)}">Übernehmen</button>
+                            <button type="button" class="btn sm" data-connect-repair="${esc(baseKey)}::${esc(rep.id)}">${rep.connected ? "Verknüpft ✓" : "Austauschen"}</button>
+                          </div>
+                        </div>`
+                        )
+                        .join("")}</div>`
+                    : ""
+                }
+                ${
+                  isFormOpen
+                    ? `<div class="cm-repair-form">
+                        <input type="url" id="cm-repair-url-inp" placeholder="Neuer funktionierender Link (https://…)" />
+                        <input type="text" id="cm-repair-note-inp" placeholder="Kurze Notiz für den Autor (z. B. umgezogen, neues Update seit 2016…)" />
+                        <div style="display:flex;justify-content:flex-end;gap:5px;">
+                          <button type="button" class="btn primary sm" data-submit-repair="${esc(baseKey)}::${esc(lnk.id)}">Reparatur einreichen</button>
+                        </div>
+                      </div>`
+                    : ""
+                }
+              </div>`;
+            })
+            .join("")}
+        </div>`
+      : "";
+
+    const provHtml =
+      c.provenance && c.provenance.length
+        ? `<details class="cm-sources-details">
+            <summary>Quellen &amp; Verweise (${c.provenance.length})</summary>
+            <div class="cm-sources-list">${c.provenance
+              .map((p) => {
+                const sc = p.linkScope === "post" || !p.originPassage ? "post" : "passage";
+                return `
+                <div class="cm-src-row" style="--sc:${esc(p.originColor || c.color)}">
+                  <div class="cm-src-main">
+                    <span class="cm-src-txt">${esc(p.sliceText || p.originTitle || "Quelle")}</span>
+                    <span class="cm-src-meta">← ${esc(p.originAuthor || "")}${p.originCid ? ` · ${esc(p.originCid)}` : ""}</span>
+                  </div>
+                  ${p.originBaseId ? `<button type="button" class="cm-fmt-btn" data-jump-target="${esc(p.originBaseId)}" data-jump-passage="${esc(p.originPassage || "")}" data-jump-scope="${sc}">↗ ${sc === "passage" ? "Stelle" : "Post"}</button>` : ""}
+                </div>`;
+              })
+              .join("")}</div>
+          </details>`
+        : "";
+
+    const visBarHtml = c.isUserLocal
+      ? `<div class="rd-section">
+          <div class="rd-row-between">
+            <span class="rd-lbl">Sichtbarkeit (lokal gespeichert)</span>
+            <div class="seg-switch" id="cm-read-vis" role="group">
+              <button type="button" class="seg-btn ${c.visibility === "local" ? "active" : ""}" data-read-vis="local">Lokal</button>
+              <button type="button" class="seg-btn ${c.visibility === "e2ee" ? "active" : ""}" data-read-vis="e2ee">E2EE</button>
+              <button type="button" class="seg-btn ${c.visibility === "public" ? "active" : ""}" data-read-vis="public" ${guard.allowed ? "" : "disabled"}>Öffentlich erlaubt</button>
+            </div>
+          </div>
+          ${c.cardStyle ? `
+          <div class="rd-row-between" style="margin-top:6px;">
+            <span class="rd-lbl">Karten-Stil bei „Öffentlich“</span>
+            <div class="seg-switch" role="group">
+              <button type="button" class="seg-btn ${!c.stripStyleForPublic ? "active" : ""}" data-read-strip-style="0">Mit Stil</button>
+              <button type="button" class="seg-btn ${c.stripStyleForPublic ? "active" : ""}" data-read-strip-style="1">Neutral (Stil privat)</button>
+            </div>
+          </div>
+          ${c.visibility === "public" && c.stripStyleForPublic ? `<div class="muted sm" style="margin-top:4px;font-size:11px;">Öffentlich wird nur neutraler Inhalt gezeigt — dein Design${c.cardStyle.bgImageBlobCid ? " &amp; privates Hintergrundfoto" : ""} bleiben lokal/E2EE.</div>` : ""}` : ""}
+          ${!guard.allowed ? `<div class="vis-guard-note">Öffentlich gesperrt: enthält privaten Schnipsel (${esc(guard.blockedBy.join(", "))}).</div>` : ""}
+        </div>`
+      : "";
+
+    const stagedCnt = activeForgeStagedCount();
+    const bodyContent = `
+      <h2 class="cm-title">${esc(c.title)}</h2>
+      <div class="cm-reader-bar">
+        <span class="cm-reader-bar-hint">Text markieren → <strong>Antworten</strong> oder <strong>+ Clip</strong></span>
+        <div class="cm-reader-bar-acts">
+          <button type="button" class="cm-clips-pill ${stagedCnt ? "has-clips" : ""}" id="btn-cm-open-forge-draft" title="Alle geclippten Stellen direkt in deiner Forge bearbeiten">Forge-Entwurf (${stagedCnt})</button>
+          <button type="button" class="btn sm" id="btn-cm-quick-comment" title="Direkt einen Kommentar / Antwort-Post schreiben">+ Kommentar${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
+        </div>
+      </div>
+      <div class="cm-blocks">${blocksHtml}</div>
+      ${outLinksHtml}
+      ${provHtml}
+      ${visBarHtml}`;
+
+    return `
+      <div class="cm-head">
+        <div class="cm-who">
+          <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">${esc(c.initials || "DU")}</span></span>
+          <div>
+            <div class="t-author">${esc(c.author)}</div>
+            <div class="t-meta">${esc(c.cluster)} · ${esc(c.cid || makeCid(c.title))} · ${esc(ENG.visibilityLabel(c.visibility))}</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+          ${c.isForgeDoc && c.forgeDocId ? `<button type="button" class="btn primary sm" id="btn-cm-open-forge" title="Vollständiges gestaltetes Forge-Dokument inkl. Zine/CAD-Stil ansehen">Im vollen Stil öffnen</button>` : ""}
+          ${effectiveCardStyle(c) ? `<button type="button" class="btn sm" id="btn-cm-clone-style" title="Farben, Textur, Rahmen &amp; Stempel dieser Karte in deine Forge übernehmen">Stil übernehmen</button>` : ""}
+          ${!c.isUserLocal ? `<button type="button" class="btn sm" id="btn-cm-fork-forge" title="Als eigenen Fork direkt in der Forge weiterbauen (Original bleibt unverändert)">In Forge forken</button>` : ""}
+          <button type="button" class="btn sm" id="btn-cm-edit">${c.isUserLocal ? "Bearbeiten" : "Fork / Remix"}</button>
+          <button type="button" class="btn ghost icon" id="btn-cm-close" title="${isUnfolded ? "Einklappen (Esc)" : "Schließen (Esc)"}">×</button>
+        </div>
+      </div>
+      ${isUnfolded ? `<div class="uf-scroll">${bodyContent}</div>` : bodyContent}
+      <div class="cm-foot">
+        <div class="t-tags">${(c.tags || []).map((tg) => `<span class="t-tag"><span class="tag-dot" style="--tc:${esc(tagColor(tg))}"></span>#${esc(tg)}</span>`).join("")}</div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;">
+          ${c.archiveUrl ? `<a class="btn ghost sm" href="${esc(c.archiveUrl)}" target="_blank" rel="noopener">Auf archive.org öffnen</a>` : ""}
+          <button type="button" class="btn sm" id="btn-cm-save-gal" title="Dauerhaft merken (Bibliothek + Feed-Album)">${isCardSaved(c) ? "Gemerkt" : "Merken"}</button>
+          <button type="button" class="btn sm" id="btn-cm-extract-feed" title="Feed-Gewichte rund um diese Karte extrahieren &amp; im Delta-Vergleich öffnen">Feed extrahieren</button>
+          ${!c.isUserLocal ? `<button type="button" class="btn sm ${isFollowingCurator(c.author, sp) ? "primary" : ""}" id="btn-cm-follow-curator" title="Cultural Curator abonnieren — zieht Reaktionen &amp; Posts dieser Stimme im Space nach vorn">${isFollowingCurator(c.author, sp) ? "Curator aktiv" : "Curator folgen"}</button>` : ""}
+          <button type="button" class="btn sm" id="btn-cm-playlist" title="Zur aktiven Kiosk-Playlist hinzufügen">${isCardInActivePlaylist(c.baseId || c.id) ? "In Playlist" : "+ Playlist"}</button>
+          <button type="button" class="btn sm" id="btn-cm-pin">${isTilePinned(c, sp) ? "Abpinnen" : "Pinnen"}</button>
+          <button type="button" class="btn sm" id="btn-cm-collect" title="Als Provenienz-Clip fürs Arbeits-Tablett mitnehmen (Forge &amp; Collage)">${isTileCollected(c) ? "Geclippt" : "+ Clip"}</button>
+          <button type="button" class="btn primary sm" id="btn-cm-dive">Reinzoomen</button>
+        </div>
+      </div>`;
+  }
+
+  function renderCardModal() {
+    if (!state.modal) return;
+    const host = $("#card-modal");
+    const sp = activeSpace();
+    const tw = flattenedTags(sp);
+
+    if (state.modal.mode === "read") {
+      const c = state.modal.card;
+      const baseCardId = c.baseId || c.id;
+      const cardReplies = DATA.cards.filter((x) => x.replyTo && x.replyTo.baseId === baseCardId);
+      host.innerHTML = buildReaderInnerHtml(c, sp, tw, false);
+      applyReaderHighlights(host, c, cardReplies);
+      return;
+    }
+
+    // ==================== EDIT / COMPOSE MODE ====================
+    const d = state.modal.draft;
+    const tags = parseTagInput(d.tagsText);
+    const previewRing = buildTileRing({ tags, color: d.color, isCollage: d.isCollage, provenance: d.provenance }, tw);
+    const guard = ENG.checkPublicAllowed(d.provenance, DATA.cards);
+    if (!guard.allowed && d.visibility === "public") d.visibility = "e2ee";
+
+    const edBlocksHtml = d.blocks
+      .map((b, bi) => {
+        const upDis = bi === 0 ? "disabled" : "";
+        const dnDis = bi === d.blocks.length - 1 ? "disabled" : "";
+        let inner = "";
+        if (b.type === "text") {
+          inner = `
+            <div class="cm-fmt-bar">
+              <button type="button" class="cm-fmt-btn" data-fmt="bold" data-bi="${bi}">Fett</button>
+              <button type="button" class="cm-fmt-btn" data-fmt="italic" data-bi="${bi}">Kursiv</button>
+              <button type="button" class="cm-fmt-btn" data-fmt="code" data-bi="${bi}">Code</button>
+              <button type="button" class="cm-fmt-btn" data-fmt="quote" data-bi="${bi}">Zitat</button>
+            </div>
+            <textarea class="cm-textarea" rows="3" data-ed-field="text" data-bi="${bi}" placeholder="Text schreiben (**fett**, *kursiv*, \`code\`, > Zitat)…">${esc(b.text || "")}</textarea>`;
+        } else if (b.type === "quote") {
+          inner = `
+            <textarea class="cm-textarea" rows="2" data-ed-field="text" data-bi="${bi}" placeholder="Zitat-Ausschnitt…">${esc(b.text || "")}</textarea>
+            <input type="text" class="cm-input" data-ed-field="cite" data-bi="${bi}" value="${esc(b.cite || "")}" placeholder="Quelle / Jahr (z. B. music-dsp · 2007)" />`;
+        } else if (b.type === "code") {
+          inner = `
+            <input type="text" class="cm-input" data-ed-field="lang" data-bi="${bi}" value="${esc(b.lang || "rust")}" placeholder="Sprache (rust, c, js…)" />
+            <textarea class="cm-textarea mono" rows="3" data-ed-field="code" data-bi="${bi}" placeholder="Code-Ausschnitt…">${esc(b.code || "")}</textarea>`;
+        } else if (b.type === "formula") {
+          inner = `
+            <input type="text" class="cm-input" data-ed-field="tex" data-bi="${bi}" value="${esc(b.tex || "")}" placeholder="Formel (z. B. y[n] = (g·x[n] + s) / (1 + g))" />
+            <input type="text" class="cm-input" data-ed-field="note" data-bi="${bi}" value="${esc(b.note || "")}" placeholder="Erläuterung / Paper-Referenz" />`;
+        } else if (b.type === "audio") {
+          const dur = Math.max(1, Number(b.durationSec || 60));
+          const sSec = clamp(Number(b.startSec || 0), 0, dur - 1);
+          const eSec = clamp(Number(b.endSec || dur), sSec + 1, dur);
+          inner = `
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <label class="cm-file-label">Lokale Audio-Datei wählen (.wav/.mp3/.ogg)<input type="file" accept="audio/*" data-upload-audio="${bi}" /></label>
+              <span class="mono sm muted">${esc(b.label || "Synth-Demo")} (${ENG.fmtTime(sSec)}–${ENG.fmtTime(eSec)})</span>
+            </div>
+            <div class="cm-slice-row">
+              <span>Start ${ENG.fmtTime(sSec)}</span>
+              <input type="range" min="0" max="${dur - 1}" step="1" value="${sSec}" data-ed-slice-start="${bi}" />
+              <span>Ende ${ENG.fmtTime(eSec)}</span>
+              <input type="range" min="1" max="${dur}" step="1" value="${eSec}" data-ed-slice-end="${bi}" />
+            </div>`;
+        } else if (b.type === "image") {
+          const url = b.blobCid ? state.blobUrls[b.blobCid] : null;
+          inner = `
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+              <label class="cm-file-label">Lokales Bild wählen (PNG/JPG/WebP)<input type="file" accept="image/*" data-upload-image="${bi}" /></label>
+              ${url ? `<span class="mono sm muted">Lokal in IndexedDB (${esc(b.blobCid)})</span>` : `<span class="mono sm muted">Vorschau-Szene aktiv</span>`}
+            </div>
+            <input type="text" class="cm-input" data-ed-field="caption" data-bi="${bi}" value="${esc(b.caption || "")}" placeholder="Bildunterschrift / Kamera-Notiz…" />`;
+        }
+        return `
+          <div class="cm-ed-block">
+            <div class="cm-ed-head">
+              <span class="mono sm muted">${esc(b.type.toUpperCase())}</span>
+              <div style="display:flex;gap:3px;">
+                <button type="button" class="cm-fmt-btn" data-move-blk="-1" data-bi="${bi}" ${upDis}>↑</button>
+                <button type="button" class="cm-fmt-btn" data-move-blk="1" data-bi="${bi}" ${dnDis}>↓</button>
+                <button type="button" class="cm-fmt-btn danger-txt" data-del-blk="${bi}">×</button>
+              </div>
+            </div>
+            ${inner}
+          </div>`;
+      })
+      .join("");
+
+    host.innerHTML = `
+      <div class="cm-head">
+        <div class="cm-who">
+          <span class="t-av" style="--ring:${esc(previewRing.css)}" title="${esc(previewRing.tooltip)}"><span class="t-av-inner">DU</span></span>
+          <div>
+            <div class="t-author">${state.modal.isNew ? "Neue lokale Karte gestalten" : "Lokale Karte bearbeiten"}</div>
+            <div class="t-meta">Wird dauerhaft lokal in IndexedDB gespeichert</div>
+          </div>
+        </div>
+        <button type="button" class="btn ghost icon" id="btn-cm-close">×</button>
+      </div>
+
+      <div class="cm-field">
+        <label for="cm-ed-title">Titel</label>
+        <input type="text" id="cm-ed-title" class="cm-input" value="${esc(d.title)}" placeholder="Überschrift deiner Karte…" />
+      </div>
+
+      <div class="cm-grid-2">
+        <div class="cm-field">
+          <label for="cm-ed-cluster">Cluster / Thema</label>
+          <input type="text" id="cm-ed-cluster" class="cm-input" value="${esc(d.cluster)}" placeholder="z. B. Audio & DSP, BTS, Notizen" />
+        </div>
+        <div class="cm-field">
+          <label for="cm-ed-pool">Space-Pool</label>
+          <select id="cm-ed-pool" class="cm-select">
+            ${Object.values(DATA.pools)
+              .map((p) => `<option value="${esc(p.id)}" ${p.id === d.pool ? "selected" : ""}>${esc(p.label)}</option>`)
+              .join("")}
+          </select>
+        </div>
+      </div>
+
+      <div class="cm-field">
+        <label for="cm-ed-tags">#Hashtags (bestimmen deinen Farbzirkel &amp; das Ranking)</label>
+        <input type="text" id="cm-ed-tags" class="cm-input mono" value="${esc(d.tagsText)}" placeholder="#dsp #audio #handwerk" />
+      </div>
+
+      <div class="rd-section">
+        <div class="rd-row-between">
+          <span class="rd-lbl">Sichtbarkeit</span>
+          <div class="seg-switch" id="cm-ed-vis" role="group">
+            <button type="button" class="seg-btn ${d.visibility === "local" ? "active" : ""}" data-ed-vis="local">Lokal</button>
+            <button type="button" class="seg-btn ${d.visibility === "e2ee" ? "active" : ""}" data-ed-vis="e2ee">E2EE</button>
+            <button type="button" class="seg-btn ${d.visibility === "public" ? "active" : ""}" data-ed-vis="public" ${guard.allowed ? "" : "disabled"}>Öffentlich erlaubt</button>
+          </div>
+        </div>
+        <div class="muted sm">${
+          d.visibility === "local"
+            ? "Nur auf deinem Gerät (IndexedDB) — perfekter lokaler Entwurf."
+            : d.visibility === "e2ee"
+            ? "Nur für dein verschlüsseltes Wohnzimmer (AES-256-GCM)."
+            : "Explizit freigegeben: darf öffentlich im Feed / Aethelnet gefunden und zitiert werden."
+        }</div>
+        ${!guard.allowed ? `<div class="vis-guard-note">Öffentlich gesperrt: enthält privaten Schnipsel (${esc(guard.blockedBy.join(", "))}).</div>` : ""}
+      </div>
+
+      <div class="rd-section">
+        <div class="rd-row-between">
+          <span class="rd-lbl">Inhalts-Blöcke (${d.blocks.length})</span>
+          <div class="cm-add-blocks">
+            <button type="button" class="cm-fmt-btn" data-add-blk="text">+ Text</button>
+            <button type="button" class="cm-fmt-btn" data-add-blk="quote">+ Zitat</button>
+            <button type="button" class="cm-fmt-btn" data-add-blk="code">+ Code</button>
+            <button type="button" class="cm-fmt-btn" data-add-blk="formula">+ Formel</button>
+            <button type="button" class="cm-fmt-btn" data-add-blk="audio">+ Audio</button>
+            <button type="button" class="cm-fmt-btn" data-add-blk="image">+ Bild</button>
+          </div>
+        </div>
+        <div class="cm-blocks">${edBlocksHtml}</div>
+      </div>
+
+      <div class="cm-foot">
+        <div>
+          ${!state.modal.isNew ? `<button type="button" class="btn ghost sm danger-txt" id="btn-cm-delete">Lokal löschen</button>` : `<span class="muted sm">100 % lokal gespeichert</span>`}
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn ghost sm" id="btn-cm-cancel">Abbrechen</button>
+          <button type="button" class="btn primary sm" id="btn-cm-save">Lokal speichern</button>
+        </div>
+      </div>`;
+  }
+
+  async function saveDraftCard() {
+    if (!state.modal || !state.modal.draft) return;
+    const d = state.modal.draft;
+    const title = (d.title || "").trim() || "Unbenannte Karte";
+    const tags = parseTagInput(d.tagsText);
+    const guard = ENG.checkPublicAllowed(d.provenance, DATA.cards);
+    const vis = d.visibility === "public" && !guard.allowed ? "e2ee" : d.visibility;
+
+    const textBlk = d.blocks.find((b) => b.type === "text" && (b.text || "").trim());
+    const quoteBlk = d.blocks.find((b) => b.type === "quote" && (b.text || "").trim());
+    const audioBlk = d.blocks.find((b) => b.type === "audio");
+    const formulaBlk = d.blocks.find((b) => b.type === "formula");
+    const imgBlk = d.blocks.find((b) => b.type === "image");
+    const body =
+      (textBlk && textBlk.text.replace(/[*`>]/g, "").trim()) ||
+      (quoteBlk && quoteBlk.text.trim()) ||
+      (formulaBlk && (formulaBlk.note || formulaBlk.tex)) ||
+      (imgBlk && imgBlk.caption) ||
+      "Lokal gestaltete Karte.";
+
+    const cid = makeCid(d.id + title + JSON.stringify(d.blocks));
+    const artifact = audioBlk
+      ? `${audioBlk.label || "Audio"} · ${ENG.fmtTime(audioBlk.startSec)}–${ENG.fmtTime(audioBlk.endSec)}`
+      : formulaBlk
+      ? formulaBlk.tex
+      : `${cid} · ${ENG.visibilityShort(vis)}`;
+
+    const saved = {
+      id: d.id,
+      cid,
+      pool: d.pool,
+      cluster: (d.cluster || activeSpace().name).trim(),
+      minutesAgo: 0,
+      author: `Du · ${ENG.visibilityShort(vis)}`,
+      initials: "DU",
+      meta: d.forkedFrom ? `Fork von ${shortLabel(d.forkedFrom.author, 16)} · ${ENG.visibilityShort(vis)}` : `lokal · ${ENG.visibilityShort(vis)}`,
+      source: d.forkedFrom ? `Fork · ${ENG.visibilityShort(vis)}` : `Lokal · ${ENG.visibilityShort(vis)}`,
+      color: vis === "e2ee" ? "#368470" : d.color || activeSpace().color,
+      cardStyle: d.cardStyle || null,
+      stripStyleForPublic: !!d.stripStyleForPublic,
+      publicCardStyle: d.stripStyleForPublic ? null : d.cardStyle || null,
+      forkedFrom: d.forkedFrom || null,
+      isCollage: !!d.isCollage,
+      isUserLocal: true,
+      visibility: vis,
+      provenance: d.provenance || null,
+      title,
+      body,
+      blocks: d.blocks,
+      artifact,
+      tags: tags.length ? tags : ["notiz"],
+      calmFriendly: true,
+      _pinnedTop: true,
+      depthFloors: {},
+    };
+
+    DATA.cards.forEach((c) => { delete c._pinnedTop; });
+    const existingIdx = DATA.cards.findIndex((c) => c.id === saved.id);
+    if (existingIdx >= 0) DATA.cards[existingIdx] = saved;
+    else DATA.cards.unshift(saved);
+
+    await ENG.saveLocalCard(saved);
+    closeCardModal();
+
+    // Jump cleanly to the target pool's Space so the newly saved card is immediately visible at (0,0)!
+    const curSp = activeSpace();
+    if (!(curSp.sources || []).includes(saved.pool)) {
+      const targetSp = state.spaces.find((s) => (s.sources || []).includes(saved.pool));
+      if (targetSp) state.activeSpaceId = targetSp.id;
+    }
+    state.floorZ = 0;
+    state.diveStack = [];
+    state.cam.x = state.target.x = 0;
+    state.cam.y = state.target.y = 0;
+    renderGrid("up");
+    toast(`Karte lokal gespeichert (${ENG.visibilityLabel(vis)})`);
+  }
+
+  $("#btn-gallery-drawer").addEventListener("click", () => {
+    if (state.galleryDrawerOpen) {
+      setGalleryDrawerOpen(false);
+    } else if (state.inlineForgeOpen && state.floorZ === 0) {
+      closeInBoardForge(true);
+    } else {
+      openInBoardForge(false);
+    }
+  });
+  $("#btn-gd-close").addEventListener("click", () => setGalleryDrawerOpen(false));
+  $("#forge-overlay").addEventListener("click", (e) => {
+    if (e.target === $("#forge-overlay")) setGalleryDrawerOpen(false);
+  });
+  $("#forge-search").addEventListener("input", (e) => {
+    state.forgeSearch = e.target.value;
+    renderGalleryDrawer();
+  });
+  $("#forge-doc-select").addEventListener("change", (e) => {
+    state.activeForgeId = e.target.value;
+    state.activeForgeSecIdx = 0;
+    renderGalleryDrawer();
+    renderForgeCanvas();
+  });
+  $("#btn-forge-new").addEventListener("click", () => {
+    const nd = {
+      id: `forge-${Date.now().toString(36)}`,
+      title: "",
+      subtitle: "",
+      tags: [],
+      visibility: "local",
+      style: forgeStyleFromActiveDisplayLens(activeSpace().color),
+      seeding: true,
+      seedCount: 1,
+      bricks: [{ type: "text", heading: "", text: "" }],
+      citations: [],
+      updatedAt: Date.now(),
+    };
+    state.forgeDocs.unshift(nd);
+    state.activeForgeId = nd.id;
+    state.forgeCadOpen = false;
+    state.openBlockCadIdx = null;
+    state.activeForgeSecIdx = 0;
+    state.forgeView = "edit";
+    ENG.saveForgeDoc(nd);
+    renderGalleryDrawer();
+    renderForgeCanvas();
+    toast("Neues Forge-Dokument lokal angelegt");
+  });
+  $("#forge-view-switch").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-forge-view]");
+    if (!btn) return;
+    state.forgeView = btn.dataset.forgeView;
+    renderForgeCanvas();
+  });
+  $("#btn-forge-export").addEventListener("click", async () => {
+    const md = ENG.exportForgeMarkdown(ensureForgeDocs());
+    let copied = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(md);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = md;
+        ta.style.cssText = "position:fixed;opacity:0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        ta.remove();
+      } catch {}
+    }
+    toast(copied ? "Markdown inkl. Quellenverzeichnis kopiert!" : "Markdown generiert");
+  });
+  if ($("#btn-forge-export-html")) {
+    $("#btn-forge-export-html").addEventListener("click", () => {
+      downloadActiveForgeHtml5();
+    });
+  }
+  $("#btn-forge-place").addEventListener("click", () => publishForgeDocToGrid(true));
+  $("#btn-forge-publish").addEventListener("click", () => publishForgeDocToGrid(false));
+  $("#btn-pb-auto").addEventListener("click", () => publishForgeDocToGrid(false));
+  $("#btn-pb-cancel").addEventListener("click", () => {
+    setPlacingCardMode(null);
+    renderGrid();
+    toast("Platziermodus beendet");
+  });
+
+  $("#gd-tabs").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-gd-tab]");
+    if (!btn) return;
+    state.galleryTab = btn.dataset.gdTab;
+    renderGalleryDrawer();
+  });
+  $("#gd-list").addEventListener("click", (e) => {
+    if (e.target.closest("[data-forge-import-all-clips]")) {
+      const n = importAllClipsIntoForge(true);
+      if (n > 0) toast(`${n} Clips in den Artikel übernommen!`);
+      return;
+    }
+    const dropClipBtn = e.target.closest("[data-forge-drop-clip]");
+    if (dropClipBtn) {
+      const idx = Number(dropClipBtn.dataset.forgeDropClip);
+      const sn = (state.collageTray || [])[idx];
+      if (sn && importClipSnippetIntoForge(sn)) {
+        state.collageTray.splice(idx, 1);
+        updateCollageBadge();
+        renderGalleryDrawer();
+        renderForgeCanvas();
+        renderGrid();
+        toast("Clip inkl. Provenienz in Artikel eingefügt!");
+      }
+      return;
+    }
+    const rmClipBtn = e.target.closest("[data-forge-rm-clip]");
+    if (rmClipBtn) {
+      state.collageTray.splice(Number(rmClipBtn.dataset.forgeRmClip), 1);
+      updateCollageBadge();
+      renderGalleryDrawer();
+      renderGrid();
+      return;
+    }
+    const dropBtn = e.target.closest("[data-forge-drop]");
+    if (dropBtn) {
+      dropCardAsBrickIntoForge(dropBtn.dataset.forgeDrop);
+      return;
+    }
+    const cite = e.target.closest("[data-forge-cite]");
+    if (cite) {
+      citeItemInForge(cite.dataset.forgeCite);
+      return;
+    }
+    const cmpBtn = e.target.closest("[data-gd-compare]");
+    if (cmpBtn) {
+      const bid = cmpBtn.dataset.gdCompare;
+      setGalleryDrawerOpen(false);
+      openDeltaCompare(`album::${bid}`, true);
+      return;
+    }
+    const fly = e.target.closest("[data-gd-fly]");
+    if (fly) {
+      flyToSavedOrTrailItem(fly.dataset.gdFly, fly.dataset.gdSp);
+      return;
+    }
+    const uns = e.target.closest("[data-gd-unsave]");
+    if (uns) {
+      const bid = uns.dataset.gdUnsave;
+      delete state.savedByBaseId[bid];
+      ENG.deleteGalleryItem(bid);
+      updateGalleryBadge();
+      renderGalleryDrawer();
+      renderGrid();
+    }
+  });
+
+  // HTML5 Drag & Drop: drag ANY Fund-Lager card from left OR reorder Bricks on right!
+  $("#gd-list").addEventListener("dragstart", (e) => {
+    const card = e.target.closest("[data-drag-shelf-id]");
+    if (!card) return;
+    state.dragForgeState = { kind: "shelf", baseId: card.dataset.dragShelfId };
+    try { e.dataTransfer.setData("text/plain", card.dataset.dragShelfId); } catch {}
+  });
+  $("#gd-list").addEventListener("dragend", () => {
+    state.dragForgeState = null;
+    $("#forge-canvas").classList.remove("drag-over-canvas");
+    $$("#forge-canvas .brick-card").forEach((el) => el.classList.remove("drop-target"));
+  });
+  // Arm brick drag EXCLUSIVELY when grabbing the ⋮⋮ handle so sliders, inputs & CAD panels NEVER hijack into block drag!
+  $("#forge-canvas").addEventListener("pointerdown", (e) => {
+    const handle = e.target.closest(".brick-handle");
+    $$("#forge-canvas .brick-card").forEach((el) => el.removeAttribute("draggable"));
+    if (handle) {
+      const bc = handle.closest("[data-brick-idx]");
+      if (bc) bc.setAttribute("draggable", "true");
+    }
+  });
+  window.addEventListener("pointerup", () => {
+    $$("#forge-canvas .brick-card[draggable]").forEach((el) => el.removeAttribute("draggable"));
+  });
+  $("#forge-canvas").addEventListener("dragstart", (e) => {
+    if (e.target.closest("input, textarea, select, button, label, .brick-cad-panel")) {
+      e.preventDefault();
+      return;
+    }
+    const gf = e.target.closest("[data-gal-frame]");
+    if (gf) {
+      e.stopPropagation();
+      const [bi, ii] = gf.dataset.galFrame.split(":").map(Number);
+      state.dragForgeState = { kind: "frame", bi, ii };
+      gf.classList.add("is-dragging");
+      try { e.dataTransfer.setData("text/plain", gf.dataset.galFrame); } catch {}
+      return;
+    }
+    const bc = e.target.closest("[data-brick-idx]");
+    if (!bc || bc.getAttribute("draggable") !== "true") {
+      e.preventDefault();
+      return;
+    }
+    state.dragForgeState = { kind: "brick", idx: Number(bc.dataset.brickIdx) };
+    bc.classList.add("is-dragging");
+    try { e.dataTransfer.setData("text/plain", String(bc.dataset.brickIdx)); } catch {}
+  });
+  $("#forge-canvas").addEventListener("dragend", () => {
+    state.dragForgeState = null;
+    $("#forge-canvas").classList.remove("drag-over-canvas");
+    $$("#forge-canvas .brick-card").forEach((el) => {
+      el.classList.remove("is-dragging", "drop-target");
+      el.removeAttribute("draggable");
+    });
+    $$("#forge-canvas .bg-frame").forEach((el) => el.classList.remove("is-dragging", "frame-drop-target"));
+  });
+  $("#forge-canvas").addEventListener("dragover", (e) => {
+    if (!state.dragForgeState) return;
+    e.preventDefault();
+    if (state.dragForgeState.kind === "frame") {
+      const gf = e.target.closest("[data-gal-frame]");
+      $$("#forge-canvas .bg-frame").forEach((el) => el.classList.toggle("frame-drop-target", el === gf));
+      return;
+    }
+    $("#forge-canvas").classList.add("drag-over-canvas");
+    const bc = e.target.closest("[data-brick-idx]");
+    $$("#forge-canvas .brick-card").forEach((el) => el.classList.toggle("drop-target", el === bc));
+  });
+  $("#forge-canvas").addEventListener("dragleave", (e) => {
+    if (e.target === $("#forge-canvas")) $("#forge-canvas").classList.remove("drag-over-canvas");
+  });
+  $("#forge-canvas").addEventListener("drop", (e) => {
+    if (!state.dragForgeState) return;
+    e.preventDefault();
+    const drag = state.dragForgeState;
+    state.dragForgeState = null;
+    $("#forge-canvas").classList.remove("drag-over-canvas");
+    $$("#forge-canvas .bg-frame").forEach((el) => el.classList.remove("is-dragging", "frame-drop-target"));
+
+    if (drag.kind === "frame") {
+      const gf = e.target.closest("[data-gal-frame]");
+      if (gf) {
+        const [tbi, tii] = gf.dataset.galFrame.split(":").map(Number);
+        const doc = ensureForgeDocs();
+        if (tbi === drag.bi && tii !== drag.ii && doc.bricks[tbi] && Array.isArray(doc.bricks[tbi].items)) {
+          const [moved] = doc.bricks[tbi].items.splice(drag.ii, 1);
+          doc.bricks[tbi].items.splice(tii, 0, moved);
+          persistActiveForgeDoc();
+          renderForgeCanvas();
+        }
+      }
+      return;
+    }
+
+    const targetBrick = e.target.closest("[data-brick-idx]");
+    const targetIdx = targetBrick ? Number(targetBrick.dataset.brickIdx) : null;
+
+    if (drag.kind === "shelf") {
+      dropCardAsBrickIntoForge(drag.baseId, targetIdx);
+      return;
+    }
+    if (drag.kind === "brick" && targetIdx !== null && targetIdx !== drag.idx) {
+      const doc = ensureForgeDocs();
+      const [movedBrick] = doc.bricks.splice(drag.idx, 1);
+      doc.bricks.splice(targetIdx, 0, movedBrick);
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+    }
+  });
+
+  $("#forge-canvas").addEventListener("click", async (e) => {
+    const doc = ensureForgeDocs();
+    const cmpBtn = e.target.closest("[data-gd-compare]");
+    if (cmpBtn) {
+      const bid = cmpBtn.dataset.gdCompare;
+      setGalleryDrawerOpen(false);
+      openDeltaCompare(`album::${bid}`, true);
+      return;
+    }
+    const fly = e.target.closest("[data-gd-fly]");
+    if (fly) {
+      flyToSavedOrTrailItem(fly.dataset.gdFly, fly.dataset.gdSp);
+      return;
+    }
+    const fPlay = e.target.closest("[data-forge-play]");
+    if (fPlay) {
+      const bi = Number(fPlay.dataset.forgePlay);
+      const b = doc.bricks[bi];
+      if (b) ENG.togglePlayAudio(`forge::${doc.id}::${bi}`, b);
+      return;
+    }
+    if (e.target.closest("#btn-reader-calm")) {
+      state.forgeReaderCalm = !state.forgeReaderCalm;
+      renderForgeCanvas();
+      return;
+    }
+    if (e.target.closest("#btn-forge-seed")) {
+      doc.seeding = !doc.seeding;
+      doc.seedCount = doc.seeding ? Math.max(1, (doc.seedCount || 0) + 1) : Math.max(0, (doc.seedCount || 1) - 1);
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      toast(doc.seeding ? "Mit-Seeden aktiv — dein Gerät stärkt diesen Schwarm" : "Mit-Seeden pausiert");
+      return;
+    }
+    if (e.target.closest("#btn-toggle-doc-cad")) {
+      state.forgeCadOpen = !state.forgeCadOpen;
+      renderForgeCanvas();
+      return;
+    }
+    const bCad = e.target.closest("[data-brick-cad]");
+    if (bCad) {
+      const bi = Number(bCad.dataset.brickCad);
+      state.openBlockCadIdx = state.openBlockCadIdx === bi ? null : bi;
+      renderForgeCanvas();
+      return;
+    }
+    const bcAlign = e.target.closest("[data-bcad-align]");
+    if (bcAlign) {
+      const [bi, align] = bcAlign.dataset.bcadAlign.split(":");
+      const b = doc.bricks[Number(bi)];
+      if (b) {
+        b.cad = { ...(b.cad || {}), align };
+        persistActiveForgeDoc();
+        renderForgeCanvas();
+      }
+      return;
+    }
+    const bcPat = e.target.closest("[data-bcad-pat]");
+    if (bcPat) {
+      const [bi, pattern] = bcPat.dataset.bcadPat.split(":");
+      const b = doc.bricks[Number(bi)];
+      if (b) {
+        b.cad = { ...(b.cad || {}), pattern };
+        persistActiveForgeDoc();
+        renderForgeCanvas();
+      }
+      return;
+    }
+    const bcReset = e.target.closest("[data-bcad-reset]");
+    if (bcReset) {
+      const b = doc.bricks[Number(bcReset.dataset.bcadReset)];
+      if (b) {
+        delete b.cad;
+        persistActiveForgeDoc();
+        renderForgeCanvas();
+      }
+      return;
+    }
+    if (e.target.closest("#btn-save-style")) {
+      const lbl = doc.style.stamp || shortLabel(doc.title || "Mein Stil", 18);
+      saveStyleToDrawer(lbl, doc.style);
+      renderForgeCanvas();
+      toast(`Stil „${lbl}“ in deiner persönlichen Stil-Schublade gemerkt!`);
+      return;
+    }
+    if (e.target.closest("#btn-random-style")) {
+      doc.style = { ...doc.style, ...generateRandomFreeStyle() };
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      return;
+    }
+    if (e.target.closest("#btn-reset-style")) {
+      doc.style = { ...BASE_CLEAN_STYLE, width: doc.style.width || "magazine" };
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      return;
+    }
+    const delSaved = e.target.closest("[data-del-saved-style]");
+    if (delSaved) {
+      e.stopPropagation();
+      state.savedStyles = state.savedStyles.filter((s) => s.id !== delSaved.dataset.delSavedStyle);
+      persistSavedStyles();
+      renderForgeCanvas();
+      return;
+    }
+    const applySaved = e.target.closest("[data-apply-saved-style]");
+    if (applySaved) {
+      const hit = state.savedStyles.find((s) => s.id === applySaved.dataset.applySavedStyle);
+      if (hit) {
+        doc.style = { ...doc.style, ...normalizeCardStyle(hit.style) };
+        persistActiveForgeDoc();
+        renderForgeCanvas();
+      }
+      return;
+    }
+    const oPat = e.target.closest("[data-opus-pattern]");
+    if (oPat) { doc.style.pattern = oPat.dataset.opusPattern; persistActiveForgeDoc(); renderForgeCanvas(); return; }
+    const oBdr = e.target.closest("[data-opus-border]");
+    if (oBdr) { doc.style.border = oBdr.dataset.opusBorder; persistActiveForgeDoc(); renderForgeCanvas(); return; }
+    const oFn = e.target.closest("[data-opus-font]");
+    if (oFn) {
+      doc.style.font = oFn.dataset.opusFont;
+      doc.style.customFontCid = null;
+      doc.style.customFontFamily = "";
+      doc.style.customFontLabel = "";
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      return;
+    }
+    const oCf = e.target.closest("[data-opus-cfont]");
+    if (oCf) {
+      const hit = state.customFonts.find((f) => f.cid === oCf.dataset.opusCfont);
+      if (hit) {
+        await hydrateCustomFontEntry(hit);
+        doc.style.customFontCid = hit.cid;
+        doc.style.customFontFamily = hit.family;
+        doc.style.customFontLabel = hit.label;
+        persistActiveForgeDoc();
+        renderForgeCanvas();
+      }
+      return;
+    }
+    const oWd = e.target.closest("[data-opus-width]");
+    if (oWd) { doc.style.width = oWd.dataset.opusWidth; persistActiveForgeDoc(); renderForgeCanvas(); return; }
+    const oTm = e.target.closest("[data-opus-tmode]");
+    if (oTm) { doc.style.tileMode = oTm.dataset.opusTmode; persistActiveForgeDoc(); renderForgeCanvas(); return; }
+    const oBgFit = e.target.closest("[data-opus-bgfit]");
+    if (oBgFit) { doc.style.bgImageFit = oBgFit.dataset.opusBgfit; persistActiveForgeDoc(); renderForgeCanvas(); return; }
+    if (e.target.closest("#btn-opus-bgimg-clear")) {
+      doc.style.bgImageBlobCid = null;
+      doc.style.bgImageUrl = "";
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      toast("Hintergrundbild entfernt");
+      return;
+    }
+    if (e.target.closest("#btn-stamp-tilt")) {
+      doc.style.stampTilt = doc.style.stampTilt === "tilt" ? "flat" : "tilt";
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      return;
+    }
+
+    const fVis = e.target.closest("[data-forge-vis]");
+    if (fVis && !fVis.disabled) {
+      doc.visibility = fVis.dataset.forgeVis;
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      return;
+    }
+    const addB = e.target.closest("[data-add-fbrick]");
+    if (addB) {
+      const kind = addB.dataset.addFbrick;
+      const defaults = {
+        text: { type: "text", heading: "", text: "" },
+        gallery: { type: "gallery", layout: "strip", items: [{ svgScene: "sketch", caption: "Neues Bild" }] },
+        audio: { type: "audio", label: "Eigener Track / Release", durationSec: 90, startSec: 0, endSec: 30, synthPreset: "tape" },
+        quote: { type: "quote", text: "", originAuthor: "Eigenes Zitat" },
+        steps: { type: "steps", heading: "Workflow-Schritte", steps: ["Schritt 1"], tools: ["Blender", "Scribus"] },
+        code: { type: "code", lang: "rust", code: "" },
+      };
+      doc.bricks.push(defaults[kind] || defaults.text);
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      return;
+    }
+    const bSpan = e.target.closest("[data-brick-span]");
+    if (bSpan) {
+      const bi = Number(bSpan.dataset.brickSpan);
+      if (doc.bricks[bi]) {
+        doc.bricks[bi].span = doc.bricks[bi].span === "half" ? "full" : "half";
+        persistActiveForgeDoc();
+        renderForgeCanvas();
+      }
+      return;
+    }
+    const bMv = e.target.closest("[data-brick-mv]");
+    if (bMv) {
+      const bi = Number(bMv.dataset.bi);
+      const t = bi + Number(bMv.dataset.brickMv);
+      if (t >= 0 && t < doc.bricks.length) {
+        [doc.bricks[bi], doc.bricks[t]] = [doc.bricks[t], doc.bricks[bi]];
+        persistActiveForgeDoc();
+        renderForgeCanvas();
+      }
+      return;
+    }
+    const bDel = e.target.closest("[data-brick-del]");
+    if (bDel && doc.bricks.length > 1) {
+      doc.bricks.splice(Number(bDel.dataset.brickDel), 1);
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      return;
+    }
+    const gLay = e.target.closest("[data-gal-lay]");
+    if (gLay) {
+      const [bi, lay] = gLay.dataset.galLay.split(":");
+      if (doc.bricks[Number(bi)]) {
+        doc.bricks[Number(bi)].layout = lay;
+        persistActiveForgeDoc();
+        renderForgeCanvas();
+      }
+      return;
+    }
+    const gMv = e.target.closest("[data-gal-mv]");
+    if (gMv) {
+      const [bi, ii, delta] = gMv.dataset.galMv.split(":").map(Number);
+      const arr = doc.bricks[bi] && doc.bricks[bi].items;
+      const target = ii + delta;
+      if (arr && target >= 0 && target < arr.length) {
+        [arr[ii], arr[target]] = [arr[target], arr[ii]];
+        persistActiveForgeDoc();
+        renderForgeCanvas();
+      }
+      return;
+    }
+    const gRm = e.target.closest("[data-gal-rm]");
+    if (gRm) {
+      const [bi, ii] = gRm.dataset.galRm.split(":").map(Number);
+      if (doc.bricks[bi] && doc.bricks[bi].items && doc.bricks[bi].items.length > 1) {
+        doc.bricks[bi].items.splice(ii, 1);
+        persistActiveForgeDoc();
+        renderForgeCanvas();
+      }
+      return;
+    }
+    if (e.target.closest("#btn-forge-del-doc") && state.forgeDocs.length > 1) {
+      const id = doc.id;
+      state.forgeDocs = state.forgeDocs.filter((d) => d.id !== id);
+      state.activeForgeId = state.forgeDocs[0].id;
+      await ENG.deleteForgeDoc(id);
+      renderGalleryDrawer();
+      renderForgeCanvas();
+      toast("Forge-Dokument gelöscht");
+      return;
+    }
+    const rmBib = e.target.closest("[data-rm-bib]");
+    if (rmBib) {
+      doc.citations.splice(Number(rmBib.dataset.rmBib), 1);
+      persistActiveForgeDoc();
+      renderGalleryDrawer();
+      renderForgeCanvas();
+    }
+  });
+
+  $("#forge-canvas").addEventListener("input", (e) => {
+    const doc = ensureForgeDocs();
+    if (e.target.id === "forge-title-inp") {
+      doc.title = e.target.value;
+      const opt = $(`#forge-doc-select option[value="${CSS.escape(doc.id)}"]`);
+      if (opt) opt.textContent = shortLabel(doc.title || "Unbenannt", 32);
+      const miniTitle = $("#ftm-title");
+      if (miniTitle) miniTitle.textContent = doc.title || "Unbenannter Beitrag";
+    } else if (e.target.id === "forge-sub-inp") {
+      doc.subtitle = e.target.value;
+    } else if (e.target.id === "opus-bg-inp" || e.target.id === "opus-ink-inp" || e.target.id === "opus-accent-inp") {
+      const prop = e.target.id === "opus-bg-inp" ? "bg" : e.target.id === "opus-ink-inp" ? "ink" : "accent";
+      doc.style[prop] = e.target.value;
+      const cssVar = `--cs-${prop}`;
+      const sheet = $("#forge-canvas .opus-sheet");
+      const mini = $("#forge-tile-mini");
+      if (sheet) sheet.style.setProperty(cssVar, e.target.value);
+      if (mini) mini.style.setProperty(cssVar, e.target.value);
+    } else if (e.target.id === "opus-stamp-inp") {
+      doc.style.stamp = e.target.value.slice(0, 24);
+      const stEl = $("#ftm-stamp");
+      if (stEl) {
+        stEl.textContent = doc.style.stamp;
+        stEl.classList.toggle("hidden", !doc.style.stamp);
+      }
+    } else if (e.target.id === "opus-cad-stampAngle") {
+      doc.style.stampAngle = clamp(Number(e.target.value || 0), -18, 18);
+      doc.style.stampTilt = Math.abs(doc.style.stampAngle) > 0.5 ? "tilt" : "flat";
+      const lbl = e.target.previousElementSibling;
+      if (lbl) lbl.textContent = `${doc.style.stampAngle}°`;
+      const stEl = $("#ftm-stamp");
+      if (stEl) stEl.style.transform = `rotate(${doc.style.stampAngle}deg)`;
+    } else if (e.target.id === "opus-cad-bgdim") {
+      doc.style.bgImageDim = clamp(Number(e.target.value || 0), 0, 85);
+      const lbl = e.target.previousElementSibling;
+      if (lbl) lbl.textContent = `Dim ${doc.style.bgImageDim}%`;
+      const sheet = $("#forge-canvas .opus-sheet");
+      const mini = $("#forge-tile-mini");
+      if (sheet) sheet.style.setProperty("--cs-bg-dim", `${doc.style.bgImageDim}%`);
+      if (mini) mini.style.setProperty("--cs-bg-dim", `${doc.style.bgImageDim}%`);
+    } else if (e.target.dataset.cadNum) {
+      const key = e.target.dataset.cadNum;
+      doc.style[key] = Number(e.target.value);
+      const valEl = $(`#cad-val-${key}`);
+      if (valEl) {
+        valEl.textContent =
+          key === "lineHeight" ? String(doc.style[key]) : key === "tracking" ? `${doc.style[key]}em` : `${doc.style[key]}px`;
+      }
+      const sheet = $("#forge-canvas .opus-sheet");
+      if (sheet) sheet.setAttribute("style", buildSheetInlineStyle(doc.style));
+      const mini = $("#forge-tile-mini");
+      if (mini) mini.setAttribute("style", buildTileCustomCssVars(doc.style));
+    } else if (e.target.id === "opus-custom-css") {
+      doc.style.customCss = e.target.value.slice(0, 600);
+      const sheet = $("#forge-canvas .opus-sheet");
+      if (sheet) sheet.setAttribute("style", buildSheetInlineStyle(doc.style));
+      const mini = $("#forge-tile-mini");
+      if (mini) mini.setAttribute("style", buildTileCustomCssVars(doc.style));
+    } else if (e.target.dataset.bcadColor) {
+      const bi = Number(e.target.dataset.bi);
+      const b = doc.bricks[bi];
+      if (b) {
+        b.cad = { ...(b.cad || {}), [e.target.dataset.bcadColor]: e.target.value };
+        const bodyEl = $(`#forge-canvas .brick-card[data-brick-idx="${bi}"] .brick-preview-body`);
+        if (bodyEl) {
+          const bc = buildBlockCadRender(b);
+          bodyEl.className = `brick-preview-body ${bc.cls}`;
+          bodyEl.setAttribute("style", bc.style);
+        }
+      }
+    } else if (e.target.dataset.bcadNum) {
+      const bi = Number(e.target.dataset.bi);
+      const b = doc.bricks[bi];
+      if (b) {
+        b.cad = { ...(b.cad || {}), [e.target.dataset.bcadNum]: Number(e.target.value) };
+        const lbl = e.target.previousElementSibling && e.target.previousElementSibling.lastElementChild;
+        if (lbl) {
+          const k = e.target.dataset.bcadNum;
+          lbl.textContent = k === "rotate" ? `${b.cad[k]}°` : k === "opacity" ? `${b.cad[k]}%` : `${b.cad[k]}px`;
+        }
+        const bodyEl = $(`#forge-canvas .brick-card[data-brick-idx="${bi}"] .brick-preview-body`);
+        if (bodyEl) bodyEl.setAttribute("style", buildBlockCadRender(b).style);
+      }
+    } else if (e.target.dataset.bcadCss !== undefined) {
+      const bi = Number(e.target.dataset.bcadCss);
+      const b = doc.bricks[bi];
+      if (b) {
+        b.cad = { ...(b.cad || {}), customCss: e.target.value.slice(0, 600) };
+        const bodyEl = $(`#forge-canvas .brick-card[data-brick-idx="${bi}"] .brick-preview-body`);
+        if (bodyEl) bodyEl.setAttribute("style", buildBlockCadRender(b).style);
+      }
+    } else if (e.target.id === "forge-tags-inp") {
+      doc.tags = parseTagInput(e.target.value);
+      const ring = buildTileRing({ tags: doc.tags, color: doc.style.accent }, flattenedTags(activeSpace()));
+      const av = $("#forge-canvas .forge-article-head .t-av");
+      if (av) { av.style.setProperty("--ring", ring.css); av.title = ring.tooltip; }
+    } else if (e.target.dataset.brickField) {
+      const bi = Number(e.target.dataset.bi);
+      state.activeForgeSecIdx = bi;
+      if (doc.bricks[bi]) doc.bricks[bi][e.target.dataset.brickField] = e.target.value;
+    } else if (e.target.dataset.brickSteps !== undefined) {
+      const bi = Number(e.target.dataset.brickSteps);
+      if (doc.bricks[bi]) doc.bricks[bi].steps = e.target.value.split(/\r?\n/);
+    } else if (e.target.dataset.brickTools !== undefined) {
+      const bi = Number(e.target.dataset.brickTools);
+      if (doc.bricks[bi]) doc.bricks[bi].tools = e.target.value.split(",").map((x) => x.trim()).filter(Boolean);
+    } else if (e.target.dataset.galCap) {
+      const [bi, ii] = e.target.dataset.galCap.split(":").map(Number);
+      if (doc.bricks[bi] && doc.bricks[bi].items && doc.bricks[bi].items[ii]) {
+        doc.bricks[bi].items[ii].caption = e.target.value;
+      }
+    } else if (e.target.dataset.bibNote !== undefined) {
+      const bi = Number(e.target.dataset.bibNote);
+      if (doc.citations[bi]) doc.citations[bi].note = e.target.value;
+    }
+    persistActiveForgeDoc();
+  });
+
+  $("#forge-canvas").addEventListener("change", async (e) => {
+    const doc = ensureForgeDocs();
+    if (e.target.id === "opus-font-upload" && e.target.files && e.target.files[0]) {
+      const entry = await uploadCustomFontFile(e.target.files[0]);
+      if (!entry) return;
+      doc.style.customFontCid = entry.cid;
+      doc.style.customFontFamily = entry.family;
+      doc.style.customFontLabel = entry.label;
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      toast(`Eigene Schrift „${entry.label}“ lokal in IndexedDB geladen!`);
+      return;
+    }
+    if (e.target.id === "opus-bgimg-upload" && e.target.files && e.target.files[0]) {
+      const file = e.target.files[0];
+      const cid = makeCid("bg:" + file.name + file.size + Date.now() + Math.random());
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      doc.style.bgImageBlobCid = cid;
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      toast(`Hintergrundbild „${shortLabel(file.name, 22)}“ lokal in IndexedDB hinterlegt!`);
+      return;
+    }
+    const gUp = e.target.closest("[data-gal-upload]");
+    if (gUp && gUp.files && gUp.files.length) {
+      const bi = Number(gUp.dataset.galUpload);
+      const b = doc.bricks[bi];
+      if (!b) return;
+      b.items ||= [];
+      const files = Array.from(gUp.files).slice(0, 10);
+      for (const file of files) {
+        const cid = makeCid(file.name + file.size + Date.now() + Math.random());
+        const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+        state.blobUrls[cid] = url;
+        b.items.push({ blobCid: cid, caption: file.name.replace(/\.[^.]+$/, "") });
+      }
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      toast(`${files.length} Bild(er) lokal in IndexedDB zur Reihe hinzugefügt`);
+      return;
+    }
+    const aUp = e.target.closest("[data-forge-audio]");
+    if (aUp && aUp.files && aUp.files[0]) {
+      const file = aUp.files[0];
+      const bi = Number(aUp.dataset.forgeAudio);
+      const meta = await ENG.decodeAudioFileMeta(file);
+      const cid = makeCid(file.name + file.size + Date.now());
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      const b = doc.bricks[bi];
+      if (b) {
+        b.blobCid = cid;
+        b.label = file.name.replace(/\.[^.]+$/, "");
+        b.durationSec = meta.durationSec;
+        b.peaks = meta.peaks;
+        b.startSec = 0;
+        b.endSec = Math.min(meta.durationSec, 45);
+      }
+      persistActiveForgeDoc();
+      renderForgeCanvas();
+      toast(`Audio „${file.name}“ lokal in IndexedDB hinterlegt`);
+    }
+  });
+
+  // ==================== KIOSK & PLAYLISTS EVENT WIRING ====================
+  $("#btn-kiosk-drawer").addEventListener("click", () => setKioskDrawerOpen(!state.kioskDrawerOpen));
+  $("#btn-kd-drawer-close").addEventListener("click", () => setKioskDrawerOpen(false));
+  $("#btn-kd-run-space").addEventListener("click", () => startKiosk("space"));
+  $("#btn-pl-play").addEventListener("click", () => startKiosk("playlist"));
+  $("#pl-select").addEventListener("change", (e) => {
+    state.activePlaylistId = e.target.value;
+    renderKioskDrawer();
+  });
+  $("#pl-name-inp").addEventListener("input", (e) => {
+    const pl = activePlaylist();
+    pl.name = e.target.value.slice(0, 40) || "Playlist";
+    persistPlaylists();
+    const opt = $(`#pl-select option[value="${CSS.escape(pl.id)}"]`);
+    if (opt) opt.textContent = `${shortLabel(pl.name, 26)} (${(pl.items || []).length})`;
+  });
+  $("#btn-pl-new").addEventListener("click", () => {
+    const np = { id: `pl-${Date.now().toString(36)}`, name: `Tour ${state.playlists.length + 1}`, items: [] };
+    state.playlists.unshift(np);
+    state.activePlaylistId = np.id;
+    persistPlaylists();
+    renderKioskDrawer();
+    $("#pl-name-inp").focus();
+    $("#pl-name-inp").select();
+  });
+  $("#btn-pl-delete").addEventListener("click", () => {
+    if (state.playlists.length <= 1) return;
+    const id = activePlaylist().id;
+    state.playlists = state.playlists.filter((p) => p.id !== id);
+    state.activePlaylistId = state.playlists[0].id;
+    persistPlaylists();
+    renderKioskDrawer();
+    toast("Playlist gelöscht");
+  });
+  $("#btn-pl-add-center").addEventListener("click", () => {
+    const near = nearestTileToWorld(state.cam.x, state.cam.y);
+    const candidate = near && !near.isClearing ? near : state.currentTiles.find((t) => !t.isClearing);
+    if (!candidate) {
+      toast("Keine Karte in der Mitte gefunden");
+      return;
+    }
+    const pl = activePlaylist();
+    if (!(pl.items || []).includes(candidate.baseId)) {
+      pl.items.push(candidate.baseId);
+      persistPlaylists();
+      renderKioskDrawer();
+      toast(`„${shortLabel(candidate.title, 24)}“ zu „${pl.name}“ hinzugefügt`);
+    } else {
+      toast("Diese Karte ist schon in der Playlist");
+    }
+  });
+  $("#pl-items").addEventListener("click", (e) => {
+    const pl = activePlaylist();
+    const go = e.target.closest("[data-pl-go]");
+    if (go) {
+      flyToSavedOrTrailItem(go.dataset.plGo, "");
+      return;
+    }
+    const mv = e.target.closest("[data-pl-mv]");
+    if (mv) {
+      const [i, d] = mv.dataset.plMv.split(":").map(Number);
+      const t = i + d;
+      if (t >= 0 && t < pl.items.length) {
+        [pl.items[i], pl.items[t]] = [pl.items[t], pl.items[i]];
+        persistPlaylists();
+        renderKioskDrawer();
+      }
+      return;
+    }
+    const rm = e.target.closest("[data-pl-rm]");
+    if (rm) {
+      pl.items.splice(Number(rm.dataset.plRm), 1);
+      persistPlaylists();
+      renderKioskDrawer();
+    }
+  });
+  $("#btn-kd-prev").addEventListener("click", () => gotoKioskStop(state.kiosk.idx - 1));
+  $("#btn-kd-next").addEventListener("click", () => gotoKioskStop(state.kiosk.idx + 1));
+  $("#btn-kd-playpause").addEventListener("click", () => (state.kiosk.paused ? resumeKiosk() : pauseKiosk(false)));
+  $("#btn-kd-stop").addEventListener("click", stopKiosk);
+  $("#btn-kd-audio").addEventListener("click", () => {
+    state.kiosk.autoAudio = !state.kiosk.autoAudio;
+    if (!state.kiosk.autoAudio) ENG.stopAudio();
+    updateKioskDockUi();
+  });
+  $("#kd-speed-switch").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-kd-sec]");
+    if (!b) return;
+    state.kiosk.secPerStop = Number(b.dataset.kdSec || 7);
+    state.kiosk.stopStartedAt = Date.now();
+    updateKioskDockUi();
+  });
+
+  $("#btn-archive-drawer").addEventListener("click", () => setArchiveDrawerOpen(!state.archiveDrawerOpen));
+  $("#btn-ad-close").addEventListener("click", () => setArchiveDrawerOpen(false));
+  $("#ad-presets").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-ad-preset]");
+    if (!btn) return;
+    const pr = ENG.ARCHIVE_PRESETS.find((x) => x.id === btn.dataset.adPreset);
+    if (!pr) return;
+    $("#ad-query").value = pr.query;
+    $("#ad-mediatype").value = pr.mediatype;
+    $("#ad-year-from").value = pr.yearFrom;
+    $("#ad-year-to").value = pr.yearTo;
+    $("#ad-cluster").value = pr.cluster;
+    runArchiveHarvest();
+  });
+  $("#ad-form").addEventListener("submit", runArchiveHarvest);
+
+  $("#btn-new-card").addEventListener("click", () => openCardEditor(null));
+  $("#card-modal-backdrop").addEventListener("click", (e) => {
+    if (e.target === $("#card-modal-backdrop")) closeCardModal();
+  });
+
+  // Floating Text-Selection Popover inside Reader — works BOTH on the unfolded 2D Board card AND in Modal!
+  let selDebounceId = null;
+  const scheduleInspectSelection = (delay = 40) => {
+    clearTimeout(selDebounceId);
+    selDebounceId = setTimeout(inspectReaderSelection, delay);
+  };
+  for (const el of [$("#card-modal"), $("#grid-tiles")]) {
+    if (!el) continue;
+    el.addEventListener("mouseup", () => { if (activeReaderCard()) scheduleInspectSelection(15); });
+    el.addEventListener("touchend", () => { if (activeReaderCard()) scheduleInspectSelection(80); });
+    el.addEventListener("keyup", () => { if (activeReaderCard()) scheduleInspectSelection(30); });
+  }
+  document.addEventListener("scroll", () => { if (state.modalSelection) hideSelectionPopover(); }, true);
+  document.addEventListener("selectionchange", () => {
+    if (!activeReaderCard()) return;
+    scheduleInspectSelection(90);
+  });
+  window.addEventListener("resize", hideSelectionPopover);
+
+  const selPopoverEl = $("#sel-popover");
+  if (selPopoverEl) {
+    selPopoverEl.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+    });
+    selPopoverEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-sel-act]");
+      const card = activeReaderCard();
+      if (!btn || !card || !state.modalSelection) return;
+      const act = btn.dataset.selAct;
+      const selInfo = { ...state.modalSelection };
+      try { window.getSelection().removeAllRanges(); } catch {}
+      hideSelectionPopover();
+
+      if (act === "reply") {
+        state.modalReplyBlockIdx = selInfo.blockIndex;
+        state.modalReplyCustomPassage = selInfo.text;
+        refreshActiveReader();
+        const host = getActiveReaderHost();
+        const ta = host ? host.querySelector("#cm-reply-text") : $("#cm-reply-text");
+        if (ta) {
+          ta.scrollIntoView({ behavior: "smooth", block: "center" });
+          ta.focus();
+        }
+      } else if (act === "clip") {
+        clipSelectedTextToCollage(card, selInfo.text, selInfo.blockIndex);
+        refreshActiveReader();
+      } else if (act === "forge") {
+        sendSelectedTextToForge(card, selInfo.text, selInfo.blockIndex);
+      }
+    });
+  }
+
+  // Unified Reader Click Handler (runs identically inside In-Board Unfolded Card AND Modal!)
+  async function handleReaderClick(e, c, hostKind = "board") {
+    if (!c) return false;
+    const closeSelf = () => (hostKind === "board" ? closeUnfoldedCard(true) : closeCardModal());
+    const closeQuiet = () => {
+      if (hostKind === "board") closeUnfoldedCard(false);
+      else closeCardModal();
+    };
+    const rerenderSelf = () => (hostKind === "board" ? renderGrid() : renderCardModal());
+    const hostEl = hostKind === "board" ? $("#grid-tiles .tile.is-unfolded") : $("#card-modal");
+
+    const toggleRepBtn = e.target.closest("[data-toggle-repair-link]");
+    if (toggleRepBtn) {
+      const key = toggleRepBtn.dataset.toggleRepairLink;
+      state.repairFormLinkId = state.repairFormLinkId === key ? null : key;
+      rerenderSelf();
+      return true;
+    }
+    const submitRepBtn = e.target.closest("[data-submit-repair]");
+    if (submitRepBtn) {
+      const [baseId, linkId] = submitRepBtn.dataset.submitRepair.split("::");
+      const urlInp = hostEl ? hostEl.querySelector("#cm-repair-url-inp") : $("#cm-repair-url-inp");
+      const noteInp = hostEl ? hostEl.querySelector("#cm-repair-note-inp") : $("#cm-repair-note-inp");
+      const newUrl = (urlInp && urlInp.value.trim()) || "";
+      const note = (noteInp && noteInp.value.trim()) || "";
+      if (!/^https?:\/\//i.test(newUrl)) {
+        toast("Bitte eine vollständige URL mit https:// eingeben");
+        return true;
+      }
+      state.linkRepairsByCard[baseId] ||= [];
+      state.linkRepairsByCard[baseId].unshift({
+        id: `rep-${Date.now().toString(36)}`,
+        linkId,
+        by: "Du",
+        newUrl,
+        note: note || "Neuen funktionierenden Quellen-Link eingetragen.",
+        createdAt: Date.now(),
+        accepted: false,
+        connected: false,
+        incoming: false,
+      });
+      persistLinkRepairs();
+      state.repairFormLinkId = null;
+      updateTraceBadge();
+      rerenderSelf();
+      if (state.traceDrawerOpen) renderTraceDrawer();
+      toast("Link-Reparatur angehängt — Autor erhält ruhigen Pflege-Hinweis in „Deine Spur“!");
+      return true;
+    }
+    const acceptRepBtn = e.target.closest("[data-accept-repair]");
+    if (acceptRepBtn) {
+      const [baseId, repId] = acceptRepBtn.dataset.acceptRepair.split("::");
+      const list = state.linkRepairsByCard[baseId] || [];
+      const hit = list.find((r) => r.id === repId);
+      if (hit) {
+        for (const r of list) if (r.linkId === hit.linkId) r.accepted = false;
+        hit.accepted = true;
+        persistLinkRepairs();
+        updateTraceBadge();
+        rerenderSelf();
+        if (state.traceDrawerOpen) renderTraceDrawer();
+        toast(`Reparatur von ${hit.by} übernommen — Quelle wieder intakt!`);
+      }
+      return true;
+    }
+    const connRepBtn = e.target.closest("[data-connect-repair]");
+    if (connRepBtn) {
+      const [baseId, repId] = connRepBtn.dataset.connectRepair.split("::");
+      const list = state.linkRepairsByCard[baseId] || [];
+      const hit = list.find((r) => r.id === repId);
+      if (hit) {
+        hit.connected = true;
+        persistLinkRepairs();
+        rerenderSelf();
+        if (state.traceDrawerOpen) renderTraceDrawer();
+        toast(`Austausch mit ${hit.by} an dieser Karte gestartet (beidseitige E2EE-Anknüpfung)!`);
+      }
+      return true;
+    }
+    const jumpEl = e.target.closest("[data-jump-target]");
+    if (jumpEl && jumpEl.dataset.jumpTarget) {
+      jumpToLinkedPassage(jumpEl.dataset.jumpTarget, jumpEl.dataset.jumpPassage || "", jumpEl.dataset.jumpScope || "passage");
+      return true;
+    }
+    if (e.target.closest("#btn-cm-close") || e.target.closest("#btn-cm-cancel")) {
+      closeSelf();
+      return true;
+    }
+    if (e.target.closest("#btn-cm-open-forge") && c.forgeDocId) {
+      const fId = c.forgeDocId;
+      closeQuiet();
+      state.activeForgeId = fId;
+      state.forgeView = "preview";
+      setGalleryDrawerOpen(true);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-clone-style") && c.cardStyle) {
+      const srcAuthor = c.author;
+      const cloned = normalizeCardStyle(c.cardStyle);
+      const doc = ensureForgeDocs();
+      doc.style = { ...doc.style, ...cloned };
+      saveStyleToDrawer(cloned.stamp || shortLabel(srcAuthor, 18), cloned);
+      persistActiveForgeDoc();
+      closeQuiet();
+      setGalleryDrawerOpen(true);
+      toast(`Stil von „${shortLabel(srcAuthor, 22)}“ übernommen & in deiner Stil-Schublade gemerkt!`);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-fork-forge")) {
+      state.unfoldedCard = null;
+      forkCardToForge(c);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-edit")) {
+      closeQuiet();
+      openCardEditor(c);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-open-forge-draft")) {
+      openInBoardForge(false, { keepUnfolded: hostKind === "board" && state.floorZ === 0 });
+      return true;
+    }
+    const dockCiteBtn = e.target.closest("[data-dock-cite-card]");
+    if (dockCiteBtn) {
+      addBacklinkToForgeDoc({ card: c, scope: "post", preferredMode: "quote" });
+      renderGrid();
+      toast(`Karte „${shortLabel(c.title, 28)}“ direkt in offene Forge zitiert!`);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-open-clips")) {
+      closeQuiet();
+      setCollageDrawerOpen(true);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-quick-comment")) {
+      state.modalReplyCustomPassage = null;
+      state.modalReplyBlockIdx = state.modalReplyBlockIdx === 0 ? null : 0;
+      rerenderSelf();
+      const nh = getActiveReaderHost();
+      const ta = nh ? nh.querySelector("#cm-reply-text") : $("#cm-reply-text");
+      if (ta) {
+        ta.scrollIntoView({ behavior: "smooth", block: "center" });
+        ta.focus();
+      }
+      return true;
+    }
+    const forgeBlk = e.target.closest("[data-forge-block]");
+    if (forgeBlk) {
+      const bi = Number(forgeBlk.dataset.forgeBlock);
+      const pInfo = extractKeyPassage(c, bi);
+      sendSelectedTextToForge(c, pInfo.passage, bi);
+      return true;
+    }
+    const clipBlk = e.target.closest("[data-clip-block]");
+    if (clipBlk) {
+      const bi = Number(clipBlk.dataset.clipBlock);
+      const pInfo = extractKeyPassage(c, bi);
+      clipSelectedTextToCollage(c, pInfo.passage, bi);
+      rerenderSelf();
+      return true;
+    }
+    const hlReply = e.target.closest("mark[data-hl-reply-id]");
+    if (hlReply && hostEl) {
+      const targetCard = hostEl.querySelector(`[data-reply-card-id="${CSS.escape(hlReply.dataset.hlReplyId)}"]`);
+      if (targetCard) {
+        targetCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        targetCard.classList.add("is-pulse");
+        setTimeout(() => targetCard.classList.remove("is-pulse"), 1100);
+      }
+      return true;
+    }
+    const repBlk = e.target.closest("[data-reply-block]");
+    if (repBlk) {
+      const bi = Number(repBlk.dataset.replyBlock);
+      state.modalReplyCustomPassage = null;
+      state.modalReplyBlockIdx = state.modalReplyBlockIdx === bi ? null : bi;
+      rerenderSelf();
+      const nh = getActiveReaderHost();
+      const ta = nh ? nh.querySelector("#cm-reply-text") : $("#cm-reply-text");
+      if (ta) ta.focus();
+      return true;
+    }
+    if (e.target.closest("[data-reply-clear-passage]")) {
+      state.modalReplyCustomPassage = null;
+      rerenderSelf();
+      const nh = getActiveReaderHost();
+      const ta = nh ? nh.querySelector("#cm-reply-text") : $("#cm-reply-text");
+      if (ta) ta.focus();
+      return true;
+    }
+    if (e.target.closest("[data-reply-cancel]")) {
+      state.modalReplyBlockIdx = null;
+      state.modalReplyCustomPassage = null;
+      rerenderSelf();
+      return true;
+    }
+    const mrepVis = e.target.closest("[data-mrep-vis]");
+    if (mrepVis && !mrepVis.disabled) {
+      state.modalReplyVis = mrepVis.dataset.mrepVis;
+      rerenderSelf();
+      return true;
+    }
+    const repForge = e.target.closest("[data-reply-forge]");
+    if (repForge) {
+      const bi = Number(repForge.dataset.replyForge);
+      const pInfo = extractKeyPassage(c, bi);
+      const chosenPassage = state.modalReplyCustomPassage || pInfo.passage;
+      state.modalReplyBlockIdx = null;
+      state.modalReplyCustomPassage = null;
+      state.unfoldedCard = null;
+      openPassageReplyInForge(c, chosenPassage, bi);
+      return true;
+    }
+    const repSub = e.target.closest("[data-reply-submit]");
+    if (repSub) {
+      const bi = Number(repSub.dataset.replySubmit);
+      const pInfo = extractKeyPassage(c, bi);
+      const chosenPassage = state.modalReplyCustomPassage || pInfo.passage;
+      const ta = hostEl ? hostEl.querySelector("#cm-reply-text") : $("#cm-reply-text");
+      const txt = (ta && ta.value) || "";
+      const created = await createPassageReplyPost({
+        anchorCard: c,
+        passage: chosenPassage,
+        blockIndex: bi,
+        title: "",
+        text: txt,
+        visibility: state.modalReplyVis,
+        targetCoord: null,
+      });
+      if (created) {
+        recordCardHighlight(c, chosenPassage, "reply", bi, created.id);
+        state.modalReplyBlockIdx = null;
+        state.modalReplyCustomPassage = null;
+        if (hostKind === "modal") renderCardModal();
+        renderGrid();
+        toast("Antwort-Post genau auf diese Textstelle verankert & auf dem Brett platziert!");
+      }
+      return true;
+    }
+    const flyRep = e.target.closest("[data-cm-fly-reply]");
+    if (flyRep) {
+      const rid = flyRep.dataset.cmFlyReply;
+      closeQuiet();
+      flyToSavedOrTrailItem(rid, activeSpace().id);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-save-gal")) {
+      toggleSaveGallery(c);
+      if (hostKind === "modal") renderCardModal();
+      return true;
+    }
+    if (e.target.closest("#btn-cm-extract-feed")) {
+      const cardRef = c;
+      closeQuiet();
+      captureRecipeSnapshot(null, cardRef, true);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-playlist")) {
+      toggleCardInActivePlaylist(c.baseId || c.id);
+      rerenderSelf();
+      return true;
+    }
+    if (e.target.closest("#btn-cm-follow-curator")) {
+      toggleFollowCurator(c.author, activeSpace());
+      if (hostKind === "modal") renderCardModal();
+      return true;
+    }
+    if (e.target.closest("#btn-cm-pin")) {
+      togglePinTile(c);
+      if (hostKind === "modal") renderCardModal();
+      return true;
+    }
+    if (e.target.closest("#btn-cm-collect")) {
+      toggleCollectTile(c);
+      if (hostKind === "modal") renderCardModal();
+      return true;
+    }
+    if (e.target.closest("#btn-cm-dive")) {
+      const tile = state.currentTiles.find((t) => t.uid === c.uid || t.baseId === c.id);
+      closeQuiet();
+      if (tile) animateDiveInto(tile);
+      return true;
+    }
+    const rStrip = e.target.closest("[data-read-strip-style]");
+    if (rStrip && c.isUserLocal) {
+      const strip = rStrip.dataset.readStripStyle === "1";
+      c.stripStyleForPublic = strip;
+      c.publicCardStyle = strip ? null : c.cardStyle ? { ...normalizeCardStyle(c.cardStyle) } : null;
+      const idx = DATA.cards.findIndex((x) => x.id === c.id);
+      if (idx >= 0) {
+        DATA.cards[idx].stripStyleForPublic = strip;
+        DATA.cards[idx].publicCardStyle = c.publicCardStyle;
+        await ENG.saveLocalCard(DATA.cards[idx]);
+      }
+      if (hostKind === "modal") renderCardModal();
+      renderGrid();
+      toast(strip ? "Öffentlich: nur neutraler Inhalt (dein Stil bleibt privat)" : "Öffentlich: Karten-Stil wird mitgezeigt");
+      return true;
+    }
+    const rVis = e.target.closest("[data-read-vis]");
+    if (rVis && c.isUserLocal) {
+      const nextVis = rVis.dataset.readVis;
+      const guard = ENG.checkPublicAllowed(c.provenance, DATA.cards);
+      if (nextVis === "public" && !guard.allowed) {
+        toast("Öffentlich gesperrt: enthält privaten E2EE-Schnipsel");
+        return true;
+      }
+      c.visibility = nextVis;
+      c.author = `Du · ${ENG.visibilityShort(nextVis)}`;
+      c.meta = `lokal · ${ENG.visibilityShort(nextVis)}`;
+      const idx = DATA.cards.findIndex((x) => x.id === c.id);
+      if (idx >= 0) {
+        DATA.cards[idx].visibility = nextVis;
+        DATA.cards[idx].author = c.author;
+        DATA.cards[idx].meta = c.meta;
+        await ENG.saveLocalCard(DATA.cards[idx]);
+      }
+      if (hostKind === "modal") renderCardModal();
+      renderGrid();
+      toast(`Sichtbarkeit geändert: ${ENG.visibilityLabel(nextVis)}`);
+      return true;
+    }
+    const mPlay = e.target.closest("[data-modal-play]");
+    if (mPlay) {
+      const bi = Number(mPlay.dataset.modalPlay);
+      const b = c.blocks[bi];
+      if (b) ENG.togglePlayAudio(`modal::${c.id}::${bi}`, b);
+      return true;
+    }
+    const clipAudio = e.target.closest("[data-clip-audio]");
+    if (clipAudio) {
+      const bi = Number(clipAudio.dataset.clipAudio);
+      const b = c.blocks[bi];
+      if (b) {
+        const doc = ensureWorkingForgeDraft();
+        const base = DATA.cards.find((x) => x.id === (c.baseId || c.id)) || c;
+        const origCid = base.cid || makeCid(base.id + base.title);
+        const sliceTxt = `${b.label || "Audio"} · ${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)}`;
+        const item = resolveShelfOrCardItem(base.id) || {
+          baseId: base.id,
+          cid: origCid,
+          title: base.title,
+          author: base.author,
+          cluster: base.cluster,
+          color: base.color || "#368470",
+          body: base.body || "",
+          tags: base.tags || [],
+          url: base.archiveUrl || "",
+          visibility: base.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
+        };
+        ensureCitationOnDoc(doc, item, `Audio-Clip ${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)}`);
+        doc.bricks ||= [];
+        doc.bricks.push({
+          type: "audio",
+          label: b.label || base.title || "Audio-Clip",
+          startSec: Number(b.startSec || 0),
+          endSec: Number(b.endSec || b.durationSec || 60),
+          durationSec: Number(b.durationSec || 60),
+          peaks: b.peaks || ENG.syntheticPeaks(base.id + sliceTxt, 44),
+          blobCid: b.blobCid || null,
+          originBaseId: base.id,
+          originAuthor: base.author,
+          originTitle: base.title,
+          originCid: origCid,
+          originPassage: sliceTxt,
+        });
+        persistActiveForgeDoc();
+        updateGalleryBadge();
+        rerenderSelf();
+        toast(`Audio-Clip ${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)} in deinen Forge-Entwurf gelegt!`);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  $("#card-modal").addEventListener("click", async (e) => {
+    if (!state.modal) return;
+    if (state.modal.mode === "read") {
+      if (await handleReaderClick(e, state.modal.card, "modal")) return;
+    }
+    const jumpEl = e.target.closest("[data-jump-target]");
+    if (jumpEl && jumpEl.dataset.jumpTarget) {
+      jumpToLinkedPassage(jumpEl.dataset.jumpTarget, jumpEl.dataset.jumpPassage || "", jumpEl.dataset.jumpScope || "passage");
+      return true;
+    }
+    if (e.target.closest("#btn-cm-close") || e.target.closest("#btn-cm-cancel")) {
+      closeCardModal();
+      return;
+    }
+    if (e.target.closest("#btn-cm-save")) {
+      await saveDraftCard();
+      return;
+    }
+    if (e.target.closest("#btn-cm-delete")) {
+      const id = state.modal.draft && state.modal.draft.id;
+      if (id) {
+        const idx = DATA.cards.findIndex((c) => c.id === id);
+        if (idx >= 0) DATA.cards.splice(idx, 1);
+        await ENG.deleteLocalCard(id);
+      }
+      closeCardModal();
+      renderGrid();
+      toast("Lokale Karte gelöscht");
+      return;
+    }
+
+    // Editor visibility switch, block add / reorder / delete & quick formatting!
+    const edVis = e.target.closest("[data-ed-vis]");
+    if (edVis && state.modal.draft) {
+      const nextVis = edVis.dataset.edVis;
+      const guard = ENG.checkPublicAllowed(state.modal.draft.provenance, DATA.cards);
+      if (nextVis === "public" && !guard.allowed) return;
+      state.modal.draft.visibility = nextVis;
+      renderCardModal();
+      return;
+    }
+    const addBlk = e.target.closest("[data-add-blk]");
+    if (addBlk && state.modal.draft) {
+      const kind = addBlk.dataset.addBlk;
+      const defaults = {
+        text: { type: "text", text: "" },
+        quote: { type: "quote", text: "", cite: "" },
+        code: { type: "code", lang: "rust", code: "" },
+        formula: { type: "formula", tex: "", note: "" },
+        audio: { type: "audio", label: "Eigene Audio-Spur", durationSec: 60, startSec: 5, endSec: 25, synthPreset: "tape" },
+        image: { type: "image", caption: "", svgScene: "brass" },
+      };
+      state.modal.draft.blocks.push(defaults[kind] || defaults.text);
+      renderCardModal();
+      return;
+    }
+    const delBlk = e.target.closest("[data-del-blk]");
+    if (delBlk && state.modal.draft && state.modal.draft.blocks.length > 1) {
+      state.modal.draft.blocks.splice(Number(delBlk.dataset.delBlk), 1);
+      renderCardModal();
+      return;
+    }
+    const mvBlk = e.target.closest("[data-move-blk]");
+    if (mvBlk && state.modal.draft) {
+      const bi = Number(mvBlk.dataset.bi);
+      const delta = Number(mvBlk.dataset.moveBlk);
+      const target = bi + delta;
+      const arr = state.modal.draft.blocks;
+      if (target >= 0 && target < arr.length) {
+        [arr[bi], arr[target]] = [arr[target], arr[bi]];
+        renderCardModal();
+      }
+      return;
+    }
+    const fmtBtn = e.target.closest("[data-fmt]");
+    if (fmtBtn && state.modal.draft) {
+      const bi = Number(fmtBtn.dataset.bi);
+      const ta = $(`#card-modal textarea[data-ed-field="text"][data-bi="${bi}"]`);
+      if (ta) {
+        const s = ta.selectionStart || 0;
+        const end = ta.selectionEnd || 0;
+        const sel = ta.value.slice(s, end) || "Text";
+        const kind = fmtBtn.dataset.fmt;
+        const wrapped = kind === "bold" ? `**${sel}**` : kind === "italic" ? `*${sel}*` : kind === "code" ? `\`${sel}\`` : `\n> ${sel}`;
+        ta.value = ta.value.slice(0, s) + wrapped + ta.value.slice(end);
+        state.modal.draft.blocks[bi].text = ta.value;
+        ta.focus();
+      }
+    }
+  });
+
+  $("#card-modal").addEventListener("input", (e) => {
+    if (!state.modal) return;
+    // Reader audio time-slice scrubbers
+    const rStart = e.target.closest("[data-slice-start]");
+    const rEnd = e.target.closest("[data-slice-end]");
+    if ((rStart || rEnd) && state.modal.mode === "read") {
+      const bi = Number((rStart || rEnd).dataset.sliceStart ?? (rStart || rEnd).dataset.sliceEnd);
+      const b = state.modal.card.blocks[bi];
+      if (!b) return;
+      if (rStart) b.startSec = Math.min(Number(rStart.value), Number(b.endSec || b.durationSec) - 1);
+      if (rEnd) b.endSec = Math.max(Number(rEnd.value), Number(b.startSec || 0) + 1);
+      renderCardModal();
+      return;
+    }
+
+    if (state.modal.mode !== "edit" || !state.modal.draft) return;
+    const d = state.modal.draft;
+    if (e.target.id === "cm-ed-title") d.title = e.target.value;
+    else if (e.target.id === "cm-ed-cluster") d.cluster = e.target.value;
+    else if (e.target.id === "cm-ed-pool") d.pool = e.target.value;
+    else if (e.target.id === "cm-ed-tags") {
+      d.tagsText = e.target.value;
+      const ring = buildTileRing({ tags: parseTagInput(d.tagsText), color: d.color }, flattenedTags(activeSpace()));
+      const av = $("#card-modal .cm-head .t-av");
+      if (av) { av.style.setProperty("--ring", ring.css); av.title = ring.tooltip; }
+    } else if (e.target.dataset.edField) {
+      const bi = Number(e.target.dataset.bi);
+      if (d.blocks[bi]) d.blocks[bi][e.target.dataset.edField] = e.target.value;
+    } else if (e.target.dataset.edSliceStart !== undefined) {
+      const bi = Number(e.target.dataset.edSliceStart);
+      const b = d.blocks[bi];
+      if (b) { b.startSec = Math.min(Number(e.target.value), Number(b.endSec || b.durationSec) - 1); renderCardModal(); }
+    } else if (e.target.dataset.edSliceEnd !== undefined) {
+      const bi = Number(e.target.dataset.edSliceEnd);
+      const b = d.blocks[bi];
+      if (b) { b.endSec = Math.max(Number(e.target.value), Number(b.startSec || 0) + 1); renderCardModal(); }
+    }
+  });
+
+  $("#card-modal").addEventListener("change", async (e) => {
+    if (!state.modal || !state.modal.draft) return;
+    const audInp = e.target.closest("[data-upload-audio]");
+    if (audInp && audInp.files && audInp.files[0]) {
+      const file = audInp.files[0];
+      const bi = Number(audInp.dataset.uploadAudio);
+      const meta = await ENG.decodeAudioFileMeta(file);
+      const cid = makeCid(file.name + file.size + Date.now());
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      const b = state.modal.draft.blocks[bi];
+      if (b) {
+        b.blobCid = cid;
+        b.label = file.name;
+        b.durationSec = meta.durationSec;
+        b.peaks = meta.peaks;
+        b.startSec = 0;
+        b.endSec = Math.min(meta.durationSec, Math.max(5, Math.round(meta.durationSec * 0.5)));
+      }
+      renderCardModal();
+      toast(`Audio „${file.name}“ lokal in IndexedDB abgelegt`);
+      return;
+    }
+    const imgInp = e.target.closest("[data-upload-image]");
+    if (imgInp && imgInp.files && imgInp.files[0]) {
+      const file = imgInp.files[0];
+      const bi = Number(imgInp.dataset.uploadImage);
+      const cid = makeCid(file.name + file.size + Date.now());
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      const b = state.modal.draft.blocks[bi];
+      if (b) {
+        b.blobCid = cid;
+        if (!b.caption) b.caption = file.name;
+      }
+      renderCardModal();
+      toast(`Bild „${file.name}“ lokal in IndexedDB abgelegt`);
+    }
+  });
+
+  window.addEventListener("feed-audio-state", () => {
+    renderGrid();
+    if (state.modal && state.modal.mode === "read") renderCardModal();
+    if (state.galleryDrawerOpen) renderForgeCanvas();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.placingCard) {
+      setPlacingCardMode(null);
+      renderGrid();
+      toast("Platziermodus beendet");
+      return;
+    }
+    if (e.key === "Escape" && state.ramMixerOpen) {
+      setRamMixerOpen(false);
+      return;
+    }
+    if (e.key === "Escape" && state.moreMenuOpen) {
+      setMoreMenuOpen(false);
+      return;
+    }
+    if (e.key === "Escape" && state.modal) {
+      closeCardModal();
+      return;
+    }
+    if (e.key === "Escape" && state.unfoldedCard) {
+      closeUnfoldedCard(true);
+      return;
+    }
+    if (e.key === "Escape" && state.inlineForgeOpen) {
+      closeInBoardForge(true);
+      return;
+    }
+    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    const step = 220;
+    if (e.key === "ArrowRight" || e.key === "d") state.target.x += step;
+    else if (e.key === "ArrowLeft" || e.key === "a") state.target.x -= step;
+    else if (e.key === "ArrowDown" || e.key === "s") state.target.y += step;
+    else if (e.key === "ArrowUp" || e.key === "w") state.target.y -= step;
+    else if (e.key === "e" || e.key === "Enter" || e.key === "+" || e.key === "=") animateDiveInto(nearestTileToWorld(state.cam.x, state.cam.y));
+    else if (e.key === "q" || e.key === "-" || e.key === "Escape") {
+      if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.collageDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen) closeAllSideDrawers();
+      else if (e.key === "Escape" && state.kiosk.active) stopKiosk();
+      else animateZoomOut();
+    } else if (e.key.toLowerCase() === "c") {
+      state.target.x = 0;
+      state.target.y = 0;
+    }
+  });
+
+  // Pull-based "Deine Spur" Drawer (Discussions, Interacted & Seen — zero red-dot notifications!)
+  // ==================== REAL SOURCES: WEB DISTILLER, RSS/ATOM SUBSCRIPTIONS, DEMO TOGGLE & BACKUP ====================
+  async function probeLocalCompanion() {
+    try {
+      const r = await fetch("/api/health", { cache: "no-store" });
+      if (r.ok) {
+        const j = await r.json();
+        state.localCompanionOnline = !!(j && j.ok);
+      } else {
+        state.localCompanionOnline = false;
+      }
+    } catch {
+      state.localCompanionOnline = false;
+    }
+    if (state.sourcesDrawerOpen) renderSourcesDrawer();
+  }
+
+  function setSourcesDrawerOpen(open) {
+    state.sourcesDrawerOpen = !!open;
+    if (state.sourcesDrawerOpen) closeAllSideDrawers("sources");
+    const el = $("#sources-drawer");
+    if (el) el.classList.toggle("hidden", !state.sourcesDrawerOpen);
+    if (state.sourcesDrawerOpen) {
+      renderSourcesDrawer();
+      probeLocalCompanion();
+    }
+  }
+
+  function renderSourcesDrawer() {
+    const pill = $("#src-server-pill");
+    if (pill) {
+      pill.textContent = state.localCompanionOnline ? "Lokal-Server aktiv" : "Offline-PWA (XML)";
+      pill.classList.toggle("is-online", state.localCompanionOnline);
+    }
+    const demoCb = $("#toggle-hide-demos");
+    if (demoCb) demoCb.checked = !!state.hideDemoCards;
+
+    const listEl = $("#src-rss-list");
+    if (!listEl) return;
+    if (!state.rssSubs.length) {
+      listEl.innerHTML = `<div class="cd-empty" style="padding:10px;">Noch keine eigenen Feeds abonniert — füge oben eine Blog-URL oder RSS/Atom-URL ein.</div>`;
+      return;
+    }
+    listEl.innerHTML = state.rssSubs
+      .map(
+        (sub, idx) => `
+      <div class="src-sub-row">
+        <div style="min-width:0;">
+          <div style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sub.title || sub.url)}</div>
+          <div class="mono sm muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sub.url)}${sub.count ? ` · ${sub.count} Karten` : ""}</div>
+        </div>
+        <div style="display:flex;gap:4px;flex-shrink:0;">
+          <button type="button" class="btn ghost sm" data-src-refresh-idx="${idx}" title="Diesen Feed aktualisieren">↻</button>
+          <button type="button" class="btn ghost sm danger-txt" data-src-del-idx="${idx}" title="Abo entfernen">×</button>
+        </div>
+      </div>`
+      )
+      .join("");
+  }
+
+  async function upsertPersistedCard(card, focusOnGrid = false) {
+    if (!card || !card.id) return;
+    const sp = activeSpace();
+    if (!card.pool) card.pool = (sp.sources && sp.sources[0]) || "offen";
+    const idx = DATA.cards.findIndex((c) => c.id === card.id);
+    if (idx >= 0) DATA.cards[idx] = card;
+    else DATA.cards.unshift(card);
+    await ENG.saveLocalCard(card);
+    if (focusOnGrid) {
+      state.diveStack = [];
+      state.floorZ = 0;
+      renderGrid("up");
+      const landed = state.currentTiles.find((t) => t.baseId === card.id);
+      if (landed) {
+        state.cam.x = state.target.x = landed.wx;
+        state.cam.y = state.target.y = landed.wy;
+        state.vel.x = state.vel.y = 0;
+      }
+    }
+  }
+
+  async function distillWebUrl(rawUrl) {
+    const url = String(rawUrl || "").trim();
+    if (!url) {
+      toast("Bitte zuerst eine Web-URL eingeben");
+      return;
+    }
+    const btn = $("#btn-src-distill");
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch("/api/web/distill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok || !data.card) {
+        throw new Error(data.error || `HTTP ${r.status}`);
+      }
+      await upsertPersistedCard(data.card, true);
+      const discEl = $("#src-discovered-rss");
+      if (discEl) {
+        if (Array.isArray(data.discoveredFeeds) && data.discoveredFeeds.length) {
+          const f = data.discoveredFeeds[0];
+          discEl.innerHTML = `<div class="src-sub-row" style="border-color:color-mix(in srgb,var(--accent) 45%,var(--border));"><span class="mono sm">RSS auf dieser Seite gefunden: <strong>${esc(shortLabel(f.title || f.url, 32))}</strong></span><button type="button" class="btn sm primary" data-src-quick-sub="${esc(f.url)}">+ Abonnieren</button></div>`;
+          discEl.classList.remove("hidden");
+        } else {
+          discEl.classList.add("hidden");
+          discEl.innerHTML = "";
+        }
+      }
+      if ($("#src-web-url")) $("#src-web-url").value = "";
+      toast(`Entschlackt & aufs Brett gelegt: „${shortLabel(data.card.title, 34)}“`);
+    } catch (err) {
+      toast(`Entschlacken fehlgeschlagen: ${err.message || err}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function fetchAndStoreRssFeed(rawUrl, addSub = true) {
+    const url = String(rawUrl || "").trim();
+    if (!url) return 0;
+    const r = await fetch("/api/rss/fetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, maxItems: 10 }),
+    });
+    const data = await r.json();
+    if (!r.ok || !data.ok || !Array.isArray(data.cards)) {
+      throw new Error(data.error || `HTTP ${r.status}`);
+    }
+    const feedUrl = data.feedUrl || url;
+    const feedTitle = data.feedTitle || feedUrl;
+    for (const card of data.cards) {
+      await upsertPersistedCard(card, false);
+    }
+    if (addSub) {
+      const existing = state.rssSubs.find((s) => s.url === feedUrl);
+      if (existing) {
+        existing.title = feedTitle;
+        existing.count = data.cards.length;
+        existing.lastFetchedAt = Date.now();
+      } else {
+        state.rssSubs.unshift({
+          url: feedUrl,
+          title: feedTitle,
+          count: data.cards.length,
+          lastFetchedAt: Date.now(),
+        });
+      }
+      persistRssSubs();
+    }
+    renderSourcesDrawer();
+    renderGrid();
+    return data.cards.length;
+  }
+
+  async function importRawRssXmlInBrowser(xmlText) {
+    const raw = String(xmlText || "").trim();
+    if (!raw) {
+      toast("Bitte zuerst RSS- oder Atom-XML einfügen");
+      return;
+    }
+    const doc = new DOMParser().parseFromString(raw, "application/xml");
+    if (doc.querySelector("parsererror")) {
+      toast("Ungültiges RSS/Atom-XML");
+      return;
+    }
+    const isAtom = doc.documentElement.localName.toLowerCase() === "feed";
+    const feedTitle = (doc.querySelector(isAtom ? "feed > title" : "channel > title")?.textContent || "RSS-Import").trim().slice(0, 44);
+    const items = Array.from(doc.querySelectorAll(isAtom ? "entry" : "item")).slice(0, 12);
+    if (!items.length) {
+      toast("Keine Einträge im XML gefunden");
+      return;
+    }
+    let count = 0;
+    for (const it of items) {
+      const title = (it.querySelector("title")?.textContent || "Ohne Titel").trim().slice(0, 140);
+      const link = isAtom
+        ? it.querySelector("link[rel='alternate']")?.getAttribute("href") || it.querySelector("link")?.getAttribute("href") || ""
+        : (it.querySelector("link")?.textContent || "").trim();
+      const rawDesc = (it.querySelector(isAtom ? "content, summary" : "description")?.textContent || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      const cid = makeCid((link || title) + title);
+      const cardId = `rss-${cid.split(":")[1]}`;
+      await upsertPersistedCard({
+        id: cardId,
+        cid,
+        pool: "offen",
+        cluster: feedTitle,
+        minutesAgo: 5 + count * 10,
+        author: feedTitle,
+        initials: feedTitle.slice(0, 2).toUpperCase() || "RS",
+        meta: `RSS · ${feedTitle}`,
+        source: `RSS · Import`,
+        color: "#b4783c",
+        visibility: "local",
+        isUserLocal: false,
+        isRssItem: true,
+        title,
+        body: (rawDesc || title).slice(0, 240),
+        blocks: [{ type: "text", text: (rawDesc || title).slice(0, 900) }],
+        artifact: `RSS-XML · ${cid}`,
+        tags: ["rss", "web"],
+        calmFriendly: true,
+        outgoingLinks: link ? [{ id: `lnk-${cardId}`, label: `${feedTitle} · Original`, url: link, status: "ok", archiveFallback: `https://web.archive.org/web/*/${link}` }] : [],
+        depthFloors: {},
+      });
+      count++;
+    }
+    if ($("#src-xml-inp")) $("#src-xml-inp").value = "";
+    renderGrid();
+    toast(`${count} echte RSS-Karten lokal importiert!`);
+  }
+
+  function exportFullBackupJson() {
+    const persistedCards = DATA.cards.filter((c) => !isBuiltInDemoCard(c));
+    const payload = {
+      schema: "feed-local-backup-v1",
+      exportedAt: new Date().toISOString(),
+      spaces: state.spaces,
+      rssSubs: state.rssSubs,
+      hideDemoCards: state.hideDemoCards,
+      linkRepairsByCard: state.linkRepairsByCard,
+      recipeSnapshots: state.recipeSnapshots,
+      feedPresets: state.feedPresets,
+      savedStyles: state.savedStyles,
+      forgeDocs: state.forgeDocs,
+      cards: persistedCards,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `feed-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast(`Backup exportiert (${persistedCards.length} eigene/RSS-Karten, ${state.rssSubs.length} Feeds)!`);
+  }
+
+  async function importFullBackupJson(file) {
+    try {
+      const txt = await file.text();
+      const obj = JSON.parse(txt);
+      if (!obj || obj.schema !== "feed-local-backup-v1") {
+        throw new Error("Unbekanntes Backup-Format");
+      }
+      if (Array.isArray(obj.rssSubs)) {
+        state.rssSubs = obj.rssSubs;
+        persistRssSubs();
+      }
+      if (typeof obj.hideDemoCards === "boolean") {
+        state.hideDemoCards = obj.hideDemoCards;
+        persistHideDemos();
+      }
+      if (obj.linkRepairsByCard && typeof obj.linkRepairsByCard === "object") {
+        state.linkRepairsByCard = { ...state.linkRepairsByCard, ...obj.linkRepairsByCard };
+        persistLinkRepairs();
+      }
+      if (Array.isArray(obj.cards)) {
+        for (const c of obj.cards) await upsertPersistedCard(c, false);
+      }
+      renderSourcesDrawer();
+      renderGrid();
+      toast(`Backup wiederhergestellt (${(obj.cards || []).length} Karten, ${(obj.rssSubs || []).length} Feeds)!`);
+    } catch (err) {
+      toast(`Backup-Import fehlgeschlagen: ${err.message || err}`);
+    }
+  }
+
+  $("#btn-sources-drawer")?.addEventListener("click", () => setSourcesDrawerOpen(!state.sourcesDrawerOpen));
+  $("#btn-src-close")?.addEventListener("click", () => setSourcesDrawerOpen(false));
+  $("#btn-src-distill")?.addEventListener("click", () => distillWebUrl($("#src-web-url")?.value));
+  $("#src-web-url")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); distillWebUrl(e.target.value); }
+  });
+  $("#btn-src-rss-add")?.addEventListener("click", async () => {
+    const inp = $("#src-rss-url");
+    const url = (inp && inp.value.trim()) || "";
+    if (!url) { toast("Bitte eine Feed- oder Blog-URL eingeben"); return; }
+    const btn = $("#btn-src-rss-add");
+    if (btn) btn.disabled = true;
+    try {
+      const n = await fetchAndStoreRssFeed(url, true);
+      if (inp) inp.value = "";
+      toast(`Feed abonniert — ${n} echte Karten geladen!`);
+    } catch (err) {
+      toast(`Feed-Abruf fehlgeschlagen: ${err.message || err}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+  $("#src-rss-url")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); $("#btn-src-rss-add")?.click(); }
+  });
+  $("#btn-src-rss-refresh-all")?.addEventListener("click", async () => {
+    if (!state.rssSubs.length) { toast("Keine abonnierten Feeds vorhanden"); return; }
+    let total = 0;
+    for (const sub of state.rssSubs) {
+      try { total += await fetchAndStoreRssFeed(sub.url, true); } catch {}
+    }
+    toast(`${state.rssSubs.length} Feed(s) aktualisiert (${total} Karten)`);
+  });
+  $("#sources-drawer")?.addEventListener("click", async (e) => {
+    const qSub = e.target.closest("[data-src-quick-sub]");
+    if (qSub) {
+      try {
+        const n = await fetchAndStoreRssFeed(qSub.dataset.srcQuickSub, true);
+        toast(`Entdeckten RSS-Feed abonniert (${n} Karten)!`);
+      } catch (err) {
+        toast(`Feed-Abruf fehlgeschlagen: ${err.message || err}`);
+      }
+      return;
+    }
+    const refBtn = e.target.closest("[data-src-refresh-idx]");
+    if (refBtn) {
+      const sub = state.rssSubs[Number(refBtn.dataset.srcRefreshIdx)];
+      if (sub) {
+        try {
+          const n = await fetchAndStoreRssFeed(sub.url, true);
+          toast(`„${shortLabel(sub.title, 26)}“ aktualisiert (${n} Karten)`);
+        } catch (err) {
+          toast(`Fehler: ${err.message || err}`);
+        }
+      }
+      return;
+    }
+    const delBtn = e.target.closest("[data-src-del-idx]");
+    if (delBtn) {
+      const idx = Number(delBtn.dataset.srcDelIdx);
+      const removed = state.rssSubs.splice(idx, 1)[0];
+      persistRssSubs();
+      renderSourcesDrawer();
+      toast(`Abo entfernt: „${shortLabel(removed?.title || "", 26)}“`);
+    }
+  });
+  $("#btn-src-xml-import")?.addEventListener("click", () => importRawRssXmlInBrowser($("#src-xml-inp")?.value));
+  $("#toggle-hide-demos")?.addEventListener("change", (e) => {
+    state.hideDemoCards = !!e.target.checked;
+    persistHideDemos();
+    renderGrid();
+    toast(state.hideDemoCards ? "Demo-Karten ausgeblendet — nur deine echten Quellen & Karten!" : "Demo-Karten wieder eingeblendet");
+  });
+  $("#btn-src-backup")?.addEventListener("click", exportFullBackupJson);
+  $("#src-restore-file")?.addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) importFullBackupJson(f);
+    e.target.value = "";
+  });
+
+  // Register Offline-First Service Worker (PWA) & probe local companion server
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+  probeLocalCompanion();
+
+  if ($("#btn-trace-drawer")) {
+    $("#btn-trace-drawer").addEventListener("click", () => setTraceDrawerOpen(!state.traceDrawerOpen));
+  }
+  if ($("#btn-td-close")) {
+    $("#btn-td-close").addEventListener("click", () => setTraceDrawerOpen(false));
+  }
+  if ($("#td-tabs")) {
+    $("#td-tabs").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-td-tab]");
+      if (!b) return;
+      state.traceTab = b.dataset.tdTab;
+      renderTraceDrawer();
+    });
+  }
+  if ($("#td-list")) {
+    $("#td-list").addEventListener("click", (e) => {
+      const acc = e.target.closest("[data-care-accept]");
+      if (acc) {
+        const [baseId, repId] = acc.dataset.careAccept.split("::");
+        const list = state.linkRepairsByCard[baseId] || [];
+        const hit = list.find((r) => r.id === repId);
+        if (hit) {
+          for (const r of list) if (r.linkId === hit.linkId) r.accepted = false;
+          hit.accepted = true;
+          persistLinkRepairs();
+          updateTraceBadge();
+          renderTraceDrawer();
+          renderGrid();
+          toast(`Link-Reparatur von ${hit.by} übernommen — Quelle auf der Karte geheilt!`);
+        }
+        return;
+      }
+      const con = e.target.closest("[data-care-connect]");
+      if (con) {
+        const [baseId, repId] = con.dataset.careConnect.split("::");
+        const list = state.linkRepairsByCard[baseId] || [];
+        const hit = list.find((r) => r.id === repId);
+        if (hit) {
+          hit.connected = true;
+          persistLinkRepairs();
+          renderTraceDrawer();
+          toast(`Mit ${hit.by} über diese Karte verknüpft — E2EE-Austausch bereit!`);
+        }
+        return;
+      }
+      const op = e.target.closest("[data-td-open]");
+      if (!op) return;
+      const bid = op.dataset.tdOpen;
+      setTraceDrawerOpen(false);
+      jumpToLinkedPassage(bid, "", "post");
+    });
+  }
+
+  // Boot: load shared #recipe=... or #composite=... + hydrate persistent local IndexedDB cards, trail & Galerie!
+  if (location.hash && location.hash.startsWith("#recipe=")) {
+    try {
+      const sp = importRecipeObject(decodeRecipe(location.hash), " (Geteilt)");
+      state.activeSpaceId = sp.id;
+      toast(`Geteiltes Rezept „${sp.name}“ geladen!`);
+    } catch {}
+  } else if (location.hash && location.hash.startsWith("#composite=")) {
+    try {
+      const parsed = decodeCompositeOrRecipeToken(location.hash);
+      if (parsed) {
+        toggleCraftedVectorInRam(
+          {
+            ramId: `guest::boot-${makeCid(location.hash).slice(0, 8)}`,
+            baseId: `guest::boot-${makeCid(location.hash).slice(0, 8)}`,
+            title: `${parsed.owner || "Gast"}: ${parsed.name}`,
+            owner: parsed.owner || "Gast",
+            color: parsed.color || "#8e5ea2",
+            cluster: `Gast: ${parsed.owner || "Gast"}`,
+            vector: parsed.vector,
+          },
+          { isGuest: true }
+        );
+      }
+    } catch {}
+  }
+
+  renderGrid();
+  requestAnimationFrame(tick);
+
+  Promise.all([ENG.loadLocalCards(), ENG.loadTrailEntries(), ENG.loadGalleryItems(), ENG.loadForgeDocs(), ENG.loadSpacePlacements()]).then(
+    async ([savedCards, trailList, savedList, docsList, placementsList]) => {
+      for (const t of trailList || []) state.seenByCid[t.cid] = t;
+      for (const s of savedList || []) state.savedByBaseId[s.baseId] = s;
+      for (const pl of placementsList || []) {
+        if (pl && pl.spaceId && pl.positions) state.placementsBySpace[pl.spaceId] = pl.positions;
+      }
+      for (const cf of state.customFonts) {
+        await hydrateCustomFontEntry(cf);
+      }
+      if (docsList && docsList.length) {
+        state.forgeDocs = docsList.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        state.activeForgeId = state.forgeDocs[0].id;
+        for (const d of state.forgeDocs) {
+          await hydrateBlobsForBlocks(d.bricks);
+          if (d.style && d.style.bgImageBlobCid) await hydrateBlobCid(d.style.bgImageBlobCid);
+          if (d.style && d.style.customFontCid && d.style.customFontFamily) {
+            await hydrateCustomFontEntry({ cid: d.style.customFontCid, family: d.style.customFontFamily });
+          }
+        }
+      }
+      for (const sp of state.spaces) {
+        if (sp.roomStyle && sp.roomStyle.bgImageBlobCid) await hydrateBlobCid(sp.roomStyle.bgImageBlobCid);
+      }
+      for (const c of savedCards || []) {
+        const idx = DATA.cards.findIndex((x) => x.id === c.id);
+        if (idx >= 0) DATA.cards[idx] = c;
+        else DATA.cards.unshift(c);
+        await hydrateBlobsForBlocks(c.blocks);
+        if (c.cardStyle && c.cardStyle.bgImageBlobCid) await hydrateBlobCid(c.cardStyle.bgImageBlobCid);
+        if (c.cardStyle && c.cardStyle.customFontCid && c.cardStyle.customFontFamily) {
+          await hydrateCustomFontEntry({ cid: c.cardStyle.customFontCid, family: c.cardStyle.customFontFamily });
+        }
+      }
+      renderGrid();
+      if (state.galleryDrawerOpen) {
+        renderGalleryDrawer();
+        renderForgeCanvas();
+      }
+    }
+  );
+})();

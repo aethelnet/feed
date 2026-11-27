@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#368470" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Feed" />
+  <title>Feed — Geordnetes 2D-Grid × Unendliche Stockwerke</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none">
+          <rect x="4" y="4" width="10" height="10" rx="2.5" fill="#368470" fill-opacity="0.92"/>
+          <rect x="18" y="4" width="10" height="10" rx="2.5" fill="#3d6b7d" fill-opacity="0.82"/>
+          <rect x="4" y="18" width="10" height="10" rx="2.5" fill="#8e5ea2" fill-opacity="0.82"/>
+          <rect x="18" y="18" width="10" height="10" rx="2.5" fill="#b4783c" fill-opacity="0.72"/>
+        </svg>
+      </span>
+      <span class="brand-name">Feed</span>
+    </div>
+
+    <!-- Active Space switcher (each Space = its own shareable Recipe!) -->
+    <div class="space-pills" id="space-pills" role="tablist" aria-label="Spaces"></div>
+
+    <div class="top-actions">
+      <button type="button" class="btn sm" id="btn-gallery-drawer" title="Forge-Werkbank: Funde, Kieselsteine &amp; eigene Artikel">Forge <span class="count-pill hidden" id="gallery-count">0</span></button>
+      <button type="button" class="btn sm" id="btn-ram-mixer" title="Aktive Pins: Feed baut sich live um gepinnte Karten (2.2× gestaltet · 1.0× roh) &amp; Freundes-Karten">Pins <span class="count-pill hidden" id="ram-mixer-count">0</span></button>
+      <button type="button" class="btn sm" id="btn-edit-active" title="Aktiven Feed, Presets, Delta-Vergleich &amp; Raum-Stil steuern">Feed</button>
+      <label class="calm-switch" title="Ruhemodus (beruhigt auch wilde Raum- &amp; Karten-Stile)">
+        <input type="checkbox" id="toggle-daily-calm" />
+        <span class="calm-led" id="calm-led"></span>
+        <span>Ruhe</span>
+      </label>
+      <div class="more-menu-wrap">
+        <button type="button" class="btn ghost icon" id="btn-more-menu" aria-haspopup="menu" aria-expanded="false" title="Weitere Werkzeuge (Archiv, Kiosk, Feed teilen…)">⋯<span class="more-dot hidden" id="more-menu-dot"></span></button>
+        <div id="more-menu" class="more-menu hidden" role="menu">
+          <button type="button" class="mm-item" id="btn-sources-drawer" role="menuitem"><span>Quellen &amp; RSS</span><span class="mono sm muted">Echt</span></button>
+          <button type="button" class="mm-item" id="btn-archive-drawer" role="menuitem"><span>Archiv ernten</span><span class="mono sm muted">archive.org</span></button>
+          <button type="button" class="mm-item" id="btn-kiosk-drawer" role="menuitem"><span>Kiosk &amp; Playlisten</span><span class="mono sm muted">Tour</span></button>
+          <button type="button" class="mm-item" id="btn-new-card" role="menuitem"><span>+ Schnelle Karte</span><span class="mono sm muted">Lokal</span></button>
+          <div class="mm-sep"></div>
+          <button type="button" class="mm-item" id="btn-share-active" role="menuitem"><span>Feed teilen</span><span class="mono sm muted">#link</span></button>
+          <button type="button" class="mm-item" id="btn-new-space" role="menuitem"><span>+ Neuer Feed-Tab</span></button>
+          <button type="button" class="mm-item" id="btn-import-recipe" role="menuitem"><span>Feed importieren</span></button>
+          <div class="mm-sep"></div>
+          <button type="button" class="mm-item" id="btn-theme" role="menuitem"><span>Hell / Dunkel</span><span class="mono sm muted">◐</span></button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Omnidirectional Ordered 2D Tile Grid Viewport (Infinite Zoom-In!) -->
+  <main id="grid-viewport" class="grid-viewport">
+    <div id="grid-plane" class="grid-plane">
+      <svg id="trail-svg" class="trail-svg" aria-hidden="true"></svg>
+      <div id="labyrinth-ghost" class="labyrinth-ghost hidden" aria-hidden="true"></div>
+      <div id="grid-tiles"></div>
+    </div>
+  </main>
+
+  <!-- Floating Labyrinth Gap-Placement Banner (when placing a forged card into an exact gap!) -->
+  <div id="placement-banner" class="placement-banner hidden" role="status" aria-live="polite">
+    <span id="pb-text"><strong>Labyrinth-Modus:</strong> Klicke eine freie Lücke (<code>+</code>) oder eine Karte zum Reinschieben</span>
+    <div style="display:flex;gap:5px;flex-shrink:0;">
+      <button type="button" class="btn primary sm" id="btn-pb-auto">Sofort ablegen</button>
+      <button type="button" class="btn ghost sm" id="btn-pb-cancel">Abbrechen</button>
+    </div>
+  </div>
+
+  <!-- Floating Per-Space Pin Rail (live feed rebuilds around everything pinned!) -->
+  <div id="pin-rail" class="pin-rail hidden" aria-label="Aktive Pins">
+    <span class="pr-label" id="pr-label">Gepinnt</span>
+    <span class="pr-sharp mono hidden" id="pr-sharp" title="Schärfe des Live-Feeds durch gepinnte Vektoren"></span>
+    <div id="pr-chips" class="pr-chips"></div>
+    <div class="seg-switch pr-mode-switch hidden" id="pr-mode-switch" role="group" title="Mischen (Moodboard-Summe) oder Schnittmenge (Fokus auf gemeinsame Treffer der gepinnten Karten)">
+      <button type="button" class="seg-btn active" data-ram-mode="blend">Mischen</button>
+      <button type="button" class="seg-btn" data-ram-mode="intersect">Schnittmenge</button>
+    </div>
+    <button type="button" class="btn sm" id="btn-ram-add" title="Eigene gestaltete Forge-/Feed-Karten oder Freundes-Karten dazupinnen">+ Karte</button>
+    <button type="button" class="btn primary sm" id="btn-pins-to-collage" title="Alle gepinnten Karten + ihren 2.2× Mix-Vektor direkt in deine Forge übernehmen">→ Forge</button>
+    <button type="button" class="btn ghost sm" id="btn-pins-clear" title="Alle Pins in diesem Space lösen">Lösen</button>
+  </div>
+
+  <!-- Compact Floating Active Pins Popover (Solo Intersections & Collaborative Moodboard!) -->
+  <aside id="ram-mixer-popover" class="ram-mixer-popover hidden" aria-label="Aktive Pins">
+    <div class="rmp-head">
+      <div>
+        <strong style="font-size:13px;">Aktive Pins · Live-Feed</strong>
+        <div class="mono sm muted" id="rmp-sub">Feed baut sich live um gepinnte Karten (2.2× gestaltet · 1.0× roh)</div>
+      </div>
+      <button type="button" class="btn ghost icon" id="btn-rmp-close" title="Schließen">×</button>
+    </div>
+    <div id="rmp-body" class="rmp-body"></div>
+  </aside>
+
+  <!-- Quiet 4-Step Social Radius Slider (Orthogonal to Z-Zoom: Nur Freunde <-> 2. Grad <-> Themen-Netz <-> Offene Welt!) -->
+  <div id="social-radius-bar" class="social-radius-bar" role="region" aria-label="Sozialer Radius">
+    <span class="sr-dot" id="sr-dot" aria-hidden="true"></span>
+    <span class="sr-label" id="sr-label">Themen</span>
+    <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="3" step="1" value="2" aria-label="Sozialer Radius (0 = Nur Freunde bis 3 = Offene Welt)" />
+    <div class="sr-ticks" role="group" aria-label="Radius wählen">
+      <button type="button" class="sr-tick" data-sr="0" title="0 · Nur Freunde (1. Grad · E2EE — kompletter Rest ausgeblendet)">Freunde</button>
+      <button type="button" class="sr-tick" data-sr="1" title="1 · Über Freunde (2. Grad — öffentliche Posts von Kontakten deiner Freunde zu deinen Interessen)">2. Grad</button>
+      <button type="button" class="sr-tick" data-sr="2" title="2 · Themen-Netz (dein kuratiertes Rezept: RSS, Archive, Communities)">Themen</button>
+      <button type="button" class="sr-tick" data-sr="3" title="3 · Offene Welt (weit weg von deinem Umfeld — der breite öffentliche Strom)">Welt</button>
+    </div>
+  </div>
+
+  <!-- Quiet 1-Click Format Filter Strip (Only Audio / Only Images / Exclude Video-Reels!) -->
+  <div id="format-bar" class="format-bar" role="toolbar" aria-label="Format-Filter"></div>
+
+  <!-- Live Optical Zoom Portal Indicator (shows which card you are pinching/zooming into!) -->
+  <div id="zoom-portal-hud" class="zoom-portal-hud hidden" aria-live="polite">
+    <span id="zp-label">Reinzoomen in …</span>
+    <span class="zp-track"><span class="zp-fill" id="zp-fill"></span></span>
+  </div>
+
+  <!-- Floating Auto-Kiosk Tour Dock (only visible while Kiosk mode is active!) -->
+  <div id="kiosk-dock" class="kiosk-dock hidden" role="region" aria-label="Auto-Kiosk Steuerung">
+    <div class="kd-prog-track"><div class="kd-prog-fill" id="kd-prog-fill"></div></div>
+    <div class="kd-row">
+      <div class="kd-info">
+        <span class="kd-dot" id="kd-dot"></span>
+        <span class="mono sm" id="kd-status">Kiosk · 1 / 4</span>
+      </div>
+      <div class="kd-controls">
+        <button type="button" class="cm-fmt-btn" id="btn-kd-prev" title="Vorherige Station">⏮</button>
+        <button type="button" class="btn primary sm" id="btn-kd-playpause" title="Pause / Weiter">Pause</button>
+        <button type="button" class="cm-fmt-btn" id="btn-kd-next" title="Nächste Station">⏭</button>
+        <div class="seg-switch" id="kd-speed-switch" role="group" title="Verweildauer pro Karte">
+          <button type="button" class="seg-btn" data-kd-sec="4">4s</button>
+          <button type="button" class="seg-btn active" data-kd-sec="7">7s</button>
+          <button type="button" class="seg-btn" data-kd-sec="12">12s</button>
+        </div>
+        <button type="button" class="cm-fmt-btn is-active" id="btn-kd-audio" title="Audio-Karten automatisch anspielen">Auto-Audio</button>
+        <button type="button" class="cm-fmt-btn danger-txt" id="btn-kd-stop" title="Kiosk beenden">×</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Minimal optical zoom controls (Google-Maps calm: no numeric floor scaffolding!) -->
+  <aside class="zoom-dock" id="floor-elevator" aria-label="Zoom-Steuerung">
+    <button type="button" class="zd-btn zd-in" id="btn-floor-down" title="Näher reinzoomen (Mausrad hoch / Pinch-Out / E)">+</button>
+    <button type="button" class="zd-btn" id="btn-floor-up" title="Weiter rauszoomen / Hier auftauchen (Mausrad runter / Pinch-In / Q / Esc)">−</button>
+    <button type="button" class="zd-btn zd-center" id="btn-grid-center" title="Auf Mitte zentrieren (Taste C)">◎</button>
+  </aside>
+
+  <!-- Bottom calm orientation bar: live clickable semantic trail (zero depth numbers!) -->
+  <footer class="hud-bottom">
+    <div class="hud-pill hud-crumb-pill" id="hud-where">
+      <span class="tdot" id="hud-space-dot"></span>
+      <nav id="dive-breadcrumbs" class="dive-breadcrumbs" aria-label="Pfad"></nav>
+      <span id="hud-horizon-badge" class="horizon-pill hidden">Weitwinkel</span>
+      <span class="muted">·</span>
+      <span id="hud-focus-sector" class="muted">BTS</span>
+      <span id="surfaced-origin" class="surfaced-origin hidden">
+        <span class="muted">·</span>
+        <button type="button" class="origin-back-btn" id="btn-origin-back" title="Zurück zum ursprünglichen Start-Space">← Zurück</button>
+        <button type="button" class="origin-save-btn" id="btn-origin-save" title="Diese entdeckte Nachbarschaft als neuen Space speichern">+ Als Space</button>
+      </span>
+    </div>
+    <div class="hud-pill hud-hint">
+      Klick auf Karte = öffnen · Ziehen · Zoomen = tiefer
+    </div>
+    <button type="button" class="hud-pill hud-trace-btn" id="btn-trace-drawer" title="Deine Diskussionen, Interaktionen &amp; gelesene Spur — ganz ohne Benachrichtigungs-Druck">
+      <span>Deine Spur</span>
+      <span class="count-pill hidden" id="trace-count">0</span>
+    </button>
+  </footer>
+
+  <!-- Pull-Based Discussion & Interaction Trace Drawer (Zero Red-Dot Notifications!) -->
+  <aside id="trace-drawer" class="recipe-drawer hidden" aria-label="Deine Spur &amp; Diskussionen">
+    <div class="rd-head">
+      <div class="rd-head-title">
+        <span class="rd-lbl" style="font-size:14px;">Deine Spur</span>
+        <span class="mono sm muted">ohne Push · nur auf Abruf</span>
+      </div>
+      <button type="button" class="btn ghost icon" id="btn-td-close">×</button>
+    </div>
+    <div class="rd-tabs-bar">
+      <div class="seg-switch" id="td-tabs" role="tablist" style="flex:1;">
+        <button type="button" class="seg-btn active" data-td-tab="discussions" role="tab">Diskussionen</button>
+        <button type="button" class="seg-btn" data-td-tab="care" role="tab">Pflege <span class="count-pill hidden" id="td-care-count">0</span></button>
+        <button type="button" class="seg-btn" data-td-tab="interacted" role="tab">Interagiert</button>
+        <button type="button" class="seg-btn" data-td-tab="seen" role="tab">Gelesen</button>
+      </div>
+    </div>
+    <div class="rd-section" style="border-bottom:none;">
+      <div id="td-list" class="cd-snippets"></div>
+    </div>
+  </aside>
+
+  <!-- Live Real Sources Drawer: Web Link Distiller, Real RSS/Atom Subscriptions, Demo Toggle & Backup -->
+  <aside id="sources-drawer" class="recipe-drawer hidden" aria-label="Echte Quellen, RSS &amp; Backup">
+    <div class="rd-head">
+      <div class="rd-head-title">
+        <span class="rd-lbl" style="font-size:14px;">Quellen &amp; RSS</span>
+        <span class="src-status-pill mono sm" id="src-server-pill">Prüfe…</span>
+      </div>
+      <button type="button" class="btn ghost icon" id="btn-src-close">×</button>
+    </div>
+
+    <div class="rd-section">
+      <div class="rd-row-between" style="margin-bottom:6px;">
+        <span class="rd-lbl">Web-Link entschlacken</span>
+        <span class="mono sm muted">ohne Ads · Self-Healing Link</span>
+      </div>
+      <div class="rmp-collab-row">
+        <input type="url" id="src-web-url" placeholder="https://blog.example/artikel…" />
+        <button type="button" class="btn primary sm" id="btn-src-distill">Entschlacken</button>
+      </div>
+      <div id="src-discovered-rss" class="hidden" style="margin-top:6px;"></div>
+    </div>
+
+    <div class="rd-section">
+      <div class="rd-row-between" style="margin-bottom:6px;">
+        <span class="rd-lbl">Echte RSS / Atom-Feeds</span>
+        <button type="button" class="btn ghost sm" id="btn-src-rss-refresh-all" title="Alle abonnierten Feeds neu laden">Alle laden ↻</button>
+      </div>
+      <div class="rmp-collab-row" style="margin-bottom:8px;">
+        <input type="url" id="src-rss-url" placeholder="Blog-URL, RSS/Atom-Link oder YouTube-Feed…" />
+        <button type="button" class="btn sm" id="btn-src-rss-add">Abonnieren</button>
+      </div>
+      <div id="src-rss-list" class="cd-snippets"></div>
+      <details style="margin-top:8px;">
+        <summary class="mono sm muted" style="cursor:pointer;">Offline-Import (RSS/Atom-XML direkt einfügen)</summary>
+        <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+          <textarea id="src-xml-inp" rows="3" placeholder="&lt;rss&gt;… oder &lt;feed&gt;… XML einfügen (funktioniert auch ohne Lokal-Server)" style="width:100%;font-family:var(--mono);font-size:11px;padding:6px;border-radius:7px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);"></textarea>
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn sm" id="btn-src-xml-import">XML importieren</button>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <div class="rd-section" style="border-bottom:none;">
+      <div class="rd-row-between" style="margin-bottom:8px;">
+        <span class="rd-lbl">Dein eigenes Brett &amp; Backup</span>
+      </div>
+      <label class="src-toggle-row" title="Blendet alle mitgelieferten Demo-Karten aus — zeigt nur deine echten RSS-Feeds, Web-Funde, Archiv-Ernten &amp; Forge-Karten">
+        <input type="checkbox" id="toggle-hide-demos" />
+        <span><strong>Demo-Karten ausblenden</strong> <span class="muted sm">(nur echte eigene Quellen)</span></span>
+      </label>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
+        <button type="button" class="btn sm" id="btn-src-backup">Komplett-Backup ↓ (.json)</button>
+        <label class="btn sm" style="cursor:pointer;">Backup laden ↑<input type="file" accept="application/json,.json" id="src-restore-file" style="display:none;" /></label>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Per-Space Sculptable Feed Editor, Presets & Delta Comparator Drawer -->
+  <aside id="recipe-drawer" class="recipe-drawer hidden" aria-label="Feed-Editor &amp; Extrakte">
+    <div class="rd-head">
+      <div class="rd-head-title">
+        <label class="color-dot-picker" id="rd-color-wrap" title="Feed-Farbe">
+          <input type="color" id="rd-color" value="#8e5ea2" />
+        </label>
+        <input type="text" id="rd-name" class="rd-name-input" placeholder="Feed-Name…" />
+      </div>
+      <div style="display:flex;gap:5px;align-items:center;">
+        <button type="button" class="btn primary sm" id="btn-share-recipe">Teilen</button>
+        <button type="button" class="btn ghost icon" id="btn-rd-close">✕</button>
+      </div>
+    </div>
+
+    <!-- Clean 2-Tab Navigation: Tuning vs. Extrakte & Delta -->
+    <div class="rd-tabs-bar">
+      <div class="seg-switch" id="rd-view-tabs" role="tablist" style="flex:1;">
+        <button type="button" class="seg-btn active" data-rd-tab="tuning" role="tab">Tuning</button>
+        <button type="button" class="seg-btn" data-rd-tab="extracts" role="tab">Extrakte &amp; Δ <span class="count-pill hidden" id="rd-extract-count">0</span></button>
+      </div>
+      <button type="button" class="btn sm" id="btn-rd-snap" title="Aktuellen Feed inkl. Gewichte, Formate &amp; Pins als ganzes Album extrahieren">+ Extrahieren</button>
+    </div>
+
+    <!-- Always-ready 1-Click Feed Preset Switcher -->
+    <div class="rd-section rd-presets-section">
+      <div class="rd-row-between" style="margin-bottom:5px;">
+        <span class="rd-lbl">Presets (1-Klick-Wechsel)</span>
+        <button type="button" class="btn ghost sm" id="btn-rd-set-baseline" title="Aktiven Feed als deine persönliche Standard-Basis für Delta-Vergleiche speichern">Als Basis setzen</button>
+      </div>
+      <div id="rd-presets-bar" class="preset-bar"></div>
+    </div>
+
+    <!-- TAB 1: TUNING -->
+    <div id="rd-pane-tuning">
+      <div class="rd-section">
+        <div class="rd-row-between" style="margin-bottom:5px;">
+          <span class="rd-lbl">Ausgabe-Stil (Lese-Linse · nur bei dir)</span>
+          <button type="button" class="btn ghost sm" id="btn-rd-dlens-edit" title="Farben, Medien-Tönung, Typo &amp; Effekt frei schrauben">Anpassen ▸</button>
+        </div>
+        <div id="rd-lens-chips" class="preset-bar"></div>
+        <div id="rd-dlens-workbench" class="dlens-workbench hidden">
+          <div class="fss-row">
+            <label class="fss-color-chip"><input type="color" id="dl-bg" value="#f3efe6" />Bg</label>
+            <label class="fss-color-chip"><input type="color" id="dl-surface" value="#fbf8f1" />Karte</label>
+            <label class="fss-color-chip"><input type="color" id="dl-text" value="#1c2421" />Text</label>
+            <label class="fss-color-chip"><input type="color" id="dl-accent" value="#368470" />Akz</label>
+            <button type="button" class="cm-fmt-btn" id="btn-dl-random" title="Harmonischen Zufalls-Look würfeln">Zufall</button>
+          </div>
+          <div class="fss-row">
+            <span class="mono sm muted" style="min-width:46px;">Medien</span>
+            <div class="seg-switch" id="dl-media-switch" role="group" style="flex:1;">
+              <button type="button" class="seg-btn active" data-dl-media="full">Voll</button>
+              <button type="button" class="seg-btn" data-dl-media="soft">Sanft</button>
+              <button type="button" class="seg-btn" data-dl-media="mono">S/W</button>
+              <button type="button" class="seg-btn" data-dl-media="tint">Getönt</button>
+            </div>
+          </div>
+          <div class="fss-row">
+            <span class="mono sm muted" style="min-width:46px;">Typo</span>
+            <div class="seg-switch" id="dl-font-switch" role="group">
+              <button type="button" class="seg-btn active" data-dl-font="auto">Auto</button>
+              <button type="button" class="seg-btn" data-dl-font="mono">Mono</button>
+              <button type="button" class="seg-btn" data-dl-font="serif">Serif</button>
+            </div>
+            <div class="seg-switch" id="dl-fx-switch" role="group" style="margin-left:auto;">
+              <button type="button" class="seg-btn active" data-dl-fx="none">Glatt</button>
+              <button type="button" class="seg-btn" data-dl-fx="scanlines">Lines</button>
+              <button type="button" class="seg-btn" data-dl-fx="grain">Korn</button>
+            </div>
+          </div>
+          <div class="delta-pour-row" style="margin-top:2px;">
+            <input type="text" id="dl-save-name" class="cm-input" style="font-size:11.5px;padding:4px 7px;" placeholder="Name deiner Ausgabe-Linse…" />
+            <button type="button" class="btn primary sm" id="btn-dl-save">+ Linse merken</button>
+            <button type="button" class="btn ghost sm" id="btn-dl-to-room" title="Bg &amp; Oberfläche als teilbaren Raum-Stil in diesen Feed übernehmen">→ Raum</button>
+          </div>
+        </div>
+        <div class="ro-toggles" id="rd-override-toggles">
+          <label class="ro-chip" title="Farben der Autoren-Karten &amp; Raum-Atmosphäre zulassen"><input type="checkbox" data-ro="allowColors" checked /><span>Fremde Farben</span></label>
+          <label class="ro-chip" title="CRT, Korn, Halftone &amp; Hintergrundbilder hinter Karten zulassen"><input type="checkbox" data-ro="allowTextures" checked /><span>Muster &amp; HG</span></label>
+          <label class="ro-chip" title="Custom-Fonts &amp; Poster-Schriften der Autoren zulassen"><input type="checkbox" data-ro="allowFonts" checked /><span>Fremde Schriften</span></label>
+        </div>
+      </div>
+
+      <div class="rd-section">
+        <div class="rd-row-between">
+          <span class="rd-lbl">Raum-Atmosphäre (Hintergrund &amp; Muster)</span>
+          <button type="button" class="btn ghost sm" id="btn-rd-room-reset" title="Auf System-Basis zurücksetzen">Reset</button>
+        </div>
+        <div class="room-style-row">
+          <label class="color-dot-picker" id="rd-room-bg-wrap" title="Raum-Hintergrundfarbe (frei wählbar)">
+            <input type="color" id="rd-room-bg" value="#f2eee4" />
+          </label>
+          <div class="seg-switch" id="rd-room-pat-switch" role="group" style="flex:1;overflow-x:auto;">
+            <button type="button" class="seg-btn" data-room-pat="none">Glatt</button>
+            <button type="button" class="seg-btn" data-room-pat="grain">Korn</button>
+            <button type="button" class="seg-btn" data-room-pat="halftone">Halftone</button>
+            <button type="button" class="seg-btn" data-room-pat="grid">Grid</button>
+            <button type="button" class="seg-btn" data-room-pat="stripes">Streifen</button>
+            <button type="button" class="seg-btn" data-room-pat="crt">CRT</button>
+          </div>
+        </div>
+        <div class="room-style-row" style="margin-top:6px;">
+          <label class="cm-file-label" style="padding:3px 8px;font-size:11px;">+ Raum-Hintergrundbild<input type="file" accept="image/*" id="rd-room-img-inp" /></label>
+          <div class="seg-switch" id="rd-room-imgfit-switch" role="group">
+            <button type="button" class="seg-btn active" data-room-fit="cover">Füllen</button>
+            <button type="button" class="seg-btn" data-room-fit="repeat">Kacheln</button>
+          </div>
+          <button type="button" class="ts-del hidden" id="btn-rd-room-img-clear" title="Raum-Hintergrundbild entfernen">×</button>
+        </div>
+      </div>
+
+      <div class="rd-section">
+        <div class="rd-row-between">
+          <span class="rd-lbl">Feed-Modus</span>
+          <div class="seg-switch" id="rd-mode-switch" role="group">
+            <button type="button" class="seg-btn" data-mode="fixed">Fix (geteilt)</button>
+            <button type="button" class="seg-btn" data-mode="adaptive">Adaptiv</button>
+          </div>
+        </div>
+        <div class="muted sm" id="rd-mode-hint"></div>
+      </div>
+
+      <div class="rd-section">
+        <div class="rd-row-between">
+          <span class="rd-lbl">Live-Aktualität (sofort mitbekommen)</span>
+          <span class="mono sm" id="rd-fresh-val">85 %</span>
+        </div>
+        <input type="range" id="rd-freshness" min="0" max="1" step="0.05" value="0.85" />
+      </div>
+
+      <div class="rd-section">
+        <div class="rd-row-between">
+          <span class="rd-lbl">Substanz-Fokus (Tiefe vs. leichte Kost)</span>
+          <span class="mono sm" id="rd-sub-val">Ausgewogen</span>
+        </div>
+        <input type="range" id="rd-substance" min="-1" max="1" step="0.1" value="0" />
+        <div class="rd-row-between muted sm" style="font-size:10.5px;">
+          <span>Leicht &amp; Roh</span>
+          <span>Ausgewogen</span>
+          <span>Tief &amp; Belegt</span>
+        </div>
+      </div>
+
+      <div class="rd-section">
+        <div class="rd-row-between" style="margin-bottom:5px;">
+          <span class="rd-lbl">Formate (Nur / Kombinieren / Ausblenden)</span>
+          <button type="button" class="btn ghost sm" id="btn-rd-fmt-all">Alle</button>
+        </div>
+        <div id="rd-formats" class="rd-formats"></div>
+        <div class="muted sm" style="margin-top:4px;font-size:10.5px;">Klick = ein/aus · <strong>−</strong> = gezielt ausblenden (z. B. keine Reels/Videos)</div>
+      </div>
+
+      <div class="rd-section">
+        <div class="rd-lbl" style="margin-bottom:5px;">Quellen-Pools</div>
+        <div id="rd-sources" class="source-pills"></div>
+      </div>
+
+      <div class="rd-section">
+        <div class="rd-row-between" style="margin-bottom:5px;">
+          <span class="rd-lbl">#Hashtag-Weights &amp; Gruppen</span>
+          <button type="button" class="btn ghost sm" id="btn-add-group">+ Gruppe</button>
+        </div>
+        <div id="rd-tag-groups" class="tag-groups"></div>
+        <form id="rd-add-tag-form" class="add-tag-form">
+          <input type="text" id="rd-new-tag" placeholder="#hashtag (z. B. #bts, #blackpink, #drama)…" list="known-tags-list" />
+          <datalist id="known-tags-list"></datalist>
+          <select id="rd-new-tag-group"></select>
+          <button type="submit" class="btn sm">+</button>
+        </form>
+        <div id="rd-quick-tags" class="quick-tags"></div>
+      </div>
+
+      <div class="rd-section">
+        <div class="rd-row-between" style="margin-bottom:5px;">
+          <span class="rd-lbl">Cultural Curators (Stimmen &amp; Reaktionen)</span>
+          <span class="mono sm muted">im Reader folgen</span>
+        </div>
+        <div id="rd-curators" class="rd-formats"></div>
+      </div>
+    </div>
+
+    <!-- TAB 2: EXTRAKTE, ALBEN & DELTA-VERGLEICH -->
+    <div id="rd-pane-extracts" class="hidden">
+      <div id="rd-delta-box" class="rd-section delta-box hidden"></div>
+
+      <div class="rd-section">
+        <div class="rd-row-between" style="margin-bottom:4px;">
+          <span class="rd-lbl">Extrakte &amp; Gemerkte Alben</span>
+          <span class="mono sm muted">Merken = ganzes Album</span>
+        </div>
+        <div class="muted sm" style="margin-bottom:8px;font-size:11px;">Jede gemerkte Karte speichert ihre Feed-Gewichte mit. Klicke <strong>Δ Vergleichen</strong>, um einzelne Werte in ein neues Preset zu gießen.</div>
+        <div id="rd-snapshots" class="cd-snippets"></div>
+      </div>
+    </div>
+
+    <div class="rd-section rd-footer-actions">
+      <button type="button" class="btn ghost sm" id="btn-fork-space">Duplizieren / Remixen</button>
+      <button type="button" class="btn ghost sm danger-txt" id="btn-delete-space">Feed-Tab löschen</button>
+    </div>
+  </aside>
+
+  <!-- 2-Pane Forge Workspace: Fund-Lager (left) + Wikipedia-style Article & Auto-Bibliography (right) -->
+  <div id="forge-overlay" class="forge-overlay hidden" role="dialog" aria-modal="true" aria-label="Forge-Werkbank">
+    <div class="forge-shell">
+      <header class="forge-topbar">
+        <div class="forge-title-wrap">
+          <span class="brand-name">Forge</span>
+          <span class="brand-tag">Werkbank &amp; Artikel</span>
+          <select id="forge-doc-select" class="cm-select forge-doc-select" aria-label="Dokument wählen"></select>
+          <button type="button" class="btn sm" id="btn-forge-new">+ Neues Dokument</button>
+        </div>
+        <div class="forge-top-actions">
+          <div class="seg-switch" id="forge-view-switch" role="group">
+            <button type="button" class="seg-btn active" data-forge-view="edit">Schreiben</button>
+            <button type="button" class="seg-btn" data-forge-view="preview">Artikel-Vorschau</button>
+          </div>
+          <button type="button" class="btn sm" id="btn-forge-export" title="Als Markdown (.md) inkl. Quellenverzeichnis kopieren">Markdown</button>
+          <button type="button" class="btn sm" id="btn-forge-export-html" title="Eigenständige Vanilla-HTML5-Webseite (.html) mit eingebettetem Stil &amp; Bildern herunterladen — 0 Framework, 0 Tracking">HTML5 ↓</button>
+          <button type="button" class="btn sm" id="btn-forge-place" title="Gezielt auf dem 2D-Brett in eine freie Lücke oder zwischen zwei Karten schieben">Auf Brett platzieren</button>
+          <button type="button" class="btn primary sm" id="btn-forge-publish" title="Artikel als Karte mit allen zitierten Quellen ins 2D-Grid hängen">Ins Grid posten</button>
+          <button type="button" class="btn ghost icon" id="btn-gd-close" title="Forge schließen">×</button>
+        </div>
+      </header>
+
+      <div class="forge-body">
+        <!-- Left Pane: Personal Vault / Fund-Lager (zero buried menus!) -->
+        <section class="forge-shelf" aria-label="Fund-Lager">
+          <div class="forge-shelf-head">
+            <input type="text" id="forge-search" class="cm-input" placeholder="Funde filtern (Titel, Autor, #tag)…" />
+            <div class="seg-switch" id="gd-tabs" role="tablist" style="width:100%;">
+              <button type="button" class="seg-btn active" data-gd-tab="saved" style="flex:1;">Gemerkt</button>
+              <button type="button" class="seg-btn" data-gd-tab="trail" style="flex:1;">Spur</button>
+              <button type="button" class="seg-btn" data-gd-tab="shelf" style="flex:1;">Alle</button>
+            </div>
+            <div class="mono sm muted" id="gd-sub">100 % lokal</div>
+          </div>
+          <div id="gd-list" class="forge-shelf-list"></div>
+        </section>
+
+        <!-- Right Pane: Wikipedia-style Document Canvas + Auto-Bibliography -->
+        <section class="forge-canvas" id="forge-canvas" aria-label="Artikel-Editor"></section>
+      </div>
+    </div>
+  </div>
+
+  <!-- Playlists & Auto-Kiosk Drawer -->
+  <aside id="kiosk-drawer" class="recipe-drawer hidden" aria-label="Kiosk &amp; Playlisten">
+    <div class="rd-head">
+      <div class="rd-head-title">
+        <span class="rd-lbl" style="font-size:14px;">Kiosk &amp; Playlisten</span>
+        <span class="mono sm muted">Auto-Tour</span>
+      </div>
+      <button type="button" class="btn ghost icon" id="btn-kd-drawer-close">×</button>
+    </div>
+
+    <div class="rd-section">
+      <div class="rd-lbl" style="margin-bottom:5px;">Schnellstart · Aktueller Space</div>
+      <div class="rd-row-between" style="gap:6px;flex-wrap:wrap;">
+        <span class="muted sm" id="kd-space-summary" style="flex:1;">Gleitet ruhig über alle sichtbaren Karten dieses Spaces.</span>
+        <button type="button" class="btn primary sm" id="btn-kd-run-space">Space als Kiosk starten</button>
+      </div>
+    </div>
+
+    <div class="rd-section">
+      <div class="rd-row-between" style="margin-bottom:5px;">
+        <span class="rd-lbl">Deine Playlisten / Touren</span>
+        <button type="button" class="btn ghost sm" id="btn-pl-new">+ Neue Playlist</button>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <select id="pl-select" class="cm-select" style="flex:1;"></select>
+        <button type="button" class="btn primary sm" id="btn-pl-play">Abspielen</button>
+      </div>
+      <input type="text" id="pl-name-inp" class="cm-input" style="margin-top:6px;" placeholder="Playlist-Name…" />
+    </div>
+
+    <div class="rd-section">
+      <div class="rd-row-between" style="margin-bottom:5px;">
+        <span class="rd-lbl">Stationen (<span id="pl-item-count">0</span>)</span>
+        <div style="display:flex;gap:4px;">
+          <button type="button" class="cm-fmt-btn" id="btn-pl-add-center" title="Die aktuell fokussierte Karte aus dem Grid hinzufügen">+ Karte aus Mitte</button>
+          <button type="button" class="cm-fmt-btn danger-txt" id="btn-pl-delete" title="Diese Playlist löschen">Löschen</button>
+        </div>
+      </div>
+      <div id="pl-items" class="cd-snippets"></div>
+    </div>
+  </aside>
+
+  <!-- Live Internet Archive (archive.org) Harvester Drawer -->
+  <aside id="archive-drawer" class="recipe-drawer hidden" aria-label="Internet Archive ernten">
+    <div class="rd-head">
+      <div class="rd-head-title">
+        <span class="rd-lbl" style="font-size:14px;">Internet Archive ernten</span>
+        <span class="mono sm muted">archive.org</span>
+      </div>
+      <button type="button" class="btn ghost icon" id="btn-ad-close">×</button>
+    </div>
+    <div class="rd-section">
+      <span class="rd-lbl">Kuratierte Ernte-Spezialisierungen</span>
+      <div id="ad-presets" class="ad-presets"></div>
+    </div>
+    <form id="ad-form" class="rd-section">
+      <div class="cm-field">
+        <label for="ad-query">Gezielte Suche (Thema, Autor, Magazin)</label>
+        <input type="text" id="ad-query" class="cm-input" value="(synthesizer OR moog OR modular)" placeholder="z. B. cybernetics, bauhaus, synth manual…" />
+      </div>
+      <div class="cm-grid-2">
+        <div class="cm-field">
+          <label for="ad-mediatype">Format</label>
+          <select id="ad-mediatype" class="cm-select">
+            <option value="texts" selected>Bücher &amp; Texte</option>
+            <option value="audio">Audio &amp; Aufnahmen</option>
+            <option value="all">Alle Formate</option>
+          </select>
+        </div>
+        <div class="cm-field">
+          <label for="ad-sort">Sortierung</label>
+          <select id="ad-sort" class="cm-select">
+            <option value="downloads desc" selected>Meistgenutzt</option>
+            <option value="">Relevanz</option>
+            <option value="year asc">Älteste zuerst</option>
+            <option value="year desc">Neueste zuerst</option>
+          </select>
+        </div>
+      </div>
+      <div class="cm-grid-2">
+        <div class="cm-field">
+          <label for="ad-year-from">Von Jahr</label>
+          <input type="text" id="ad-year-from" class="cm-input mono" value="1965" placeholder="1965" />
+        </div>
+        <div class="cm-field">
+          <label for="ad-year-to">Bis Jahr</label>
+          <input type="text" id="ad-year-to" class="cm-input mono" value="2005" placeholder="2005" />
+        </div>
+      </div>
+      <div class="cm-grid-2">
+        <div class="cm-field">
+          <label for="ad-cluster">Regal-Cluster</label>
+          <input type="text" id="ad-cluster" class="cm-input" value="Synth &amp; Handbücher" />
+        </div>
+        <div class="cm-field">
+          <label for="ad-rows">Anzahl Karten</label>
+          <select id="ad-rows" class="cm-select">
+            <option value="6" selected>6 Karten</option>
+            <option value="10">10 Karten</option>
+            <option value="15">15 Karten</option>
+          </select>
+        </div>
+      </div>
+      <div class="rd-row-between" style="margin-top:4px;">
+        <span class="muted sm" id="ad-status">Bereit — speichert dauerhaft lokal im Archiv-Regal.</span>
+        <button type="submit" class="btn primary sm" id="btn-ad-run">Jetzt ernten</button>
+      </div>
+    </form>
+  </aside>
+
+  <!-- Calm Card Reader & Composable Block Editor Modal -->
+  <div id="card-modal-backdrop" class="card-modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Karte lesen &amp; bearbeiten">
+    <div id="card-modal" class="card-modal"></div>
+  </div>
+
+  <!-- Floating Text-Selection Popover inside Reader (2 clear intents: Reply or silently stage In Forge!) -->
+  <div id="sel-popover" class="sel-popover hidden" role="toolbar" aria-label="Markierte Textstelle">
+    <button type="button" class="sp-btn is-primary" data-sel-act="reply" title="Auf genau diese markierte Stelle als Antwort-Post reagieren">Antworten</button>
+    <span class="sp-sep" aria-hidden="true"></span>
+    <button type="button" class="sp-btn" data-sel-act="forge" title="Als Provenienz-Clip direkt in deinen aktiven Forge-Entwurf legen (ohne aus dem Lesen rauszureißen)">+ Clip</button>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="data.js"></script>
+  <script src="card-engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
