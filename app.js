@@ -682,6 +682,7 @@
     placementsBySpace: {}, // spaceId -> { [baseId]: { gx, gy, neighbors: [...] } } (Mahjong x Labyrinth!)
     placingCard: null, // { card } when placing a carefully forged card into an exact gap!
     labyrinthDrag: null, // live pointer drag-push state on 2D grid
+    pendingSnap: false, // magnetically settle camera onto nearest card cell after swipe/pan momentum!
     seenByCid: {}, // cid -> persistent Kieselstein trail record (IndexedDB)
     savedByBaseId: {}, // baseId -> persistent 0-Click Galerie record (IndexedDB)
     modal: null, // { mode: "read"|"edit", card, draft, isNew }
@@ -1202,6 +1203,55 @@
   function spacePlacements(sp = activeSpace()) {
     if (!state.placementsBySpace[sp.id]) state.placementsBySpace[sp.id] = {};
     return state.placementsBySpace[sp.id];
+  }
+
+  function previewPushChain(sp, movingBaseId, targetGx, targetGy, originGx = null, originGy = null) {
+    if (targetGx === 0 && targetGy === 0) return { status: "clearing", chain: [], dx: 0, dy: 0 };
+    if (originGx !== null && originGy !== null && targetGx === originGx && targetGy === originGy) {
+      return { status: "same", chain: [], dx: 0, dy: 0 };
+    }
+    const pinnedSet = new Set(activePins(sp).map((p) => p.baseId));
+    const occMap = new Map();
+    for (const t of state.currentTiles) {
+      if (t.isClearing || t.isToothGap) continue;
+      occMap.set(`${t.gx},${t.gy}`, t.baseId);
+    }
+    if (originGx !== null && originGy !== null && occMap.get(`${originGx},${originGy}`) === movingBaseId) {
+      occMap.delete(`${originGx},${originGy}`);
+    }
+    const existingTargetId = occMap.get(`${targetGx},${targetGy}`);
+    if (!existingTargetId || existingTargetId === movingBaseId) {
+      return { status: "empty", chain: [], dx: 0, dy: 0 };
+    }
+    if (pinnedSet.has(existingTargetId)) {
+      return { status: "pinned", blockedBaseId: existingTargetId, chain: [], dx: 0, dy: 0 };
+    }
+    let dx = 1;
+    let dy = 0;
+    if (originGx !== null && originGy !== null && (originGx !== targetGx || originGy !== targetGy)) {
+      const diffX = targetGx - originGx;
+      const diffY = targetGy - originGy;
+      if (Math.abs(diffX) >= Math.abs(diffY)) { dx = Math.sign(diffX) || 1; dy = 0; }
+      else { dx = 0; dy = Math.sign(diffY) || 1; }
+    } else {
+      if (Math.abs(targetGx) >= Math.abs(targetGy)) { dx = Math.sign(targetGx) || 1; dy = 0; }
+      else { dx = 0; dy = Math.sign(targetGy) || 1; }
+    }
+    const chain = [];
+    let cx = targetGx;
+    let cy = targetGy;
+    for (let step = 0; step < 36; step++) {
+      const isClearingCell = cx === 0 && cy === 0;
+      const occupant = occMap.get(`${cx},${cy}`);
+      const isLockedPin = occupant && pinnedSet.has(occupant);
+      if (!isClearingCell && !isLockedPin) {
+        if (occupant && occupant !== movingBaseId) chain.push(occupant);
+        else break;
+      }
+      cx += dx;
+      cy += dy;
+    }
+    return { status: "push", chain, dx, dy, targetBaseId: existingTargetId };
   }
 
   function applyLabyrinthMove(sp, movingBaseId, targetGx, targetGy, originGx = null, originGy = null) {
@@ -3800,7 +3850,7 @@
             ${latestOther ? `<div class="trace-reply-snip"><strong>${esc(shortLabel(latestOther.author, 18))}:</strong> ${esc(shortLabel(latestOther.body, 110))}</div>` : ""}
             <div class="trace-card-foot">
               <span class="mono sm muted">${th.replies.length} Antwort${th.replies.length === 1 ? "" : "en"} im Thread</span>
-              <button type="button" class="btn sm" data-td-open="${esc(th.anchor.id)}">Im Labyrinth öffnen</button>
+              <button type="button" class="btn sm" data-td-open="${esc(th.anchor.id)}">Auf Brett zeigen</button>
             </div>
           </div>`;
         })
@@ -3849,7 +3899,7 @@
           </div>
           <div class="trace-card-foot">
             <span class="mono sm muted">${esc(en.card.cluster)}</span>
-            <button type="button" class="btn sm" data-td-open="${esc(en.card.id)}">Im Labyrinth öffnen</button>
+            <button type="button" class="btn sm" data-td-open="${esc(en.card.id)}">Auf Brett zeigen</button>
           </div>
         </div>`
         )
@@ -3874,7 +3924,7 @@
         <div class="trace-card-meta">${esc(t.author || "")} · ${esc(t.path || t.cluster || "")}</div>
         <div class="trace-card-foot">
           <span class="mono sm muted">${esc(t.cid || "")}</span>
-          <button type="button" class="btn sm" data-td-open="${esc(t.baseId)}">Im Labyrinth öffnen</button>
+          <button type="button" class="btn sm" data-td-open="${esc(t.baseId)}">Auf Brett zeigen</button>
         </div>
       </div>`
       )
@@ -4737,7 +4787,7 @@
     if (banner) {
       banner.classList.toggle("hidden", !state.placingCard);
       if (state.placingCard) {
-        $("#pb-text").innerHTML = `<strong>Labyrinth-Modus:</strong> Setze „${esc(shortLabel(cardOrNull.title, 28))}“ in eine freie Lücke (<code>+</code>) oder klicke eine Karte zum Reinschieben`;
+        $("#pb-text").innerHTML = `<strong>Platzieren:</strong> Setze „${esc(shortLabel(cardOrNull.title, 28))}“ in eine freie Lücke (<code>+</code>) oder klicke eine Karte zum Reinschieben`;
       }
     }
   }
@@ -4749,7 +4799,7 @@
     if (sp.sources && sp.sources[0]) card.pool = sp.sources[0];
     const res = applyLabyrinthMove(sp, card.id, gx, gy, null, null);
     if (!res.ok) {
-      if (res.reason === "pinned") toast("Mahjong-Anker: Gepinnte Karte bleibt fix — wähle eine Lücke daneben!");
+      if (res.reason === "pinned") toast("Gepinnte Karte bleibt fest — wähle eine Lücke daneben!");
       return;
     }
     DATA.cards.forEach((c) => { delete c._pinnedTop; });
@@ -4767,7 +4817,7 @@
     updateHudNow();
     const nbTxt = res.neighbors && res.neighbors.length ? ` · neben ${res.neighbors.join(" & ")}` : "";
     const pushTxt = res.pushedCount ? ` (${res.pushedCount} Karte${res.pushedCount > 1 ? "n" : ""} weitergeschoben)` : "";
-    toast(`Karte ins Labyrinth gesetzt${nbTxt}${pushTxt}!`);
+    toast(`Karte platziert${nbTxt}${pushTxt}!`);
   }
 
   function openInBoardForge(focusTitle = false, opts = {}) {
@@ -6556,7 +6606,7 @@
               ${fst.stamp ? `<div class="tile-stamp-wrap" style="top:38px;right:12px;"><span class="card-stamp" id="if-stamp-badge" style="transform:rotate(${fst.stampAngle}deg)">${esc(fst.stamp)}</span></div>` : ""}
               <div class="inline-forge-body">
                 <div class="if-head">
-                  <span class="mono sm" style="opacity:0.82;"><strong>Forge</strong> · direkt im Labyrinth (${(fdoc.citations || []).length} Quellen)</span>
+                  <span class="mono sm" style="opacity:0.82;"><strong>Forge</strong> · auf dem Brett (${(fdoc.citations || []).length} Quellen)</span>
                   <div style="display:flex;gap:4px;">
                     <button type="button" class="cm-fmt-btn ${state.inlineForgeCadOpen ? "is-active" : ""}" data-if-act="cad" title="Design, Hintergrundbild &amp; Schrift ausklappen">Design ${state.inlineForgeCadOpen ? "▾" : "▸"}</button>
                     <button type="button" class="cm-fmt-btn" data-if-act="fullscreen" title="Große 2-Pane-Werkbank öffnen">⤢ Vollbild</button>
@@ -6752,7 +6802,7 @@
           : "";
         const gripHtml =
           !t.isDeep && !t.isAnchorTile && state.floorZ === 0
-            ? `<span class="t-drag-grip ${pinned ? "is-locked" : ""}" data-drag-tile="${esc(t.baseId)}" title="${pinned ? "Mahjong-Anker (gepinnt — bleibt beim Schieben fix)" : "Ziehen zum Schieben (Das Verrückte Labyrinth)"}">${pinned ? "ANKER" : "⋮⋮"}</span>`
+            ? `<span class="t-drag-grip ${pinned ? "is-locked" : ""}" data-drag-tile="${esc(t.baseId)}" title="${pinned ? "Gepinnt (bleibt beim Schieben fest)" : "Ziehen oder kurz gedrückt halten zum Schieben"}">${pinned ? "FEST" : "⋮⋮"}</span>`
             : "";
         const stampHtml =
           cs && cs.stamp
@@ -7525,6 +7575,71 @@
     if (autoSpring) scheduleZoomSpringBack();
   }
 
+  // ==================== MAGNETIC CARD-TO-CARD SNAP & DIRECTIONAL FLICK NAVIGATION ====================
+  function snapCameraToNearestCard() {
+    if (state.unfoldedCard || state.inlineForgeOpen || state.labyrinthDrag || !state.currentTiles.length) return null;
+    const nearest = nearestTileToWorld(state.target.x, state.target.y);
+    if (!nearest) return null;
+    state.target.x = nearest.wx;
+    state.target.y = nearest.wy;
+    state.vel.x = 0;
+    state.vel.y = 0;
+    state.pendingSnap = false;
+    return nearest;
+  }
+
+  function stepCameraInDirection(dirX, dirY) {
+    if (!state.currentTiles.length) return null;
+    if (state.kiosk.active && !state.kiosk.paused) pauseKiosk(true);
+    const cur = nearestTileToWorld(state.target.x, state.target.y) || state.currentTiles[0];
+    const cw = cellW();
+    const ch = cellH();
+    const curGx = cur ? cur.gx : Math.round(state.target.x / cw);
+    const curGy = cur ? cur.gy : Math.round(state.target.y / ch);
+    const exactGx = curGx + dirX;
+    const exactGy = curGy + dirY;
+
+    // 1. Exact adjacent tile in that cardinal direction
+    let next = state.currentTiles.find((t) => t.gx === exactGx && t.gy === exactGy);
+
+    // 2. Otherwise nearest tile lying strictly ahead in that directional cone (handles Zahnlücken & outer rings gracefully!)
+    if (!next) {
+      let bestScore = Infinity;
+      for (const t of state.currentTiles) {
+        if (cur && t.uid === cur.uid) continue;
+        const dgx = t.gx - curGx;
+        const dgy = t.gy - curGy;
+        const along = dgx * dirX + dgy * dirY;
+        if (along <= 0) continue;
+        const perp = Math.abs(dgx * dirY - dgy * dirX);
+        if (perp > along + 1) continue;
+        const sc = along * 1.0 + perp * 1.65;
+        if (sc < bestScore) {
+          bestScore = sc;
+          next = t;
+        }
+      }
+    }
+    if (!next) {
+      // Soft edge bounce-back onto current card so you never slide off into empty void!
+      if (cur) {
+        state.target.x = cur.wx;
+        state.target.y = cur.wy;
+      }
+      state.vel.x = 0;
+      state.vel.y = 0;
+      state.pendingSnap = false;
+      return cur;
+    }
+    state.target.x = next.wx;
+    state.target.y = next.wy;
+    state.vel.x = 0;
+    state.vel.y = 0;
+    state.pendingSnap = false;
+    updateHudNow();
+    return next;
+  }
+
   // ==================== 60FPS CAMERA + OPTICAL ZOOM LOOP ====================
   const activePointers = new Map();
   let isPanning = false;
@@ -7532,28 +7647,61 @@
   let downY = 0;
   let lastX = 0;
   let lastY = 0;
+  let panStartAt = 0;
   let moved = false;
   let panCapturedPointerId = null;
+  let holdLiftTimer = null;
+  let holdLiftCandidate = null;
   let pinchPrevDist = 0;
   let pinchPrevMid = null;
+  let wheelPanSnapTimer = null;
+
+  function cancelHoldLift() {
+    if (holdLiftTimer) {
+      clearTimeout(holdLiftTimer);
+      holdLiftTimer = null;
+    }
+    holdLiftCandidate = null;
+  }
+
+  function startCardSlideDrag(pointerId, tileEl, tileObj, clientX, clientY) {
+    state.labyrinthDrag = {
+      pointerId,
+      baseId: tileObj.baseId,
+      originGx: tileObj.gx,
+      originGy: tileObj.gy,
+      targetGx: tileObj.gx,
+      targetGy: tileObj.gy,
+      el: tileEl,
+    };
+    isPanning = false;
+    activePointers.delete(pointerId);
+    viewport.classList.remove("is-panning");
+    tileEl.classList.add("is-labyrinth-dragging");
+    try { viewport.setPointerCapture(pointerId); } catch {}
+    const w = screenToWorld(clientX, clientY);
+    updateLabyrinthGhost(w.wx, w.wy);
+  }
 
   function tick() {
     if (!isPanning && activePointers.size === 0) {
-      if (Math.hypot(state.vel.x, state.vel.y) > 0.1) {
+      const speed = Math.hypot(state.vel.x, state.vel.y);
+      if (speed > 0.55) {
         state.target.x += state.vel.x;
         state.target.y += state.vel.y;
-        state.vel.x *= 0.9;
-        state.vel.y *= 0.9;
+        state.vel.x *= 0.86;
+        state.vel.y *= 0.86;
       } else {
         state.vel.x = 0;
         state.vel.y = 0;
+        if (state.pendingSnap) snapCameraToNearestCard();
       }
     }
 
     const prevX = state.cam.x;
     const prevY = state.cam.y;
     const prevZ = state.zoom;
-    const lerpSpeed = state.autoZoom ? 0.24 : 0.22;
+    const lerpSpeed = state.autoZoom ? 0.25 : 0.26;
     state.cam.x += (state.target.x - state.cam.x) * lerpSpeed;
     state.cam.y += (state.target.y - state.cam.y) * lerpSpeed;
     state.zoom += (state.targetZoom - state.zoom) * (state.autoZoom ? 0.26 : 0.28);
@@ -7585,7 +7733,7 @@
     requestAnimationFrame(tick);
   }
 
-  // ==================== POINTER EVENTS: LABYRINTH CARD PUSH + 1-FINGER PAN + TRUE 2-FINGER PINCH ====================
+  // ==================== POINTER EVENTS: CARD SLIDE-PUSH + SNAPPY CARD SWIPE + 2-FINGER PINCH ====================
   function screenToWorld(clientX, clientY) {
     const rect = viewport.getBoundingClientRect();
     const sx = clientX - rect.left;
@@ -7594,6 +7742,14 @@
       wx: state.cam.x + (sx - rect.width * 0.5) / state.zoom,
       wy: state.cam.y + (sy - rect.height * 0.5) / state.zoom,
     };
+  }
+
+  function clearPushPreviewStyles() {
+    $$("#grid-tiles .tile").forEach((el) => {
+      el.classList.remove("is-push-target", "is-pin-locked-hit", "is-push-shifted");
+      el.style.removeProperty("--push-dx");
+      el.style.removeProperty("--push-dy");
+    });
   }
 
   function updateLabyrinthGhost(wx, wy) {
@@ -7606,40 +7762,57 @@
     ld.targetGx = gx;
     ld.targetGy = gy;
 
+    // Soft magnetic detent: dragged card gently pulls toward the snapped cell center so grid slots feel tactile!
+    const snapX = gx * cw;
+    const snapY = gy * ch;
+    ld.el.style.left = `${(wx * 0.72 + snapX * 0.28).toFixed(1)}px`;
+    ld.el.style.top = `${(wy * 0.72 + snapY * 0.28).toFixed(1)}px`;
+
     const ghost = $("#labyrinth-ghost");
-    ghost.style.left = `${gx * cw}px`;
-    ghost.style.top = `${gy * ch}px`;
+    ghost.style.left = `${snapX}px`;
+    ghost.style.top = `${snapY}px`;
     ghost.style.transform = "translate(-50%,-50%)";
     ghost.classList.remove("hidden", "is-push", "is-blocked");
 
+    clearPushPreviewStyles();
     const sp = activeSpace();
-    const pinnedSet = new Set(activePins(sp).map((p) => p.baseId));
-    const occTile = state.currentTiles.find((t) => !t.isClearing && t.gx === gx && t.gy === gy && t.baseId !== ld.baseId);
-    $$("#grid-tiles .tile").forEach((el) => el.classList.remove("is-push-target", "is-pin-locked-hit"));
+    const prev = previewPushChain(sp, ld.baseId, gx, gy, ld.originGx, ld.originGy);
 
-    if (gx === 0 && gy === 0) {
+    if (prev.status === "clearing") {
       ghost.classList.add("is-blocked");
-      ghost.textContent = "Kompass-Lichtung (bleibt frei)";
-    } else if (occTile && pinnedSet.has(occTile.baseId)) {
+      ghost.textContent = "Mitte bleibt frei";
+    } else if (prev.status === "pinned") {
       ghost.classList.add("is-blocked");
-      ghost.textContent = "Mahjong-Anker (gepinnt · fix)";
-      const hitEl = $(`#grid-tiles .tile[data-base-id="${CSS.escape(occTile.baseId)}"]`);
+      ghost.textContent = "Gepinnt (fest)";
+      const hitEl = prev.blockedBaseId && $(`#grid-tiles .tile[data-base-id="${CSS.escape(prev.blockedBaseId)}"]`);
       if (hitEl) hitEl.classList.add("is-pin-locked-hit");
-    } else if (occTile) {
+    } else if (prev.status === "push") {
       ghost.classList.add("is-push");
-      ghost.textContent = `→ Reihe schieben (${shortLabel(occTile.author, 16)} rückt weiter)`;
-      const hitEl = $(`#grid-tiles .tile[data-base-id="${CSS.escape(occTile.baseId)}"]`);
-      if (hitEl) hitEl.classList.add("is-push-target");
+      const arrow = prev.dx > 0 ? "→" : prev.dx < 0 ? "←" : prev.dy > 0 ? "↓" : "↑";
+      ghost.textContent = `${arrow} Reihe schieben (${prev.chain.length})`;
+      // Visually nudge EVERY card in the row 30px along the push vector before drop!
+      for (const cid of prev.chain) {
+        const el = $(`#grid-tiles .tile[data-base-id="${CSS.escape(cid)}"]`);
+        if (el) {
+          el.classList.add("is-push-shifted");
+          if (cid === prev.targetBaseId) el.classList.add("is-push-target");
+          el.style.setProperty("--push-dx", `${prev.dx * 30}px`);
+          el.style.setProperty("--push-dy", `${prev.dy * 30}px`);
+        }
+      }
+    } else if (prev.status === "same") {
+      ghost.textContent = "Aktueller Platz";
     } else {
-      ghost.textContent = "+ Hier in Lücke einsetzen";
+      ghost.textContent = "+ Hier ablegen";
     }
   }
 
   viewport.addEventListener("pointerdown", (e) => {
+    cancelHoldLift();
     const grip = e.target.closest("[data-drag-tile]");
     if (grip && state.floorZ === 0 && !state.placingCard) {
       if (grip.classList.contains("is-locked")) {
-        toast("Mahjong-Anker: Gepinnte Karte bleibt fest stehen (erst abpinnen zum Schieben)");
+        toast("Gepinnte Karte bleibt fest (erst lösen zum Schieben)");
         return;
       }
       const tileEl = grip.closest(".tile");
@@ -7647,19 +7820,7 @@
       const tileObj = state.currentTiles.find((t) => t.baseId === baseId);
       if (tileEl && tileObj) {
         e.preventDefault();
-        state.labyrinthDrag = {
-          pointerId: e.pointerId,
-          baseId,
-          originGx: tileObj.gx,
-          originGy: tileObj.gy,
-          targetGx: tileObj.gx,
-          targetGy: tileObj.gy,
-          el: tileEl,
-        };
-        tileEl.classList.add("is-labyrinth-dragging");
-        try { viewport.setPointerCapture(e.pointerId); } catch {}
-        const w = screenToWorld(e.clientX, e.clientY);
-        updateLabyrinthGhost(w.wx, w.wy);
+        startCardSlideDrag(e.pointerId, tileEl, tileObj, e.clientX, e.clientY);
         return;
       }
     }
@@ -7675,8 +7836,33 @@
       panCapturedPointerId = null;
       downX = lastX = e.clientX;
       downY = lastY = e.clientY;
+      panStartAt = performance.now();
       state.vel.x = state.vel.y = 0;
+      state.pendingSnap = false;
+
+      // Tactile Hold-to-Lift: holding still for 310ms on any unpinned card lifts it smoothly to slide into rows!
+      if (state.floorZ === 0 && !state.placingCard && !state.unfoldedCard && !state.inlineForgeOpen) {
+        const tileEl = e.target.closest("#grid-tiles .tile:not(.is-clearing-tile):not(.is-tooth-gap)");
+        if (tileEl && tileEl.dataset.baseId) {
+          const tileObj = state.currentTiles.find((t) => t.baseId === tileEl.dataset.baseId);
+          const pinned = tileObj && isTilePinned(tileObj);
+          if (tileObj && !pinned) {
+            const pId = e.pointerId;
+            holdLiftCandidate = { pointerId: pId, tileEl, tileObj, x: e.clientX, y: e.clientY };
+            holdLiftTimer = setTimeout(() => {
+              if (!moved && isPanning && holdLiftCandidate && holdLiftCandidate.pointerId === pId && activePointers.size === 1) {
+                const c = holdLiftCandidate;
+                holdLiftTimer = null;
+                holdLiftCandidate = null;
+                moved = true;
+                startCardSlideDrag(c.pointerId, c.tileEl, c.tileObj, c.x, c.y);
+              }
+            }, 310);
+          }
+        }
+      }
     } else if (activePointers.size === 2) {
+      cancelHoldLift();
       isPanning = false;
       moved = true;
       try { viewport.setPointerCapture(e.pointerId); } catch {}
@@ -7690,8 +7876,6 @@
   viewport.addEventListener("pointermove", (e) => {
     if (state.labyrinthDrag && e.pointerId === state.labyrinthDrag.pointerId) {
       const w = screenToWorld(e.clientX, e.clientY);
-      state.labyrinthDrag.el.style.left = `${w.wx}px`;
-      state.labyrinthDrag.el.style.top = `${w.wy}px`;
       updateLabyrinthGhost(w.wx, w.wy);
       return;
     }
@@ -7700,6 +7884,7 @@
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (activePointers.size === 2) {
+      cancelHoldLift();
       const pts = Array.from(activePointers.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       const mid = { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
@@ -7718,6 +7903,7 @@
     if (!isPanning) return;
     if (!moved) {
       if (Math.hypot(e.clientX - downX, e.clientY - downY) <= 6) return;
+      cancelHoldLift();
       moved = true;
       viewport.classList.add("is-panning");
       if (panCapturedPointerId === null) {
@@ -7732,30 +7918,37 @@
     const dy = e.clientY - lastY;
     state.target.x -= dx / state.zoom;
     state.target.y -= dy / state.zoom;
-    state.vel.x = (-dx / state.zoom) * 0.55;
-    state.vel.y = (-dy / state.zoom) * 0.55;
+    state.vel.x = (-dx / state.zoom) * 0.45;
+    state.vel.y = (-dy / state.zoom) * 0.45;
     lastX = e.clientX;
     lastY = e.clientY;
   });
 
   const endPointer = (e) => {
+    cancelHoldLift();
     if (state.labyrinthDrag && e.pointerId === state.labyrinthDrag.pointerId) {
       const ld = state.labyrinthDrag;
       state.labyrinthDrag = null;
       try { viewport.releasePointerCapture(e.pointerId); } catch {}
       $("#labyrinth-ghost").classList.add("hidden");
-      $$("#grid-tiles .tile").forEach((el) => el.classList.remove("is-labyrinth-dragging", "is-push-target", "is-pin-locked-hit"));
+      clearPushPreviewStyles();
+      $$("#grid-tiles .tile").forEach((el) => el.classList.remove("is-labyrinth-dragging"));
       const res = applyLabyrinthMove(activeSpace(), ld.baseId, ld.targetGx, ld.targetGy, ld.originGx, ld.originGy);
-      renderGrid();
+      renderGrid(null, { animateLabyrinth: true });
       if (res.ok) {
         const nb = res.neighbors && res.neighbors.length ? ` · neben ${res.neighbors.join(" & ")}` : "";
         const ps = res.pushedCount ? ` · ${res.pushedCount} Karte${res.pushedCount > 1 ? "n" : ""} weitergeschoben` : "";
-        toast(`Labyrinth-Schub${nb}${ps}`);
+        toast(`Verschoben${nb}${ps}`);
       } else if (res.reason === "pinned") {
-        toast("Mahjong-Anker: Gepinnte Karte bleibt stehen — schiebe in eine Lücke daneben!");
+        toast("Gepinnte Karte bleibt fest — schiebe in eine Lücke daneben!");
       }
       return;
     }
+
+    const wasMovedPan = isPanning && moved && activePointers.size === 1;
+    const totalDx = e.clientX - downX;
+    const totalDy = e.clientY - downY;
+    const elapsed = performance.now() - panStartAt;
 
     activePointers.delete(e.pointerId);
     if (panCapturedPointerId === e.pointerId) {
@@ -7774,6 +7967,23 @@
     if (activePointers.size === 0) {
       isPanning = false;
       viewport.classList.remove("is-panning");
+      if (wasMovedPan && !state.unfoldedCard && !state.inlineForgeOpen) {
+        const dist = Math.hypot(totalDx, totalDy);
+        // Quick directional flick (< 300ms, 34px..75% cell) -> crisp 1-card snap in flick direction!
+        if (elapsed < 300 && dist >= 34 && dist < cellW() * 0.78) {
+          // Restore target near origin before stepping so small flick doesn't double-count
+          state.target.x += totalDx / state.zoom;
+          state.target.y += totalDy / state.zoom;
+          if (Math.abs(totalDx) >= Math.abs(totalDy)) {
+            stepCameraInDirection(totalDx < 0 ? 1 : -1, 0);
+          } else {
+            stepCameraInDirection(0, totalDy < 0 ? 1 : -1);
+          }
+        } else {
+          // Longer drag: let brief inertia settle, then magnetically snap dead-center onto the nearest card!
+          state.pendingSnap = true;
+        }
+      }
     } else if (activePointers.size === 1) {
       const rem = Array.from(activePointers.values())[0];
       lastX = rem.x;
@@ -7796,6 +8006,10 @@
       if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaX) > 4 && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.2) {
         state.target.x += (e.deltaX * 1.05) / state.zoom;
         state.target.y += (e.deltaY * 1.05) / state.zoom;
+        clearTimeout(wheelPanSnapTimer);
+        wheelPanSnapTimer = setTimeout(() => {
+          if (!isPanning && activePointers.size === 0) snapCameraToNearestCard();
+        }, 160);
         return;
       }
 
@@ -12139,19 +12353,27 @@
       return;
     }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
-    const step = 220;
-    if (e.key === "ArrowRight" || e.key === "d") state.target.x += step;
-    else if (e.key === "ArrowLeft" || e.key === "a") state.target.x -= step;
-    else if (e.key === "ArrowDown" || e.key === "s") state.target.y += step;
-    else if (e.key === "ArrowUp" || e.key === "w") state.target.y -= step;
-    else if (e.key === "e" || e.key === "Enter" || e.key === "+" || e.key === "=") animateDiveInto(nearestTileToWorld(state.cam.x, state.cam.y));
+    if (e.key === "ArrowRight" || e.key === "d") { e.preventDefault(); stepCameraInDirection(1, 0); }
+    else if (e.key === "ArrowLeft" || e.key === "a") { e.preventDefault(); stepCameraInDirection(-1, 0); }
+    else if (e.key === "ArrowDown" || e.key === "s") { e.preventDefault(); stepCameraInDirection(0, 1); }
+    else if (e.key === "ArrowUp" || e.key === "w") { e.preventDefault(); stepCameraInDirection(0, -1); }
+    else if (e.key === "e" || e.key === "Enter" || e.key === "+" || e.key === "=") {
+      const cur = nearestTileToWorld(state.cam.x, state.cam.y);
+      if (e.key === "Enter" && cur && !cur.isClearing && !cur.isToothGap && !cur.isAnchorTile && !state.unfoldedCard) {
+        openCardReader(cur);
+      } else {
+        animateDiveInto(nearestDiveableTile(state.cam.x, state.cam.y));
+      }
+    }
     else if (e.key === "q" || e.key === "-" || e.key === "Escape") {
-      if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.collageDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen) closeAllSideDrawers();
+      if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.collageDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen || state.sourcesDrawerOpen) closeAllSideDrawers();
+      else if (state.ramMixerOpen) setRamMixerOpen(false);
       else if (e.key === "Escape" && state.kiosk.active) stopKiosk();
       else animateZoomOut();
     } else if (e.key.toLowerCase() === "c") {
       state.target.x = 0;
       state.target.y = 0;
+      state.pendingSnap = false;
     }
   });
 

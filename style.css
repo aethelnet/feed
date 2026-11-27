@@ -4771,3 +4771,20 @@ body.has-pins .zoom-portal-hud {
   margin: 0;
   accent-color: var(--accent);
 }
+
+/* ==================== TACTILE CARD SNAP & LIVE ROW-PUSH PREVIEW ==================== */
+.tile.is-center-tile:not(.is-clearing-tile):not(.is-unfolded):not(.is-labyrinth-dragging) {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--border-strong));
+  box-shadow: 0 8px 26px color-mix(in srgb, var(--accent) 12%, rgba(0, 0, 0, 0.08));
+}
+.tile.is-labyrinth-dragging {
+  z-index: 48 !important;
+  transform: translate(-50%, -50%) scale(1.035) !important;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.24) !important;
+  cursor: grabbing !important;
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.14s !important;
+}
+.tile.is-push-shifted {
+  transform: translate(calc(-50% + var(--push-dx, 0px)), calc(-50% + var(--push-dy, 0px))) !important;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
