@@ -5630,3 +5630,284 @@ body[data-floor-depth="3"] .grid-viewport {
   .fe-space-select { max-width: 135px; }
   .fe-draft-hint { display: none; }
 }
+
+/* ==================== VANILLA & VANILLA LIGHT DEFAULT PRESENTATION ==================== */
+.pres-switch {
+  flex-shrink: 0;
+}
+.pres-switch .seg-btn {
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+
+/* Vanilla: editorial, zero-redundancy content-first tiles */
+.tile:not(.is-clearing-tile):not(.is-tooth-gap):not(.is-unfolded):not(.lens-image):not(.lens-audio):not(.lens-reading) {
+  padding: 0;
+  gap: 0;
+}
+.tile:not(.is-clearing-tile):not(.is-tooth-gap):not(.is-unfolded)::before {
+  width: 2.5px;
+  top: 14px;
+  bottom: 14px;
+  opacity: 0.68;
+}
+.tile.is-v-image:not(.is-unfolded)::before {
+  opacity: 0;
+}
+
+.t-hero-media {
+  width: 100%;
+  height: 126px;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: var(--surface-2);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  cursor: pointer;
+}
+.t-hero-media.is-broken {
+  display: none;
+}
+.t-hero-media img,
+.t-hero-media svg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tile:hover .t-hero-media img {
+  transform: scale(1.025);
+}
+
+.t-vinner {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 13px 16px 11px 17px;
+}
+.tile.is-v-image .t-vinner {
+  padding: 10px 15px 10px 15px;
+  gap: 5px;
+}
+
+.t-vhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 16px;
+}
+.t-vsrc {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.t-vdot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.t-vsrc-lbl {
+  font-weight: 560;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t-vtime {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.t-vstate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.t-vpill {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--surface-2);
+}
+.t-vpill.is-pin {
+  color: var(--deep);
+  background: var(--deep-bg);
+}
+.t-vpill.is-e2ee {
+  color: var(--pos);
+  background: var(--pos-bg);
+}
+
+.tile.is-v-text .t-title,
+.tile.is-v-collage .t-title {
+  font-size: 15.5px;
+  font-weight: 700;
+  line-height: 1.26;
+  letter-spacing: -0.02em;
+  -webkit-line-clamp: 3;
+}
+.tile.is-v-image .t-title {
+  font-size: 14px;
+  font-weight: 680;
+  line-height: 1.28;
+  -webkit-line-clamp: 2;
+}
+.t-body.is-editorial-body {
+  font-size: 13px;
+  line-height: 1.52;
+  color: var(--text-2);
+  -webkit-line-clamp: 4;
+}
+.t-body.is-editorial-body.is-link-host {
+  font-size: 11.5px;
+  color: var(--muted);
+  opacity: 0.78;
+}
+.t-body.is-hero-lead {
+  font-size: 12px;
+  line-height: 1.42;
+  -webkit-line-clamp: 2;
+}
+
+.t-vinner .t-foot {
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.t-vtags {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+}
+.t-vtag {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  opacity: 0.78;
+}
+.tile .t-vinner .t-actions {
+  margin-left: auto;
+  opacity: 0.48;
+  transition: opacity 0.16s ease;
+}
+.tile:hover .t-vinner .t-actions,
+.tile:focus-within .t-vinner .t-actions,
+.tile.is-pinned .t-vinner .t-actions,
+.tile.is-anchor-tile .t-vinner .t-actions {
+  opacity: 1;
+}
+
+/* ==================== VANILLA LIGHT — EXTRA CALM, REDUCED & WHISPER-QUIET ==================== */
+body.view-vanilla-light .grid-viewport {
+  background-image: radial-gradient(color-mix(in srgb, var(--muted) 10%, transparent) 1px, transparent 1px);
+}
+body.view-vanilla-light .tile:not(.is-clearing-tile):not(.is-tooth-gap):not(.is-unfolded) {
+  border-color: color-mix(in srgb, var(--border) 58%, transparent);
+  box-shadow: none;
+}
+body.view-vanilla-light .tile:not(.is-clearing-tile):not(.is-tooth-gap):not(.is-unfolded):hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+body.view-vanilla-light .tile:not(.is-unfolded)::before {
+  opacity: 0 !important;
+}
+body.view-vanilla-light .tile .t-vhead {
+  opacity: 0.48;
+  transition: opacity 0.18s ease;
+}
+body.view-vanilla-light .tile:hover .t-vhead {
+  opacity: 0.9;
+}
+body.view-vanilla-light .tile .t-vdot {
+  background: var(--muted) !important;
+  opacity: 0.35;
+}
+body.view-vanilla-light .tile .t-vstate,
+body.view-vanilla-light .tile .t-vtags,
+body.view-vanilla-light .tile .t-trace-row,
+body.view-vanilla-light .tile .t-repost-bar,
+body.view-vanilla-light .tile .t-reply-bar,
+body.view-vanilla-light .tile .tile-stamp-wrap {
+  display: none !important;
+}
+body.view-vanilla-light .tile.is-v-image .t-hero-media {
+  height: 184px;
+}
+body.view-vanilla-light .tile.is-v-image .t-vinner {
+  padding: 11px 16px 12px;
+  gap: 6px;
+}
+body.view-vanilla-light .tile.is-v-image .t-body.is-hero-lead {
+  display: none;
+}
+body.view-vanilla-light .tile.is-v-text .t-vinner {
+  padding: 20px 20px 16px;
+  gap: 10px;
+}
+body.view-vanilla-light .tile.is-v-text .t-body.is-editorial-body {
+  opacity: 0.72;
+  -webkit-line-clamp: 3;
+}
+body.view-vanilla-light .tile .t-vinner .t-foot {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  margin: 0;
+  padding: 0;
+  border-top: none;
+  pointer-events: none;
+}
+body.view-vanilla-light .tile .t-vinner .t-actions {
+  opacity: 0;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  padding: 2px;
+  border-radius: 8px;
+  transition: opacity 0.18s ease;
+}
+body.view-vanilla-light .tile:hover .t-vinner .t-actions,
+body.view-vanilla-light .tile:focus-within .t-vinner .t-actions,
+body.view-vanilla-light .tile.is-anchor-tile .t-vinner .t-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+body.view-vanilla-light .tile.is-clearing-tile {
+  border-color: color-mix(in srgb, var(--border) 70%, transparent);
+}
+body.view-vanilla-light .social-radius-bar,
+body.view-vanilla-light .hud-hint {
+  opacity: 0.54;
+  transition: opacity 0.18s ease;
+}
+body.view-vanilla-light .social-radius-bar:hover,
+body.view-vanilla-light .hud-hint:hover {
+  opacity: 1;
+}
+@media (pointer: coarse) {
+  body.view-vanilla-light .tile .t-vinner .t-actions {
+    opacity: 0.36;
+    pointer-events: auto;
+  }
+}

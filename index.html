@@ -32,11 +32,10 @@
 
     <div class="top-actions">
       <button type="button" class="btn sm" id="btn-edit-active" title="Feed-Rezept, Quellen &amp; Formate steuern">Feed</button>
-      <label class="calm-switch" title="Ruhemodus (beruhigt auch wilde Raum- &amp; Karten-Stile)">
-        <input type="checkbox" id="toggle-daily-calm" />
-        <span class="calm-led" id="calm-led"></span>
-        <span>Ruhe</span>
-      </label>
+      <div class="seg-switch pres-switch" id="pres-mode-switch" role="group" aria-label="Karten-Präsentation" title="Standard-Ansicht: Vanilla oder Vanilla Light (Taste V)">
+        <button type="button" class="seg-btn active" data-pres="vanilla" title="Vanilla — klare, ruhige Standard-Karten">Vanilla</button>
+        <button type="button" class="seg-btn" data-pres="light" title="Vanilla Light — stark reduziert, Nebensachen auf Karten abgeschwächt &amp; versteckt">Light</button>
+      </div>
       <button type="button" class="btn ghost icon" id="btn-theme" title="Hell / Dunkel">◐</button>
     </div>
   </header>

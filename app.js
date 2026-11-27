@@ -759,6 +759,9 @@
     diveStack: [], // [{ anchorTile, parentCamX, parentCamY, returnFloorZ }]
     originReturn: null, // { spaceId, spaceName, topicCard } when Spatial Surfacing lands you in a new Space/region!
     lastExitBaseId: null, // highlights the exact tile you just surfaced out of!
+    presentationMode: (() => {
+      try { return localStorage.getItem("feed_presentation_v1") === "light" ? "light" : "vanilla"; } catch { return "vanilla"; }
+    })(),
     dailyCalmMode: false,
     drawerOpen: false,
     collageDrawerOpen: false,
@@ -1987,6 +1990,7 @@
         color: base.color,
         author: base.author,
         initials: base.initials,
+        minutesAgo: typeof base.minutesAgo === "number" ? base.minutesAgo : null,
         meta: base.meta,
         badge:
           isWeitwinkel && base._eval.isHorizonGuest
@@ -6809,22 +6813,75 @@
     $("#dive-breadcrumbs").innerHTML = parts.join("");
   }
 
+  function fmtCompactAge(minutesAgo) {
+    const m = Number(minutesAgo);
+    if (!Number.isFinite(m) || m < 0) return "";
+    if (m < 2) return "gerade";
+    if (m < 60) return `vor ${Math.round(m)}m`;
+    const h = Math.round(m / 60);
+    if (h < 48) return `vor ${h}h`;
+    const d = Math.round(h / 24);
+    if (d < 60) return `vor ${d}T`;
+    return "";
+  }
+
+  function cleanCardSourceName(raw) {
+    return String(raw || "")
+      .replace(/\s*[-–—|·]\s*(Die Nachrichten der ARD|Nachrichten|News|Home|RSS|Atom|Feed).*$/i, "")
+      .replace(/^https?:\/\/(www\.)?/i, "")
+      .replace(/\/.*$/, "")
+      .trim();
+  }
+
+  function buildCardHeadlineMeta(t) {
+    const srcRaw = cleanCardSourceName(t.cluster || t.source || "");
+    const authRaw = cleanCardSourceName(t.author || "");
+    let label = srcRaw || authRaw || "Quelle";
+    if (authRaw && srcRaw && !authRaw.toLowerCase().includes(srcRaw.toLowerCase()) && !srcRaw.toLowerCase().includes(authRaw.toLowerCase())) {
+      label = `${shortLabel(srcRaw, 18)} · ${shortLabel(authRaw, 18)}`;
+    } else {
+      label = shortLabel(srcRaw || authRaw, 26);
+    }
+    let timePart = "";
+    if (t.isArchiveHarvest) {
+      const ym = String(t.meta || t.artifact || "").match(/\b(1[89]\d\d|20\d\d)\b/);
+      if (ym) timePart = ym[1];
+    } else if (t.minutesAgo != null) {
+      timePart = fmtCompactAge(t.minutesAgo);
+    } else if (t.visibility === "e2ee") {
+      timePart = "E2EE";
+    }
+    return { label, timePart };
+  }
+
+  function detectTileDefaultVisual(t) {
+    const blocks = Array.isArray(t.blocks) ? t.blocks : [];
+    if (t.isCollage && t.provenance && t.provenance.length) return { kind: "collage", blk: null };
+    const audioBlk = blocks.find((b) => b.type === "audio");
+    if (audioBlk) return { kind: "audio", blk: audioBlk };
+    const imgBlk = blocks.find((b) => b.type === "image" || b.type === "linked-photo");
+    if (imgBlk && (imgBlk.imageUrl || (imgBlk.blobCid && state.blobUrls[imgBlk.blobCid]) || imgBlk.svgScene)) {
+      return { kind: "image", blk: imgBlk };
+    }
+    return { kind: "text", blk: null };
+  }
+
   function renderTileMidHtml(t) {
-    // 1. Collage card: provenance snippet stack
+    // 1. Collage card: clean provenance snippet stack
     if (t.isCollage && t.provenance && t.provenance.length) {
       const rows = t.provenance
         .slice(0, 2)
         .map(
           (p) => `
         <div class="t-snip-row" style="--sc:${esc(p.originColor || t.color)}">
-          <span class="t-snip-text">${esc(p.sliceText)}</span>
-          <span class="t-snip-src">← ${esc(p.originAuthor)} · ${esc(p.originCid)}</span>
+          <span class="t-snip-text">${esc(shortLabel(p.sliceText, 92))}</span>
+          <span class="t-snip-src">← ${esc(shortLabel(p.originAuthor, 24))}</span>
         </div>`
         )
         .join("");
       const more =
         t.provenance.length > 2
-          ? `<div class="t-snip-src">+ ${t.provenance.length - 2} weitere Quelle(n) · Reinzoomen entfaltet alle</div>`
+          ? `<div class="t-snip-src">+ ${t.provenance.length - 2} weitere Quellen</div>`
           : "";
       return `<div class="t-collage-stack">${rows}${more}</div>`;
     }
@@ -6833,7 +6890,7 @@
     if (t.quotedSlice) {
       return `
         <p class="t-body short">${esc(t.body)}</p>
-        <div class="t-quoted-bar">Ausschnitt: „${esc(t.quotedSlice)}“</div>
+        <div class="t-quoted-bar">„${esc(t.quotedSlice)}“</div>
       `;
     }
 
@@ -6873,18 +6930,6 @@
       `;
     }
 
-    const imgBlk = blocks.find((b) => b.type === "image");
-    if (imgBlk) {
-      const url = imgBlk.imageUrl || (imgBlk.blobCid ? state.blobUrls[imgBlk.blobCid] : null);
-      const visual = url
-        ? `<img src="${esc(url)}" alt="${esc(imgBlk.caption || t.title)}" loading="lazy" onerror="this.style.display='none'" />`
-        : ENG.renderBuiltInScene(imgBlk.svgScene || "canal");
-      return `
-        <div class="t-img-strip">${visual}${imgBlk.caption ? `<span class="t-img-cap">${esc(shortLabel(imgBlk.caption, 34))}</span>` : ""}</div>
-        <p class="t-body short">${esc(t.body)}</p>
-      `;
-    }
-
     if (codeBlk) {
       return `
         <pre class="t-code-mini">${esc(codeBlk.code.split("\n")[0])}</pre>
@@ -6892,10 +6937,19 @@
       `;
     }
 
-    return `
-      <p class="t-body">${esc(t.body)}</p>
-      <div class="t-artifact">${esc(t.artifact)}</div>
-    `;
+    const bodyStr = String(t.body || "").trim();
+    const titleStr = String(t.title || "").trim();
+    const isDupBody = !bodyStr || bodyStr.toLowerCase() === titleStr.toLowerCase() || (bodyStr.toLowerCase().startsWith(titleStr.toLowerCase()) && bodyStr.length < titleStr.length + 14);
+    if (isDupBody) {
+      let host = "";
+      const origUrl = Array.isArray(t.outgoingLinks) && t.outgoingLinks[0] && t.outgoingLinks[0].url;
+      if (origUrl) {
+        try { host = new URL(origUrl).hostname.replace(/^www\./, ""); } catch {}
+      }
+      return host ? `<p class="t-body is-editorial-body is-link-host mono">${esc(host)}</p>` : "";
+    }
+
+    return `<p class="t-body is-editorial-body">${esc(bodyStr)}</p>`;
   }
 
   const CORE_FORMAT_IDS = new Set(["audio", "image", "text", "reply"]);
@@ -7841,50 +7895,58 @@
         const bloomVars = isBloomDown && !t.isAnchorTile
           ? `--bloom-x:${Math.round(-t.wx * 0.52)}px;--bloom-y:${Math.round(-t.wy * 0.52)}px;--bloom-delay:${Math.min(180, (Math.abs(t.gx) + Math.abs(t.gy)) * 32)}ms;`
           : "";
+        const visMeta = detectTileDefaultVisual(t);
+        const hMeta = buildCardHeadlineMeta(t);
+        const isHeroImage = visMeta.kind === "image" && visMeta.blk;
+        let heroMediaHtml = "";
+        if (isHeroImage) {
+          const imgUrl = visMeta.blk.imageUrl || (visMeta.blk.blobCid ? state.blobUrls[visMeta.blk.blobCid] : null);
+          const visEl = imgUrl
+            ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" onerror="this.closest('.t-hero-media')?.classList.add('is-broken')" />`
+            : ENG.renderBuiltInScene(visMeta.blk.svgScene || "canal");
+          heroMediaHtml = `<div class="t-hero-media" data-open-uid="${esc(t.uid)}">${visEl}</div>`;
+        }
+        const quietTagsHtml = (t.tags || [])
+          .filter((tg) => !["rss", "web"].includes(String(tg).toLowerCase()))
+          .slice(0, 2)
+          .map((tg) => `<span class="t-vtag">#${esc(tg)}</span>`)
+          .join("");
+        const vHeadHtml = `
+          <div class="t-vhead">
+            <span class="t-vsrc">
+              <span class="t-vdot" style="background:${esc(cs ? cs.accent : t.color)}"></span>
+              <span class="t-vsrc-lbl">${esc(hMeta.label)}</span>
+              ${hMeta.timePart ? `<span class="t-vtime">· ${esc(hMeta.timePart)}</span>` : ""}
+            </span>
+            <span class="t-vstate">
+              ${pinned ? `<span class="t-vpill is-pin">Gepinnt</span>` : seen ? `<span class="t-vpill">Gesehen</span>` : t.visibility === "e2ee" ? `<span class="t-vpill is-e2ee">E2EE</span>` : ""}
+            </span>
+          </div>`;
+        const mainBodyHtml = isHeroImage
+          ? `<p class="t-body short is-hero-lead">${esc(t.body)}</p>`
+          : midHtml;
+        const mediaCls = ` is-v-${visMeta.kind}`;
         return `
-        <article class="${cls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" ${isBoardForgeOpen ? `draggable="true"` : ""} style="${csVars}${bloomVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}">
+        <article class="${cls}${mediaCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}">
           ${anchorBannerHtml}
           ${stampHtml}
-          <div class="t-top">
-            <div class="t-who">
-              <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">${esc(t.initials)}</span></span>
-              <div style="min-width:0;">
-                <div class="t-author">${esc(t.author)}</div>
-                <div class="t-meta">${esc(t.meta)}${seen ? ` · <span class="t-seen-tag">Gesehen</span>` : ""}</div>
+          ${heroMediaHtml}
+          <div class="t-vinner">
+            ${vHeadHtml}
+            <h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>
+            ${traceHtml}
+            ${repostHtml}
+            ${replyHtml}
+            ${forkHtml}
+            ${labyrinthHtml}
+            ${mainBodyHtml}
+            <div class="t-foot">
+              <div class="t-vtags">${quietTagsHtml}</div>
+              <div class="t-actions">
+                <button type="button" class="t-act ${pinned ? "pinned" : ""}" data-pin-uid="${esc(t.uid)}" title="Anpinnen: fester Anker &amp; Blueprint">${pinned ? "Gepinnt" : "Pinnen"}</button>
+                <button type="button" class="t-act ${spacesContainingCount ? "collected" : ""}" data-space-pick-uid="${esc(t.uid)}" title="In einen Raum oder eine Sammlung legen">${spacesContainingCount ? `Raum (${spacesContainingCount})` : "+ Raum"}</button>
+                ${t.isAnchorTile ? `<button type="button" class="t-act dive" data-exit-anchor="1" title="Wieder rauszoomen">↑ Raus</button>` : ""}
               </div>
-            </div>
-            <div class="t-top-right">
-              ${isBoardForgeOpen ? `<button type="button" class="t-forge-drop-pill" data-add-to-forge="${esc(t.baseId)}" title="Diese Karte direkt als Verweis in deine offene Forge übernehmen">+ Forge</button>` : ""}
-              ${gripHtml}
-              <span class="t-badge ${t.badgeCls}">${esc(t.badge)}</span>
-              <button type="button" class="t-open-btn ${saved ? "saved" : ""}" data-save-uid="${esc(t.uid)}" title="Dauerhaft merken (Bibliothek + Feed-Album, ohne Algo-Verzerrung)">${saved ? "Gemerkt" : "Merken"}</button>
-            </div>
-          </div>
-          <h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>
-          ${traceHtml}
-          ${repostHtml}
-          ${replyHtml}
-          ${forkHtml}
-          ${labyrinthHtml}
-          ${midHtml}
-          ${subBarsHtml}
-          <div class="t-tags">
-            ${(t.tags || [])
-              .slice(0, 3)
-              .map((tg) => {
-                const w = Number(tw[tg] || 0);
-                const c = w > 0.05 ? "hit-pos" : w < -0.05 ? "hit-neg" : "";
-                const tc = tagColor(tg);
-                return `<span class="t-tag is-quiet-tag ${c}"><span class="tag-dot" style="--tc:${esc(tc)}"></span>#${esc(tg)}</span>`;
-              })
-              .join("")}
-          </div>
-          <div class="t-foot">
-            <span class="t-coord">${esc(t.cluster)}</span>
-            <div class="t-actions">
-              <button type="button" class="t-act ${pinned ? "pinned" : ""}" data-pin-uid="${esc(t.uid)}" title="Anpinnen: fester Anker &amp; Blueprint">${pinned ? "Gepinnt" : "Pinnen"}</button>
-              <button type="button" class="t-act ${spacesContainingCount ? "collected" : ""}" data-space-pick-uid="${esc(t.uid)}" title="In einen Raum oder eine Sammlung legen">${spacesContainingCount ? `Raum (${spacesContainingCount})` : "+ Raum"}</button>
-              ${t.isAnchorTile ? `<button type="button" class="t-act dive" data-exit-anchor="1" title="Wieder rauszoomen">↑ Raus</button>` : ""}
             </div>
           </div>
         </article>`;
@@ -10868,13 +10930,25 @@
     renderGrid();
   });
 
-  $("#toggle-daily-calm").addEventListener("change", (e) => {
-    state.dailyCalmMode = !!e.target.checked;
-    $("#calm-led").classList.toggle("on", state.dailyCalmMode);
-    document.body.classList.toggle("calm-styles", state.dailyCalmMode);
-    renderGrid();
-    toast(state.dailyCalmMode ? "Ruhemodus aktiv (beruhigt auch Raum- & Karten-Stile)" : "Ruhemodus aus (volle Raum- & Karten-Stile)");
+  function applyPresentationMode(mode, silent = false) {
+    const next = mode === "light" ? "light" : "vanilla";
+    state.presentationMode = next;
+    state.dailyCalmMode = next === "light";
+    try { localStorage.setItem("feed_presentation_v1", next); } catch {}
+    document.body.classList.toggle("view-vanilla-light", next === "light");
+    document.body.classList.toggle("calm-styles", next === "light");
+    $$("#pres-mode-switch [data-pres]").forEach((b) => b.classList.toggle("active", b.dataset.pres === next));
+    if (!silent) {
+      renderGrid();
+      toast(next === "light" ? "Vanilla Light — ruhige Karten, Nebensachen ausgeblendet" : "Vanilla — klare Standard-Präsentation");
+    }
+  }
+  $("#pres-mode-switch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-pres]");
+    if (!btn) return;
+    applyPresentationMode(btn.dataset.pres, false);
   });
+  applyPresentationMode(state.presentationMode, true);
 
   if ($("#btn-rd-dlens-edit")) {
     $("#btn-rd-dlens-edit").addEventListener("click", () => {
@@ -13523,6 +13597,11 @@
     if (e.key.toLowerCase() === "n" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
       e.preventDefault();
       openFocusEditor(true);
+      return;
+    }
+    if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
+      e.preventDefault();
+      applyPresentationMode(state.presentationMode === "light" ? "vanilla" : "light", false);
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
