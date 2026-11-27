@@ -7661,10 +7661,15 @@
       clearTimeout(holdLiftTimer);
       holdLiftTimer = null;
     }
+    if (holdLiftCandidate && holdLiftCandidate.tileEl) {
+      holdLiftCandidate.tileEl.classList.remove("is-lift-arming");
+    }
     holdLiftCandidate = null;
   }
 
   function startCardSlideDrag(pointerId, tileEl, tileObj, clientX, clientY) {
+    try { window.getSelection()?.removeAllRanges(); } catch {}
+    tileEl.classList.remove("is-lift-arming");
     state.labyrinthDrag = {
       pointerId,
       baseId: tileObj.baseId,
@@ -7840,7 +7845,7 @@
       state.vel.x = state.vel.y = 0;
       state.pendingSnap = false;
 
-      // Tactile Hold-to-Lift: holding still for 310ms on any unpinned card lifts it smoothly to slide into rows!
+      // Tactile Hold-to-Lift: holding still (~280ms, 12px tolerance) on any unpinned card lifts it smoothly to slide into rows!
       if (state.floorZ === 0 && !state.placingCard && !state.unfoldedCard && !state.inlineForgeOpen) {
         const tileEl = e.target.closest("#grid-tiles .tile:not(.is-clearing-tile):not(.is-tooth-gap)");
         if (tileEl && tileEl.dataset.baseId) {
@@ -7848,6 +7853,7 @@
           const pinned = tileObj && isTilePinned(tileObj);
           if (tileObj && !pinned) {
             const pId = e.pointerId;
+            tileEl.classList.add("is-lift-arming");
             holdLiftCandidate = { pointerId: pId, tileEl, tileObj, x: e.clientX, y: e.clientY };
             holdLiftTimer = setTimeout(() => {
               if (!moved && isPanning && holdLiftCandidate && holdLiftCandidate.pointerId === pId && activePointers.size === 1) {
@@ -7857,7 +7863,7 @@
                 moved = true;
                 startCardSlideDrag(c.pointerId, c.tileEl, c.tileObj, c.x, c.y);
               }
-            }, 310);
+            }, 280);
           }
         }
       }
@@ -7902,9 +7908,11 @@
 
     if (!isPanning) return;
     if (!moved) {
-      if (Math.hypot(e.clientX - downX, e.clientY - downY) <= 6) return;
+      const moveThresh = holdLiftCandidate ? 12 : 6;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) <= moveThresh) return;
       cancelHoldLift();
       moved = true;
+      try { window.getSelection()?.removeAllRanges(); } catch {}
       viewport.classList.add("is-panning");
       if (panCapturedPointerId === null) {
         panCapturedPointerId = e.pointerId;
@@ -7969,9 +7977,8 @@
       viewport.classList.remove("is-panning");
       if (wasMovedPan && !state.unfoldedCard && !state.inlineForgeOpen) {
         const dist = Math.hypot(totalDx, totalDy);
-        // Quick directional flick (< 300ms, 34px..75% cell) -> crisp 1-card snap in flick direction!
-        if (elapsed < 300 && dist >= 34 && dist < cellW() * 0.78) {
-          // Restore target near origin before stepping so small flick doesn't double-count
+        // Deliberate swipe/drag (>= 52px, under 78% cell) -> ALWAYS commits 1 crisp card step instead of snapping back!
+        if (dist >= 52 && dist < cellW() * 0.78) {
           state.target.x += totalDx / state.zoom;
           state.target.y += totalDy / state.zoom;
           if (Math.abs(totalDx) >= Math.abs(totalDy)) {
@@ -7980,7 +7987,7 @@
             stepCameraInDirection(0, totalDy < 0 ? 1 : -1);
           }
         } else {
-          // Longer drag: let brief inertia settle, then magnetically snap dead-center onto the nearest card!
+          // Tiny nudge (< 52px) returns cleanly; long multi-card drag glides and snaps onto nearest card!
           state.pendingSnap = true;
         }
       }
@@ -7993,6 +8000,9 @@
   };
   viewport.addEventListener("pointerup", endPointer);
   viewport.addEventListener("pointercancel", endPointer);
+  viewport.addEventListener("dragstart", (e) => {
+    if (!state.inlineForgeOpen) e.preventDefault();
+  });
 
   // ==================== WHEEL & TRACKPAD PINCH: INFINITE ZOOM-IN AT CURSOR ====================
   viewport.addEventListener(
