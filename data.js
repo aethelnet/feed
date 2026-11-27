@@ -47,6 +47,22 @@ window.FEED_DATA = {
 
   defaultSpaces: [
     {
+      id: "live-netz",
+      name: "Live-Netz",
+      color: "#2b7a68",
+      roomStyle: { bg: "#f4f2ec", pattern: "none" },
+      mode: "adaptive",
+      socialRadius: 67,
+      freshness: 0.9,
+      substancePref: 0.3,
+      sources: ["offen"],
+      liveOnly: true,
+      tagGroups: [
+        { name: "Offenes Netz", tags: { web: 0.6, rss: 0.6, audio: 0.5, rust: 0.5, design: 0.4 } },
+        { name: "Rausfiltern", tags: { hype: -1.2, drama: -1.2 } },
+      ],
+    },
+    {
       id: "archiv-regal",
       name: "Archiv-Regal",
       color: "#4e5d8c",

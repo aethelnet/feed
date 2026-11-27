@@ -661,6 +661,7 @@
       cl.lastUsedAt = Date.now() - idx * 60000;
       cl.curatedCardIds = Array.isArray(cl.curatedCardIds) ? cl.curatedCardIds : [];
       cl.collectionOnly = !!cl.collectionOnly;
+      cl.liveOnly = !!cl.liveOnly;
       return cl;
     });
     try {
@@ -673,8 +674,14 @@
         cl.lastUsedAt = Number(sp.lastUsedAt || Date.now() - idx * 60000);
         cl.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
         cl.collectionOnly = !!sp.collectionOnly;
+        cl.liveOnly = !!sp.liveOnly;
         return cl;
       });
+      // Automatically surface the live open-web Space for existing users once
+      if (!merged.some((s) => s.id === "live-netz")) {
+        const liveDef = defaults.find((d) => d.id === "live-netz");
+        if (liveDef) merged.unshift({ ...cloneSpace(liveDef), pinnedHome: true, liveOnly: true, lastUsedAt: Date.now() + 1000 });
+      }
       return merged;
     } catch {
       return defaults;
@@ -718,6 +725,7 @@
     spacesDrawerOpen: false,
     cardSpacePickerUid: null,
     localCompanionOnline: false,
+    liveBootLoading: false,
     rssSubs: loadRssSubsLocal(),
     hideDemoCards: loadHideDemosLocal(),
     spatialTagsByCard: loadSpatialTagsLocal(), // Local tag-sharpening learned from spatial card neighbors!
@@ -739,7 +747,7 @@
       activeBaseId: null,
     },
     tagColors: { ...(DATA.defaultTagColors || {}) },
-    activeSpaceId: "archiv-regal",
+    activeSpaceId: "live-netz",
     floorZ: 0, // +1 = Weitwinkel, 0 = Kompass-Lichtung, -1, -2, -3, ... unlimited dive stack!
     diveStack: [], // [{ anchorTile, parentCamX, parentCamY, returnFloorZ }]
     originReturn: null, // { spaceId, spaceName, topicCard } when Spatial Surfacing lands you in a new Space/region!
@@ -1265,7 +1273,8 @@
         }
       }
     }
-    const inPool = (sp.sources || []).includes(card.pool) || inRamSource || directPin || (comp && ramMatchCount >= 1);
+    const isLiveWeb = !!(card.isRssItem || card.isWebDistilled || card.isWebLinkStub);
+    const inPool = (sp.sources || []).includes(card.pool) || inRamSource || directPin || isLiveWeb || (comp && ramMatchCount >= 1);
     const recency = Math.exp(-Math.max(0, Number(card.minutesAgo || 60)) / 90);
     const sub = computeCardSubstance(card);
     const baseSubPref = Number(sp.substancePref ?? 0);
@@ -1289,6 +1298,7 @@
       curatorBoost +
       Number(sp.freshness || 0.4) * recency * 0.9 +
       subPref * sub.substanceScore * 0.95 +
+      (isLiveWeb ? 0.85 + 0.9 * recency : 0) +
       (inPool ? 0.4 : -0.35);
     if (isIntersect && !directPin) {
       // Strongly reward cards sitting at the intersection of 2+ pinned RAM vectors!
@@ -1821,10 +1831,11 @@
           return curatedSet.has(c.id) || pinnedIds.has(c.id);
         }
         if (curatedSet.has(c.id)) return true;
+        if (sp.liveOnly && !isWeitwinkel && isBuiltInDemoCard(c) && !pinnedIds.has(c.id)) return false;
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
         if (!cardMatchesFormatFilter(c, sp)) return false;
         if (!cardMatchesSocialRadius(c, sp, tw, pinnedIds)) return false;
-        if (c.isRssItem || (c.isUserLocal && c.outgoingLinks && c.outgoingLinks.length)) return true;
+        if (c.isRssItem || c.isWebDistilled || c.isWebLinkStub || (c.isUserLocal && c.outgoingLinks && c.outgoingLinks.length)) return true;
         if (rad === 0 || rad === 1 || rad === 3) return true;
         // Between 36% and 66%, keep 1st/2nd-degree social bridge active while curated Space sources trickle in smoothly
         if (radPct > 35 && radPct < 67 && cardSocialMeta(c).degree <= 1) return true;
@@ -1967,6 +1978,10 @@
             ? `Weitwinkel · ${base.source}`
             : base.isCompositeCard
             ? `Composite · 2.2×`
+            : base.isRssItem
+            ? `Live · ${shortLabel(base.cluster || base.author || "RSS", 22)}`
+            : base.isWebDistilled
+            ? `Web · ${shortLabel(base.cluster || "Artikel", 22)}`
             : base.isUserLocal
             ? `${base.isCollage ? "Collage" : "Lokal"} · ${ENG.visibilityShort(base.visibility)}`
             : base.isCollage
@@ -1981,6 +1996,8 @@
             ? "deep"
             : base.visibility === "e2ee"
             ? "e2ee"
+            : base.isRssItem || base.isWebDistilled
+            ? (base.minutesAgo <= 240 ? "fresh" : "deep")
             : base.isCollage || base.isUserLocal
             ? "deep"
             : base.minutesAgo <= 15 && base._eval.score > 0.2
@@ -1992,6 +2009,10 @@
         format: base.format || null,
         blocks: base.blocks || null,
         isUserLocal: !!base.isUserLocal,
+        isRssItem: !!base.isRssItem,
+        isWebDistilled: !!base.isWebDistilled,
+        isWebLinkStub: !!base.isWebLinkStub,
+        outgoingLinks: base.outgoingLinks || null,
         isArchiveHarvest: !!base.isArchiveHarvest,
         isCompositeCard: !!base.isCompositeCard,
         feedVector: base.feedVector || null,
@@ -7440,6 +7461,12 @@
                 </div>
                 <div class="bp-list">${rowsHtml}</div>
                 <div class="bp-hint">Pinne Karten am Brett, um sie hier zusammenzufügen.</div>
+              </div>`;
+          } else if (sp.liveOnly && realTiles.length === 0) {
+            blueprintHtml = `
+              <div class="clearing-blueprint is-empty">
+                <div class="bp-head"><span class="mono">LIVE-NETZ</span><span class="mono">${state.liveBootLoading ? "lädt…" : "bereit"}</span></div>
+                <div class="bp-empty-msg">${state.liveBootLoading ? "Verbinde offenes Netz — hole echte Beiträge von Tagesschau, Lobste.rs &amp; arXiv…" : "Noch keine Live-Quellen geladen. Klicke unten auf „Quellen“, um Feeds oder Web-Links hinzuzufügen."}</div>
               </div>`;
           } else {
             blueprintHtml = `
@@ -13522,21 +13549,51 @@
 
   // Pull-based "Deine Spur" Drawer (Discussions, Interacted & Seen — zero red-dot notifications!)
   // ==================== REAL SOURCES: WEB DISTILLER, RSS/ATOM SUBSCRIPTIONS, DEMO TOGGLE & BACKUP ====================
+  const DEFAULT_LIVE_STARTER_FEEDS = [
+    "https://www.tagesschau.de/infoservices/alle-meldungen-100~rss2.xml",
+    "https://lobste.rs/rss",
+    "https://hnrss.org/best?count=8",
+  ];
+
   async function probeLocalCompanion() {
     try {
       const r = await fetch("/api/health", { cache: "no-store" });
       if (r.ok) {
         const j = await r.json();
         state.localCompanionOnline = !!(j && j.ok);
-        // Quietly auto-refresh stale subscribed RSS feeds (> 15 min old) on boot!
-        if (state.localCompanionOnline && !state._rssAutoRefreshedOnBoot && state.rssSubs.length) {
+        const alreadyBootstrapped = (() => {
+          try { return localStorage.getItem("feed_live_bootstrapped_v1") === "1"; } catch { return false; }
+        })();
+        // First live boot: automatically subscribe & pull open-web starter feeds so real posts appear immediately!
+        if (state.localCompanionOnline && !state._rssAutoRefreshedOnBoot && !state.rssSubs.length && !alreadyBootstrapped) {
+          state._rssAutoRefreshedOnBoot = true;
+          state.liveBootLoading = true;
+          try { localStorage.setItem("feed_live_bootstrapped_v1", "1"); } catch {}
+          renderGrid();
+          (async () => {
+            let total = 0;
+            const results = await Promise.allSettled(
+              DEFAULT_LIVE_STARTER_FEEDS.map((u) => fetchAndStoreRssFeed(u, true, 8))
+            );
+            for (const res of results) {
+              if (res.status === "fulfilled") total += Number(res.value || 0);
+            }
+            state.liveBootLoading = false;
+            renderSourcesDrawer();
+            renderGrid();
+            if (total > 0) {
+              toast(`Live-Netz aktiv: ${total} echte Web-Beiträge geladen`);
+            }
+          })();
+        } else if (state.localCompanionOnline && !state._rssAutoRefreshedOnBoot && state.rssSubs.length) {
+          // Quietly auto-refresh stale subscribed RSS feeds (> 15 min old) on boot!
           state._rssAutoRefreshedOnBoot = true;
           const staleCutoff = Date.now() - 15 * 60 * 1000;
           const stale = state.rssSubs.filter((s) => !s.lastFetchedAt || s.lastFetchedAt < staleCutoff).slice(0, 4);
           if (stale.length) {
             (async () => {
               for (const sub of stale) {
-                try { await fetchAndStoreRssFeed(sub.url, true); } catch {}
+                try { await fetchAndStoreRssFeed(sub.url, true, 8); } catch {}
               }
             })();
           }
@@ -13662,13 +13719,13 @@
     }
   }
 
-  async function fetchAndStoreRssFeed(rawUrl, addSub = true) {
+  async function fetchAndStoreRssFeed(rawUrl, addSub = true, maxItems = 10) {
     const url = String(rawUrl || "").trim();
     if (!url) return 0;
     const r = await fetch("/api/rss/fetch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url, maxItems: 10 }),
+      body: JSON.stringify({ url, maxItems }),
     });
     const data = await r.json();
     if (!r.ok || !data.ok || !Array.isArray(data.cards)) {
