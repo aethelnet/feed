@@ -5244,3 +5244,26 @@ body[data-floor-depth="3"] .grid-viewport {
   font-size: 12px;
   padding: 5px 7px;
 }
+
+/* ==================== CALM ENTSCHLACKT UI POLISH ==================== */
+.t-tag.is-quiet-tag {
+  cursor: default;
+  pointer-events: none;
+  opacity: 0.82;
+}
+.bp-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.bp-mode-row .seg-btn {
+  padding: 2px 7px;
+  font-size: 10px;
+}
+.tile.is-lift-arming {
+  transform: translate(-50%, -50%) scale(1.025) !important;
+  border-color: var(--accent) !important;
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--accent) 22%, rgba(0, 0, 0, 0.12)) !important;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.16s, box-shadow 0.16s !important;
+}

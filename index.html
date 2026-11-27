@@ -31,29 +31,13 @@
     <button type="button" class="btn ghost sm spaces-all-btn" id="btn-spaces-overview" title="Alle Räume &amp; Sammlungen verwalten, anpinnen, einmischen oder teilen">Räume <span class="count-pill" id="spaces-total-count">0</span></button>
 
     <div class="top-actions">
-      <button type="button" class="btn sm" id="btn-gallery-drawer" title="Forge-Werkbank: Funde, Kieselsteine &amp; eigene Artikel">Forge <span class="count-pill hidden" id="gallery-count">0</span></button>
-      <button type="button" class="btn sm" id="btn-ram-mixer" title="Aktive Pins: Feed baut sich live um gepinnte Karten (2.2× gestaltet · 1.0× roh) &amp; Freundes-Karten">Pins <span class="count-pill hidden" id="ram-mixer-count">0</span></button>
-      <button type="button" class="btn sm" id="btn-edit-active" title="Aktiven Feed, Presets, Delta-Vergleich &amp; Raum-Stil steuern">Feed</button>
+      <button type="button" class="btn sm" id="btn-edit-active" title="Feed-Rezept, Quellen &amp; Formate steuern">Feed</button>
       <label class="calm-switch" title="Ruhemodus (beruhigt auch wilde Raum- &amp; Karten-Stile)">
         <input type="checkbox" id="toggle-daily-calm" />
         <span class="calm-led" id="calm-led"></span>
         <span>Ruhe</span>
       </label>
-      <div class="more-menu-wrap">
-        <button type="button" class="btn ghost icon" id="btn-more-menu" aria-haspopup="menu" aria-expanded="false" title="Weitere Werkzeuge (Archiv, Kiosk, Feed teilen…)">⋯<span class="more-dot hidden" id="more-menu-dot"></span></button>
-        <div id="more-menu" class="more-menu hidden" role="menu">
-          <button type="button" class="mm-item" id="btn-sources-drawer" role="menuitem"><span>Quellen &amp; RSS</span><span class="mono sm muted">Echt</span></button>
-          <button type="button" class="mm-item" id="btn-archive-drawer" role="menuitem"><span>Archiv ernten</span><span class="mono sm muted">archive.org</span></button>
-          <button type="button" class="mm-item" id="btn-kiosk-drawer" role="menuitem"><span>Kiosk &amp; Playlisten</span><span class="mono sm muted">Tour</span></button>
-          <button type="button" class="mm-item" id="btn-new-card" role="menuitem"><span>+ Schnelle Karte</span><span class="mono sm muted">Lokal</span></button>
-          <div class="mm-sep"></div>
-          <button type="button" class="mm-item" id="btn-share-active" role="menuitem"><span>Feed teilen</span><span class="mono sm muted">#link</span></button>
-          <button type="button" class="mm-item" id="btn-new-space" role="menuitem"><span>+ Neuer Feed-Tab</span></button>
-          <button type="button" class="mm-item" id="btn-import-recipe" role="menuitem"><span>Feed importieren</span></button>
-          <div class="mm-sep"></div>
-          <button type="button" class="mm-item" id="btn-theme" role="menuitem"><span>Hell / Dunkel</span><span class="mono sm muted">◐</span></button>
-        </div>
-      </div>
+      <button type="button" class="btn ghost icon" id="btn-theme" title="Hell / Dunkel">◐</button>
     </div>
   </header>
 
@@ -75,32 +59,6 @@
     </div>
   </div>
 
-  <!-- Floating Per-Space Pin Rail (live feed rebuilds around everything pinned!) -->
-  <div id="pin-rail" class="pin-rail hidden" aria-label="Aktive Pins">
-    <span class="pr-label" id="pr-label">Gepinnt</span>
-    <span class="pr-sharp mono hidden" id="pr-sharp" title="Schärfe des Live-Feeds durch gepinnte Vektoren"></span>
-    <div id="pr-chips" class="pr-chips"></div>
-    <div class="seg-switch pr-mode-switch hidden" id="pr-mode-switch" role="group" title="Mischen (Moodboard-Summe) oder Schnittmenge (Fokus auf gemeinsame Treffer der gepinnten Karten)">
-      <button type="button" class="seg-btn active" data-ram-mode="blend">Mischen</button>
-      <button type="button" class="seg-btn" data-ram-mode="intersect">Schnittmenge</button>
-    </div>
-    <button type="button" class="btn sm" id="btn-ram-add" title="Eigene gestaltete Forge-/Feed-Karten oder Freundes-Karten dazupinnen">+ Karte</button>
-    <button type="button" class="btn primary sm" id="btn-pins-to-collage" title="Alle gepinnten Karten + ihren 2.2× Mix-Vektor direkt in deine Forge übernehmen">→ Forge</button>
-    <button type="button" class="btn ghost sm" id="btn-pins-clear" title="Alle Pins in diesem Space lösen">Lösen</button>
-  </div>
-
-  <!-- Compact Floating Active Pins Popover (Solo Intersections & Collaborative Moodboard!) -->
-  <aside id="ram-mixer-popover" class="ram-mixer-popover hidden" aria-label="Aktive Pins">
-    <div class="rmp-head">
-      <div>
-        <strong style="font-size:13px;">Aktive Pins · Live-Feed</strong>
-        <div class="mono sm muted" id="rmp-sub">Feed baut sich live um gepinnte Karten (2.2× gestaltet · 1.0× roh)</div>
-      </div>
-      <button type="button" class="btn ghost icon" id="btn-rmp-close" title="Schließen">×</button>
-    </div>
-    <div id="rmp-body" class="rmp-body"></div>
-  </aside>
-
   <!-- Continuous 0–100% Social Radius Fader (Orthogonal to Z-Zoom: Nur Freunde 0% <-> Offene Welt 100%!) -->
   <div id="social-radius-bar" class="social-radius-bar" role="region" aria-label="Sozialer Radius">
     <span class="sr-dot" id="sr-dot" aria-hidden="true"></span>
@@ -113,9 +71,6 @@
       <button type="button" class="sr-tick" data-sr="100" title="100 % · Offene Welt (weit weg von deinem Umfeld)">Welt</button>
     </div>
   </div>
-
-  <!-- Quiet 1-Click Format Filter Strip (Only Audio / Only Images / Exclude Video-Reels!) -->
-  <div id="format-bar" class="format-bar" role="toolbar" aria-label="Format-Filter"></div>
 
   <!-- Live Optical Zoom Portal Indicator (shows which card you are pinching/zooming into!) -->
   <div id="zoom-portal-hud" class="zoom-portal-hud hidden" aria-live="polite">
@@ -168,7 +123,7 @@
       </span>
     </div>
     <div class="hud-pill hud-hint">
-      Wischen / Pfeile = nächste Karte · Halten / ⋮⋮ = schieben · Scroll = Tiefe
+      Halten + Ziehen = Reihe schieben · Doppelklick / Scroll = Tiefe · Strg+Z = Zurück
     </div>
     <button type="button" class="hud-pill hud-trace-btn" id="btn-trace-drawer" title="Deine Diskussionen, Interaktionen &amp; gelesene Spur — ganz ohne Benachrichtigungs-Druck">
       <span>Deine Spur</span>
@@ -314,13 +269,14 @@
         <input type="text" id="rd-name" class="rd-name-input" placeholder="Feed-Name…" />
       </div>
       <div style="display:flex;gap:5px;align-items:center;">
+        <button type="button" class="btn sm" id="btn-rd-open-sources" title="Echte RSS-Feeds, Web-Links &amp; Backup">Quellen</button>
         <button type="button" class="btn primary sm" id="btn-share-recipe">Teilen</button>
         <button type="button" class="btn ghost icon" id="btn-rd-close">✕</button>
       </div>
     </div>
 
-    <!-- Clean 2-Tab Navigation: Tuning vs. Extrakte & Delta -->
-    <div class="rd-tabs-bar">
+    <!-- Clean 2-Tab Navigation: Tuning vs. Extrakte & Delta (collapsed behind simple tuning focus) -->
+    <div class="rd-tabs-bar hidden">
       <div class="seg-switch" id="rd-view-tabs" role="tablist" style="flex:1;">
         <button type="button" class="seg-btn active" data-rd-tab="tuning" role="tab">Tuning</button>
         <button type="button" class="seg-btn" data-rd-tab="extracts" role="tab">Extrakte &amp; Δ <span class="count-pill hidden" id="rd-extract-count">0</span></button>
@@ -328,8 +284,8 @@
       <button type="button" class="btn sm" id="btn-rd-snap" title="Aktuellen Feed inkl. Gewichte, Formate &amp; Pins als ganzes Album extrahieren">+ Extrahieren</button>
     </div>
 
-    <!-- Always-ready 1-Click Feed Preset Switcher -->
-    <div class="rd-section rd-presets-section">
+    <!-- Always-ready 1-Click Feed Preset Switcher (hidden until explicitly used) -->
+    <div class="rd-section rd-presets-section hidden">
       <div class="rd-row-between" style="margin-bottom:5px;">
         <span class="rd-lbl">Presets (1-Klick-Wechsel)</span>
         <button type="button" class="btn ghost sm" id="btn-rd-set-baseline" title="Aktiven Feed als deine persönliche Standard-Basis für Delta-Vergleiche speichern">Als Basis setzen</button>
@@ -665,11 +621,9 @@
     <div id="card-modal" class="card-modal"></div>
   </div>
 
-  <!-- Floating Text-Selection Popover inside Reader (2 clear intents: Reply or silently stage In Forge!) -->
+  <!-- Unified Single Text-Selection Action inside Reader: Quote/Embed into a Card! -->
   <div id="sel-popover" class="sel-popover hidden" role="toolbar" aria-label="Markierte Textstelle">
-    <button type="button" class="sp-btn is-primary" data-sel-act="reply" title="Auf genau diese markierte Stelle als Antwort-Post reagieren">Antworten</button>
-    <span class="sp-sep" aria-hidden="true"></span>
-    <button type="button" class="sp-btn" data-sel-act="forge" title="Als Provenienz-Clip direkt in deinen aktiven Forge-Entwurf legen (ohne aus dem Lesen rauszureißen)">+ Clip</button>
+    <button type="button" class="sp-btn is-primary" data-sel-act="embed" title="Diese Stelle als Zitat-Embed in eine neue Karte übernehmen">Zitieren / Einbetten</button>
   </div>
 
   <div id="toast" class="toast hidden"></div>
