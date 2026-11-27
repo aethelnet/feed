@@ -184,6 +184,12 @@
         <input type="url" id="src-rss-url" placeholder="Blog-URL, RSS/Atom-Link oder YouTube-Feed…" />
         <button type="button" class="btn sm" id="btn-src-rss-add">Abonnieren</button>
       </div>
+      <div class="src-starter-row" id="src-starter-feeds" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://lobste.rs/rss" title="Lobste.rs — ruhige Technik- &amp; Informatik-Links">+ Lobste.rs</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://hnrss.org/best?count=10" title="Hacker News Best — kuratierte Top-Artikel">+ HN Best</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.arxiv.org/rss/cs.SD" title="arXiv Sound &amp; Audio-DSP Paper">+ arXiv Audio</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.tagesschau.de/infoservices/alle-meldungen-100~rss2.xml" title="Tagesschau — offener Nachrichten-RSS">+ Tagesschau</button>
+      </div>
       <div id="src-rss-list" class="cd-snippets"></div>
       <details style="margin-top:8px;">
         <summary class="mono sm muted" style="cursor:pointer;">Offline-Import (RSS/Atom-XML direkt einfügen)</summary>

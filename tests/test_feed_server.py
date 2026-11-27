@@ -11,6 +11,7 @@ SAMPLE_HTML = """<!DOCTYPE html>
 <head>
   <title>Ignored Fallback Title</title>
   <meta property="og:title" content="Warum das offene Web wieder menschlich wird" />
+  <meta property="og:image" content="https://example.org/img/open-web-cover.jpg" />
   <meta name="author" content="Nadia" />
   <meta name="keywords" content="open-web, rss, design" />
   <link rel="alternate" type="application/rss+xml" title="Nadias Blog RSS" href="/feed.xml" />
@@ -22,7 +23,7 @@ SAMPLE_HTML = """<!DOCTYPE html>
   <main>
     <article>
       <h1>Warum das offene Web wieder menschlich wird</h1>
-      <p>Gute Werkzeuge wollen nicht deine maximale Bildschirmzeit, sondern dass du klarer herauskommst als du hineingingst.</p>
+      <p>Gute Werkzeuge wollen nicht deine maximale Bildschirmzeit, sondern dass du klarer herauskommst als du hineingingst — siehe auch <a href="https://indieweb.org/POSSE">IndieWeb POSSE Prinzip</a>.</p>
       <blockquote>Kleine persönliche Webseiten mit echten Links überleben jede Plattform-Welle.</blockquote>
       <pre>const feed = distill(url); // clean local-first</pre>
     </article>
@@ -69,9 +70,39 @@ class TestFeedServer(unittest.TestCase):
         self.assertIn("Bildschirmzeit", all_txt)
         self.assertTrue(any(b["type"] == "quote" for b in card["blocks"]))
         self.assertTrue(any(b["type"] == "code" for b in card["blocks"]))
+        self.assertTrue(any(b["type"] == "image" and "/api/proxy/image?url=" in b["imageUrl"] for b in card["blocks"]))
+        self.assertIn("/api/proxy/image?url=", card["coverImage"])
         self.assertEqual(card["outgoingLinks"][0]["url"], "https://example.org/blog/open-web")
+        self.assertTrue(any(l["url"] == "https://indieweb.org/POSSE" and l.get("isReferencedLink") for l in card["outgoingLinks"]))
         self.assertIn("web.archive.org", card["outgoingLinks"][0]["archiveFallback"])
         self.assertEqual(res["discoveredFeeds"][0]["url"], "https://example.org/feed.xml")
+
+    def test_youtube_atom_and_podcast_enclosure(self):
+        yt_atom = """<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+          <title>DSP Lab Channel</title>
+          <entry>
+            <yt:videoId>dQw4w9WgXcQ</yt:videoId>
+            <title>Analog Filter Modeling Deep Dive</title>
+            <link rel="alternate" href="https://www.youtube.com/watch?v=dQw4w9WgXcQ" />
+            <author><name>DSP Lab</name></author>
+          </entry>
+        </feed>"""
+        parsed = parse_rss_or_atom(yt_atom, "https://www.youtube.com/feeds/videos.xml?channel_id=123")
+        c = parsed["cards"][0]
+        self.assertIn("i.ytimg.com%2Fvi%2FdQw4w9WgXcQ", c["coverImage"])
+        self.assertIn("youtube", c["tags"])
+
+        pod_rss = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Audio Podcast</title><item>
+          <title>Episode 12: Tape Saturation</title>
+          <link>https://example.org/ep12</link>
+          <enclosure url="https://example.org/ep12.mp3" type="audio/mpeg" length="12345" />
+        </item></channel></rss>"""
+        pr = parse_rss_or_atom(pod_rss, "https://example.org/podcast.xml")
+        pc = pr["cards"][0]
+        self.assertEqual(pc["format"], "audio")
+        self.assertTrue(any(b["type"] == "audio" and b["audioUrl"] == "https://example.org/ep12.mp3" for b in pc["blocks"]))
 
     def test_parse_rss_and_atom(self):
         r = parse_rss_or_atom(SAMPLE_RSS, "https://example.org/rss.xml")

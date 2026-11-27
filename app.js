@@ -5771,6 +5771,73 @@
     } catch {}
   }
 
+  // LIVE OPEN-WEB DEPTH: Zooming INTO any real RSS or Web card distills the full article on-demand
+  // AND populates Ebene -1 with its real outgoing referenced links (each recursively diveable!).
+  async function hydrateWebDepthForCard(card) {
+    if (!card || !state.localCompanionOnline) return;
+    const base = DATA.cards.find((c) => c.id === (card.baseId || card.id)) || card;
+    if (!base || base._webDepthLoaded || base.archiveIdentifier) return;
+    const isWebCard = !!(base.isRssItem || base.isWebDistilled || base.isWebLinkStub);
+    const primaryLink = Array.isArray(base.outgoingLinks) && base.outgoingLinks[0] && base.outgoingLinks[0].url;
+    if (!isWebCard || !primaryLink || !/^https?:\/\//i.test(primaryLink)) return;
+
+    base._webDepthLoaded = true;
+    try {
+      const r = await fetch("/api/web/distill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: primaryLink }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok || !data.card) return;
+      const full = data.card;
+      // Enrich the anchor card itself with full distilled paragraphs/cover if it was only an RSS excerpt or stub!
+      if (Array.isArray(full.blocks) && full.blocks.length > (base.blocks || []).length) {
+        base.blocks = full.blocks;
+        base.body = full.body || base.body;
+      }
+      if (full.coverImage && !base.coverImage) base.coverImage = full.coverImage;
+      const refLinks = (full.outgoingLinks || []).filter((l) => l && l.isReferencedLink && l.url);
+      if (refLinks.length) {
+        const existingUrls = new Set((base.outgoingLinks || []).map((l) => l.url));
+        for (const rl of refLinks) {
+          if (!existingUrls.has(rl.url)) {
+            base.outgoingLinks = [...(base.outgoingLinks || []), rl];
+            existingUrls.add(rl.url);
+          }
+        }
+        const depthItems = refLinks.slice(0, 6).map((rl) => {
+          let dom = "web";
+          try { dom = new URL(rl.url).hostname.replace(/^www\./, ""); } catch {}
+          const cid = makeCid(rl.url);
+          const refId = `webref-${cid.split(":")[1]}`;
+          const refCardObj = {
+            id: refId,
+            baseId: refId,
+            cid,
+            pool: "offen",
+            cluster: dom,
+            color: "#3d6b7d",
+            author: dom,
+            initials: dom.slice(0, 2).toUpperCase(),
+            badge: `Verlinkt · ${dom}`,
+            title: rl.label || dom,
+            body: `Verlinkte Quelle aus „${shortLabel(base.title, 48)}“ — reinzoomen entschlackt diesen Artikel live.`,
+            artifact: `${dom} · Live-Web-Link`,
+            tags: [...(base.tags || []).slice(0, 2), dom.split(".")[0]].filter(Boolean),
+            isWebLinkStub: true,
+            outgoingLinks: [rl],
+            depthFloors: {},
+          };
+          if (!DATA.cards.some((c) => c.id === refId)) DATA.cards.push(refCardObj);
+          return refCardObj;
+        });
+        base.depthFloors = { ...(base.depthFloors || {}), "-1": depthItems };
+        if (state.floorZ < 0) renderGrid();
+      }
+    } catch {}
+  }
+
   function renderTrailSvg() {
     const svg = $("#trail-svg");
     if (!svg) return;
@@ -8117,6 +8184,7 @@
     state.zoomTargetTile = null;
     renderGrid("down");
     hydrateArchiveDepthForCard(tile);
+    hydrateWebDepthForCard(tile);
   }
 
   function exitFloorUp() {
@@ -13460,6 +13528,19 @@
       if (r.ok) {
         const j = await r.json();
         state.localCompanionOnline = !!(j && j.ok);
+        // Quietly auto-refresh stale subscribed RSS feeds (> 15 min old) on boot!
+        if (state.localCompanionOnline && !state._rssAutoRefreshedOnBoot && state.rssSubs.length) {
+          state._rssAutoRefreshedOnBoot = true;
+          const staleCutoff = Date.now() - 15 * 60 * 1000;
+          const stale = state.rssSubs.filter((s) => !s.lastFetchedAt || s.lastFetchedAt < staleCutoff).slice(0, 4);
+          if (stale.length) {
+            (async () => {
+              for (const sub of stale) {
+                try { await fetchAndStoreRssFeed(sub.url, true); } catch {}
+              }
+            })();
+          }
+        }
       } else {
         state.localCompanionOnline = false;
       }

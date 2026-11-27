@@ -40,6 +40,51 @@ def make_cid(seed: str) -> str:
     return f"blake3:{h}"
 
 
+def proxy_image_url(raw_img_url: str) -> str:
+    u = (raw_img_url or "").strip()
+    if not re.match(r"^https?://", u, re.I):
+        return ""
+    return f"/api/proxy/image?url={urllib.parse.quote(u, safe='')}"
+
+
+def extract_html_links_and_image(raw_html: str, base_url: str, max_links: int = 5) -> tuple[list[dict], str]:
+    """Quickly pull clean outgoing http(s) links and first meaningful image from an RSS/Atom HTML snippet."""
+    if not raw_html:
+        return [], ""
+    img_url = ""
+    for m in re.finditer(r'(?i)<img[^>]+src=["\']([^"\']+)["\']', raw_html):
+        cand = html.unescape(m.group(1)).strip()
+        if cand and not cand.startswith("data:") and not re.search(r"(pixel|tracker|1x1|spacer|feedburner|doubleclick)", cand, re.I):
+            img_url = urllib.parse.urljoin(base_url, cand)
+            break
+    links: list[dict] = []
+    seen_urls: set[str] = {base_url.rstrip("/")}
+    for m in re.finditer(r'(?is)<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', raw_html):
+        href = html.unescape(m.group(1)).strip()
+        label = clean_ws(re.sub(r"<[^>]+>", " ", m.group(2)))[:90]
+        if not href or href.startswith(("#", "mailto:", "javascript:")):
+            continue
+        full = urllib.parse.urljoin(base_url, href)
+        if not re.match(r"^https?://", full, re.I):
+            continue
+        norm = full.rstrip("/")
+        if norm in seen_urls or re.search(r"(twitter\.com/intent|facebook\.com/sharer|reddit\.com/submit|linkedin\.com/share)", full, re.I):
+            continue
+        seen_urls.add(norm)
+        dom = (urllib.parse.urlparse(full).hostname or "web").replace("www.", "")
+        links.append({
+            "id": f"lnk-{make_cid(full).split(':')[1]}",
+            "label": label if len(label) >= 4 else dom,
+            "url": full,
+            "status": "ok",
+            "archiveFallback": f"https://web.archive.org/web/*/{full}",
+            "isReferencedLink": True,
+        })
+        if len(links) >= max_links:
+            break
+    return links, img_url
+
+
 def validate_public_http_url(raw_url: str, *, allow_local_test: bool = False) -> str:
     url = (raw_url or "").strip()
     if not url:
@@ -134,6 +179,12 @@ class ArticleDistiller(HTMLParser):
         self.blocks_main: list[dict] = []
         self.blocks_all: list[dict] = []
         self.images: list[str] = []
+        self.audio_urls: list[str] = []
+        self.active_link_href: str | None = None
+        self.active_link_buf: list[str] = []
+        self.links_main: list[dict[str, str]] = []
+        self.links_all: list[dict[str, str]] = []
+        self._seen_link_urls: set[str] = {base_url.rstrip("/")}
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]):
         t = tag.lower()
@@ -165,7 +216,17 @@ class ArticleDistiller(HTMLParser):
 
         if self.skip_until_depth is not None:
             return
-        if t in self.SKIP_TAGS or re.search(r"\b(cookie|consent|banner|sidebar|advert|promo|newsletter|popup|modal|menu|navbar|breadcrumb)\b", cls_id):
+        skip_by_cls = False
+        if t not in ("html", "body", "main", "article") and cls_id.strip():
+            tokens = [tok for tok in re.split(r"\s+", cls_id.strip()) if tok]
+            skip_by_cls = any(
+                re.fullmatch(
+                    r"(cookie[-_]?banner|cookie[-_]?consent|consent[-_]?banner|sidebar|site[-_]?sidebar|advert(isement)?|ad[-_]?slot|promo[-_]?box|newsletter[-_]?(box|popup|form)|popup|modal|site[-_]?nav|navbar|nav[-_]?menu|breadcrumb(s)?)",
+                    tok,
+                )
+                for tok in tokens
+            )
+        if t in self.SKIP_TAGS or skip_by_cls:
             if not is_void:
                 self.skip_until_depth = parent_depth
             return
@@ -181,6 +242,24 @@ class ArticleDistiller(HTMLParser):
                 full = urllib.parse.urljoin(self.base_url, src)
                 if full not in self.images:
                     self.images.append(full)
+        if t in ("audio", "source"):
+            src = attr.get("src") or ""
+            stype = attr.get("type", "").lower()
+            if src and (t == "audio" or "audio" in stype or re.search(r"\.(mp3|ogg|opus|m4a|wav)(\?|$)", src, re.I)):
+                full_a = urllib.parse.urljoin(self.base_url, src)
+                if full_a not in self.audio_urls:
+                    self.audio_urls.append(full_a)
+        if t == "a":
+            href = (attr.get("href") or "").strip()
+            if href and not href.startswith(("#", "mailto:", "javascript:", "tel:")):
+                full_l = urllib.parse.urljoin(self.base_url, href)
+                if re.match(r"^https?://", full_l, re.I) and not re.search(
+                    r"(twitter\.com/intent|x\.com/intent|facebook\.com/sharer|linkedin\.com/share|/login|/signup|/register|cookie|privacy)",
+                    full_l,
+                    re.I,
+                ):
+                    self.active_link_href = full_l
+                    self.active_link_buf = []
         if t in self.BLOCK_TAGS and self.active_tag is None:
             self.active_tag = t
             self.buf = []
@@ -198,6 +277,19 @@ class ArticleDistiller(HTMLParser):
             return
         if t in ("article", "main") and self.in_main > 0:
             self.in_main -= 1
+        if t == "a" and self.active_link_href:
+            href = self.active_link_href
+            lbl = clean_ws("".join(self.active_link_buf))[:96]
+            self.active_link_href = None
+            self.active_link_buf = []
+            norm = href.rstrip("/")
+            if norm not in self._seen_link_urls and len(lbl) >= 4:
+                self._seen_link_urls.add(norm)
+                entry = {"url": href, "label": lbl}
+                if self.active_tag in ("p", "blockquote"):
+                    self.links_all.append(entry)
+                    if self.in_main > 0:
+                        self.links_main.append(entry)
         if self.active_tag == t:
             raw = "".join(self.buf)
             self.active_tag = None
@@ -224,7 +316,9 @@ class ArticleDistiller(HTMLParser):
             return
         if self.in_title:
             self.page_title += data
-        elif self.active_tag is not None:
+        if self.active_link_href is not None:
+            self.active_link_buf.append(data)
+        if self.active_tag is not None:
             self.buf.append(data)
 
 
@@ -248,11 +342,24 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     desc = clean_ws(parser.meta.get("og:description") or parser.meta.get("description") or "")
 
     raw_blocks = parser.blocks_main if len(parser.blocks_main) >= 2 else parser.blocks_all
-    blocks = raw_blocks[:10]
+    blocks = list(raw_blocks[:10])
     if not blocks and desc:
         blocks = [{"type": "text", "text": desc}]
     if not blocks:
         blocks = [{"type": "text", "text": f"Entschlackter Web-Fund von {domain}."}]
+
+    # Prepend crisp cover image (proxied with zero third-party tracking!) & playable audio if found
+    raw_cover = (
+        parser.meta.get("og:image")
+        or parser.meta.get("twitter:image")
+        or (parser.images[0] if parser.images else "")
+    )
+    cover_abs = urllib.parse.urljoin(url, raw_cover) if raw_cover else ""
+    cover_proxied = proxy_image_url(cover_abs) if cover_abs else ""
+    if cover_proxied:
+        blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": domain})
+    if parser.audio_urls:
+        blocks.insert(0, {"type": "audio", "label": title[:48], "audioUrl": parser.audio_urls[0], "durationSec": 240, "startSec": 0, "endSec": 45})
 
     lead_text = next((b["text"] for b in blocks if b["type"] == "text" and not b["text"].startswith("**")), desc)
     body = clean_ws(re.sub(r"\*\*", "", lead_text or desc or title))[:260]
@@ -271,6 +378,27 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     wayback = f"https://web.archive.org/web/*/{url}"
     initials = "".join(w[0] for w in re.split(r"[\s.-]+", author) if w)[:2].upper() or "WB"
 
+    ref_links_src = parser.links_main if len(parser.links_main) >= 2 else parser.links_all
+    outgoing_links = [
+        {
+            "id": f"lnk-{card_id}",
+            "label": f"Original-Artikel ({domain})",
+            "url": url,
+            "status": "ok",
+            "archiveFallback": wayback,
+        }
+    ]
+    for rl in ref_links_src[:6]:
+        rcid = make_cid(rl["url"]).split(":")[1]
+        outgoing_links.append({
+            "id": f"lnk-ref-{rcid}",
+            "label": rl["label"],
+            "url": rl["url"],
+            "status": "ok",
+            "archiveFallback": f"https://web.archive.org/web/*/{rl['url']}",
+            "isReferencedLink": True,
+        })
+
     return {
         "card": {
             "id": card_id,
@@ -285,21 +413,16 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "color": "#3d6b7d",
             "visibility": "local",
             "isUserLocal": True,
+            "isWebDistilled": True,
+            "coverImage": cover_proxied or None,
+            "format": "audio" if parser.audio_urls else ("image" if cover_proxied else "text"),
             "title": title,
             "body": body,
             "blocks": blocks,
             "artifact": f"{domain} · {len(blocks)} Bausteine · {cid}",
             "tags": tags[:5],
             "calmFriendly": True,
-            "outgoingLinks": [
-                {
-                    "id": f"lnk-{card_id}",
-                    "label": f"Original-Artikel ({domain})",
-                    "url": url,
-                    "status": "ok",
-                    "archiveFallback": wayback,
-                }
-            ],
+            "outgoingLinks": outgoing_links,
             "depthFloors": {},
         },
         "discoveredFeeds": parser.rss_links[:4],
@@ -311,12 +434,12 @@ def _strip_ns(tag: str) -> str:
 
 
 def _child_text(elem: ET.Element, *names: str) -> str:
-    wanted = {n.lower() for n in names}
-    for ch in elem:
-        if _strip_ns(ch.tag) in wanted:
-            txt = "".join(ch.itertext()).strip()
-            if txt:
-                return txt
+    for wanted in (n.lower() for n in names):
+        for ch in elem:
+            if _strip_ns(ch.tag) == wanted:
+                txt = "".join(ch.itertext()).strip()
+                if txt:
+                    return txt
     return ""
 
 
@@ -372,14 +495,30 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                     tags.append(slug)
             if not tags:
                 tags = ["rss", re.sub(r"[^a-z0-9]+", "", domain.split(".")[0]) or "web"]
-            # Check for audio enclosure (podcasts!)
+            # Check for audio & image enclosures / media:thumbnail / inline <img> + outgoing links
             audio_url = ""
-            for ch in it:
-                if _strip_ns(ch.tag) == "enclosure" and "audio" in (ch.attrib.get("type", "").lower()):
-                    audio_url = ch.attrib.get("url", "")
-                    break
+            cover_raw = ""
+            for ch in it.iter():
+                stag = _strip_ns(ch.tag)
+                if stag == "enclosure":
+                    etype = ch.attrib.get("type", "").lower()
+                    eurl = ch.attrib.get("url", "").strip()
+                    if "audio" in etype and eurl and not audio_url:
+                        audio_url = eurl
+                    elif "image" in etype and eurl and not cover_raw:
+                        cover_raw = eurl
+                elif stag == "thumbnail" and ch.attrib.get("url") and not cover_raw:
+                    cover_raw = ch.attrib.get("url", "").strip()
+                elif stag == "content" and ch.attrib.get("url") and ("image" in ch.attrib.get("type", "").lower() or ch.attrib.get("medium") == "image") and not cover_raw:
+                    cover_raw = ch.attrib.get("url", "").strip()
+            ref_links, desc_img = extract_html_links_and_image(desc_raw, link)
+            cover_proxied = proxy_image_url(cover_raw or desc_img)
             paragraphs = [p.strip() for p in desc_plain.split("\n") if len(p.strip()) >= 16][:6]
             blocks = [{"type": "text", "text": p[:900]} for p in paragraphs] or [{"type": "text", "text": title}]
+            if cover_proxied:
+                blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": feed_title})
+            if audio_url:
+                blocks.insert(0, {"type": "audio", "label": title[:48], "audioUrl": audio_url, "durationSec": 240, "startSec": 0, "endSec": 45})
             cid = make_cid(link + title)
             card_id = f"rss-{cid.split(':')[1]}"
             initials = "".join(w[0] for w in re.split(r"[\s.-]+", feed_title) if w)[:2].upper() or "RS"
@@ -398,7 +537,8 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 "isUserLocal": False,
                 "isRssItem": True,
                 "rssFeedUrl": feed_url,
-                "format": "audio" if audio_url else "text",
+                "coverImage": cover_proxied or None,
+                "format": "audio" if audio_url else ("image" if cover_proxied else "text"),
                 "title": title,
                 "body": (paragraphs[0] if paragraphs else title)[:240],
                 "blocks": blocks,
@@ -412,7 +552,8 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                         "url": link,
                         "status": "ok",
                         "archiveFallback": f"https://web.archive.org/web/*/{link}",
-                    }
+                    },
+                    *ref_links,
                 ],
                 "depthFloors": {},
             })
@@ -449,8 +590,25 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                         tags.append(slug)
             if not tags:
                 tags = ["rss", re.sub(r"[^a-z0-9]+", "", domain.split(".")[0]) or "web"]
+            # Support media:thumbnail, YouTube Atom <yt:videoId>, and inline <img> + outgoing links!
+            cover_raw = ""
+            yt_vid = ""
+            for ch in en.iter():
+                stag = _strip_ns(ch.tag)
+                if stag == "thumbnail" and ch.attrib.get("url") and not cover_raw:
+                    cover_raw = ch.attrib.get("url", "").strip()
+                elif stag == "videoid" and (ch.text or "").strip() and not yt_vid:
+                    yt_vid = (ch.text or "").strip()
+            if not cover_raw and yt_vid:
+                cover_raw = f"https://i.ytimg.com/vi/{yt_vid}/hqdefault.jpg"
+                if "youtube" not in tags:
+                    tags.insert(0, "youtube")
+            ref_links, desc_img = extract_html_links_and_image(desc_raw, link)
+            cover_proxied = proxy_image_url(cover_raw or desc_img)
             paragraphs = [p.strip() for p in desc_plain.split("\n") if len(p.strip()) >= 16][:6]
             blocks = [{"type": "text", "text": p[:900]} for p in paragraphs] or [{"type": "text", "text": title}]
+            if cover_proxied:
+                blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": feed_title})
             cid = make_cid(link + title)
             card_id = f"rss-{cid.split(':')[1]}"
             initials = "".join(w[0] for w in re.split(r"[\s.-]+", feed_title) if w)[:2].upper() or "AT"
@@ -469,7 +627,8 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 "isUserLocal": False,
                 "isRssItem": True,
                 "rssFeedUrl": feed_url,
-                "format": "text",
+                "coverImage": cover_proxied or None,
+                "format": "image" if cover_proxied else "text",
                 "title": title,
                 "body": (paragraphs[0] if paragraphs else title)[:240],
                 "blocks": blocks,
@@ -483,7 +642,8 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                         "url": link,
                         "status": "ok",
                         "archiveFallback": f"https://web.archive.org/web/*/{link}",
-                    }
+                    },
+                    *ref_links,
                 ],
                 "depthFloors": {},
             })
@@ -538,7 +698,28 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/health":
-            self._send_json({"ok": True, "mode": "local-companion", "version": "0.1"})
+            self._send_json({"ok": True, "mode": "local-companion", "version": "0.2"})
+            return
+        if parsed.path == "/api/proxy/image":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_u = (qs.get("url") or [""])[0].strip()
+            try:
+                data, ctype, _final = fetch_url_bytes(raw_u, allow_local_test=self.allow_local_test)
+                mime = (ctype.split(";", 1)[0] or "").strip().lower()
+                if not mime.startswith("image/"):
+                    self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Not an image")
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", mime)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(data)
+            except ValueError as exc:
+                self.send_error(HTTPStatus.BAD_REQUEST, str(exc))
+            except Exception:
+                self.send_error(HTTPStatus.BAD_GATEWAY, "Image fetch failed")
             return
         super().do_GET()
 
