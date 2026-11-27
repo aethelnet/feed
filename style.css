@@ -4822,3 +4822,16 @@ body.has-pins .zoom-portal-hud {
   transform: translate(calc(-50% + var(--push-dx, 0px)), calc(-50% + var(--push-dy, 0px))) !important;
   transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1) !important;
 }
+
+/* Explicitly freed gap after sliding a card/row away */
+.tile.is-opened-gap {
+  border-style: dashed !important;
+  border-width: 2px !important;
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border)) !important;
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface)) !important;
+}
+.t-drag-grip:not(.is-locked) {
+  font-size: 10px !important;
+  letter-spacing: 0.01em;
+  opacity: 0.92 !important;
+}

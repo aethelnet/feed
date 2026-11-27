@@ -679,10 +679,12 @@
     collageVisibility: "e2ee", // "local" | "e2ee" | "public"
     collageTray: [], // collected provenance snippets across any Space / floor!
     pinsBySpace: {}, // spaceId -> [{ uid, baseId, cid, author, cluster, color, title, body, artifact, tags }]
-    placementsBySpace: {}, // spaceId -> { [baseId]: { gx, gy, neighbors: [...] } } (Mahjong x Labyrinth!)
+    placementsBySpace: {}, // spaceId -> { [baseId]: { gx, gy, neighbors: [...] } }
+    openedGapsBySpace: {}, // spaceId -> [{ gx, gy }] explicitly freed slots after sliding a card/row away!
     placingCard: null, // { card } when placing a carefully forged card into an exact gap!
     labyrinthDrag: null, // live pointer drag-push state on 2D grid
     pendingSnap: false, // magnetically settle camera onto nearest card cell after swipe/pan momentum!
+    suppressClickUntil: 0, // prevents post-drag click from accidentally opening a card reader!
     seenByCid: {}, // cid -> persistent Kieselstein trail record (IndexedDB)
     savedByBaseId: {}, // baseId -> persistent 0-Click Galerie record (IndexedDB)
     modal: null, // { mode: "read"|"edit", card, draft, isNew }
@@ -1367,8 +1369,17 @@
       };
     }
     state.placementsBySpace[sp.id] = nextPositions;
+    // Track explicitly freed slots so sliding a row open leaves a visible "Freier Platz" ready for a better card!
+    const occupiedKeys = new Set(Object.values(nextPositions).map((p) => `${p.gx},${p.gy}`));
+    const prevGaps = (state.openedGapsBySpace[sp.id] || []).filter((g) => !occupiedKeys.has(`${g.gx},${g.gy}`) && !(g.gx === 0 && g.gy === 0));
+    if (originGx !== null && originGy !== null && !(originGx === 0 && originGy === 0) && !occupiedKeys.has(`${originGx},${originGy}`)) {
+      if (!prevGaps.some((g) => g.gx === originGx && g.gy === originGy)) {
+        prevGaps.unshift({ gx: originGx, gy: originGy });
+      }
+    }
+    state.openedGapsBySpace[sp.id] = prevGaps.slice(0, 6);
     ENG.saveSpacePlacements({ spaceId: sp.id, positions: nextPositions, updatedAt: Date.now() });
-    return { ok: true, pushedCount, neighbors: neighbors.slice(0, 3) };
+    return { ok: true, pushedCount, neighbors: neighbors.slice(0, 3), freedOrigin: originGx !== null && !occupiedKeys.has(`${originGx},${originGy}`) };
   }
 
   function computeFrontierSlots(tiles) {
@@ -1454,12 +1465,22 @@
       for (const cl of orderedClusters) for (const card of cl.list) ordered.push(card);
     }
 
-    // Reserve (0, 0) as Kompass-Lichtung, respect saved Labyrinth placements (pinned stones stay anchored during live pin-rebuild; unpinned cards flow freely!)
+    // Reserve (0, 0) as Kompass-Lichtung + explicitly freed slots first, then saved placements!
     const savedMap = spacePlacements(sp);
     const used = new Set(["0,0"]);
+    const openedGapCoords = [];
+    if (!isWeitwinkel) {
+      for (const g of state.openedGapsBySpace[sp.id] || []) {
+        const k = `${g.gx},${g.gy}`;
+        if (k !== "0,0" && !used.has(k)) {
+          used.add(k);
+          openedGapCoords.push({ gx: g.gx, gy: g.gy, isOpenedGap: true });
+        }
+      }
+    }
     const assignedCoords = new Map();
     for (const base of ordered) {
-      if (pins.length > 0 && !pinnedIds.has(base.id)) continue;
+      if (pins.length > 0 && !pinnedIds.has(base.id) && !Object.keys(savedMap).length) continue;
       const p = savedMap[base.id];
       if (p && typeof p.gx === "number" && typeof p.gy === "number" && !(p.gx === 0 && p.gy === 0)) {
         const key = `${p.gx},${p.gy}`;
@@ -1470,14 +1491,14 @@
       }
     }
     const spiralPool = spiralCoords(ordered.length + used.size + 18).slice(1);
-    // Reserve 2 subtle breathing "Zahnlücken" (tooth-gap slots) near interesting cards when unoccupied!
-    const toothGapCoords = [];
+    // Reserve subtle breathing "Zahnlücken" (plus any user-opened free slots!)
+    const toothGapCoords = [...openedGapCoords];
     if (!isWeitwinkel && ordered.length >= 3) {
       for (const idx of [2, 6]) {
         const candidate = spiralPool[idx];
         if (candidate && !used.has(`${candidate.gx},${candidate.gy}`)) {
           used.add(`${candidate.gx},${candidate.gy}`);
-          toothGapCoords.push(candidate);
+          toothGapCoords.push({ gx: candidate.gx, gy: candidate.gy, isOpenedGap: false });
         }
       }
     }
@@ -1595,6 +1616,7 @@
           gy: gc.gy,
           gapKey: `${gc.gx},${gc.gy}`,
           isToothGap: true,
+          isOpenedGap: !!gc.isOpenedGap,
           isClearing: false,
           cluster: anchor.cluster,
           baseId: `tooth::${gc.gx},${gc.gy}`,
@@ -6706,14 +6728,14 @@
             </article>`;
           }
           return `
-          <article class="tile is-tooth-gap ${t.isParted ? "is-parted" : ""}" style="--card-col:${esc(t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-tooth-key="${esc(t.gapKey)}">
+          <article class="tile is-tooth-gap ${t.isOpenedGap ? "is-opened-gap" : ""} ${t.isParted ? "is-parted" : ""}" style="--card-col:${esc(t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-tooth-key="${esc(t.gapKey)}">
             <div class="tg-kicker">
-              <span>Antwort-Platz · zu ${esc(shortLabel(t.anchorCard.author, 18))}</span>
-              <span>Antwort = Post</span>
+              <span>${t.isOpenedGap ? "Freier Platz · freigeschoben" : `Antwort-Platz · zu ${esc(shortLabel(t.anchorCard.author, 18))}`}</span>
+              <span>${t.isOpenedGap ? "Drop-Zone" : "Antwort = Post"}</span>
             </div>
-            <div class="tg-quote">„${esc(shortLabel(t.passage, 130))}“</div>
+            <div class="tg-quote">${t.isOpenedGap ? "Ziehe jetzt einfach eine besser passende Karte über <strong>⋮⋮ Schieben</strong> hier rein — oder schreib direkt etwas Neues in diese Lücke." : `„${esc(shortLabel(t.passage, 130))}“`}</div>
             <div class="t-foot" style="border-top:none;padding-top:0;">
-              <span class="mono sm muted">Platz für deine Perspektive</span>
+              <span class="mono sm muted">${t.isOpenedGap ? "Karte hier ablegen" : "Platz für deine Perspektive"}</span>
               <div class="t-actions">
                 <button type="button" class="t-open-btn" data-tg-forge="${esc(t.gapKey)}" title="Antwort direkt in der Forge gestalten">Forge</button>
                 <button type="button" class="btn primary sm" data-tg-open="${esc(t.gapKey)}">+ Antworten</button>
@@ -6802,7 +6824,7 @@
           : "";
         const gripHtml =
           !t.isDeep && !t.isAnchorTile && state.floorZ === 0
-            ? `<span class="t-drag-grip ${pinned ? "is-locked" : ""}" data-drag-tile="${esc(t.baseId)}" title="${pinned ? "Gepinnt (bleibt beim Schieben fest)" : "Ziehen oder kurz gedrückt halten zum Schieben"}">${pinned ? "FEST" : "⋮⋮"}</span>`
+            ? `<span class="t-drag-grip ${pinned ? "is-locked" : ""}" data-drag-tile="${esc(t.baseId)}" title="${pinned ? "Gepinnt (bleibt beim Schieben fest)" : "Anfassen & über eine Nachbarkarte ziehen, um die ganze Reihe weiterzuschieben"}">${pinned ? "FEST" : "⋮⋮ Schieben"}</span>`
             : "";
         const stampHtml =
           cs && cs.stamp
@@ -7670,6 +7692,7 @@
   function startCardSlideDrag(pointerId, tileEl, tileObj, clientX, clientY) {
     try { window.getSelection()?.removeAllRanges(); } catch {}
     tileEl.classList.remove("is-lift-arming");
+    moved = true;
     state.labyrinthDrag = {
       pointerId,
       baseId: tileObj.baseId,
@@ -7937,6 +7960,7 @@
     if (state.labyrinthDrag && e.pointerId === state.labyrinthDrag.pointerId) {
       const ld = state.labyrinthDrag;
       state.labyrinthDrag = null;
+      state.suppressClickUntil = Date.now() + 360;
       try { viewport.releasePointerCapture(e.pointerId); } catch {}
       $("#labyrinth-ghost").classList.add("hidden");
       clearPushPreviewStyles();
@@ -7946,7 +7970,8 @@
       if (res.ok) {
         const nb = res.neighbors && res.neighbors.length ? ` · neben ${res.neighbors.join(" & ")}` : "";
         const ps = res.pushedCount ? ` · ${res.pushedCount} Karte${res.pushedCount > 1 ? "n" : ""} weitergeschoben` : "";
-        toast(`Verschoben${nb}${ps}`);
+        const freed = res.freedOrigin ? " · neuer freier Platz offen!" : "";
+        toast(`Verschoben${ps}${nb}${freed}`);
       } else if (res.reason === "pinned") {
         toast("Gepinnte Karte bleibt fest — schiebe in eine Lücke daneben!");
       }
@@ -8800,7 +8825,7 @@
   });
 
   viewport.addEventListener("click", (e) => {
-    if (moved) return;
+    if (moved || Date.now() < (state.suppressClickUntil || 0)) return;
     if (state.unfoldedCard && !e.target.closest(".tile")) {
       closeUnfoldedCard(true);
     } else if (state.inlineForgeOpen && !e.target.closest(".tile")) {
@@ -8809,7 +8834,7 @@
   });
 
   plane.addEventListener("click", async (e) => {
-    if (moved) return;
+    if (moved || Date.now() < (state.suppressClickUntil || 0)) return;
     if (e.target.closest(".tile.is-unfolded") && state.unfoldedCard) {
       await handleReaderClick(e, state.unfoldedCard.card, "board");
       return;
@@ -9070,8 +9095,9 @@
       } else if (act === "reset-board") {
         const sp = activeSpace();
         delete state.placementsBySpace[sp.id];
+        delete state.openedGapsBySpace[sp.id];
         ENG.deleteSpacePlacements(sp.id);
-        renderGrid();
+        renderGrid(null, { animateLabyrinth: true });
         toast("Brett auf Space-Rezept zurückgesetzt");
       } else if (act === "last") {
         const last = Object.values(state.seenByCid).sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0))[0];
