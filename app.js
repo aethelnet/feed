@@ -1282,6 +1282,232 @@
     return state.placementsBySpace[sp.id];
   }
 
+  // ==================== TRUE 1:1 PHYSICAL RAIL-SLIDE (PUSH THE WHOLE CONTIGUOUS ROW/COLUMN) ====================
+  function computeRailSlide(sp, originGx, originGy, axis, rawDeltaPx, movingBaseId) {
+    const stepPx = axis === "x" ? cellW() : cellH();
+    const dir = rawDeltaPx >= 0 ? 1 : -1;
+    const ux = axis === "x" ? dir : 0;
+    const uy = axis === "y" ? dir : 0;
+
+    const pinnedSet = new Set(activePins(sp).map((p) => p.baseId));
+    const occMap = new Map();
+    for (const t of state.currentTiles) {
+      if (t.isClearing || t.isToothGap) continue;
+      occMap.set(`${t.gx},${t.gy}`, t.baseId);
+    }
+
+    const railCards = [{ baseId: movingBaseId, pos: 0, gx: originGx, gy: originGy }];
+    let obsPos = null;
+    let obsKind = null;
+    let obsBaseId = null;
+
+    for (let pos = 1; pos <= 28; pos++) {
+      const gx = originGx + ux * pos;
+      const gy = originGy + uy * pos;
+      if (gx === 0 && gy === 0) {
+        obsPos = pos;
+        obsKind = "clearing";
+        break;
+      }
+      const occupant = occMap.get(`${gx},${gy}`);
+      if (occupant && occupant !== movingBaseId) {
+        if (pinnedSet.has(occupant)) {
+          obsPos = pos;
+          obsKind = "pinned";
+          obsBaseId = occupant;
+          break;
+        }
+        railCards.push({ baseId: occupant, pos, gx, gy });
+      }
+    }
+
+    const maxPushCells = obsPos !== null ? Math.max(0, obsPos - railCards.length) : 8;
+    const rawCells = Math.abs(rawDeltaPx) / stepPx;
+    let visualT = rawCells;
+    let blocked = false;
+    if (rawCells > maxPushCells) {
+      const overshootPx = (rawCells - maxPushCells) * stepPx;
+      const rubberPx = Math.tanh(overshootPx / 48) * 18;
+      visualT = maxPushCells + rubberPx / stepPx;
+      blocked = true;
+    }
+
+    // Crisp mechanical detent: >= 36% triggers 1 step, >= 150% triggers 2 steps, etc. (never overshoots on top-grip drags!)
+    const commitSteps = rawCells < 0.36 ? 0 : Math.min(maxPushCells, Math.max(1, Math.round(rawCells)));
+
+    let prevNewPos = -Infinity;
+    const visualItems = [];
+    for (let i = 0; i < railCards.length; i++) {
+      const c = railCards[i];
+      const newPos = i === 0 ? visualT : Math.max(c.pos, prevNewPos + 1);
+      prevNewPos = newPos;
+      const deltaCells = newPos - c.pos;
+      visualItems.push({
+        baseId: c.baseId,
+        isLeader: i === 0,
+        deltaPxX: ux * deltaCells * stepPx,
+        deltaPxY: uy * deltaCells * stepPx,
+        moving: deltaCells > 0.002,
+      });
+    }
+
+    return {
+      axis,
+      dir,
+      ux,
+      uy,
+      stepPx,
+      railCards,
+      maxPushCells,
+      commitSteps,
+      blocked,
+      obsKind,
+      obsBaseId,
+      visualItems,
+    };
+  }
+
+  function applyRailSlideMove(sp, movingBaseId, originGx, originGy, ux, uy, steps) {
+    if (!steps || steps <= 0) return { ok: false, reason: "same" };
+    const pinnedSet = new Set(activePins(sp).map((p) => p.baseId));
+    const posMap = new Map();
+    const occMap = new Map();
+    const prevPlace = spacePlacements(sp);
+
+    for (const t of state.currentTiles) {
+      if (t.isClearing || t.isToothGap) continue;
+      posMap.set(t.baseId, { gx: t.gx, gy: t.gy });
+      occMap.set(`${t.gx},${t.gy}`, t.baseId);
+    }
+
+    const railCards = [{ baseId: movingBaseId, pos: 0, gx: originGx, gy: originGy }];
+    let obsPos = null;
+    for (let pos = 1; pos <= 28; pos++) {
+      const gx = originGx + ux * pos;
+      const gy = originGy + uy * pos;
+      if (gx === 0 && gy === 0) { obsPos = pos; break; }
+      const occ = occMap.get(`${gx},${gy}`);
+      if (occ && occ !== movingBaseId) {
+        if (pinnedSet.has(occ)) { obsPos = pos; break; }
+        railCards.push({ baseId: occ, pos, gx, gy });
+      }
+    }
+    const maxPushCells = obsPos !== null ? Math.max(0, obsPos - railCards.length) : 8;
+    const clampedSteps = Math.min(maxPushCells, Math.round(steps));
+    if (clampedSteps <= 0) return { ok: false, reason: "blocked" };
+
+    // Rigid-body integer step push: every contiguous card ahead shifts in lockstep!
+    let prevNewPos = -Infinity;
+    const shifted = [];
+    for (let i = 0; i < railCards.length; i++) {
+      const c = railCards[i];
+      const newPos = i === 0 ? clampedSteps : Math.max(c.pos, prevNewPos + 1);
+      prevNewPos = newPos;
+      if (newPos > c.pos) {
+        shifted.push({
+          baseId: c.baseId,
+          oldGx: c.gx,
+          oldGy: c.gy,
+          newGx: originGx + ux * newPos,
+          newGy: originGy + uy * newPos,
+        });
+      }
+    }
+
+    for (const m of shifted) {
+      if (occMap.get(`${m.oldGx},${m.oldGy}`) === m.baseId) occMap.delete(`${m.oldGx},${m.oldGy}`);
+    }
+    for (const m of shifted) {
+      posMap.set(m.baseId, { gx: m.newGx, gy: m.newGy });
+      occMap.set(`${m.newGx},${m.newGy}`, m.baseId);
+    }
+
+    const leaderDest = shifted[0];
+    const targetGx = leaderDest.newGx;
+    const targetGy = leaderDest.newGy;
+
+    // Semantic Neighbor Learning + Local Tag-Sharpening (+ strictly opt-in anonymous public co-location signal)
+    const neighbors = [];
+    const neighborCards = [];
+    for (const [nx, ny] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nId = occMap.get(`${targetGx + nx},${targetGy + ny}`);
+      if (!nId || nId === movingBaseId) continue;
+      const nCard = DATA.cards.find((c) => c.id === nId) || state.currentTiles.find((t) => t.baseId === nId);
+      if (nCard) {
+        neighbors.push(shortLabel(nCard.author || nCard.cluster || nCard.title, 18));
+        neighborCards.push(nCard);
+      }
+    }
+    const movingCard = DATA.cards.find((c) => c.id === movingBaseId) || state.currentTiles.find((t) => t.baseId === movingBaseId);
+    const sharpenedTags = [];
+    if (movingCard && neighborCards.length) {
+      const tagFreq = {};
+      for (const nc of neighborCards) {
+        for (const rawT of nc.tags || []) {
+          const tg = String(rawT || "").toLowerCase().replace(/^#/, "").trim();
+          if (tg && !["freunde", "welt", "hype", "drama"].includes(tg)) {
+            tagFreq[tg] = (tagFreq[tg] || 0) + 1;
+          }
+        }
+      }
+      const topNbTags = Object.entries(tagFreq).sort((a, b) => b[1] - a[1]).slice(0, 3);
+      if (topNbTags.length) {
+        state.spatialTagsByCard[movingBaseId] ||= {};
+        for (const [tg, cnt] of topNbTags) {
+          const prevW = Number(state.spatialTagsByCard[movingBaseId][tg] || 0);
+          state.spatialTagsByCard[movingBaseId][tg] = Math.min(1.0, Math.round((prevW + 0.35 * cnt) * 100) / 100);
+          sharpenedTags.push(tg);
+        }
+        persistSpatialTags();
+        const isPublicCard = (c) => c && c.visibility !== "e2ee" && c.visibility !== "local" && c.pool !== "freunde" && !c.isUserLocal;
+        if (state.shareSpatialTagsGlobal && isPublicCard(movingCard)) {
+          for (const nc of neighborCards) {
+            if (!isPublicCard(nc)) continue;
+            state.globalTagSignals.unshift({
+              cidA: movingCard.cid || makeCid(movingCard.id + movingCard.title),
+              cidB: nc.cid || makeCid(nc.id + nc.title),
+              inferredTags: sharpenedTags.slice(0, 3),
+              at: Date.now(),
+            });
+          }
+          persistGlobalTagSignals();
+        }
+      }
+    }
+
+    const nextPositions = {};
+    for (const [id, pos] of posMap.entries()) {
+      const prevRec = prevPlace[id];
+      nextPositions[id] = {
+        gx: pos.gx,
+        gy: pos.gy,
+        neighbors: id === movingBaseId ? neighbors.slice(0, 3) : (prevRec && prevRec.neighbors) || null,
+      };
+    }
+    state.placementsBySpace[sp.id] = nextPositions;
+
+    // Open quiet empty '+' slots for every vacated cell behind the pushed rail!
+    const occupiedKeys = new Set(Object.values(nextPositions).map((p) => `${p.gx},${p.gy}`));
+    const prevGaps = (state.openedGapsBySpace[sp.id] || []).filter((g) => !occupiedKeys.has(`${g.gx},${g.gy}`) && !(g.gx === 0 && g.gy === 0));
+    for (let s = 0; s < clampedSteps; s++) {
+      const vx = originGx + ux * s;
+      const vy = originGy + uy * s;
+      if (!(vx === 0 && vy === 0) && !occupiedKeys.has(`${vx},${vy}`) && !prevGaps.some((g) => g.gx === vx && g.gy === vy)) {
+        prevGaps.unshift({ gx: vx, gy: vy });
+      }
+    }
+    state.openedGapsBySpace[sp.id] = prevGaps.slice(0, 12);
+    ENG.saveSpacePlacements({ spaceId: sp.id, positions: nextPositions, updatedAt: Date.now() });
+    return {
+      ok: true,
+      steps: clampedSteps,
+      pushedCount: Math.max(0, shifted.length - 1),
+      neighbors: neighbors.slice(0, 3),
+      sharpenedTags,
+      freedOrigin: !occupiedKeys.has(`${originGx},${originGy}`),
+    };
+  }
+
   function previewPushChain(sp, movingBaseId, targetGx, targetGy, originGx = null, originGy = null) {
     if (targetGx === 0 && targetGy === 0) return { status: "clearing", chain: [], dx: 0, dy: 0 };
     if (originGx !== null && originGy !== null && targetGx === originGx && targetGy === originGy) {
@@ -6832,20 +7058,111 @@
               </div>
             </article>`;
           }
+          const pins = activePins(sp);
+          const comp = pins.length ? computeRamComposite(sp) : null;
+          const forgedCards = DATA.cards.filter((c) => c.isForgeDoc || c.isCompositeCard).slice(0, 3);
+          const draftDocs = (state.forgeDocs || []).filter((d) => d && (d.title || "").trim() && !(d.title || "").startsWith("Neue Notiz")).slice(0, 2);
+          let blueprintHtml = "";
+          if (pins.length) {
+            const topTags = comp
+              ? Object.entries(comp.blendedTags || {})
+                  .filter(([, w]) => Math.abs(Number(w)) >= 0.35)
+                  .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+                  .slice(0, 3)
+                  .map(([k, w]) => `${w > 0 ? "+" : ""}${Number(w).toFixed(1)} #${k}`)
+                  .join(" · ")
+              : "";
+            const rowsHtml = pins
+              .slice(0, 3)
+              .map((p) => {
+                const prec = p.precision >= 2 ? "2.2×" : "1.0×";
+                return `
+                  <div class="bp-row">
+                    <span class="bp-dot" style="background:${esc(p.color || sp.color)}"></span>
+                    <span class="bp-name">${esc(shortLabel(p.title || p.baseId, 26))}</span>
+                    <span class="bp-prec mono">${prec}</span>
+                    <button type="button" class="bp-rm" data-clearing-unpin="${esc(p.ramId || p.baseId)}" title="Aus Blueprint lösen">×</button>
+                  </div>`;
+              })
+              .join("");
+            const moreTxt = pins.length > 3 ? `<div class="bp-more mono">+${pins.length - 3} weitere gepinnt</div>` : "";
+            blueprintHtml = `
+              <div class="clearing-blueprint is-active-pins">
+                <div class="bp-head">
+                  <span class="mono">BLUEPRINT · ${pins.length} GEPINNT</span>
+                  ${comp ? `<span class="mono">${comp.sharpnessPct} % Schärfe</span>` : ""}
+                </div>
+                <div class="bp-list">${rowsHtml}${moreTxt}</div>
+                ${topTags ? `<div class="bp-dna mono">${esc(topTags)}</div>` : ""}
+                <button type="button" class="btn primary sm bp-merge-btn" data-clearing-act="pins-to-forge" title="Alle gepinnten Karten + Mix-Vektor zusammen in der Forge verweben">→ Zusammenfügen in Forge</button>
+              </div>`;
+          } else if (forgedCards.length || draftDocs.length) {
+            const items = [
+              ...forgedCards.map((c) => ({
+                kind: "card",
+                id: c.id,
+                title: c.title,
+                color: c.color || sp.color,
+                badge: c.feedVector && c.feedVector.fromPins ? "2.2× Mix" : "Forge",
+              })),
+              ...draftDocs
+                .filter((d) => !forgedCards.some((c) => c.title === d.title))
+                .map((d) => ({
+                  kind: "draft",
+                  id: d.id,
+                  title: d.title,
+                  color: (d.style && d.style.accent) || sp.color,
+                  badge: "Entwurf",
+                })),
+            ].slice(0, 3);
+            const rowsHtml = items
+              .map(
+                (it) => `
+                  <button type="button" class="bp-row is-clickable" ${it.kind === "card" ? `data-clearing-fly="${esc(it.id)}"` : `data-clearing-open-forge="${esc(it.id)}"`} title="${it.kind === "card" ? "Zur Karte auf dem Brett springen" : "Entwurf in der Forge weiterbearbeiten"}">
+                    <span class="bp-dot" style="background:${esc(it.color)}"></span>
+                    <span class="bp-name">${esc(shortLabel(it.title, 28))}</span>
+                    <span class="bp-prec mono">${esc(it.badge)}</span>
+                  </button>`
+              )
+              .join("");
+            blueprintHtml = `
+              <div class="clearing-blueprint">
+                <div class="bp-head">
+                  <span class="mono">BLUEPRINT · FORGE-INDEX</span>
+                  <span class="mono">${items.length} Einträge</span>
+                </div>
+                <div class="bp-list">${rowsHtml}</div>
+                <div class="bp-hint">Pinne Karten am Brett, um sie hier zusammenzufügen.</div>
+              </div>`;
+          } else {
+            blueprintHtml = `
+              <div class="clearing-blueprint is-empty">
+                <div class="bp-head"><span class="mono">BLUEPRINT</span><span class="mono">0 gepinnt</span></div>
+                <div class="bp-empty-msg">Pinne Karten auf dem Brett, um sie hier als Struktur zu sammeln und direkt in der Forge zusammenzufügen.</div>
+              </div>`;
+          }
           return `
-          <article class="tile is-clearing-tile" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="0" data-gy="0" data-cluster="${esc(sp.name)}" data-base-id="${esc(t.baseId)}">
-            <div class="clearing-ring" style="--ring:${esc(spRing.css)}" title="${esc(spRing.tooltip)}">
-              <span class="clearing-ring-inner">${seenCount}/${realTiles.length}</span>
+          <article class="tile is-clearing-tile is-blueprint-center" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="0" data-gy="0" data-cluster="${esc(sp.name)}" data-base-id="${esc(t.baseId)}">
+            <div class="clearing-top-row">
+              <div class="clearing-ring is-mini" style="--ring:${esc(spRing.css)}" title="${esc(spRing.tooltip)}">
+                <span class="clearing-ring-inner">${seenCount}</span>
+              </div>
+              <div class="clearing-head-txt">
+                <h3 class="clearing-title">${esc(sp.name)}</h3>
+                <div class="clearing-stats">${seenCount}/${realTiles.length} gesehen · ${savedTotal} gemerkt${formatFilterSummary(sp) ? ` · <strong>${esc(formatFilterSummary(sp))}</strong>` : ""}</div>
+              </div>
             </div>
-            <h3 class="clearing-title">${esc(sp.name)}</h3>
-            <div class="clearing-stats">${seenCount} von ${realTiles.length} gesehen · ${savedTotal} gemerkt${formatFilterSummary(sp) ? ` · <strong>${esc(formatFilterSummary(sp))}</strong>` : ""}</div>
-            <div class="clearing-actions">
-              <button type="button" class="btn primary sm" data-clearing-act="inline-forge" title="Direkt hier in der Mitte eine neue Karte gestalten">+ Neue Karte</button>
-              <button type="button" class="btn sm" data-clearing-act="sources" title="Echte RSS/Atom-Feeds abonnieren &amp; Web-Links entschlacken">+ RSS / Link</button>
-              <button type="button" class="btn sm" data-clearing-act="archive" title="Bücher &amp; Magazine live aus archive.org ernten">Archiv</button>
-              <button type="button" class="btn sm" data-clearing-act="kiosk" title="Diesen Space im ruhigen Kiosk-Modus abspielen">Kiosk</button>
-              ${formatFilterSummary(sp) ? `<button type="button" class="btn ghost sm" data-clearing-act="clear-fmt" title="Format-Filter zurücksetzen">Alle Formate</button>` : ""}
-              ${hasCustomBoard ? `<button type="button" class="btn ghost sm" data-clearing-act="reset-board" title="Verschiebungen in diesem Space zurücksetzen">Reset</button>` : ""}
+            ${blueprintHtml}
+            <div class="clearing-foot-links">
+              <button type="button" class="cf-link" data-clearing-act="inline-forge" title="Direkt eine neue Karte in der Forge beginnen">+ Karte</button>
+              <span aria-hidden="true">·</span>
+              <button type="button" class="cf-link" data-clearing-act="sources" title="Echte RSS/Atom-Feeds &amp; Web-Links">Quellen</button>
+              <span aria-hidden="true">·</span>
+              <button type="button" class="cf-link" data-clearing-act="archive" title="Bücher &amp; Magazine live aus archive.org">Archiv</button>
+              <span aria-hidden="true">·</span>
+              <button type="button" class="cf-link" data-clearing-act="kiosk" title="Ruhiger Kiosk-Modus">Kiosk</button>
+              ${formatFilterSummary(sp) ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="clear-fmt">Alle Formate</button>` : ""}
+              ${hasCustomBoard ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="reset-board" title="Verschiebungen zurücksetzen">Reset</button>` : ""}
             </div>
           </article>`;
         }
@@ -7914,21 +8231,27 @@
     try { window.getSelection()?.removeAllRanges(); } catch {}
     tileEl.classList.remove("is-lift-arming");
     moved = true;
+    const w = screenToWorld(clientX, clientY);
     state.labyrinthDrag = {
       pointerId,
       baseId: tileObj.baseId,
       originGx: tileObj.gx,
       originGy: tileObj.gy,
-      targetGx: tileObj.gx,
-      targetGy: tileObj.gy,
+      startWx: w.wx,
+      startWy: w.wy,
+      axis: null,
+      ux: 0,
+      uy: 0,
+      steps: 0,
+      blocked: false,
+      obsKind: null,
       el: tileEl,
     };
     isPanning = false;
     activePointers.delete(pointerId);
     viewport.classList.remove("is-panning");
-    tileEl.classList.add("is-labyrinth-dragging");
+    tileEl.classList.add("is-labyrinth-dragging", "is-rail-leader");
     try { viewport.setPointerCapture(pointerId); } catch {}
-    const w = screenToWorld(clientX, clientY);
     updateLabyrinthGhost(w.wx, w.wy);
   }
 
@@ -7995,7 +8318,7 @@
 
   function clearPushPreviewStyles() {
     $$("#grid-tiles .tile").forEach((el) => {
-      el.classList.remove("is-push-target", "is-pin-locked-hit", "is-push-shifted");
+      el.classList.remove("is-push-target", "is-pin-locked-hit", "is-push-shifted", "is-rail-sliding", "is-rail-leader");
       el.style.removeProperty("--push-dx");
       el.style.removeProperty("--push-dy");
     });
@@ -8006,53 +8329,77 @@
     if (!ld) return;
     const cw = cellW();
     const ch = cellH();
-    const gx = Math.round(wx / cw);
-    const gy = Math.round(wy / ch);
-    ld.targetGx = gx;
-    ld.targetGy = gy;
-
-    // Soft magnetic detent: dragged card gently pulls toward the snapped cell center so grid slots feel tactile!
-    const snapX = gx * cw;
-    const snapY = gy * ch;
-    ld.el.style.left = `${(wx * 0.72 + snapX * 0.28).toFixed(1)}px`;
-    ld.el.style.top = `${(wy * 0.72 + snapY * 0.28).toFixed(1)}px`;
-
+    const rawDx = wx - ld.startWx;
+    const rawDy = wy - ld.startWy;
+    const dist = Math.hypot(rawDx, rawDy);
     const ghost = $("#labyrinth-ghost");
-    ghost.style.left = `${snapX}px`;
-    ghost.style.top = `${snapY}px`;
+
+    clearPushPreviewStyles();
+    if (ld.el) ld.el.classList.add("is-rail-leader");
+
+    // Unlock axis near origin so user can seamlessly choose row (X) vs column (Y)
+    if (dist < 10) {
+      ld.axis = null;
+      ld.ux = 0;
+      ld.uy = 0;
+      ld.steps = 0;
+      ld.blocked = false;
+      ld.obsKind = null;
+      ghost.classList.add("hidden");
+      return;
+    }
+    if (!ld.axis) {
+      ld.axis = Math.abs(rawDx) >= Math.abs(rawDy) ? "x" : "y";
+    }
+
+    const rawDelta = ld.axis === "x" ? rawDx : rawDy;
+    const sp = activeSpace();
+    const sim = computeRailSlide(sp, ld.originGx, ld.originGy, ld.axis, rawDelta, ld.baseId);
+    ld.ux = sim.ux;
+    ld.uy = sim.uy;
+    ld.steps = sim.commitSteps;
+    ld.blocked = sim.blocked;
+    ld.obsKind = sim.obsKind;
+
+    // Move EVERY card in the contiguous pushed train 1:1 with the pointer (zero floating ghost card!)
+    let pushedNeighbors = 0;
+    for (const item of sim.visualItems) {
+      if (!item.moving && !item.isLeader) continue;
+      const el = $(`#grid-tiles .tile[data-base-id="${CSS.escape(item.baseId)}"]`);
+      if (!el) continue;
+      el.classList.add("is-rail-sliding");
+      if (!item.isLeader && item.moving) {
+        el.classList.add("is-push-shifted");
+        pushedNeighbors++;
+      }
+      el.style.setProperty("--push-dx", `${item.deltaPxX.toFixed(1)}px`);
+      el.style.setProperty("--push-dy", `${item.deltaPxY.toFixed(1)}px`);
+    }
+
+    if (sim.blocked) {
+      const hitEl =
+        sim.obsKind === "clearing"
+          ? $("#grid-tiles .tile.is-clearing-tile")
+          : sim.obsBaseId && $(`#grid-tiles .tile[data-base-id="${CSS.escape(sim.obsBaseId)}"]`);
+      if (hitEl) hitEl.classList.add("is-pin-locked-hit");
+    }
+
+    // Show a calm slot marker at the origin space opening behind the sliding row/column
+    ghost.style.left = `${ld.originGx * cw}px`;
+    ghost.style.top = `${ld.originGy * ch}px`;
     ghost.style.transform = "translate(-50%,-50%)";
     ghost.classList.remove("hidden", "is-push", "is-blocked");
 
-    clearPushPreviewStyles();
-    const sp = activeSpace();
-    const prev = previewPushChain(sp, ld.baseId, gx, gy, ld.originGx, ld.originGy);
-
-    if (prev.status === "clearing") {
+    if (sim.blocked && sim.commitSteps === 0) {
       ghost.classList.add("is-blocked");
-      ghost.textContent = "Mitte bleibt frei";
-    } else if (prev.status === "pinned") {
-      ghost.classList.add("is-blocked");
-      ghost.textContent = "Gepinnt (fest)";
-      const hitEl = prev.blockedBaseId && $(`#grid-tiles .tile[data-base-id="${CSS.escape(prev.blockedBaseId)}"]`);
-      if (hitEl) hitEl.classList.add("is-pin-locked-hit");
-    } else if (prev.status === "push") {
+      ghost.textContent = sim.obsKind === "clearing" ? "Mitte fest" : "Gepinnt fest";
+    } else if (sim.commitSteps >= 1) {
       ghost.classList.add("is-push");
-      const arrow = prev.dx > 0 ? "→" : prev.dx < 0 ? "←" : prev.dy > 0 ? "↓" : "↑";
-      ghost.textContent = `${arrow} Reihe schieben (${prev.chain.length})`;
-      // Visually nudge EVERY card in the row 30px along the push vector before drop!
-      for (const cid of prev.chain) {
-        const el = $(`#grid-tiles .tile[data-base-id="${CSS.escape(cid)}"]`);
-        if (el) {
-          el.classList.add("is-push-shifted");
-          if (cid === prev.targetBaseId) el.classList.add("is-push-target");
-          el.style.setProperty("--push-dx", `${prev.dx * 30}px`);
-          el.style.setProperty("--push-dy", `${prev.dy * 30}px`);
-        }
-      }
-    } else if (prev.status === "same") {
-      ghost.textContent = "Aktueller Platz";
+      const arrow = sim.ux > 0 ? "→" : sim.ux < 0 ? "←" : sim.uy > 0 ? "↓" : "↑";
+      const trainLen = pushedNeighbors + 1;
+      ghost.textContent = trainLen > 1 ? `${arrow} Reihe (${trainLen}) · +${sim.commitSteps}` : `${arrow} +${sim.commitSteps} · Platz frei`;
     } else {
-      ghost.textContent = "+ Hier ablegen";
+      ghost.textContent = ld.axis === "x" ? "← Reihe schieben →" : "↑ Spalte schieben ↓";
     }
   }
 
@@ -8185,19 +8532,23 @@
       setTimeout(() => { moved = false; }, 0);
       try { viewport.releasePointerCapture(e.pointerId); } catch {}
       $("#labyrinth-ghost").classList.add("hidden");
-      clearPushPreviewStyles();
-      $$("#grid-tiles .tile").forEach((el) => el.classList.remove("is-labyrinth-dragging"));
-      pushBoardUndo("Verschoben");
-      const res = applyLabyrinthMove(activeSpace(), ld.baseId, ld.targetGx, ld.targetGy, ld.originGx, ld.originGy);
-      if (!res.ok) state.undoStack.pop();
-      renderGrid(null, { animateLabyrinth: true });
-      if (res.ok) {
-        const nb = res.neighbors && res.neighbors.length ? ` · neben ${res.neighbors.join(" & ")}` : "";
-        const ps = res.pushedCount ? ` · ${res.pushedCount} Karte${res.pushedCount > 1 ? "n" : ""} weitergeschoben` : "";
-        const tg = res.sharpenedTags && res.sharpenedTags.length ? ` · geschärft: ${res.sharpenedTags.map((x) => `#${x}`).join(" ")}` : "";
-        toast(`Verschoben${ps}${nb}${tg}`);
-      } else if (res.reason === "pinned") {
-        toast("Gepinnte Karte bleibt fest — schiebe in eine Lücke daneben!");
+      if (ld.steps >= 1) {
+        pushBoardUndo("Reihe geschoben");
+        const res = applyRailSlideMove(activeSpace(), ld.baseId, ld.originGx, ld.originGy, ld.ux, ld.uy, ld.steps);
+        if (!res.ok) state.undoStack.pop();
+        // Render FIRST so FLIP captures the exact live-slid pixel positions and glides smoothly into the snapped grid detent!
+        renderGrid(null, { animateLabyrinth: true });
+        if (res.ok) {
+          const ps = res.pushedCount ? ` · ${res.pushedCount + 1} Karten mitgeschoben` : "";
+          const tg = res.sharpenedTags && res.sharpenedTags.length ? ` · geschärft: ${res.sharpenedTags.map((x) => `#${x}`).join(" ")}` : "";
+          toast(`Reihe geschoben${ps}${tg}`);
+        }
+      } else {
+        // Spring smoothly back to original slot
+        renderGrid(null, { animateLabyrinth: true });
+        if (ld.blocked) {
+          toast(ld.obsKind === "clearing" ? "Mitte bleibt fest — schiebe entlang einer freien Reihe" : "Gepinnte Karte blockiert diese Reihe");
+        }
       }
       return;
     }
@@ -9318,11 +9669,34 @@
       renderGrid();
       return;
     }
+    const clearUnpin = e.target.closest("[data-clearing-unpin]");
+    if (clearUnpin) {
+      const sp = activeSpace();
+      const targetId = clearUnpin.dataset.clearingUnpin;
+      state.pinsBySpace[sp.id] = activePins(sp).filter((p) => (p.ramId || p.baseId) !== targetId && p.baseId !== targetId);
+      renderPinRail();
+      if (state.ramMixerOpen) renderRamMixerPopover();
+      renderGrid();
+      return;
+    }
+    const clearFly = e.target.closest("[data-clearing-fly]");
+    if (clearFly) {
+      flyToSavedOrTrailItem(clearFly.dataset.clearingFly, activeSpace().id);
+      return;
+    }
+    const clearForgeDoc = e.target.closest("[data-clearing-open-forge]");
+    if (clearForgeDoc) {
+      state.activeForgeId = clearForgeDoc.dataset.clearingOpenForge;
+      openInBoardForge(true);
+      return;
+    }
     const clearAct = e.target.closest("[data-clearing-act]");
     if (clearAct) {
       const act = clearAct.dataset.clearingAct;
       if (act === "inline-forge") {
         openInBoardForge(true);
+      } else if (act === "pins-to-forge") {
+        pinsToCollage();
       } else if (act === "sources") setSourcesDrawerOpen(true);
       else if (act === "gallery") setGalleryDrawerOpen(true, "saved");
       else if (act === "archive") setArchiveDrawerOpen(true);
