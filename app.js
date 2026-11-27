@@ -8661,7 +8661,10 @@
       }
     }
 
-    if (e.target.closest("button, input, textarea, select, label, a, .inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging")) return;
+    if (e.target.closest("button, input, textarea, select, label, a, .inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging")) {
+      moved = false;
+      return;
+    }
     if (state.kiosk.active && !state.kiosk.paused) pauseKiosk(true);
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     state.autoZoom = null;
@@ -8815,6 +8818,10 @@
     if (activePointers.size === 0) {
       isPanning = false;
       viewport.classList.remove("is-panning");
+      if (moved) {
+        state.suppressClickUntil = Math.max(state.suppressClickUntil || 0, Date.now() + 140);
+        setTimeout(() => { moved = false; }, 0);
+      }
       if (wasMovedPan && !state.unfoldedCard && !state.inlineForgeOpen) {
         const dist = Math.hypot(totalDx, totalDy);
         // Deliberate swipe/drag (>= 52px, under 78% cell) -> ALWAYS commits 1 crisp card step instead of snapping back!
@@ -8872,7 +8879,10 @@
   );
 
   plane.addEventListener("dblclick", (e) => {
-    if (e.target.closest("button, input, textarea, select, label, a, .inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging")) return;
+    if (e.target.closest("button, input, textarea, select, label, a, .inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging")) {
+      moved = false;
+      return;
+    }
     const cardEl = e.target.closest(".tile");
     if (!cardEl) return;
     const tile = state.currentTiles.find((t) => t.uid === cardEl.dataset.uid);
