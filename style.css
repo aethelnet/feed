@@ -4836,7 +4836,7 @@ body.has-pins .zoom-portal-hud {
   opacity: 0.92 !important;
 }
 
-/* Quiet empty drop slot after sliding a row open — zero comment-box clutter! */
+/* Quiet empty drop slot after sliding a row open — zero comment-box clutter, just one minimal '+'! */
 .tile.is-quiet-empty-slot {
   display: flex;
   align-items: center;
@@ -4844,13 +4844,30 @@ body.has-pins .zoom-portal-hud {
   background: transparent !important;
   box-shadow: none !important;
   border: 1.5px dashed color-mix(in srgb, var(--muted) 28%, transparent) !important;
-  opacity: 0.42;
+  opacity: 0.56;
   pointer-events: none;
   transition: opacity 0.16s, border-color 0.16s;
 }
 .tile.is-quiet-empty-slot::before { display: none; }
-.empty-slot-hint {
+.empty-slot-plus {
+  pointer-events: auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--muted) 38%, transparent);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
   color: var(--muted);
-  font-size: 11px;
-  letter-spacing: 0.02em;
+  font-size: 20px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.empty-slot-plus:hover {
+  transform: scale(1.08);
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface);
 }

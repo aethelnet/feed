@@ -722,6 +722,7 @@
     formatBarExpanded: false, // Shows 5 core lenses by default; "···" expands all 9 formats!
     moreMenuOpen: false, // Clean overflow popover for secondary tools!
     inlineForgeOpen: false, // Live Inline-Forge directly inside Kompass-Lichtung (0, 0)!
+    pendingForgeSlotCoord: null, // Optional target { spaceId, gx, gy } when triggered from a freed empty slot's '+' button
     inlineForgeCadOpen: false, // Collapsed by default inside (0, 0) too!
     activeToothGapKey: null, // "gx,gy" of an expanded Zahnlücke reply composer on the 2D Grid!
     compositeModeBySpace: {}, // spaceId -> "blend" | "intersect"
@@ -5018,6 +5019,7 @@
     if (!state.inlineForgeOpen) return;
     state.inlineForgeOpen = false;
     state.inlineForgeCadOpen = false;
+    state.pendingForgeSlotCoord = null;
     if (state.unfoldedCard) {
       state.unfoldedCard.dockSide = null;
     }
@@ -5357,12 +5359,21 @@
     setGalleryDrawerOpen(false);
     state.diveStack = [];
     state.floorZ = 0;
-    renderGrid("up");
+    const targetSlot = state.pendingForgeSlotCoord && state.pendingForgeSlotCoord.spaceId === sp.id ? state.pendingForgeSlotCoord : null;
+    state.pendingForgeSlotCoord = null;
+    if (targetSlot) {
+      pushBoardUndo("Karte in freien Platz eingesetzt");
+      renderGrid();
+      applyLabyrinthMove(sp, cardId, targetSlot.gx, targetSlot.gy, null, null);
+      renderGrid(null, { animateLabyrinth: true });
+    } else {
+      renderGrid("up");
+    }
     const landed = state.currentTiles.find((t) => t.baseId === cardId);
     state.cam.x = state.target.x = landed ? landed.wx : 0;
     state.cam.y = state.target.y = landed ? landed.wy : 0;
     updateHudNow();
-    toast(`Beitrag ins Grid gepostet — Reinzoomen entfaltet alle ${prov.length} Quellen!`);
+    toast(targetSlot ? `Karte direkt in den freien Platz eingesetzt!` : `Beitrag ins Grid gepostet — Reinzoomen entfaltet alle ${prov.length} Quellen!`);
   }
 
   function renderArchiveDrawer() {
@@ -6871,10 +6882,10 @@
             </article>`;
           }
           if (t.isOpenedGap) {
-            // Serene, quiet empty drop space — zero comment-box clutter while sorting!
+            // Serene, quiet empty drop space — zero comment-box clutter, just one minimal '+' to create a card straight here!
             return `
-            <div class="tile is-tooth-gap is-opened-gap is-quiet-empty-slot ${t.isParted ? "is-parted" : ""}" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-base-id="${esc(t.baseId)}" data-tooth-key="${esc(t.gapKey)}" title="Freier Platz — ziehe eine Karte hier rein">
-              <span class="empty-slot-hint mono sm">+ Freier Platz</span>
+            <div class="tile is-tooth-gap is-opened-gap is-quiet-empty-slot ${t.isParted ? "is-parted" : ""}" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-base-id="${esc(t.baseId)}" data-tooth-key="${esc(t.gapKey)}" title="Freier Platz — Karte hierher schieben oder + drücken">
+              <button type="button" class="empty-slot-plus" data-empty-slot-add="${t.gx},${t.gy}" aria-label="Neue Karte in diesen freien Platz einfügen" title="Neue Karte genau hier einsetzen">+</button>
             </div>`;
           }
           return `
@@ -8170,7 +8181,8 @@
     if (state.labyrinthDrag && e.pointerId === state.labyrinthDrag.pointerId) {
       const ld = state.labyrinthDrag;
       state.labyrinthDrag = null;
-      state.suppressClickUntil = Date.now() + 360;
+      state.suppressClickUntil = Date.now() + 180;
+      setTimeout(() => { moved = false; }, 0);
       try { viewport.releasePointerCapture(e.pointerId); } catch {}
       $("#labyrinth-ghost").classList.add("hidden");
       clearPushPreviewStyles();
@@ -9071,6 +9083,18 @@
     const jumpPar = e.target.closest("[data-jump-parent]");
     if (jumpPar) {
       flyToSavedOrTrailItem(jumpPar.dataset.jumpParent, "");
+      return;
+    }
+    const emptySlotAdd = e.target.closest("[data-empty-slot-add]");
+    if (emptySlotAdd) {
+      const [gxStr, gyStr] = String(emptySlotAdd.dataset.emptySlotAdd || "").split(",");
+      const gx = Number(gxStr);
+      const gy = Number(gyStr);
+      if (Number.isFinite(gx) && Number.isFinite(gy)) {
+        state.pendingForgeSlotCoord = { spaceId: activeSpace().id, gx, gy };
+        openInBoardForge(true);
+        toast("Neue Karte für deinen freien Platz — nach dem Veröffentlichen landet sie genau dort");
+      }
       return;
     }
     const tgOpen = e.target.closest("[data-tg-open]");
