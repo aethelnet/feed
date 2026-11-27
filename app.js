@@ -653,14 +653,43 @@
     };
   }
 
+  function loadSpacesLocal(savedRoomStyles) {
+    const defaults = DATA.defaultSpaces.map((sp, idx) => {
+      const cl = cloneSpace(sp);
+      if (savedRoomStyles && savedRoomStyles[cl.id]) cl.roomStyle = { ...savedRoomStyles[cl.id] };
+      cl.pinnedHome = idx < 4;
+      cl.lastUsedAt = Date.now() - idx * 60000;
+      cl.curatedCardIds = Array.isArray(cl.curatedCardIds) ? cl.curatedCardIds : [];
+      cl.collectionOnly = !!cl.collectionOnly;
+      return cl;
+    });
+    try {
+      const raw = JSON.parse(localStorage.getItem("feed_spaces_v1") || "null");
+      if (!Array.isArray(raw) || !raw.length) return defaults;
+      const merged = raw.map((sp, idx) => {
+        const cl = cloneSpace(sp);
+        if (savedRoomStyles && savedRoomStyles[cl.id]) cl.roomStyle = { ...savedRoomStyles[cl.id] };
+        cl.pinnedHome = typeof sp.pinnedHome === "boolean" ? sp.pinnedHome : idx < 4;
+        cl.lastUsedAt = Number(sp.lastUsedAt || Date.now() - idx * 60000);
+        cl.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
+        cl.collectionOnly = !!sp.collectionOnly;
+        return cl;
+      });
+      return merged;
+    } catch {
+      return defaults;
+    }
+  }
+  function persistSpacesLocal() {
+    try {
+      localStorage.setItem("feed_spaces_v1", JSON.stringify(state.spaces));
+    } catch {}
+  }
+
   const savedRoomStylesInit = loadRoomStylesLocal();
   const initialPlaylists = loadPlaylistsLocal();
   const state = {
-    spaces: DATA.defaultSpaces.map((sp) => {
-      const cl = cloneSpace(sp);
-      if (savedRoomStylesInit[cl.id]) cl.roomStyle = { ...savedRoomStylesInit[cl.id] };
-      return cl;
-    }),
+    spaces: loadSpacesLocal(savedRoomStylesInit),
     savedStyles: loadSavedStylesLocal(), // User-owned & cloned styles — ZERO pre-baked app presets!
     recipeSnapshots: loadRecipeSnapshotsLocal(), // Explicitly extracted Feeds / Albums
     feedPresets: loadFeedPresetsLocal(), // User-poured 1-click Feed Presets from Delta comparisons!
@@ -686,6 +715,8 @@
     kioskDrawerOpen: false,
     traceDrawerOpen: false,
     sourcesDrawerOpen: false,
+    spacesDrawerOpen: false,
+    cardSpacePickerUid: null,
     localCompanionOnline: false,
     rssSubs: loadRssSubsLocal(),
     hideDemoCards: loadHideDemosLocal(),
@@ -869,6 +900,8 @@
       curators: sp.curators || {},
       sources: sp.sources,
       tagGroups: sp.tagGroups,
+      curatedCardIds: Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds.slice(0, 80) : [],
+      collectionOnly: !!sp.collectionOnly,
       tagColors,
     });
     const bytes = new TextEncoder().encode(json);
@@ -915,6 +948,10 @@
             )
           : {},
       sources: Array.isArray(obj.sources) && obj.sources.length ? obj.sources.filter((s) => DATA.pools[s]) : ["fanclub"],
+      curatedCardIds: Array.isArray(obj.curatedCardIds) ? obj.curatedCardIds.map((x) => String(x)).slice(0, 80) : [],
+      collectionOnly: !!obj.collectionOnly,
+      pinnedHome: false,
+      lastUsedAt: Date.now(),
       tagGroups: Array.isArray(obj.tagGroups)
         ? obj.tagGroups.map((g) => ({
             name: String(g.name || "Fokus"),
@@ -932,6 +969,7 @@
       }
     }
     state.spaces.push(sp);
+    persistSpacesLocal();
     return sp;
   }
 
@@ -1774,8 +1812,15 @@
         : []
     );
 
+    const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
+    const isCollectionOnly = !!sp.collectionOnly && !isWeitwinkel;
+
     const rawCandidates = DATA.cards
       .filter((c) => {
+        if (isCollectionOnly) {
+          return curatedSet.has(c.id) || pinnedIds.has(c.id);
+        }
+        if (curatedSet.has(c.id)) return true;
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
         if (!cardMatchesFormatFilter(c, sp)) return false;
         if (!cardMatchesSocialRadius(c, sp, tw, pinnedIds)) return false;
@@ -1788,19 +1833,26 @@
         if (ramSources.has(c.pool)) return true;
         return (c.tags || []).some((tg) => ramPosTags.has(tg));
       })
-      .map((c) => ({ ...c, _eval: scoreBaseCard(c, sp, isWeitwinkel), _sm: cardSocialMeta(c) }));
+      .map((c) => {
+        const ev = scoreBaseCard(c, sp, isWeitwinkel);
+        if (curatedSet.has(c.id)) {
+          ev.score = round2(ev.score + 3.5);
+          ev.reasons = [`Gesammelt in ${sp.name}`, ...(ev.reasons || [])];
+        }
+        return { ...c, _eval: ev, _sm: cardSocialMeta(c), _isCuratedInSpace: curatedSet.has(c.id) };
+      });
 
     // Continuous 0..100% Dry/Wet Fader Trickle: smoothly admits higher-degree cards by relevance as the fader rises!
     let poolCards = rawCandidates;
-    if (radPct > 0 && radPct < 33) {
-      const deg0 = rawCandidates.filter((c) => c._sm.degree === 0 || pinnedIds.has(c.id));
-      const deg1 = rawCandidates.filter((c) => c._sm.degree === 1 && !pinnedIds.has(c.id)).sort((a, b) => b._eval.score - a._eval.score);
+    if (!isCollectionOnly && radPct > 0 && radPct < 33) {
+      const deg0 = rawCandidates.filter((c) => c._sm.degree === 0 || pinnedIds.has(c.id) || c._isCuratedInSpace);
+      const deg1 = rawCandidates.filter((c) => c._sm.degree === 1 && !pinnedIds.has(c.id) && !c._isCuratedInSpace).sort((a, b) => b._eval.score - a._eval.score);
       const keepN = Math.max(1, Math.ceil((radPct / 33) * deg1.length));
       poolCards = [...deg0, ...deg1.slice(0, keepN)];
-    } else if (radPct > 35 && radPct < 67) {
+    } else if (!isCollectionOnly && radPct > 35 && radPct < 67) {
       const frac = (radPct - 35) / 32;
       const spaceSources = new Set(sp.sources || []);
-      const coreKeep = rawCandidates.filter((c) => pinnedIds.has(c.id) || c.isRssItem || c.isUserLocal || (c._sm.degree <= 1 && spaceSources.has(c.pool)));
+      const coreKeep = rawCandidates.filter((c) => pinnedIds.has(c.id) || c._isCuratedInSpace || c.isRssItem || c.isUserLocal || (c._sm.degree <= 1 && spaceSources.has(c.pool)));
       const socialBridge = rawCandidates
         .filter((c) => c._sm.degree <= 1 && !coreKeep.includes(c))
         .sort((a, b) => b._eval.score - a._eval.score);
@@ -1810,8 +1862,8 @@
       const keepSocial = Math.round((1 - frac) * socialBridge.length);
       const keepDeg2 = Math.max(1, Math.ceil(frac * deg2.length));
       poolCards = [...coreKeep, ...socialBridge.slice(0, keepSocial), ...deg2.slice(0, keepDeg2)];
-    } else if (radPct > 72 && radPct < 100) {
-      const inner = rawCandidates.filter((c) => c._sm.degree <= 2 && ((sp.sources || []).includes(c.pool) || pinnedIds.has(c.id) || c.isRssItem || c.isUserLocal));
+    } else if (!isCollectionOnly && radPct > 72 && radPct < 100) {
+      const inner = rawCandidates.filter((c) => c._isCuratedInSpace || (c._sm.degree <= 2 && ((sp.sources || []).includes(c.pool) || pinnedIds.has(c.id) || c.isRssItem || c.isUserLocal)));
       const outer = rawCandidates.filter((c) => !inner.includes(c)).sort((a, b) => b._eval.score - a._eval.score);
       const frac = (radPct - 72) / 28;
       const keepN = Math.max(1, Math.ceil(frac * outer.length));
@@ -2378,18 +2430,20 @@
         .filter(Boolean)
     );
     const anchorCardTile = {
+      ...base,
+      ...anchor,
       baseId: anchor.baseId,
       cid: anchor.cid || makeCid(anchor.title),
       cluster: anchor.cluster,
       color: anchor.color,
       author: anchor.author,
       initials: anchor.initials,
-      meta: "Einstieg · Rauszoomen kehrt zurück",
-      badge: "Einstieg",
+      meta: `Ebene ${depthZ} · In dieser Karte`,
+      badge: anchor.badge || base.badge || "Einstieg",
       badgeCls: "deep",
       title: anchor.title,
       body: anchor.body,
-      artifact: anchor.artifact || `${anchor.cluster} · Einstiegs-Anker`,
+      artifact: anchor.artifact || base.artifact || `${anchor.cluster} · Einstiegs-Anker`,
       blocks: anchor.blocks || base.blocks || null,
       archiveIdentifier: anchor.archiveIdentifier || base.archiveIdentifier || null,
       archiveUrl: anchor.archiveUrl || base.archiveUrl || null,
@@ -2778,6 +2832,8 @@
     if (except !== "archive" && state.archiveDrawerOpen) { state.archiveDrawerOpen = false; $("#archive-drawer").classList.add("hidden"); }
     if (except !== "kiosk" && state.kioskDrawerOpen) { state.kioskDrawerOpen = false; $("#kiosk-drawer").classList.add("hidden"); }
     if (except !== "sources" && state.sourcesDrawerOpen) { state.sourcesDrawerOpen = false; $("#sources-drawer")?.classList.add("hidden"); }
+    if (except !== "spaces" && state.spacesDrawerOpen) { state.spacesDrawerOpen = false; $("#spaces-drawer")?.classList.add("hidden"); }
+    if (except !== "card-space") closeCardSpacePopover();
     if (except !== "trace" && state.traceDrawerOpen) {
       state.traceDrawerOpen = false;
       const td = $("#trace-drawer");
@@ -5718,22 +5774,36 @@
   function renderTrailSvg() {
     const svg = $("#trail-svg");
     if (!svg) return;
+    let depthSpokes = "";
+    if (state.floorZ < 0) {
+      const cx = 3000;
+      const cy = 3000;
+      const rHalo = Math.round(Math.min(cellW(), cellH()) * 0.66);
+      depthSpokes += `<circle class="depth-halo" cx="${cx}" cy="${cy}" r="${rHalo}"></circle>`;
+      for (const t of state.currentTiles) {
+        if (t.isAnchorTile || t.isClearing || t.isToothGap) continue;
+        if (Math.abs(t.gx) <= 1 && Math.abs(t.gy) <= 1) {
+          depthSpokes += `<line class="depth-spoke" x1="${cx}" y1="${cy}" x2="${t.wx + 3000}" y2="${t.wy + 3000}"></line>`;
+        }
+      }
+    }
     const walked = state.currentTiles
-      .filter((t) => !t.isClearing && isCardSeen(t))
+      .filter((t) => !t.isClearing && !t.isAnchorTile && isCardSeen(t))
       .map((t) => {
         const rec = state.seenByCid[t.cid] || Object.values(state.seenByCid).find((v) => v.baseId === t.baseId);
         return { wx: t.wx + 3000, wy: t.wy + 3000, ts: rec ? rec.seenAt : 0 };
       })
       .sort((a, b) => a.ts - b.ts);
     if (walked.length < 2) {
-      svg.innerHTML = walked.length === 1
+      const singleDot = walked.length === 1
         ? `<circle class="trail-pebble" cx="${walked[0].wx}" cy="${walked[0].wy}" r="5"></circle>`
         : "";
+      svg.innerHTML = depthSpokes + singleDot;
       return;
     }
     const d = walked.map((p, i) => `${i === 0 ? "M" : "L"}${p.wx} ${p.wy}`).join(" ");
     const dots = walked.map((p) => `<circle class="trail-pebble" cx="${p.wx}" cy="${p.wy}" r="4.5"></circle>`).join("");
-    svg.innerHTML = `<path class="trail-path" d="${d}"></path>${dots}`;
+    svg.innerHTML = `${depthSpokes}<path class="trail-path" d="${d}"></path>${dots}`;
   }
 
   // ==================== PER-SPACE RAM-MIXER / FEED COMPOSITES (2.2x CRAFTED VS 1.0x RAW) ====================
@@ -6469,17 +6539,175 @@
 
   // ==================== RENDERING ====================
   function renderSpacePills() {
-    $("#space-pills").innerHTML = state.spaces
+    // Keep top bar calm forever: only pinned Home Spaces (+ currently active Space if opened from archive/collections!)
+    const pinned = state.spaces.filter((sp) => sp.pinnedHome);
+    const barSpaces = [...pinned];
+    const active = state.spaces.find((sp) => sp.id === state.activeSpaceId);
+    if (active && !barSpaces.some((s) => s.id === active.id)) barSpaces.push(active);
+    if (!barSpaces.length && state.spaces.length) barSpaces.push(state.spaces[0]);
+
+    $("#space-pills").innerHTML = barSpaces
       .map((sp) => {
         const ring = buildSpaceRing(sp);
+        const curCnt = (sp.curatedCardIds || []).length;
+        const badge = sp.collectionOnly
+          ? `<span class="tbadge">Sammlung${curCnt ? ` · ${curCnt}` : ""}</span>`
+          : sp.mode === "fixed"
+          ? `<span class="tbadge">Fix</span>`
+          : "";
         return `
       <button type="button" class="tpill ${sp.id === state.activeSpaceId ? "active" : ""}" data-select-space="${esc(sp.id)}" title="${esc(ring.tooltip || sp.name)}">
         <span class="tdot is-ring" style="--c:${esc(sp.color)};--ring:${esc(ring.css)}"></span>
         <span>${esc(sp.name)}</span>
-        ${sp.mode === "fixed" ? `<span class="tbadge">Fix</span>` : ""}
+        ${badge}
       </button>`;
       })
       .join("");
+    const totalEl = $("#spaces-total-count");
+    if (totalEl) totalEl.textContent = String(state.spaces.length);
+  }
+
+  function selectSpaceById(spId) {
+    const sp = state.spaces.find((s) => s.id === spId);
+    if (!sp) return;
+    sp.lastUsedAt = Date.now();
+    persistSpacesLocal();
+    state.unfoldedCard = null;
+    hideSelectionPopover();
+    closeCardSpacePopover();
+    state.activeSpaceId = sp.id;
+    state.floorZ = 0;
+    state.diveStack = [];
+    state.originReturn = null;
+    updateOriginBanner();
+    state.target.x = state.cam.x = 0;
+    state.target.y = state.cam.y = 0;
+    state.vel.x = state.vel.y = 0;
+    state.zoom = state.targetZoom = 1.0;
+    renderGrid();
+    if (state.drawerOpen) renderRecipeDrawer();
+    if (state.spacesDrawerOpen) renderSpacesOverview();
+    if (state.collageDrawerOpen) renderCollageDrawer();
+  }
+
+  function setSpacesDrawerOpen(open) {
+    state.spacesDrawerOpen = !!open;
+    if (state.spacesDrawerOpen) closeAllSideDrawers("spaces");
+    const el = $("#spaces-drawer");
+    if (el) el.classList.toggle("hidden", !state.spacesDrawerOpen);
+    if (state.spacesDrawerOpen) renderSpacesOverview();
+  }
+
+  function renderSpacesOverview() {
+    const body = $("#sp-overview-body");
+    if (!body) return;
+    const q = String(($("#sp-search-inp") && $("#sp-search-inp").value) || "").trim().toLowerCase();
+    const matches = state.spaces.filter((sp) => !q || sp.name.toLowerCase().includes(q));
+    const pinnedHome = matches.filter((sp) => sp.pinnedHome).sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
+    const others = matches.filter((sp) => !sp.pinnedHome).sort((a, b) => (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
+    const curSp = activeSpace();
+
+    const renderRow = (sp) => {
+      const ring = buildSpaceRing(sp);
+      const curCnt = (sp.curatedCardIds || []).length;
+      const isAct = sp.id === state.activeSpaceId;
+      const kindTxt = sp.collectionOnly ? `Sammlung · ${curCnt} Karten` : `Live-Feed · ${sp.mode === "fixed" ? "Fix" : "Adaptiv"}${curCnt ? ` · ${curCnt} gesammelt` : ""}`;
+      const isDefault = DATA.defaultSpaces.some((d) => d.id === sp.id);
+      return `
+        <div class="sp-item ${isAct ? "is-active" : ""}" data-sp-row="${esc(sp.id)}">
+          <div class="sp-item-top">
+            <span class="tdot is-ring" style="--c:${esc(sp.color)};--ring:${esc(ring.css)}"></span>
+            <button type="button" class="sp-item-name" data-sp-open="${esc(sp.id)}" title="Raum öffnen">${esc(sp.name)}</button>
+            <span class="sp-item-meta">${esc(kindTxt)}</span>
+          </div>
+          <div class="sp-item-actions">
+            <button type="button" class="sp-mini-btn ${sp.pinnedHome ? "is-pinned" : ""}" data-sp-pin-home="${esc(sp.id)}" title="${sp.pinnedHome ? "Aus Home-Leiste lösen" : "In Home-Leiste anpinnen"}">${sp.pinnedHome ? "★ Home" : "☆ Home"}</button>
+            <button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten">${sp.collectionOnly ? "Als Live-Feed" : "Nur Sammlung"}</button>
+            <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="Als Sammlung / Rezept-Link an Freunde teilen">Teilen</button>
+            ${!isAct ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="Karten &amp; Themen (+35 %) in „${esc(curSp.name)}“ aufnehmen">→ In ${esc(shortLabel(curSp.name, 12))}</button>` : ""}
+            ${!isDefault && state.spaces.length > 1 ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="Raum entfernen">×</button>` : ""}
+          </div>
+        </div>`;
+    };
+
+    const parts = [];
+    if (pinnedHome.length) {
+      parts.push(`<div><div class="sp-group-lbl">Home-Leiste (${pinnedHome.length} angepinnt)</div><div class="sp-list">${pinnedHome.map(renderRow).join("")}</div></div>`);
+    }
+    if (others.length) {
+      parts.push(`<div><div class="sp-group-lbl">Weitere Räume &amp; Sammlungen (${others.length} · nach Nutzung)</div><div class="sp-list">${others.map(renderRow).join("")}</div></div>`);
+    }
+    if (!parts.length) {
+      parts.push(`<div class="muted sm">Keine Räume für „${esc(q)}“ gefunden.</div>`);
+    }
+    body.innerHTML = parts.join("");
+  }
+
+  function closeCardSpacePopover() {
+    state.cardSpacePickerUid = null;
+    const pop = $("#card-space-popover");
+    if (pop) pop.classList.add("hidden");
+  }
+
+  function toggleCardInSpace(card, sp, absorbTags = false) {
+    if (!card || !sp) return false;
+    sp.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
+    const idx = sp.curatedCardIds.indexOf(card.id);
+    if (idx >= 0) {
+      sp.curatedCardIds.splice(idx, 1);
+      persistSpacesLocal();
+      return false;
+    }
+    sp.curatedCardIds.unshift(card.id);
+    if (absorbTags && !sp.collectionOnly) {
+      sp.tagGroups = sp.tagGroups && sp.tagGroups.length ? sp.tagGroups : [{ name: "Fokus", tags: {} }];
+      const grp = sp.tagGroups[0];
+      for (const rawTg of (card.tags || []).slice(0, 3)) {
+        const tg = String(rawTg || "").toLowerCase().replace(/^#/, "").trim();
+        if (!tg || ["hype", "drama"].includes(tg)) continue;
+        grp.tags[tg] = round2(clamp(Number(grp.tags[tg] || 0) + 0.45, -1.5, 1.5));
+      }
+      if (card.pool && DATA.pools[card.pool] && !(sp.sources || []).includes(card.pool)) {
+        sp.sources = [...(sp.sources || []), card.pool];
+      }
+    }
+    sp.lastUsedAt = Date.now();
+    persistSpacesLocal();
+    return true;
+  }
+
+  function openCardSpacePopover(tileUid, anchorEl) {
+    const tile = state.currentTiles.find((t) => t.uid === tileUid);
+    if (!tile) return;
+    const base = DATA.cards.find((c) => c.id === tile.baseId) || tile;
+    state.cardSpacePickerUid = tileUid;
+    const pop = $("#card-space-popover");
+    if (!pop) return;
+    const titleEl = $("#csp-title");
+    if (titleEl) titleEl.textContent = `In Raum: ${shortLabel(base.title || tile.title, 22)}`;
+    const sortedSpaces = [...state.spaces].sort((a, b) => (b.pinnedHome ? 1 : 0) - (a.pinnedHome ? 1 : 0) || (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
+    const listEl = $("#csp-list");
+    if (listEl) {
+      listEl.innerHTML = sortedSpaces
+        .map((sp) => {
+          const isIn = Array.isArray(sp.curatedCardIds) && sp.curatedCardIds.includes(base.id);
+          const tag = sp.collectionOnly ? "Sammlung" : "Feed";
+          return `
+            <button type="button" class="csp-row ${isIn ? "is-in" : ""}" data-csp-toggle="${esc(sp.id)}">
+              <span class="mono" style="width:14px;">${isIn ? "✓" : "+"}</span>
+              <span class="bp-dot" style="background:${esc(sp.color)}"></span>
+              <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sp.name)}</span>
+              <span class="mono sm muted">${tag}</span>
+            </button>`;
+        })
+        .join("");
+    }
+    pop.classList.remove("hidden");
+    const r = anchorEl ? anchorEl.getBoundingClientRect() : { left: window.innerWidth / 2 - 134, bottom: window.innerHeight / 2 };
+    const left = clamp(Math.round(r.left - 120), 10, Math.max(10, window.innerWidth - 280));
+    const top = clamp(Math.round(r.bottom + 8), 58, Math.max(58, window.innerHeight - 320));
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
   }
 
   function renderElevator() {
@@ -7510,8 +7738,18 @@
           traceChips.push(`<span class="t-trace-chip">Public · neutral</span>`);
         }
         const traceHtml = traceChips.length ? `<div class="t-trace-row">${traceChips.join("")}</div>` : "";
+        const anchorBannerHtml = t.isAnchorTile
+          ? `<div class="anchor-depth-banner"><span>EBENE ${state.floorZ} · IN DIESER KARTE</span><button type="button" class="anchor-exit-pill" data-exit-anchor="1" title="Eine Ebene höher zurückkehren">↑ Raus</button></div>`
+          : "";
+        const spacesContainingCount = state.spaces.filter((s) => Array.isArray(s.curatedCardIds) && s.curatedCardIds.includes(t.baseId)).length;
+        const isBloomDown = transitionDir === "down" && state.floorZ < 0;
+        const bloomCls = isBloomDown ? (t.isAnchorTile ? " is-depth-bloom-anchor" : " is-depth-bloom-child") : "";
+        const bloomVars = isBloomDown && !t.isAnchorTile
+          ? `--bloom-x:${Math.round(-t.wx * 0.52)}px;--bloom-y:${Math.round(-t.wy * 0.52)}px;--bloom-delay:${Math.min(180, (Math.abs(t.gx) + Math.abs(t.gy)) * 32)}ms;`
+          : "";
         return `
-        <article class="${cls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" ${isBoardForgeOpen ? `draggable="true"` : ""} style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}">
+        <article class="${cls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" ${isBoardForgeOpen ? `draggable="true"` : ""} style="${csVars}${bloomVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}">
+          ${anchorBannerHtml}
           ${stampHtml}
           <div class="t-top">
             <div class="t-who">
@@ -7551,6 +7789,7 @@
             <span class="t-coord">${esc(t.cluster)}</span>
             <div class="t-actions">
               <button type="button" class="t-act ${pinned ? "pinned" : ""}" data-pin-uid="${esc(t.uid)}" title="Anpinnen: fester Anker &amp; Algo-Fokus">${pinned ? "Gepinnt" : "Pinnen"}</button>
+              <button type="button" class="t-act ${spacesContainingCount ? "collected" : ""}" data-space-pick-uid="${esc(t.uid)}" title="Diese Karte direkt in einen Raum / eine Sammlung legen">${spacesContainingCount ? `Raum (${spacesContainingCount})` : "+ Raum"}</button>
               <button type="button" class="t-act ${collected ? "collected" : ""}" data-collect-uid="${esc(t.uid)}" title="Als Provenienz-Clip direkt in deinen aktiven Forge-Entwurf legen">${collected ? "Geclippt" : "+ Clip"}</button>
               ${t.isAnchorTile ? `<button type="button" class="t-act dive" data-exit-anchor="1" title="Wieder rauszoomen">Raus</button>` : `<button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}" title="Tiefer in diese Karte reinzoomen">Rein</button>`}
             </div>
@@ -7639,6 +7878,7 @@
       }
     }
 
+    document.body.dataset.floorDepth = state.floorZ < 0 ? String(Math.min(3, Math.abs(state.floorZ))) : "0";
     renderTrailSvg();
     highlightKioskActiveTile();
     updateHudNow();
@@ -7865,7 +8105,7 @@
     state.cam.x = state.target.x = 0;
     state.cam.y = state.target.y = 0;
     state.vel.x = state.vel.y = 0;
-    state.zoom = 0.72;
+    state.zoom = 0.94;
     state.targetZoom = 1.0;
     state.zoomTargetTile = null;
     renderGrid("down");
@@ -8955,20 +9195,158 @@
   $("#space-pills").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-select-space]");
     if (!btn) return;
-    state.unfoldedCard = null;
-    hideSelectionPopover();
-    state.activeSpaceId = btn.dataset.selectSpace;
-    state.floorZ = 0;
-    state.diveStack = [];
-    state.originReturn = null;
-    updateOriginBanner();
-    state.target.x = state.cam.x = 0;
-    state.target.y = state.cam.y = 0;
-    state.vel.x = state.vel.y = 0;
-    state.zoom = state.targetZoom = 1.0;
+    selectSpaceById(btn.dataset.selectSpace);
+  });
+
+  $("#btn-spaces-overview")?.addEventListener("click", () => setSpacesDrawerOpen(!state.spacesDrawerOpen));
+  $("#btn-sp-close")?.addEventListener("click", () => setSpacesDrawerOpen(false));
+  $("#sp-search-inp")?.addEventListener("input", () => renderSpacesOverview());
+  $("#sp-quick-create-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const nameInp = $("#sp-new-name-inp");
+    const name = String((nameInp && nameInp.value) || "").trim().slice(0, 42);
+    if (!name) return;
+    const isCol = ($("#sp-new-kind") && $("#sp-new-kind").value) === "collection";
+    const palette = ["#368470", "#3d6b7d", "#8e5ea2", "#b4783c", "#4e5d8c", "#c85a44"];
+    const sp = {
+      id: `sp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      name,
+      color: palette[state.spaces.length % palette.length],
+      mode: isCol ? "fixed" : "adaptive",
+      socialRadius: 67,
+      freshness: 0.5,
+      substancePref: 0,
+      sources: isCol ? [] : ["archive", "werkstatt"],
+      tagGroups: [{ name: "Fokus", tags: {} }],
+      curatedCardIds: [],
+      collectionOnly: isCol,
+      pinnedHome: false,
+      lastUsedAt: Date.now(),
+    };
+    state.spaces.push(sp);
+    persistSpacesLocal();
+    nameInp.value = "";
+    selectSpaceById(sp.id);
+    toast(isCol ? `Sammlung „${name}“ angelegt — lege Karten per „+ Raum“ hinein!` : `Live-Feed „${name}“ angelegt!`);
+  });
+
+  $("#sp-overview-body")?.addEventListener("click", (e) => {
+    const openBtn = e.target.closest("[data-sp-open]");
+    if (openBtn) {
+      selectSpaceById(openBtn.dataset.spOpen);
+      setSpacesDrawerOpen(false);
+      return;
+    }
+    const pinBtn = e.target.closest("[data-sp-pin-home]");
+    if (pinBtn) {
+      const sp = state.spaces.find((s) => s.id === pinBtn.dataset.spPinHome);
+      if (!sp) return;
+      sp.pinnedHome = !sp.pinnedHome;
+      persistSpacesLocal();
+      renderSpacePills();
+      renderSpacesOverview();
+      toast(sp.pinnedHome ? `„${sp.name}“ in der Home-Leiste angepinnt` : `„${sp.name}“ aus Home-Leiste gelöst (bleibt unter Räume)`);
+      return;
+    }
+    const kindBtn = e.target.closest("[data-sp-toggle-kind]");
+    if (kindBtn) {
+      const sp = state.spaces.find((s) => s.id === kindBtn.dataset.spToggleKind);
+      if (!sp) return;
+      sp.collectionOnly = !sp.collectionOnly;
+      if (!sp.collectionOnly && (!sp.sources || !sp.sources.length)) sp.sources = ["archive", "werkstatt"];
+      persistSpacesLocal();
+      renderSpacePills();
+      renderSpacesOverview();
+      if (sp.id === state.activeSpaceId) renderGrid();
+      toast(sp.collectionOnly ? `„${sp.name}“ zeigt jetzt nur handverlesene Sammlungs-Karten` : `„${sp.name}“ läuft wieder als Live-Feed`);
+      return;
+    }
+    const shareBtn = e.target.closest("[data-sp-share]");
+    if (shareBtn) {
+      const sp = state.spaces.find((s) => s.id === shareBtn.dataset.spShare);
+      if (sp) shareSpaceRecipe(sp);
+      return;
+    }
+    const blendBtn = e.target.closest("[data-sp-blend]");
+    if (blendBtn) {
+      const src = state.spaces.find((s) => s.id === blendBtn.dataset.spBlend);
+      const dst = activeSpace();
+      if (!src || !dst || src.id === dst.id) return;
+      // Dry/Wet merge (+35% tags + curated cards) into the active Home Space!
+      dst.curatedCardIds = Array.from(new Set([...(src.curatedCardIds || []), ...(dst.curatedCardIds || [])]));
+      const srcTw = flattenedTags(src);
+      dst.tagGroups = dst.tagGroups && dst.tagGroups.length ? dst.tagGroups : [{ name: "Fokus", tags: {} }];
+      for (const [k, w] of Object.entries(srcTw)) {
+        dst.tagGroups[0].tags[k] = round2(clamp(Number(dst.tagGroups[0].tags[k] || 0) + Number(w) * 0.35, -1.5, 1.5));
+      }
+      dst.sources = Array.from(new Set([...(dst.sources || []), ...(src.sources || [])]));
+      src.pinnedHome = false;
+      persistSpacesLocal();
+      renderSpacePills();
+      renderSpacesOverview();
+      renderGrid();
+      toast(`„${src.name}“ (+35 % & Karten) in „${dst.name}“ eingemischt!`);
+      return;
+    }
+    const delBtn = e.target.closest("[data-sp-del]");
+    if (delBtn && state.spaces.length > 1) {
+      const id = delBtn.dataset.spDel;
+      state.spaces = state.spaces.filter((s) => s.id !== id);
+      if (state.activeSpaceId === id) state.activeSpaceId = state.spaces[0].id;
+      persistSpacesLocal();
+      renderSpacePills();
+      renderSpacesOverview();
+      renderGrid();
+    }
+  });
+
+  $("#btn-csp-close")?.addEventListener("click", closeCardSpacePopover);
+  $("#csp-list")?.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-csp-toggle]");
+    if (!row || !state.cardSpacePickerUid) return;
+    const tile = state.currentTiles.find((t) => t.uid === state.cardSpacePickerUid);
+    const sp = state.spaces.find((s) => s.id === row.dataset.cspToggle);
+    if (!tile || !sp) return;
+    const base = DATA.cards.find((c) => c.id === tile.baseId) || tile;
+    const absorb = !!($("#csp-absorb-tags") && $("#csp-absorb-tags").checked);
+    const added = toggleCardInSpace(base, sp, absorb);
+    renderSpacePills();
+    if (state.spacesDrawerOpen) renderSpacesOverview();
     renderGrid();
-    if (state.drawerOpen) renderRecipeDrawer();
-    if (state.collageDrawerOpen) renderCollageDrawer();
+    openCardSpacePopover(state.cardSpacePickerUid, null);
+    toast(added ? `In „${sp.name}“ abgelegt${absorb && !sp.collectionOnly ? " (+ Themen)" : ""}` : `Aus „${sp.name}“ entfernt`);
+  });
+  $("#csp-new-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = $("#csp-new-name");
+    const name = String((inp && inp.value) || "").trim().slice(0, 42);
+    if (!name || !state.cardSpacePickerUid) return;
+    const tile = state.currentTiles.find((t) => t.uid === state.cardSpacePickerUid);
+    if (!tile) return;
+    const base = DATA.cards.find((c) => c.id === tile.baseId) || tile;
+    const palette = ["#368470", "#3d6b7d", "#8e5ea2", "#b4783c", "#4e5d8c", "#c85a44"];
+    const sp = {
+      id: `sp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      name,
+      color: base.color || palette[state.spaces.length % palette.length],
+      mode: "fixed",
+      socialRadius: 67,
+      freshness: 0.5,
+      substancePref: 0,
+      sources: [],
+      tagGroups: [{ name: "Fokus", tags: {} }],
+      curatedCardIds: [base.id],
+      collectionOnly: true,
+      pinnedHome: false,
+      lastUsedAt: Date.now(),
+    };
+    state.spaces.push(sp);
+    persistSpacesLocal();
+    inp.value = "";
+    closeCardSpacePopover();
+    renderSpacePills();
+    renderGrid();
+    toast(`Neue Sammlung „${name}“ mit dieser Karte angelegt (unter Räume jederzeit teilbar)!`);
   });
 
   $("#btn-origin-back").addEventListener("click", () => {
@@ -9404,6 +9782,9 @@
   });
 
   viewport.addEventListener("click", (e) => {
+    if (state.cardSpacePickerUid && !e.target.closest("#card-space-popover") && !e.target.closest("[data-space-pick-uid]")) {
+      closeCardSpacePopover();
+    }
     if (moved || Date.now() < (state.suppressClickUntil || 0)) return;
     if (state.unfoldedCard && !e.target.closest(".tile")) {
       closeUnfoldedCard(true);
@@ -9736,6 +10117,14 @@
       const tile = state.currentTiles.find((t) => t.uid === playBtn.dataset.playTile);
       const audioBlk = tile && Array.isArray(tile.blocks) && tile.blocks.find((b) => b.type === "audio");
       if (tile && audioBlk) ENG.togglePlayAudio(`tile::${tile.uid}`, audioBlk);
+      return;
+    }
+    const spacePickBtn = e.target.closest("[data-space-pick-uid]");
+    if (spacePickBtn) {
+      e.stopPropagation();
+      const uid = spacePickBtn.dataset.spacePickUid;
+      if (state.cardSpacePickerUid === uid) closeCardSpacePopover();
+      else openCardSpacePopover(uid, spacePickBtn);
       return;
     }
     const openBtn = e.target.closest("[data-open-uid]");

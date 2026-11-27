@@ -26,8 +26,9 @@
       <span class="brand-name">Feed</span>
     </div>
 
-    <!-- Active Space switcher (each Space = its own shareable Recipe!) -->
+    <!-- Active Space switcher (pinned Home spaces + 'Alle Räume' overview for infinite Spaces & Collections!) -->
     <div class="space-pills" id="space-pills" role="tablist" aria-label="Spaces"></div>
+    <button type="button" class="btn ghost sm spaces-all-btn" id="btn-spaces-overview" title="Alle Räume &amp; Sammlungen verwalten, anpinnen, einmischen oder teilen">Räume <span class="count-pill" id="spaces-total-count">0</span></button>
 
     <div class="top-actions">
       <button type="button" class="btn sm" id="btn-gallery-drawer" title="Forge-Werkbank: Funde, Kieselsteine &amp; eigene Artikel">Forge <span class="count-pill hidden" id="gallery-count">0</span></button>
@@ -256,6 +257,50 @@
         <button type="button" class="btn sm" id="btn-src-backup">Komplett-Backup ↓ (.json)</button>
         <label class="btn sm" style="cursor:pointer;">Backup laden ↑<input type="file" accept="application/json,.json" id="src-restore-file" style="display:none;" /></label>
       </div>
+    </div>
+  </aside>
+
+  <!-- Compact Floating Card -> Space / Collection Picker ("Oh, DAS will ich in diesem Feed haben!") -->
+  <div id="card-space-popover" class="card-space-popover hidden" role="dialog" aria-label="Karte in Raum oder Sammlung legen">
+    <div class="csp-head">
+      <strong id="csp-title" style="font-size:12px;">In Raum / Sammlung</strong>
+      <button type="button" class="btn ghost icon sm" id="btn-csp-close" title="Schließen">×</button>
+    </div>
+    <label class="csp-opt-row" title="Wenn aktiv, werden die Top-Tags dieser Karte auch sanft ins Feed-Rezept des Ziel-Raums aufgenommen">
+      <input type="checkbox" id="csp-absorb-tags" />
+      <span>Auch Themen ins Feed-Rezept aufnehmen</span>
+    </label>
+    <div id="csp-list" class="csp-list"></div>
+    <form id="csp-new-form" class="csp-new-form">
+      <input type="text" id="csp-new-name" placeholder="+ Neue Sammlung…" autocomplete="off" />
+      <button type="submit" class="btn primary sm">+</button>
+    </form>
+  </div>
+
+  <!-- Spaces & Collections Overview Drawer (Infinite Feeds: Home pinned bar vs. quiet archive/collections!) -->
+  <aside id="spaces-drawer" class="recipe-drawer hidden" aria-label="Alle Räume &amp; Sammlungen">
+    <div class="rd-head">
+      <div>
+        <strong style="font-size:14px;">Räume &amp; Sammlungen</strong>
+        <div class="mono sm muted">Home-Leiste ruhig halten · Sammlungen teilen &amp; einmischen</div>
+      </div>
+      <button type="button" class="btn ghost icon" id="btn-sp-close" title="Schließen">✕</button>
+    </div>
+    <div class="rd-section">
+      <div style="display:flex;gap:6px;margin-bottom:8px;">
+        <input type="text" id="sp-search-inp" class="tag-add-inp" placeholder="Räume &amp; Sammlungen filtern…" style="flex:1;" />
+      </div>
+      <form id="sp-quick-create-form" style="display:flex;gap:6px;flex-wrap:wrap;">
+        <input type="text" id="sp-new-name-inp" class="tag-add-inp" placeholder="Name für neuen Raum oder Sammlung…" style="flex:1;min-width:140px;" required />
+        <select id="sp-new-kind" class="sp-kind-select" title="Sammlung (nur handverlesene Karten) oder Live-Feed">
+          <option value="collection">Sammlung</option>
+          <option value="feed">Live-Feed</option>
+        </select>
+        <button type="submit" class="btn primary sm">+ Anlegen</button>
+      </form>
+    </div>
+    <div class="rd-section" style="border-bottom:none;">
+      <div id="sp-overview-body" class="sp-overview-body"></div>
     </div>
   </aside>
 
