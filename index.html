@@ -100,16 +100,16 @@
     <div id="rmp-body" class="rmp-body"></div>
   </aside>
 
-  <!-- Quiet 4-Step Social Radius Slider (Orthogonal to Z-Zoom: Nur Freunde <-> 2. Grad <-> Themen-Netz <-> Offene Welt!) -->
+  <!-- Continuous 0–100% Social Radius Fader (Orthogonal to Z-Zoom: Nur Freunde 0% <-> Offene Welt 100%!) -->
   <div id="social-radius-bar" class="social-radius-bar" role="region" aria-label="Sozialer Radius">
     <span class="sr-dot" id="sr-dot" aria-hidden="true"></span>
-    <span class="sr-label" id="sr-label">Themen</span>
-    <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="3" step="1" value="2" aria-label="Sozialer Radius (0 = Nur Freunde bis 3 = Offene Welt)" />
-    <div class="sr-ticks" role="group" aria-label="Radius wählen">
-      <button type="button" class="sr-tick" data-sr="0" title="0 · Nur Freunde (1. Grad · E2EE — kompletter Rest ausgeblendet)">Freunde</button>
-      <button type="button" class="sr-tick" data-sr="1" title="1 · Über Freunde (2. Grad — öffentliche Posts von Kontakten deiner Freunde zu deinen Interessen)">2. Grad</button>
-      <button type="button" class="sr-tick" data-sr="2" title="2 · Themen-Netz (dein kuratiertes Rezept: RSS, Archive, Communities)">Themen</button>
-      <button type="button" class="sr-tick" data-sr="3" title="3 · Offene Welt (weit weg von deinem Umfeld — der breite öffentliche Strom)">Welt</button>
+    <span class="sr-label" id="sr-label">Themen · 67%</span>
+    <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="100" step="1" value="67" aria-label="Sozialer Radius stufenlos (0 % = Nur Freunde bis 100 % = Offene Welt)" />
+    <div class="sr-ticks" role="group" aria-label="Radius direkt wählen">
+      <button type="button" class="sr-tick" data-sr="0" title="0 % · Nur Freunde (1. Grad · E2EE — kompletter Rest ausgeblendet)">Freunde</button>
+      <button type="button" class="sr-tick" data-sr="33" title="33 % · Über Freunde (2. Grad × gemeinsame Interessen)">2. Grad</button>
+      <button type="button" class="sr-tick" data-sr="67" title="67 % · Themen-Netz (dein kuratiertes Rezept)">Themen</button>
+      <button type="button" class="sr-tick" data-sr="100" title="100 % · Offene Welt (weit weg von deinem Umfeld)">Welt</button>
     </div>
   </div>
 
@@ -247,6 +247,10 @@
       <label class="src-toggle-row" title="Blendet alle mitgelieferten Demo-Karten aus — zeigt nur deine echten RSS-Feeds, Web-Funde, Archiv-Ernten &amp; Forge-Karten">
         <input type="checkbox" id="toggle-hide-demos" />
         <span><strong>Demo-Karten ausblenden</strong> <span class="muted sm">(nur echte eigene Quellen)</span></span>
+      </label>
+      <label class="src-toggle-row" style="margin-top:6px;" title="Standardmäßig bleibt dein Sortieren 100 % lokal. Opt-in teilt anonyme Nachbarschafts-Signale ausschließlich zwischen öffentlichen Karten (niemals E2EE/Lokal), um globales Tagging organisch zu schärfen.">
+        <input type="checkbox" id="toggle-share-spatial-tags" />
+        <span><strong>Tag-Schärfen global teilen</strong> <span class="muted sm" id="src-spatial-sig-lbl">(Opt-in · nur öffentlich)</span></span>
       </label>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
         <button type="button" class="btn sm" id="btn-src-backup">Komplett-Backup ↓ (.json)</button>

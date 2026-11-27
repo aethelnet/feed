@@ -4835,3 +4835,22 @@ body.has-pins .zoom-portal-hud {
   letter-spacing: 0.01em;
   opacity: 0.92 !important;
 }
+
+/* Quiet empty drop slot after sliding a row open — zero comment-box clutter! */
+.tile.is-quiet-empty-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent !important;
+  box-shadow: none !important;
+  border: 1.5px dashed color-mix(in srgb, var(--muted) 28%, transparent) !important;
+  opacity: 0.42;
+  pointer-events: none;
+  transition: opacity 0.16s, border-color 0.16s;
+}
+.tile.is-quiet-empty-slot::before { display: none; }
+.empty-slot-hint {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}

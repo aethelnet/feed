@@ -81,12 +81,12 @@
   ];
   const VALID_FMT_IDS = new Set(FORMAT_DEFS.map((f) => f.id));
 
-  // ==================== ORTHOGONAL SOCIAL RADIUS (0 = NUR FREUNDE .. 3 = OFFENE WELT) ====================
+  // ==================== CONTINUOUS 0–100% ORTHOGONAL SOCIAL RADIUS (0% NUR FREUNDE .. 100% OFFENE WELT) ====================
   const SOCIAL_RADIUS_DEFS = [
-    { level: 0, short: "Freunde", label: "Nur Freunde", color: "#368470", desc: "Nur direkte Kontakte (1. Grad · E2EE) & eigene Karten — kompletter Rest ausgeblendet" },
-    { level: 1, short: "2. Grad", label: "Über Freunde", color: "#4d86a8", desc: "Freunde + öffentliche Posts von Kontakten deiner Freunde zu deinen Interessen" },
-    { level: 2, short: "Themen", label: "Themen-Netz", color: "#5e56a6", desc: "Dein kuratiertes Themen-Rezept (RSS, Archive, Indie-Communities)" },
-    { level: 3, short: "Welt", label: "Offene Welt", color: "#b4783c", desc: "Weit weg von deinem Umfeld — der breite öffentliche Strom" },
+    { level: 0, pct: 0, short: "Freunde", label: "Nur Freunde", color: "#368470", desc: "0 % — Nur direkte Kontakte (1. Grad · E2EE) & eigene Karten" },
+    { level: 1, pct: 33, short: "2. Grad", label: "Über Freunde", color: "#4d86a8", desc: "1–35 % — Freunde + passende öffentliche Posts aus dem 2. Grad" },
+    { level: 2, pct: 67, short: "Themen", label: "Themen-Netz", color: "#5e56a6", desc: "36–72 % — Dein kuratiertes Themen-Rezept (RSS, Archive, Communities)" },
+    { level: 3, pct: 100, short: "Welt", label: "Offene Welt", color: "#b4783c", desc: "73–100 % — Gewichte öffnen sich stufenlos bis zum breiten öffentlichen Strom" },
   ];
 
   // Deterministic social-graph defaults for demo cards that don't explicitly carry socialDegree
@@ -101,11 +101,24 @@
   };
   const GLOBAL_STREAM_IDS = new Set(["of-hype-demo", "kp-drama-demo", "gw-global-stadium-debate", "gw-global-coffee-price"]);
 
-  function activeSocialRadius(sp = activeSpace()) {
-    if (sp && typeof sp.socialRadius === "number" && !Number.isNaN(sp.socialRadius)) {
-      return clamp(Math.round(sp.socialRadius), 0, 3);
+  function activeSocialRadiusPct(sp = activeSpace()) {
+    if (sp && typeof sp.socialRadiusPct === "number" && !Number.isNaN(sp.socialRadiusPct)) {
+      return clamp(Math.round(sp.socialRadiusPct), 0, 100);
     }
-    return sp && sp.id === "wohnzimmer" ? 0 : 2;
+    if (sp && typeof sp.socialRadius === "number" && !Number.isNaN(sp.socialRadius)) {
+      // Backwards-compatible migration from legacy 0..3 discrete step to 0..100% continuous fader
+      if (sp.socialRadius <= 3) return [0, 33, 67, 100][clamp(Math.round(sp.socialRadius), 0, 3)];
+      return clamp(Math.round(sp.socialRadius), 0, 100);
+    }
+    return sp && sp.id === "wohnzimmer" ? 0 : 67;
+  }
+
+  function activeSocialRadius(sp = activeSpace()) {
+    const pct = activeSocialRadiusPct(sp);
+    if (pct === 0) return 0;
+    if (pct <= 35) return 1;
+    if (pct <= 72) return 2;
+    return 3;
   }
 
   function cardSocialMeta(card) {
@@ -113,7 +126,7 @@
     if (typeof card.socialDegree === "number") {
       return { degree: clamp(Math.round(card.socialDegree), 0, 3), via: card.socialVia || "" };
     }
-    if (card.pool === "freunde" || card.isUserLocal || card.visibility === "e2ee" && card.pool === "freunde") {
+    if (card.pool === "freunde" || card.isUserLocal || (card.visibility === "e2ee" && card.pool === "freunde")) {
       return { degree: 0, via: card.isUserLocal ? "Deine Karte" : "Freund · 1. Grad" };
     }
     if (SECOND_DEGREE_VIA_BY_ID[card.id]) {
@@ -128,17 +141,15 @@
   function cardMatchesSocialRadius(card, sp = activeSpace(), tw = null, pinnedIds = null) {
     if (!card) return false;
     if (pinnedIds && pinnedIds.has(card.id)) return true;
-    const rad = activeSocialRadius(sp);
+    const pct = activeSocialRadiusPct(sp);
     const meta = cardSocialMeta(card);
-    if (rad === 0) {
-      // Pure Social Mode: ONLY direct friends (1st degree) + user's own local/forged cards!
+    if (pct === 0) {
+      // Hard lock at 0%: ONLY direct 1st-degree friends + user's own local/forged cards!
       return meta.degree === 0;
     }
-    if (rad === 1) {
-      // 2nd Degree x Shared Interests: Friends + public posts from friends-of-friends overlapping our interests!
+    if (pct <= 35) {
       if (meta.degree === 0) return true;
       if (meta.degree !== 1) return false;
-      // Strict one-way privacy: never surface private E2EE cards of 2nd-degree strangers (public posts only!)
       if (card.visibility === "e2ee" && !card.isUserLocal) return false;
       const weights = tw || flattenedTags(sp);
       const posKeys = Object.entries(weights)
@@ -147,30 +158,36 @@
       if (!posKeys.length) return true;
       return (card.tags || []).some((tg) => posKeys.includes(tg));
     }
-    if (rad === 2) {
-      // Curated Topic Network: excludes unrequested global mainstream stream (degree 3)
+    if (pct <= 72) {
       return meta.degree <= 2;
     }
-    // Level 3: Open World — everything allowed, including global public stream far from your circle!
     return true;
   }
 
   function renderSocialRadiusBar(sp = activeSpace()) {
     const bar = $("#social-radius-bar");
     if (!bar) return;
+    const pct = activeSocialRadiusPct(sp);
     const rad = activeSocialRadius(sp);
     const def = SOCIAL_RADIUS_DEFS[rad] || SOCIAL_RADIUS_DEFS[2];
     bar.dataset.radius = String(rad);
+    bar.dataset.pct = String(pct);
     const dot = $("#sr-dot");
     if (dot) dot.style.background = def.color;
     const lbl = $("#sr-label");
-    if (lbl) lbl.textContent = def.label;
+    if (lbl) lbl.textContent = pct === 0 ? "Nur Freunde" : `${def.short} · ${pct}%`;
     const slider = $("#social-radius-slider");
-    if (slider && Number(slider.value) !== rad) slider.value = String(rad);
+    if (slider && Number(slider.value) !== pct) slider.value = String(pct);
     bar.querySelectorAll(".sr-tick").forEach((b) => {
-      b.classList.toggle("is-active", Number(b.dataset.sr) === rad);
+      const targetPct = Number(b.dataset.sr);
+      const isActive =
+        (targetPct === 0 && pct === 0) ||
+        (targetPct === 33 && pct > 0 && pct <= 35) ||
+        (targetPct === 67 && pct > 35 && pct <= 72) ||
+        (targetPct === 100 && pct > 72);
+      b.classList.toggle("is-active", isActive);
     });
-    bar.title = `${def.label}: ${def.desc}`;
+    bar.title = `${def.label} (${pct} %): ${def.desc}`;
   }
 
   function normalizeFormatFilter(ff) {
@@ -252,6 +269,46 @@
   function persistHideDemos() {
     try {
       localStorage.setItem("feed_hide_demos_v1", state.hideDemoCards ? "1" : "0");
+    } catch {}
+  }
+  function loadSpatialTagsLocal() {
+    try {
+      const raw = localStorage.getItem("feed_spatial_tags_v1");
+      const obj = raw ? JSON.parse(raw) : {};
+      return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : {};
+    } catch {
+      return {};
+    }
+  }
+  function persistSpatialTags() {
+    try {
+      localStorage.setItem("feed_spatial_tags_v1", JSON.stringify(state.spatialTagsByCard));
+    } catch {}
+  }
+  function loadShareSpatialGlobalLocal() {
+    try {
+      return localStorage.getItem("feed_share_spatial_tags_v1") === "1";
+    } catch {
+      return false;
+    }
+  }
+  function persistShareSpatialGlobal() {
+    try {
+      localStorage.setItem("feed_share_spatial_tags_v1", state.shareSpatialTagsGlobal ? "1" : "0");
+    } catch {}
+  }
+  function loadGlobalTagSignalsLocal() {
+    try {
+      const raw = localStorage.getItem("feed_global_tag_signals_v1");
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+  function persistGlobalTagSignals() {
+    try {
+      localStorage.setItem("feed_global_tag_signals_v1", JSON.stringify(state.globalTagSignals.slice(0, 120)));
     } catch {}
   }
   const cloneSpace = (sp) => ({
@@ -632,6 +689,11 @@
     localCompanionOnline: false,
     rssSubs: loadRssSubsLocal(),
     hideDemoCards: loadHideDemosLocal(),
+    spatialTagsByCard: loadSpatialTagsLocal(), // Local tag-sharpening learned from spatial card neighbors!
+    shareSpatialTagsGlobal: loadShareSpatialGlobalLocal(), // Strict opt-in for anonymous public co-location tag signals!
+    globalTagSignals: loadGlobalTagSignalsLocal(), // Anonymized (cidA, cidB, tags) queue for public cards only!
+    undoStack: [],
+    redoStack: [],
     traceTab: "discussions", // "discussions" | "care" | "interacted" | "seen"
     kiosk: {
       active: false,
@@ -799,7 +861,7 @@
       color: sp.color,
       roomStyle: sp.roomStyle || null,
       mode: sp.mode,
-      socialRadius: activeSocialRadius(sp),
+      socialRadius: activeSocialRadiusPct(sp),
       freshness: sp.freshness,
       substancePref: Number(sp.substancePref ?? 0),
       formatFilter: normalizeFormatFilter(sp.formatFilter),
@@ -841,7 +903,7 @@
             }
           : null,
       mode: obj.mode === "fixed" ? "fixed" : "adaptive",
-      socialRadius: typeof obj.socialRadius === "number" ? clamp(Math.round(obj.socialRadius), 0, 3) : 2,
+      socialRadius: typeof obj.socialRadius === "number" ? (obj.socialRadius <= 3 ? [0, 33, 67, 100][clamp(Math.round(obj.socialRadius), 0, 3)] : clamp(Math.round(obj.socialRadius), 0, 100)) : 67,
       freshness: clamp(Number(obj.freshness ?? 0.5), 0, 1),
       substancePref: clamp(Number(obj.substancePref ?? 0), -1, 1),
       formatFilter: normalizeFormatFilter(obj.formatFilter),
@@ -1120,6 +1182,7 @@
 
   function scoreBaseCard(card, sp, isWeitwinkel) {
     const tw = flattenedTags(sp);
+    const radPct = activeSocialRadiusPct(sp);
     const rad = activeSocialRadius(sp);
     const sm = cardSocialMeta(card);
     const pins = activePins(sp);
@@ -1128,11 +1191,22 @@
     const directPin = pins.some((p) => p.baseId === card.id);
     const samePinCluster = !directPin && pins.some((p) => p.cluster && p.cluster === card.cluster);
     const inRamSource = !!(comp && comp.blendedSources.includes(card.pool));
-    const weightScale = rad === 3 ? 0.42 : isWeitwinkel ? 0.35 : 1.0;
+    // Smooth continuous weight softening between 72% (full curated recipe) and 100% (broad open world)
+    const worldBlend = radPct > 72 ? (radPct - 72) / 28 : 0;
+    const weightScale = isWeitwinkel ? 0.35 : 1.0 - worldBlend * 0.58;
     let tagSum = 0;
+    const learnedTags = (state.spatialTagsByCard && state.spatialTagsByCard[card.id]) || null;
+    const seenTagSet = new Set();
     for (const tg of card.tags || []) {
+      seenTagSet.add(tg);
       const w = Number(tw[tg] || 0);
       if (Math.abs(w) > 0.01) tagSum += w;
+    }
+    if (learnedTags) {
+      for (const [tg, strength] of Object.entries(learnedTags)) {
+        const w = Number(tw[tg] || 0);
+        if (Math.abs(w) > 0.01) tagSum += w * Number(strength || 0.35) * (seenTagSet.has(tg) ? 0.45 : 0.85);
+      }
     }
     // Count per-pin vector hits for Intersection ("Schnittmenge") synergy & live pin badge!
     let ramMatchCount = 0;
@@ -1350,13 +1424,56 @@
     posMap.set(movingBaseId, { gx: targetGx, gy: targetGy });
     occMap.set(targetKey, movingBaseId);
 
-    // Semantic Neighbor Learning: discover orthogonal neighbors around the new spot!
+    // Semantic Neighbor Learning + Local Tag-Sharpening (+ optional strictly anonymous public co-location signal!)
     const neighbors = [];
+    const neighborCards = [];
     for (const [nx, ny] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const nId = occMap.get(`${targetGx + nx},${targetGy + ny}`);
       if (!nId || nId === movingBaseId) continue;
       const nCard = DATA.cards.find((c) => c.id === nId) || state.currentTiles.find((t) => t.baseId === nId);
-      if (nCard) neighbors.push(shortLabel(nCard.author || nCard.cluster || nCard.title, 18));
+      if (nCard) {
+        neighbors.push(shortLabel(nCard.author || nCard.cluster || nCard.title, 18));
+        neighborCards.push(nCard);
+      }
+    }
+    const movingCard = DATA.cards.find((c) => c.id === movingBaseId) || state.currentTiles.find((t) => t.baseId === movingBaseId);
+    const sharpenedTags = [];
+    if (movingCard && neighborCards.length) {
+      const tagFreq = {};
+      for (const nc of neighborCards) {
+        for (const rawT of nc.tags || []) {
+          const tg = String(rawT || "").toLowerCase().replace(/^#/, "").trim();
+          if (tg && !["freunde", "welt", "hype", "drama"].includes(tg)) {
+            tagFreq[tg] = (tagFreq[tg] || 0) + 1;
+          }
+        }
+      }
+      const topNbTags = Object.entries(tagFreq)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3);
+      if (topNbTags.length) {
+        state.spatialTagsByCard[movingBaseId] ||= {};
+        for (const [tg, cnt] of topNbTags) {
+          const prevW = Number(state.spatialTagsByCard[movingBaseId][tg] || 0);
+          state.spatialTagsByCard[movingBaseId][tg] = Math.min(1.0, Math.round((prevW + 0.35 * cnt) * 100) / 100);
+          sharpenedTags.push(tg);
+        }
+        persistSpatialTags();
+        // Strict Opt-In Global Co-Location Signal: ONLY between explicitly public cards, zero user identity!
+        const isPublicCard = (c) => c && c.visibility !== "e2ee" && c.visibility !== "local" && c.pool !== "freunde" && !c.isUserLocal;
+        if (state.shareSpatialTagsGlobal && isPublicCard(movingCard)) {
+          for (const nc of neighborCards) {
+            if (!isPublicCard(nc)) continue;
+            state.globalTagSignals.unshift({
+              cidA: movingCard.cid || makeCid(movingCard.id + movingCard.title),
+              cidB: nc.cid || makeCid(nc.id + nc.title),
+              inferredTags: sharpenedTags.slice(0, 3),
+              at: Date.now(),
+            });
+          }
+          persistGlobalTagSignals();
+        }
+      }
     }
 
     const nextPositions = {};
@@ -1369,7 +1486,7 @@
       };
     }
     state.placementsBySpace[sp.id] = nextPositions;
-    // Track explicitly freed slots so sliding a row open leaves a visible "Freier Platz" ready for a better card!
+    // Track explicitly freed slots as calm empty breathing space (NO comment-box spam!)
     const occupiedKeys = new Set(Object.values(nextPositions).map((p) => `${p.gx},${p.gy}`));
     const prevGaps = (state.openedGapsBySpace[sp.id] || []).filter((g) => !occupiedKeys.has(`${g.gx},${g.gy}`) && !(g.gx === 0 && g.gy === 0));
     if (originGx !== null && originGy !== null && !(originGx === 0 && originGy === 0) && !occupiedKeys.has(`${originGx},${originGy}`)) {
@@ -1377,9 +1494,15 @@
         prevGaps.unshift({ gx: originGx, gy: originGy });
       }
     }
-    state.openedGapsBySpace[sp.id] = prevGaps.slice(0, 6);
+    state.openedGapsBySpace[sp.id] = prevGaps.slice(0, 12);
     ENG.saveSpacePlacements({ spaceId: sp.id, positions: nextPositions, updatedAt: Date.now() });
-    return { ok: true, pushedCount, neighbors: neighbors.slice(0, 3), freedOrigin: originGx !== null && !occupiedKeys.has(`${originGx},${originGy}`) };
+    return {
+      ok: true,
+      pushedCount,
+      neighbors: neighbors.slice(0, 3),
+      sharpenedTags,
+      freedOrigin: originGx !== null && !occupiedKeys.has(`${originGx},${originGy}`),
+    };
   }
 
   function computeFrontierSlots(tiles) {
@@ -1412,6 +1535,7 @@
     const pins = activePins(sp);
     const pinnedIds = new Set(pins.map((p) => p.baseId));
     const comp = pins.length ? computeRamComposite(sp) : null;
+    const radPct = activeSocialRadiusPct(sp);
     const rad = activeSocialRadius(sp);
     const tw = flattenedTags(sp);
     const ramSources = new Set(comp ? comp.blendedSources : []);
@@ -1423,21 +1547,49 @@
         : []
     );
 
-    const poolCards = DATA.cards
+    const rawCandidates = DATA.cards
       .filter((c) => {
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
         if (!cardMatchesFormatFilter(c, sp)) return false;
         if (!cardMatchesSocialRadius(c, sp, tw, pinnedIds)) return false;
-        // Real user-added RSS / distilled web / archive items show cleanly on the active Space!
         if (c.isRssItem || (c.isUserLocal && c.outgoingLinks && c.outgoingLinks.length)) return true;
-        // On Pure Friends (0), 2nd Degree (1), or Open World (3), the Social Radius governs who enters across pools!
         if (rad === 0 || rad === 1 || rad === 3) return true;
+        // Between 36% and 66%, keep 1st/2nd-degree social bridge active while curated Space sources trickle in smoothly
+        if (radPct > 35 && radPct < 67 && cardSocialMeta(c).degree <= 1) return true;
         if (isWeitwinkel || (sp.sources || []).includes(c.pool) || pinnedIds.has(c.id)) return true;
         if (!comp) return false;
         if (ramSources.has(c.pool)) return true;
         return (c.tags || []).some((tg) => ramPosTags.has(tg));
       })
-      .map((c) => ({ ...c, _eval: scoreBaseCard(c, sp, isWeitwinkel) }));
+      .map((c) => ({ ...c, _eval: scoreBaseCard(c, sp, isWeitwinkel), _sm: cardSocialMeta(c) }));
+
+    // Continuous 0..100% Dry/Wet Fader Trickle: smoothly admits higher-degree cards by relevance as the fader rises!
+    let poolCards = rawCandidates;
+    if (radPct > 0 && radPct < 33) {
+      const deg0 = rawCandidates.filter((c) => c._sm.degree === 0 || pinnedIds.has(c.id));
+      const deg1 = rawCandidates.filter((c) => c._sm.degree === 1 && !pinnedIds.has(c.id)).sort((a, b) => b._eval.score - a._eval.score);
+      const keepN = Math.max(1, Math.ceil((radPct / 33) * deg1.length));
+      poolCards = [...deg0, ...deg1.slice(0, keepN)];
+    } else if (radPct > 35 && radPct < 67) {
+      const frac = (radPct - 35) / 32;
+      const spaceSources = new Set(sp.sources || []);
+      const coreKeep = rawCandidates.filter((c) => pinnedIds.has(c.id) || c.isRssItem || c.isUserLocal || (c._sm.degree <= 1 && spaceSources.has(c.pool)));
+      const socialBridge = rawCandidates
+        .filter((c) => c._sm.degree <= 1 && !coreKeep.includes(c))
+        .sort((a, b) => b._eval.score - a._eval.score);
+      const deg2 = rawCandidates
+        .filter((c) => c._sm.degree === 2 && !coreKeep.includes(c))
+        .sort((a, b) => b._eval.score - a._eval.score);
+      const keepSocial = Math.round((1 - frac) * socialBridge.length);
+      const keepDeg2 = Math.max(1, Math.ceil(frac * deg2.length));
+      poolCards = [...coreKeep, ...socialBridge.slice(0, keepSocial), ...deg2.slice(0, keepDeg2)];
+    } else if (radPct > 72 && radPct < 100) {
+      const inner = rawCandidates.filter((c) => c._sm.degree <= 2 && ((sp.sources || []).includes(c.pool) || pinnedIds.has(c.id) || c.isRssItem || c.isUserLocal));
+      const outer = rawCandidates.filter((c) => !inner.includes(c)).sort((a, b) => b._eval.score - a._eval.score);
+      const frac = (radPct - 72) / 28;
+      const keepN = Math.max(1, Math.ceil(frac * outer.length));
+      poolCards = [...inner, ...outer.slice(0, keepN)];
+    }
 
     let ordered = [];
     if (pins.length > 0) {
@@ -1491,17 +1643,8 @@
       }
     }
     const spiralPool = spiralCoords(ordered.length + used.size + 18).slice(1);
-    // Reserve subtle breathing "Zahnlücken" (plus any user-opened free slots!)
+    // Keep Floor 0 serene while sorting: ONLY explicitly freed slots render as whisper-quiet empty drop targets (NO comment-box spam!)
     const toothGapCoords = [...openedGapCoords];
-    if (!isWeitwinkel && ordered.length >= 3) {
-      for (const idx of [2, 6]) {
-        const candidate = spiralPool[idx];
-        if (candidate && !used.has(`${candidate.gx},${candidate.gy}`)) {
-          used.add(`${candidate.gx},${candidate.gy}`);
-          toothGapCoords.push({ gx: candidate.gx, gy: candidate.gy, isOpenedGap: false });
-        }
-      }
-    }
 
     let spIdx = 0;
     for (const base of ordered) {
@@ -6727,15 +6870,22 @@
               </div>
             </article>`;
           }
+          if (t.isOpenedGap) {
+            // Serene, quiet empty drop space — zero comment-box clutter while sorting!
+            return `
+            <div class="tile is-tooth-gap is-opened-gap is-quiet-empty-slot ${t.isParted ? "is-parted" : ""}" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-base-id="${esc(t.baseId)}" data-tooth-key="${esc(t.gapKey)}" title="Freier Platz — ziehe eine Karte hier rein">
+              <span class="empty-slot-hint mono sm">+ Freier Platz</span>
+            </div>`;
+          }
           return `
-          <article class="tile is-tooth-gap ${t.isOpenedGap ? "is-opened-gap" : ""} ${t.isParted ? "is-parted" : ""}" style="--card-col:${esc(t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-tooth-key="${esc(t.gapKey)}">
+          <article class="tile is-tooth-gap ${t.isParted ? "is-parted" : ""}" style="--card-col:${esc(t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-tooth-key="${esc(t.gapKey)}">
             <div class="tg-kicker">
-              <span>${t.isOpenedGap ? "Freier Platz · freigeschoben" : `Antwort-Platz · zu ${esc(shortLabel(t.anchorCard.author, 18))}`}</span>
-              <span>${t.isOpenedGap ? "Drop-Zone" : "Antwort = Post"}</span>
+              <span>Antwort-Platz · zu ${esc(shortLabel(t.anchorCard.author, 18))}</span>
+              <span>Antwort = Post</span>
             </div>
-            <div class="tg-quote">${t.isOpenedGap ? "Ziehe jetzt einfach eine besser passende Karte über <strong>⋮⋮ Schieben</strong> hier rein — oder schreib direkt etwas Neues in diese Lücke." : `„${esc(shortLabel(t.passage, 130))}“`}</div>
+            <div class="tg-quote">„${esc(shortLabel(t.passage, 130))}“</div>
             <div class="t-foot" style="border-top:none;padding-top:0;">
-              <span class="mono sm muted">${t.isOpenedGap ? "Karte hier ablegen" : "Platz für deine Perspektive"}</span>
+              <span class="mono sm muted">Platz für deine Perspektive</span>
               <div class="t-actions">
                 <button type="button" class="t-open-btn" data-tg-forge="${esc(t.gapKey)}" title="Antwort direkt in der Forge gestalten">Forge</button>
                 <button type="button" class="btn primary sm" data-tg-open="${esc(t.gapKey)}">+ Antworten</button>
@@ -6812,9 +6962,14 @@
         const repostHtml = repostAuthor
           ? `<div class="t-repost-bar">Quelle schon gesehen (${esc(repostAuthor)})</div>`
           : "";
+        const learnedTagKeys = Object.keys((state.spatialTagsByCard && state.spatialTagsByCard[t.baseId]) || {}).slice(0, 3);
         const labyrinthHtml =
-          t.spatialNeighbors && t.spatialNeighbors.length
-            ? `<div class="t-labyrinth-bar">Platziert neben: ${esc(t.spatialNeighbors.join(" · "))}</div>`
+          (t.spatialNeighbors && t.spatialNeighbors.length) || learnedTagKeys.length
+            ? `<div class="t-labyrinth-bar">${
+                learnedTagKeys.length
+                  ? `Geschärft: ${learnedTagKeys.map((k) => `#${esc(k)}`).join(" · ")}`
+                  : `Neben: ${esc(t.spatialNeighbors.join(" · "))}`
+              }</div>`
             : "";
         const forkHtml = t.forkedFrom
           ? `<div class="t-fork-bar" title="Original bleibt unverändert — Reinzoomen öffnet das Original">Fork von: ${esc(shortLabel(t.forkedFrom.author, 22))} · Original beim Reinzoomen</div>`
@@ -7597,6 +7752,61 @@
     if (autoSpring) scheduleZoomSpringBack();
   }
 
+  // ==================== BOARD UNDO / REDO STACK (CTRL+Z / CTRL+SHIFT+Z) ====================
+  function captureBoardSnapshot(label) {
+    const sp = activeSpace();
+    return {
+      label,
+      spaceId: sp.id,
+      placements: JSON.parse(JSON.stringify(state.placementsBySpace[sp.id] || {})),
+      openedGaps: JSON.parse(JSON.stringify(state.openedGapsBySpace[sp.id] || [])),
+      spatialTags: JSON.parse(JSON.stringify(state.spatialTagsByCard || {})),
+      pins: JSON.parse(JSON.stringify(state.pinsBySpace[sp.id] || [])),
+      socialRadiusPct: activeSocialRadiusPct(sp),
+    };
+  }
+  function pushBoardUndo(label) {
+    state.undoStack.push(captureBoardSnapshot(label));
+    if (state.undoStack.length > 40) state.undoStack.shift();
+    state.redoStack = [];
+  }
+  function applyBoardSnapshot(snap) {
+    if (!snap) return;
+    const sp = state.spaces.find((s) => s.id === snap.spaceId) || activeSpace();
+    state.activeSpaceId = sp.id;
+    state.placementsBySpace[sp.id] = JSON.parse(JSON.stringify(snap.placements || {}));
+    state.openedGapsBySpace[sp.id] = JSON.parse(JSON.stringify(snap.openedGaps || []));
+    state.spatialTagsByCard = JSON.parse(JSON.stringify(snap.spatialTags || {}));
+    state.pinsBySpace[sp.id] = JSON.parse(JSON.stringify(snap.pins || []));
+    sp.socialRadiusPct = snap.socialRadiusPct;
+    sp.socialRadius = snap.socialRadiusPct;
+    persistSpatialTags();
+    ENG.saveSpacePlacements({ spaceId: sp.id, positions: state.placementsBySpace[sp.id], updatedAt: Date.now() });
+    renderPinRail();
+    if (state.ramMixerOpen) renderRamMixerPopover();
+    renderGrid(null, { animateLabyrinth: true });
+  }
+  function performBoardUndo() {
+    if (!state.undoStack.length) {
+      toast("Nichts zum Rückgängigmachen");
+      return;
+    }
+    const prev = state.undoStack.pop();
+    state.redoStack.push(captureBoardSnapshot(prev.label));
+    applyBoardSnapshot(prev);
+    toast(`Rückgängig: ${prev.label}`);
+  }
+  function performBoardRedo() {
+    if (!state.redoStack.length) {
+      toast("Nichts zum Wiederherstellen");
+      return;
+    }
+    const next = state.redoStack.pop();
+    state.undoStack.push(captureBoardSnapshot(next.label));
+    applyBoardSnapshot(next);
+    toast(`Wiederhergestellt: ${next.label}`);
+  }
+
   // ==================== MAGNETIC CARD-TO-CARD SNAP & DIRECTIONAL FLICK NAVIGATION ====================
   function snapCameraToNearestCard() {
     if (state.unfoldedCard || state.inlineForgeOpen || state.labyrinthDrag || !state.currentTiles.length) return null;
@@ -7965,13 +8175,15 @@
       $("#labyrinth-ghost").classList.add("hidden");
       clearPushPreviewStyles();
       $$("#grid-tiles .tile").forEach((el) => el.classList.remove("is-labyrinth-dragging"));
+      pushBoardUndo("Verschoben");
       const res = applyLabyrinthMove(activeSpace(), ld.baseId, ld.targetGx, ld.targetGy, ld.originGx, ld.originGy);
+      if (!res.ok) state.undoStack.pop();
       renderGrid(null, { animateLabyrinth: true });
       if (res.ok) {
         const nb = res.neighbors && res.neighbors.length ? ` · neben ${res.neighbors.join(" & ")}` : "";
         const ps = res.pushedCount ? ` · ${res.pushedCount} Karte${res.pushedCount > 1 ? "n" : ""} weitergeschoben` : "";
-        const freed = res.freedOrigin ? " · neuer freier Platz offen!" : "";
-        toast(`Verschoben${ps}${nb}${freed}`);
+        const tg = res.sharpenedTags && res.sharpenedTags.length ? ` · geschärft: ${res.sharpenedTags.map((x) => `#${x}`).join(" ")}` : "";
+        toast(`Verschoben${ps}${nb}${tg}`);
       } else if (res.reason === "pinned") {
         toast("Gepinnte Karte bleibt fest — schiebe in eine Lücke daneben!");
       }
@@ -8506,19 +8718,23 @@
     }
   });
 
-  function setSocialRadius(level) {
+  function setSocialRadius(rawVal, recordUndo = false) {
     const sp = activeSpace();
-    const next = clamp(Math.round(Number(level)), 0, 3);
-    if (activeSocialRadius(sp) === next) return;
-    sp.socialRadius = next;
-    const def = SOCIAL_RADIUS_DEFS[next];
+    const num = Number(rawVal);
+    const nextPct = clamp(Math.round(num), 0, 100);
+    if (activeSocialRadiusPct(sp) === nextPct) return;
+    if (recordUndo) pushBoardUndo("Sozialer Radius");
+    sp.socialRadiusPct = nextPct;
+    sp.socialRadius = nextPct;
+    const def = SOCIAL_RADIUS_DEFS[activeSocialRadius(sp)];
     renderGrid();
-    toast(`Sozialer Radius: ${def.label} — ${def.desc}`);
+    if (recordUndo) toast(`Sozialer Radius: ${nextPct === 0 ? "Nur Freunde (0 %)" : `${def.label} (${nextPct} %)`}`);
   }
-  $("#social-radius-slider")?.addEventListener("input", (e) => setSocialRadius(e.target.value));
+  $("#social-radius-slider")?.addEventListener("pointerdown", () => pushBoardUndo("Sozialer Radius"));
+  $("#social-radius-slider")?.addEventListener("input", (e) => setSocialRadius(e.target.value, false));
   $("#social-radius-bar")?.addEventListener("click", (e) => {
     const tk = e.target.closest("[data-sr]");
-    if (tk) setSocialRadius(tk.dataset.sr);
+    if (tk) setSocialRadius(tk.dataset.sr, true);
   });
 
   $("#btn-floor-up").addEventListener("click", () => animateZoomOut());
@@ -9093,12 +9309,13 @@
         if (state.drawerOpen) renderRecipeDrawer();
         toast("Alle Formate wieder sichtbar");
       } else if (act === "reset-board") {
+        pushBoardUndo("Brett zurückgesetzt");
         const sp = activeSpace();
         delete state.placementsBySpace[sp.id];
         delete state.openedGapsBySpace[sp.id];
         ENG.deleteSpacePlacements(sp.id);
         renderGrid(null, { animateLabyrinth: true });
-        toast("Brett auf Space-Rezept zurückgesetzt");
+        toast("Brett auf Space-Rezept zurückgesetzt (Strg+Z macht’s rückgängig)");
       } else if (act === "last") {
         const last = Object.values(state.seenByCid).sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0))[0];
         if (last) flyToSavedOrTrailItem(last.baseId, last.spaceId);
@@ -12389,6 +12606,17 @@
       return;
     }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      if (e.shiftKey) performBoardRedo();
+      else performBoardUndo();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+      e.preventDefault();
+      performBoardRedo();
+      return;
+    }
     if (e.key === "ArrowRight" || e.key === "d") { e.preventDefault(); stepCameraInDirection(1, 0); }
     else if (e.key === "ArrowLeft" || e.key === "a") { e.preventDefault(); stepCameraInDirection(-1, 0); }
     else if (e.key === "ArrowDown" || e.key === "s") { e.preventDefault(); stepCameraInDirection(0, 1); }
@@ -12449,6 +12677,15 @@
     }
     const demoCb = $("#toggle-hide-demos");
     if (demoCb) demoCb.checked = !!state.hideDemoCards;
+    const spShareCb = $("#toggle-share-spatial-tags");
+    if (spShareCb) spShareCb.checked = !!state.shareSpatialTagsGlobal;
+    const spSigLbl = $("#src-spatial-sig-lbl");
+    if (spSigLbl) {
+      const cnt = (state.globalTagSignals || []).length;
+      spSigLbl.textContent = state.shareSpatialTagsGlobal
+        ? `(aktiv · ${cnt} anonyme Signale)`
+        : "(Opt-in · nur öffentlich)";
+    }
 
     const listEl = $("#src-rss-list");
     if (!listEl) return;
@@ -12636,6 +12873,8 @@
       spaces: state.spaces,
       rssSubs: state.rssSubs,
       hideDemoCards: state.hideDemoCards,
+      spatialTagsByCard: state.spatialTagsByCard,
+      shareSpatialTagsGlobal: state.shareSpatialTagsGlobal,
       linkRepairsByCard: state.linkRepairsByCard,
       recipeSnapshots: state.recipeSnapshots,
       feedPresets: state.feedPresets,
@@ -12666,6 +12905,14 @@
       if (typeof obj.hideDemoCards === "boolean") {
         state.hideDemoCards = obj.hideDemoCards;
         persistHideDemos();
+      }
+      if (obj.spatialTagsByCard && typeof obj.spatialTagsByCard === "object") {
+        state.spatialTagsByCard = { ...state.spatialTagsByCard, ...obj.spatialTagsByCard };
+        persistSpatialTags();
+      }
+      if (typeof obj.shareSpatialTagsGlobal === "boolean") {
+        state.shareSpatialTagsGlobal = obj.shareSpatialTagsGlobal;
+        persistShareSpatialGlobal();
       }
       if (obj.linkRepairsByCard && typeof obj.linkRepairsByCard === "object") {
         state.linkRepairsByCard = { ...state.linkRepairsByCard, ...obj.linkRepairsByCard };
@@ -12754,6 +13001,16 @@
     persistHideDemos();
     renderGrid();
     toast(state.hideDemoCards ? "Demo-Karten ausgeblendet — nur deine echten Quellen & Karten!" : "Demo-Karten wieder eingeblendet");
+  });
+  $("#toggle-share-spatial-tags")?.addEventListener("change", (e) => {
+    state.shareSpatialTagsGlobal = !!e.target.checked;
+    persistShareSpatialGlobal();
+    renderSourcesDrawer();
+    toast(
+      state.shareSpatialTagsGlobal
+        ? "Anonyme Nachbarschafts-Tag-Signale für öffentliche Karten aktiviert (E2EE/Lokal bleibt privat)"
+        : "Räumliches Tag-Schärfen wieder rein lokal"
+    );
   });
   $("#btn-src-backup")?.addEventListener("click", exportFullBackupJson);
   $("#src-restore-file")?.addEventListener("change", (e) => {
