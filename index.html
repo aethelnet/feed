@@ -123,7 +123,7 @@
       </span>
     </div>
     <div class="hud-pill hud-hint">
-      Halten + Ziehen = Reihe schieben · Doppelklick / Scroll = Tiefe · Strg+Z = Zurück
+      Halten + Ziehen = schieben · / = Suche · N = Neue Karte · Strg+Z = Zurück
     </div>
     <button type="button" class="hud-pill hud-trace-btn" id="btn-trace-drawer" title="Deine Diskussionen, Interaktionen &amp; gelesene Spur — ganz ohne Benachrichtigungs-Druck">
       <span>Deine Spur</span>
@@ -176,9 +176,12 @@
     </div>
 
     <div class="rd-section">
-      <div class="rd-row-between" style="margin-bottom:6px;">
+      <div class="rd-row-between" style="margin-bottom:6px;gap:6px;">
         <span class="rd-lbl">Echte RSS / Atom-Feeds</span>
-        <button type="button" class="btn ghost sm" id="btn-src-rss-refresh-all" title="Alle abonnierten Feeds neu laden">Alle laden ↻</button>
+        <div style="display:flex;gap:4px;align-items:center;">
+          <label class="btn ghost sm" style="cursor:pointer;" title="OPML-Abo-Liste (.opml / .xml) aus anderem RSS-Reader importieren">OPML ↑<input type="file" accept=".opml,.xml,text/xml,application/xml" id="src-opml-file" style="display:none;" /></label>
+          <button type="button" class="btn ghost sm" id="btn-src-rss-refresh-all" title="Alle aktiven Feeds neu laden">Alle laden ↻</button>
+        </div>
       </div>
       <div class="rmp-collab-row" style="margin-bottom:8px;">
         <input type="url" id="src-rss-url" placeholder="Blog-URL, RSS/Atom-Link oder YouTube-Feed…" />
@@ -200,6 +203,16 @@
           </div>
         </div>
       </details>
+    </div>
+
+    <div class="rd-section">
+      <div class="rd-row-between" style="gap:8px;">
+        <div style="min-width:0;">
+          <span class="rd-lbl">Internet Archive</span>
+          <div class="mono sm muted" id="src-archive-summary">Bücher, Magazine &amp; Audio direkt von archive.org</div>
+        </div>
+        <button type="button" class="btn sm" id="btn-src-open-archive" title="Echte Bücher, Magazine &amp; Audio-Sets von archive.org ins Archiv-Regal ernten">Archiv ernten</button>
+      </div>
     </div>
 
     <div class="rd-section" style="border-bottom:none;">
@@ -629,7 +642,84 @@
 
   <!-- Unified Single Text-Selection Action inside Reader: Quote/Embed into a Card! -->
   <div id="sel-popover" class="sel-popover hidden" role="toolbar" aria-label="Markierte Textstelle">
-    <button type="button" class="sp-btn is-primary" data-sel-act="embed" title="Diese Stelle als Zitat-Embed in eine neue Karte übernehmen">Zitieren / Einbetten</button>
+    <button type="button" class="sp-btn is-primary" data-sel-act="embed" title="Diese Stelle als Zitat-Embed in den Fokus-Modus übernehmen">Zitieren / Einbetten</button>
+  </div>
+
+  <!-- Calm Quick-Search Palette ('/' or Ctrl+K) -->
+  <div id="quick-search-overlay" class="qs-overlay hidden" role="dialog" aria-modal="true" aria-label="Schnellsuche">
+    <div class="qs-card">
+      <div class="qs-head">
+        <input type="search" id="qs-input" class="qs-input" placeholder="Artikel, Autoren, #Tags oder Räume suchen…" autocomplete="off" spellcheck="false" />
+        <span class="mono sm muted qs-kbd">Esc</span>
+      </div>
+      <div id="qs-results" class="qs-results" role="listbox"></div>
+      <div class="qs-foot mono sm muted">
+        <span>↑↓ wählen · Enter springen</span>
+        <span id="qs-count"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Serene Blank-Page Focus Mode Editor & Snippet Assembler -->
+  <div id="focus-editor-overlay" class="focus-overlay hidden" role="dialog" aria-modal="true" aria-label="Fokus-Modus — Neue Karte">
+    <div class="focus-shell">
+      <header class="focus-bar">
+        <div class="focus-bar-left">
+          <span class="mono sm focus-kicker">Fokus-Modus</span>
+          <span class="mono sm muted" id="fe-status">Entwurf</span>
+          <button type="button" class="btn ghost sm hidden" id="btn-fe-new" title="Aktuellen Entwurf leeren und mit frischem Blatt starten">Frisches Blatt</button>
+        </div>
+        <div class="focus-bar-right">
+          <button type="button" class="btn ghost sm" id="btn-fe-style" title="Karten-Stil (Papier, Schrift, Akzent) ein-/ausblenden">Stil</button>
+          <select id="fe-target-space" class="fe-space-select" aria-label="Ziel-Raum oder Sammlung" title="In welchen Raum / welche Sammlung ablegen?"></select>
+          <button type="button" class="btn primary sm" id="btn-fe-publish" title="Fertige Karte ins Brett legen (Strg+Enter)">Ablegen</button>
+          <button type="button" class="btn ghost icon" id="btn-fe-close" title="Schließen (Entwurf bleibt zum Weitersammeln erhalten)">×</button>
+        </div>
+      </header>
+
+      <div id="fe-style-strip" class="focus-style-strip hidden">
+        <div class="fe-swatches" id="fe-paper-swatches" role="group" aria-label="Papierfarbe">
+          <button type="button" class="fe-swatch" data-fe-paper="#fbf8f1" data-fe-ink="#1b221f" title="Papier" style="background:#fbf8f1;color:#1b221f;">Aa</button>
+          <button type="button" class="fe-swatch" data-fe-paper="#f3ead8" data-fe-ink="#241c15" title="Warm" style="background:#f3ead8;color:#241c15;">Aa</button>
+          <button type="button" class="fe-swatch" data-fe-paper="#1a1f1d" data-fe-ink="#f2efe8" title="Nacht" style="background:#1a1f1d;color:#f2efe8;">Aa</button>
+          <button type="button" class="fe-swatch" data-fe-paper="#18212b" data-fe-ink="#ebf2f7" title="Schiefer" style="background:#18212b;color:#ebf2f7;">Aa</button>
+          <button type="button" class="fe-swatch" data-fe-paper="#eaf1ec" data-fe-ink="#162921" title="Salbei" style="background:#eaf1ec;color:#162921;">Aa</button>
+        </div>
+        <div class="seg-switch" id="fe-font-switch" role="group" aria-label="Schrift">
+          <button type="button" class="seg-btn active" data-fe-font="modern">Sans</button>
+          <button type="button" class="seg-btn" data-fe-font="editorial">Serif</button>
+          <button type="button" class="seg-btn" data-fe-font="mono">Mono</button>
+        </div>
+        <label class="fe-accent-pick" title="Akzentfarbe">
+          <span class="mono sm muted">Akzent</span>
+          <input type="color" id="fe-accent" value="#368470" />
+        </label>
+      </div>
+
+      <div class="focus-canvas-scroll">
+        <div id="fe-paper" class="focus-paper">
+          <input type="text" id="fe-title" class="fe-title" placeholder="Titel (optional)…" autocomplete="off" />
+          <textarea id="fe-body" class="fe-body" rows="6" placeholder="Schreib einfach los — oder markiere Stellen in echten Artikeln, um sie hier zusammenzufügen…"></textarea>
+
+          <div class="fe-snippets-section">
+            <div class="fe-snippets-head">
+              <span class="mono sm muted" id="fe-snippets-label">Eingebettete Schnipsel (0)</span>
+              <button type="button" class="cf-link" id="btn-fe-pick-card">+ Karte vom Brett einbetten</button>
+            </div>
+            <div id="fe-card-picker" class="fe-card-picker hidden">
+              <input type="search" id="fe-picker-inp" class="cm-input" placeholder="Artikel oder Karte zum Einbetten filtern…" autocomplete="off" />
+              <div id="fe-picker-list" class="fe-picker-list"></div>
+            </div>
+            <div id="fe-snippets-list" class="fe-snippets-list"></div>
+          </div>
+
+          <div class="fe-foot">
+            <input type="text" id="fe-tags" class="fe-tags-inp" placeholder="#tags (optional, kommagetrennt)…" autocomplete="off" />
+            <span class="mono sm muted fe-draft-hint">Schließen behält Entwurf zum Weitersammeln</span>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>

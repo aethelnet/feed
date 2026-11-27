@@ -723,6 +723,13 @@
     traceDrawerOpen: false,
     sourcesDrawerOpen: false,
     spacesDrawerOpen: false,
+    quickSearchOpen: false,
+    quickSearchQuery: "",
+    quickSearchIdx: 0,
+    focusEditorOpen: false,
+    focusStyleOpen: false,
+    focusPickerOpen: false,
+    focusTargetSpaceId: null,
     cardSpacePickerUid: null,
     localCompanionOnline: false,
     liveBootLoading: false,
@@ -1806,6 +1813,13 @@
       .slice(0, 14);
   }
 
+  function isCardFromMutedFeed(card) {
+    if (!card || !card.isRssItem) return false;
+    return (state.rssSubs || []).some(
+      (s) => s && s.muted && ((card.rssFeedUrl && s.url === card.rssFeedUrl) || (s.title && card.cluster === s.title))
+    );
+  }
+
   function buildSurfaceTiles(sp, isWeitwinkel) {
     const pins = activePins(sp);
     const pinnedIds = new Set(pins.map((p) => p.baseId));
@@ -1832,6 +1846,7 @@
         }
         if (curatedSet.has(c.id)) return true;
         if (sp.liveOnly && !isWeitwinkel && isBuiltInDemoCard(c) && !pinnedIds.has(c.id)) return false;
+        if (isCardFromMutedFeed(c) && !pinnedIds.has(c.id)) return false;
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
         if (!cardMatchesFormatFilter(c, sp)) return false;
         if (!cardMatchesSocialRadius(c, sp, tw, pinnedIds)) return false;
@@ -2543,7 +2558,7 @@
     const deepTw = flattenedTags(sp);
     const seedSalt = String(anchor.baseId || anchor.title || "").length + depthLevel * 7;
     const candidates = DATA.cards
-      .filter((c) => (!state.hideDemoCards || !isBuiltInDemoCard(c)) && c.id !== anchor.baseId && c.id !== base.id && !visitedInStack.has(c.id) && cardMatchesSocialRadius(c, sp, deepTw))
+      .filter((c) => (!state.hideDemoCards || !isBuiltInDemoCard(c)) && !isCardFromMutedFeed(c) && c.id !== anchor.baseId && c.id !== base.id && !visitedInStack.has(c.id) && cardMatchesSocialRadius(c, sp, deepTw))
       .map((c, ci) => {
         const shared = (c.tags || []).filter((t) => anchorTags.has(t)).length;
         const sameCl = c.cluster === anchor.cluster;
@@ -5290,32 +5305,7 @@
   }
 
   function openInBoardForge(focusTitle = false, opts = {}) {
-    if (focusTitle) ensureWorkingForgeDraft();
-    else ensureForgeDocs();
-    closeAllSideDrawers();
-    if (state.modal) closeCardModal();
-    if (!opts.keepUnfolded) {
-      state.unfoldedCard = null;
-    }
-    hideSelectionPopover();
-    state.floorZ = 0;
-    state.diveStack = [];
-    state.inlineForgeOpen = true;
-    renderGrid(null, { animateLabyrinth: true });
-    if (state.unfoldedCard) {
-      const dock = forgeDockLayout(state.unfoldedCard.dockSide || "right");
-      state.target.x = dock.camX;
-      state.target.y = dock.camY;
-    } else {
-      state.target.x = 0;
-      state.target.y = 0;
-    }
-    state.targetZoom = 1.0;
-    state.vel.x = state.vel.y = 0;
-    if (focusTitle) {
-      const ti = $("#if-title-inp");
-      if (ti) ti.focus();
-    }
+    openFocusEditor(focusTitle, opts);
   }
 
   function closeInBoardForge(animate = true) {
@@ -7488,9 +7478,11 @@
             </div>
             ${blueprintHtml}
             <div class="clearing-foot-links">
-              <button type="button" class="cf-link" data-clearing-act="inline-forge" title="Leere Karte schreiben &amp; gestalten">+ Neue Karte</button>
+              <button type="button" class="cf-link" data-clearing-act="inline-forge" title="Ruhige Blank-Page-Karte schreiben (Taste N)">+ Neue Karte</button>
               <span aria-hidden="true">·</span>
-              <button type="button" class="cf-link" data-clearing-act="sources" title="Echte RSS/Atom-Feeds &amp; Web-Links">Quellen</button>
+              <button type="button" class="cf-link" data-clearing-act="search" title="Artikel, Autoren, Tags &amp; Räume durchsuchen (Taste / oder Strg+K)">Suchen</button>
+              <span aria-hidden="true">·</span>
+              <button type="button" class="cf-link" data-clearing-act="sources" title="Echte RSS/Atom-Feeds, OPML &amp; archive.org">Quellen</button>
               ${formatFilterSummary(sp) ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="clear-fmt">Alle Formate</button>` : ""}
               ${hasCustomBoard ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="reset-board" title="Verschiebungen zurücksetzen">Reset</button>` : ""}
             </div>
@@ -10203,6 +10195,7 @@
         renderGrid();
         toast("Pins gelöst");
       } else if (act === "sources") setSourcesDrawerOpen(true);
+      else if (act === "search") openQuickSearch();
       else if (act === "gallery") setGalleryDrawerOpen(true, "saved");
       else if (act === "archive") setArchiveDrawerOpen(true);
       else if (act === "kiosk") startKiosk("space");
@@ -11259,11 +11252,7 @@
     refreshActiveReader();
     if (state.traceDrawerOpen) renderTraceDrawer();
     const n = activeForgeStagedCount();
-    toast(
-      state.inlineForgeOpen || state.galleryDrawerOpen
-        ? `Clip direkt in offene Forge übernommen (${n})!`
-        : `Als Clip in Forge-Entwurf gelegt (${n}) — oben „Forge“ öffnen`
-    );
+    toast(`Stelle in Fokus-Entwurf übernommen (${n})`);
   }
 
   function closeUnfoldedCard(animate = true) {
@@ -13485,6 +13474,20 @@
   });
 
   document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (state.quickSearchOpen) closeQuickSearch();
+      else openQuickSearch();
+      return;
+    }
+    if (e.key === "Escape" && state.quickSearchOpen) {
+      closeQuickSearch();
+      return;
+    }
+    if (e.key === "Escape" && state.focusEditorOpen) {
+      closeFocusEditor();
+      return;
+    }
     if (e.key === "Escape" && state.placingCard) {
       setPlacingCardMode(null);
       renderGrid();
@@ -13512,6 +13515,16 @@
       return;
     }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      openQuickSearch();
+      return;
+    }
+    if (e.key.toLowerCase() === "n" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
+      e.preventDefault();
+      openFocusEditor(true);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
       if (e.shiftKey) performBoardRedo();
@@ -13624,6 +13637,11 @@
       pill.textContent = state.localCompanionOnline ? "Lokal-Server aktiv" : "Offline-PWA (XML)";
       pill.classList.toggle("is-online", state.localCompanionOnline);
     }
+    const archSum = $("#src-archive-summary");
+    if (archSum) {
+      const archCount = (DATA.cards || []).filter((c) => c.isArchiveHarvest).length;
+      archSum.textContent = `${archCount} Werk${archCount === 1 ? "" : "e"} im Archiv-Regal · archive.org`;
+    }
     const demoCb = $("#toggle-hide-demos");
     if (demoCb) demoCb.checked = !!state.hideDemoCards;
     const spShareCb = $("#toggle-share-spatial-tags");
@@ -13639,24 +13657,72 @@
     const listEl = $("#src-rss-list");
     if (!listEl) return;
     if (!state.rssSubs.length) {
-      listEl.innerHTML = `<div class="cd-empty" style="padding:10px;">Noch keine eigenen Feeds abonniert — füge oben eine Blog-URL oder RSS/Atom-URL ein.</div>`;
+      listEl.innerHTML = `<div class="cd-empty" style="padding:10px;">Noch keine eigenen Feeds abonniert — füge oben eine URL ein oder importiere eine OPML-Datei.</div>`;
       return;
     }
     listEl.innerHTML = state.rssSubs
-      .map(
-        (sub, idx) => `
-      <div class="src-sub-row">
+      .map((sub, idx) => {
+        const liveCnt = (DATA.cards || []).filter(
+          (c) => c.isRssItem && ((c.rssFeedUrl && c.rssFeedUrl === sub.url) || (sub.title && c.cluster === sub.title))
+        ).length;
+        const shownCnt = liveCnt || Number(sub.count || 0);
+        let host = sub.url;
+        try { host = new URL(sub.url).hostname.replace(/^www\./, ""); } catch {}
+        return `
+      <div class="src-sub-row ${sub.muted ? "is-muted" : ""}">
         <div style="min-width:0;">
-          <div style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sub.title || sub.url)}</div>
-          <div class="mono sm muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sub.url)}${sub.count ? ` · ${sub.count} Karten` : ""}</div>
+          <div style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sub.title || host)}${sub.muted ? ` <span class="mono sm muted">(pausiert)</span>` : ""}</div>
+          <div class="mono sm muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(host)}${shownCnt ? ` · ${shownCnt} Karten` : ""}</div>
         </div>
         <div style="display:flex;gap:4px;flex-shrink:0;">
+          <button type="button" class="btn ghost sm" data-src-mute-idx="${idx}" title="${sub.muted ? "Feed wieder einblenden" : "Feed vorübergehend pausieren / stummschalten"}">${sub.muted ? "Aktiv" : "Pause"}</button>
           <button type="button" class="btn ghost sm" data-src-refresh-idx="${idx}" title="Diesen Feed aktualisieren">↻</button>
-          <button type="button" class="btn ghost sm danger-txt" data-src-del-idx="${idx}" title="Abo entfernen">×</button>
+          <button type="button" class="btn ghost sm danger-txt" data-src-del-idx="${idx}" title="Abo &amp; ungespeicherte Feed-Karten entfernen">×</button>
         </div>
-      </div>`
-      )
+      </div>`;
+      })
       .join("");
+  }
+
+  async function importOpmlFile(file) {
+    try {
+      const txt = await file.text();
+      const doc = new DOMParser().parseFromString(txt, "application/xml");
+      if (doc.querySelector("parsererror")) {
+        throw new Error("Ungültige OPML/XML-Datei");
+      }
+      const outlines = Array.from(doc.querySelectorAll("outline[xmlUrl], outline[xmlurl]"));
+      const discovered = [];
+      const seen = new Set(state.rssSubs.map((s) => s.url));
+      for (const el of outlines) {
+        const url = (el.getAttribute("xmlUrl") || el.getAttribute("xmlurl") || "").trim();
+        if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+        seen.add(url);
+        const title = (el.getAttribute("title") || el.getAttribute("text") || url).trim().slice(0, 48);
+        discovered.push({ url, title });
+      }
+      if (!discovered.length) {
+        toast("Keine neuen Feed-URLs in dieser OPML-Datei gefunden");
+        return;
+      }
+      for (const f of discovered) {
+        state.rssSubs.push({ url: f.url, title: f.title, count: 0, lastFetchedAt: 0 });
+      }
+      persistRssSubs();
+      renderSourcesDrawer();
+      toast(`OPML: ${discovered.length} Feed${discovered.length === 1 ? "" : "s"} hinzugefügt — lade erste Quellen…`);
+      if (state.localCompanionOnline) {
+        let fetched = 0;
+        const batch = discovered.slice(0, 6);
+        const res = await Promise.allSettled(batch.map((f) => fetchAndStoreRssFeed(f.url, true, 6)));
+        for (const r of res) if (r.status === "fulfilled") fetched += Number(r.value || 0);
+        renderSourcesDrawer();
+        renderGrid();
+        toast(`OPML importiert: ${discovered.length} Feeds (${fetched} Karten geladen)`);
+      }
+    } catch (err) {
+      toast(`OPML-Import fehlgeschlagen: ${err.message || err}`);
+    }
   }
 
   async function upsertPersistedCard(card, focusOnGrid = false) {
@@ -13904,21 +13970,40 @@
     if (e.key === "Enter") { e.preventDefault(); $("#btn-src-rss-add")?.click(); }
   });
   $("#btn-src-rss-refresh-all")?.addEventListener("click", async () => {
-    if (!state.rssSubs.length) { toast("Keine abonnierten Feeds vorhanden"); return; }
+    const activeSubs = state.rssSubs.filter((s) => !s.muted);
+    if (!activeSubs.length) { toast("Keine aktiven abonnierten Feeds vorhanden"); return; }
     let total = 0;
-    for (const sub of state.rssSubs) {
-      try { total += await fetchAndStoreRssFeed(sub.url, true); } catch {}
+    for (const sub of activeSubs) {
+      try { total += await fetchAndStoreRssFeed(sub.url, true, 8); } catch {}
     }
-    toast(`${state.rssSubs.length} Feed(s) aktualisiert (${total} Karten)`);
+    toast(`${activeSubs.length} Feed(s) aktualisiert (${total} Karten)`);
+  });
+  $("#btn-src-open-archive")?.addEventListener("click", () => setArchiveDrawerOpen(true));
+  $("#src-opml-file")?.addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) importOpmlFile(f);
+    e.target.value = "";
   });
   $("#sources-drawer")?.addEventListener("click", async (e) => {
     const qSub = e.target.closest("[data-src-quick-sub]");
     if (qSub) {
       try {
-        const n = await fetchAndStoreRssFeed(qSub.dataset.srcQuickSub, true);
-        toast(`Entdeckten RSS-Feed abonniert (${n} Karten)!`);
+        const n = await fetchAndStoreRssFeed(qSub.dataset.srcQuickSub, true, 8);
+        toast(`Feed abonniert (${n} Karten)!`);
       } catch (err) {
         toast(`Feed-Abruf fehlgeschlagen: ${err.message || err}`);
+      }
+      return;
+    }
+    const muteBtn = e.target.closest("[data-src-mute-idx]");
+    if (muteBtn) {
+      const sub = state.rssSubs[Number(muteBtn.dataset.srcMuteIdx)];
+      if (sub) {
+        sub.muted = !sub.muted;
+        persistRssSubs();
+        renderSourcesDrawer();
+        renderGrid();
+        toast(sub.muted ? `„${shortLabel(sub.title, 24)}“ pausiert` : `„${shortLabel(sub.title, 24)}“ wieder aktiv`);
       }
       return;
     }
@@ -13927,7 +14012,7 @@
       const sub = state.rssSubs[Number(refBtn.dataset.srcRefreshIdx)];
       if (sub) {
         try {
-          const n = await fetchAndStoreRssFeed(sub.url, true);
+          const n = await fetchAndStoreRssFeed(sub.url, true, 8);
           toast(`„${shortLabel(sub.title, 26)}“ aktualisiert (${n} Karten)`);
         } catch (err) {
           toast(`Fehler: ${err.message || err}`);
@@ -13940,7 +14025,27 @@
       const idx = Number(delBtn.dataset.srcDelIdx);
       const removed = state.rssSubs.splice(idx, 1)[0];
       persistRssSubs();
+      if (removed) {
+        // Cleanly prune non-pinned/non-saved/non-curated RSS items belonging to this removed feed
+        const protectedIds = new Set(Object.keys(state.savedByBaseId || {}));
+        for (const sp of state.spaces || []) {
+          for (const id of sp.curatedCardIds || []) protectedIds.add(id);
+          for (const p of state.pinsBySpace[sp.id] || []) protectedIds.add(p.baseId);
+        }
+        const toDrop = DATA.cards.filter(
+          (c) =>
+            c.isRssItem &&
+            !protectedIds.has(c.id) &&
+            ((c.rssFeedUrl && c.rssFeedUrl === removed.url) || (removed.title && c.cluster === removed.title))
+        );
+        if (toDrop.length) {
+          const dropSet = new Set(toDrop.map((c) => c.id));
+          DATA.cards = DATA.cards.filter((c) => !dropSet.has(c.id));
+          for (const c of toDrop) ENG.deleteLocalCard(c.id);
+        }
+      }
       renderSourcesDrawer();
+      renderGrid();
       toast(`Abo entfernt: „${shortLabel(removed?.title || "", 26)}“`);
     }
   });
@@ -13966,6 +14071,491 @@
     const f = e.target.files && e.target.files[0];
     if (f) importFullBackupJson(f);
     e.target.value = "";
+  });
+
+  // ==================== QUICK-SEARCH PALETTE ('/' or Ctrl+K) ====================
+  function buildQuickSearchItems(rawQuery) {
+    const q = String(rawQuery || "").trim().toLowerCase();
+    const out = [];
+    for (const sp of state.spaces || []) {
+      const hay = `${sp.name || ""} ${(sp.collectionOnly ? "sammlung" : "feed")} ${sp.liveOnly ? "live netz" : ""}`.toLowerCase();
+      if (!q || hay.includes(q)) {
+        const score = q ? (sp.name.toLowerCase().startsWith(q) ? 120 : 80) : sp.pinnedHome ? 45 : 20;
+        out.push({
+          kind: "space",
+          id: sp.id,
+          title: sp.name,
+          sub: sp.collectionOnly
+            ? `Sammlung · ${(sp.curatedCardIds || []).length} Karten`
+            : sp.liveOnly
+            ? "Live-Netz · offenes Web"
+            : "Live-Feed",
+          color: sp.color || "#368470",
+          badge: sp.collectionOnly ? "Sammlung" : "Raum",
+          score,
+        });
+      }
+    }
+    for (const c of DATA.cards || []) {
+      if (state.hideDemoCards && isBuiltInDemoCard(c)) continue;
+      if (isCardFromMutedFeed(c)) continue;
+      const tagsTxt = (c.tags || []).map((t) => `#${t}`).join(" ");
+      const hay = `${c.title || ""} ${c.author || ""} ${c.cluster || ""} ${c.body || ""} ${tagsTxt}`.toLowerCase();
+      if (q && !hay.includes(q)) continue;
+      let score = c.isRssItem || c.isWebDistilled ? 65 : c.isUserLocal || c.isForgeDoc ? 60 : c.isArchiveHarvest ? 55 : 25;
+      if (q) {
+        const tl = String(c.title || "").toLowerCase();
+        if (tl.startsWith(q)) score += 90;
+        else if (tl.includes(q)) score += 55;
+        else if (tagsTxt.toLowerCase().includes(q)) score += 35;
+        else score += 15;
+      }
+      out.push({
+        kind: "card",
+        id: c.id,
+        title: c.title || "Ohne Titel",
+        sub: `${c.author || c.cluster || ""}${tagsTxt ? ` · ${tagsTxt}` : ""}`,
+        color: c.color || "#368470",
+        badge: c.isRssItem ? "Live" : c.isWebDistilled ? "Web" : c.isArchiveHarvest ? "Archiv" : c.isUserLocal ? "Eigene" : "Karte",
+        score,
+      });
+    }
+    out.sort((a, b) => b.score - a.score);
+    return out.slice(0, 18);
+  }
+
+  function renderQuickSearch() {
+    const listEl = $("#qs-results");
+    const cntEl = $("#qs-count");
+    if (!listEl) return;
+    const items = buildQuickSearchItems(state.quickSearchQuery);
+    state._qsItems = items;
+    if (state.quickSearchIdx >= items.length) state.quickSearchIdx = Math.max(0, items.length - 1);
+    if (cntEl) cntEl.textContent = `${items.length} Treffer`;
+    if (!items.length) {
+      listEl.innerHTML = `<div class="cd-empty" style="padding:18px;text-align:center;">Keine passenden Karten oder Räume gefunden.</div>`;
+      return;
+    }
+    listEl.innerHTML = items
+      .map(
+        (it, idx) => `
+      <button type="button" class="qs-row ${idx === state.quickSearchIdx ? "is-active" : ""}" data-qs-idx="${idx}" role="option" aria-selected="${idx === state.quickSearchIdx ? "true" : "false"}">
+        <span class="qs-dot" style="background:${esc(it.color)}"></span>
+        <span class="qs-row-main">
+          <span class="qs-row-title">${esc(it.title)}</span>
+          <span class="qs-row-sub">${esc(it.sub)}</span>
+        </span>
+        <span class="qs-row-kind">${esc(it.badge)}</span>
+      </button>`
+      )
+      .join("");
+  }
+
+  function openQuickSearch() {
+    closeAllSideDrawers();
+    state.quickSearchOpen = true;
+    state.quickSearchQuery = "";
+    state.quickSearchIdx = 0;
+    const ov = $("#quick-search-overlay");
+    if (ov) ov.classList.remove("hidden");
+    const inp = $("#qs-input");
+    if (inp) {
+      inp.value = "";
+      inp.focus();
+    }
+    renderQuickSearch();
+  }
+
+  function closeQuickSearch() {
+    state.quickSearchOpen = false;
+    $("#quick-search-overlay")?.classList.add("hidden");
+  }
+
+  function jumpToSearchResult(item) {
+    if (!item) return;
+    closeQuickSearch();
+    if (item.kind === "space") {
+      const sp = state.spaces.find((s) => s.id === item.id);
+      if (sp) {
+        state.activeSpaceId = sp.id;
+        sp.lastUsedAt = Date.now();
+        persistSpacesLocal();
+        state.diveStack = [];
+        state.floorZ = 0;
+        state.unfoldedCard = null;
+        state.cam.x = state.target.x = 0;
+        state.cam.y = state.target.y = 0;
+        state.vel.x = state.vel.y = 0;
+        renderSpacePills();
+        renderGrid("up");
+        toast(`Raum: ${sp.name}`);
+      }
+      return;
+    }
+    const card = DATA.cards.find((c) => c.id === item.id);
+    if (!card) return;
+    // Stay in active space if the card already lives there; otherwise jump cleanly to Live-Netz / native space!
+    const curSp = activeSpace();
+    let targetSp = curSp;
+    const isLive = !!(card.isRssItem || card.isWebDistilled || card.isUserLocal || card.isForgeDoc);
+    if (curSp.collectionOnly && !(curSp.curatedCardIds || []).includes(card.id)) {
+      targetSp = (isLive && state.spaces.find((s) => s.id === "live-netz")) || findNativeSpaceForCard(card, curSp);
+    } else if (curSp.liveOnly && isBuiltInDemoCard(card)) {
+      targetSp = findNativeSpaceForCard(card, curSp);
+    } else if (!isLive && !(curSp.sources || []).includes(card.pool)) {
+      targetSp = findNativeSpaceForCard(card, curSp);
+    }
+    state.activeSpaceId = targetSp.id;
+    state.diveStack = [];
+    state.floorZ = 0;
+    state.unfoldedCard = null;
+    state.lastExitBaseId = card.id;
+    renderSpacePills();
+    renderGrid("up");
+    const landed = state.currentTiles.find((t) => t.baseId === card.id);
+    if (landed) {
+      state.cam.x = state.target.x = landed.wx;
+      state.cam.y = state.target.y = landed.wy;
+      state.vel.x = state.vel.y = 0;
+      updateHudNow();
+      toast(`Gefunden: „${shortLabel(card.title, 32)}“`);
+    } else {
+      toast(`„${shortLabel(card.title, 32)}“ (ggf. durch Radius/Format gefiltert)`);
+    }
+  }
+
+  $("#qs-input")?.addEventListener("input", (e) => {
+    state.quickSearchQuery = e.target.value;
+    state.quickSearchIdx = 0;
+    renderQuickSearch();
+  });
+  $("#qs-input")?.addEventListener("keydown", (e) => {
+    const items = state._qsItems || [];
+    if (e.key === "ArrowDown" && items.length) {
+      e.preventDefault();
+      state.quickSearchIdx = (state.quickSearchIdx + 1) % items.length;
+      renderQuickSearch();
+      $("#qs-results .qs-row.is-active")?.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "ArrowUp" && items.length) {
+      e.preventDefault();
+      state.quickSearchIdx = (state.quickSearchIdx - 1 + items.length) % items.length;
+      renderQuickSearch();
+      $("#qs-results .qs-row.is-active")?.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "Enter" && items.length) {
+      e.preventDefault();
+      jumpToSearchResult(items[state.quickSearchIdx] || items[0]);
+    }
+  });
+  $("#qs-results")?.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-qs-idx]");
+    if (!row) return;
+    const item = (state._qsItems || [])[Number(row.dataset.qsIdx)];
+    if (item) jumpToSearchResult(item);
+  });
+  $("#quick-search-overlay")?.addEventListener("click", (e) => {
+    if (e.target === $("#quick-search-overlay")) closeQuickSearch();
+  });
+
+  // ==================== BLANK-PAGE FOCUS MODE EDITOR & SNIPPET ASSEMBLER ====================
+  function ensureFocusPrimaryTextBrick(doc) {
+    doc.bricks ||= [];
+    let tb = doc.bricks.find((b) => b && b.type === "text");
+    if (!tb) {
+      tb = { type: "text", heading: "", text: "" };
+      doc.bricks.unshift(tb);
+    }
+    return tb;
+  }
+
+  function applyFocusPaperStyle(doc) {
+    const paper = $("#fe-paper");
+    if (!paper) return;
+    const st = normalizeCardStyle(doc && doc.style);
+    paper.style.setProperty("--fe-bg", st.bg || "");
+    paper.style.setProperty("--fe-ink", st.ink || "");
+    paper.style.setProperty("--fe-accent", st.accent || "#368470");
+    paper.classList.toggle("font-editorial", st.font === "editorial");
+    paper.classList.toggle("font-mono", st.font === "mono");
+    const accInp = $("#fe-accent");
+    if (accInp && /^#[0-9a-f]{6}$/i.test(st.accent || "")) accInp.value = st.accent;
+    $$("#fe-font-switch [data-fe-font]").forEach((b) => b.classList.toggle("active", b.dataset.feFont === (st.font || "modern")));
+    $$("#fe-paper-swatches [data-fe-paper]").forEach((b) => b.classList.toggle("is-active", b.dataset.fePaper.toLowerCase() === String(st.bg || "").toLowerCase()));
+  }
+
+  function renderFocusPickerList() {
+    const listEl = $("#fe-picker-list");
+    if (!listEl) return;
+    const q = String($("#fe-picker-inp")?.value || "").trim().toLowerCase();
+    const candidates = (DATA.cards || [])
+      .filter((c) => (!state.hideDemoCards || !isBuiltInDemoCard(c)) && !isCardFromMutedFeed(c))
+      .filter((c) => !q || `${c.title || ""} ${c.author || ""} ${c.cluster || ""}`.toLowerCase().includes(q))
+      .slice(0, 12);
+    if (!candidates.length) {
+      listEl.innerHTML = `<div class="muted sm" style="padding:6px;">Keine passenden Karten gefunden.</div>`;
+      return;
+    }
+    listEl.innerHTML = candidates
+      .map(
+        (c) => `
+      <button type="button" class="fe-picker-item" data-fe-embed-card="${esc(c.id)}">
+        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>${esc(shortLabel(c.title, 46))}</strong></span>
+        <span class="mono sm muted" style="flex-shrink:0;">${esc(shortLabel(c.author || c.cluster || "", 18))}</span>
+      </button>`
+      )
+      .join("");
+  }
+
+  function renderFocusEditor() {
+    const doc = ensureWorkingForgeDraft();
+    const tb = ensureFocusPrimaryTextBrick(doc);
+
+    const titleInp = $("#fe-title");
+    if (titleInp && document.activeElement !== titleInp) titleInp.value = doc.title || "";
+    const bodyInp = $("#fe-body");
+    if (bodyInp && document.activeElement !== bodyInp) bodyInp.value = tb.text || "";
+    const tagsInp = $("#fe-tags");
+    if (tagsInp && document.activeElement !== tagsInp) {
+      tagsInp.value = (doc.tags || []).map((t) => `#${String(t).replace(/^#/, "")}`).join(", ");
+    }
+
+    const snippets = (doc.bricks || [])
+      .map((b, idx) => ({ b, idx }))
+      .filter(({ b }) => b && b.type !== "text");
+    const hasContent = Boolean((doc.title || "").trim() || (tb.text || "").trim() || snippets.length);
+
+    const statusEl = $("#fe-status");
+    if (statusEl) {
+      statusEl.textContent = snippets.length
+        ? `Entwurf · ${snippets.length} Schnipsel`
+        : hasContent
+        ? "Entwurf gespeichert"
+        : "Leeres Blatt";
+    }
+    $("#btn-fe-new")?.classList.toggle("hidden", !hasContent);
+    $("#fe-style-strip")?.classList.toggle("hidden", !state.focusStyleOpen);
+    $("#btn-fe-style")?.classList.toggle("is-active", state.focusStyleOpen);
+    $("#fe-card-picker")?.classList.toggle("hidden", !state.focusPickerOpen);
+    if (state.focusPickerOpen) renderFocusPickerList();
+
+    const spSel = $("#fe-target-space");
+    if (spSel) {
+      const targetId = state.focusTargetSpaceId && state.spaces.some((s) => s.id === state.focusTargetSpaceId)
+        ? state.focusTargetSpaceId
+        : activeSpace().id;
+      state.focusTargetSpaceId = targetId;
+      spSel.innerHTML = (state.spaces || [])
+        .map((s) => `<option value="${esc(s.id)}" ${s.id === targetId ? "selected" : ""}>${esc(s.collectionOnly ? `★ ${s.name}` : s.name)}</option>`)
+        .join("");
+    }
+
+    const snLbl = $("#fe-snippets-label");
+    if (snLbl) snLbl.textContent = `Eingebettete Schnipsel (${snippets.length})`;
+    const snList = $("#fe-snippets-list");
+    if (snList) {
+      if (!snippets.length) {
+        snList.innerHTML = `<div class="muted sm" style="font-size:12px;opacity:0.7;">Noch keine Schnipsel — markiere eine Stelle in einem echten Artikel oder wähle oben „+ Karte vom Brett einbetten“.</div>`;
+      } else {
+        snList.innerHTML = snippets
+          .map(
+            ({ b, idx }) => `
+          <div class="fe-snippet-card" style="--sn-col:${esc(b.originColor || "#368470")}">
+            <div class="fe-snippet-top">
+              <span class="mono">${esc(shortLabel(b.originAuthor || "Quelle", 24))}${b.originTitle ? ` · ${esc(shortLabel(b.originTitle, 34))}` : ""}</span>
+              <div style="display:flex;gap:6px;align-items:center;">
+                ${b.originBaseId ? `<button type="button" class="cf-link" data-fe-jump-src="${esc(b.originBaseId)}" data-fe-jump-passage="${esc(b.originPassage || "")}">Quelle</button>` : ""}
+                <button type="button" class="cf-link danger-txt" data-fe-del-brick="${idx}" title="Schnipsel entfernen">×</button>
+              </div>
+            </div>
+            <div class="fe-snippet-quote">„${esc(b.text || b.linkLabel || b.originTitle || "")}“</div>
+          </div>`
+          )
+          .join("");
+      }
+    }
+
+    applyFocusPaperStyle(doc);
+  }
+
+  function openFocusEditor(focusTitle = false, opts = {}) {
+    ensureWorkingForgeDraft();
+    closeAllSideDrawers();
+    if (state.modal) closeCardModal();
+    if (!opts.keepUnfolded) state.unfoldedCard = null;
+    hideSelectionPopover();
+    state.focusEditorOpen = true;
+    state.focusPickerOpen = false;
+    state.focusTargetSpaceId = activeSpace().id;
+    $("#focus-editor-overlay")?.classList.remove("hidden");
+    renderFocusEditor();
+    setTimeout(() => {
+      if (focusTitle) {
+        const bodyEl = $("#fe-body");
+        const titleEl = $("#fe-title");
+        if (titleEl && !titleEl.value.trim()) titleEl.focus();
+        else if (bodyEl) bodyEl.focus();
+      }
+    }, 30);
+  }
+
+  function closeFocusEditor() {
+    if (!state.focusEditorOpen) return;
+    state.focusEditorOpen = false;
+    state.focusPickerOpen = false;
+    $("#focus-editor-overlay")?.classList.add("hidden");
+    renderGrid();
+  }
+
+  function syncFocusFieldsToDoc() {
+    const doc = ensureWorkingForgeDraft();
+    const tb = ensureFocusPrimaryTextBrick(doc);
+    if ($("#fe-title")) doc.title = $("#fe-title").value.trim();
+    if ($("#fe-body")) tb.text = $("#fe-body").value;
+    if ($("#fe-tags")) {
+      const rawTags = $("#fe-tags").value
+        .split(/[,;\s]+/)
+        .map((s) => s.trim().toLowerCase().replace(/^#/, ""))
+        .filter((s) => s.length >= 2 && s.length <= 24);
+      doc.tags = Array.from(new Set(rawTags)).slice(0, 8);
+    }
+    const firstProse = String(tb.text || "").trim().split(/\n+/)[0] || "";
+    const firstQuote = ((doc.bricks || []).find((b) => b && b.type === "quote") || {}).text || "";
+    doc.subtitle = (firstProse || (firstQuote ? `„${firstQuote}“` : "") || doc.title || "Eigene Karte").slice(0, 220);
+    persistActiveForgeDoc();
+    return doc;
+  }
+
+  async function publishFocusEditorCard() {
+    const doc = syncFocusFieldsToDoc();
+    const tb = ensureFocusPrimaryTextBrick(doc);
+    const hasQuote = (doc.bricks || []).some((b) => b && b.type !== "text");
+    if (!doc.title && !String(tb.text || "").trim() && !hasQuote) {
+      toast("Schreib erst einen Gedanken oder bette einen Schnipsel ein");
+      $("#fe-body")?.focus();
+      return;
+    }
+    if (!doc.title) {
+      const autoTitle = String(tb.text || "").trim().split(/[\n.!?]/)[0].trim();
+      const qBrick = (doc.bricks || []).find((b) => b && b.originTitle);
+      doc.title = shortLabel(autoTitle || (qBrick ? `Notiz zu ${qBrick.originTitle}` : "Notiz"), 72);
+    }
+    const targetSpId = state.focusTargetSpaceId || activeSpace().id;
+    const targetSp = state.spaces.find((s) => s.id === targetSpId) || activeSpace();
+    if (targetSp.id !== activeSpace().id) {
+      state.activeSpaceId = targetSp.id;
+      renderSpacePills();
+    }
+    closeFocusEditor();
+    await publishForgeDocToGrid(false);
+    const publishedId = doc.publishedCardId;
+    if (publishedId && (targetSp.collectionOnly || targetSp.id !== activeSpace().id)) {
+      targetSp.curatedCardIds = Array.from(new Set([publishedId, ...(targetSp.curatedCardIds || [])]));
+      persistSpacesLocal();
+      renderGrid();
+    }
+  }
+
+  $("#btn-fe-close")?.addEventListener("click", closeFocusEditor);
+  $("#btn-fe-publish")?.addEventListener("click", publishFocusEditorCard);
+  $("#btn-fe-style")?.addEventListener("click", () => {
+    state.focusStyleOpen = !state.focusStyleOpen;
+    renderFocusEditor();
+  });
+  $("#btn-fe-pick-card")?.addEventListener("click", () => {
+    state.focusPickerOpen = !state.focusPickerOpen;
+    renderFocusEditor();
+    if (state.focusPickerOpen) $("#fe-picker-inp")?.focus();
+  });
+  $("#fe-picker-inp")?.addEventListener("input", renderFocusPickerList);
+  $("#fe-target-space")?.addEventListener("change", (e) => {
+    state.focusTargetSpaceId = e.target.value;
+  });
+  $("#btn-fe-new")?.addEventListener("click", () => {
+    const sp = activeSpace();
+    const fresh = normalizeForgeDoc({
+      id: `forge-${Date.now().toString(36)}`,
+      title: "",
+      subtitle: "",
+      tags: [],
+      visibility: "local",
+      style: forgeStyleFromActiveDisplayLens(sp.color),
+      seeding: true,
+      seedCount: 1,
+      bricks: [{ type: "text", heading: "", text: "" }],
+      citations: [],
+      updatedAt: Date.now(),
+    });
+    state.forgeDocs.unshift(fresh);
+    state.activeForgeId = fresh.id;
+    ENG.saveForgeDoc(fresh);
+    renderFocusEditor();
+    $("#fe-title")?.focus();
+    toast("Frisches leeres Blatt angelegt");
+  });
+  ["#fe-title", "#fe-body", "#fe-tags"].forEach((sel) => {
+    $(sel)?.addEventListener("input", () => {
+      syncFocusFieldsToDoc();
+      const statusEl = $("#fe-status");
+      if (statusEl) statusEl.textContent = "Entwurf gespeichert";
+      $("#btn-fe-new")?.classList.remove("hidden");
+    });
+  });
+  $("#focus-editor-overlay")?.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      publishFocusEditorCard();
+    }
+  });
+  $("#focus-editor-overlay")?.addEventListener("click", (e) => {
+    const sw = e.target.closest("[data-fe-paper]");
+    if (sw) {
+      const doc = ensureWorkingForgeDraft();
+      doc.style = { ...normalizeCardStyle(doc.style), bg: sw.dataset.fePaper, ink: sw.dataset.feInk };
+      persistActiveForgeDoc();
+      applyFocusPaperStyle(doc);
+      return;
+    }
+    const fBtn = e.target.closest("[data-fe-font]");
+    if (fBtn) {
+      const doc = ensureWorkingForgeDraft();
+      doc.style = { ...normalizeCardStyle(doc.style), font: fBtn.dataset.feFont };
+      persistActiveForgeDoc();
+      applyFocusPaperStyle(doc);
+      return;
+    }
+    const embBtn = e.target.closest("[data-fe-embed-card]");
+    if (embBtn) {
+      const card = DATA.cards.find((c) => c.id === embBtn.dataset.feEmbedCard);
+      if (card) {
+        addBacklinkToForgeDoc({ card, passage: shortLabel(card.body || card.title, 180), scope: "post", preferredMode: "quote" });
+        state.focusPickerOpen = false;
+        renderFocusEditor();
+        toast(`Eingebettet: „${shortLabel(card.title, 28)}“`);
+      }
+      return;
+    }
+    const delBr = e.target.closest("[data-fe-del-brick]");
+    if (delBr) {
+      const doc = ensureWorkingForgeDraft();
+      const idx = Number(delBr.dataset.feDelBrick);
+      const removed = (doc.bricks || []).splice(idx, 1)[0];
+      if (removed && removed.originBaseId && !(doc.bricks || []).some((b) => b.originBaseId === removed.originBaseId)) {
+        doc.citations = (doc.citations || []).filter((c) => c.baseId !== removed.originBaseId);
+      }
+      persistActiveForgeDoc();
+      renderFocusEditor();
+      return;
+    }
+    const jmp = e.target.closest("[data-fe-jump-src]");
+    if (jmp) {
+      closeFocusEditor();
+      jumpToLinkedPassage(jmp.dataset.feJumpSrc, jmp.dataset.feJumpPassage || "", "passage");
+    }
+  });
+  $("#fe-accent")?.addEventListener("input", (e) => {
+    const doc = ensureWorkingForgeDraft();
+    doc.style = { ...normalizeCardStyle(doc.style), accent: e.target.value };
+    persistActiveForgeDoc();
+    applyFocusPaperStyle(doc);
   });
 
   // Register Offline-First Service Worker (PWA) & probe local companion server
