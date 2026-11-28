@@ -1041,6 +1041,7 @@
     })(),
     dailyCalmMode: false,
     shelfOpen: false,
+    trailOpen: false,
     editingTileId: null, // baseId of the BSP tiled card currently edited in-place directly on the 2D table
     editingPaneId: null, // active leaf pane id inside editingTileId
     inPlaceFocusZoom: false, // soft camera zoom onto editingTileId without leaving the 2D table
@@ -4305,9 +4306,42 @@
       });
     });
 
-    // Interactive Zahnlücken open progressively as direct matches thin out!
-    const gapCount = clamp(1 + sparseFactor, 1, 6);
+    // Interactive Zahnlücken open progressively as direct matches thin out — plus 1 quiet Live-Dig tile so depth stays honestly infinite!
+    const gapCount = clamp(1 + Math.min(2, sparseFactor), 1, 3);
     const pInfo = extractKeyPassage(anchorCardTile);
+    if (coreItems.length <= 1 || depthLevel >= 2) {
+      const digTags = (anchorCardTile.tags || [])
+        .map((tg) => String(tg || "").replace(/^#/, "").trim())
+        .filter((tg) => tg.length >= 3 && !["rss", "web", "feed", "news", "tagesschau"].includes(tg.toLowerCase()));
+      const DIG_STOP = new Set(["warum", "wieder", "gegen", "mehrere", "könnten", "sollen", "wollen", "nicht", "diese", "dieser", "einem", "einen", "einer", "heute", "immer", "unter", "durch", "about", "their", "which", "there", "where"]);
+      const digWords = String(anchorCardTile.title || "")
+        .split(/[^a-zA-Z0-9äöüÄÖÜß]+/)
+        .filter((w) => w.length >= 5 && !DIG_STOP.has(w.toLowerCase()))
+        .slice(0, 3);
+      const digQuery = (digTags.length ? digTags.slice(0, 3) : digWords).join(" ").trim() || String(anchorCardTile.cluster || sp.name);
+      const digSlot = takeSlot(0);
+      outTiles.push({
+        uid: `deepdig::${depthZ}::${anchorCardTile.baseId}`,
+        cid: `deepdig:${depthZ}:${anchorCardTile.baseId}`,
+        gx: digSlot.gx,
+        gy: digSlot.gy,
+        spanX: 1,
+        spanY: 1,
+        isDigTile: true,
+        isDeep: true,
+        isToothGap: false,
+        isClearing: false,
+        baseId: `deepdig::${depthZ}::${anchorCardTile.baseId}`,
+        anchorBaseId: anchorCardTile.baseId,
+        anchorUid: `deep::${depthZ}::0::${anchorCardTile.baseId}`,
+        digQuery,
+        depthLevel,
+        cluster: anchorCardTile.cluster || sp.name,
+        color: anchorCardTile.color || sp.color,
+        title: `Weitergraben: ${digQuery}`,
+        tags: [...(anchorCardTile.tags || [])],
+      });
+    }
     for (let g = 0; g < gapCount; g++) {
       // Spread inner gaps around Ring 1 / inner Ring 2 so emptiness feels organic & spatial
       const slot = takeSlot(g > 0 && sparseFactor >= 3 ? 1 : 0);
@@ -4474,6 +4508,7 @@
     if (except !== "sources" && state.sourcesDrawerOpen) { state.sourcesDrawerOpen = false; $("#sources-drawer")?.classList.add("hidden"); }
     if (except !== "spaces" && state.spacesDrawerOpen) { state.spacesDrawerOpen = false; $("#spaces-drawer")?.classList.add("hidden"); }
     if (except !== "paper" && state.paperOpen) togglePaperPopover(false);
+    if (except !== "trail" && state.trailOpen) toggleTrailPopover(false);
     if (except !== "card-space") closeCardSpacePopover();
     if (except !== "trace" && state.traceDrawerOpen) {
       state.traceDrawerOpen = false;
@@ -8989,18 +9024,86 @@
 
   function renderBreadcrumbs() {
     const sp = activeSpace();
+    const depth = state.diveStack.length;
+    const isSurface = depth === 0 && !(state.floorZ === 0 && state.dilationLevel > 0);
+    const homeTitle =
+      depth > 0
+        ? `Direkt zurück auf 1× (${sp.name}) mit aktuellem Fund (Taste H)`
+        : state.dilationLevel > 0
+        ? `Zurück auf offenen Tisch (1×)`
+        : `Tisch & Filter aufklappen`;
     const parts = [
-      `<button type="button" class="crumb-btn ${state.diveStack.length === 0 ? "current" : ""}" data-crumb-depth="0" title="Zur Space-Oberfläche">${esc(sp.name)}</button>`,
+      `<button type="button" class="crumb-btn ${isSurface ? "current" : ""}" data-crumb-depth="0" title="${esc(homeTitle)}">${esc(sp.name)}</button>`,
     ];
-    state.diveStack.forEach((entry, idx) => {
-      const isLast = idx === state.diveStack.length - 1;
-      const lbl = `${entry.anchorTile.cluster}: ${shortLabel(entry.anchorTile.title, 22)}`;
-      parts.push(`<span class="crumb-sep">›</span>`);
+    if (depth > 0) {
       parts.push(
-        `<button type="button" class="crumb-btn ${isLast ? "current" : ""}" data-crumb-depth="${idx + 1}" title="${esc(entry.anchorTile.title)}">${esc(lbl)}</button>`
+        `<button type="button" class="crumb-depth-btn ${state.trailOpen ? "is-open" : ""}" id="btn-trail-toggle" data-crumb-trail="1" aria-expanded="${state.trailOpen ? "true" : "false"}" title="Tiefen-Pfad (Ariadnefaden · ${depth} ${depth === 1 ? "Ebene" : "Ebenen"}) öffnen">↓${depth} <span class="shelf-caret" aria-hidden="true">▴</span></button>`
+      );
+    }
+    $("#dive-breadcrumbs").innerHTML = parts.join("");
+    if (state.trailOpen) {
+      if (depth === 0) toggleTrailPopover(false);
+      else renderTrailPopover();
+    }
+  }
+
+  function renderTrailPopover() {
+    const host = $("#trail-popover");
+    if (!host) return;
+    const sp = activeSpace();
+    const stack = state.diveStack || [];
+    const depth = stack.length;
+    if (!depth) {
+      host.classList.add("hidden");
+      state.trailOpen = false;
+      return;
+    }
+    const nodes = [
+      `<button type="button" class="trail-node" data-trail-jump="0" title="Zurück an die Oberfläche (${esc(sp.name)})">
+        <span class="trail-node-dot" aria-hidden="true"></span>
+        <span class="trail-node-title">${esc(sp.name)}</span>
+        <span class="trail-node-meta mono">1×</span>
+      </button>`,
+    ];
+    stack.forEach((entry, idx) => {
+      const isLast = idx === depth - 1;
+      const t = entry.anchorTile || {};
+      const title = shortLabel(t.title || t.cluster || `Ebene ${idx + 1}`, 34);
+      nodes.push(
+        `<button type="button" class="trail-node ${isLast ? "is-current" : ""}" data-trail-jump="${idx + 1}" title="${esc(t.title || "")}">
+          <span class="trail-node-dot ${isLast ? "is-solid" : ""}" aria-hidden="true"></span>
+          <span class="trail-node-title">${esc(title)}</span>
+          <span class="trail-node-meta mono">${isLast ? "hier" : `-${idx + 1}`}</span>
+        </button>`
       );
     });
-    $("#dive-breadcrumbs").innerHTML = parts.join("");
+    host.innerHTML = `
+      <div class="shelf-head-slim">
+        <span class="mono sm muted" style="letter-spacing:0.08em;">PFAD · ${depth} ${depth === 1 ? "EBENE" : "EBENEN"}</span>
+        <button type="button" class="btn ghost icon sm" data-trail-close="1" title="Schließen (Esc)">×</button>
+      </div>
+      <div class="trail-list" role="navigation" aria-label="Tiefen-Stationen">${nodes.join("")}</div>
+      <div class="trail-foot">
+        <button type="button" class="btn primary sm" data-trail-home-with-find="1" title="Sofort zurück auf 1× — deine aktuelle Karte reist als 1/2-Fund mit">← Mit Fund nach Hause (1×)</button>
+        <span class="mono sm muted"><kbd>H</kbd></span>
+      </div>`;
+  }
+
+  function toggleTrailPopover(force = null) {
+    const next = force === null ? !state.trailOpen : !!force;
+    state.trailOpen = next && state.diveStack.length > 0;
+    if (state.trailOpen) {
+      if (state.shelfOpen) toggleShelfPopover(false);
+      closeAllSideDrawers("trail");
+    }
+    const host = $("#trail-popover");
+    const btn = $("#btn-trail-toggle");
+    if (host) host.classList.toggle("hidden", !state.trailOpen);
+    if (btn) {
+      btn.setAttribute("aria-expanded", state.trailOpen ? "true" : "false");
+      btn.classList.toggle("is-open", state.trailOpen);
+    }
+    if (state.trailOpen) renderTrailPopover();
   }
 
   function fmtCompactAge(minutesAgo) {
@@ -9779,6 +9882,19 @@
               <button type="button" class="cf-link" data-clearing-act="sources" title="Echte RSS/Atom-Feeds, OPML &amp; archive.org">Quellen</button>
               ${formatFilterSummary(sp) ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="clear-fmt">Alle Formate</button>` : ""}
               ${hasCustomBoard ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="reset-board" title="Verschiebungen zurücksetzen">Reset</button>` : ""}
+            </div>
+          </article>`;
+        }
+
+        if (t.isDigTile) {
+          return `
+          <article class="tile is-dig-tile ${t.isParted ? "is-parted" : ""}" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-base-id="${esc(t.baseId)}">
+            <div class="dig-kicker mono">TIEFE ${t.depthLevel} · OFFENES NETZ</div>
+            <div class="dig-body">Lokale Spuren zu <strong>${esc(shortLabel(t.cluster || "", 24))}</strong> dünnen hier aus.</div>
+            <div class="dig-query mono">„${esc(shortLabel(t.digQuery || "", 44))}“</div>
+            <div class="dig-actions">
+              <button type="button" class="btn primary sm" data-deep-dig-query="${esc(t.digQuery || "")}" title="Echte Primärquellen über offene Adapter (Wikipedia, arXiv, Archiv) in diese Tiefe nachladen">Weitergraben ↘</button>
+              <button type="button" class="btn ghost sm" data-open-uid="${esc(t.anchorUid || "")}" title="Originaldokument dieser Ebene direkt lesen">Dokument</button>
             </div>
           </article>`;
         }
@@ -10636,7 +10752,7 @@
     let nearest = null;
     let bestD = Infinity;
     for (const t of state.currentTiles) {
-      if (t.isClearing || t.isAnchorTile || t.isToothGap) continue;
+      if (t.isClearing || t.isAnchorTile || t.isToothGap || t.isDigTile) continue;
       const d = Math.hypot(t.wx - wx, t.wy - wy);
       if (d < bestD) {
         bestD = d;
@@ -10816,12 +10932,43 @@
     }
   }
 
+  function hasDeeperMaterialForTile(tile, sp = activeSpace()) {
+    if (!tile) return false;
+    const base = DATA.cards.find((c) => c.id === tile.baseId) || tile;
+    const nextZ = String(-(state.diveStack.length + 1));
+    if (base.depthFloors && Array.isArray(base.depthFloors[nextZ]) && base.depthFloors[nextZ].length > 0) return true;
+    if (Array.isArray(base.provenance) && base.provenance.length > 0) return true;
+    if (Array.isArray(base.outgoingLinks) && base.outgoingLinks.some((l) => l && l.url && /^https?:\/\//i.test(l.url))) return true;
+    const visited = new Set([tile.baseId, base.id, ...state.diveStack.map((d) => d.anchorTile && d.anchorTile.baseId).filter(Boolean)]);
+    const tags = new Set((base.tags || tile.tags || []).map((x) => String(x || "").toLowerCase()));
+    const cl = String(base.cluster || tile.cluster || "").toLowerCase();
+    for (const c of DATA.cards || []) {
+      if (!c || visited.has(c.id)) continue;
+      if (state.hideDemoCards && isBuiltInDemoCard(c)) continue;
+      if (isCardFromMutedFeed(c)) continue;
+      if (cl && String(c.cluster || "").toLowerCase() === cl) return true;
+      if ((c.tags || []).some((tg) => tags.has(String(tg || "").toLowerCase()))) return true;
+    }
+    return false;
+  }
+
   // ==================== FLOOR TRANSITIONS (INFINITE ZOOM-IN & ZOOM-OUT) ====================
   function enterClusterForTile(tile) {
-    if (!tile || tile.isClearing || tile.isAnchorTile || tile.isToothGap) {
+    if (!tile || tile.isClearing || tile.isAnchorTile || tile.isToothGap || tile.isDigTile) {
       const nextReal = nearestDiveableTile(state.cam.x, state.cam.y);
-      if (nextReal) tile = nextReal;
+      if (nextReal && !nextReal.isDigTile) tile = nextReal;
       else return;
+    }
+    // Honest floor bottom: once deep (depth >= 2) and a leaf card has ZERO deeper local links/sources/neighbors left,
+    // open the full-text Reader instead of manufacturing an empty Depth 16!
+    if (state.floorZ < 0 && state.diveStack.length >= 2 && !hasDeeperMaterialForTile(tile, activeSpace())) {
+      const baseCard = DATA.cards.find((c) => c.id === tile.baseId) || tile;
+      state.autoZoom = null;
+      state.targetZoom = 1.0;
+      state.zoomTargetTile = null;
+      openCardModal(baseCard, "read");
+      toast("Tiefster Punkt erreicht — Original geöffnet (H = zurück auf 1×)");
+      return;
     }
     recordVisit(tile);
     state.lastExitBaseId = null;
@@ -10990,18 +11137,69 @@
     }
   }
 
+  function surfaceHomeWithFind() {
+    toggleTrailPopover(false);
+    if (state.floorZ === 0 && state.diveStack.length === 0) {
+      if (state.dilationLevel !== 0) {
+        stepDilationZoom(-state.dilationLevel);
+      }
+      return;
+    }
+    const first = state.diveStack[0];
+    const last = state.diveStack[state.diveStack.length - 1];
+    const entryBaseId = (first && first.anchorTile && first.anchorTile.baseId) || (state.dilationFocus && state.dilationFocus.baseId) || null;
+    const focusedDeep = nearestTileToWorld(state.cam.x, state.cam.y);
+    const candidateFind =
+      focusedDeep && !focusedDeep.isToothGap && !focusedDeep.isDigTile && !focusedDeep.isClearing && focusedDeep.baseId
+        ? focusedDeep
+        : last && last.anchorTile
+        ? last.anchorTile
+        : null;
+    const broughtFind =
+      candidateFind && candidateFind.baseId && entryBaseId && candidateFind.baseId !== entryBaseId ? candidateFind : null;
+
+    state.diveStack = [];
+    state.floorZ = 0;
+    state.dilationLevel = 0;
+
+    if (broughtFind) {
+      promoteCardToSurface(broughtFind.baseId);
+      const duelKey = `duel::${entryBaseId}::${broughtFind.baseId}`;
+      state.sublayerDuel = { key: duelKey, entryBaseId, newBaseId: broughtFind.baseId };
+      state.islandIndexByKey[duelKey] = 0;
+      state.sublayerResonance = {
+        cardId: broughtFind.baseId,
+        tags: [...(broughtFind.tags || [])],
+        cluster: broughtFind.cluster || "",
+        until: Date.now() + 1000 * 60 * 15,
+      };
+    }
+
+    renderGrid("up");
+    const landed = broughtFind
+      ? state.currentTiles.find(
+          (x) =>
+            x.baseId === broughtFind.baseId ||
+            (state.sublayerDuel && x.islandKey === state.sublayerDuel.key)
+        )
+      : null;
+    state.cam.x = state.target.x = landed ? landed.wx : first ? first.parentCamX : 0;
+    state.cam.y = state.target.y = landed ? landed.wy : first ? first.parentCamY : 0;
+    state.vel.x = state.vel.y = 0;
+    state.zoom = 1.24;
+    state.targetZoom = 1.0;
+    updateHudNow();
+    toast(
+      broughtFind
+        ? `Zurück auf 1× · Fund „${shortLabel(broughtFind.title || "", 24)}“ mitgebracht (1/2)`
+        : "Zurück auf offenen Tisch (1×)"
+    );
+  }
+
   function jumpToBreadcrumbDepth(depth) {
+    toggleTrailPopover(false);
     if (depth === 0) {
-      if (state.floorZ === 0 && state.diveStack.length === 0) return;
-      const first = state.diveStack[0];
-      state.diveStack = [];
-      state.floorZ = 0;
-      renderGrid("up");
-      state.cam.x = state.target.x = first ? first.parentCamX : 0;
-      state.cam.y = state.target.y = first ? first.parentCamY : 0;
-      state.zoom = 1.32;
-      state.targetZoom = 1.0;
-      updateHudNow();
+      surfaceHomeWithFind();
       return;
     }
     if (depth >= state.diveStack.length) return;
@@ -12711,15 +12909,41 @@
   });
 
   $("#dive-breadcrumbs").addEventListener("click", (e) => {
+    const trailBtn = e.target.closest("[data-crumb-trail]");
+    if (trailBtn) {
+      e.stopPropagation();
+      toggleTrailPopover();
+      return;
+    }
     const btn = e.target.closest("[data-crumb-depth]");
     if (!btn) return;
     const depth = Number(btn.dataset.crumbDepth);
-    if (depth === 0 && state.diveStack.length === 0) {
+    if (depth === 0 && state.diveStack.length === 0 && state.dilationLevel <= 0) {
       e.stopPropagation();
       toggleShelfPopover();
       return;
     }
     jumpToBreadcrumbDepth(depth);
+  });
+  $("#trail-popover")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (e.target.closest("[data-trail-close]")) {
+      toggleTrailPopover(false);
+      return;
+    }
+    if (e.target.closest("[data-trail-home-with-find]")) {
+      surfaceHomeWithFind();
+      return;
+    }
+    const jmp = e.target.closest("[data-trail-jump]");
+    if (jmp) {
+      jumpToBreadcrumbDepth(Number(jmp.dataset.trailJump));
+    }
+  });
+  document.addEventListener("click", (e) => {
+    if (state.trailOpen && !e.target.closest("#trail-popover") && !e.target.closest("#btn-trail-toggle")) {
+      toggleTrailPopover(false);
+    }
   });
 
   if ($("#btn-collage-drawer")) $("#btn-collage-drawer").addEventListener("click", () => openInBoardForge(false));
@@ -13218,6 +13442,12 @@
         const lbls = { anchor: "Anker (0 % Algo)", soft: "Leise", strong: "Stark" };
         toast(`Pin-Wirkung: ${lbls[m] || m}`);
       }
+      return;
+    }
+    const deepDigBtn = e.target.closest("[data-deep-dig-query]");
+    if (deepDigBtn) {
+      e.stopPropagation();
+      digWithAdapters({ customQuery: deepDigBtn.dataset.deepDigQuery || "" });
       return;
     }
     const backRecipeBtn = e.target.closest("[data-back-open-recipe]");
@@ -17181,6 +17411,10 @@
       closeArtifactSheet();
       return;
     }
+    if (e.key === "Escape" && state.trailOpen) {
+      toggleTrailPopover(false);
+      return;
+    }
     if (e.key === "Escape" && state.paperOpen) {
       togglePaperPopover(false);
       return;
@@ -17261,6 +17495,11 @@
         const cur = nearestDiveableTile(state.cam.x, state.cam.y) || nearestTileToWorld(state.cam.x, state.cam.y);
         if (cur && cur.baseId && !cur.isToothGap && !cur.isClearing) flipCardOnTable(cur.baseId, true);
       }
+      return;
+    }
+    if (e.key.toLowerCase() === "h" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && !state.editingTileId && (state.floorZ < 0 || state.dilationLevel > 0)) {
+      e.preventDefault();
+      surfaceHomeWithFind();
       return;
     }
     if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {

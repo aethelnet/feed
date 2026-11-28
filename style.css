@@ -11037,3 +11037,201 @@ body.dlens-custom .btn.primary {
   color: var(--text) !important;
   border-color: var(--text) !important;
 }
+
+/* ==================== v44: FIXED-WIDTH DEPTH ANCHOR, VERTICAL ARIADNEFADEN & DEEP LIVE-DIG TILE ==================== */
+.crumb-depth-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  margin-left: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.crumb-depth-btn:hover,
+.crumb-depth-btn.is-open {
+  border-color: var(--text);
+}
+.crumb-depth-btn.is-open .shelf-caret {
+  transform: rotate(180deg);
+}
+.trail-popover {
+  position: fixed;
+  left: 12px;
+  bottom: 46px;
+  z-index: 58;
+  width: min(322px, calc(100vw - 24px));
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 0 !important;
+  box-shadow: 0 12px 32px rgba(17, 17, 20, 0.09);
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--grotesk);
+}
+.trail-popover .btn {
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+.trail-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: min(46vh, 320px);
+  overflow-y: auto;
+  padding-left: 4px;
+}
+.trail-list::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 12px;
+  bottom: 12px;
+  width: 1px;
+  background: var(--border-strong);
+  pointer-events: none;
+}
+.trail-node {
+  position: relative;
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 6px 6px 2px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--grotesk);
+  font-size: 12px;
+  cursor: pointer;
+}
+.trail-node:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+body.mode-light .trail-node:hover {
+  background: var(--paper-focus);
+}
+.trail-node.is-current {
+  color: var(--text);
+  font-weight: 600;
+}
+.trail-node-dot {
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--text);
+  background: var(--surface);
+  flex-shrink: 0;
+  position: relative;
+  z-index: 1;
+}
+.trail-node-dot.is-solid {
+  background: var(--text);
+}
+.trail-node-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.trail-node-meta {
+  font-size: 10px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.trail-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.trail-foot kbd {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+}
+.tile.is-dig-tile {
+  display: flex !important;
+  flex-direction: column;
+  justify-content: flex-start !important;
+  gap: 10px;
+  padding: 14px !important;
+  border: 1px dashed var(--border-strong) !important;
+  background: var(--surface) !important;
+  color: var(--text);
+  box-shadow: none !important;
+}
+.dig-kicker {
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.dig-body {
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: var(--text-2);
+}
+.dig-query {
+  font-size: 11px;
+  color: var(--text);
+  padding: 5px 8px;
+  border-left: 2px solid var(--border-strong);
+}
+.dig-actions {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+/* Quiet 0px deep-floor craft: remove legacy purple vignette & beige glow rings */
+body[data-floor-depth] .grid-viewport {
+  box-shadow: none !important;
+}
+.tile.is-anchor-tile {
+  border: 1.5px solid var(--text) !important;
+  box-shadow: none !important;
+}
+.anchor-depth-banner {
+  border-radius: 0 !important;
+  background: transparent !important;
+  border-bottom: 1px solid var(--border);
+  margin: 0 0 6px !important;
+  padding: 4px 0 !important;
+  font-weight: 600;
+}
+.anchor-exit-pill {
+  border-radius: 0 !important;
+  border: 1px solid var(--border) !important;
+  background: transparent !important;
+}
+.anchor-exit-pill:hover {
+  border-color: var(--text) !important;
+  color: var(--text) !important;
+}
+.tile.is-tooth-gap .tg-quote {
+  border-radius: 0 !important;
+  background: transparent !important;
+  border-left: 2px solid var(--border-strong);
+  padding: 4px 8px !important;
+}
+body.dlens-custom .trail-popover {
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border-color: var(--border) !important;
+}
