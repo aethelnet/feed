@@ -10246,3 +10246,67 @@ body.mode-foto .island-dots {
 .tile.is-island-pull-armed:not(.is-unfolded) {
   border-color: var(--text) !important;
 }
+
+/* ==================== v37: 5-ZONE SPATIAL DROP PREVIEW (CENTER REPLACE/STACK VS 4-EDGE TILING) ==================== */
+.ip-pane.is-embed-target.is-drop-zone-center {
+  outline: 1.5px solid var(--text) !important;
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--text) 7%, var(--surface)) !important;
+}
+.ip-pane.is-embed-target[class*="is-drop-zone-left"],
+.ip-pane.is-embed-target[class*="is-drop-zone-right"],
+.ip-pane.is-embed-target[class*="is-drop-zone-top"],
+.ip-pane.is-embed-target[class*="is-drop-zone-bottom"],
+.tile.is-embed-target[class*="is-drop-zone-left"],
+.tile.is-embed-target[class*="is-drop-zone-right"],
+.tile.is-embed-target[class*="is-drop-zone-top"],
+.tile.is-embed-target[class*="is-drop-zone-bottom"] {
+  outline: 1px dashed color-mix(in srgb, var(--text) 55%, transparent) !important;
+  outline-offset: -1px;
+}
+.ip-pane.is-embed-target.is-drop-zone-left::after,
+.ip-pane.is-embed-target.is-drop-zone-right::after,
+.ip-pane.is-embed-target.is-drop-zone-top::after,
+.ip-pane.is-embed-target.is-drop-zone-bottom::after,
+.tile.is-embed-target.is-drop-zone-left::after,
+.tile.is-embed-target.is-drop-zone-right::after,
+.tile.is-embed-target.is-drop-zone-top::after,
+.tile.is-embed-target.is-drop-zone-bottom::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: 30;
+  border: 1.5px solid var(--text);
+  background: color-mix(in srgb, var(--text) 10%, var(--surface) 45%);
+  box-sizing: border-box;
+}
+.is-drop-zone-left::after { left: 2px; top: 2px; bottom: 2px; width: calc(50% - 3px); }
+.is-drop-zone-right::after { right: 2px; top: 2px; bottom: 2px; width: calc(50% - 3px); }
+.is-drop-zone-top::after { left: 2px; right: 2px; top: 2px; height: calc(50% - 3px); }
+.is-drop-zone-bottom::after { left: 2px; right: 2px; bottom: 2px; height: calc(50% - 3px); }
+
+.tile.is-embed-target.is-drop-zone-stack {
+  border-color: var(--text) !important;
+  box-shadow:
+    6px 6px 0 -1px var(--surface),
+    6px 6px 0 0 var(--text),
+    12px 12px 0 -1px color-mix(in srgb, var(--surface) 92%, var(--bg) 8%),
+    12px 12px 0 0 color-mix(in srgb, var(--text) 45%, transparent) !important;
+}
+.labyrinth-ghost.is-spatial-drop-label {
+  width: auto !important;
+  height: auto !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 5px 10px !important;
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--text) !important;
+  border-radius: 0 !important;
+  font-family: var(--mono);
+  font-size: 11px !important;
+  font-weight: 600;
+  white-space: nowrap;
+  z-index: 95 !important;
+  box-shadow: 0 6px 18px rgba(17, 17, 20, 0.14);
+}

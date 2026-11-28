@@ -992,6 +992,14 @@
       }
     })(),
     islandIndexByKey: {}, // Per-island active top card index (Ground-News 1× stacks, ½× Grüppchen, 2-card Duel)
+    manualStacksBySpace: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_manual_stacks_v1") || "{}");
+        return raw && typeof raw === "object" ? raw : {};
+      } catch {
+        return {};
+      }
+    })(),
     sublayerDuel: null, // { key, entryBaseId, newBaseId } 2-card duel stack on sub-layer return
     lastIslandSwipe: null, // { key, dir, until } micro paper-slide feedback on Carousel-Flick
     snapEnabled: (() => {
@@ -2506,6 +2514,19 @@
         }
       }
     }
+    // Hold actively browsed Island-Stack rock-steady at its (gx, gy) while user flips through its sheets!
+    if (state.activeIslandAnchor && state.activeIslandAnchor.baseId && Date.now() < state.activeIslandAnchor.until) {
+      const islLead = ordered.find((c) => c.id === state.activeIslandAnchor.baseId);
+      if (islLead && !assignedCoords.has(islLead.id)) {
+        const { sx, sy } = cardGridSpan(islLead);
+        const ax = Number(state.activeIslandAnchor.gx);
+        const ay = Number(state.activeIslandAnchor.gy);
+        if (Number.isFinite(ax) && Number.isFinite(ay) && canReserveRect(ax, ay, sx, sy)) {
+          markRectUsed(ax, ay, sx, sy);
+          assignedCoords.set(islLead.id, { gx: ax, gy: ay, spanX: sx, spanY: sy, neighbors: null, manual: false });
+        }
+      }
+    }
 
     const openedGapCoords = [];
     if (!isWeitwinkel) {
@@ -3428,6 +3449,25 @@
         surfaceCards = surfaceCards
           .filter((c) => c.baseId !== entryTile.baseId && c.baseId !== newTile.baseId)
           .concat(duelTile ? [duelTile] : []);
+      }
+    }
+
+    // 1.5. User-stacked manual Island-Stacks (dragging Card A onto Center of Plain Card B -> crisp 1/2+ paper stack!)
+    const manualStacks = Array.isArray(state.manualStacksBySpace && state.manualStacksBySpace[sp.id])
+      ? state.manualStacksBySpace[sp.id]
+      : [];
+    for (const ms of manualStacks) {
+      if (!ms || !ms.key || !Array.isArray(ms.ids) || ms.ids.length < 2) continue;
+      const present = ms.ids
+        .map((id) => surfaceCards.find((c) => c.baseId === id))
+        .filter((c) => c && state.editingTileId !== c.baseId && state.flippedCardId !== c.baseId);
+      if (present.length < 2) continue;
+      const anchor = present[present.length - 1]; // Keep original bottom target card's exact (gx, gy) slot!
+      const orderedGrp = present.map((c, idx) => (idx === 0 ? { ...c, gx: anchor.gx, gy: anchor.gy } : c));
+      const stackedTile = buildIslandTileFromGroup(orderedGrp, ms.key, "manual", 0);
+      if (stackedTile) {
+        const dropIds = new Set(present.map((c) => c.baseId));
+        surfaceCards = surfaceCards.filter((c) => !dropIds.has(c.baseId)).concat([stackedTile]);
       }
     }
 
@@ -7979,13 +8019,13 @@
     persistSpacesLocal();
   }
 
-  function bspReplaceLeafWithSplit(node, targetId, dir, newLeaf, ratio = 0.5) {
+  function bspReplaceLeafWithSplit(node, targetId, dir, newLeaf, ratio = 0.5, putNewFirst = false) {
     if (!node) return null;
     if (node.dir && node.a && node.b) {
       return {
         ...node,
-        a: bspReplaceLeafWithSplit(node.a, targetId, dir, newLeaf, ratio),
-        b: bspReplaceLeafWithSplit(node.b, targetId, dir, newLeaf, ratio),
+        a: bspReplaceLeafWithSplit(node.a, targetId, dir, newLeaf, ratio, putNewFirst),
+        b: bspReplaceLeafWithSplit(node.b, targetId, dir, newLeaf, ratio, putNewFirst),
       };
     }
     if (node.id === targetId) {
@@ -7993,8 +8033,8 @@
         id: `sp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
         dir,
         ratio,
-        a: node,
-        b: newLeaf,
+        a: putNewFirst ? newLeaf : node,
+        b: putNewFirst ? node : newLeaf,
       };
     }
     return node;
@@ -10311,6 +10351,9 @@
         return { wrappedOut: true };
       }
     }
+    // Hold this island's anchor rock-steady under the user's cursor while flipping through its sheets!
+    const leadBaseId = (Array.isArray(tile.islandCards) && tile.islandCards[0] && tile.islandCards[0].baseId) || tile.baseId;
+    state.activeIslandAnchor = { key: islandKey, baseId: leadBaseId, gx: tile.gx, gy: tile.gy, until: Date.now() + 8000 };
     // Mark outgoing sheet quietly as seen ("du hast es gesehen")!
     recordVisit(tile);
     state.islandIndexByKey[islandKey] = nextIdx;
@@ -11512,29 +11555,49 @@
     clearPushPreviewStyles();
     if (ld.el) ld.el.classList.add("is-rail-leader");
 
-    // Check if dragging a feed card directly onto an In-Place BSP cell -> live embed target!
-    $$("#grid-tiles .ip-pane.is-embed-target").forEach((el) => el.classList.remove("is-embed-target"));
+    // Check 5-Zone Spatial Drop (Center vs 4 Edges) over any BSP cell OR plain card!
+    clearSpatialDropPreview();
     ld.embedTarget = null;
     if (typeof ld.clientX === "number" && typeof ld.clientY === "number") {
-      const hitPane = findBspPaneAtPoint(ld.clientX, ld.clientY, ld.baseId);
-      if (hitPane) {
-        hitPane.el.classList.add("is-embed-target");
-        ld.embedTarget = { cardId: hitPane.cardId, paneId: hitPane.paneId };
+      const hit = findSpatialDropTarget(ld.clientX, ld.clientY, ld.baseId, dist >= 28);
+      if (hit) {
+        ld.embedTarget = hit;
+        const zoneCls =
+          hit.kind === "plain-card" && hit.zone === "center"
+            ? "is-drop-zone-stack"
+            : `is-drop-zone-${hit.zone}`;
+        hit.el.classList.add("is-embed-target", zoneCls);
         if (ld.el) {
           ld.el.classList.add("is-rail-sliding");
           ld.el.style.setProperty("--push-dx", `${(wx - ld.startWx).toFixed(1)}px`);
           ld.el.style.setProperty("--push-dy", `${(wy - ld.startWy).toFixed(1)}px`);
         }
         ghost.style.left = `${wx}px`;
-        ghost.style.top = `${wy - 34}px`;
+        ghost.style.top = `${wy - 36}px`;
+        ghost.style.width = "";
+        ghost.style.height = "";
         ghost.style.transform = "translate(-50%,-50%)";
-        ghost.classList.remove("hidden", "is-blocked");
-        ghost.classList.add("is-push");
-        ghost.textContent = "↳ In diese Zelle einbetten";
+        ghost.classList.remove("hidden", "is-blocked", "is-push");
+        ghost.classList.add("is-spatial-drop-label");
+        const edgeLabels = { left: "| Links tilen", right: "Rechts tilen |", top: "— Oben tilen", bottom: "— Unten tilen" };
+        if (hit.kind === "bsp-pane") {
+          ghost.textContent =
+            hit.zone === "center"
+              ? hit.isEmpty
+                ? "↳ In Zelle einbetten"
+                : "↳ Zelle ersetzen"
+              : edgeLabels[hit.zone] || "Tilen";
+        } else {
+          ghost.textContent =
+            hit.zone === "center"
+              ? "⧉ Aufeinander stapeln (Insel)"
+              : `Kachel ${edgeLabels[hit.zone] || "tilen"}`;
+        }
         return;
       }
     }
 
+    ghost.classList.remove("is-spatial-drop-label");
     // Unlock axis near origin so user can seamlessly choose row (X) vs column (Y)
     if (dist < 10) {
       ld.axis = null;
@@ -11794,9 +11857,10 @@
       setTimeout(() => { moved = false; }, 0);
       try { viewport.releasePointerCapture(e.pointerId); } catch {}
       $("#labyrinth-ghost").classList.add("hidden");
-      $$("#grid-tiles .ip-pane.is-embed-target").forEach((el) => el.classList.remove("is-embed-target"));
+      $("#labyrinth-ghost").classList.remove("is-spatial-drop-label");
+      clearSpatialDropPreview();
       if (ld.embedTarget) {
-        embedFeedCardIntoBspPane(ld.embedTarget.cardId, ld.embedTarget.paneId, ld.baseId);
+        applySpatialCardDrop(ld.embedTarget, ld.baseId);
         renderGrid(null, { animateLabyrinth: true });
         return;
       }
@@ -20434,6 +20498,219 @@
       renderGrid();
       toast("Bild in Zelle gelegt");
     }
+  }
+
+  function persistManualStacksLocal() {
+    try {
+      localStorage.setItem("feed_manual_stacks_v1", JSON.stringify(state.manualStacksBySpace || {}));
+    } catch {}
+  }
+
+  function clearSpatialDropPreview() {
+    $$("#grid-tiles .is-embed-target").forEach((el) =>
+      el.classList.remove(
+        "is-embed-target",
+        "is-drop-zone-center",
+        "is-drop-zone-left",
+        "is-drop-zone-right",
+        "is-drop-zone-top",
+        "is-drop-zone-bottom",
+        "is-drop-zone-stack"
+      )
+    );
+  }
+
+  function classifyRectDropZone(rect, clientX, clientY, edgeFrac = 0.25) {
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    const rx = clamp((clientX - rect.left) / w, 0, 1);
+    const ry = clamp((clientY - rect.top) / h, 0, 1);
+    const dL = rx;
+    const dR = 1 - rx;
+    const dT = ry;
+    const dB = 1 - ry;
+    const minD = Math.min(dL, dR, dT, dB);
+    if (minD < edgeFrac) {
+      if (minD === dL) return "left";
+      if (minD === dR) return "right";
+      if (minD === dT) return "top";
+      return "bottom";
+    }
+    return "center";
+  }
+
+  function findSpatialDropTarget(clientX, clientY, excludeCardId = null, allowPlainCards = true) {
+    // 1. Check BSP panes first (Center = replace/fill cell, 4 Edges = split & tile that cell!)
+    const hitPane = findBspPaneAtPoint(clientX, clientY, excludeCardId);
+    if (hitPane) {
+      const r = hitPane.el.getBoundingClientRect();
+      const zone = classifyRectDropZone(r, clientX, clientY, 0.24);
+      const card = DATA.cards.find((c) => c.id === hitPane.cardId);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, hitPane.paneId);
+      const isEmpty = !!(leaf && !(leaf.text || "").trim() && !leaf.imageUrl && !leaf.blobCid && !leaf.audioLabel && !leaf.originUrl);
+      return { kind: "bsp-pane", el: hitPane.el, cardId: hitPane.cardId, paneId: hitPane.paneId, zone, isEmpty };
+    }
+    if (!allowPlainCards) return null;
+    // 2. Check plain (non-BSP) cards on the table (4 Edges = combine into 2-pane BSP tile; Center = stack as 1/2 Island!)
+    const tiles = $$("#grid-tiles .tile:not(.is-bsp-tile):not(.is-tooth-gap):not(.is-clearing-tile):not(.is-unfolded)[data-base-id]");
+    for (const el of tiles) {
+      if (excludeCardId && el.dataset.baseId === excludeCardId) continue;
+      const r = el.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        const zone = classifyRectDropZone(r, clientX, clientY, 0.25);
+        return { kind: "plain-card", el, cardId: el.dataset.baseId, zone };
+      }
+    }
+    return null;
+  }
+
+  function buildBspLeafFromCard(srcCard) {
+    const info = extractCardMediaAndRef(srcCard);
+    const id = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const baseProv = {
+      originBaseId: srcCard.id,
+      originAuthor: info.author,
+      originTitle: info.cleanTitle || info.title,
+      originCid: srcCard.cid || "",
+      originUrl: info.originUrl || "",
+      ...(info.imageUrl ? { originImageUrl: info.imageUrl } : {}),
+      ...(info.blobCid ? { originBlobCid: info.blobCid } : {}),
+    };
+    if (info.kind === "image" && info.hasImage) {
+      return {
+        id,
+        kind: "image",
+        imageUrl: info.imageUrl || null,
+        blobCid: info.blobCid || null,
+        fit: "cover",
+        text: info.cleanTitle || "",
+        align: "left",
+        valign: "top",
+        ...baseProv,
+      };
+    }
+    if (info.kind === "audio" && info.audio) {
+      return {
+        id,
+        kind: "audio",
+        blobCid: info.audio.blobCid,
+        audioLabel: info.audio.audioLabel,
+        durationSec: info.audio.durationSec,
+        peaks: info.audio.peaks,
+        text: info.cleanTitle || "",
+        align: "left",
+        valign: "center",
+        ...baseProv,
+      };
+    }
+    return {
+      id,
+      kind: "quote",
+      text: shortLabel(info.cleanTitle || info.cleanBody || info.originUrl || "Referenz", 150),
+      align: "left",
+      valign: "top",
+      ...baseProv,
+    };
+  }
+
+  function applySpatialCardDrop(target, draggedBaseId) {
+    if (!target || !draggedBaseId || target.cardId === draggedBaseId) return false;
+    const sp = activeSpace();
+    const srcCard = DATA.cards.find((c) => c.id === draggedBaseId);
+    const dstCard = DATA.cards.find((c) => c.id === target.cardId);
+    if (!srcCard || !dstCard) return false;
+
+    const dirNames = { left: "Links", right: "Rechts", top: "Oben", bottom: "Unten" };
+    const splitDir = target.zone === "left" || target.zone === "right" ? "h" : "v";
+    const putNewFirst = target.zone === "left" || target.zone === "top";
+
+    if (target.kind === "bsp-pane") {
+      if (target.zone === "center") {
+        pushBoardUndo("Zelle ersetzt");
+        embedFeedCardIntoBspPane(target.cardId, target.paneId, draggedBaseId);
+        return true;
+      }
+      // Edge drop on an existing BSP cell -> Split & Tile cleanly along that exact edge!
+      if (dstCard.layout && dstCard.layout.root) {
+        pushBoardUndo("Zelle geteilt");
+        const newLeaf = buildBspLeafFromCard(srcCard);
+        dstCard.layout.root = bspReplaceLeafWithSplit(dstCard.layout.root, target.paneId, splitDir, newLeaf, 0.5, putNewFirst);
+        syncBspCardSummary(dstCard, true);
+        toast(`Zelle getilt (${dirNames[target.zone] || "Neu"}) — beide erhalten`);
+        return true;
+      }
+    }
+
+    if (target.kind === "plain-card") {
+      if (target.zone === "center") {
+        // Center drop on a plain card -> Stack A onto B as a swipeable Island-Stack (zero destructive overwrite!)
+        pushBoardUndo("Karten gestapelt");
+        state.manualStacksBySpace ||= {};
+        const list = (state.manualStacksBySpace[sp.id] ||= []);
+        // Remove draggedBaseId from any previous manual stack first
+        for (const ms of list) {
+          if (Array.isArray(ms.ids)) ms.ids = ms.ids.filter((id) => id !== draggedBaseId);
+        }
+        let existing = list.find((ms) => Array.isArray(ms.ids) && ms.ids.includes(target.cardId));
+        if (existing) {
+          existing.ids = [draggedBaseId, ...existing.ids.filter((id) => id !== draggedBaseId)];
+        } else {
+          existing = { key: `ustack::${sp.id}::${target.cardId}`, ids: [draggedBaseId, target.cardId] };
+          list.push(existing);
+        }
+        state.manualStacksBySpace[sp.id] = list.filter((ms) => Array.isArray(ms.ids) && ms.ids.length >= 2);
+        state.islandIndexByKey[existing.key] = 0;
+        persistManualStacksLocal();
+        toast(`Aufeinander gestapelt (1/${existing.ids.length}) — Swipe blättert`);
+        return true;
+      }
+
+      // Edge drop on a plain card -> Upgrade target card in-place into a clean 2-pane BSP tile (preserving both cards!)
+      pushBoardUndo("Kacheln getilt");
+      const dstTile = state.currentTiles.find((x) => x.baseId === dstCard.id);
+      if (dstTile && Number.isFinite(dstTile.gx) && Number.isFinite(dstTile.gy)) {
+        const pm = spacePlacements(sp);
+        if (!pm[dstCard.id]) {
+          pm[dstCard.id] = { gx: dstTile.gx, gy: dstTile.gy, neighbors: null };
+          ENG.saveSpacePlacements({ spaceId: sp.id, positions: pm, updatedAt: Date.now() });
+        }
+      }
+      const existingLeaf = buildBspLeafFromCard(dstCard);
+      const newLeaf = buildBspLeafFromCard(srcCard);
+      if (!dstCard.isUserLocal && !dstCard.forkedFrom) {
+        dstCard.forkedFrom = {
+          baseId: dstCard.id,
+          cid: dstCard.cid || makeCid(dstCard.id + (dstCard.title || "")),
+          author: cleanCardSourceName(dstCard.author || dstCard.cluster || "Original"),
+          title: dstCard.title || "",
+          color: dstCard.color || sp.color,
+          cluster: dstCard.cluster || sp.name,
+        };
+      }
+      dstCard.isUserLocal = true;
+      dstCard.isCollage = true;
+      dstCard.visibility = dstCard.visibility || "local";
+      dstCard.cardStyle = { bg: "", ink: "", accent: sp.color || "#368470", font: "modern" };
+      dstCard.layout = {
+        spanX: 1,
+        spanY: 1,
+        gap: 6,
+        typo: "standard",
+        rules: "fine",
+        root: {
+          id: `sp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          dir: splitDir,
+          ratio: 0.5,
+          a: putNewFirst ? newLeaf : existingLeaf,
+          b: putNewFirst ? existingLeaf : newLeaf,
+        },
+      };
+      promoteCardToSurface(dstCard.id);
+      syncBspCardSummary(dstCard, true);
+      toast(`Kacheln getilt (${dirNames[target.zone] || "2 Zellen"}) — beide vereint`);
+      return true;
+    }
+    return false;
   }
 
   function findBspPaneAtPoint(clientX, clientY, excludeCardId = null) {
