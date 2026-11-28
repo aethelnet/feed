@@ -1013,6 +1013,22 @@
         return {};
       }
     })(),
+    finishedDecksBySpace: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_finished_decks_v1") || "{}");
+        return raw && typeof raw === "object" ? raw : {};
+      } catch {
+        return {};
+      }
+    })(),
+    stackPeeledBySpace: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_stack_peeled_v1") || "{}");
+        return raw && typeof raw === "object" ? raw : {};
+      } catch {
+        return {};
+      }
+    })(),
     sublayerDuel: null, // { key, entryBaseId, newBaseId } 2-card duel stack on sub-layer return
     lastIslandSwipe: null, // { key, dir, until } micro paper-slide feedback on Carousel-Flick
     snapEnabled: (() => {
@@ -1959,7 +1975,7 @@
     };
   }
 
-  function applyRailSlideMove(sp, movingBaseId, originGx, originGy, ux, uy, steps) {
+  function applyRailSlideMove(sp, movingBaseId, originGx, originGy, ux, uy, steps, opts = {}) {
     if (!steps || steps <= 0) return { ok: false, reason: "same" };
     const pinnedSet = new Set(activePins(sp).map((p) => p.baseId));
     const posMap = new Map();
@@ -2097,7 +2113,8 @@
       }
     }
     const prevGaps = (state.openedGapsBySpace[sp.id] || []).filter((g) => !occupiedKeys.has(`${g.gx},${g.gy}`));
-    for (let s = 0; s < clampedSteps; s++) {
+    const startGapStep = opts && opts.peeledFromIsland ? 1 : 0;
+    for (let s = startGapStep; s < clampedSteps; s++) {
       const vx = originGx + ux * s;
       const vy = originGy + uy * s;
       if (!occupiedKeys.has(`${vx},${vy}`) && !prevGaps.some((g) => g.gx === vx && g.gy === vy)) {
@@ -2868,8 +2885,19 @@
     // Your own notes/remixes, pinned anchors & saved cards stay at their EXACT spatial coordinates (Muscle Memory),
     // and related unpinned cards tuck cleanly behind their nearest anchor as swipeable mini-stacks!
     if (rawDilLevel === -1) {
+      const peeledHalfSet = new Set(
+        Array.isArray(state.stackPeeledBySpace && state.stackPeeledBySpace[sp.id])
+          ? state.stackPeeledBySpace[sp.id]
+          : []
+      );
       let coreTiles = cardTiles.filter(
-        (ct) => ct.isUserLocal || ct.isForgeDoc || pinnedIds.has(ct.baseId) || isCardSaved(ct) || curatedSet.has(ct.baseId)
+        (ct) =>
+          ct.isUserLocal ||
+          ct.isForgeDoc ||
+          pinnedIds.has(ct.baseId) ||
+          isCardSaved(ct) ||
+          curatedSet.has(ct.baseId) ||
+          peeledHalfSet.has(ct.baseId)
       );
       if (!coreTiles.length) {
         coreTiles = cardTiles.slice(0, 3);
@@ -2926,17 +2954,10 @@
         if (isCardSaved(ct) || curatedSet.has(ct.baseId)) return 2;
         return 3;
       };
-      const maxTier = layer === "own" ? 0 : layer === "pinned" ? 1 : 2;
-      let stackCards = cardTiles.filter((ct) => tierOf(ct) <= maxTier);
-      // Also include any user-owned / saved cards in this space that might sit outside current social radius
-      const inStackIds = new Set(stackCards.map((c) => c.baseId));
-      for (const c of DATA.cards) {
-        if (!c || inStackIds.has(c.id) || c.isDepthChildOf || dismissedSet.has(c.id)) continue;
-        const tTier = (c.isUserLocal || c.isForgeDoc) ? 0 : pinnedIds.has(c.id) ? 1 : (isCardSaved(c) || curatedSet.has(c.id)) ? 2 : 3;
-        if (tTier > maxTier) continue;
+      const buildQuarterTileFromCard = (c) => {
         const p = savedMap[c.id];
         const ev = scoreBaseCard(c, sp, false);
-        stackCards.push({
+        return {
           uid: `surf::${c.id}`,
           cid: c.cid || makeCid(c.id + c.title),
           gx: p && typeof p.gx === "number" ? p.gx : 0,
@@ -2956,7 +2977,12 @@
           format: c.format || null,
           aspectRatio: c.aspectRatio || (c.layout && c.layout.aspectRatio) || null,
           blocks: c.blocks || null,
+          mediaImages: Array.isArray(c.mediaImages) ? c.mediaImages : null,
           layout: c.layout || null,
+          outgoingLinks: c.outgoingLinks || null,
+          archiveUrl: c.archiveUrl || null,
+          isRssItem: !!c.isRssItem,
+          isWebDistilled: !!c.isWebDistilled,
           isUserLocal: !!c.isUserLocal,
           isForgeDoc: !!c.isForgeDoc,
           isCollage: !!c.isCollage,
@@ -2969,9 +2995,69 @@
           tags: c.tags || [],
           score: ev.score,
           substance: ev.substance || computeCardSubstance(c),
-        });
+        };
+      };
+
+      const maxTier = layer === "own" ? 0 : layer === "pinned" ? 1 : 2;
+      let stackCards = cardTiles.filter((ct) => tierOf(ct) <= maxTier);
+      // Also include any user-owned / saved cards in this space that might sit outside current social radius
+      const inStackIds = new Set(stackCards.map((c) => c.baseId));
+      const quarterById = new Map(cardTiles.map((ct) => [ct.baseId, ct]));
+      for (const c of DATA.cards) {
+        if (!c || inStackIds.has(c.id) || c.isDepthChildOf || dismissedSet.has(c.id)) continue;
+        const tTier = (c.isUserLocal || c.isForgeDoc) ? 0 : pinnedIds.has(c.id) ? 1 : (isCardSaved(c) || curatedSet.has(c.id)) ? 2 : 3;
+        if (tTier > maxTier) continue;
+        const qt = buildQuarterTileFromCard(c);
+        stackCards.push(qt);
+        quarterById.set(c.id, qt);
         inStackIds.add(c.id);
       }
+
+      const resolveQuarterCard = (id) => {
+        if (!id || dismissedSet.has(id)) return null;
+        if (quarterById.has(id)) return quarterById.get(id);
+        const c = DATA.cards.find((x) => x.id === id);
+        if (!c) return null;
+        const qt = buildQuarterTileFromCard(c);
+        quarterById.set(id, qt);
+        return qt;
+      };
+
+      // Partition Finished Decks & Peeled Side Cards out of the main unsorted deck so finished decks NEVER collapse back!
+      const rawFinishedDecks = Array.isArray(state.finishedDecksBySpace && state.finishedDecksBySpace[sp.id])
+        ? state.finishedDecksBySpace[sp.id]
+        : [];
+      const finishedIdsSet = new Set();
+      const resolvedFinishedDecks = [];
+      for (const fd of rawFinishedDecks) {
+        if (!fd || !fd.id || !Array.isArray(fd.ids)) continue;
+        const grp = [];
+        for (const id of fd.ids) {
+          if (finishedIdsSet.has(id)) continue;
+          const qt = resolveQuarterCard(id);
+          if (qt) {
+            grp.push(qt);
+            finishedIdsSet.add(id);
+          }
+        }
+        if (grp.length) resolvedFinishedDecks.push({ fd, grp });
+      }
+
+      const rawPeeledIds = Array.isArray(state.stackPeeledBySpace && state.stackPeeledBySpace[sp.id])
+        ? state.stackPeeledBySpace[sp.id]
+        : [];
+      const peeledIdsSet = new Set();
+      const resolvedPeeled = [];
+      for (const id of rawPeeledIds) {
+        if (finishedIdsSet.has(id) || peeledIdsSet.has(id)) continue;
+        const qt = resolveQuarterCard(id);
+        if (qt) {
+          resolvedPeeled.push(qt);
+          peeledIdsSet.add(id);
+        }
+      }
+
+      stackCards = stackCards.filter((ct) => !finishedIdsSet.has(ct.baseId) && !peeledIdsSet.has(ct.baseId));
 
       const lastSeenAt = (ct) => {
         const rec = state.seenByCid[ct.cid] || Object.values(state.seenByCid).find((v) => v && v.baseId === ct.baseId);
@@ -3000,7 +3086,7 @@
       }
 
       const n = stackCards.length;
-      if (n === 0) {
+      if (n === 0 && !resolvedPeeled.length && !resolvedFinishedDecks.length) {
         const centerGap = toothGapTiles.find((gt) => gt.gx === 0 && gt.gy === 0) || {
           uid: `tooth::${sp.id}::0,0`,
           cid: "tooth:0,0",
@@ -3024,16 +3110,16 @@
         return [centerGap];
       }
 
-      if (state.activeStackCardId) {
+      if (state.activeStackCardId && n > 0) {
         const matchIdx = stackCards.findIndex((c) => c.baseId === state.activeStackCardId);
         if (matchIdx >= 0) state.stackIndex = matchIdx;
         state.activeStackCardId = null;
       }
-      state.stackIndex = ((Number(state.stackIndex || 0) % n) + n) % n;
+      state.stackIndex = n > 0 ? ((Number(state.stackIndex || 0) % n) + n) % n : 0;
       const twBase = tileW();
       const thBase = tileH();
 
-      return stackCards.map((ct, i) => {
+      const mainOut = stackCards.map((ct, i) => {
         const dims = tilePixelDims(ct);
         const fitScale = Math.min(1, twBase / Math.max(1, dims.w), thBase / Math.max(1, dims.h));
         let wx = 0;
@@ -3103,6 +3189,67 @@
           stackTier: tierOf(ct),
         };
       });
+
+      // Side-by-side Peeled Cards + Independent Finished Decks on the ¼× Frontpage!
+      const sideStepX = twBase + 56;
+      const sideCount = resolvedPeeled.length + resolvedFinishedDecks.length;
+      const maxMainY = mainOut.length ? Math.max(...mainOut.map((t) => Number(t.wy || 0))) : 0;
+      const shelfY = spread === "deck" ? 0 : maxMainY + thBase + 58;
+      let sideCol = spread === "deck" ? (mainOut.length > 0 ? 1 : 0) : 0;
+      const nextSidePos = () => {
+        const idx = sideCol++;
+        if (spread === "deck") return { wx: idx * sideStepX, wy: 0 };
+        return { wx: Math.round((idx - (sideCount - 1) / 2) * sideStepX), wy: shelfY };
+      };
+
+      const peeledOut = resolvedPeeled.map((ct) => {
+        const dims = tilePixelDims(ct);
+        const fitScale = Math.min(1, twBase / Math.max(1, dims.w), thBase / Math.max(1, dims.h));
+        const pos = nextSidePos();
+        return {
+          ...ct,
+          wx: pos.wx,
+          wy: pos.wy,
+          isPeeledSide: true,
+          stackScale: fitScale,
+          stackZ: 34,
+        };
+      });
+
+      const finishedOut = resolvedFinishedDecks.map(({ fd, grp }) => {
+        const key = `fdeck::${sp.id}::${fd.id}`;
+        const rawIdx = Number(state.islandIndexByKey[key] || 0);
+        const activeIdx = clamp(Number.isFinite(rawIdx) ? rawIdx : 0, 0, grp.length - 1);
+        const topCard = grp[activeIdx] || grp[0];
+        const dims = tilePixelDims(topCard);
+        const fitScale = Math.min(1, twBase / Math.max(1, dims.w), thBase / Math.max(1, dims.h));
+        const pos = nextSidePos();
+        return {
+          ...topCard,
+          wx: pos.wx,
+          wy: pos.wy,
+          isFinishedDeck: true,
+          finishedDeckId: fd.id,
+          finishedDeckName: fd.name || "Deck",
+          islandKey: key,
+          islandKind: "finished-deck",
+          islandIdx: activeIdx,
+          islandLen: grp.length,
+          islandExtraDepth: 0,
+          islandTiles: grp,
+          islandCards: grp.map((c) => ({
+            baseId: c.baseId,
+            title: c.title,
+            author: c.author,
+            cluster: c.cluster,
+            cid: c.cid,
+          })),
+          stackScale: fitScale,
+          stackZ: 36,
+        };
+      });
+
+      return [...mainOut, ...peeledOut, ...finishedOut];
     }
 
     // Localized Card-Specific Leporello Dilation Zoom (1x -> 2x -> 4x):
@@ -9421,8 +9568,8 @@
         ...t,
         spanX: sx,
         spanY: sy,
-        wx: t.isStackCard && typeof t.wx === "number" ? t.wx : (t.gx + (sx - 1) / 2) * cw,
-        wy: t.isStackCard && typeof t.wy === "number" ? t.wy : (t.gy + (sy - 1) / 2) * ch,
+        wx: (t.isStackCard || t.isPeeledSide || t.isFinishedDeck) && typeof t.wx === "number" ? t.wx : (t.gx + (sx - 1) / 2) * cw,
+        wy: (t.isStackCard || t.isPeeledSide || t.isFinishedDeck) && typeof t.wy === "number" ? t.wy : (t.gy + (sy - 1) / 2) * ch,
         isParted: false,
         isUnfolded: false,
       };
@@ -10394,8 +10541,12 @@
         }
         const deckStackCls = t.isStackCard
           ? ` is-stack-card is-spread-${t.stackSpread || "deck"}${t.stackSpread === "deck" && t.stackDepth === 0 ? " is-stack-top" : ""}${t.stackSpread === "deck" && t.stackDepth > 0 ? " is-stack-behind" : ""}`
+          : t.isPeeledSide
+          ? " is-peeled-side"
+          : t.isFinishedDeck
+          ? " is-finished-deck"
           : "";
-        const isIslandStack = !t.isStackCard && Number(t.islandLen || 0) >= 2 && t.islandKey;
+        const isIslandStack = !t.isStackCard && t.islandKey && (Number(t.islandLen || 0) >= 2 || t.isFinishedDeck);
         const islandSwipeAnim =
           isIslandStack && state.lastIslandSwipe && state.lastIslandSwipe.key === t.islandKey && state.lastIslandSwipe.until > Date.now()
             ? state.lastIslandSwipe.dir === "next"
@@ -10403,15 +10554,19 @@
               : " is-swipe-prev"
             : "";
         const islandCls = isIslandStack
-          ? ` is-island-stack${t.islandKind === "duel" ? " is-island-duel" : ""}${islandSwipeAnim}`
+          ? ` is-island-stack${t.islandKind === "duel" ? " is-island-duel" : ""}${t.isFinishedDeck ? " is-finished-deck" : ""}${Number(t.islandLen || 0) === 1 ? " is-single-deck" : ""}${islandSwipeAnim}`
           : "";
         const islandAttrs = isIslandStack
-          ? ` data-island-key="${esc(t.islandKey)}" data-island-idx="${t.islandIdx || 0}" data-island-len="${t.islandLen}"`
+          ? ` data-island-key="${esc(t.islandKey)}" data-island-idx="${t.islandIdx || 0}" data-island-len="${t.islandLen}"${t.finishedDeckId ? ` data-finished-deck-id="${esc(t.finishedDeckId)}"` : ""}`
           : "";
-        const islandPillHtml = isIslandStack ? renderIslandControlsHtml(t) : "";
+        const islandPillHtml = isIslandStack
+          ? renderIslandControlsHtml(t)
+          : t.isPeeledSide
+          ? renderPeeledControlsHtml(t)
+          : "";
         const stackRot = t.isStackCard && t.stackRot ? ` rotate(${t.stackRot.toFixed(1)}deg)` : "";
-        const stackScale = t.isStackCard && t.stackScale && t.stackScale !== 1 ? ` scale(${t.stackScale.toFixed(3)})` : "";
-        const stackZ = t.isStackCard && Number.isFinite(t.stackZ) ? `z-index:${t.stackZ};` : "";
+        const stackScale = (t.isStackCard || t.isPeeledSide || t.isFinishedDeck) && t.stackScale && t.stackScale !== 1 ? ` scale(${t.stackScale.toFixed(3)})` : "";
+        const stackZ = (t.isStackCard || t.isPeeledSide || t.isFinishedDeck) && Number.isFinite(t.stackZ) ? `z-index:${t.stackZ};` : "";
         const stackIdxBadge =
           t.isStackCard && t.stackSpread !== "deck" && t.stackOrderNum
             ? `<span class="stack-idx-badge mono">${String(t.stackOrderNum).padStart(2, "0")}</span>`
@@ -10592,23 +10747,437 @@
     return true;
   }
 
-  function renderIslandControlsHtml(t) {
-    if (!t || !t.islandKey || Number(t.islandLen || 0) < 2) return "";
-    const idx = Number(t.islandIdx || 0);
-    const len = Number(t.islandLen || 2);
-    const keyEsc = esc(t.islandKey);
-    const dotsHtml = Array.from({ length: len }, (_, i) => {
-      const meta = Array.isArray(t.islandCards) && t.islandCards[i] ? t.islandCards[i] : null;
-      const tip = meta ? `${i + 1}/${len} · ${shortLabel(meta.title || meta.author || "", 36)}` : `Blatt ${i + 1}/${len}`;
-      return `<button type="button" class="island-dot${i === idx ? " is-on" : ""}" data-island-jump="${keyEsc}" data-island-to="${i}" title="${esc(tip)}" aria-label="${esc(tip)}"></button>`;
-    }).join("");
+  function persistFinishedDecksLocal() {
+    try {
+      localStorage.setItem("feed_finished_decks_v1", JSON.stringify(state.finishedDecksBySpace || {}));
+    } catch {}
+  }
+
+  function persistStackPeeledLocal() {
+    try {
+      localStorage.setItem("feed_stack_peeled_v1", JSON.stringify(state.stackPeeledBySpace || {}));
+    } catch {}
+  }
+
+  function peelCardFromStacks(sp, baseId, originGx, originGy, tileObj = null) {
+    if (!sp || !baseId) return false;
+    let touched = false;
+    const pm = (state.placementsBySpace[sp.id] ||= {});
+
+    // 1. Remove from manual 1x stacks while anchoring the remaining N-1 stack at (originGx, originGy)
+    const manualList = Array.isArray(state.manualStacksBySpace && state.manualStacksBySpace[sp.id])
+      ? state.manualStacksBySpace[sp.id]
+      : [];
+    if (manualList.length) {
+      const nextManual = [];
+      for (const ms of manualList) {
+        if (!ms || !Array.isArray(ms.ids)) continue;
+        if (ms.ids.includes(baseId)) {
+          touched = true;
+          const rem = ms.ids.filter((id) => id !== baseId);
+          if (rem.length >= 1 && Number.isFinite(originGx) && Number.isFinite(originGy)) {
+            const anchorId = rem[rem.length - 1];
+            pm[anchorId] = { gx: originGx, gy: originGy, neighbors: (pm[anchorId] && pm[anchorId].neighbors) || null };
+          }
+          if (rem.length >= 2) {
+            nextManual.push({ ...ms, ids: rem });
+            const prevIdx = Number(state.islandIndexByKey[ms.key] || 0);
+            state.islandIndexByKey[ms.key] = clamp(prevIdx, 0, rem.length - 1);
+          } else {
+            delete state.islandIndexByKey[ms.key];
+          }
+        } else if (ms.ids.length >= 2) {
+          nextManual.push(ms);
+        }
+      }
+      state.manualStacksBySpace[sp.id] = nextManual;
+      if (touched) persistManualStacksLocal();
+    }
+
+    // 2. Break 2-card Sub-Layer Return Duel cleanly, keeping the other card anchored at (originGx, originGy)
+    if (state.sublayerDuel && (state.sublayerDuel.entryBaseId === baseId || state.sublayerDuel.newBaseId === baseId)) {
+      const otherId = state.sublayerDuel.entryBaseId === baseId ? state.sublayerDuel.newBaseId : state.sublayerDuel.entryBaseId;
+      if (otherId && Number.isFinite(originGx) && Number.isFinite(originGy)) {
+        pm[otherId] = { gx: originGx, gy: originGy, neighbors: (pm[otherId] && pm[otherId].neighbors) || null };
+      }
+      delete state.islandIndexByKey[state.sublayerDuel.key];
+      state.sublayerDuel = null;
+      state.sublayerResonance = null;
+      touched = true;
+    }
+
+    // 3. Clamp Ground-News story/cluster stack index without marking remaining sheets as manual (so they stay folded 1/(N-1)!)
+    if (tileObj && tileObj.islandKey && Number(tileObj.islandLen || 0) >= 2 && tileObj.islandKind === "story") {
+      const prevIdx = Number(state.islandIndexByKey[tileObj.islandKey] || 0);
+      state.islandIndexByKey[tileObj.islandKey] = clamp(prevIdx, 0, Math.max(0, Number(tileObj.islandLen) - 2));
+      touched = true;
+    }
+
+    if (touched) {
+      ENG.saveSpacePlacements({ spaceId: sp.id, positions: pm, updatedAt: Date.now() });
+    }
+    return touched;
+  }
+
+  function peelCardBesideStack(islandKey) {
+    if (!islandKey) return false;
+    const sp = activeSpace();
+    const tile = state.currentTiles.find((t) => t.islandKey === islandKey);
+    if (!tile) return false;
+
+    // A. Finished Deck on ¼× Frontpage -> peel active sheet right beside the deck!
+    if (tile.isFinishedDeck && tile.finishedDeckId) {
+      const decks = (state.finishedDecksBySpace[sp.id] ||= []);
+      const fd = decks.find((d) => d && d.id === tile.finishedDeckId);
+      if (!fd || !Array.isArray(fd.ids) || !fd.ids.length) return false;
+      pushBoardUndo(`Aus „${fd.name || "Deck"}“ abgehoben`);
+      fd.ids = fd.ids.filter((id) => id !== tile.baseId);
+      if (!fd.ids.length) {
+        state.finishedDecksBySpace[sp.id] = decks.filter((d) => d && d.id !== fd.id);
+        delete state.islandIndexByKey[islandKey];
+      } else {
+        state.islandIndexByKey[islandKey] = clamp(Number(state.islandIndexByKey[islandKey] || 0), 0, fd.ids.length - 1);
+      }
+      const peeled = (state.stackPeeledBySpace[sp.id] ||= []);
+      if (!peeled.includes(tile.baseId)) peeled.push(tile.baseId);
+      persistFinishedDecksLocal();
+      persistStackPeeledLocal();
+      renderGrid(null, { animateLabyrinth: true });
+      const pt = state.currentTiles.find((x) => x.isPeeledSide && x.baseId === tile.baseId);
+      if (pt) {
+        state.target.x = pt.wx;
+        state.target.y = pt.wy;
+        state.snappySnapUntil = Date.now() + 260;
+      }
+      toast("Abgehoben · liegt daneben (Strg+Z legt zurück)");
+      return true;
+    }
+
+    // B. 1× / ½× Island Stack (Manual, Ground-News, Duel, ½× Insel) -> place active sheet right beside its stack!
+    if (Number(tile.islandLen || 0) < 2) return false;
+    pushBoardUndo("Aus Stapel abgehoben");
+
+    const occSet = new Set(["0,0"]);
+    for (const ct of state.currentTiles) {
+      if (ct.isToothGap) continue;
+      const sx = Math.max(1, Number(ct.spanX || 1));
+      const sy = Math.max(1, Number(ct.spanY || 1));
+      for (let dx = 0; dx < sx; dx++) {
+        for (let dy = 0; dy < sy; dy++) occSet.add(`${ct.gx + dx},${ct.gy + dy}`);
+      }
+    }
+    const candidates = [
+      [1, 0], [-1, 0], [0, 1], [0, -1],
+      [1, 1], [-1, 1], [1, -1], [-1, -1],
+      [2, 0], [-2, 0], [0, 2], [0, -2],
+    ];
+    let targetGx = tile.gx + 1;
+    let targetGy = tile.gy;
+    let foundFree = false;
+    for (const [dx, dy] of candidates) {
+      const cx = tile.gx + dx;
+      const cy = tile.gy + dy;
+      if (!occSet.has(`${cx},${cy}`)) {
+        targetGx = cx;
+        targetGy = cy;
+        foundFree = true;
+        break;
+      }
+    }
+    if (!foundFree) {
+      if (targetGx === 0 && targetGy === 0) targetGx = 1;
+      pushCellsOutOfRect(sp, tile.baseId, targetGx, targetGy, 1, 1, 1, 0);
+    }
+
+    peelCardFromStacks(sp, tile.baseId, tile.gx, tile.gy, tile);
+    const pm = (state.placementsBySpace[sp.id] ||= {});
+    pm[tile.baseId] = { gx: targetGx, gy: targetGy, neighbors: null };
+    state.openedGapsBySpace[sp.id] = (state.openedGapsBySpace[sp.id] || []).filter(
+      (g) => !(g.gx === targetGx && g.gy === targetGy)
+    );
+    ENG.saveSpacePlacements({ spaceId: sp.id, positions: pm, updatedAt: Date.now() });
+
+    if (state.dilationLevel === -1) {
+      const peeled = (state.stackPeeledBySpace[sp.id] ||= []);
+      if (!peeled.includes(tile.baseId)) peeled.push(tile.baseId);
+      persistStackPeeledLocal();
+    }
+
+    state.activeIslandAnchor = null;
+    renderGrid(null, { animateLabyrinth: true });
+    const landed = state.currentTiles.find((x) => x.baseId === tile.baseId && !x.islandKey) ||
+      state.currentTiles.find((x) => x.baseId === tile.baseId);
+    if (landed) {
+      state.target.x = landed.wx;
+      state.target.y = landed.wy;
+      state.snappySnapUntil = Date.now() + 260;
+    }
+    toast("Abgehoben · liegt daneben (Strg+Z legt zurück)");
+    return true;
+  }
+
+  function peelCardFromQuarterDeck(explicitBaseId = null) {
+    const sp = activeSpace();
+    const stackTiles = state.currentTiles.filter((t) => t.isStackCard);
+    if (!stackTiles.length) return false;
+    const top = explicitBaseId
+      ? stackTiles.find((t) => t.baseId === explicitBaseId)
+      : stackTiles.find((t) => t.stackIdx === state.stackIndex) || stackTiles[0];
+    if (!top) return false;
+    pushBoardUndo("Aus Stapel abgehoben");
+    const peeled = (state.stackPeeledBySpace[sp.id] ||= []);
+    if (!peeled.includes(top.baseId)) peeled.push(top.baseId);
+    persistStackPeeledLocal();
+    renderGrid(null, { animateLabyrinth: true });
+    const landed = state.currentTiles.find((x) => x.isPeeledSide && x.baseId === top.baseId);
+    if (landed) {
+      state.target.x = landed.wx;
+      state.target.y = landed.wy;
+      state.snappySnapUntil = Date.now() + 260;
+    }
+    toast("Abgehoben · liegt daneben — einzeln vertiefen oder als Deck sichern (Strg+Z)");
+    return true;
+  }
+
+  function returnPeeledCardToDeck(baseId) {
+    if (!baseId) return false;
+    const sp = activeSpace();
+    const peeled = state.stackPeeledBySpace[sp.id] || [];
+    if (!peeled.includes(baseId)) return false;
+    pushBoardUndo("Zurück in Stapel");
+    state.stackPeeledBySpace[sp.id] = peeled.filter((id) => id !== baseId);
+    state.activeStackCardId = baseId;
+    persistStackPeeledLocal();
+    renderGrid(null, { animateLabyrinth: true });
+    state.target.x = 0;
+    state.target.y = 0;
+    state.snappySnapUntil = Date.now() + 240;
+    toast("Zurück im Hauptstapel");
+    return true;
+  }
+
+  function finishQuarterDeck(explicitCardId = null) {
+    const sp = activeSpace();
+    const peeled = (state.stackPeeledBySpace[sp.id] || []).filter((id) => DATA.cards.some((c) => c.id === id));
+    const mainIds = state.currentTiles.filter((t) => t.isStackCard).map((t) => t.baseId);
+    let deckIds = [];
+    if (explicitCardId) {
+      deckIds = [explicitCardId];
+    } else if (peeled.length > 0) {
+      deckIds = [...peeled];
+    } else if (mainIds.length > 0) {
+      deckIds = [...mainIds];
+    } else {
+      return false;
+    }
+    deckIds = Array.from(new Set(deckIds));
+    pushBoardUndo("Deck als fertig markiert");
+    const decks = (state.finishedDecksBySpace[sp.id] ||= []);
+    const num = decks.length + 1;
+    const fd = {
+      id: `fd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      name: `Deck ${num}`,
+      ids: deckIds,
+      createdAt: Date.now(),
+    };
+    decks.push(fd);
+    const idSet = new Set(deckIds);
+    state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter((id) => !idSet.has(id));
+    persistFinishedDecksLocal();
+    persistStackPeeledLocal();
+    renderGrid(null, { animateLabyrinth: true });
+    const dt = state.currentTiles.find((x) => x.finishedDeckId === fd.id);
+    if (dt) {
+      state.target.x = dt.wx;
+      state.target.y = dt.wy;
+      state.snappySnapUntil = Date.now() + 260;
+    }
+    toast(`${fd.name} fertig (${fd.ids.length} ${fd.ids.length === 1 ? "Karte" : "Karten"}) · liegt eigenständig daneben`);
+    return true;
+  }
+
+  function stackCardOntoQuarterTarget(draggedBaseId, targetType, targetKey) {
+    if (!draggedBaseId || !targetType) return false;
+    const sp = activeSpace();
+    if (targetType === "main-deck") {
+      pushBoardUndo("Zurück in Hauptstapel");
+      state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter((id) => id !== draggedBaseId);
+      const decks = state.finishedDecksBySpace[sp.id] || [];
+      for (const fd of decks) {
+        if (fd && Array.isArray(fd.ids)) fd.ids = fd.ids.filter((id) => id !== draggedBaseId);
+      }
+      state.finishedDecksBySpace[sp.id] = decks.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
+      state.activeStackCardId = draggedBaseId;
+      persistFinishedDecksLocal();
+      persistStackPeeledLocal();
+      renderGrid(null, { animateLabyrinth: true });
+      state.target.x = 0;
+      state.target.y = 0;
+      toast("Zurück in den Hauptstapel gelegt");
+      return true;
+    }
+    if (targetType === "finished-deck" && targetKey) {
+      const decks = (state.finishedDecksBySpace[sp.id] ||= []);
+      const targetDeck = decks.find((d) => d && d.id === targetKey);
+      if (!targetDeck) return false;
+      pushBoardUndo(`Auf „${targetDeck.name || "Deck"}“ gestapelt`);
+      state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter((id) => id !== draggedBaseId);
+      for (const fd of decks) {
+        if (fd && Array.isArray(fd.ids) && fd.id !== targetDeck.id) {
+          fd.ids = fd.ids.filter((id) => id !== draggedBaseId);
+        }
+      }
+      targetDeck.ids = [draggedBaseId, ...targetDeck.ids.filter((id) => id !== draggedBaseId)];
+      state.finishedDecksBySpace[sp.id] = decks.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
+      state.islandIndexByKey[`fdeck::${sp.id}::${targetDeck.id}`] = 0;
+      persistFinishedDecksLocal();
+      persistStackPeeledLocal();
+      renderGrid(null, { animateLabyrinth: true });
+      toast(`Auf „${targetDeck.name}“ gestapelt (1/${targetDeck.ids.length})`);
+      return true;
+    }
+    if (targetType === "peeled-side" && targetKey && targetKey !== draggedBaseId) {
+      pushBoardUndo("Neuer Nebenstapel angelegt");
+      const decks = (state.finishedDecksBySpace[sp.id] ||= []);
+      for (const fd of decks) {
+        if (fd && Array.isArray(fd.ids)) {
+          fd.ids = fd.ids.filter((id) => id !== draggedBaseId && id !== targetKey);
+        }
+      }
+      const num = decks.length + 1;
+      const fd = {
+        id: `fd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        name: `Deck ${num}`,
+        ids: [draggedBaseId, targetKey],
+        createdAt: Date.now(),
+      };
+      decks.push(fd);
+      state.finishedDecksBySpace[sp.id] = decks.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
+      state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter(
+        (id) => id !== draggedBaseId && id !== targetKey
+      );
+      state.islandIndexByKey[`fdeck::${sp.id}::${fd.id}`] = 0;
+      persistFinishedDecksLocal();
+      persistStackPeeledLocal();
+      renderGrid(null, { animateLabyrinth: true });
+      const dt = state.currentTiles.find((x) => x.finishedDeckId === fd.id);
+      if (dt) {
+        state.target.x = dt.wx;
+        state.target.y = dt.wy;
+        state.snappySnapUntil = Date.now() + 260;
+      }
+      toast(`${fd.name} angelegt (1/2) — weitere Karten draufstapeln oder blättern`);
+      return true;
+    }
+    return false;
+  }
+
+  function dissolveFinishedDeck(deckId) {
+    if (!deckId) return false;
+    const sp = activeSpace();
+    const decks = state.finishedDecksBySpace[sp.id] || [];
+    const fd = decks.find((d) => d && d.id === deckId);
+    if (!fd) return false;
+    const count = Array.isArray(fd.ids) ? fd.ids.length : 0;
+    pushBoardUndo(`Deck „${fd.name || "Deck"}“ gelöst`);
+    state.finishedDecksBySpace[sp.id] = decks.filter((d) => d && d.id !== deckId);
+    const idSet = new Set(fd.ids || []);
+    state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter((id) => !idSet.has(id));
+    delete state.islandIndexByKey[`fdeck::${sp.id}::${deckId}`];
+    persistFinishedDecksLocal();
+    persistStackPeeledLocal();
+    renderGrid(null, { animateLabyrinth: true });
+    state.target.x = 0;
+    state.target.y = 0;
+    state.snappySnapUntil = Date.now() + 260;
+    toast(`${fd.name || "Deck"} gelöst — ${count} ${count === 1 ? "Karte" : "Karten"} wieder an ihren Plätzen (Strg+Z holt zurück)`);
+    return true;
+  }
+
+  function focusPeeledCardDeep(baseId) {
+    if (!baseId) return false;
+    const sp = activeSpace();
+    promoteCardToSurface(baseId);
+    const card = DATA.cards.find((c) => c.id === baseId);
+    const pm = spacePlacements(sp);
+    const pos = pm[baseId] || { gx: 1, gy: 0 };
+    state.floorZ = 0;
+    state.dilationLevel = 1; // 2× Leporello focused squarely on this single peeled card!
+    state.dilationFocus = {
+      gx: pos.gx,
+      gy: pos.gy,
+      baseId,
+      label: shortLabel((card && (card.title || card.author)) || "Vertiefung", 18),
+    };
+    state.sublayerDuel = null;
+    state.autoZoom = null;
+    state.zoom = state.targetZoom = 1.0;
+    renderGrid(null, { animateLabyrinth: true, leporello: "unfold" });
+    const landed = state.currentTiles.find((t) => t.baseId === baseId);
+    if (landed) {
+      state.cam.x = state.target.x = landed.wx;
+      state.cam.y = state.target.y = landed.wy;
+    }
+    if (card) {
+      hydrateArchiveDepthForCard(card);
+      hydrateWebDepthForCard(card);
+    }
+    updateHudNow();
+    toast("Karte einzeln aufgeklappt (2×) — Rauszoomen bringt dich zurück");
+    return true;
+  }
+
+  function renderPeeledControlsHtml(t) {
+    if (!t || !t.isPeeledSide) return "";
+    const idEsc = esc(t.baseId);
     return `
-      <button type="button" class="island-pill${t.islandKind === "duel" ? " is-duel" : ""}" data-island-step="${keyEsc}" title="Blättern: Klicken, ‹ ›, Zwei-Finger-Swipe oder Shift+Mausrad${t.islandExtraDepth ? ` · +${t.islandExtraDepth} tiefer beim Reinzoomen` : ""}">
-        <span class="mono">${idx + 1}/${len}</span>${t.islandKind === "duel" ? " · Wahl" : t.islandExtraDepth > 0 ? ` · +${t.islandExtraDepth}` : " ⇄"}
-      </button>
+      <div class="island-top-bar is-peeled-bar">
+        <button type="button" class="island-peel-btn" data-peeled-deep="${idEsc}" title="Karte alleine in der Tiefe (2×) betrachten">Vertiefen</button>
+        <button type="button" class="island-peel-btn" data-peeled-deck="${idEsc}" title="Aus dieser Karte ein eigenes Deck machen (weitere draufstapeln)">+ Deck</button>
+        <button type="button" class="island-peel-btn" data-peeled-return="${idEsc}" title="Zurück in den Hauptstapel legen">↩</button>
+        <span class="island-pill is-peeled-pill mono">Abgehoben</span>
+      </div>`;
+  }
+
+  function renderIslandControlsHtml(t) {
+    if (!t || !t.islandKey || (Number(t.islandLen || 0) < 2 && !t.isFinishedDeck)) return "";
+    const idx = Number(t.islandIdx || 0);
+    const len = Math.max(1, Number(t.islandLen || 1));
+    const keyEsc = esc(t.islandKey);
+    const isFinished = t.islandKind === "finished-deck" || !!t.isFinishedDeck;
+    const dotsHtml = len >= 2
+      ? Array.from({ length: len }, (_, i) => {
+          const meta = Array.isArray(t.islandCards) && t.islandCards[i] ? t.islandCards[i] : null;
+          const tip = meta ? `${i + 1}/${len} · ${shortLabel(meta.title || meta.author || "", 36)}` : `Blatt ${i + 1}/${len}`;
+          return `<button type="button" class="island-dot${i === idx ? " is-on" : ""}" data-island-jump="${keyEsc}" data-island-to="${i}" title="${esc(tip)}" aria-label="${esc(tip)}"></button>`;
+        }).join("")
+      : "";
+    const pillSuffix = isFinished
+      ? ` · ${esc(shortLabel(t.finishedDeckName || "Fertig", 14))}`
+      : t.islandKind === "duel"
+      ? " · Wahl"
+      : t.islandExtraDepth > 0
+      ? ` · +${t.islandExtraDepth}`
+      : " ⇄";
+    const dissolveBtn = isFinished && t.finishedDeckId
+      ? `<button type="button" class="island-peel-btn" data-deck-dissolve="${esc(t.finishedDeckId)}" title="Deck auflösen — Karten wandern zurück an ihre gewohnten Plätze (Strg+Z holt zurück)">Lösen</button>`
+      : "";
+    const peelBtn = `<button type="button" class="island-peel-btn" data-island-peel="${keyEsc}" title="Oberstes Blatt aus diesem Stapel abheben und daneben ablegen" aria-label="Blatt abheben">↗</button>`;
+    const navHtml = len >= 2
+      ? `
       <button type="button" class="island-nav-btn is-prev" data-island-nav="${keyEsc}" data-island-dir="-1" title="Vorheriges Blatt in dieser Insel (‹)" aria-label="Vorheriges Blatt">‹</button>
       <button type="button" class="island-nav-btn is-next" data-island-nav="${keyEsc}" data-island-dir="1" title="Nächstes Blatt in dieser Insel (›)" aria-label="Nächstes Blatt">›</button>
-      <div class="island-dots" role="tablist" aria-label="Blätter in dieser Insel">${dotsHtml}</div>`;
+      <div class="island-dots" role="tablist" aria-label="Blätter in dieser Insel">${dotsHtml}</div>`
+      : "";
+    return `
+      <div class="island-top-bar">
+        ${dissolveBtn}
+        ${peelBtn}
+        <button type="button" class="island-pill${t.islandKind === "duel" ? " is-duel" : ""}${isFinished ? " is-finished-pill" : ""}" data-island-step="${keyEsc}" title="Blättern: Klicken, ‹ ›, Zwei-Finger-Swipe oder Shift+Mausrad${t.islandExtraDepth ? ` · +${t.islandExtraDepth} tiefer beim Reinzoomen` : ""}">
+          <span class="mono">${idx + 1}/${len}</span>${pillSuffix}
+        </button>
+      </div>
+      ${navHtml}`;
   }
 
   function jumpIslandStackTo(islandKey, targetIdx) {
@@ -10677,9 +11246,16 @@
         ...nextSheet,
         gx: tile.gx,
         gy: tile.gy,
+        wx: tile.wx,
+        wy: tile.wy,
         spanX: nextSheet.spanX || tile.spanX || 1,
         spanY: nextSheet.spanY || tile.spanY || 1,
         isManualPlaced: tile.isManualPlaced || leadSheet.isManualPlaced || nextSheet.isManualPlaced,
+        isFinishedDeck: !!tile.isFinishedDeck,
+        finishedDeckId: tile.finishedDeckId || null,
+        finishedDeckName: tile.finishedDeckName || null,
+        stackScale: tile.stackScale,
+        stackZ: tile.stackZ,
         islandKey: tile.islandKey,
         islandKind: tile.islandKind,
         islandIdx: nextIdx,
@@ -10709,6 +11285,8 @@
       return;
     }
     const stackTiles = (allTiles || []).filter((t) => t.isStackCard);
+    const peeledCount = (allTiles || []).filter((t) => t.isPeeledSide).length;
+    const finishedCount = (allTiles || []).filter((t) => t.isFinishedDeck).length;
     const n = stackTiles.length;
     const curIdx = n ? ((state.stackIndex % n) + n) % n : 0;
     const ly = state.stackLayer || "pinned";
@@ -10717,42 +11295,63 @@
 
     const flipHtml =
       sp === "deck" && n > 1
-        ? `<span class="scb-sep"></span>
-           <div class="scb-group">
+        ? `<div class="scb-group">
              <button type="button" class="scb-btn" data-stack-flip="-1" title="Vorherige Karte im Stapel">←</button>
              <span class="scb-counter mono">${curIdx + 1}/${n}</span>
              <button type="button" class="scb-btn" data-stack-flip="1" title="Nächste Karte im Stapel (Anki-Durchlauf)">→</button>
              <button type="button" class="scb-btn" data-stack-reorder="top" title="Aktuelle Karte fest nach ganz vorn (Platz 1) sortieren">↑ 1.</button>
              <button type="button" class="scb-btn" data-stack-reorder="bottom" title="Aktuelle Karte ans Ende des Stapels legen">↓ Ende</button>
+             <button type="button" class="scb-btn" data-stack-peel="1" title="Oberste Karte abheben und daneben ablegen — einzeln vertiefen oder neuen Stapel sammeln">↗ Abheben</button>
            </div>`
-        : `<span class="scb-counter mono" style="margin-left:4px;">${n} ${n === 1 ? "Karte" : "Karten"}</span>`;
+        : sp === "deck" && n === 1
+        ? `<div class="scb-group">
+             <span class="scb-counter mono">1/1</span>
+             <button type="button" class="scb-btn" data-stack-peel="1" title="Karte abheben und daneben ablegen">↗ Abheben</button>
+           </div>`
+        : `<span class="scb-counter mono">${n} ${n === 1 ? "Karte" : "Karten"}</span>`;
+
+    const finishLabel = peeledCount > 0 ? `Deck sichern (${peeledCount}) ✓` : "Fertig ✓";
+    const finishTitle = peeledCount > 0
+      ? "Abgehobene Karte(n) als eigenständiges fertiges Deck daneben ablegen"
+      : "Aktuellen Stapel als eigenständiges fertiges Deck daneben ablegen (bleibt auch bei neuen Karten stabil)";
+    const deckBadgeHtml = finishedCount > 0
+      ? `<span class="scb-counter mono" title="Eigenständige fertige Decks auf deiner Frontpage">· ${finishedCount} ${finishedCount === 1 ? "Deck" : "Decks"}</span>`
+      : "";
 
     bar.innerHTML = `
-      <div class="scb-group" title="Welche Karten-Schichten im Stapel liegen">
-        <span class="scb-lbl">Schicht</span>
-        <button type="button" class="scb-btn ${ly === "own" ? "is-on" : ""}" data-stack-layer="own">Eigene</button>
-        <button type="button" class="scb-btn ${ly === "pinned" ? "is-on" : ""}" data-stack-layer="pinned">+ Gepinnt</button>
-        <button type="button" class="scb-btn ${ly === "saved" ? "is-on" : ""}" data-stack-layer="saved">+ Gemerkt</button>
+      <div class="scb-row">
+        <div class="scb-group" title="Welche Karten-Schichten im Stapel liegen">
+          <span class="scb-lbl">Schicht</span>
+          <button type="button" class="scb-btn ${ly === "own" ? "is-on" : ""}" data-stack-layer="own">Eigene</button>
+          <button type="button" class="scb-btn ${ly === "pinned" ? "is-on" : ""}" data-stack-layer="pinned">+ Gepinnt</button>
+          <button type="button" class="scb-btn ${ly === "saved" ? "is-on" : ""}" data-stack-layer="saved">+ Gemerkt</button>
+        </div>
+        <span class="scb-sep"></span>
+        <div class="scb-group" title="Reihenfolge beim Auflegen">
+          <span class="scb-lbl">Folge</span>
+          <button type="button" class="scb-btn ${or === "layers" ? "is-on" : ""}" data-stack-order="layers" title="Ebenen-basiert: Eigene → Gepinnt → Gemerkt (älteste zuerst)">Ebenen</button>
+          <button type="button" class="scb-btn ${or === "table" ? "is-on" : ""}" data-stack-order="table" title="Deine Tisch-Leserichtung (oben links → unten rechts)">Tisch</button>
+          <button type="button" class="scb-btn ${or === "custom" ? "is-on" : ""}" data-stack-order="custom" title="Deine manuell umsortierte Stapel-Folge">Eigene</button>
+        </div>
+        <span class="scb-sep"></span>
+        <div class="scb-group" title="Lege-Muster (Karten legen)">
+          <span class="scb-lbl">Legen</span>
+          <button type="button" class="scb-btn ${sp === "deck" ? "is-on" : ""}" data-stack-spread="deck">Stapel</button>
+          <button type="button" class="scb-btn ${sp === "grid" ? "is-on" : ""}" data-stack-spread="grid">Raster</button>
+          <button type="button" class="scb-btn ${sp === "line" ? "is-on" : ""}" data-stack-spread="line">Linie</button>
+          <button type="button" class="scb-btn ${sp === "circle" ? "is-on" : ""}" data-stack-spread="circle" title="Karte 1 ins Zentrum, alle weiteren im Ring darum">Kreis</button>
+          <button type="button" class="scb-btn ${sp === "fan" ? "is-on" : ""}" data-stack-spread="fan" title="Aufgefächerte Skat-Hand">Fächer</button>
+        </div>
       </div>
-      <span class="scb-sep"></span>
-      <div class="scb-group" title="Reihenfolge beim Auflegen">
-        <span class="scb-lbl">Folge</span>
-        <button type="button" class="scb-btn ${or === "layers" ? "is-on" : ""}" data-stack-order="layers" title="Ebenen-basiert: Eigene → Gepinnt → Gemerkt (älteste zuerst)">Ebenen</button>
-        <button type="button" class="scb-btn ${or === "table" ? "is-on" : ""}" data-stack-order="table" title="Deine Tisch-Leserichtung (oben links → unten rechts)">Tisch</button>
-        <button type="button" class="scb-btn ${or === "custom" ? "is-on" : ""}" data-stack-order="custom" title="Deine manuell umsortierte Stapel-Folge">Eigene</button>
+      <div class="scb-row is-actions">
+        ${flipHtml}
+        <span class="scb-sep"></span>
+        <div class="scb-group">
+          <button type="button" class="scb-btn" data-stack-finish="1" ${n || peeledCount ? "" : "disabled"} title="${esc(finishTitle)}">${finishLabel}</button>
+          ${deckBadgeHtml}
+          <button type="button" class="scb-btn is-primary" data-stack-share="1" ${n ? "" : "disabled"} title="Diesen Stapel inkl. Lege-Muster als serverlosen #deck=-Link teilen">↗ Teilen</button>
+        </div>
       </div>
-      <span class="scb-sep"></span>
-      <div class="scb-group" title="Lege-Muster (Karten legen)">
-        <span class="scb-lbl">Legen</span>
-        <button type="button" class="scb-btn ${sp === "deck" ? "is-on" : ""}" data-stack-spread="deck">Stapel</button>
-        <button type="button" class="scb-btn ${sp === "grid" ? "is-on" : ""}" data-stack-spread="grid">Raster</button>
-        <button type="button" class="scb-btn ${sp === "line" ? "is-on" : ""}" data-stack-spread="line">Linie</button>
-        <button type="button" class="scb-btn ${sp === "circle" ? "is-on" : ""}" data-stack-spread="circle" title="Karte 1 ins Zentrum, alle weiteren im Ring darum">Kreis</button>
-        <button type="button" class="scb-btn ${sp === "fan" ? "is-on" : ""}" data-stack-spread="fan" title="Aufgefächerte Skat-Hand">Fächer</button>
-      </div>
-      ${flipHtml}
-      <span class="scb-sep"></span>
-      <button type="button" class="scb-btn is-primary" data-stack-share="1" ${n ? "" : "disabled"} title="Diesen Stapel inkl. Lege-Muster als serverlosen #deck=-Link teilen">↗ Teilen</button>
     `;
     bar.classList.remove("hidden");
   }
@@ -11267,7 +11866,10 @@
     const focusedBefore = nearestTileToWorld(state.cam.x, state.cam.y);
     const leavingStackTop =
       oldLevel === -2
-        ? state.currentTiles.find((t) => t.isStackCard && t.stackIdx === state.stackIndex) || focusedBefore
+        ? (focusTile && !focusTile.isToothGap ? focusTile : null) ||
+          (focusedBefore && (focusedBefore.isPeeledSide || focusedBefore.isFinishedDeck) ? focusedBefore : null) ||
+          state.currentTiles.find((t) => t.isStackCard && t.stackIdx === state.stackIndex) ||
+          focusedBefore
         : null;
     if (nextLevel > 0 && delta > 0) {
       // Only set/update entry focus when zooming DEEPER (1x -> 2x or 2x -> 4x), preserving true entry anchor on 4x -> 2x -> 1x return!
@@ -11484,6 +12086,10 @@
       openedGaps: JSON.parse(JSON.stringify(state.openedGapsBySpace[sp.id] || [])),
       spatialTags: JSON.parse(JSON.stringify(state.spatialTagsByCard || {})),
       pins: JSON.parse(JSON.stringify(state.pinsBySpace[sp.id] || [])),
+      manualStacks: JSON.parse(JSON.stringify(state.manualStacksBySpace[sp.id] || [])),
+      finishedDecks: JSON.parse(JSON.stringify(state.finishedDecksBySpace[sp.id] || [])),
+      stackPeeled: JSON.parse(JSON.stringify(state.stackPeeledBySpace[sp.id] || [])),
+      sublayerDuel: state.sublayerDuel ? JSON.parse(JSON.stringify(state.sublayerDuel)) : null,
       socialRadiusPct: activeSocialRadiusPct(sp),
     };
   }
@@ -11500,6 +12106,21 @@
     state.openedGapsBySpace[sp.id] = JSON.parse(JSON.stringify(snap.openedGaps || []));
     state.spatialTagsByCard = JSON.parse(JSON.stringify(snap.spatialTags || {}));
     state.pinsBySpace[sp.id] = JSON.parse(JSON.stringify(snap.pins || []));
+    if (Array.isArray(snap.manualStacks)) {
+      state.manualStacksBySpace[sp.id] = JSON.parse(JSON.stringify(snap.manualStacks));
+      persistManualStacksLocal();
+    }
+    if (Array.isArray(snap.finishedDecks)) {
+      state.finishedDecksBySpace[sp.id] = JSON.parse(JSON.stringify(snap.finishedDecks));
+      persistFinishedDecksLocal();
+    }
+    if (Array.isArray(snap.stackPeeled)) {
+      state.stackPeeledBySpace[sp.id] = JSON.parse(JSON.stringify(snap.stackPeeled));
+      persistStackPeeledLocal();
+    }
+    if (Object.prototype.hasOwnProperty.call(snap, "sublayerDuel")) {
+      state.sublayerDuel = snap.sublayerDuel ? JSON.parse(JSON.stringify(snap.sublayerDuel)) : null;
+    }
     sp.socialRadiusPct = snap.socialRadiusPct;
     sp.socialRadius = snap.socialRadiusPct;
     persistSpatialTags();
@@ -11840,6 +12461,8 @@
       originGy: tileObj.gy,
       startWx: w.wx,
       startWy: w.wy,
+      clientX,
+      clientY,
       axis: null,
       ux: 0,
       uy: 0,
@@ -11847,6 +12470,14 @@
       blocked: false,
       obsKind: null,
       el: tileEl,
+      tileObj,
+      isQuarterDrag: state.dilationLevel === -2,
+      quarterDrop: null,
+      fromIslandKey: tileObj.islandKey || null,
+      fromIslandLen: Number(tileObj.islandLen || 0),
+      fromIslandKind: tileObj.islandKind || null,
+      fromFinishedDeckId: tileObj.finishedDeckId || null,
+      fromPeeledSide: !!tileObj.isPeeledSide,
     };
     isPanning = false;
     activePointers.delete(pointerId);
@@ -11945,6 +12576,67 @@
 
     clearPushPreviewStyles();
     if (ld.el) ld.el.classList.add("is-rail-leader");
+
+    // ¼× Frontpage Drag Mode: peel off deck, stack onto peeled card or finished deck, or return to main deck!
+    if (ld.isQuarterDrag) {
+      clearSpatialDropPreview();
+      ld.quarterDrop = null;
+      if (ld.el) {
+        ld.el.classList.add("is-rail-sliding");
+        ld.el.style.setProperty("--push-dx", `${rawDx.toFixed(1)}px`);
+        ld.el.style.setProperty("--push-dy", `${rawDy.toFixed(1)}px`);
+      }
+      ghost.style.left = `${wx}px`;
+      ghost.style.top = `${wy - 36}px`;
+      ghost.style.width = "";
+      ghost.style.height = "";
+      ghost.style.transform = "translate(-50%,-50%)";
+      ghost.classList.remove("hidden", "is-blocked", "is-push");
+      ghost.classList.add("is-spatial-drop-label");
+
+      let hitTarget = null;
+      if (typeof ld.clientX === "number" && typeof ld.clientY === "number" && dist >= 28) {
+        const tiles = $$("#grid-tiles .tile");
+        for (const el of tiles) {
+          if (el === ld.el || el.dataset.baseId === ld.baseId) continue;
+          const r = el.getBoundingClientRect();
+          if (ld.clientX >= r.left && ld.clientX <= r.right && ld.clientY >= r.top && ld.clientY <= r.bottom) {
+            if (el.classList.contains("is-finished-deck") && el.dataset.finishedDeckId && el.dataset.finishedDeckId !== ld.fromFinishedDeckId) {
+              hitTarget = { type: "finished-deck", key: el.dataset.finishedDeckId, el };
+              break;
+            }
+            if (el.classList.contains("is-peeled-side") && el.dataset.baseId) {
+              hitTarget = { type: "peeled-side", key: el.dataset.baseId, el };
+              break;
+            }
+            if (el.classList.contains("is-stack-card") && (ld.fromPeeledSide || ld.fromFinishedDeckId)) {
+              hitTarget = { type: "main-deck", key: "main", el };
+              break;
+            }
+          }
+        }
+      }
+      if (hitTarget) {
+        ld.quarterDrop = hitTarget;
+        hitTarget.el.classList.add("is-embed-target", "is-drop-zone-stack");
+        if (hitTarget.type === "finished-deck") {
+          const dk = state.currentTiles.find((t) => t.finishedDeckId === hitTarget.key);
+          ghost.textContent = `⧉ Auf „${(dk && dk.finishedDeckName) || "Deck"}“ stapeln`;
+        } else if (hitTarget.type === "peeled-side") {
+          ghost.textContent = "⧉ Neuen Stapel darauf sammeln";
+        } else {
+          ghost.textContent = "↩ Zurück in Hauptstapel";
+        }
+      } else if (dist >= 85 && !ld.fromPeeledSide) {
+        ld.quarterDrop = { type: "peel-out" };
+        ghost.textContent = "↗ Abheben · daneben ablegen";
+      } else {
+        ghost.textContent = ld.fromPeeledSide
+          ? "Auf Karte oder Deck ziehen zum Stapeln"
+          : "Weiter ziehen zum Abheben";
+      }
+      return;
+    }
 
     // Check 5-Zone Spatial Drop (Center vs 4 Edges) over any BSP cell OR plain card!
     clearSpatialDropPreview();
@@ -12049,9 +12741,17 @@
       ghost.classList.add("is-push");
       const arrow = sim.ux > 0 ? "→" : sim.ux < 0 ? "←" : sim.uy > 0 ? "↓" : "↑";
       const trainLen = pushedNeighbors + 1;
-      ghost.textContent = trainLen > 1 ? `${arrow} Reihe (${trainLen}) · +${sim.commitSteps}` : `${arrow} +${sim.commitSteps} · Platz frei`;
+      if (ld.fromIslandLen >= 2) {
+        ghost.textContent = trainLen > 1 ? `↗ Abheben · Reihe (${trainLen})` : `↗ Abheben · +${sim.commitSteps}`;
+      } else {
+        ghost.textContent = trainLen > 1 ? `${arrow} Reihe (${trainLen}) · +${sim.commitSteps}` : `${arrow} +${sim.commitSteps} · Platz frei`;
+      }
     } else {
-      ghost.textContent = ld.axis === "x" ? "← Reihe schieben →" : "↑ Spalte schieben ↓";
+      ghost.textContent = ld.fromIslandLen >= 2
+        ? "↗ Blatt aus Stapel ziehen"
+        : ld.axis === "x"
+        ? "← Reihe schieben →"
+        : "↑ Spalte schieben ↓";
     }
   }
 
@@ -12130,7 +12830,12 @@
         if (tileEl && tileEl.dataset.baseId) {
           const tileObj = state.currentTiles.find((t) => t.baseId === tileEl.dataset.baseId);
           const pinned = tileObj && isTilePinned(tileObj);
-          if (tileObj && !pinned) {
+          const canLift =
+            tileObj &&
+            (state.dilationLevel === -2
+              ? (tileObj.isStackCard && tileObj.stackDepth === 0) || tileObj.isPeeledSide || tileObj.isFinishedDeck
+              : !pinned);
+          if (canLift) {
             const pId = e.pointerId;
             tileEl.classList.add("is-lift-arming");
             holdLiftCandidate = { pointerId: pId, tileEl, tileObj, x: e.clientX, y: e.clientY };
@@ -12250,21 +12955,51 @@
       $("#labyrinth-ghost").classList.add("hidden");
       $("#labyrinth-ghost").classList.remove("is-spatial-drop-label");
       clearSpatialDropPreview();
+      if (ld.isQuarterDrag) {
+        if (ld.quarterDrop) {
+          if (ld.quarterDrop.type === "peel-out") {
+            if (ld.fromFinishedDeckId && ld.fromIslandKey) {
+              peelCardBesideStack(ld.fromIslandKey);
+            } else {
+              peelCardFromQuarterDeck(ld.baseId);
+            }
+          } else {
+            stackCardOntoQuarterTarget(ld.baseId, ld.quarterDrop.type, ld.quarterDrop.key);
+          }
+        } else {
+          renderGrid(null, { animateLabyrinth: true });
+        }
+        return;
+      }
       if (ld.embedTarget) {
         applySpatialCardDrop(ld.embedTarget, ld.baseId);
         renderGrid(null, { animateLabyrinth: true });
         return;
       }
       if (ld.steps >= 1) {
-        pushBoardUndo("Reihe geschoben");
-        const res = applyRailSlideMove(activeSpace(), ld.baseId, ld.originGx, ld.originGy, ld.ux, ld.uy, ld.steps);
-        if (!res.ok) state.undoStack.pop();
+        const spNow = activeSpace();
+        const wasIslandPeel = Number(ld.fromIslandLen || 0) >= 2;
+        pushBoardUndo(wasIslandPeel ? "Aus Stapel abgehoben" : "Reihe geschoben");
+        const res = applyRailSlideMove(spNow, ld.baseId, ld.originGx, ld.originGy, ld.ux, ld.uy, ld.steps, {
+          peeledFromIsland: wasIslandPeel,
+        });
+        if (!res.ok) {
+          state.undoStack.pop();
+        } else if (wasIslandPeel) {
+          peelCardFromStacks(spNow, ld.baseId, ld.originGx, ld.originGy, ld.tileObj);
+          if (state.dilationLevel === -1) {
+            const peeled = (state.stackPeeledBySpace[spNow.id] ||= []);
+            if (!peeled.includes(ld.baseId)) peeled.push(ld.baseId);
+            persistStackPeeledLocal();
+          }
+          state.activeIslandAnchor = null;
+        }
         // Render FIRST so FLIP captures the exact live-slid pixel positions and glides smoothly into the snapped grid detent!
         renderGrid(null, { animateLabyrinth: true });
         if (res.ok) {
           const ps = res.pushedCount ? ` · ${res.pushedCount + 1} Karten mitgeschoben` : "";
           const tg = res.sharpenedTags && res.sharpenedTags.length ? ` · geschärft: ${res.sharpenedTags.map((x) => `#${x}`).join(" ")}` : "";
-          toast(`Reihe geschoben${ps}${tg}`);
+          toast(wasIslandPeel ? `Abgehoben · liegt daneben${ps} (Strg+Z legt zurück)` : `Reihe geschoben${ps}${tg}`);
         }
       } else {
         // Spring smoothly back to original slot
@@ -12319,7 +13054,14 @@
         if (isSnappyFlick) {
           const origCamX = state.target.x + totalDx / state.zoom;
           const origCamY = state.target.y + totalDy / state.zoom;
-          if (state.dilationLevel === -2 && state.stackSpread === "deck" && Math.abs(totalDx) >= Math.abs(totalDy)) {
+          if (capturedIsland && capturedIsland.len >= 2 && Math.abs(totalDx) >= Math.abs(totalDy) * 1.12) {
+            // Direct Carousel-Flick on any Island-Stack (Ground-News 1×, ½× Grüppchen, Finished Deck, or 1/2 Sub-Layer Duel):
+            // Swipes cleanly through the island cards; once past the first/last sheet, seamlessly breaks out to neighbor!
+            const res = stepIslandStack(capturedIsland.key, totalDx < 0 ? 1 : -1, false);
+            if ((!res || res.wrappedOut) && state.snapEnabled) {
+              stepCameraInDirection(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
+            }
+          } else if (state.dilationLevel === -2 && state.stackSpread === "deck" && Math.abs(totalDx) >= Math.abs(totalDy)) {
             // Tinder-fast swipe right/left in ¼× Stapel flips straight to next/prev card & marks outgoing seen!
             const stackTiles = state.currentTiles.filter((t) => t.isStackCard);
             const n = stackTiles.length;
@@ -12332,13 +13074,6 @@
               state.vel.x = 0;
               state.vel.y = 0;
               renderGrid(null, { animateLabyrinth: true });
-            }
-          } else if (capturedIsland && capturedIsland.len >= 2 && Math.abs(totalDx) >= Math.abs(totalDy) * 1.12) {
-            // Direct Carousel-Flick on any Island-Stack (Ground-News 1×, ½× Grüppchen, or 1/2 Sub-Layer Duel):
-            // Swipes cleanly through the island cards; once past the first/last sheet, seamlessly breaks out to neighbor!
-            const res = stepIslandStack(capturedIsland.key, totalDx < 0 ? 1 : -1, false);
-            if ((!res || res.wrappedOut) && state.snapEnabled) {
-              stepCameraInDirection(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
             }
           } else if (state.snapEnabled) {
             stepCameraInDirection(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
@@ -12393,25 +13128,9 @@
           (e.shiftKey && Math.abs(e.deltaY) > 4));
       if (isHorizWheel) {
         const rawDelta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-        // Desktop-grade Two-Finger Trackpad Swipe / Shift+Scroll directly over any Island-Stack or ¼× Stapel!
-        if (state.dilationLevel === -2 && state.stackSpread === "deck") {
-          islandWheelAcc += rawDelta;
-          if (Date.now() >= islandWheelLockUntil && Math.abs(islandWheelAcc) >= 32) {
-            const stackTiles = state.currentTiles.filter((t) => t.isStackCard);
-            const n = stackTiles.length;
-            if (n > 1) {
-              const curCard = stackTiles.find((t) => t.stackIdx === state.stackIndex);
-              if (curCard) recordVisit(curCard);
-              state.stackIndex = (state.stackIndex + (islandWheelAcc > 0 ? 1 : -1) + n) % n;
-              renderGrid(null, { animateLabyrinth: true });
-            }
-            islandWheelAcc = 0;
-            islandWheelLockUntil = Date.now() + 210;
-          }
-          return;
-        }
+        // Desktop-grade Two-Finger Trackpad Swipe / Shift+Scroll directly over any Island-Stack (incl. Finished Decks!) or ¼× Stapel!
         const hoverIsl = e.target.closest("#grid-tiles .tile.is-island-stack[data-island-key]");
-        if (hoverIsl) {
+        if (hoverIsl && Number(hoverIsl.dataset.islandLen || 0) >= 2) {
           const key = hoverIsl.dataset.islandKey;
           if (islandWheelKey !== key) {
             islandWheelKey = key;
@@ -12430,6 +13149,22 @@
                 if (!isPanning && activePointers.size === 0) snapCameraToNearestCard();
               }, 140);
             }
+          }
+          return;
+        }
+        if (state.dilationLevel === -2 && state.stackSpread === "deck") {
+          islandWheelAcc += rawDelta;
+          if (Date.now() >= islandWheelLockUntil && Math.abs(islandWheelAcc) >= 32) {
+            const stackTiles = state.currentTiles.filter((t) => t.isStackCard);
+            const n = stackTiles.length;
+            if (n > 1) {
+              const curCard = stackTiles.find((t) => t.stackIdx === state.stackIndex);
+              if (curCard) recordVisit(curCard);
+              state.stackIndex = (state.stackIndex + (islandWheelAcc > 0 ? 1 : -1) + n) % n;
+              renderGrid(null, { animateLabyrinth: true });
+            }
+            islandWheelAcc = 0;
+            islandWheelLockUntil = Date.now() + 210;
           }
           return;
         }
@@ -13417,6 +14152,36 @@
       if (Number.isFinite(gx) && Number.isFinite(gy)) {
         spawnInPlaceTiledCard(gx, gy);
       }
+      return;
+    }
+    const islandPeelBtn = e.target.closest("[data-island-peel]");
+    if (islandPeelBtn) {
+      e.stopPropagation();
+      peelCardBesideStack(islandPeelBtn.dataset.islandPeel);
+      return;
+    }
+    const deckDissolveBtn = e.target.closest("[data-deck-dissolve]");
+    if (deckDissolveBtn) {
+      e.stopPropagation();
+      dissolveFinishedDeck(deckDissolveBtn.dataset.deckDissolve);
+      return;
+    }
+    const peeledDeepBtn = e.target.closest("[data-peeled-deep]");
+    if (peeledDeepBtn) {
+      e.stopPropagation();
+      focusPeeledCardDeep(peeledDeepBtn.dataset.peeledDeep);
+      return;
+    }
+    const peeledDeckBtn = e.target.closest("[data-peeled-deck]");
+    if (peeledDeckBtn) {
+      e.stopPropagation();
+      finishQuarterDeck(peeledDeckBtn.dataset.peeledDeck);
+      return;
+    }
+    const peeledReturnBtn = e.target.closest("[data-peeled-return]");
+    if (peeledReturnBtn) {
+      e.stopPropagation();
+      returnPeeledCardToDeck(peeledReturnBtn.dataset.peeledReturn);
       return;
     }
     const islandNavBtn = e.target.closest("[data-island-nav]");
@@ -20625,8 +21390,12 @@
       : "";
     const stackCls = t.isStackCard
       ? ` is-stack-card is-spread-${t.stackSpread || "deck"}${t.stackSpread === "deck" && t.stackDepth === 0 ? " is-stack-top" : ""}${t.stackSpread === "deck" && t.stackDepth > 0 ? " is-stack-behind" : ""}`
+      : t.isPeeledSide
+      ? " is-peeled-side"
+      : t.isFinishedDeck
+      ? " is-finished-deck"
       : "";
-    const isIslandStack = !t.isStackCard && Number(t.islandLen || 0) >= 2 && t.islandKey;
+    const isIslandStack = !t.isStackCard && t.islandKey && (Number(t.islandLen || 0) >= 2 || t.isFinishedDeck);
     const islandSwipeAnim =
       isIslandStack && state.lastIslandSwipe && state.lastIslandSwipe.key === t.islandKey && state.lastIslandSwipe.until > Date.now()
         ? state.lastIslandSwipe.dir === "next"
@@ -20634,15 +21403,19 @@
           : " is-swipe-prev"
         : "";
     const islandCls = isIslandStack
-      ? ` is-island-stack${t.islandKind === "duel" ? " is-island-duel" : ""}${islandSwipeAnim}`
+      ? ` is-island-stack${t.islandKind === "duel" ? " is-island-duel" : ""}${t.isFinishedDeck ? " is-finished-deck" : ""}${Number(t.islandLen || 0) === 1 ? " is-single-deck" : ""}${islandSwipeAnim}`
       : "";
     const islandAttrs = isIslandStack
-      ? ` data-island-key="${esc(t.islandKey)}" data-island-idx="${t.islandIdx || 0}" data-island-len="${t.islandLen}"`
+      ? ` data-island-key="${esc(t.islandKey)}" data-island-idx="${t.islandIdx || 0}" data-island-len="${t.islandLen}"${t.finishedDeckId ? ` data-finished-deck-id="${esc(t.finishedDeckId)}"` : ""}`
       : "";
-    const islandPillHtml = isIslandStack ? renderIslandControlsHtml(t) : "";
+    const islandPillHtml = isIslandStack
+      ? renderIslandControlsHtml(t)
+      : t.isPeeledSide
+      ? renderPeeledControlsHtml(t)
+      : "";
     const stackRot = t.isStackCard && t.stackRot ? ` rotate(${t.stackRot.toFixed(1)}deg)` : "";
-    const stackScale = t.isStackCard && t.stackScale && t.stackScale !== 1 ? ` scale(${t.stackScale.toFixed(3)})` : "";
-    const stackZ = t.isStackCard && Number.isFinite(t.stackZ) ? `z-index:${t.stackZ};` : "";
+    const stackScale = (t.isStackCard || t.isPeeledSide || t.isFinishedDeck) && t.stackScale && t.stackScale !== 1 ? ` scale(${t.stackScale.toFixed(3)})` : "";
+    const stackZ = (t.isStackCard || t.isPeeledSide || t.isFinishedDeck) && Number.isFinite(t.stackZ) ? `z-index:${t.stackZ};` : "";
     const stackIdxBadge =
       t.isStackCard && t.stackSpread !== "deck" && t.stackOrderNum
         ? `<span class="stack-idx-badge mono">${String(t.stackOrderNum).padStart(2, "0")}</span>`
@@ -22520,6 +23293,14 @@
     const reorderBtn = e.target.closest("[data-stack-reorder]");
     if (reorderBtn) {
       reorderStackCard(reorderBtn.dataset.stackReorder);
+      return;
+    }
+    if (e.target.closest("[data-stack-peel]")) {
+      peelCardFromQuarterDeck();
+      return;
+    }
+    if (e.target.closest("[data-stack-finish]")) {
+      finishQuarterDeck();
       return;
     }
     const flipBtn = e.target.closest("[data-stack-flip]");
