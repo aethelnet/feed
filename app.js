@@ -18801,7 +18801,7 @@
       const txt = await file.text();
       const obj = JSON.parse(txt);
       if (!obj || typeof obj !== "object") throw new Error("Ungültige Datei");
-      if (obj.schema === "feed-local-backup-v1" || obj.schema === "feed-local-backup-v2") {
+      if (["feed-local-backup-v1", "feed-local-backup-v2", "feed-local-backup-v3"].includes(obj.schema)) {
         await importFullBackupJson(file);
         return;
       }
@@ -18833,7 +18833,7 @@
     }
   }
 
-  async function exportFullBackupJson() {
+  async function buildFullBackupPayload() {
     const persistedCards = DATA.cards.filter((c) => !isBuiltInDemoCard(c));
     const blobs = await collectBlobsForExport(persistedCards, state.forgeDocs || []);
     // NEVER leak user API keys (discogs/freesound) into backup JSON!
@@ -18842,100 +18842,242 @@
       dismissedBySpace: state.coreLoop?.dismissedBySpace || {},
       negSignalsBySpace: state.coreLoop?.negSignalsBySpace || {},
     };
-    const payload = {
-      schema: "feed-local-backup-v2",
+    return {
+      schema: "feed-local-backup-v3",
       exportedAt: new Date().toISOString(),
+      activeSpaceId: state.activeSpaceId || "live-netz",
       spaces: state.spaces,
       rssSubs: state.rssSubs,
       hideDemoCards: state.hideDemoCards,
       spatialTagsByCard: state.spatialTagsByCard,
       shareSpatialTagsGlobal: state.shareSpatialTagsGlobal,
       linkRepairsByCard: state.linkRepairsByCard,
+      highlightsByCard: state.highlightsByCard,
+      playlists: state.playlists,
       recipeSnapshots: state.recipeSnapshots,
       feedPresets: state.feedPresets,
+      feedBaseline: state.feedBaseline,
       savedStyles: state.savedStyles,
+      customFonts: state.customFonts,
       pinsBySpace: state.pinsBySpace,
+      pinAlgoModeBySpace: state.pinAlgoModeBySpace,
       placementsBySpace: state.placementsBySpace,
+      openedGapsBySpace: state.openedGapsBySpace,
+      manualStacksBySpace: state.manualStacksBySpace,
+      finishedDecksBySpace: state.finishedDecksBySpace,
+      stackPeeledBySpace: state.stackPeeledBySpace,
+      stackCustomOrderBySpace: state.stackCustomOrderBySpace,
+      stackView: {
+        layer: state.stackLayer || "pinned",
+        order: state.stackOrder || "layers",
+        spread: state.stackSpread || "deck",
+      },
+      paperPreset: state.paperPreset || "vanilla",
+      fotoMode: !!state.fotoMode,
+      displayLens: normalizeDisplayLens(state.displayLens),
+      savedDisplayLenses: state.savedDisplayLenses || [],
+      tableModule: getTableModule(),
+      tableGap: getTableGap(),
+      snapEnabled: !!state.snapEnabled,
+      savedByBaseId: state.savedByBaseId || {},
       coreLoop: safeCoreLoop,
       forgeDocs: state.forgeDocs,
       cards: persistedCards,
       blobs,
     };
+  }
+
+  async function exportFullBackupJson() {
+    const payload = await buildFullBackupPayload();
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = `feed-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    const blobCnt = Object.keys(blobs).length;
-    toast(`Komplett-Backup exportiert (${persistedCards.length} Karten, ${state.rssSubs.length} Feeds${blobCnt ? `, ${blobCnt} Medien` : ""})!`);
+    const blobCnt = Object.keys(payload.blobs || {}).length;
+    const deckCnt = Object.values(payload.finishedDecksBySpace || {}).reduce((s, arr) => s + (Array.isArray(arr) ? arr.length : 0), 0);
+    const paperCnt = Array.isArray(payload.savedDisplayLenses) ? payload.savedDisplayLenses.length : 0;
+    const extras = [
+      deckCnt ? `${deckCnt} ${deckCnt === 1 ? "Deck" : "Decks"}` : "",
+      paperCnt ? `${paperCnt} ${paperCnt === 1 ? "Papier" : "Papiere"}` : "",
+      blobCnt ? `${blobCnt} Medien` : "",
+    ].filter(Boolean).join(", ");
+    toast(`Komplett-Backup exportiert (${(payload.cards || []).length} Karten, ${(payload.rssSubs || []).length} Feeds${extras ? `, ${extras}` : ""})!`);
+  }
+
+  async function applyFullBackupPayload(obj) {
+    if (!obj || !["feed-local-backup-v1", "feed-local-backup-v2", "feed-local-backup-v3"].includes(obj.schema)) {
+      throw new Error("Unbekanntes Backup-Format");
+    }
+    const blobCnt = await restoreBlobsFromImport(obj.blobs);
+    if (Array.isArray(obj.spaces) && obj.spaces.length) {
+      state.spaces = obj.spaces;
+      persistSpacesLocal();
+      persistRoomStyles();
+    }
+    if (obj.activeSpaceId && state.spaces.some((s) => s.id === obj.activeSpaceId)) {
+      state.activeSpaceId = obj.activeSpaceId;
+    }
+    if (Array.isArray(obj.rssSubs)) {
+      state.rssSubs = obj.rssSubs;
+      persistRssSubs();
+    }
+    if (typeof obj.hideDemoCards === "boolean") {
+      state.hideDemoCards = obj.hideDemoCards;
+      persistHideDemos();
+    }
+    if (obj.spatialTagsByCard && typeof obj.spatialTagsByCard === "object") {
+      state.spatialTagsByCard = { ...state.spatialTagsByCard, ...obj.spatialTagsByCard };
+      persistSpatialTags();
+    }
+    if (typeof obj.shareSpatialTagsGlobal === "boolean") {
+      state.shareSpatialTagsGlobal = obj.shareSpatialTagsGlobal;
+      persistShareSpatialGlobal();
+    }
+    if (obj.linkRepairsByCard && typeof obj.linkRepairsByCard === "object") {
+      state.linkRepairsByCard = { ...state.linkRepairsByCard, ...obj.linkRepairsByCard };
+      persistLinkRepairs();
+    }
+    if (obj.highlightsByCard && typeof obj.highlightsByCard === "object") {
+      state.highlightsByCard = { ...state.highlightsByCard, ...obj.highlightsByCard };
+      persistHighlights();
+    }
+    if (Array.isArray(obj.playlists) && obj.playlists.length) {
+      state.playlists = obj.playlists;
+      persistPlaylists();
+    }
+    if (Array.isArray(obj.recipeSnapshots)) {
+      state.recipeSnapshots = obj.recipeSnapshots;
+      persistRecipeSnapshots();
+    }
+    if (Array.isArray(obj.feedPresets)) {
+      state.feedPresets = obj.feedPresets;
+      persistFeedPresets();
+    }
+    if (obj.feedBaseline && typeof obj.feedBaseline === "object" && obj.feedBaseline.tags) {
+      state.feedBaseline = obj.feedBaseline;
+      persistFeedBaseline();
+    }
+    if (Array.isArray(obj.savedStyles)) {
+      state.savedStyles = obj.savedStyles;
+      persistSavedStyles();
+    }
+    if (Array.isArray(obj.customFonts)) {
+      state.customFonts = obj.customFonts;
+      persistCustomFonts();
+    }
+    if (obj.pinsBySpace && typeof obj.pinsBySpace === "object") {
+      state.pinsBySpace = { ...state.pinsBySpace, ...obj.pinsBySpace };
+      persistPinsLocal();
+    }
+    if (obj.pinAlgoModeBySpace && typeof obj.pinAlgoModeBySpace === "object") {
+      state.pinAlgoModeBySpace = { ...state.pinAlgoModeBySpace, ...obj.pinAlgoModeBySpace };
+    }
+    if (obj.placementsBySpace && typeof obj.placementsBySpace === "object") {
+      for (const [spId, pos] of Object.entries(obj.placementsBySpace)) {
+        state.placementsBySpace[spId] = pos;
+        ENG.saveSpacePlacements({ spaceId: spId, positions: pos, updatedAt: Date.now() }).catch(() => {});
+      }
+    }
+    if (obj.openedGapsBySpace && typeof obj.openedGapsBySpace === "object") {
+      state.openedGapsBySpace = { ...state.openedGapsBySpace, ...obj.openedGapsBySpace };
+    }
+    if (obj.manualStacksBySpace && typeof obj.manualStacksBySpace === "object") {
+      state.manualStacksBySpace = { ...state.manualStacksBySpace, ...obj.manualStacksBySpace };
+      persistManualStacksLocal();
+    }
+    if (obj.finishedDecksBySpace && typeof obj.finishedDecksBySpace === "object") {
+      state.finishedDecksBySpace = { ...state.finishedDecksBySpace, ...obj.finishedDecksBySpace };
+      persistFinishedDecksLocal();
+    }
+    if (obj.stackPeeledBySpace && typeof obj.stackPeeledBySpace === "object") {
+      state.stackPeeledBySpace = { ...state.stackPeeledBySpace, ...obj.stackPeeledBySpace };
+      persistStackPeeledLocal();
+    }
+    if (obj.stackCustomOrderBySpace && typeof obj.stackCustomOrderBySpace === "object") {
+      state.stackCustomOrderBySpace = { ...state.stackCustomOrderBySpace, ...obj.stackCustomOrderBySpace };
+      persistStackOrderLocal();
+    }
+    if (obj.stackView && typeof obj.stackView === "object") {
+      if (["own", "pinned", "saved"].includes(obj.stackView.layer)) state.stackLayer = obj.stackView.layer;
+      if (["layers", "table", "custom"].includes(obj.stackView.order)) state.stackOrder = obj.stackView.order;
+      if (["deck", "grid", "line", "circle", "fan"].includes(obj.stackView.spread)) state.stackSpread = obj.stackView.spread;
+    }
+    if (typeof obj.snapEnabled === "boolean") {
+      state.snapEnabled = obj.snapEnabled;
+      try { localStorage.setItem("feed_snap_enabled_v1", state.snapEnabled ? "1" : "0"); } catch {}
+    }
+    if (obj.tableModule && TABLE_MODULES[obj.tableModule]) {
+      setTableModule(obj.tableModule);
+    }
+    if (typeof obj.tableGap === "number" && [0, 16, 28].includes(obj.tableGap)) {
+      setTableGap(obj.tableGap);
+    }
+    if (Array.isArray(obj.savedDisplayLenses)) {
+      state.savedDisplayLenses = obj.savedDisplayLenses;
+      persistSavedDisplayLenses();
+    }
+    if (obj.displayLens && typeof obj.displayLens === "object") {
+      state.displayLens = normalizeDisplayLens(obj.displayLens);
+      persistDisplayLens();
+      applyDisplayLensToBody();
+    }
+    if (typeof obj.paperPreset === "string") {
+      applyPaperPreset(obj.paperPreset, true);
+    }
+    if (typeof obj.fotoMode === "boolean") {
+      setFotoMode(obj.fotoMode, true);
+    }
+    if (obj.savedByBaseId && typeof obj.savedByBaseId === "object") {
+      for (const [bid, rec] of Object.entries(obj.savedByBaseId)) {
+        if (!rec || !bid) continue;
+        const cleanRec = { ...rec, baseId: rec.baseId || bid };
+        state.savedByBaseId[bid] = cleanRec;
+        ENG.saveGalleryItem(cleanRec).catch(() => {});
+      }
+      updateGalleryBadge();
+    }
+    if (obj.coreLoop && typeof obj.coreLoop === "object") {
+      state.coreLoop = {
+        activeAdapters: Array.isArray(obj.coreLoop.activeAdapters) && obj.coreLoop.activeAdapters.length
+          ? obj.coreLoop.activeAdapters
+          : state.coreLoop.activeAdapters,
+        keys: state.coreLoop.keys || { discogs: "", freesound: "" },
+        dismissedBySpace: { ...(state.coreLoop.dismissedBySpace || {}), ...(obj.coreLoop.dismissedBySpace || {}) },
+        negSignalsBySpace: { ...(state.coreLoop.negSignalsBySpace || {}), ...(obj.coreLoop.negSignalsBySpace || {}) },
+      };
+      persistCoreLoopState();
+    }
+    if (Array.isArray(obj.forgeDocs) && obj.forgeDocs.length) {
+      state.forgeDocs = obj.forgeDocs;
+      for (const d of obj.forgeDocs) await ENG.saveForgeDoc(d);
+    }
+    if (Array.isArray(obj.cards)) {
+      for (const c of obj.cards) await upsertPersistedCard(c, false);
+    }
+    renderSpacePills();
+    renderPinRail();
+    renderPaperPopover();
+    renderSourcesDrawer();
+    if (state.shelfOpen) renderShelfPopover();
+    renderGrid();
+    const deckCnt = Object.values(obj.finishedDecksBySpace || {}).reduce((s, arr) => s + (Array.isArray(arr) ? arr.length : 0), 0);
+    const paperCnt = Array.isArray(obj.savedDisplayLenses) ? obj.savedDisplayLenses.length : 0;
+    const extras = [
+      deckCnt ? `${deckCnt} ${deckCnt === 1 ? "Deck" : "Decks"}` : "",
+      paperCnt ? `${paperCnt} ${paperCnt === 1 ? "Papier" : "Papiere"}` : "",
+      blobCnt ? `${blobCnt} Medien` : "",
+    ].filter(Boolean).join(", ");
+    toast(`Backup wiederhergestellt (${(obj.cards || []).length} Karten, ${(obj.rssSubs || []).length} Feeds${extras ? `, ${extras}` : ""})!`);
+    return { cards: (obj.cards || []).length, decks: deckCnt, papers: paperCnt, blobs: blobCnt };
   }
 
   async function importFullBackupJson(file) {
     try {
       const txt = await file.text();
       const obj = JSON.parse(txt);
-      if (!obj || !["feed-local-backup-v1", "feed-local-backup-v2"].includes(obj.schema)) {
-        throw new Error("Unbekanntes Backup-Format");
-      }
-      const blobCnt = await restoreBlobsFromImport(obj.blobs);
-      if (Array.isArray(obj.spaces) && obj.spaces.length) {
-        state.spaces = obj.spaces;
-        persistSpacesLocal();
-      }
-      if (Array.isArray(obj.rssSubs)) {
-        state.rssSubs = obj.rssSubs;
-        persistRssSubs();
-      }
-      if (typeof obj.hideDemoCards === "boolean") {
-        state.hideDemoCards = obj.hideDemoCards;
-        persistHideDemos();
-      }
-      if (obj.spatialTagsByCard && typeof obj.spatialTagsByCard === "object") {
-        state.spatialTagsByCard = { ...state.spatialTagsByCard, ...obj.spatialTagsByCard };
-        persistSpatialTags();
-      }
-      if (typeof obj.shareSpatialTagsGlobal === "boolean") {
-        state.shareSpatialTagsGlobal = obj.shareSpatialTagsGlobal;
-        persistShareSpatialGlobal();
-      }
-      if (obj.linkRepairsByCard && typeof obj.linkRepairsByCard === "object") {
-        state.linkRepairsByCard = { ...state.linkRepairsByCard, ...obj.linkRepairsByCard };
-        persistLinkRepairs();
-      }
-      if (obj.pinsBySpace && typeof obj.pinsBySpace === "object") {
-        state.pinsBySpace = { ...state.pinsBySpace, ...obj.pinsBySpace };
-        persistPinsLocal();
-      }
-      if (obj.placementsBySpace && typeof obj.placementsBySpace === "object") {
-        for (const [spId, pos] of Object.entries(obj.placementsBySpace)) {
-          state.placementsBySpace[spId] = pos;
-          ENG.saveSpacePlacements(spId, pos).catch(() => {});
-        }
-      }
-      if (obj.coreLoop && typeof obj.coreLoop === "object") {
-        state.coreLoop = {
-          activeAdapters: Array.isArray(obj.coreLoop.activeAdapters) && obj.coreLoop.activeAdapters.length
-            ? obj.coreLoop.activeAdapters
-            : state.coreLoop.activeAdapters,
-          keys: state.coreLoop.keys || { discogs: "", freesound: "" },
-          dismissedBySpace: { ...(state.coreLoop.dismissedBySpace || {}), ...(obj.coreLoop.dismissedBySpace || {}) },
-          negSignalsBySpace: { ...(state.coreLoop.negSignalsBySpace || {}), ...(obj.coreLoop.negSignalsBySpace || {}) },
-        };
-        persistCoreLoopState();
-      }
-      if (Array.isArray(obj.forgeDocs) && obj.forgeDocs.length) {
-        state.forgeDocs = obj.forgeDocs;
-        for (const d of obj.forgeDocs) await ENG.saveForgeDoc(d);
-      }
-      if (Array.isArray(obj.cards)) {
-        for (const c of obj.cards) await upsertPersistedCard(c, false);
-      }
-      renderSpacePills();
-      renderPinRail();
-      renderSourcesDrawer();
-      renderGrid();
-      toast(`Backup wiederhergestellt (${(obj.cards || []).length} Karten, ${(obj.rssSubs || []).length} Feeds${blobCnt ? `, ${blobCnt} Medien` : ""})!`);
+      await applyFullBackupPayload(obj);
     } catch (err) {
       toast(`Backup-Import fehlgeschlagen: ${err.message || err}`);
     }
