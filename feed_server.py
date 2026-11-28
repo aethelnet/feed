@@ -49,16 +49,25 @@ def proxy_image_url(raw_img_url: str) -> str:
     return f"/api/proxy/image?url={urllib.parse.quote(u, safe='')}"
 
 
-def extract_html_links_and_image(raw_html: str, base_url: str, max_links: int = 5) -> tuple[list[dict], str]:
-    """Quickly pull clean outgoing http(s) links and first meaningful image from an RSS/Atom HTML snippet."""
+def extract_html_links_and_images(raw_html: str, base_url: str, max_links: int = 5, max_images: int = 3) -> tuple[list[dict], list[str]]:
+    """Quickly pull clean outgoing http(s) links and up to max_images meaningful images from an RSS/Atom HTML snippet."""
     if not raw_html:
-        return [], ""
-    img_url = ""
+        return [], []
+    imgs: list[str] = []
+    seen_imgs: set[str] = set()
     for m in re.finditer(r'(?i)<img[^>]+src=["\']([^"\']+)["\']', raw_html):
         cand = html.unescape(m.group(1)).strip()
-        if cand and not cand.startswith("data:") and not re.search(r"(pixel|tracker|1x1|spacer|feedburner|doubleclick)", cand, re.I):
-            img_url = urllib.parse.urljoin(base_url, cand)
-            break
+        if (
+            cand
+            and not cand.startswith("data:")
+            and not re.search(r"(pixel|tracker|1x1|spacer|feedburner|doubleclick|favicon|avatar|emoji|sprite|\.svg(\?|$))", cand, re.I)
+        ):
+            full_img = urllib.parse.urljoin(base_url, cand)
+            if full_img not in seen_imgs:
+                seen_imgs.add(full_img)
+                imgs.append(full_img)
+                if len(imgs) >= max_images:
+                    break
     links: list[dict] = []
     seen_urls: set[str] = {base_url.rstrip("/")}
     for m in re.finditer(r'(?is)<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', raw_html):
@@ -84,7 +93,12 @@ def extract_html_links_and_image(raw_html: str, base_url: str, max_links: int = 
         })
         if len(links) >= max_links:
             break
-    return links, img_url
+    return links, imgs
+
+
+def extract_html_links_and_image(raw_html: str, base_url: str, max_links: int = 5) -> tuple[list[dict], str]:
+    links, imgs = extract_html_links_and_images(raw_html, base_url, max_links=max_links, max_images=1)
+    return links, (imgs[0] if imgs else "")
 
 
 def validate_public_http_url(raw_url: str, *, allow_local_test: bool = False) -> str:
@@ -372,14 +386,27 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     if not blocks:
         blocks = [{"type": "text", "text": f"Entschlackter Web-Fund von {domain}."}]
 
-    # Prepend crisp cover image (proxied with zero third-party tracking!) & playable audio if found
-    raw_cover = (
-        parser.meta.get("og:image")
-        or parser.meta.get("twitter:image")
-        or (parser.images[0] if parser.images else "")
-    )
-    cover_abs = urllib.parse.urljoin(url, raw_cover) if raw_cover else ""
-    cover_proxied = proxy_image_url(cover_abs) if cover_abs else ""
+    # Prepend crisp cover + up to 2 secondary images (proxied with zero third-party tracking!) & playable audio if found
+    raw_img_cands = [
+        parser.meta.get("og:image") or "",
+        parser.meta.get("twitter:image") or "",
+        *(parser.images[:6] if parser.images else []),
+    ]
+    media_images: list[str] = []
+    seen_media: set[str] = set()
+    for rc in raw_img_cands:
+        if not rc or re.search(r"(pixel|tracker|1x1|spacer|favicon|avatar|emoji|sprite|\.svg(\?|$))", rc, re.I):
+            continue
+        abs_u = urllib.parse.urljoin(url, rc)
+        if abs_u in seen_media:
+            continue
+        seen_media.add(abs_u)
+        prox = proxy_image_url(abs_u)
+        if prox:
+            media_images.append(prox)
+            if len(media_images) >= 3:
+                break
+    cover_proxied = media_images[0] if media_images else ""
     if cover_proxied:
         blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": domain})
     if parser.audio_urls:
@@ -439,6 +466,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "isUserLocal": True,
             "isWebDistilled": True,
             "coverImage": cover_proxied or None,
+            "mediaImages": media_images,
             "format": "audio" if parser.audio_urls else ("image" if cover_proxied else "text"),
             "title": title,
             "body": body,
@@ -519,9 +547,9 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                     tags.append(slug)
             if not tags:
                 tags = ["rss", re.sub(r"[^a-z0-9]+", "", domain.split(".")[0]) or "web"]
-            # Check for audio & image enclosures / media:thumbnail / inline <img> + outgoing links
+            # Check for audio & multiple image enclosures / media:thumbnail / media:content / inline <img> + outgoing links
             audio_url = ""
-            cover_raw = ""
+            raw_imgs: list[str] = []
             for ch in it.iter():
                 stag = _strip_ns(ch.tag)
                 if stag == "enclosure":
@@ -529,14 +557,22 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                     eurl = ch.attrib.get("url", "").strip()
                     if "audio" in etype and eurl and not audio_url:
                         audio_url = eurl
-                    elif "image" in etype and eurl and not cover_raw:
-                        cover_raw = eurl
-                elif stag == "thumbnail" and ch.attrib.get("url") and not cover_raw:
-                    cover_raw = ch.attrib.get("url", "").strip()
-                elif stag == "content" and ch.attrib.get("url") and ("image" in ch.attrib.get("type", "").lower() or ch.attrib.get("medium") == "image") and not cover_raw:
-                    cover_raw = ch.attrib.get("url", "").strip()
-            ref_links, desc_img = extract_html_links_and_image(desc_raw, link)
-            cover_proxied = proxy_image_url(cover_raw or desc_img)
+                    elif "image" in etype and eurl and eurl not in raw_imgs:
+                        raw_imgs.append(eurl)
+                elif stag == "thumbnail" and ch.attrib.get("url"):
+                    turl = ch.attrib.get("url", "").strip()
+                    if turl and turl not in raw_imgs:
+                        raw_imgs.append(turl)
+                elif stag == "content" and ch.attrib.get("url") and ("image" in ch.attrib.get("type", "").lower() or ch.attrib.get("medium") == "image"):
+                    curl = ch.attrib.get("url", "").strip()
+                    if curl and curl not in raw_imgs:
+                        raw_imgs.append(curl)
+            ref_links, desc_imgs = extract_html_links_and_images(desc_raw, link, max_images=3)
+            for di in desc_imgs:
+                if di not in raw_imgs:
+                    raw_imgs.append(di)
+            media_images = [p for p in (proxy_image_url(u) for u in raw_imgs[:3]) if p]
+            cover_proxied = media_images[0] if media_images else ""
             paragraphs = [p.strip() for p in desc_plain.split("\n") if len(p.strip()) >= 16][:6]
             blocks = [{"type": "text", "text": p[:900]} for p in paragraphs] or [{"type": "text", "text": title}]
             if cover_proxied:
@@ -562,6 +598,7 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 "isRssItem": True,
                 "rssFeedUrl": feed_url,
                 "coverImage": cover_proxied or None,
+                "mediaImages": media_images,
                 "format": "audio" if audio_url else ("image" if cover_proxied else "text"),
                 "title": title,
                 "body": (paragraphs[0] if paragraphs else title)[:240],
@@ -614,21 +651,27 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                         tags.append(slug)
             if not tags:
                 tags = ["rss", re.sub(r"[^a-z0-9]+", "", domain.split(".")[0]) or "web"]
-            # Support media:thumbnail, YouTube Atom <yt:videoId>, and inline <img> + outgoing links!
-            cover_raw = ""
+            # Support multiple media:thumbnail, YouTube Atom <yt:videoId>, and inline <img> + outgoing links!
+            raw_imgs: list[str] = []
             yt_vid = ""
             for ch in en.iter():
                 stag = _strip_ns(ch.tag)
-                if stag == "thumbnail" and ch.attrib.get("url") and not cover_raw:
-                    cover_raw = ch.attrib.get("url", "").strip()
+                if stag == "thumbnail" and ch.attrib.get("url"):
+                    turl = ch.attrib.get("url", "").strip()
+                    if turl and turl not in raw_imgs:
+                        raw_imgs.append(turl)
                 elif stag == "videoid" and (ch.text or "").strip() and not yt_vid:
                     yt_vid = (ch.text or "").strip()
-            if not cover_raw and yt_vid:
-                cover_raw = f"https://i.ytimg.com/vi/{yt_vid}/hqdefault.jpg"
+            if not raw_imgs and yt_vid:
+                raw_imgs.append(f"https://i.ytimg.com/vi/{yt_vid}/hqdefault.jpg")
                 if "youtube" not in tags:
                     tags.insert(0, "youtube")
-            ref_links, desc_img = extract_html_links_and_image(desc_raw, link)
-            cover_proxied = proxy_image_url(cover_raw or desc_img)
+            ref_links, desc_imgs = extract_html_links_and_images(desc_raw, link, max_images=3)
+            for di in desc_imgs:
+                if di not in raw_imgs:
+                    raw_imgs.append(di)
+            media_images = [p for p in (proxy_image_url(u) for u in raw_imgs[:3]) if p]
+            cover_proxied = media_images[0] if media_images else ""
             paragraphs = [p.strip() for p in desc_plain.split("\n") if len(p.strip()) >= 16][:6]
             blocks = [{"type": "text", "text": p[:900]} for p in paragraphs] or [{"type": "text", "text": title}]
             if cover_proxied:
@@ -652,6 +695,7 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 "isRssItem": True,
                 "rssFeedUrl": feed_url,
                 "coverImage": cover_proxied or None,
+                "mediaImages": media_images,
                 "format": "image" if cover_proxied else "text",
                 "title": title,
                 "body": (paragraphs[0] if paragraphs else title)[:240],

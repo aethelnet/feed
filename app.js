@@ -146,7 +146,7 @@
   }
 
   const ZOOM_IN_THRESHOLD = 1.54;
-  const ZOOM_OUT_THRESHOLD = 0.64;
+  const ZOOM_OUT_THRESHOLD = 0.50; // Safe optical overview cushion (0.55..0.85x) before collapsing into ½× / ¼×!
 
   // Ordered outward spiral coordinates starting at (0, 0)
   function spiralCoords(count) {
@@ -979,6 +979,8 @@
     stackOrder: "layers", // "layers" (Ebenen: Eigene -> Gepinnt -> Gemerkt) | "table" (Tisch-Leserichtung)
     stackSpread: "deck", // "deck" (Stapel) | "grid" (Raster) | "line" (Linie) | "circle" (Kreis) | "fan" (Fächer)
     stackIndex: 0, // Active top card index in compact Stapel (Anki/Karteikasten flip)
+    snappySnapUntil: 0, // Fast Tinder-snappy spring lerp window after directional flick-swipe
+    sublayerResonance: null, // { cardId, tags, cluster, until } when returning from 2x/4x on a new sub-layer card
     pinAlgoModeBySpace: {}, // per-space pin steering: "anchor" (0 algo bias) | "soft" (gentle) | "strong" (live gravity)
     diveStack: [], // [{ anchorTile, parentCamX, parentCamY, returnFloorZ }]
     originReturn: null, // { spaceId, spaceName, topicCard } when Spatial Surfacing lands you in a new Space/region!
@@ -2358,6 +2360,21 @@
           ev.score = round2(ev.score + 3.5);
           ev.reasons = [`Gesammelt in ${sp.name}`, ...(ev.reasons || [])];
         }
+        // Gentle upper-layer neighbor flip when user returns from 2x/4x on a newly chosen sub-layer card!
+        const res = state.sublayerResonance;
+        if (res && res.until > Date.now()) {
+          if (c.id === res.cardId) {
+            ev.score = round2(ev.score + 4.2);
+          } else {
+            const cTags = new Set((c.tags || []).map((x) => String(x).toLowerCase()));
+            let hits = 0;
+            for (const rt of res.tags || []) {
+              if (cTags.has(String(rt).toLowerCase())) hits++;
+            }
+            if (res.cluster && String(c.cluster || "").toLowerCase() === String(res.cluster).toLowerCase()) hits += 1.5;
+            if (hits > 0) ev.score = round2(ev.score + Math.min(2.6, hits * 1.1));
+          }
+        }
         const sm = cardSocialMeta(c);
         const dist = cardSocialDistance(c, sp, ev.score, interMap);
         const aff = interMap.cardAffinity(c);
@@ -2534,6 +2551,7 @@
         format: base.format || null,
         aspectRatio: base.aspectRatio || (base.layout && base.layout.aspectRatio) || null,
         blocks: base.blocks || null,
+        mediaImages: Array.isArray(base.mediaImages) ? base.mediaImages : null,
         layout: base.layout || null,
         isUserLocal: !!base.isUserLocal,
         isRssItem: !!base.isRssItem,
@@ -9319,11 +9337,36 @@
         const hMeta = buildCardHeadlineMeta(t);
         const compLayout = t.layout && Array.isArray(t.layout.panes) && (t.layout.panes.length > 1 || (t.layout.cols || 1) > 1 || (t.layout.rows || 1) > 1) ? t.layout : null;
         const isHeroImage = !compLayout && visMeta.kind === "image" && visMeta.blk;
+        const mediaImgs = [];
+        if (isHeroImage) {
+          const primaryUrl = visMeta.blk.imageUrl || (visMeta.blk.blobCid ? state.blobUrls[visMeta.blk.blobCid] : null);
+          if (primaryUrl) mediaImgs.push(primaryUrl);
+          if (Array.isArray(t.mediaImages)) {
+            for (const u of t.mediaImages) {
+              if (u && !mediaImgs.includes(u)) mediaImgs.push(u);
+              if (mediaImgs.length >= 2) break;
+            }
+          }
+          if (mediaImgs.length < 2 && Array.isArray(t.blocks)) {
+            for (const b of t.blocks) {
+              if (b && (b.type === "image" || b.type === "linked-photo")) {
+                const u = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
+                if (u && !mediaImgs.includes(u)) mediaImgs.push(u);
+                if (mediaImgs.length >= 2) break;
+              }
+            }
+          }
+        }
         let heroMediaHtml = "";
         if (compLayout) {
           heroMediaHtml = `<div class="t-comp-stage-wrap" data-open-uid="${esc(t.uid)}">${renderCompositionStageHtml(compLayout, cs || t.cardStyle, { mode: "mini", cardUid: t.uid })}</div>`;
+        } else if (isHeroImage && mediaImgs.length >= 2) {
+          heroMediaHtml = `<div class="t-hero-media is-duo" data-open-uid="${esc(t.uid)}">
+            <img src="${esc(mediaImgs[0])}" alt="${esc(t.title)}" loading="lazy" onerror="this.style.display='none'" />
+            <img src="${esc(mediaImgs[1])}" alt="${esc(t.title)}" loading="lazy" onerror="this.style.display='none'" />
+          </div>`;
         } else if (isHeroImage) {
-          const imgUrl = visMeta.blk.imageUrl || (visMeta.blk.blobCid ? state.blobUrls[visMeta.blk.blobCid] : null);
+          const imgUrl = mediaImgs[0] || null;
           const visEl = imgUrl
             ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" onerror="this.closest('.t-hero-media')?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />`
             : ENG.renderBuiltInScene(visMeta.blk.svgScene || "canal");
@@ -9376,12 +9419,30 @@
         const mediaCls = ` is-v-${visMeta.kind}${isLinkOnly ? " is-v-link-only" : ""}${hasLeadText ? " has-lead" : ""}${isRawUrlBody ? " has-url-noise" : ""}${t.isInterstitial ? ` is-interstitial is-fold-${t.foldAxis || "xy"}` : ""}${t.isDilationAnchor ? " is-dilation-anchor" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}`;
         let arStyle = "";
         let arCls = "";
+        let arKeyResolved = "1:1";
         if (getTableModule() === "auto" || (t.aspectRatio && CARD_ASPECTS[t.aspectRatio])) {
-          const arKey = cardNativeAspect(t);
-          const ad = CARD_ASPECTS[arKey];
+          arKeyResolved = cardNativeAspect(t);
+          const ad = CARD_ASPECTS[arKeyResolved];
           if (ad) {
             arStyle = `width:${isMobile() ? ad.mw : ad.dw}px;height:${isMobile() ? ad.mh : ad.dh}px;`;
-            arCls = ` ar-${arKey.replace(":", "x")}`;
+            arCls = ` ar-${arKeyResolved.replace(":", "x")}`;
+          }
+        }
+        // Deterministic 1x1 Swiss Editorial Layout Variation (fixed per card CID — zero edge-glued monotony!)
+        let edCls = "";
+        if (!compLayout && !t.isUnfolded) {
+          const hInt = parseInt(String(t.cid || makeCid(t.baseId || t.title || "")).slice(-3), 16) || 0;
+          if (isHeroImage) {
+            if (mediaImgs.length >= 2) {
+              edCls = " ed-duo";
+            } else {
+              const bucket = hInt % 5;
+              if (bucket === 0 || bucket === 1) edCls = " ed-framed";
+              else if (bucket === 2 || bucket === 3) edCls = " ed-head-top";
+              else edCls = arKeyResolved === "16:9" ? " ed-framed" : " ed-split";
+            }
+          } else if (visMeta.kind === "text" && !t.isInterstitial) {
+            edCls = hInt % 2 === 0 ? " ed-text-book" : " ed-text-top";
           }
         }
         const deckStackCls = t.isStackCard
@@ -9395,7 +9456,7 @@
             ? `<span class="stack-idx-badge mono">${String(t.stackOrderNum).padStart(2, "0")}</span>`
             : "";
         return `
-        <article class="${cls}${mediaCls}${arCls}${deckStackCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}"${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
+        <article class="${cls}${mediaCls}${arCls}${edCls}${deckStackCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}"${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
           ${stackIdxBadge}
           ${anchorBannerHtml}
           ${stampHtml}
@@ -10008,6 +10069,23 @@
     } else if (nextLevel === -2) {
       state.stackIndex = 0;
     }
+    let surfacedSubCard = null;
+    if (oldLevel > 0 && nextLevel === 0) {
+      // Check if user zoomed out while resting on a NEW sub-layer card (different from entry anchor)!
+      // If so, that card wins cleanly on top and gently flips 2-3 upper-layer neighbors toward its topic!
+      const curCenter = nearestTileToWorld(state.cam.x, state.cam.y);
+      const entryId = state.dilationFocus && state.dilationFocus.baseId;
+      if (curCenter && curCenter.isInterstitial && curCenter.baseId && curCenter.baseId !== entryId) {
+        surfacedSubCard = curCenter;
+        promoteCardToSurface(curCenter.baseId);
+        state.sublayerResonance = {
+          cardId: curCenter.baseId,
+          tags: [...(curCenter.tags || [])],
+          cluster: curCenter.cluster || "",
+          until: Date.now() + 1000 * 60 * 15,
+        };
+      }
+    }
     state.dilationLevel = nextLevel;
     state.autoZoom = null;
     state.zoomTargetTile = null;
@@ -10025,6 +10103,14 @@
     state.vel.x = state.vel.y = 0;
     state.zoom = state.targetZoom = 1.0;
     renderGrid(null, { animateLabyrinth: true, leporello: delta > 0 ? "unfold" : "fold" });
+    if (surfacedSubCard) {
+      const landed = state.currentTiles.find((x) => x.baseId === surfacedSubCard.baseId);
+      if (landed) {
+        state.target.x = landed.wx;
+        state.target.y = landed.wy;
+        state.snappySnapUntil = Date.now() + 260;
+      }
+    }
     updateHudNow();
     if (delta > 0 && nextLevel > 0 && targetTile) {
       const targetBase = DATA.cards.find((c) => c.id === targetTile.baseId) || targetTile;
@@ -10051,7 +10137,9 @@
       }
     }
     toast(
-      nextLevel === -2
+      surfacedSubCard
+        ? `Neu oben: „${shortLabel(surfacedSubCard.title, 24)}“ — Umfeld schwenkt sanft nach`
+        : nextLevel === -2
         ? "Kompakter Stapel (¼×) — deine Karten griffbereit"
         : nextLevel === -1
         ? "Kern-Ansicht (½×) — nur deine Anker & gemerkte Karten"
@@ -10122,7 +10210,7 @@
     const vh = rect.height;
 
     const oldZ = state.targetZoom;
-    const minZ = state.floorZ >= 1 ? 0.88 : 0.56;
+    const minZ = state.floorZ >= 1 ? 0.88 : 0.42;
     const newZ = clamp(oldZ * factor, minZ, 1.72);
     if (Math.abs(newZ - oldZ) < 0.0005) return;
 
@@ -10208,40 +10296,55 @@
     return nearest;
   }
 
-  function stepCameraInDirection(dirX, dirY) {
+  function tilesAreConnected(a, b) {
+    if (!a || !b || a.baseId === b.baseId) return false;
+    if (a.replyTo && a.replyTo.baseId === b.baseId) return true;
+    if (b.replyTo && b.replyTo.baseId === a.baseId) return true;
+    if (a.forkedFrom && a.forkedFrom.baseId === b.baseId) return true;
+    if (b.forkedFrom && b.forkedFrom.baseId === a.baseId) return true;
+    if (Array.isArray(a.provenance) && a.provenance.some((p) => p && p.originBaseId === b.baseId)) return true;
+    if (Array.isArray(b.provenance) && b.provenance.some((p) => p && p.originBaseId === a.baseId)) return true;
+    if (a.cluster && b.cluster && String(a.cluster).toLowerCase() === String(b.cluster).toLowerCase()) return true;
+    return false;
+  }
+
+  function stepCameraInDirection(dirX, dirY, originX = null, originY = null) {
     if (!state.currentTiles.length) return null;
     if (state.kiosk.active && !state.kiosk.paused) pauseKiosk(true);
-    const cur = nearestTileToWorld(state.target.x, state.target.y) || state.currentTiles[0];
+    const len = Math.hypot(dirX, dirY);
+    if (len < 0.001) return null;
+    const ux = dirX / len;
+    const uy = dirY / len;
+    const refX = typeof originX === "number" ? originX : state.target.x;
+    const refY = typeof originY === "number" ? originY : state.target.y;
+    const cur = nearestTileToWorld(refX, refY) || state.currentTiles[0];
     const cw = cellW();
     const ch = cellH();
-    const curGx = cur ? cur.gx : Math.round(state.target.x / cw);
-    const curGy = cur ? cur.gy : Math.round(state.target.y / ch);
-    const exactGx = curGx + dirX;
-    const exactGy = curGy + dirY;
+    const cx = cur ? cur.wx : refX;
+    const cy = cur ? cur.wy : refY;
 
-    // 1. Exact adjacent tile in that cardinal direction
-    let next = state.currentTiles.find((t) => t.gx === exactGx && t.gy === exactGy);
-
-    // 2. Otherwise nearest tile lying strictly ahead in that directional cone (handles Zahnlücken & outer rings gracefully!)
-    if (!next) {
-      let bestScore = Infinity;
-      for (const t of state.currentTiles) {
-        if (cur && t.uid === cur.uid) continue;
-        const dgx = t.gx - curGx;
-        const dgy = t.gy - curGy;
-        const along = dgx * dirX + dgy * dirY;
-        if (along <= 0) continue;
-        const perp = Math.abs(dgx * dirY - dgy * dirX);
-        if (perp > along + 1) continue;
-        const sc = along * 1.0 + perp * 1.65;
-        if (sc < bestScore) {
-          bestScore = sc;
-          next = t;
-        }
+    // Tinder-snappy 2D vector snap: prefers connected cards & immediate neighbors strictly along the swipe ray!
+    let next = null;
+    let bestScore = Infinity;
+    for (const t of state.currentTiles) {
+      if (cur && t.uid === cur.uid) continue;
+      const dx = t.wx - cx;
+      const dy = t.wy - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 24) continue;
+      const along = dx * ux + dy * uy;
+      if (along <= Math.min(cw, ch) * 0.25) continue;
+      const perp = Math.abs(dx * uy - dy * ux);
+      const cosAngle = along / dist;
+      if (cosAngle < 0.52) continue; // Stay tightly inside directional swipe cone!
+      const connBonus = cur && tilesAreConnected(cur, t) ? 0.72 : 1.0;
+      const sc = (along + perp * 1.55) * connBonus;
+      if (sc < bestScore) {
+        bestScore = sc;
+        next = t;
       }
     }
     if (!next) {
-      // Soft edge bounce-back onto current card so you never slide off into empty void!
       if (cur) {
         state.target.x = cur.wx;
         state.target.y = cur.wy;
@@ -10249,6 +10352,7 @@
       state.vel.x = 0;
       state.vel.y = 0;
       state.pendingSnap = false;
+      state.snappySnapUntil = Date.now() + 240;
       return cur;
     }
     state.target.x = next.wx;
@@ -10256,6 +10360,7 @@
     state.vel.x = 0;
     state.vel.y = 0;
     state.pendingSnap = false;
+    state.snappySnapUntil = Date.now() + 260;
     updateHudNow();
     return next;
   }
@@ -10333,7 +10438,7 @@
     const prevX = state.cam.x;
     const prevY = state.cam.y;
     const prevZ = state.zoom;
-    const lerpSpeed = state.autoZoom ? 0.25 : 0.26;
+    const lerpSpeed = Date.now() < state.snappySnapUntil ? 0.42 : state.autoZoom ? 0.25 : 0.26;
     state.cam.x += (state.target.x - state.cam.x) * lerpSpeed;
     state.cam.y += (state.target.y - state.cam.y) * lerpSpeed;
     state.zoom += (state.targetZoom - state.zoom) * (state.autoZoom ? 0.26 : 0.28);
@@ -10734,17 +10839,27 @@
       }
       if (wasMovedPan && !state.unfoldedCard && !state.inlineForgeOpen && !state.inPlaceFocusZoom) {
         const dist = Math.hypot(totalDx, totalDy);
-        // Deliberate swipe/drag (>= 52px, under 78% cell) -> ALWAYS commits 1 crisp card step instead of snapping back!
-        if (dist >= 52 && dist < cellW() * 0.78) {
-          state.target.x += totalDx / state.zoom;
-          state.target.y += totalDy / state.zoom;
-          if (Math.abs(totalDx) >= Math.abs(totalDy)) {
-            stepCameraInDirection(totalDx < 0 ? 1 : -1, 0);
+        const speed = dist / Math.max(16, elapsed); // px/ms
+        const isSnappyFlick = (speed >= 0.36 && dist >= 22) || (dist >= 46 && dist < cellW() * 0.85);
+        if (isSnappyFlick) {
+          const origCamX = state.target.x + totalDx / state.zoom;
+          const origCamY = state.target.y + totalDy / state.zoom;
+          if (state.dilationLevel === -2 && state.stackSpread === "deck" && Math.abs(totalDx) >= Math.abs(totalDy)) {
+            // Tinder-fast swipe right/left in ¼× Stapel flips straight to next/prev card!
+            const n = state.currentTiles.filter((t) => t.isStackCard).length;
+            if (n > 1) {
+              state.stackIndex = (state.stackIndex + (totalDx < 0 ? 1 : -1) + n) % n;
+              state.target.x = 0;
+              state.target.y = 0;
+              state.vel.x = 0;
+              state.vel.y = 0;
+              renderGrid(null, { animateLabyrinth: true });
+            }
           } else {
-            stepCameraInDirection(0, totalDy < 0 ? 1 : -1);
+            stepCameraInDirection(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
           }
         } else {
-          // Tiny nudge (< 52px) returns cleanly; long multi-card drag glides and snaps onto nearest card!
+          // Tiny nudge (< 22px) returns cleanly; long multi-card drag glides and snaps onto nearest card!
           state.pendingSnap = true;
         }
       }
@@ -10781,7 +10896,7 @@
       }
 
       const dy = clamp(e.deltaY, -140, 140);
-      const sensitivity = e.ctrlKey || e.metaKey ? 0.0105 : 0.0031;
+      const sensitivity = e.ctrlKey || e.metaKey ? 0.0052 : 0.0028;
       const factor = Math.exp(-dy * sensitivity);
       applyOpticalZoomFactor(factor, e.clientX, e.clientY, true);
     },

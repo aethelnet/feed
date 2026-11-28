@@ -9487,3 +9487,118 @@ body.mode-light .scb-btn.is-primary {
   color: var(--muted);
   pointer-events: none;
 }
+
+/* ==================== V32: 1x1 EDITORIAL LAYOUT VARIATION + MULTI-IMAGE DUO (ZERO EDGE-GLUED BANNER MONOTONY!) ==================== */
+/* 1. Gerahmtes Foto (.ed-framed): white paper margin around image — breathes like mounted gallery photography! */
+body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  padding: 12px 12px 0;
+  height: 146px;
+  background: transparent;
+  border-bottom: none;
+}
+body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media img,
+body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media svg {
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+}
+body:not(.mode-foto) .tile.ed-framed.ar-4x3:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 112px;
+  padding: 10px 12px 0;
+}
+body:not(.mode-foto) .tile.ed-framed.ar-16x9:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 92px;
+  padding: 8px 10px 0;
+}
+
+/* 2. Schlagzeile zuerst (.ed-head-top): headline leads cleanly at top, framed photo rests calmly below! */
+body:not(.mode-foto) .tile.ed-head-top:not(.is-bsp-tile):not(.is-unfolded) {
+  display: flex;
+  flex-direction: column;
+}
+body:not(.mode-foto) .tile.ed-head-top:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  order: 1;
+  padding: 12px 13px 8px;
+  flex: 1;
+  min-height: 0;
+}
+body:not(.mode-foto) .tile.ed-head-top:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  order: 2;
+  padding: 0 12px 12px;
+  height: 132px;
+  background: transparent;
+  border-bottom: none;
+  flex-shrink: 0;
+}
+body:not(.mode-foto) .tile.ed-head-top:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media img {
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+}
+body:not(.mode-foto) .tile.ed-head-top.ar-4x3:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 96px;
+  padding: 0 12px 10px;
+}
+body:not(.mode-foto) .tile.ed-head-top:not(.is-bsp-tile):not(.is-unfolded) .t-body {
+  -webkit-line-clamp: 2;
+}
+
+/* 3. Editorial Diptychon (.ed-split): left framed vertical image + right airy Swiss typography! */
+body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 0;
+}
+body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  width: 44%;
+  height: 100% !important;
+  flex-shrink: 0;
+  padding: 12px 0 12px 12px;
+  background: transparent;
+  border-bottom: none;
+}
+body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media img {
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+}
+body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 12px 11px 11px;
+}
+body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  font-size: 13.5px;
+  line-height: 1.24;
+  -webkit-line-clamp: 4;
+}
+body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-body {
+  font-size: 11.5px;
+  -webkit-line-clamp: 3;
+}
+
+/* 4. Multi-Image 2er-Kontaktstreifen (.ed-duo): two real images from RSS/distill side by side with white gutter! */
+body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-duo {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 12px 12px 0;
+  height: 136px;
+  background: transparent;
+  border-bottom: none;
+}
+body:not(.mode-foto) .tile.ed-duo.ar-4x3:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-duo {
+  height: 104px;
+  padding: 10px 12px 0;
+}
+body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-duo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+}
+
+/* 5. Pure-Text Book-Page Breathing Variation (.ed-text-book): generous quiet space at top! */
+body:not(.mode-foto) .tile.ed-text-book:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  padding-top: 26px;
+  justify-content: space-between;
+}
+body:not(.mode-foto) .tile.ed-text-book:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  margin-top: auto;
+  margin-bottom: 4px;
+}

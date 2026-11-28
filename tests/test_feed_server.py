@@ -123,6 +123,19 @@ class TestFeedServer(unittest.TestCase):
         self.assertEqual(a["cards"][0]["author"], "Mira")
         self.assertIn("archiv", a["cards"][0]["tags"])
 
+        # Multi-image extraction (filters trackers/icons, keeps up to 3 real images in mediaImages)
+        multi_rss = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Photo Journal</title><item>
+          <title>Two Frames in One Essay</title>
+          <link>https://example.org/essay</link>
+          <enclosure url="https://example.org/img1.jpg" type="image/jpeg" length="1234" />
+          <description><![CDATA[<p>Lead text here for testing.</p><img src="https://example.org/pixel-1x1.gif" /><img src="https://example.org/img2.jpg" /><img src="https://example.org/img3.jpg" />]]></description>
+        </item></channel></rss>"""
+        mr = parse_rss_or_atom(multi_rss, "https://example.org/photo.xml")
+        mc = mr["cards"][0]
+        self.assertEqual(len(mc["mediaImages"]), 3)
+        self.assertTrue(all("pixel-1x1" not in u for u in mc["mediaImages"]))
+
     def test_ssrf_guard_blocks_loopback_and_private_ips(self):
         for bad in [
             "http://127.0.0.1:8090/",
