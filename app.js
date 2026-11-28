@@ -301,10 +301,6 @@
         bumpCard(c.id, 2.5);
         bumpNode(nk, 1.8);
       }
-      if (isCardSeen(c)) {
-        bumpCard(c.id, 0.7);
-        bumpNode(nk, 0.45);
-      }
       // Citations/embeds inside user's own BSP tiles & collages pull the cited author/card strongly closer!
       if ((c.isUserLocal || c.isForgeDoc) && Array.isArray(c.provenance)) {
         for (const pr of c.provenance) {
@@ -2820,6 +2816,7 @@
         islandIdx: activeIdx,
         islandLen: group.length,
         islandExtraDepth: Math.max(0, Number(extraDepth || 0)),
+        islandTiles: group,
         islandCards: group.map((c) => ({
           baseId: c.baseId,
           title: c.title,
@@ -9266,7 +9263,9 @@
     applyRoomStyle(sp);
     const tw = flattenedTags(sp);
     let rawTiles;
-    if (state.floorZ >= 0) {
+    if (Array.isArray(opts.reuseRawTiles)) {
+      rawTiles = opts.reuseRawTiles;
+    } else if (state.floorZ >= 0) {
       rawTiles = buildSurfaceTiles(sp, state.floorZ > 0);
     } else {
       const topAnchor = state.diveStack[state.diveStack.length - 1];
@@ -10487,8 +10486,9 @@
     state.islandIndexByKey[islandKey] = nextIdx;
     state.lastIslandSwipe = { key: islandKey, dir: delta >= 0 ? "next" : "prev", until: Date.now() + 260 };
 
+    const isDuelFlip = !!(state.sublayerDuel && state.sublayerDuel.key === islandKey);
     // On a 2-Card Sub-Layer Return Duel, flipping between new card (0) and entry anchor (1) live-steers upper-layer resonance!
-    if (state.sublayerDuel && state.sublayerDuel.key === islandKey) {
+    if (isDuelFlip) {
       if (nextIdx === 0) {
         const newCard = DATA.cards.find((c) => c.id === state.sublayerDuel.newBaseId);
         if (newCard) {
@@ -10510,8 +10510,32 @@
     state.vel.y = 0;
     state.pendingSnap = false;
     state.snappySnapUntil = Date.now() + 220;
-    renderGrid(null, { animateLabyrinth: true });
-    if (state.sublayerDuel && state.sublayerDuel.key === islandKey) {
+
+    // Normal Island-Stack flip: swap ONLY this single stack's top sheet in place — ZERO other cards on the desk move or change!
+    if (!isDuelFlip && Array.isArray(tile.islandTiles) && tile.islandTiles[nextIdx]) {
+      const nextSheet = tile.islandTiles[nextIdx];
+      const leadSheet = tile.islandTiles[0] || tile;
+      const swappedTile = {
+        ...nextSheet,
+        gx: tile.gx,
+        gy: tile.gy,
+        spanX: nextSheet.spanX || tile.spanX || 1,
+        spanY: nextSheet.spanY || tile.spanY || 1,
+        isManualPlaced: tile.isManualPlaced || leadSheet.isManualPlaced || nextSheet.isManualPlaced,
+        islandKey: tile.islandKey,
+        islandKind: tile.islandKind,
+        islandIdx: nextIdx,
+        islandLen: tile.islandLen,
+        islandExtraDepth: tile.islandExtraDepth,
+        islandTiles: tile.islandTiles,
+        islandCards: tile.islandCards,
+      };
+      const reuseRawTiles = state.currentTiles.map((ct) => (ct.islandKey === islandKey ? swappedTile : ct));
+      renderGrid(null, { animateLabyrinth: false, reuseRawTiles });
+    } else {
+      renderGrid(null, { animateLabyrinth: true });
+    }
+    if (isDuelFlip) {
       toast(nextIdx === 0 ? "Neue Karte oben (1/2) — Umfeld schwenkt nach" : "Einstiegskarte wieder oben (2/2)");
     } else if (nextIdx === len - 1 && tile.islandExtraDepth > 0) {
       toast(`${len}/${len} · +${tile.islandExtraDepth} tiefer (Reinzoomen für ganzen Feed)`);
