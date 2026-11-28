@@ -693,6 +693,23 @@
     }
     return list;
   }
+  function getCardPrimaryExternalUrl(card) {
+    if (!card) return "";
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const baseKey = base.id || card.baseId || card.id || "";
+    const links = getCardOutgoingLinks(base);
+    for (const lnk of links) {
+      if (!lnk) continue;
+      const reps = baseKey ? getLinkRepairsFor(baseKey, lnk.id) : [];
+      const acc = reps.find((r) => r.accepted && /^https?:\/\//i.test(r.newUrl || ""));
+      if (acc) return acc.newUrl;
+      if (lnk.url && /^https?:\/\//i.test(lnk.url)) return lnk.url;
+    }
+    for (const cand of [base.archiveUrl, card.archiveUrl, base.sourceUrl, base.url, base.meta, card.meta]) {
+      if (typeof cand === "string" && /^https?:\/\//i.test(cand.trim())) return cand.trim();
+    }
+    return "";
+  }
   function getLinkRepairsFor(baseId, linkId = null) {
     const arr = (state.linkRepairsByCard && state.linkRepairsByCard[baseId]) || [];
     return linkId ? arr.filter((r) => r.linkId === linkId) : arr;
@@ -4722,7 +4739,7 @@
           </div>`;
       })
       .join("");
-    const extUrl = t.archiveUrl || (typeof t.meta === "string" && /^https?:\/\//i.test(t.meta) ? t.meta : "");
+    const extUrl = getCardPrimaryExternalUrl(t);
     const scoreTxt = Number.isFinite(t.score) ? `${t.score >= 0 ? "+" : ""}${Number(t.score).toFixed(1)}` : "";
     const cidShort = String(t.cid || makeCid(t.baseId || t.title || "")).replace(/^blake3:/i, "").slice(0, 8);
     const pinAlgo = pinned ? activePinAlgoMode(sp) : "anchor";
@@ -10308,11 +10325,16 @@
           .slice(0, 2)
           .map((tg) => `<span class="t-vtag">#${esc(tg)}</span>`)
           .join("");
+        const cardExtUrl = getCardPrimaryExternalUrl(t);
         const vHeadHtml = `
           <div class="t-vhead">
             <span class="t-vsrc">
               <span class="t-vdot" style="background:${esc(cs ? cs.accent : t.color)}"></span>
-              <span class="t-vsrc-lbl">${esc(hMeta.label)}</span>
+              ${
+                cardExtUrl
+                  ? `<a class="t-vsrc-lbl t-vsrc-link" href="${esc(cardExtUrl)}" target="_blank" rel="noopener noreferrer" title="Originalquelle im neuen Tab öffnen (${esc(cardExtUrl)})">${esc(hMeta.label)} ↗</a>`
+                  : `<span class="t-vsrc-lbl">${esc(hMeta.label)}</span>`
+              }
               ${hMeta.timePart ? `<span class="t-vtime">· ${esc(hMeta.timePart)}</span>` : ""}
             </span>
             <span class="t-vstate">
@@ -13363,6 +13385,8 @@
 
   plane.addEventListener("click", async (e) => {
     if (moved || Date.now() < (state.suppressClickUntil || 0)) return;
+    // Never trap real external outgoing links — let the browser open them natively in a new tab!
+    if (e.target.closest("a[href]")) return;
     if (e.target.closest(".tile.is-unfolded") && state.unfoldedCard) {
       await handleReaderClick(e, state.unfoldedCard.card, "board");
       return;
@@ -15482,6 +15506,7 @@
         : "";
       const shortCid = String(c.cid || makeCid(c.title)).slice(0, 15);
       const effVis = c.visibility || (c.pool === "freunde" ? "e2ee" : c.isUserLocal ? "local" : "public");
+      const readerExtUrl = getCardPrimaryExternalUrl(c);
 
       return `
       <div class="cm-head">
@@ -15492,6 +15517,7 @@
           </div>
         </div>
         <div class="cm-head-acts">
+          ${readerExtUrl ? `<a class="btn ghost sm cm-ext-origin-btn" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer" title="Originalartikel direkt im offenen Web öffnen">Original ↗</a>` : ""}
           ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="Direkt als Zelle in deine Fokus-Karte einbauen (Platz wird im Baukasten geteilt)">↑ Auf Karte</button>` : ""}
           <button type="button" class="btn ghost sm ${isCardSaved(c) ? "is-on" : ""}" id="btn-cm-save-gal" title="Dauerhaft merken">${isCardSaved(c) ? "Gemerkt" : "Merken"}</button>
           <button type="button" class="btn ghost sm ${isTilePinned(c, sp) ? "is-on" : ""}" id="btn-cm-pin" title="Auf dem Tisch anpinnen">${isTilePinned(c, sp) ? "Gepinnt" : "Pinnen"}</button>
@@ -15517,7 +15543,7 @@
       <div class="cm-foot">
         <div class="t-tags">${(c.tags || []).map((tg) => `<span class="t-tag">#${esc(tg)}</span>`).join("")}</div>
         <div class="cm-foot-acts">
-          ${c.archiveUrl ? `<a class="btn ghost sm" href="${esc(c.archiveUrl)}" target="_blank" rel="noopener">archive.org ↗</a>` : ""}
+          ${readerExtUrl ? `<a class="btn ghost sm" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>` : ""}
           <button type="button" class="btn ghost sm" id="btn-cm-quick-comment-foot">+ Notiz${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
         </div>
       </div>`;
@@ -16789,6 +16815,7 @@
   // Unified Reader Click Handler (runs identically inside In-Board Unfolded Card AND Modal!)
   async function handleReaderClick(e, c, hostKind = "board") {
     if (!c) return false;
+    if (e.target.closest("a[href]")) return false;
     const closeSelf = () => (hostKind === "board" ? closeUnfoldedCard(true) : closeCardModal());
     const closeQuiet = () => {
       if (hostKind === "board") closeUnfoldedCard(false);
@@ -20215,12 +20242,15 @@
   }
 
   function renderBspLeafReadHtml(p, opts = {}, isMini = false) {
+    const leafExtUrl =
+      (p.originUrl && /^https?:\/\//i.test(p.originUrl) ? p.originUrl : "") ||
+      (p.originBaseId ? getCardPrimaryExternalUrl({ baseId: p.originBaseId }) : "");
     if (p.kind === "image") {
       const url = p.imageUrl || (p.blobCid ? state.blobUrls[p.blobCid] : null);
-      const refHtml = !isMini && (p.originBaseId || p.originUrl)
-        ? p.originBaseId
-          ? `<button type="button" class="comp-img-ref" data-ip-open-origin="${esc(p.originBaseId)}" title="Original-Karte öffnen (${esc(p.originAuthor || p.originTitle || "Quelle")})">${esc(shortLabel(p.originAuthor || "Quelle", 16))} ↗</button>`
-          : `<a class="comp-img-ref" href="${esc(p.originUrl)}" target="_blank" rel="noopener noreferrer" title="Original-Quelle öffnen">Quelle ↗</a>`
+      const refHtml = !isMini && (leafExtUrl || p.originBaseId)
+        ? leafExtUrl
+          ? `<a class="comp-img-ref" href="${esc(leafExtUrl)}" target="_blank" rel="noopener noreferrer" title="Originalquelle im neuen Tab öffnen">${esc(shortLabel(p.originAuthor || "Quelle", 16))} ↗</a>`
+          : `<button type="button" class="comp-img-ref" data-ip-open-origin="${esc(p.originBaseId)}" title="Original-Karte öffnen (${esc(p.originAuthor || p.originTitle || "Quelle")})">${esc(shortLabel(p.originAuthor || "Quelle", 16))} ↗</button>`
         : "";
       return url
         ? `<div class="comp-img-wrap"><img class="comp-img" src="${esc(url)}" alt="${esc(p.text || p.originTitle || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />${refHtml}</div>`
@@ -20242,15 +20272,18 @@
     if (p.kind === "link") {
       const thumbUrl = p.originImageUrl || p.imageUrl || (p.originBlobCid ? state.blobUrls[p.originBlobCid] : null);
       let hostLbl = p.originAuthor || "";
-      if (!hostLbl && p.originUrl) {
-        try { hostLbl = new URL(p.originUrl).hostname.replace(/^www\./, ""); } catch {}
+      if (!hostLbl && leafExtUrl) {
+        try { hostLbl = new URL(leafExtUrl).hostname.replace(/^www\./, ""); } catch {}
       }
-      const titleTxt = (p.text || "").trim() || p.originTitle || p.originUrl || "Referenz";
-      const portalHtml = p.originBaseId
-        ? `<button type="button" class="comp-link-open" data-ip-open-origin="${esc(p.originBaseId)}" title="Verknüpfte Karte öffnen">Öffnen ↗</button>`
-        : p.originUrl
-        ? `<a class="comp-link-open" href="${esc(p.originUrl)}" target="_blank" rel="noopener noreferrer">Link ↗</a>`
-        : "";
+      const titleTxt = (p.text || "").trim() || p.originTitle || leafExtUrl || "Referenz";
+      const portalParts = [];
+      if (leafExtUrl) {
+        portalParts.push(`<a class="comp-link-open" href="${esc(leafExtUrl)}" target="_blank" rel="noopener noreferrer" title="Im offenen Web öffnen (${esc(leafExtUrl)})">Link ↗</a>`);
+      }
+      if (p.originBaseId) {
+        portalParts.push(`<button type="button" class="comp-link-open is-subtle" data-ip-open-origin="${esc(p.originBaseId)}" title="Karte in Feed öffnen">${leafExtUrl ? "Karte" : "Öffnen ↗"}</button>`);
+      }
+      const portalHtml = portalParts.length ? `<div class="comp-link-acts">${portalParts.join("")}</div>` : "";
       return `<div class="comp-link-card">
         ${thumbUrl && !isMini ? `<img class="comp-link-thumb" src="${esc(thumbUrl)}" alt="" loading="lazy" />` : ""}
         <div class="comp-link-body">
@@ -20264,10 +20297,10 @@
     if (p.kind === "caption") return `<p class="comp-cap">${esc(p.text || "")}</p>`;
     if (p.kind === "quote") {
       const authorMeta = p.originAuthor
-        ? p.originBaseId && !isMini
+        ? !isMini && leafExtUrl
+          ? `<div class="fe-pane-quote-meta"><a class="comp-quote-link" href="${esc(leafExtUrl)}" target="_blank" rel="noopener noreferrer" title="Originalquelle im neuen Tab öffnen">— ${esc(p.originAuthor)} ↗</a>${p.originBaseId ? ` <button type="button" class="comp-quote-card-btn" data-ip-open-origin="${esc(p.originBaseId)}" title="Karte im Tisch öffnen">Karte</button>` : ""}</div>`
+          : p.originBaseId && !isMini
           ? `<div class="fe-pane-quote-meta"><button type="button" class="comp-quote-link" data-ip-open-origin="${esc(p.originBaseId)}" title="Zur Original-Karte springen">— ${esc(p.originAuthor)} ↗</button></div>`
-          : p.originUrl && !isMini
-          ? `<div class="fe-pane-quote-meta"><a class="comp-quote-link" href="${esc(p.originUrl)}" target="_blank" rel="noopener noreferrer">— ${esc(p.originAuthor)} ↗</a></div>`
           : `<div class="fe-pane-quote-meta">— ${esc(p.originAuthor)}</div>`
         : "";
       return `<blockquote class="comp-quote">„${esc(p.text || "")}“${authorMeta}</blockquote>`;
@@ -21586,6 +21619,7 @@
   }
 
   function handleInPlaceGridClick(e) {
+    if (e.target.closest("a[href]")) return false;
     const origBtn = e.target.closest("[data-ip-open-origin]");
     if (origBtn) {
       const origId = origBtn.dataset.ipOpenOrigin;
