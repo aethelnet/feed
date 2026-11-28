@@ -9922,3 +9922,69 @@ body[data-floor-depth="3"] .compass-edge-labels {
 .cb-link.is-del:hover {
   text-decoration: underline;
 }
+
+/* ==================== v34: INSEL-STAPEL (GROUND-NEWS 1x, ½x GRÜPPCHEN & 1/2 DUELL) ==================== */
+.tile.is-island-stack:not(.is-unfolded):not(.is-in-place-edit) {
+  overflow: visible !important;
+  box-shadow:
+    4px 4px 0 -1px var(--surface),
+    4px 4px 0 0 var(--border),
+    8px 8px 0 -1px color-mix(in srgb, var(--surface) 92%, var(--bg) 8%),
+    8px 8px 0 0 color-mix(in srgb, var(--border) 82%, transparent) !important;
+}
+.tile.is-island-stack.is-island-duel:not(.is-unfolded) {
+  border-color: var(--text) !important;
+  box-shadow:
+    5px 5px 0 -1px var(--surface),
+    5px 5px 0 0 var(--text) !important;
+}
+.tile.is-island-stack:not(.is-unfolded):not(.is-bsp-tile) > .t-hero-media,
+.tile.is-island-stack:not(.is-unfolded):not(.is-bsp-tile) > .t-vinner {
+  overflow: hidden;
+}
+.island-pill {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 12;
+  appearance: none;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  padding: 2px 6px;
+  font-size: 10px;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, opacity 0.16s ease;
+}
+.island-pill:hover {
+  border-color: var(--text);
+}
+.island-pill.is-duel {
+  border-color: var(--text);
+  font-weight: 600;
+}
+body.mode-foto .island-pill {
+  opacity: 0;
+  pointer-events: none;
+}
+.tile.is-bsp-tile.is-island-stack .ip-idle-actions {
+  top: 31px;
+}
+@keyframes islandSwipeNext {
+  from { filter: brightness(0.96); margin-left: 16px; }
+  to { filter: brightness(1); margin-left: 0; }
+}
+@keyframes islandSwipePrev {
+  from { filter: brightness(0.96); margin-left: -16px; }
+  to { filter: brightness(1); margin-left: 0; }
+}
+.tile.is-island-stack.is-swipe-next {
+  animation: islandSwipeNext 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tile.is-island-stack.is-swipe-prev {
+  animation: islandSwipePrev 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
