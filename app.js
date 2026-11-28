@@ -182,13 +182,12 @@
   ];
   const VALID_FMT_IDS = new Set(FORMAT_DEFS.map((f) => f.id));
 
-  // ==================== CONTINUOUS 0–100% ORTHOGONAL SOCIAL RADIUS (0% NUR FREUNDE .. 100% OFFENE WELT) ====================
+  // ==================== CONTINUOUS 0–100% SOCIAL ORIGIN SLIDER (0% FREUNDE <-> 100% OFFENE WELT; "ICH/STAPEL" LIVES ON ZOOM-OUT!) ====================
   const SOCIAL_RADIUS_DEFS = [
-    { level: 0, pct: 0, short: "Du", label: "Nur du", color: "#111111", desc: "0 % — Nur deine eigenen Kacheln, Entwürfe & persönlichen Notizen" },
-    { level: 1, pct: 25, short: "Freunde", label: "Freunde", color: "#368470", desc: "1–34 % — Du + direkte Freunde & am stärksten interagierte Nodes" },
-    { level: 2, pct: 50, short: "Bekannte", label: "Bekannte", color: "#4d86a8", desc: "35–62 % — Freunde, Bekannte (2. Grad) & regelmäßig gelesene Quellen" },
-    { level: 3, pct: 75, short: "Themen", label: "Themen", color: "#5e56a6", desc: "63–87 % — Dein kuratiertes Themen-Netz, Kanäle & RSS-Feeds" },
-    { level: 4, pct: 100, short: "Welt", label: "Welt", color: "#b4783c", desc: "88–100 % — Alles offen — breiter Strom bis zum Horizont" },
+    { level: 0, pct: 0, short: "Freunde", label: "Freunde", color: "#368470", desc: "0–18 % — Direkte Freunde & am stärksten interagierte Nodes" },
+    { level: 1, pct: 33, short: "Bekannte", label: "Bekannte", color: "#4d86a8", desc: "19–50 % — Freunde, Bekannte (2. Grad) & regelmäßig gelesene Quellen" },
+    { level: 2, pct: 67, short: "Themen", label: "Themen", color: "#5e56a6", desc: "51–83 % — Dein kuratiertes Themen-Netz, Kanäle & RSS-Feeds" },
+    { level: 3, pct: 100, short: "Welt", label: "Welt", color: "#b4783c", desc: "84–100 % — Freie Themen-Welt unabhängig von Kontakten" },
   ];
 
   // Deterministic social-graph defaults for demo cards that don't explicitly carry socialDegree
@@ -226,20 +225,18 @@
       return clamp(Math.round(sp.socialRadiusPct), 0, 100);
     }
     if (sp && typeof sp.socialRadius === "number" && !Number.isNaN(sp.socialRadius)) {
-      // Backwards-compatible migration from legacy 0..3 discrete step to 0..100% Du..Welt fader
-      if (sp.socialRadius <= 3) return [25, 50, 75, 100][clamp(Math.round(sp.socialRadius), 0, 3)];
+      if (sp.socialRadius <= 3) return [0, 33, 67, 100][clamp(Math.round(sp.socialRadius), 0, 3)];
       return clamp(Math.round(sp.socialRadius), 0, 100);
     }
-    return sp && sp.id === "wohnzimmer" ? 25 : 75;
+    return sp && sp.id === "wohnzimmer" ? 0 : 67;
   }
 
   function activeSocialRadius(sp = activeSpace()) {
     const pct = activeSocialRadiusPct(sp);
-    if (pct === 0) return 0;
-    if (pct <= 34) return 1;
-    if (pct <= 62) return 2;
-    if (pct <= 87) return 3;
-    return 4;
+    if (pct <= 18) return 0;
+    if (pct <= 50) return 1;
+    if (pct <= 83) return 2;
+    return 3;
   }
 
   function cardSocialMeta(card) {
@@ -357,8 +354,6 @@
 
   function cardMatchesSocialRadius(card, sp = activeSpace(), tw = null, pinnedIds = null) {
     if (!card) return false;
-    const pct = activeSocialRadiusPct(sp);
-    if (pct === 0) return !!(card.isUserLocal || card.isForgeDoc);
     if (pinnedIds && pinnedIds.has(card.id)) return true;
     const meta = cardSocialMeta(card);
     if (meta.degree === 0) return true;
@@ -371,23 +366,22 @@
     if (!bar) return;
     const pct = activeSocialRadiusPct(sp);
     const rad = activeSocialRadius(sp);
-    const def = SOCIAL_RADIUS_DEFS[rad] || SOCIAL_RADIUS_DEFS[3];
+    const def = SOCIAL_RADIUS_DEFS[rad] || SOCIAL_RADIUS_DEFS[2];
     bar.dataset.radius = String(rad);
     bar.dataset.pct = String(pct);
     const dot = $("#sr-dot");
     if (dot) dot.style.background = def.color;
     const lbl = $("#sr-label");
-    if (lbl) lbl.textContent = pct === 0 ? "Nur du · 0%" : `${def.short} · ${pct}%`;
+    if (lbl) lbl.textContent = `${def.short} · ${pct}%`;
     const slider = $("#social-radius-slider");
     if (slider && Number(slider.value) !== pct) slider.value = String(pct);
     bar.querySelectorAll(".sr-tick").forEach((b) => {
       const targetPct = Number(b.dataset.sr);
       const isActive =
-        (targetPct === 0 && pct === 0) ||
-        (targetPct === 25 && pct > 0 && pct <= 34) ||
-        (targetPct === 50 && pct > 34 && pct <= 62) ||
-        (targetPct === 75 && pct > 62 && pct <= 87) ||
-        (targetPct === 100 && pct > 87);
+        (targetPct === 0 && pct <= 18) ||
+        (targetPct === 33 && pct > 18 && pct <= 50) ||
+        (targetPct === 67 && pct > 50 && pct <= 83) ||
+        (targetPct === 100 && pct > 83);
       b.classList.toggle("is-active", isActive);
     });
     bar.title = `${def.label} (${pct} %): ${def.desc}`;
@@ -979,8 +973,12 @@
     tagColors: { ...(DATA.defaultTagColors || {}) },
     activeSpaceId: "live-netz",
     floorZ: 0, // +1 = Weitwinkel, 0 = Tisch, -1..-N = deep dive
-    dilationLevel: 0, // 0 = 1× normal, 1 = 2× Leporello unfolded, 2 = 4× deeply unfolded between fixed anchors
-    dilationFocus: { gx: 0, gy: 0 }, // Level-0 grid focal point where user zoomed in
+    dilationLevel: 0, // -2 = ¼× Stapel, -1 = ½× Kern (Eigene & Gepinnt), 0 = 1× Tisch, +1 = 2× Aufgeklappt, +2 = 4× Tief
+    dilationFocus: { gx: 0, gy: 0, baseId: null, label: "" }, // Level-0 grid focal point & anchor card
+    stackLayer: "pinned", // "own" (Nur Eigene) | "pinned" (+ Gepinnt) | "saved" (+ Gemerkt)
+    stackOrder: "layers", // "layers" (Ebenen: Eigene -> Gepinnt -> Gemerkt) | "table" (Tisch-Leserichtung)
+    stackSpread: "deck", // "deck" (Stapel) | "grid" (Raster) | "line" (Linie) | "circle" (Kreis) | "fan" (Fächer)
+    stackIndex: 0, // Active top card index in compact Stapel (Anki/Karteikasten flip)
     pinAlgoModeBySpace: {}, // per-space pin steering: "anchor" (0 algo bias) | "soft" (gentle) | "strong" (live gravity)
     diveStack: [], // [{ anchorTile, parentCamX, parentCamY, returnFloorZ }]
     originReturn: null, // { spaceId, spaceName, topicCard } when Spatial Surfacing lands you in a new Space/region!
@@ -2336,10 +2334,6 @@
         if (isCollectionOnly) {
           return curatedSet.has(c.id) || pinnedIds.has(c.id);
         }
-        // At 0% ("Du"), strictly only YOUR own local/forged tiles & notes stay!
-        if (radPct === 0) {
-          return !!(c.isUserLocal || c.isForgeDoc);
-        }
         if (curatedSet.has(c.id)) return true;
         if (c.isLiveAdapter && c.dugForSpaceId === sp.id) return cardMatchesFormatFilter(c, sp);
         if (sp.liveOnly && !isWeitwinkel && isBuiltInDemoCard(c) && !pinnedIds.has(c.id)) return false;
@@ -2370,14 +2364,16 @@
         return { ...c, _eval: ev, _sm: sm, _dist: dist, _aff: aff, _isCuratedInSpace: curatedSet.has(c.id) };
       });
 
-    // Continuous 0..100% Concentric Radius Filter ("Du -> Freunde -> Bekannte -> Themen -> Welt"):
-    // Stück für Stück fade out cards farther than radPct, while pulling closer / interacted nodes toward the center!
+    // Continuous 0..100% Social Origin Filter ("Freunde (0%) -> Bekannte (33%) -> Themen (67%) -> Welt (100%)"):
+    // Maps 0% to friends & deeply interacted nodes (dist <= 26), scaling continuously to 100% open world!
+    // ("Nur Eigene / Stapel" now lives on its true home: zooming OUT to ½× / ¼×!)
     let poolCards = rawCandidates;
-    if (!isCollectionOnly && radPct > 0 && radPct < 100) {
+    const distCeiling = Math.round(26 + radPct * 0.74);
+    if (!isCollectionOnly && radPct < 100) {
       poolCards = rawCandidates.filter((c) => {
-        if (c._dist === 0) return true; // Your own cards always stay
-        if (pinnedIds.has(c.id) && radPct >= 10) return true;
-        return c._dist <= radPct;
+        if (c._dist === 0) return true; // Your own anchor cards always stay anchored
+        if (pinnedIds.has(c.id)) return true;
+        return c._dist <= distCeiling;
       });
     }
 
@@ -2609,12 +2605,208 @@
       })
       .filter(Boolean);
 
+    // ==================== V31 HOMEWARD ZOOM-OUT (1x -> ½x KERN -> ¼x STAPEL & KARTEN LEGEN) ====================
+    const rawDilLevel = !isWeitwinkel ? clamp(Number(state.dilationLevel || 0), -2, 2) : 0;
+
+    // ½× KERN (dilationLevel === -1): All transient foreign noise folds silently away;
+    // ONLY your own notes/remixes, pinned anchors & saved/curated cards stay at their EXACT spatial coordinates (Muscle Memory!).
+    if (rawDilLevel === -1) {
+      let coreTiles = cardTiles.filter(
+        (ct) => ct.isUserLocal || ct.isForgeDoc || pinnedIds.has(ct.baseId) || isCardSaved(ct) || curatedSet.has(ct.baseId)
+      );
+      if (!coreTiles.length) {
+        coreTiles = cardTiles.slice(0, 3);
+      }
+      const coreGaps = toothGapTiles.filter((gt) => gt.gx === 0 && gt.gy === 0);
+      return [...coreTiles.map((ct) => ({ ...ct, isHomeCore: true })), ...coreGaps];
+    }
+
+    // ¼× STAPEL (dilationLevel === -2): Minmaxed Home Deck (Eigene | + Gepinnt | + Gemerkt)
+    // + Order (Ebenen w/ Spaced Repetition | Tisch reading order)
+    // + Spread Geometry ("Karten legen": Stapel | Raster | Linie | Kreis | Fächer)!
+    if (rawDilLevel === -2) {
+      const layer = ["own", "pinned", "saved"].includes(state.stackLayer) ? state.stackLayer : "pinned";
+      const orderMode = state.stackOrder === "table" ? "table" : "layers";
+      const spread = ["deck", "grid", "line", "circle", "fan"].includes(state.stackSpread) ? state.stackSpread : "deck";
+
+      const tierOf = (ct) => {
+        if (ct.isUserLocal || ct.isForgeDoc) return 0;
+        if (pinnedIds.has(ct.baseId)) return 1;
+        if (isCardSaved(ct) || curatedSet.has(ct.baseId)) return 2;
+        return 3;
+      };
+      const maxTier = layer === "own" ? 0 : layer === "pinned" ? 1 : 2;
+      let stackCards = cardTiles.filter((ct) => tierOf(ct) <= maxTier);
+      // Also include any user-owned / saved cards in this space that might sit outside current social radius
+      const inStackIds = new Set(stackCards.map((c) => c.baseId));
+      for (const c of DATA.cards) {
+        if (!c || inStackIds.has(c.id) || c.isDepthChildOf || dismissedSet.has(c.id)) continue;
+        const tTier = (c.isUserLocal || c.isForgeDoc) ? 0 : pinnedIds.has(c.id) ? 1 : (isCardSaved(c) || curatedSet.has(c.id)) ? 2 : 3;
+        if (tTier > maxTier) continue;
+        const p = savedMap[c.id];
+        const ev = scoreBaseCard(c, sp, false);
+        stackCards.push({
+          uid: `surf::${c.id}`,
+          cid: c.cid || makeCid(c.id + c.title),
+          gx: p && typeof p.gx === "number" ? p.gx : 0,
+          gy: p && typeof p.gy === "number" ? p.gy : 0,
+          spanX: cardGridSpan(c).sx,
+          spanY: cardGridSpan(c).sy,
+          cluster: c.cluster || c.pool || sp.name,
+          baseId: c.id,
+          color: c.color || sp.color,
+          author: c.author || "Du",
+          initials: c.initials || "DU",
+          minutesAgo: typeof c.minutesAgo === "number" ? c.minutesAgo : 0,
+          meta: c.meta || "",
+          title: c.title || "Notiz",
+          body: c.body || "",
+          artifact: c.artifact || "",
+          format: c.format || null,
+          aspectRatio: c.aspectRatio || (c.layout && c.layout.aspectRatio) || null,
+          blocks: c.blocks || null,
+          layout: c.layout || null,
+          isUserLocal: !!c.isUserLocal,
+          isForgeDoc: !!c.isForgeDoc,
+          isCollage: !!c.isCollage,
+          forkedFrom: c.forkedFrom || null,
+          replyTo: c.replyTo || null,
+          cardStyle: c.cardStyle || null,
+          visibility: c.visibility || "local",
+          channel: c.channel || "",
+          provenance: c.provenance || null,
+          tags: c.tags || [],
+          score: ev.score,
+          substance: ev.substance || computeCardSubstance(c),
+        });
+        inStackIds.add(c.id);
+      }
+
+      const lastSeenAt = (ct) => {
+        const rec = state.seenByCid[ct.cid] || Object.values(state.seenByCid).find((v) => v && v.baseId === ct.baseId);
+        return rec && rec.seenAt ? Number(rec.seenAt) : 0;
+      };
+      if (orderMode === "table") {
+        stackCards.sort((a, b) => (a.gy - b.gy) || (a.gx - b.gx));
+      } else {
+        // Layer order (Own -> Pinned -> Saved); within each layer, oldest-unreviewed first (calm Spaced Repetition!)
+        stackCards.sort((a, b) => {
+          const td = tierOf(a) - tierOf(b);
+          if (td !== 0) return td;
+          const sa = lastSeenAt(a);
+          const sb = lastSeenAt(b);
+          if (sa !== sb) return sa - sb;
+          return (b.score || 0) - (a.score || 0);
+        });
+      }
+
+      const n = stackCards.length;
+      if (n === 0) {
+        const centerGap = toothGapTiles.find((gt) => gt.gx === 0 && gt.gy === 0) || {
+          uid: `tooth::${sp.id}::0,0`,
+          cid: "tooth:0,0",
+          gx: 0,
+          gy: 0,
+          spanX: 1,
+          spanY: 1,
+          gapKey: "0,0",
+          isToothGap: true,
+          isOpenedGap: true,
+          isClearing: false,
+          cluster: sp.name,
+          baseId: "tooth::0,0",
+          color: sp.color,
+          title: "Freies Feld",
+          tags: [],
+          anchorCard: null,
+          passage: "",
+          blockIndex: 0,
+        };
+        return [centerGap];
+      }
+
+      state.stackIndex = ((Number(state.stackIndex || 0) % n) + n) % n;
+      const twBase = tileW();
+      const thBase = tileH();
+
+      return stackCards.map((ct, i) => {
+        const dims = tilePixelDims(ct);
+        const fitScale = Math.min(1, twBase / Math.max(1, dims.w), thBase / Math.max(1, dims.h));
+        let wx = 0;
+        let wy = 0;
+        let stackRot = 0;
+        let stackZ = 10 + i;
+        let stackDepth = 0;
+
+        if (spread === "deck") {
+          const rel = (i - state.stackIndex + n) % n;
+          stackDepth = rel;
+          const visOffset = Math.min(rel, 4);
+          wx = visOffset * 5;
+          wy = visOffset * 5;
+          stackRot = rel === 0 ? 0 : (rel % 2 === 0 ? 0.6 : -0.6) * Math.min(rel, 3);
+          stackZ = rel === 0 ? 40 : Math.max(2, 30 - rel);
+        } else if (spread === "line") {
+          const stepX = twBase + 26;
+          wx = (i - (n - 1) / 2) * stepX;
+          wy = 0;
+          stackZ = 10 + i;
+        } else if (spread === "circle") {
+          if (i === 0) {
+            wx = 0;
+            wy = 0;
+            stackZ = 25;
+          } else {
+            const ringCount = Math.max(1, n - 1);
+            const angle = -Math.PI / 2 + ((i - 1) / ringCount) * Math.PI * 2;
+            const radiusX = Math.max(twBase + 78, Math.round(ringCount * 68));
+            const radiusY = Math.max(thBase + 62, Math.round(ringCount * 58));
+            wx = Math.round(Math.cos(angle) * radiusX);
+            wy = Math.round(Math.sin(angle) * radiusY);
+            stackZ = 12 + i;
+          }
+        } else if (spread === "fan") {
+          const tNorm = n === 1 ? 0 : (i / (n - 1)) * 2 - 1; // -1 .. +1
+          const spanPx = Math.min(420, (n - 1) * 92);
+          wx = Math.round(tNorm * spanPx);
+          wy = Math.round(tNorm * tNorm * 68 - 14);
+          stackRot = tNorm * Math.min(18, Math.max(6, (n - 1) * 3.5));
+          stackZ = 10 + i;
+        } else {
+          // "grid" (Raster)
+          const cols = Math.max(1, Math.ceil(Math.sqrt(n)));
+          const rows = Math.ceil(n / cols);
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          wx = Math.round((col - (cols - 1) / 2) * (twBase + 20));
+          wy = Math.round((row - (rows - 1) / 2) * (thBase + 20));
+          stackZ = 10 + i;
+        }
+
+        return {
+          ...ct,
+          wx,
+          wy,
+          isStackCard: true,
+          stackSpread: spread,
+          stackIdx: i,
+          stackOrderNum: i + 1,
+          stackTotal: n,
+          stackDepth,
+          stackRot,
+          stackScale: fitScale,
+          stackZ,
+          stackTier: tierOf(ct),
+        };
+      });
+    }
+
     // Localized Card-Specific Leporello Dilation Zoom (1x -> 2x -> 4x):
     // Fixed Level-0 anchor tiles dilate cleanly to (gx * stride, gy * stride) while keeping physical size 1:1
     // (mathematically 100% overlap-free even for 1x1..4x4 BSP tiles!). Only the tight local neighborhood
     // around the exact focal card unfolds — drawing FIRST from that card's OWN provenance, replies,
     // depthFloors & live-distilled web links, and ONLY falling back to strictly related cards (never random noise!).
-    const dilLevel = !isWeitwinkel ? clamp(Number(state.dilationLevel || 0), 0, 2) : 0;
+    const dilLevel = rawDilLevel > 0 ? rawDilLevel : 0;
     if (dilLevel > 0) {
       const stride = 1 << dilLevel;
       const dilUsed = new Set();
@@ -2731,6 +2923,18 @@
       };
 
       const shownBaseIds = new Set(cardTiles.map((ct) => ct.baseId));
+      const absorbedIntoAnchors = new Set();
+      for (const ct of cardTiles) {
+        const b = DATA.cards.find((c) => c.id === ct.baseId);
+        if (b && Array.isArray(b._absorbedIds)) {
+          for (const aid of b._absorbedIds) absorbedIntoAnchors.add(aid);
+        }
+        if (b && Array.isArray(b.provenance)) {
+          for (const pr of b.provenance) {
+            if (pr && pr.sliceMode === "absorbed" && pr.originBaseId) absorbedIntoAnchors.add(pr.originBaseId);
+          }
+        }
+      }
       const usedInterIds = new Set();
 
       // Ensure a card's own depthFloors / web-link items are materialized as real promotable DATA.cards entries
@@ -2779,7 +2983,7 @@
         const seenOwn = new Set();
         const pushOwn = (cardObj, labelTag) => {
           if (!cardObj || !cardObj.id || seenOwn.has(cardObj.id)) return;
-          if (shownBaseIds.has(cardObj.id) || usedInterIds.has(cardObj.id)) return;
+          if (shownBaseIds.has(cardObj.id) || usedInterIds.has(cardObj.id) || absorbedIntoAnchors.has(cardObj.id)) return;
           if (dismissedSet.has(cardObj.id)) return;
           seenOwn.add(cardObj.id);
           own.push({ base: cardObj, labelTag });
@@ -2856,7 +3060,7 @@
       };
 
       const poolExtra = DATA.cards.filter((c) => {
-        if (!c || shownBaseIds.has(c.id)) return false;
+        if (!c || shownBaseIds.has(c.id) || absorbedIntoAnchors.has(c.id)) return false;
         if (c.isDepthChildOf) return false; // Depth children belong strictly to their own parent anchor!
         if (dismissedSet.has(c.id)) return false;
         if (isCardFromMutedFeed(c)) return false;
@@ -7135,6 +7339,219 @@
     persistSpacesLocal();
   }
 
+  function bspReplaceLeafWithSplit(node, targetId, dir, newLeaf, ratio = 0.5) {
+    if (!node) return null;
+    if (node.dir && node.a && node.b) {
+      return {
+        ...node,
+        a: bspReplaceLeafWithSplit(node.a, targetId, dir, newLeaf, ratio),
+        b: bspReplaceLeafWithSplit(node.b, targetId, dir, newLeaf, ratio),
+      };
+    }
+    if (node.id === targetId) {
+      return {
+        id: `sp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        dir,
+        ratio,
+        a: node,
+        b: newLeaf,
+      };
+    }
+    return node;
+  }
+
+  function bspAppendPaneToLayout(layout, newLeaf) {
+    if (!layout) return 0;
+    if (!layout.root) {
+      layout.root = newLeaf;
+      return 1;
+    }
+    const geo = [];
+    bspCollectGeometry(layout.root, { x: 0, y: 0, w: 1, h: 1 }, geo, []);
+    if (!geo.length) {
+      layout.root = newLeaf;
+      return 1;
+    }
+    let chosen = geo[0];
+    if (geo.length === 2) {
+      // Keep Pane 1 (original anchor content) calm on top/left; split Pane 2 harmoniously!
+      chosen = geo[1];
+    } else if (geo.length >= 3) {
+      // Pick the largest-area cell so every harvested item gets balanced Swiss proportions!
+      chosen = geo.reduce((best, cur) => (cur.rect.w * cur.rect.h > best.rect.w * best.rect.h ? cur : best), geo[0]);
+    }
+    const dir = geo.length === 1 ? "v" : geo.length === 2 ? "h" : chosen.rect.w >= chosen.rect.h ? "h" : "v";
+    layout.root = bspReplaceLeafWithSplit(layout.root, chosen.leaf.id, dir, newLeaf, 0.5);
+    return geo.length + 1;
+  }
+
+  // Pull a depth card directly INTO the focal anchor card's Vanilla BSP Baukasten!
+  // Automatically upgrades a plain anchor card in-place at its EXACT (gx, gy) spot (zero muscle-memory loss!)
+  // and subdivides space cleanly so every harvested gem lives inside the card you zoomed through.
+  function absorbDepthCardIntoAnchor(depthCard, explicitAnchorId = null) {
+    if (!depthCard) return false;
+    const sp = activeSpace();
+    const depthBase = DATA.cards.find((c) => c.id === (depthCard.baseId || depthCard.id)) || depthCard;
+    const targetAnchorId = explicitAnchorId || (state.dilationFocus && state.dilationFocus.baseId) || null;
+    const anchorBase = targetAnchorId && targetAnchorId !== depthBase.id ? DATA.cards.find((c) => c.id === targetAnchorId) : null;
+    if (!anchorBase) {
+      promoteCardToSurface(depthBase.id);
+      renderGrid(null, { animateLabyrinth: true });
+      toast(`„${shortLabel(depthBase.title, 26)}“ auf deinen Tisch (1×) geholt`);
+      return true;
+    }
+
+    pushBoardUndo("Karte aus Tiefe aufgenommen");
+
+    // 1. Preserve anchor's EXACT Level-0 (gx, gy) coordinate before upgrading to BSP so it never shifts!
+    const anchorTileNow = state.currentTiles.find((x) => x.baseId === anchorBase.id);
+    if (anchorTileNow) {
+      const stride = state.dilationLevel > 0 ? (1 << state.dilationLevel) : 1;
+      const origGx = typeof anchorTileNow.origGx === "number" ? anchorTileNow.origGx : Math.round(anchorTileNow.gx / stride);
+      const origGy = typeof anchorTileNow.origGy === "number" ? anchorTileNow.origGy : Math.round(anchorTileNow.gy / stride);
+      const posMap = spacePlacements(sp);
+      if (!posMap[anchorBase.id]) {
+        posMap[anchorBase.id] = { gx: origGx, gy: origGy };
+        ENG.saveSpacePlacements({ spaceId: sp.id, positions: posMap, updatedAt: Date.now() });
+      }
+    }
+
+    // 2. If anchorBase isn't a BSP Baukasten card yet, upgrade it cleanly in-place!
+    if (!isBspTiledCard(anchorBase)) {
+      const origAuthor = cleanCardSourceName(anchorBase.author || anchorBase.cluster || "Original");
+      const origCid = anchorBase.cid || makeCid((anchorBase.id || "") + (anchorBase.title || ""));
+      const aBlks = buildBlocksFallback(anchorBase);
+      const aImg = aBlks.find((b) => (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid));
+      const aTxt = shortLabel(
+        String(anchorBase.title || anchorBase.body || "").trim(),
+        130
+      );
+      const baseLeaf = aImg
+        ? {
+            id: `p-${Date.now().toString(36)}-aimg`,
+            kind: "image",
+            imageUrl: aImg.imageUrl || null,
+            blobCid: aImg.blobCid || null,
+            fit: "cover",
+            text: aTxt,
+            align: "left",
+            valign: "top",
+          }
+        : {
+            id: `p-${Date.now().toString(36)}-abase`,
+            kind: "quote",
+            text: aTxt,
+            originBaseId: anchorBase.id,
+            originAuthor: origAuthor,
+            originTitle: anchorBase.title || "",
+            originCid: origCid,
+            align: "left",
+            valign: "top",
+          };
+      if (!anchorBase.isUserLocal && !anchorBase.forkedFrom) {
+        anchorBase.forkedFrom = {
+          baseId: anchorBase.id,
+          cid: origCid,
+          author: origAuthor,
+          title: anchorBase.title || "",
+          color: anchorBase.color || sp.color,
+          cluster: anchorBase.cluster || sp.name,
+        };
+      }
+      anchorBase.isUserLocal = true;
+      anchorBase.isCollage = true;
+      anchorBase.visibility = anchorBase.visibility || "local";
+      anchorBase.cardStyle = { bg: "", ink: "", accent: sp.color || "#368470", font: "modern" };
+      anchorBase.layout = {
+        spanX: 1,
+        spanY: 1,
+        gap: 6,
+        typo: "standard",
+        rules: "fine",
+        root: baseLeaf,
+      };
+    }
+
+    // 3. Build a clean BSP pane leaf for the harvested depth card!
+    const dAuthor = cleanCardSourceName(depthBase.author || depthBase.cluster || "Tiefe");
+    const dCid = depthBase.cid || makeCid((depthBase.id || "") + (depthBase.title || ""));
+    const dBlks = buildBlocksFallback(depthBase);
+    const dImg = dBlks.find((b) => (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid));
+    const dAud = dBlks.find((b) => b.type === "audio");
+    const leafId = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    let newLeaf;
+    if (dImg) {
+      newLeaf = {
+        id: leafId,
+        kind: "image",
+        imageUrl: dImg.imageUrl || null,
+        blobCid: dImg.blobCid || null,
+        fit: "cover",
+        text: depthBase.title || dImg.caption || "",
+        originBaseId: depthBase.id,
+        originAuthor: dAuthor,
+        originTitle: depthBase.title || "",
+        originCid: dCid,
+        align: "left",
+        valign: "top",
+      };
+    } else if (dAud) {
+      newLeaf = {
+        id: leafId,
+        kind: "audio",
+        audioLabel: dAud.label || depthBase.title || "Audio",
+        durationSec: dAud.durationSec || 30,
+        peaks: dAud.peaks || ENG.syntheticPeaks(depthBase.id, 26),
+        originBaseId: depthBase.id,
+        originAuthor: dAuthor,
+        originTitle: depthBase.title || "",
+        originCid: dCid,
+        align: "left",
+        valign: "top",
+      };
+    } else {
+      const snippet = shortLabel(
+        depthBase.title && depthBase.body && !String(depthBase.body).startsWith(String(depthBase.title).slice(0, 18))
+          ? `${depthBase.title} — ${String(depthBase.body).replace(/[*`>]/g, "").trim()}`
+          : String(depthBase.title || depthBase.body || "").replace(/[*`>]/g, "").trim(),
+        140
+      );
+      newLeaf = {
+        id: leafId,
+        kind: "quote",
+        text: snippet,
+        originBaseId: depthBase.id,
+        originAuthor: dAuthor,
+        originTitle: depthBase.title || "",
+        originCid: dCid,
+        align: "left",
+        valign: "top",
+      };
+    }
+
+    const totalPanes = bspAppendPaneToLayout(anchorBase.layout, newLeaf);
+    anchorBase._absorbedIds = Array.from(new Set([...(anchorBase._absorbedIds || []), depthBase.id]));
+    anchorBase.provenance = [
+      ...(Array.isArray(anchorBase.provenance) ? anchorBase.provenance : []),
+      {
+        originBaseId: depthBase.id,
+        originCid: dCid,
+        originAuthor: dAuthor,
+        originCluster: depthBase.cluster || "",
+        originColor: depthBase.color || sp.color,
+        originTitle: depthBase.title || "",
+        originVisibility: depthBase.visibility || "public",
+        sliceMode: "absorbed",
+        sliceText: `Aus Tiefe geholt: „${shortLabel(depthBase.title || dAuthor, 44)}“`,
+      },
+    ];
+    promoteCardToSurface(anchorBase.id);
+    syncBspCardSummary(anchorBase, true);
+    renderGrid(null, { animateLabyrinth: true });
+    toast(`In „${shortLabel(anchorBase.title || dAuthor, 22)}“ eingebaut (${totalPanes} Zellen)`);
+    return true;
+  }
+
   function togglePinTile(tile) {
     const sp = activeSpace();
     const pins = activePins(sp);
@@ -8057,8 +8474,8 @@
         ...t,
         spanX: sx,
         spanY: sy,
-        wx: (t.gx + (sx - 1) / 2) * cw,
-        wy: (t.gy + (sy - 1) / 2) * ch,
+        wx: t.isStackCard && typeof t.wx === "number" ? t.wx : (t.gx + (sx - 1) / 2) * cw,
+        wy: t.isStackCard && typeof t.wy === "number" ? t.wy : (t.gy + (sy - 1) / 2) * ch,
         isParted: false,
         isUnfolded: false,
       };
@@ -8967,8 +9384,19 @@
             arCls = ` ar-${arKey.replace(":", "x")}`;
           }
         }
+        const deckStackCls = t.isStackCard
+          ? ` is-stack-card is-spread-${t.stackSpread || "deck"}${t.stackSpread === "deck" && t.stackDepth === 0 ? " is-stack-top" : ""}${t.stackSpread === "deck" && t.stackDepth > 0 ? " is-stack-behind" : ""}`
+          : "";
+        const stackRot = t.isStackCard && t.stackRot ? ` rotate(${t.stackRot.toFixed(1)}deg)` : "";
+        const stackScale = t.isStackCard && t.stackScale && t.stackScale !== 1 ? ` scale(${t.stackScale.toFixed(3)})` : "";
+        const stackZ = t.isStackCard && Number.isFinite(t.stackZ) ? `z-index:${t.stackZ};` : "";
+        const stackIdxBadge =
+          t.isStackCard && t.stackSpread !== "deck" && t.stackOrderNum
+            ? `<span class="stack-idx-badge mono">${String(t.stackOrderNum).padStart(2, "0")}</span>`
+            : "";
         return `
-        <article class="${cls}${mediaCls}${arCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}${arStyle}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}">
+        <article class="${cls}${mediaCls}${arCls}${deckStackCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}"${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
+          ${stackIdxBadge}
           ${anchorBannerHtml}
           ${stampHtml}
           ${heroMediaHtml}
@@ -8984,6 +9412,7 @@
             <div class="t-foot">
               <div class="t-vtags">${quietTagsHtml}</div>
               <div class="t-actions">
+                ${t.isInterstitial ? `<button type="button" class="t-act is-absorb" data-absorb-uid="${esc(t.uid)}" title="Direkt als Zelle in deine Fokus-Karte einbauen (Platz wird geteilt)">↑ Auf Karte</button>` : ""}
                 <button type="button" class="t-act ${pinned ? "pinned" : ""}" data-pin-uid="${esc(t.uid)}" title="Anpinnen: fester Anker &amp; Blueprint">${pinned ? "Gepinnt" : "Pinnen"}</button>
                 <button type="button" class="t-act ${spacesContainingCount ? "collected" : ""}" data-space-pick-uid="${esc(t.uid)}" title="In einen Raum oder eine Sammlung legen">${spacesContainingCount ? `Raum (${spacesContainingCount})` : "+ Raum"}</button>
                 ${t.isAnchorTile ? `<button type="button" class="t-act dive" data-exit-anchor="1" title="Wieder rauszoomen">↑ Raus</button>` : ""}
@@ -9086,7 +9515,61 @@
     document.body.dataset.floorDepth = state.floorZ < 0 ? String(Math.min(3, Math.abs(state.floorZ))) : "0";
     renderTrailSvg();
     highlightKioskActiveTile();
+    renderStackControlBar(allTiles);
     updateHudNow();
+  }
+
+  function renderStackControlBar(allTiles = state.currentTiles) {
+    const bar = $("#stack-control-bar");
+    if (!bar) return;
+    if (state.floorZ !== 0 || state.dilationLevel !== -2) {
+      bar.classList.add("hidden");
+      return;
+    }
+    const stackTiles = (allTiles || []).filter((t) => t.isStackCard);
+    const n = stackTiles.length;
+    const curIdx = n ? ((state.stackIndex % n) + n) % n : 0;
+    const ly = state.stackLayer || "pinned";
+    const or = state.stackOrder || "layers";
+    const sp = state.stackSpread || "deck";
+
+    const flipHtml =
+      sp === "deck" && n > 1
+        ? `<span class="scb-sep"></span>
+           <div class="scb-group">
+             <button type="button" class="scb-btn" data-stack-flip="-1" title="Vorherige Karte im Stapel">←</button>
+             <span class="scb-counter mono">${curIdx + 1}/${n}</span>
+             <button type="button" class="scb-btn" data-stack-flip="1" title="Nächste Karte im Stapel (Anki-Durchlauf)">→</button>
+           </div>`
+        : `<span class="scb-counter mono" style="margin-left:4px;">${n} ${n === 1 ? "Karte" : "Karten"}</span>`;
+
+    bar.innerHTML = `
+      <div class="scb-group" title="Welche Karten-Schichten im Stapel liegen">
+        <span class="scb-lbl">Schicht</span>
+        <button type="button" class="scb-btn ${ly === "own" ? "is-on" : ""}" data-stack-layer="own">Eigene</button>
+        <button type="button" class="scb-btn ${ly === "pinned" ? "is-on" : ""}" data-stack-layer="pinned">+ Gepinnt</button>
+        <button type="button" class="scb-btn ${ly === "saved" ? "is-on" : ""}" data-stack-layer="saved">+ Gemerkt</button>
+      </div>
+      <span class="scb-sep"></span>
+      <div class="scb-group" title="Reihenfolge beim Auflegen">
+        <span class="scb-lbl">Folge</span>
+        <button type="button" class="scb-btn ${or === "layers" ? "is-on" : ""}" data-stack-order="layers" title="Ebenen-basiert: Eigene → Gepinnt → Gemerkt (älteste zuerst)">Ebenen</button>
+        <button type="button" class="scb-btn ${or === "table" ? "is-on" : ""}" data-stack-order="table" title="Deine Tisch-Leserichtung (oben links → unten rechts)">Tisch</button>
+      </div>
+      <span class="scb-sep"></span>
+      <div class="scb-group" title="Lege-Muster (Karten legen)">
+        <span class="scb-lbl">Legen</span>
+        <button type="button" class="scb-btn ${sp === "deck" ? "is-on" : ""}" data-stack-spread="deck">Stapel</button>
+        <button type="button" class="scb-btn ${sp === "grid" ? "is-on" : ""}" data-stack-spread="grid">Raster</button>
+        <button type="button" class="scb-btn ${sp === "line" ? "is-on" : ""}" data-stack-spread="line">Linie</button>
+        <button type="button" class="scb-btn ${sp === "circle" ? "is-on" : ""}" data-stack-spread="circle" title="Karte 1 ins Zentrum, alle weiteren im Ring darum">Kreis</button>
+        <button type="button" class="scb-btn ${sp === "fan" ? "is-on" : ""}" data-stack-spread="fan" title="Aufgefächerte Skat-Hand">Fächer</button>
+      </div>
+      ${flipHtml}
+      <span class="scb-sep"></span>
+      <button type="button" class="scb-btn is-primary" data-stack-share="1" ${n ? "" : "disabled"} title="Diesen Stapel inkl. Lege-Muster als serverlosen #deck=-Link teilen">↗ Teilen</button>
+    `;
+    bar.classList.remove("hidden");
   }
 
   function nearestTileToWorld(wx, wy) {
@@ -9134,6 +9617,15 @@
         const fLbl = state.dilationFocus && state.dilationFocus.label ? ` · ${state.dilationFocus.label}` : " Aufgeklappt";
         horizonBadge.textContent = `${1 << state.dilationLevel}×${fLbl}`;
         horizonBadge.title = "Klicken zum Zusammenklappen (1×)";
+        horizonBadge.classList.remove("hidden");
+      } else if (state.floorZ === 0 && state.dilationLevel === -1) {
+        horizonBadge.textContent = "½× · Kern";
+        horizonBadge.title = "Nur eigene, gepinnte & gemerkte Anker — klicken für 1×";
+        horizonBadge.classList.remove("hidden");
+      } else if (state.floorZ === 0 && state.dilationLevel === -2) {
+        const spNames = { deck: "Stapel", grid: "Raster", line: "Linie", circle: "Kreis", fan: "Fächer" };
+        horizonBadge.textContent = `¼× · ${spNames[state.stackSpread] || "Stapel"}`;
+        horizonBadge.title = "Kompakter Stapel — klicken für 1×";
         horizonBadge.classList.remove("hidden");
       } else {
         horizonBadge.classList.add("hidden");
@@ -9480,19 +9972,22 @@
 
   function stepDilationZoom(delta, focusTile = null) {
     if (state.floorZ !== 0) return false;
-    const oldLevel = clamp(Number(state.dilationLevel || 0), 0, 2);
-    const nextLevel = clamp(oldLevel + delta, 0, 2);
+    const oldLevel = clamp(Number(state.dilationLevel || 0), -2, 2);
+    const nextLevel = clamp(oldLevel + delta, -2, 2);
     if (nextLevel === oldLevel) return false;
     if (state.unfoldedCard) {
       state.unfoldedCard = null;
       hideSelectionPopover();
     }
-    const prevStride = 1 << oldLevel;
-    const nextStride = 1 << nextLevel;
+    if (state.editingTileId && nextLevel < 0) {
+      exitInPlaceEdit();
+    }
+    const prevStride = oldLevel > 0 ? (1 << oldLevel) : 1;
+    const nextStride = nextLevel > 0 ? (1 << nextLevel) : 1;
     const ratio = nextStride / prevStride;
     const cw = cellW();
     const ch = cellH();
-    const targetTile = focusTile || state.zoomTargetTile || nearestDiveableTile(state.cam.x, state.cam.y) || null;
+    const targetTile = nextLevel > 0 ? (focusTile || state.zoomTargetTile || nearestDiveableTile(state.cam.x, state.cam.y) || null) : null;
     const fx = targetTile ? targetTile.wx : state.cam.x;
     const fy = targetTile ? targetTile.wy : state.cam.y;
     const focLabel = targetTile
@@ -9503,23 +9998,35 @@
           18
         )
       : "";
-    state.dilationFocus = {
-      gx: Math.round(fx / Math.max(1, cw * prevStride)),
-      gy: Math.round(fy / Math.max(1, ch * prevStride)),
-      baseId: targetTile ? targetTile.baseId : null,
-      label: focLabel,
-    };
+    if (nextLevel > 0) {
+      state.dilationFocus = {
+        gx: Math.round(fx / Math.max(1, cw * prevStride)),
+        gy: Math.round(fy / Math.max(1, ch * prevStride)),
+        baseId: targetTile ? targetTile.baseId : null,
+        label: focLabel,
+      };
+    } else if (nextLevel === -2) {
+      state.stackIndex = 0;
+    }
     state.dilationLevel = nextLevel;
     state.autoZoom = null;
     state.zoomTargetTile = null;
     state.zoomLockUntil = Date.now() + 420;
-    state.cam.x = state.target.x = fx * ratio;
-    state.cam.y = state.target.y = fy * ratio;
+    if (nextLevel === -2) {
+      state.cam.x = state.target.x = 0;
+      state.cam.y = state.target.y = 0;
+    } else if (oldLevel === -2 && nextLevel === -1) {
+      state.cam.x = state.target.x = 0;
+      state.cam.y = state.target.y = 0;
+    } else {
+      state.cam.x = state.target.x = fx * ratio;
+      state.cam.y = state.target.y = fy * ratio;
+    }
     state.vel.x = state.vel.y = 0;
     state.zoom = state.targetZoom = 1.0;
     renderGrid(null, { animateLabyrinth: true, leporello: delta > 0 ? "unfold" : "fold" });
     updateHudNow();
-    if (delta > 0 && targetTile) {
+    if (delta > 0 && nextLevel > 0 && targetTile) {
       const targetBase = DATA.cards.find((c) => c.id === targetTile.baseId) || targetTile;
       hydrateArchiveDepthForCard(targetBase);
       hydrateWebDepthForCard(targetBase);
@@ -9544,8 +10051,12 @@
       }
     }
     toast(
-      nextLevel === 0
-        ? "Tisch zusammengeklappt (1×)"
+      nextLevel === -2
+        ? "Kompakter Stapel (¼×) — deine Karten griffbereit"
+        : nextLevel === -1
+        ? "Kern-Ansicht (½×) — nur deine Anker & gemerkte Karten"
+        : nextLevel === 0
+        ? "Offener Tisch (1×)"
         : focLabel
         ? `${nextStride}× aufgeklappt um „${focLabel}“`
         : `Zwischenräume aufgeklappt (${nextStride}×)`
@@ -9578,7 +10089,7 @@
       closeUnfoldedCard(true);
       return;
     }
-    if (state.floorZ === 0 && state.dilationLevel > 0) {
+    if (state.floorZ === 0 && state.dilationLevel > -2) {
       stepDilationZoom(-1);
       return;
     }
@@ -9836,9 +10347,9 @@
           enterClusterForTile(diveTile);
         }
       } else if (state.zoom <= ZOOM_OUT_THRESHOLD && state.floorZ < 1) {
-        if (state.floorZ === 0 && state.dilationLevel > 0) {
+        if (state.floorZ === 0 && state.dilationLevel > -2) {
           stepDilationZoom(-1);
-        } else {
+        } else if (state.floorZ < 0) {
           exitFloorUp();
         }
       }
@@ -10884,7 +11395,7 @@
     sp.socialRadius = nextPct;
     const def = SOCIAL_RADIUS_DEFS[activeSocialRadius(sp)];
     renderGrid(null, { animateLabyrinth: !!recordUndo });
-    if (recordUndo) toast(nextPct === 0 ? "Nur du (0 %)" : `${def.label} (${nextPct} %)`);
+    if (recordUndo) toast(`${def.label} (${nextPct} %)`);
   }
   $("#social-radius-slider")?.addEventListener("pointerdown", () => pushBoardUndo("Sozialer Radius"));
   $("#social-radius-slider")?.addEventListener("input", (e) => setSocialRadius(e.target.value, false));
@@ -11572,6 +12083,19 @@
     if (openBtn) {
       const tile = state.currentTiles.find((t) => t.uid === openBtn.dataset.openUid);
       if (tile) openCardReader(tile);
+      return;
+    }
+    const absorbBtn = e.target.closest("[data-absorb-uid]");
+    if (absorbBtn) {
+      e.stopPropagation();
+      const tile = state.currentTiles.find((t) => t.uid === absorbBtn.dataset.absorbUid);
+      if (tile) absorbDepthCardIntoAnchor(tile);
+      return;
+    }
+    const behindStackCard = e.target.closest(".tile.is-stack-behind[data-stack-idx]");
+    if (behindStackCard && state.dilationLevel === -2 && state.stackSpread === "deck") {
+      state.stackIndex = Number(behindStackCard.dataset.stackIdx || 0);
+      renderGrid(null, { animateLabyrinth: true });
       return;
     }
     const pinBtn = e.target.closest("[data-pin-uid]");
@@ -13122,7 +13646,7 @@
           </div>
         </div>
         <div class="cm-head-acts">
-          ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="Diese Karte aus der Tiefe dauerhaft nach oben auf deinen Haupttisch (1×) holen">↑ Hochholen</button>` : ""}
+          ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="Direkt als Zelle in deine Fokus-Karte einbauen (Platz wird im Baukasten geteilt)">↑ Auf Karte</button>` : ""}
           <button type="button" class="btn ghost sm ${isCardSaved(c) ? "is-on" : ""}" id="btn-cm-save-gal" title="Dauerhaft merken">${isCardSaved(c) ? "Gemerkt" : "Merken"}</button>
           <button type="button" class="btn ghost sm ${isTilePinned(c, sp) ? "is-on" : ""}" id="btn-cm-pin" title="Auf dem Tisch anpinnen">${isTilePinned(c, sp) ? "Gepinnt" : "Pinnen"}</button>
           ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-to-table" title="Kurzes Zitat auf deinen 2D-Tisch legen">→ Tisch</button>` : ""}
@@ -14693,10 +15217,8 @@
       return true;
     }
     if (e.target.closest("#btn-cm-promote")) {
-      promoteCardToSurface(c.baseId || c.id);
-      if (!isTilePinned(c, activeSpace())) togglePinTile(c);
       closeQuiet();
-      toast(`„${shortLabel(c.title, 26)}“ nach oben auf deinen Tisch (1×) geholt`);
+      absorbDepthCardIntoAnchor(c);
       return true;
     }
     if (e.target.closest("#btn-cm-to-table")) {
@@ -18147,8 +18669,19 @@
            ${forkInfo.baseId ? `<button type="button" class="ip-remix-origin" data-ip-open-origin="${esc(forkInfo.baseId)}" title="Unverändertes Original öffnen">Original ↗</button>` : ""}
          </div>`
       : "";
+    const stackCls = t.isStackCard
+      ? ` is-stack-card is-spread-${t.stackSpread || "deck"}${t.stackSpread === "deck" && t.stackDepth === 0 ? " is-stack-top" : ""}${t.stackSpread === "deck" && t.stackDepth > 0 ? " is-stack-behind" : ""}`
+      : "";
+    const stackRot = t.isStackCard && t.stackRot ? ` rotate(${t.stackRot.toFixed(1)}deg)` : "";
+    const stackScale = t.isStackCard && t.stackScale && t.stackScale !== 1 ? ` scale(${t.stackScale.toFixed(3)})` : "";
+    const stackZ = t.isStackCard && Number.isFinite(t.stackZ) ? `z-index:${t.stackZ};` : "";
+    const stackIdxBadge =
+      t.isStackCard && t.stackSpread !== "deck" && t.stackOrderNum
+        ? `<span class="stack-idx-badge mono">${String(t.stackOrderNum).padStart(2, "0")}</span>`
+        : "";
     return `
-      <article class="tile is-bsp-tile is-user-card${forkInfo ? " is-remix-tile" : ""} typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${fontCls}" style="${bgVar}${inkVar}${accVar}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}">
+      <article class="tile is-bsp-tile is-user-card${forkInfo ? " is-remix-tile" : ""} typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}${stackCls}${fontCls}" style="${bgVar}${inkVar}${accVar}${stackZ}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}"${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
+        ${stackIdxBadge}
         ${microBarHtml}
         ${stylePopHtml}
         ${remixBarHtml}
@@ -19432,8 +19965,157 @@
   }
 
   $("#hud-horizon-badge")?.addEventListener("click", () => {
-    if (state.floorZ === 0 && state.dilationLevel > 0) {
+    if (state.floorZ === 0 && state.dilationLevel !== 0) {
       stepDilationZoom(-state.dilationLevel);
+    }
+  });
+
+  function encodeDeckHash(tiles) {
+    const sp = activeSpace();
+    const list = (tiles || []).filter((t) => t && t.isStackCard).slice(0, 12);
+    if (!list.length) return "";
+    const payload = {
+      v: 1,
+      t: shortLabel(sp.name || "Stapel", 40),
+      sp: state.stackSpread || "deck",
+      ly: state.stackLayer || "pinned",
+      or: state.stackOrder || "layers",
+      c: list.map((t) => {
+        const base = DATA.cards.find((x) => x.id === t.baseId) || t;
+        const item = {
+          ti: shortLabel(base.title || "Karte", 90),
+          bd: shortLabel(String(base.body || "").replace(/[*`>]/g, "").trim(), 220),
+          au: base.isUserLocal ? "Anonym" : shortLabel(cleanCardSourceName(base.author || base.cluster || ""), 28),
+          tg: (base.tags || []).slice(0, 4),
+        };
+        if (base.layout && base.layout.root) {
+          item.lo = {
+            sx: base.layout.spanX || 1,
+            sy: base.layout.spanY || 1,
+            g: Number(base.layout.gap ?? 6),
+            ty: base.layout.typo || "standard",
+            ru: base.layout.rules || "fine",
+            r: artStripNodeForShare(base.layout.root),
+          };
+        }
+        return item;
+      }),
+    };
+    const json = JSON.stringify(payload);
+    const bytes = new TextEncoder().encode(json);
+    let bin = "";
+    for (const b of bytes) bin += String.fromCharCode(b);
+    const b64 = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return `#deck=${b64}`;
+  }
+
+  function decodeDeckHash(hashStr) {
+    const raw = String(hashStr || "").replace(/^#deck=/, "").trim();
+    if (!raw) return null;
+    const pad = raw.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((raw.length + 3) % 4);
+    const bin = atob(pad);
+    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+    const obj = JSON.parse(new TextDecoder().decode(bytes));
+    if (!obj || !Array.isArray(obj.c) || !obj.c.length) return null;
+    return obj;
+  }
+
+  function openSharedDeckFromHash(hashStr) {
+    const deck = decodeDeckHash(hashStr);
+    if (!deck) return false;
+    const sp = activeSpace();
+    const importedIds = [];
+    deck.c.forEach((it, idx) => {
+      const id = `deck-imp-${makeCid(`${deck.t}:${idx}:${it.ti}`).split(":")[1]}`;
+      importedIds.push(id);
+      if (!DATA.cards.some((c) => c.id === id)) {
+        const cardObj = {
+          id,
+          cid: makeCid(`${id}:${it.ti}`),
+          pool: "werkstatt",
+          cluster: deck.t || "Geteilter Stapel",
+          minutesAgo: 0,
+          author: it.au || "Anonym",
+          initials: (it.au || "ST").slice(0, 2).toUpperCase(),
+          meta: `Stapel · #${idx + 1}`,
+          source: deck.t || "Stapel",
+          color: sp.color || "#368470",
+          visibility: "local",
+          isUserLocal: !!it.lo,
+          title: it.ti || `Karte ${idx + 1}`,
+          body: it.bd || "",
+          tags: Array.isArray(it.tg) ? it.tg : [],
+          blocks: [{ type: "text", text: it.bd || it.ti || "" }],
+          layout: it.lo
+            ? { spanX: it.lo.sx || 1, spanY: it.lo.sy || 1, gap: it.lo.g ?? 6, typo: it.lo.ty || "standard", rules: it.lo.ru || "fine", root: it.lo.r }
+            : null,
+          cardStyle: it.lo ? { bg: "", ink: "", accent: sp.color || "#368470", font: "modern" } : null,
+        };
+        DATA.cards.unshift(cardObj);
+      }
+      promoteCardToSurface(id);
+    });
+    state.stackLayer = "saved";
+    state.stackOrder = deck.or === "table" ? "table" : "layers";
+    state.stackSpread = ["deck", "grid", "line", "circle", "fan"].includes(deck.sp) ? deck.sp : "circle";
+    state.stackIndex = 0;
+    state.floorZ = 0;
+    state.dilationLevel = -2;
+    state.cam.x = state.target.x = 0;
+    state.cam.y = state.target.y = 0;
+    state.zoom = state.targetZoom = 1.0;
+    renderGrid(null, { animateLabyrinth: true });
+    const spNames = { deck: "Stapel", grid: "Raster", line: "Linie", circle: "Kreis", fan: "Fächer" };
+    toast(`Stapel „${shortLabel(deck.t || "Geteilt", 22)}“ gelegt · ${importedIds.length} Karten (${spNames[state.stackSpread] || "Stapel"})`);
+    return true;
+  }
+
+  $("#stack-control-bar")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const lyBtn = e.target.closest("[data-stack-layer]");
+    if (lyBtn) {
+      state.stackLayer = lyBtn.dataset.stackLayer;
+      state.stackIndex = 0;
+      renderGrid(null, { animateLabyrinth: true });
+      return;
+    }
+    const orBtn = e.target.closest("[data-stack-order]");
+    if (orBtn) {
+      state.stackOrder = orBtn.dataset.stackOrder;
+      state.stackIndex = 0;
+      renderGrid(null, { animateLabyrinth: true });
+      return;
+    }
+    const spBtn = e.target.closest("[data-stack-spread]");
+    if (spBtn) {
+      state.stackSpread = spBtn.dataset.stackSpread;
+      state.cam.x = state.target.x = 0;
+      state.cam.y = state.target.y = 0;
+      renderGrid(null, { animateLabyrinth: true });
+      return;
+    }
+    const flipBtn = e.target.closest("[data-stack-flip]");
+    if (flipBtn) {
+      const n = state.currentTiles.filter((t) => t.isStackCard).length;
+      if (n > 0) {
+        state.stackIndex = (state.stackIndex + Number(flipBtn.dataset.stackFlip || 1) + n) % n;
+        const topCard = state.currentTiles.find((t) => t.isStackCard && t.stackIdx === state.stackIndex);
+        if (topCard) recordVisit(topCard);
+        renderGrid(null, { animateLabyrinth: true });
+      }
+      return;
+    }
+    if (e.target.closest("[data-stack-share]")) {
+      const hash = encodeDeckHash(state.currentTiles);
+      if (!hash) return;
+      const fullUrl = `${location.origin}${location.pathname}${hash}`;
+      try { history.replaceState(null, "", hash); } catch {}
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(fullUrl).catch(() => {});
+      }
+      const spNames = { deck: "Stapel", grid: "Raster", line: "Linie", circle: "Kreis", fan: "Fächer" };
+      toast(`Stapel-Link kopiert (${spNames[state.stackSpread] || "Stapel"} · Anonym)`);
+      return;
     }
   });
 
@@ -19944,6 +20626,10 @@
       try {
         const shared = decodeArtifactHash(location.hash);
         if (shared) openArtifactSheet(shared, { isSharedImport: true });
+      } catch {}
+    } else if (location.hash && location.hash.startsWith("#deck=")) {
+      try {
+        openSharedDeckFromHash(location.hash);
       } catch {}
     }
   }

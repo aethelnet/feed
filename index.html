@@ -97,12 +97,11 @@
           <span class="sr-label" id="sr-label">Themen · 75%</span>
         </div>
         <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="100" step="1" value="75" aria-label="Nähe von Du bis Welt stufenlos" />
-        <div class="sr-ticks" role="group" aria-label="Nähe direkt wählen">
-          <button type="button" class="sr-tick" data-sr="0" title="0 % — Nur deine eigenen Kacheln &amp; Notizen">Du</button>
-          <button type="button" class="sr-tick" data-sr="25" title="25 % — Du, direkte Freunde &amp; stark interagierte Nodes">Freunde</button>
-          <button type="button" class="sr-tick" data-sr="50" title="50 % — Bekannte (2. Grad) &amp; gelesene Quellen">Bekannte</button>
-          <button type="button" class="sr-tick" data-sr="75" title="75 % — Kuratierte Themen &amp; RSS-Feeds">Themen</button>
-          <button type="button" class="sr-tick" data-sr="100" title="100 % — Alles offen">Welt</button>
+        <div class="sr-ticks" role="group" aria-label="Quellen-Herkunft direkt wählen">
+          <button type="button" class="sr-tick" data-sr="0" title="0 % — Direkte Freunde &amp; eng interagierte Nodes">Freunde</button>
+          <button type="button" class="sr-tick" data-sr="33" title="33 % — Bekannte (2. Grad) &amp; gelesene Quellen">Bekannte</button>
+          <button type="button" class="sr-tick" data-sr="67" title="67 % — Kuratierte Themen &amp; RSS-Feeds">Themen</button>
+          <button type="button" class="sr-tick" data-sr="100" title="100 % — Offene Themen-Welt unabhängig von Kontakten">Welt</button>
         </div>
       </div>
       <div class="shelf-spur-row">
@@ -118,6 +117,9 @@
   <input type="file" accept="image/*" id="ip-pane-img-inp" class="hidden" />
   <input type="file" accept="audio/*" id="ip-pane-audio-inp" class="hidden" />
   <datalist id="ip-channel-list"></datalist>
+
+  <!-- Floating Vanilla Stationery Stack Control Bar (visible ONLY at ¼× Stapel zoom-out!) -->
+  <div id="stack-control-bar" class="stack-control-bar hidden" role="toolbar" aria-label="Stapel &amp; Karten legen"></div>
 
   <!-- Minimal bottom-left orientation trigger (zero floating notification badges!) -->
   <footer class="hud-bottom">
