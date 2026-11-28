@@ -19063,8 +19063,9 @@
           : "anonym";
       const rightMeta = `${card.cid || makeCid(card.title || "art")} · ${visSlug} · feed`;
       const metaY = padTop + innerH + Math.round(padBot * 0.46);
+      const colophonFs = Math.round(Math.min(10.5 * scale, innerW * 0.0165));
       ctx.fillStyle = palette.muted;
-      ctx.font = `400 ${Math.round(10.5 * scale)}px ${monoFont}`;
+      ctx.font = `400 ${colophonFs}px ${monoFont}`;
       ctx.textBaseline = "middle";
       ctx.textAlign = "left";
       ctx.fillText(leftMeta, flushL, metaY);

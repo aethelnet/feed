@@ -2712,39 +2712,7 @@ body.placing-card .tile.is-pinned {
   outline: 2px dashed color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
-@media (max-width: 780px) {
-  .topbar { flex-wrap: wrap; padding: 7px 10px; gap: 6px; }
-  .top-actions { overflow-x: auto; scrollbar-width: none; max-width: calc(100vw - 108px); gap: 3px; }
-  .top-actions::-webkit-scrollbar { display: none; }
-  .top-actions .btn.sm { padding: 4px 7px; font-size: 11.5px; }
-  .space-pills { order: 3; width: 100%; }
-  .grid-viewport { inset: 82px 0 0 0; }
-  .pin-rail { top: 120px; left: 8px; max-width: calc(100vw - 16px); padding: 4px 7px 4px 9px; gap: 5px; }
-  .format-bar { top: 86px; left: 8px; right: 8px; max-width: calc(100vw - 16px); padding: 3px 5px; }
-  .pr-label { display: none; }
-  .zoom-portal-hud { top: 90px; font-size: 11px; padding: 5px 10px; }
-  body.has-pins .zoom-portal-hud { top: 132px; }
-  .tile { width: var(--tile-w, 272px); height: var(--tile-h, 272px); padding: 12px 13px 10px 15px; }
-  .labyrinth-ghost, .frontier-slot { width: var(--tile-w, 272px); height: var(--tile-h, 272px); }
-  .placement-banner { top: 88px; font-size: 11.5px; }
-  .kiosk-dock { bottom: 48px; width: calc(100vw - 16px); }
-  .kd-row { padding: 6px 8px; gap: 6px; }
-  .cm-grid-2 { grid-template-columns: 1fr; }
-  .cm-slice-row { grid-template-columns: auto 1fr; }
-  .forge-overlay { padding: 6px; }
-  .forge-shell { width: calc(100vw - 12px); height: calc(100vh - 12px); }
-  .forge-body { grid-template-columns: 1fr; grid-template-rows: 220px 1fr; }
-  .forge-shelf { border-right: none; border-bottom: 1px solid var(--border); }
-  .forge-canvas { padding: 14px 14px 24px; }
-  .brick-list, .wiki-body-grid { grid-template-columns: 1fr; }
-  .brick-card.is-half, .wiki-brick.is-half { grid-column: 1 / -1; }
-  .forge-style-studio { grid-template-columns: 1fr; }
-  .cad-slider-grid, .brick-cad-panel .cad-slider-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .t-actions { gap: 3px; }
-  .t-act { padding: 2.5px 5px; font-size: 10.5px; }
-  .zoom-dock { right: 8px; bottom: 48px; padding: 4px; }
-  .hud-hint { display: none; }
-}
+/* Mobile responsive layout lives cleanly at the bottom of style.css (v50) so it wins the cascade cleanly */
 
 
 /* ==================== FEED TABS, 1-CLICK PRESETS & DELTA COMPARATOR ==================== */
@@ -6832,19 +6800,29 @@ body.mode-light .ip-stage .comp-h {
 }
 .artifact-bar {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
 }
+.art-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.art-row.is-outputs {
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+}
 .art-group {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
 }
 .art-outputs {
-  margin-left: auto;
   gap: 6px;
 }
 .art-sep {
@@ -6862,6 +6840,7 @@ body.mode-light .ip-stage .comp-h {
   font-weight: 400;
   cursor: pointer;
   border-radius: 0;
+  white-space: nowrap;
 }
 .art-btn:hover {
   color: var(--text);
@@ -10271,4 +10250,104 @@ body.dlens-custom .trail-popover {
   color: var(--text) !important;
   text-decoration: underline !important;
   text-underline-offset: 2px;
+}
+
+/* ==================== v50: MOBILE RESPONSIVE POLISH (390px–780px) ==================== */
+@media (max-width: 780px) {
+  .topbar {
+    flex-wrap: nowrap;
+    padding: 6px 10px;
+    gap: 8px;
+    height: 40px;
+  }
+  .brand-name { font-size: 13.5px; flex-shrink: 0; }
+  .space-pills {
+    order: 0;
+    width: auto;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 10px;
+  }
+  .space-pills::-webkit-scrollbar { display: none; }
+  .space-pill { font-size: 12px; white-space: nowrap; }
+  .top-actions {
+    flex-shrink: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    max-width: none;
+    gap: 6px;
+  }
+  .top-actions::-webkit-scrollbar { display: none; }
+  .top-actions .btn.sm { padding: 3px 4px; font-size: 11.5px; }
+  .grid-viewport { inset: 40px 0 0 0; }
+  .zoom-portal-hud { top: 48px; font-size: 11px; padding: 5px 10px; }
+  .tile { width: var(--tile-w, 272px); height: var(--tile-h, 272px); padding: 12px 13px 10px 15px; }
+  .labyrinth-ghost, .frontier-slot { width: var(--tile-w, 272px); height: var(--tile-h, 272px); }
+  .placement-banner { top: 48px; font-size: 11.5px; }
+  .cm-grid-2 { grid-template-columns: 1fr; }
+  .cm-slice-row { grid-template-columns: auto 1fr; }
+  .t-actions { gap: 3px; }
+  .t-act { padding: 2.5px 5px; font-size: 10.5px; }
+  .zoom-dock { right: 8px; bottom: 58px; padding: 4px; }
+  .hud-hint { display: none; }
+}
+@media (max-width: 640px) {
+  #spaces-count { display: none; }
+  .space-pill:not(.active) { display: none; }
+  .toast {
+    top: 48px !important;
+    bottom: auto !important;
+    height: auto !important;
+    max-width: calc(100vw - 20px);
+    text-align: center;
+  }
+  body:has(.tile.is-unfolded) .zoom-dock {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .tile.is-unfolded {
+    z-index: 48 !important;
+  }
+  .tile.is-unfolded .cm-head {
+    position: relative;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding-right: 30px;
+  }
+  .tile.is-unfolded .cm-head #btn-cm-close {
+    position: absolute;
+    top: 0;
+    right: 0;
+  }
+  .tile.is-unfolded .cm-head-acts {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 4px 6px;
+  }
+  .ip-micro-bar {
+    max-width: calc(100vw - 16px);
+    width: max-content;
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 4px;
+    padding: 4px 6px;
+  }
+  .ip-micro-bar .ip-mb-sep { display: none; }
+  .stack-control-bar {
+    max-width: calc(100vw - 16px);
+    padding: 6px 8px;
+    bottom: 56px;
+  }
+  .scb-sep { display: none; }
+  .artifact-shell {
+    width: calc(100vw - 16px);
+    max-height: calc(100vh - 20px);
+    padding: 12px;
+  }
+  .art-row { justify-content: center; }
+  .art-row.is-outputs { justify-content: center; }
+  .art-sep { display: none; }
 }
