@@ -1081,18 +1081,14 @@
     inPlaceStyleOpen: false, // quiet per-tile style/gap/align mini popover (collapsed by default)
     inPlaceBoxDrag: null, // live free-move drag for moving a whole BSP box anywhere on the 2D table
     drawerOpen: false,
-    collageDrawerOpen: false,
     galleryDrawerOpen: false,
     galleryTab: "saved", // "saved" | "trail" | "shelf"
     forgeView: "edit", // "edit" | "preview"
-    formatBarExpanded: false, // Shows 5 core lenses by default; "···" expands all 9 formats!
-    moreMenuOpen: false, // Clean overflow popover for secondary tools!
     inlineForgeOpen: false, // Live Inline-Forge directly inside Kompass-Lichtung (0, 0)!
     pendingForgeSlotCoord: null, // Optional target { spaceId, gx, gy } when triggered from a freed empty slot's '+' button
     inlineForgeCadOpen: false, // Collapsed by default inside (0, 0) too!
     activeToothGapKey: null, // "gx,gy" of an expanded Zahnlücke reply composer on the 2D Grid!
     compositeModeBySpace: {}, // spaceId -> "blend" | "intersect"
-    ramMixerOpen: false, // Compact RAM-Mixer / Feed Composites popover!
     toothGapVis: "local",
     modalReplyBlockIdx: null, // Block index inside Reader currently answering a specific passage!
     modalReplyVis: "local",
@@ -2131,55 +2127,6 @@
       sharpenedTags,
       freedOrigin: !occupiedKeys.has(`${originGx},${originGy}`),
     };
-  }
-
-  function previewPushChain(sp, movingBaseId, targetGx, targetGy, originGx = null, originGy = null) {
-    if (targetGx === 0 && targetGy === 0) return { status: "clearing", chain: [], dx: 0, dy: 0 };
-    if (originGx !== null && originGy !== null && targetGx === originGx && targetGy === originGy) {
-      return { status: "same", chain: [], dx: 0, dy: 0 };
-    }
-    const pinnedSet = new Set(activePins(sp).map((p) => p.baseId));
-    const occMap = new Map();
-    for (const t of state.currentTiles) {
-      if (t.isClearing || t.isToothGap) continue;
-      occMap.set(`${t.gx},${t.gy}`, t.baseId);
-    }
-    if (originGx !== null && originGy !== null && occMap.get(`${originGx},${originGy}`) === movingBaseId) {
-      occMap.delete(`${originGx},${originGy}`);
-    }
-    const existingTargetId = occMap.get(`${targetGx},${targetGy}`);
-    if (!existingTargetId || existingTargetId === movingBaseId) {
-      return { status: "empty", chain: [], dx: 0, dy: 0 };
-    }
-    if (pinnedSet.has(existingTargetId)) {
-      return { status: "pinned", blockedBaseId: existingTargetId, chain: [], dx: 0, dy: 0 };
-    }
-    let dx = 1;
-    let dy = 0;
-    if (originGx !== null && originGy !== null && (originGx !== targetGx || originGy !== targetGy)) {
-      const diffX = targetGx - originGx;
-      const diffY = targetGy - originGy;
-      if (Math.abs(diffX) >= Math.abs(diffY)) { dx = Math.sign(diffX) || 1; dy = 0; }
-      else { dx = 0; dy = Math.sign(diffY) || 1; }
-    } else {
-      if (Math.abs(targetGx) >= Math.abs(targetGy)) { dx = Math.sign(targetGx) || 1; dy = 0; }
-      else { dx = 0; dy = Math.sign(targetGy) || 1; }
-    }
-    const chain = [];
-    let cx = targetGx;
-    let cy = targetGy;
-    for (let step = 0; step < 36; step++) {
-      const isClearingCell = cx === 0 && cy === 0;
-      const occupant = occMap.get(`${cx},${cy}`);
-      const isLockedPin = occupant && pinnedSet.has(occupant);
-      if (!isClearingCell && !isLockedPin) {
-        if (occupant && occupant !== movingBaseId) chain.push(occupant);
-        else break;
-      }
-      cx += dx;
-      cy += dy;
-    }
-    return { status: "push", chain, dx, dy, targetBaseId: existingTargetId };
   }
 
   function applyLabyrinthMove(sp, movingBaseId, targetGx, targetGy, originGx = null, originGy = null) {
@@ -4656,15 +4603,7 @@
     }
   }
 
-  function updateMoreMenuDot() {
-    const dot = $("#more-menu-dot");
-    if (!dot) return;
-    const active = !!state.kiosk.active;
-    dot.classList.toggle("hidden", !active);
-  }
-
   function closeAllSideDrawers(except = null) {
-    if (state.moreMenuOpen) setMoreMenuOpen(false);
     if (except !== "recipe" && state.drawerOpen) { state.drawerOpen = false; $("#recipe-drawer").classList.add("hidden"); }
     if (except !== "gallery" && state.galleryDrawerOpen) { state.galleryDrawerOpen = false; $("#forge-overlay").classList.add("hidden"); }
     if (except !== "archive" && state.archiveDrawerOpen) { state.archiveDrawerOpen = false; $("#archive-drawer").classList.add("hidden"); }
@@ -5706,9 +5645,6 @@
     const dock = $("#kiosk-dock");
     if (!dock) return;
     dock.classList.toggle("hidden", !k.active);
-    const topBtn = $("#btn-kiosk-drawer");
-    if (topBtn) topBtn.classList.toggle("primary", k.active);
-    updateMoreMenuDot();
     if (!k.active) return;
 
     const cur = k.stops[k.idx];
@@ -8234,121 +8170,7 @@
       );
     }
     renderPinRail();
-    if (state.ramMixerOpen) renderRamMixerPopover();
     renderGrid();
-  }
-
-  function setRamMixerOpen(open) {
-    state.ramMixerOpen = !!open;
-    const pop = $("#ram-mixer-popover");
-    if (pop) pop.classList.toggle("hidden", !state.ramMixerOpen);
-    const btn = $("#btn-ram-mixer");
-    if (btn) btn.classList.toggle("active", state.ramMixerOpen);
-    if (state.ramMixerOpen) renderRamMixerPopover();
-  }
-
-  function renderRamMixerPopover() {
-    const body = $("#rmp-body");
-    if (!body) return;
-    const sp = activeSpace();
-    const pins = activePins(sp);
-    const comp = computeRamComposite(sp);
-    const mode = activeCompositeMode(sp);
-    const craftedPool = listCraftedVectorCards();
-    const activePinIds = new Set(pins.flatMap((p) => [p.uid, p.baseId].filter(Boolean)));
-
-    const activeSectionHtml = pins.length
-      ? `<div>
-          <div class="rmp-sec-lbl">
-            <span>Aktive Pins (${pins.length})</span>
-            <span class="mono" style="color:var(--accent);">Schärfe ${comp.sharpnessPct} % · ${comp.craftedCount}× 2.2× / ${comp.rawCount}× 1.0×</span>
-          </div>
-          <div class="rmp-sharp-bar"><div class="rmp-sharp-fill" style="width:${comp.sharpnessPct}%"></div></div>
-          ${pins
-            .map((p, idx) => {
-              const isCrafted = p.kind === "crafted" || !!(p.vector && p.vector.tags);
-              const prec = Number(p.precision || (isCrafted ? CRAFTED_VECTOR_PRECISION : RAW_PIN_PRECISION));
-              const mw = clamp(Number(p.mixWeight ?? 1.0), 0.25, 2.0);
-              const rowCls = p.isGuest ? "is-guest" : isCrafted ? "is-crafted" : "";
-              const badgeTxt = p.isGuest
-                ? `Gast · ${prec.toFixed(1)}×`
-                : isCrafted
-                ? `Gestaltet · ${prec.toFixed(1)}×`
-                : `Roh-Pin · ${prec.toFixed(1)}×`;
-              return `
-              <div class="rmp-active-row ${rowCls}">
-                <div class="rmp-active-top">
-                  <span style="display:flex;align-items:center;gap:6px;min-width:0;">
-                    <span class="tdot" style="background:${esc(p.color || "#368470")};flex-shrink:0;"></span>
-                    <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.title)}</strong>
-                  </span>
-                  <span style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-                    <span class="mono sm muted">${esc(badgeTxt)}</span>
-                    <button type="button" class="pr-chip-x" data-rmp-unpin="${idx}" title="Entfernen">×</button>
-                  </span>
-                </div>
-                <div class="rmp-slider-row">
-                  <span class="mono sm muted">Gewicht</span>
-                  <input type="range" min="0.25" max="2.0" step="0.05" value="${mw.toFixed(2)}" data-rmp-weight="${idx}" />
-                  <span class="mono sm" style="min-width:34px;text-align:right;">${mw.toFixed(2)}×</span>
-                </div>
-              </div>`;
-            })
-            .join("")}
-          <div class="rmp-vec-preview">
-            ${Object.entries(comp.blendedTags)
-              .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
-              .slice(0, 8)
-              .map(([k, w]) => `<span class="rmp-vec-tag ${w >= 0 ? "pos" : "neg"}">${w >= 0 ? "+" : ""}${w.toFixed(2)} #${esc(k)}</span>`)
-              .join("")}
-          </div>
-        </div>`
-      : `<div class="muted sm" style="font-size:12px;line-height:1.45;">
-           Noch nichts gepinnt — pinne Karten direkt auf dem Brett (1.0×) oder wirf unten <strong>eigene Forge-/Feed-Karten</strong> (2.2×) rein. Der Feed baut sich sofort live um deine Pins auf.
-         </div>`;
-
-    const poolChipsHtml = craftedPool
-      .slice(0, 12)
-      .map((it) => {
-        const inRam = activePinIds.has(it.ramId) || activePinIds.has(it.baseId);
-        return `
-        <button type="button" class="rmp-pick-chip ${inRam ? "is-in-ram" : ""}" data-rmp-toggle-crafted="${esc(it.ramId)}" title="${esc(it.badge)} · ${Object.keys((it.vector && it.vector.tags) || {}).length} Gewichte">
-          <span class="tdot" style="background:${esc(it.color)}"></span>
-          <span>${esc(shortLabel(it.title, 22))}</span>
-          <span class="mono sm muted" style="font-size:9.5px;">${inRam ? "✓" : "2.2×"}</span>
-        </button>`;
-      })
-      .join("");
-
-    body.innerHTML = `
-      ${activeSectionHtml}
-      <div>
-        <div class="rmp-sec-lbl">
-          <span>Eigene Forge- &amp; Feed-Karten dazupinnen (2.2×)</span>
-          <span class="mono sm muted">${pins.length >= 2 ? (mode === "intersect" ? "Schnittmenge aktiv" : "Live-Mix") : "2–3 kombinieren"}</span>
-        </div>
-        <div class="rmp-pick-grid">${poolChipsHtml}</div>
-      </div>
-      <div>
-        <div class="rmp-sec-lbl">
-          <span>Gemeinsam browsen · Freundes-Karte dazupinnen (Gast 2.2×)</span>
-        </div>
-        <div class="rmp-collab-row">
-          <input type="text" id="rmp-guest-name" style="flex:0 0 88px;min-width:74px;" placeholder="Name (opt.)" />
-          <input type="text" id="rmp-guest-link" placeholder="#composite=… oder #recipe=… einfügen" />
-          <button type="button" class="btn sm" id="btn-rmp-guest-add">Dazupinnen</button>
-        </div>
-        <div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;">
-          <button type="button" class="rmp-pick-chip" data-rmp-demo-guest="lea" title="Beispiel einer gestalteten Freundes-Karte für gemeinsames Browsen">+ Beispiel-Gast: Lea (Analog-Synth &amp; Zines)</button>
-          <button type="button" class="rmp-pick-chip" data-rmp-demo-guest="milo" title="Beispiel einer gestalteten Freundes-Karte für gemeinsames Browsen">+ Beispiel-Gast: Milo (Live-Vocals &amp; Fotografie)</button>
-        </div>
-      </div>
-      <div class="rmp-foot-actions">
-        <button type="button" class="btn primary sm" id="btn-rmp-to-forge" ${pins.length ? "" : "disabled"} title="Gepinnte Karten + komprimierten 2.2× Mix-Vektor direkt als neue Forge-Karte öffnen">→ Forge (erbt 2.2×)</button>
-        <button type="button" class="btn sm" id="btn-rmp-share" ${pins.length ? "" : "disabled"}>Pins teilen</button>
-        ${pins.length ? `<button type="button" class="btn ghost sm" id="btn-rmp-clear">Lösen</button>` : ""}
-      </div>
-    `;
   }
 
   function activePinAlgoMode(sp = activeSpace()) {
@@ -8615,65 +8437,13 @@
       );
     }
     renderPinRail();
-    if (state.ramMixerOpen) renderRamMixerPopover();
     renderGrid();
   }
 
   function renderPinRail() {
     persistPinsLocal();
     const sp = activeSpace();
-    const pins = activePins(sp);
-    const has = pins.length > 0;
-    document.body.classList.toggle("has-pins", has);
-    const rail = $("#pin-rail");
-    if (!rail) return;
-    rail.classList.toggle("hidden", !has);
-
-    // Update topbar Mixer badge
-    const mixerBadge = $("#ram-mixer-count");
-    if (mixerBadge) {
-      mixerBadge.textContent = String(pins.length);
-      mixerBadge.classList.toggle("hidden", !has);
-    }
-    if (!has) return;
-
-    const comp = computeRamComposite(sp);
-    const sharpEl = $("#pr-sharp");
-    if (sharpEl) {
-      sharpEl.textContent = `Schärfe ${comp.sharpnessPct} %`;
-      sharpEl.classList.remove("hidden");
-    }
-    const modeSw = $("#pr-mode-switch");
-    if (modeSw) {
-      modeSw.classList.toggle("hidden", pins.length < 2);
-      const curMode = activeCompositeMode(sp);
-      modeSw.querySelectorAll("[data-ram-mode]").forEach((b) => {
-        b.classList.toggle("active", b.dataset.ramMode === curMode);
-      });
-    }
-
-    const tw = flattenedTags(sp);
-    $("#pr-chips").innerHTML = pins
-      .map((p, idx) => {
-        const ring = buildTileRing(p, tw);
-        const isCrafted = p.kind === "crafted" || !!(p.vector && p.vector.tags);
-        const prec = Number(p.precision || (isCrafted ? CRAFTED_VECTOR_PRECISION : RAW_PIN_PRECISION));
-        const mw = clamp(Number(p.mixWeight ?? 1.0), 0.25, 2.0);
-        const cls = p.isGuest ? "is-guest" : isCrafted ? "is-crafted" : "";
-        const precLabel = p.isGuest
-          ? `Gast ${prec.toFixed(1)}×`
-          : mw !== 1
-          ? `${prec.toFixed(1)}×·${mw.toFixed(1)}`
-          : `${prec.toFixed(1)}×`;
-        return `
-      <span class="pr-chip ${cls}">
-        <span class="tdot is-ring" style="--c:${esc(p.color)};--ring:${esc(ring.css)}"></span>
-        <button type="button" class="pr-chip-go" data-focus-pin="${idx}" title="Zu „${esc(p.title)}“ springen">${esc(shortLabel(p.title, 20))}</button>
-        <button type="button" class="pr-prec-btn" data-cycle-pin-weight="${idx}" title="${isCrafted ? "Gestaltete Feed-Karte (2.2× Präzision)" : "Roh-Kachel (1.0×)"} · Klick wechselt Misch-Gewicht (0.5× / 1.0× / 1.5×)">${esc(precLabel)}</button>
-        <button type="button" class="pr-chip-x" data-unpin-idx="${idx}" title="Aus RAM lösen">×</button>
-      </span>`;
-      })
-      .join("");
+    document.body.classList.toggle("has-pins", activePins(sp).length > 0);
   }
 
   function focusPinnedCard(pin) {
@@ -8737,7 +8507,6 @@
       doc.title = names.length > 1 ? `Mix: ${names.join(" × ")}` : `Forge: ${names[0]}`;
     }
     persistActiveForgeDoc();
-    setRamMixerOpen(false);
     updateGalleryBadge();
     openInBoardForge(false);
     toast(
@@ -8807,17 +8576,6 @@
     );
   }
 
-  function updateCollageBadge() {
-    updateGalleryBadge();
-    updateMoreMenuDot();
-  }
-
-  function setCollageDrawerOpen(open) {
-    if (open) openInBoardForge(false);
-  }
-
-  function renderCollageDrawer() {}
-
   async function downloadActiveForgeHtml5() {
     const doc = ensureForgeDocs();
     const cids = new Set();
@@ -8851,162 +8609,6 @@
     setTimeout(() => URL.revokeObjectURL(url), 1500);
     toast(`Vanilla-HTML5 exportiert: ${filename} (0 Framework · 0 Tracking)`);
     return { filename, html };
-  }
-
-  function updateCollageBadge() {
-    const pill = $("#collage-count");
-    const n = state.collageTray.length;
-    if (pill) {
-      pill.textContent = String(n);
-      pill.classList.toggle("hidden", n === 0);
-    }
-    updateMoreMenuDot();
-  }
-
-  function setCollageDrawerOpen(open) {
-    state.collageDrawerOpen = open;
-    if (open) closeAllSideDrawers("collage");
-    $("#collage-drawer").classList.toggle("hidden", !open);
-    if (open) renderCollageDrawer();
-  }
-
-  function renderCollageDrawer() {
-    const sp = activeSpace();
-    const n = state.collageTray.length;
-    $("#cd-snip-count").textContent = String(n);
-    $("#cd-target-space").textContent = `Ziel: ${sp.name}`;
-    $("#btn-cd-publish").disabled = n === 0;
-    const toForgeBtn = $("#btn-cd-to-forge");
-    if (toForgeBtn) toForgeBtn.disabled = n === 0;
-
-    // Provenance Privacy Guard: refuse "public" if ANY snippet comes from an E2EE or local-only source!
-    const guard = ENG.checkPublicAllowed(state.collageTray, DATA.cards);
-    if (!guard.allowed && state.collageVisibility === "public") {
-      state.collageVisibility = "e2ee";
-    }
-    $$("#cd-vis-switch .seg-btn").forEach((b) => {
-      const isPub = b.dataset.vis === "public";
-      b.disabled = isPub && !guard.allowed;
-      b.classList.toggle("active", b.dataset.vis === state.collageVisibility);
-    });
-    const guardEl = $("#cd-vis-guard");
-    if (!guard.allowed) {
-      guardEl.textContent = `Öffentlich gesperrt: enthält privaten Schnipsel (${guard.blockedBy.join(", ")}). Erst entfernen, um öffentlich freizugeben.`;
-      guardEl.classList.remove("hidden");
-    } else {
-      guardEl.classList.add("hidden");
-    }
-    $("#cd-vis-hint").textContent =
-      state.collageVisibility === "local"
-        ? "Bleibt dauerhaft lokal in deinem Geräte-Vault (IndexedDB) — verlässt dein Gerät nicht."
-        : state.collageVisibility === "e2ee"
-        ? "Nur für dein Wohnzimmer (AES-256-GCM) — öffentliche Quellen leaken niemals private Backlinks."
-        : "Öffentlich erlaubt (Opt-in · signiert) — Original-Autoren erhalten nachvollziehbare Provenienz-Backlinks.";
-
-    const previewHash = n ? makeCid(state.collageTray.map((s) => s.originCid).join("+")) : "keine Schnipsel";
-    $("#cd-cid-preview").textContent = n ? previewHash : "Ablage leer";
-
-    if (!n) {
-      $("#cd-snippets").innerHTML = `<div class="cd-empty">Klicke auf beliebigen Karten (auch über verschiedene Spaces hinweg) auf <strong>+ Clip</strong>, um Schnipsel mit Provenienz fürs Arbeits-Tablett mitzunehmen — nutzbar als schnelle Collage oder direkt in der <strong>Forge</strong>.</div>`;
-      return;
-    }
-
-    $("#cd-snippets").innerHTML = state.collageTray
-      .map(
-        (sn, idx) => `
-      <div class="cd-snip-card" style="--sc:${esc(sn.originColor)}">
-        <div class="cd-snip-head">
-          <div class="cd-snip-meta">
-            <strong>${esc(sn.originAuthor)}</strong>
-            <span class="muted">· ${esc(sn.originCluster)}</span>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <span class="cd-snip-cid">${esc(sn.originCid)}</span>
-            <button type="button" class="ts-del" data-rm-snip="${idx}" title="Schnipsel entfernen">×</button>
-          </div>
-        </div>
-        <div class="cd-snip-modes">
-          <button type="button" class="cd-mode-btn ${sn.sliceMode === "artifact" ? "active" : ""}" data-snip-mode="artifact" data-snip-idx="${idx}">Artefakt</button>
-          <button type="button" class="cd-mode-btn ${sn.sliceMode === "quote" ? "active" : ""}" data-snip-mode="quote" data-snip-idx="${idx}">Zitat</button>
-          <button type="button" class="cd-mode-btn ${sn.sliceMode === "full" ? "active" : ""}" data-snip-mode="full" data-snip-idx="${idx}">Beides</button>
-        </div>
-        <input type="text" class="cd-snip-input" value="${esc(sn.sliceText)}" data-snip-text="${idx}" aria-label="Ausgeschnittener Text" />
-      </div>`
-      )
-      .join("");
-  }
-
-  function publishCollagePost() {
-    if (!state.collageTray.length) return;
-    const sp = activeSpace();
-    const rawTitle = ($("#cd-title").value || "").trim();
-    const rawNote = ($("#cd-note").value || "").trim();
-    const clusters = Array.from(new Set(state.collageTray.map((s) => s.originCluster)));
-    const title = rawTitle || `Collage: ${clusters.slice(0, 2).join(" + ")} (${state.collageTray.length} Schnipsel)`;
-    const body =
-      rawNote ||
-      `Zusammengestellt aus ${state.collageTray.length} verifizierten Quellen — reinzoomen entfaltet den vollständigen Provenienz-Graph.`;
-    const tags = Array.from(new Set(state.collageTray.flatMap((s) => s.tags || []))).slice(0, 4);
-    const guard = ENG.checkPublicAllowed(state.collageTray, DATA.cards);
-    const finalVis = state.collageVisibility === "public" && !guard.allowed ? "e2ee" : state.collageVisibility;
-    const isPrivate = finalVis === "e2ee";
-    const prov = state.collageTray.map((s) => ({
-      originBaseId: s.originBaseId,
-      originCid: s.originCid,
-      originAuthor: s.originAuthor,
-      originCluster: s.originCluster,
-      originColor: s.originColor,
-      originTitle: s.originTitle,
-      originVisibility: s.originVisibility || "public",
-      sliceMode: s.sliceMode,
-      sliceText: s.sliceText,
-    }));
-    const newId = `col-${Date.now().toString(36)}`;
-    const cid = makeCid(newId + prov.map((p) => p.originCid).join("|"));
-    const targetPool = (sp.sources && sp.sources[0]) || "fanclub";
-
-    const newCard = {
-      id: newId,
-      cid,
-      pool: targetPool,
-      cluster: clusters[0] || sp.name,
-      minutesAgo: 0,
-      author: `Du · ${ENG.visibilityShort(finalVis)}`,
-      initials: "DU",
-      meta: `gerade · ${ENG.visibilityShort(finalVis)}`,
-      source: `Collage · ${prov.length} Quellen`,
-      color: isPrivate ? "#368470" : sp.color,
-      isCollage: true,
-      isUserLocal: true,
-      visibility: finalVis,
-      provenance: prov,
-      title,
-      body,
-      blocks: [{ type: "text", text: body }],
-      artifact: `${cid} · ${prov.length} Quellen · ${ENG.visibilityShort(finalVis)}`,
-      tags: tags.length ? tags : ["freunde"],
-      calmFriendly: true,
-      _pinnedTop: true,
-      depthFloors: {},
-    };
-    DATA.cards.forEach((c) => { delete c._pinnedTop; });
-    DATA.cards.unshift(newCard);
-    ENG.saveLocalCard(newCard);
-
-    // Reset tray & composer, jump to Ebene 0 right onto the newly posted Collage!
-    state.collageTray = [];
-    $("#cd-title").value = "";
-    $("#cd-note").value = "";
-    updateCollageBadge();
-    setCollageDrawerOpen(false);
-    state.floorZ = 0;
-    state.diveStack = [];
-    state.cam.x = state.target.x = 0;
-    state.cam.y = state.target.y = 0;
-    state.vel.x = state.vel.y = 0;
-    state.zoom = state.targetZoom = 1.0;
-    renderGrid("up");
-    toast(`Collage gepostet (${cid}) — zoom rein, um alle ${prov.length} Quellen zu entfalten.`);
   }
 
   // ==================== RENDERING ====================
@@ -9059,7 +8661,6 @@
     renderGrid();
     if (state.drawerOpen) renderRecipeDrawer();
     if (state.spacesDrawerOpen) renderSpacesOverview();
-    if (state.collageDrawerOpen) renderCollageDrawer();
   }
 
   function setSpacesDrawerOpen(open) {
@@ -9420,29 +9021,6 @@
     return `<p class="t-body is-editorial-body">${esc(bodyStr)}</p>`;
   }
 
-  const CORE_FORMAT_IDS = new Set(["audio", "image", "text", "reply"]);
-  function renderFormatBar(sp = activeSpace()) {
-    const bar = $("#format-bar");
-    if (!bar) return;
-    const ff = normalizeFormatFilter(sp.formatFilter);
-    const isAll = !ff.include.length && !ff.exclude.length;
-    const visibleDefs = FORMAT_DEFS.filter(
-      (f) => state.formatBarExpanded || CORE_FORMAT_IDS.has(f.id) || ff.include.includes(f.id) || ff.exclude.includes(f.id)
-    );
-    const hasMore = visibleDefs.length < FORMAT_DEFS.length;
-    bar.innerHTML =
-      `<button type="button" class="fmt-chip ${isAll ? "is-only" : ""}" data-fmt-all="1" title="Alle Formate anzeigen">Alle</button>` +
-      visibleDefs
-        .map((f) => {
-          const inc = ff.include.includes(f.id);
-          const exc = ff.exclude.includes(f.id);
-          const cls = inc ? "is-only" : exc ? "is-excluded" : "";
-          return `<button type="button" class="fmt-chip ${cls}" data-fmt-chip="${esc(f.id)}" title="Klick: Nur ${esc(f.label)} · Rechtsklick / Shift: ${esc(f.label)} ausblenden">${exc ? "− " : ""}${esc(f.label)}</button>`;
-        })
-        .join("") +
-      `<button type="button" class="fmt-chip" data-fmt-more="1" title="${hasMore ? "Weitere Formate (Paper, Forum, Archiv, Video/Reel)" : "Kompakt anzeigen"}">${hasMore ? "···" : "‹"}</button>`;
-  }
-
   function unfoldedCardDims() {
     const cw = cellW();
     const ch = cellH();
@@ -9536,8 +9114,6 @@
     renderBreadcrumbs();
     renderPinRail();
     renderSocialRadiusBar();
-    renderFormatBar();
-    updateCollageBadge();
     updateGalleryBadge();
     updateTraceBadge();
 
@@ -12126,7 +11702,6 @@
     persistSpatialTags();
     ENG.saveSpacePlacements({ spaceId: sp.id, positions: state.placementsBySpace[sp.id], updatedAt: Date.now() });
     renderPinRail();
-    if (state.ramMixerOpen) renderRamMixerPopover();
     renderGrid(null, { animateLabyrinth: true });
   }
   function performBoardUndo() {
@@ -13703,73 +13278,14 @@
     }
   });
 
-  if ($("#btn-collage-drawer")) $("#btn-collage-drawer").addEventListener("click", () => openInBoardForge(false));
-  if ($("#btn-cd-close")) $("#btn-cd-close").addEventListener("click", () => setCollageDrawerOpen(false));
-  if ($("#btn-cd-clear")) $("#btn-cd-clear").addEventListener("click", () => {
-    state.collageTray = [];
-    updateCollageBadge();
-    renderGrid();
-  });
-  if ($("#cd-vis-switch")) $("#cd-vis-switch").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-vis]");
-    if (!btn) return;
-    state.collageVisibility = btn.dataset.vis;
-  });
-  if ($("#cd-snippets")) $("#cd-snippets").addEventListener("click", () => {});
-  if ($("#cd-snippets")) $("#cd-snippets").addEventListener("input", () => {});
-  if ($("#btn-cd-publish")) $("#btn-cd-publish").addEventListener("click", publishCollagePost);
-
   $("#btn-edit-active").addEventListener("click", () => setSourcesDrawerOpen(!state.sourcesDrawerOpen));
   $("#btn-rd-close").addEventListener("click", () => setDrawerOpen(false));
-  $("#btn-share-active")?.addEventListener("click", shareActiveRecipe);
   $("#btn-share-recipe").addEventListener("click", shareActiveRecipe);
   $("#btn-export-space-bundle")?.addEventListener("click", () => exportSpaceBundleJson(activeSpace()));
   $("#sp-import-bundle-file")?.addEventListener("change", (e) => {
     const f = e.target.files && e.target.files[0];
     if (f) importSpaceBundleJson(f);
     e.target.value = "";
-  });
-
-  $("#btn-new-space")?.addEventListener("click", () => {
-    const sp = {
-      id: `sp-${Date.now().toString(36)}`,
-      name: "Mein Mix",
-      color: "#5c54a4",
-      mode: "fixed",
-      freshness: 0.7,
-      sources: ["fanclub", "werkstatt"],
-      tagGroups: [
-        { name: "Zentrum (+)", tags: { blackpink: 1.2, audio: 0.8 } },
-        { name: "Raus (−)", tags: { drama: -1.5, hype: -1.4 } },
-      ],
-    };
-    state.spaces.push(sp);
-    state.activeSpaceId = sp.id;
-    state.floorZ = 0;
-    state.diveStack = [];
-    state.target.x = state.cam.x = 0;
-    state.target.y = state.cam.y = 0;
-    renderGrid();
-    setDrawerOpen(true);
-    $("#rd-name").focus();
-    $("#rd-name").select();
-  });
-
-  $("#btn-import-recipe")?.addEventListener("click", () => {
-    const raw = prompt("Geteilten Feed-Rezept-Link (#recipe=...) einfügen:");
-    if (!raw || !raw.trim()) return;
-    try {
-      const sp = importRecipeObject(decodeRecipe(raw));
-      state.activeSpaceId = sp.id;
-      state.floorZ = 0;
-      state.diveStack = [];
-      state.target.x = state.cam.x = 0;
-      state.target.y = state.cam.y = 0;
-      renderGrid();
-      toast(`Rezept „${sp.name}“ geladen!`);
-    } catch (err) {
-      toast(`Ungültiges Rezept: ${err.message}`);
-    }
   });
 
   function setSocialRadius(rawVal, recordUndo = false) {
@@ -13811,176 +13327,6 @@
     state.vel.x = state.vel.y = 0;
   });
 
-  $("#pr-chips")?.addEventListener("click", (e) => {
-    const unpin = e.target.closest("[data-unpin-idx]");
-    if (unpin) {
-      const pins = activePins();
-      const removed = pins.splice(Number(unpin.dataset.unpinIdx), 1)[0];
-      renderPinRail();
-      if (state.ramMixerOpen) renderRamMixerPopover();
-      renderGrid();
-      if (removed) toast(`Aus RAM gelöst: „${shortLabel(removed.title, 26)}“`);
-      return;
-    }
-    const cyc = e.target.closest("[data-cycle-pin-weight]");
-    if (cyc) {
-      const pins = activePins();
-      const pin = pins[Number(cyc.dataset.cyclePinWeight)];
-      if (pin) {
-        const cur = Number(pin.mixWeight ?? 1.0);
-        pin.mixWeight = cur >= 1.45 ? 0.5 : cur >= 0.95 ? 1.5 : 1.0;
-        renderPinRail();
-        if (state.ramMixerOpen) renderRamMixerPopover();
-        renderGrid();
-        toast(`Gewicht für „${shortLabel(pin.title, 20)}“ → ${pin.mixWeight.toFixed(1)}×`);
-      }
-      return;
-    }
-    const go = e.target.closest("[data-focus-pin]");
-    if (go) focusPinnedCard(activePins()[Number(go.dataset.focusPin)]);
-  });
-  $("#pr-mode-switch")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-ram-mode]");
-    if (!btn) return;
-    const sp = activeSpace();
-    state.compositeModeBySpace[sp.id] = btn.dataset.ramMode === "intersect" ? "intersect" : "blend";
-    renderPinRail();
-    if (state.ramMixerOpen) renderRamMixerPopover();
-    renderGrid();
-    toast(state.compositeModeBySpace[sp.id] === "intersect" ? "RAM-Modus: Schnittmenge (Fokus auf gemeinsame Treffer)" : "RAM-Modus: Moodboard-Mischung");
-  });
-  $("#btn-ram-mixer")?.addEventListener("click", () => setRamMixerOpen(!state.ramMixerOpen));
-  $("#btn-ram-add")?.addEventListener("click", () => setRamMixerOpen(!state.ramMixerOpen));
-  $("#btn-rmp-close")?.addEventListener("click", () => setRamMixerOpen(false));
-  $("#rmp-body")?.addEventListener("input", (e) => {
-    const rng = e.target.closest("[data-rmp-weight]");
-    if (!rng) return;
-    const idx = Number(rng.dataset.rmpWeight);
-    const pins = activePins();
-    if (!pins[idx]) return;
-    pins[idx].mixWeight = clamp(Number(rng.value || 1), 0.25, 2.0);
-    const valSpan = rng.parentElement && rng.parentElement.querySelector("span:last-child");
-    if (valSpan) valSpan.textContent = `${pins[idx].mixWeight.toFixed(2)}×`;
-    renderPinRail();
-    renderGrid();
-  });
-  $("#rmp-body")?.addEventListener("click", (e) => {
-    const unpin = e.target.closest("[data-rmp-unpin]");
-    if (unpin) {
-      const pins = activePins();
-      pins.splice(Number(unpin.dataset.rmpUnpin), 1);
-      renderPinRail();
-      renderRamMixerPopover();
-      renderGrid();
-      return;
-    }
-    const toggleCrafted = e.target.closest("[data-rmp-toggle-crafted]");
-    if (toggleCrafted) {
-      const rid = toggleCrafted.dataset.rmpToggleCrafted;
-      const item = listCraftedVectorCards().find((x) => x.ramId === rid);
-      if (item) toggleCraftedVectorInRam(item);
-      return;
-    }
-    const demoGuest = e.target.closest("[data-rmp-demo-guest]");
-    if (demoGuest) {
-      const who = demoGuest.dataset.rmpDemoGuest;
-      const guestCard =
-        who === "milo"
-          ? {
-              ramId: "guest::milo-live",
-              baseId: "guest::milo-live",
-              title: "Milo: Live-Vocals & Fotografie",
-              owner: "Milo",
-              color: "#8e5ea2",
-              cluster: "Gast: Milo",
-              vector: {
-                tags: { "live-vocals": 1.15, fotografie: 1.05, audio: 0.85, handwerk: 0.7, drama: -1.5, hype: -1.3 },
-                curators: {},
-                sources: ["fanclub", "freunde", "offen"],
-                substancePref: 0.35,
-                precision: CRAFTED_VECTOR_PRECISION,
-              },
-            }
-          : {
-              ramId: "guest::lea-synth",
-              baseId: "guest::lea-synth",
-              title: "Lea: Analog-Synth & 70s Zines",
-              owner: "Lea",
-              color: "#b45f3c",
-              cluster: "Gast: Lea",
-              vector: {
-                tags: { synth: 1.2, dsp: 0.95, magazin: 1.0, archiv: 0.85, handwerk: 0.8, hype: -1.4 },
-                curators: {},
-                sources: ["archive", "werkstatt"],
-                substancePref: 0.7,
-                precision: CRAFTED_VECTOR_PRECISION,
-              },
-            };
-      toggleCraftedVectorInRam(guestCard, { isGuest: true });
-      return;
-    }
-    if (e.target.closest("#btn-rmp-guest-add")) {
-      const raw = ($("#rmp-guest-link") && $("#rmp-guest-link").value) || "";
-      const nameOverride = ($("#rmp-guest-name") && $("#rmp-guest-name").value.trim()) || "";
-      const parsed = decodeCompositeOrRecipeToken(raw);
-      if (!parsed) {
-        toast("Bitte einen gültigen #composite=… oder #recipe=… Link einfügen");
-        return;
-      }
-      const owner = nameOverride || parsed.owner || "Gast";
-      const gid = `guest::${makeCid(raw).slice(0, 12)}`;
-      toggleCraftedVectorInRam(
-        {
-          ramId: gid,
-          baseId: gid,
-          title: `${owner}: ${parsed.name}`,
-          owner,
-          color: parsed.color || "#8e5ea2",
-          cluster: `Gast: ${owner}`,
-          vector: parsed.vector,
-        },
-        { isGuest: true }
-      );
-      if ($("#rmp-guest-link")) $("#rmp-guest-link").value = "";
-      return;
-    }
-    if (e.target.closest("#btn-rmp-to-forge")) {
-      pinsToCollage();
-      return;
-    }
-    if (e.target.closest("#btn-rmp-share")) {
-      const sp = activeSpace();
-      const pins = activePins(sp);
-      if (!pins.length) return;
-      const comp = computeRamComposite(sp);
-      const name = pins.map((p) => shortLabel(p.title, 16)).slice(0, 3).join(" × ");
-      const hash = encodeCompositeHash(
-        name,
-        {
-          tags: comp.blendedTags,
-          curators: comp.blendedCurators,
-          sources: comp.blendedSources,
-          substancePref: comp.blendedSubstancePref,
-        },
-        "Du"
-      );
-      const url = `${window.location.origin}${window.location.pathname}${hash}`;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(url).catch(() => {});
-      }
-      toast(`Pin-Mix-Link kopiert (${hash.slice(0, 28)}…) — einfach bei Freunden dazupinnen!`);
-      return;
-    }
-    if (e.target.closest("#btn-rmp-clear")) {
-      state.pinsBySpace[activeSpace().id] = [];
-      renderPinRail();
-      renderRamMixerPopover();
-      renderGrid();
-      toast("Alle Pins gelöst — Space zurück auf Grundrezept");
-    }
-  });
-  $("#btn-pins-to-collage")?.addEventListener("click", pinsToCollage);
-  $("#btn-pins-snapshot")?.addEventListener("click", () => captureRecipeSnapshot(null, null, true));
   $("#btn-rd-snap").addEventListener("click", () => captureRecipeSnapshot(null, null, true));
   $("#btn-rd-set-baseline").addEventListener("click", setActiveSpaceAsBaseline);
   $("#rd-view-tabs").addEventListener("click", (e) => {
@@ -14097,13 +13443,6 @@
       persistRecipeSnapshots();
       renderRecipeDrawer();
     }
-  });
-  $("#btn-pins-clear")?.addEventListener("click", () => {
-    state.pinsBySpace[activeSpace().id] = [];
-    renderPinRail();
-    if (state.ramMixerOpen) renderRamMixerPopover();
-    renderGrid();
-    toast("Alle Pins gelöst — Space zurück auf Grundrezept");
   });
 
   viewport.addEventListener("click", (e) => {
@@ -14498,7 +13837,6 @@
       const targetId = clearUnpin.dataset.clearingUnpin;
       state.pinsBySpace[sp.id] = activePins(sp).filter((p) => (p.ramId || p.baseId) !== targetId && p.baseId !== targetId);
       renderPinRail();
-      if (state.ramMixerOpen) renderRamMixerPopover();
       renderGrid();
       return;
     }
@@ -15011,76 +14349,7 @@
     $("#rd-fresh-val").textContent = `${Math.round(activeSpace().freshness * 100)} %`;
     renderGrid();
   });
-  // Clean topbar overflow menu ("⋯") + auto-close on item click or outside click
-  function setMoreMenuOpen(open) {
-    state.moreMenuOpen = open;
-    const menu = $("#more-menu");
-    const btn = $("#btn-more-menu");
-    if (menu) menu.classList.toggle("hidden", !open);
-    if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
-  }
-  $("#btn-more-menu")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    setMoreMenuOpen(!state.moreMenuOpen);
-  });
-  $("#more-menu")?.addEventListener("click", () => setMoreMenuOpen(false));
-  document.addEventListener("click", (e) => {
-    if (state.moreMenuOpen && !e.target.closest(".more-menu-wrap")) setMoreMenuOpen(false);
-  });
   $("#btn-rd-open-sources")?.addEventListener("click", () => setSourcesDrawerOpen(true));
-
-  // 1-Click Format Filter Bar (optional if present)
-  $("#format-bar")?.addEventListener("click", (e) => {
-    const sp = activeSpace();
-    if (e.target.closest("[data-fmt-more]")) {
-      state.formatBarExpanded = !state.formatBarExpanded;
-      renderFormatBar(sp);
-      return;
-    }
-    if (e.target.closest("[data-fmt-all]")) {
-      sp.formatFilter = { include: [], exclude: [] };
-      renderGrid();
-      if (state.drawerOpen) renderRecipeDrawer();
-      return;
-    }
-    const chip = e.target.closest("[data-fmt-chip]");
-    if (!chip) return;
-    const fmt = chip.dataset.fmtChip;
-    const ff = normalizeFormatFilter(sp.formatFilter);
-    if (e.shiftKey) {
-      ff.include = ff.include.filter((x) => x !== fmt);
-      ff.exclude = ff.exclude.includes(fmt) ? ff.exclude.filter((x) => x !== fmt) : [...ff.exclude, fmt];
-    } else if (ff.include.length === 1 && ff.include[0] === fmt && !ff.exclude.length) {
-      ff.include = [];
-    } else {
-      ff.include = [fmt];
-      ff.exclude = ff.exclude.filter((x) => x !== fmt);
-    }
-    sp.formatFilter = ff;
-    state.floorZ = 0;
-    state.diveStack = [];
-    state.target.x = state.cam.x = 0;
-    state.target.y = state.cam.y = 0;
-    renderGrid();
-    if (state.drawerOpen) renderRecipeDrawer();
-    const sum = formatFilterSummary(sp);
-    toast(sum ? `Format-Filter: ${sum}` : "Alle Formate sichtbar");
-  });
-  $("#format-bar")?.addEventListener("contextmenu", (e) => {
-    const chip = e.target.closest("[data-fmt-chip]");
-    if (!chip) return;
-    e.preventDefault();
-    const sp = activeSpace();
-    const fmt = chip.dataset.fmtChip;
-    const ff = normalizeFormatFilter(sp.formatFilter);
-    ff.include = ff.include.filter((x) => x !== fmt);
-    ff.exclude = ff.exclude.includes(fmt) ? ff.exclude.filter((x) => x !== fmt) : [...ff.exclude, fmt];
-    sp.formatFilter = ff;
-    renderGrid();
-    if (state.drawerOpen) renderRecipeDrawer();
-    const sum = formatFilterSummary(sp);
-    toast(sum ? `Format-Filter: ${sum}` : "Alle Formate sichtbar");
-  });
 
   $("#rd-formats").addEventListener("click", (e) => {
     const sp = activeSpace();
@@ -15331,7 +14600,6 @@
       localStorage.setItem("feed_view_mode_v2", next === "light" ? "light" : "vanilla");
       localStorage.setItem("feed_theme", next === "dark" ? "dark" : "light");
     } catch {}
-    document.body.classList.remove("view-vanilla-light", "calm-styles", "noise-dimmed");
     document.body.classList.toggle("mode-light", next === "light");
     document.body.classList.toggle("dark", next === "dark");
     if (next === "zeitung") {
@@ -15347,15 +14615,6 @@
       const names = { vanilla: "Vanilla", light: "Warm", dark: "Nacht", zeitung: "Zeitung", custom: "Eigene Mischung" };
       toast(`Papier: ${names[next] || next}`);
     }
-  }
-
-  function applyViewMode(mode, silent = false) {
-    if (mode === "foto") {
-      setFotoMode(true, silent);
-      return;
-    }
-    setFotoMode(false, true);
-    applyPaperPreset(mode === "light" ? "light" : "vanilla", silent);
   }
 
   $("#btn-foto-toggle")?.addEventListener("click", () => setFotoMode(!state.fotoMode, false));
@@ -16561,15 +15820,6 @@
     toast(`Karte lokal gespeichert (${ENG.visibilityLabel(vis)})`);
   }
 
-  $("#btn-gallery-drawer")?.addEventListener("click", () => {
-    if (state.galleryDrawerOpen) {
-      setGalleryDrawerOpen(false);
-    } else if (state.inlineForgeOpen && state.floorZ === 0) {
-      closeInBoardForge(true);
-    } else {
-      openInBoardForge(false);
-    }
-  });
   $("#btn-gd-close").addEventListener("click", () => setGalleryDrawerOpen(false));
   $("#forge-overlay").addEventListener("click", (e) => {
     if (e.target === $("#forge-overlay")) setGalleryDrawerOpen(false);
@@ -16669,7 +15919,7 @@
       const sn = (state.collageTray || [])[idx];
       if (sn && importClipSnippetIntoForge(sn)) {
         state.collageTray.splice(idx, 1);
-        updateCollageBadge();
+        updateGalleryBadge();
         renderGalleryDrawer();
         renderForgeCanvas();
         renderGrid();
@@ -16680,7 +15930,7 @@
     const rmClipBtn = e.target.closest("[data-forge-rm-clip]");
     if (rmClipBtn) {
       state.collageTray.splice(Number(rmClipBtn.dataset.forgeRmClip), 1);
-      updateCollageBadge();
+      updateGalleryBadge();
       renderGalleryDrawer();
       renderGrid();
       return;
@@ -17277,7 +16527,6 @@
   });
 
   // ==================== KIOSK & PLAYLISTS EVENT WIRING ====================
-  $("#btn-kiosk-drawer")?.addEventListener("click", () => setKioskDrawerOpen(!state.kioskDrawerOpen));
   $("#btn-kd-drawer-close").addEventListener("click", () => setKioskDrawerOpen(false));
   $("#btn-kd-run-space").addEventListener("click", () => startKiosk("space"));
   $("#btn-pl-play").addEventListener("click", () => startKiosk("playlist"));
@@ -17369,7 +16618,6 @@
     updateKioskDockUi();
   });
 
-  $("#btn-archive-drawer")?.addEventListener("click", () => setArchiveDrawerOpen(!state.archiveDrawerOpen));
   $("#btn-ad-close").addEventListener("click", () => setArchiveDrawerOpen(false));
   $("#ad-presets").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-ad-preset]");
@@ -17385,7 +16633,6 @@
   });
   $("#ad-form").addEventListener("submit", runArchiveHarvest);
 
-  $("#btn-new-card")?.addEventListener("click", () => openCardEditor(null));
   $("#card-modal-backdrop").addEventListener("click", (e) => {
     if (e.target === $("#card-modal-backdrop")) closeCardModal();
   });
@@ -17696,23 +16943,6 @@
       }
       return true;
     }
-    if (e.target.closest("#btn-cm-clone-style") && c.cardStyle) {
-      const srcAuthor = c.author;
-      const cloned = normalizeCardStyle(c.cardStyle);
-      const doc = ensureForgeDocs();
-      doc.style = { ...doc.style, ...cloned };
-      saveStyleToDrawer(cloned.stamp || shortLabel(srcAuthor, 18), cloned);
-      persistActiveForgeDoc();
-      closeQuiet();
-      setGalleryDrawerOpen(true);
-      toast(`Stil von „${shortLabel(srcAuthor, 22)}“ übernommen & in deiner Stil-Schublade gemerkt!`);
-      return true;
-    }
-    if (e.target.closest("#btn-cm-fork-forge")) {
-      state.unfoldedCard = null;
-      forkCardToForge(c);
-      return true;
-    }
     if (e.target.closest("#btn-cm-remix")) {
       remixCardOntoTable(c);
       return true;
@@ -17726,20 +16956,11 @@
       openCardEditor(c);
       return true;
     }
-    if (e.target.closest("#btn-cm-open-forge-draft")) {
-      openInBoardForge(false, { keepUnfolded: hostKind === "board" && state.floorZ === 0 });
-      return true;
-    }
     const dockCiteBtn = e.target.closest("[data-dock-cite-card]");
     if (dockCiteBtn) {
       addBacklinkToForgeDoc({ card: c, scope: "post", preferredMode: "quote" });
       renderGrid();
       toast(`Karte „${shortLabel(c.title, 28)}“ direkt in offene Forge zitiert!`);
-      return true;
-    }
-    if (e.target.closest("#btn-cm-open-clips")) {
-      closeQuiet();
-      setCollageDrawerOpen(true);
       return true;
     }
     if (e.target.closest("#btn-cm-quick-comment")) {
@@ -18237,14 +17458,6 @@
       toast("Platziermodus beendet");
       return;
     }
-    if (e.key === "Escape" && state.ramMixerOpen) {
-      setRamMixerOpen(false);
-      return;
-    }
-    if (e.key === "Escape" && state.moreMenuOpen) {
-      setMoreMenuOpen(false);
-      return;
-    }
     if (e.key === "Escape" && state.modal) {
       closeCardModal();
       return;
@@ -18326,8 +17539,7 @@
       }
     }
     else if (e.key === "q" || e.key === "-" || e.key === "Escape") {
-      if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.collageDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen || state.sourcesDrawerOpen) closeAllSideDrawers();
-      else if (state.ramMixerOpen) setRamMixerOpen(false);
+      if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen || state.sourcesDrawerOpen) closeAllSideDrawers();
       else if (e.key === "Escape" && state.kiosk.active) stopKiosk();
       else animateZoomOut();
     } else if (e.key.toLowerCase() === "c") {
@@ -19083,7 +18295,6 @@
     }
   }
 
-  $("#btn-sources-drawer")?.addEventListener("click", () => setSourcesDrawerOpen(!state.sourcesDrawerOpen));
   $("#btn-src-close")?.addEventListener("click", () => setSourcesDrawerOpen(false));
   $("#btn-src-distill")?.addEventListener("click", () => distillWebUrl($("#src-web-url")?.value));
   $("#src-web-url")?.addEventListener("keydown", (e) => {
@@ -19528,16 +18739,6 @@
       if (d < bestScore) { bestScore = d; best = c; }
     }
     return feR6(Math.max(minPos, Math.min(maxPos, best.pos)));
-  }
-
-  function ensureFocusPrimaryTextBrick(doc) {
-    doc.bricks ||= [];
-    let tb = doc.bricks.find((b) => b && b.type === "text");
-    if (!tb) {
-      tb = { type: "text", heading: "", text: "" };
-      doc.bricks.unshift(tb);
-    }
-    return tb;
   }
 
   function ensureDocLayout(doc) {
