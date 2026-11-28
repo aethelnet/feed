@@ -586,8 +586,8 @@ body.has-pins .ram-mixer-popover { top: 102px; max-height: calc(100vh - 164px); 
 /* ==================== CRISP GRID TILES (STRICTLY ALIGNED, ZERO OVERLAP) ==================== */
 .tile {
   position: absolute;
-  width: 324px;
-  height: 280px;
+  width: var(--tile-w, 308px);
+  height: var(--tile-h, 308px);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -3264,8 +3264,8 @@ body.dark .if-cad-box {
 
 .labyrinth-ghost {
   position: absolute;
-  width: 312px;
-  height: 282px;
+  width: var(--tile-w, 308px);
+  height: var(--tile-h, 308px);
   border-radius: var(--radius);
   border: 2.5px dashed var(--accent);
   background: color-mix(in srgb, var(--accent) 13%, transparent);
@@ -3292,8 +3292,8 @@ body.dark .if-cad-box {
 
 .frontier-slot {
   position: absolute;
-  width: 312px;
-  height: 282px;
+  width: var(--tile-w, 308px);
+  height: var(--tile-h, 308px);
   border-radius: var(--radius);
   border: 2px dashed color-mix(in srgb, var(--accent) 68%, var(--border));
   background: color-mix(in srgb, var(--accent) 8%, var(--surface));
@@ -3370,8 +3370,8 @@ body.placing-card .tile.is-pinned {
   .pr-label { display: none; }
   .zoom-portal-hud { top: 90px; font-size: 11px; padding: 5px 10px; }
   body.has-pins .zoom-portal-hud { top: 132px; }
-  .tile { width: 278px; height: 268px; padding: 12px 13px 10px 15px; }
-  .labyrinth-ghost, .frontier-slot { width: 278px; height: 268px; }
+  .tile { width: var(--tile-w, 272px); height: var(--tile-h, 272px); padding: 12px 13px 10px 15px; }
+  .labyrinth-ghost, .frontier-slot { width: var(--tile-w, 272px); height: var(--tile-h, 272px); }
   .placement-banner { top: 88px; font-size: 11.5px; }
   .kiosk-dock { bottom: 48px; width: calc(100vw - 16px); }
   .kd-row { padding: 6px 8px; gap: 6px; }
@@ -7949,4 +7949,174 @@ body.mode-light .ip-stage .comp-h {
   opacity: 0.86;
   background: var(--text);
   color: var(--surface);
+}
+
+/* ==================== V23: SWISS TABLE MODULE + OPTICAL BSP TYPOGRAPHY & INSTRUMENT DIALS ==================== */
+body.table-contact-sheet .tile:hover {
+  z-index: 6;
+}
+body.table-contact-sheet .tile.is-in-place-edit {
+  z-index: 16;
+}
+.shelf-dial-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.shelf-dial-row .seg-switch {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  background: transparent;
+  padding: 0;
+  gap: 0;
+}
+.shelf-dial-row .seg-btn {
+  padding: 2px 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  border: none;
+  border-right: 1px solid var(--border);
+  background: transparent;
+}
+.shelf-dial-row .seg-btn:last-child {
+  border-right: none;
+}
+.shelf-dial-row .seg-btn.active {
+  background: var(--text);
+  color: var(--surface);
+  font-weight: 600;
+}
+
+/* Optical Typography & Shared Column Edge Axis for BSP Compositions */
+.tile.is-bsp-tile {
+  --ip-pad-x: 16px;
+  --ip-pad-y: 12px;
+  --typo-mult: 1;
+  --ip-h-weight: 650;
+  --ip-b-weight: 400;
+  --ip-h-lh: 1.06;
+  --ip-b-lh: 1.46;
+  --ip-h-track: -0.026em;
+  font-kerning: normal;
+  font-feature-settings: "kern" 1, "liga" 1, "calt" 1;
+  text-rendering: optimizeLegibility;
+}
+.tile.is-bsp-tile.typo-quiet {
+  --ip-pad-x: 18px;
+  --ip-pad-y: 14px;
+  --typo-mult: 0.9;
+  --ip-h-weight: 480;
+  --ip-b-weight: 400;
+  --ip-h-lh: 1.12;
+  --ip-b-lh: 1.54;
+  --ip-h-track: -0.018em;
+}
+.tile.is-bsp-tile.typo-poster {
+  --ip-pad-x: 14px;
+  --ip-pad-y: 10px;
+  --typo-mult: 1.2;
+  --ip-h-weight: 780;
+  --ip-b-weight: 450;
+  --ip-h-lh: 1.0;
+  --ip-b-lh: 1.38;
+  --ip-h-track: -0.036em;
+}
+.tile.is-bsp-tile .ip-pane .fe-pane-inner {
+  padding: min(var(--ip-pad-y), 18cqh) min(var(--ip-pad-x), 10cqw);
+}
+.tile.is-bsp-tile.rules-none .ip-pane.is-edge-l:not(.has-pane-bg) .fe-pane-inner {
+  padding-left: 0;
+}
+.tile.is-bsp-tile.rules-none .ip-pane.is-edge-r:not(.has-pane-bg) .fe-pane-inner {
+  padding-right: 0;
+}
+.tile.is-bsp-tile .ip-pane.kind-image .fe-pane-inner {
+  padding: 0;
+}
+.tile.is-bsp-tile .ip-stage .fe-pane.kind-heading .fe-pane-ta,
+.tile.is-bsp-tile .ip-stage .comp-h {
+  font-size: min(calc(clamp(13px, min(6.6cqw, 38cqh), 42px) * var(--typo-mult, 1) * var(--pane-scale, 1)), 42cqh);
+  font-weight: var(--ip-h-weight, 650);
+  letter-spacing: var(--ip-h-track, -0.026em);
+  line-height: var(--ip-h-lh, 1.06);
+  text-wrap: balance;
+}
+.tile.is-bsp-tile.font-editorial .ip-stage .fe-pane.kind-heading .fe-pane-ta,
+.tile.is-bsp-tile.font-editorial .ip-stage .comp-h {
+  font-family: Georgia, "Times New Roman", serif;
+}
+.tile.is-bsp-tile.font-mono .ip-stage .fe-pane.kind-heading .fe-pane-ta,
+.tile.is-bsp-tile.font-mono .ip-stage .comp-h {
+  font-family: var(--mono);
+}
+.tile.is-bsp-tile .ip-pane.kind-heading.align-left .comp-h,
+.tile.is-bsp-tile .ip-pane.kind-heading.align-left .fe-pane-ta {
+  margin-left: -0.035em;
+}
+.tile.is-bsp-tile .ip-stage .fe-pane.kind-text .fe-pane-ta,
+.tile.is-bsp-tile .ip-stage .comp-txt {
+  font-size: calc(clamp(12px, min(4.2cqw, 15cqh), 16.5px) * var(--typo-mult, 1) * var(--pane-scale, 1));
+  font-weight: var(--ip-b-weight, 400);
+  line-height: var(--ip-b-lh, 1.46);
+  text-wrap: pretty;
+}
+.tile.is-bsp-tile .ip-stage .fe-pane.kind-quote .fe-pane-ta,
+.tile.is-bsp-tile .ip-stage .comp-quote {
+  font-size: calc(clamp(12px, min(4.4cqw, 17cqh), 16px) * var(--typo-mult, 1) * var(--pane-scale, 1));
+  font-weight: var(--ip-b-weight, 400);
+  line-height: calc(var(--ip-b-lh, 1.46) - 0.04);
+  text-wrap: pretty;
+}
+.tile.is-bsp-tile .ip-stage .fe-pane.kind-caption .fe-pane-ta,
+.tile.is-bsp-tile .ip-stage .comp-cap {
+  font-size: calc(clamp(10px, min(3.8cqw, 17cqh), 12.2px) * var(--pane-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+.fe-pane-quote-meta,
+.fe-drag-badge,
+.artifact-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hairline Rule Modes (Keine = invisible pure Swiss grid | Fein | Stark) */
+.tile.is-bsp-tile.rules-none:not(.is-in-place-edit) .ip-pane {
+  border-color: transparent !important;
+}
+.tile.is-bsp-tile.rules-none.is-in-place-edit .ip-pane:not(.is-selected):not(:hover) {
+  border-color: color-mix(in srgb, currentColor 7%, transparent);
+  border-style: dashed;
+}
+.tile.is-bsp-tile.rules-strong .ip-pane {
+  border-color: color-mix(in srgb, currentColor 42%, transparent);
+}
+.tile.is-bsp-tile.rules-strong:not(.is-in-place-edit) {
+  border-color: var(--text);
+}
+
+/* Crisp Instrument Dials inside the collapsible ⋯ Popover (anchored cleanly below micro-bar so NEVER clipped by topbar!) */
+.ip-style-pop {
+  top: 6px;
+  bottom: auto;
+  z-index: 22;
+  gap: 7px;
+  padding: 9px 11px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08) !important;
+}
+.ip-sp-lbl {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  min-width: 38px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.ip-sp-row {
+  padding-bottom: 5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+.ip-sp-row:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
 }

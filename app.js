@@ -40,11 +40,65 @@
     return `blake3:${h1.toString(16).padStart(8, "0").slice(0, 4)}${h2.toString(16).padStart(8, "0").slice(0, 4)}`;
   }
 
+  const TABLE_MODULES = {
+    "1:1": { dw: 308, dh: 308, mw: 272, mh: 272 },
+    "4:3": { dw: 336, dh: 252, mw: 288, mh: 216 },
+    "3:4": { dw: 264, dh: 352, mw: 234, mh: 312 },
+  };
+  let _tableMod = (() => {
+    try {
+      const v = localStorage.getItem("feed_table_module_v1");
+      return TABLE_MODULES[v] ? v : "1:1";
+    } catch {
+      return "1:1";
+    }
+  })();
+  let _tableGap = (() => {
+    try {
+      const v = Number(localStorage.getItem("feed_table_gap_v1"));
+      return [0, 16, 28].includes(v) ? v : 16;
+    } catch {
+      return 16;
+    }
+  })();
   const isMobile = () => window.innerWidth <= 780;
-  const cellW = () => (isMobile() ? 294 : 342);
-  const cellH = () => (isMobile() ? 284 : 298);
-  const tileW = () => (isMobile() ? 278 : 324);
-  const tileH = () => (isMobile() ? 268 : 280);
+  const getTableModule = () => _tableMod;
+  const getTableGap = () => _tableGap;
+  const tileW = (modOverride = null) => {
+    const m = TABLE_MODULES[modOverride || _tableMod] || TABLE_MODULES["1:1"];
+    return isMobile() ? m.mw : m.dw;
+  };
+  const tileH = (modOverride = null) => {
+    const m = TABLE_MODULES[modOverride || _tableMod] || TABLE_MODULES["1:1"];
+    return isMobile() ? m.mh : m.dh;
+  };
+  const cellW = (modOverride = null) => {
+    const tw = tileW(modOverride);
+    const gap = modOverride ? 16 : _tableGap;
+    return gap === 0 ? tw - 1 : tw + gap;
+  };
+  const cellH = (modOverride = null) => {
+    const th = tileH(modOverride);
+    const gap = modOverride ? 16 : _tableGap;
+    return gap === 0 ? th - 1 : th + gap;
+  };
+  function applyTableGeometry() {
+    document.documentElement.style.setProperty("--tile-w", `${tileW()}px`);
+    document.documentElement.style.setProperty("--tile-h", `${tileH()}px`);
+    document.body.classList.toggle("table-contact-sheet", _tableGap === 0);
+  }
+  function setTableModule(mod) {
+    if (!TABLE_MODULES[mod]) return;
+    _tableMod = mod;
+    try { localStorage.setItem("feed_table_module_v1", mod); } catch {}
+    applyTableGeometry();
+  }
+  function setTableGap(gap) {
+    const g = [0, 16, 28].includes(Number(gap)) ? Number(gap) : 16;
+    _tableGap = g;
+    try { localStorage.setItem("feed_table_gap_v1", String(g)); } catch {}
+    applyTableGeometry();
+  }
 
   function cardGridSpan(card) {
     const l = card && card.layout;
@@ -54,12 +108,12 @@
       sy: Math.max(1, Math.min(4, Math.round(Number(l.spanY || 1)))),
     };
   }
-  function tilePixelDims(t) {
+  function tilePixelDims(t, modOverride = null) {
     const sx = Math.max(1, Number((t && t.spanX) || 1));
     const sy = Math.max(1, Number((t && t.spanY) || 1));
     return {
-      w: tileW() + (sx - 1) * cellW(),
-      h: tileH() + (sy - 1) * cellH(),
+      w: tileW(modOverride) + (sx - 1) * cellW(modOverride),
+      h: tileH(modOverride) + (sy - 1) * cellH(modOverride),
     };
   }
 
@@ -7408,6 +7462,11 @@
   }
 
   function renderGrid(transitionDir = null, opts = {}) {
+    if (state.inPlaceSeamDrag || state.inPlaceBoxDrag || state.inPlaceSwapDrag || state.labyrinthDrag) {
+      state._deferredGridRender = true;
+      return;
+    }
+    state._deferredGridRender = false;
     renderSpacePills();
     renderElevator();
     renderBreadcrumbs();
@@ -16662,7 +16721,14 @@
     persistActiveForgeDoc();
     applyFocusPaperStyle(doc);
   });
+  let _lastGeoMobile = isMobile();
   window.addEventListener("resize", () => {
+    const nowMob = isMobile();
+    if (nowMob !== _lastGeoMobile) {
+      _lastGeoMobile = nowMob;
+      applyTableGeometry();
+      renderGrid();
+    }
     if (state.focusEditorOpen) applyFocusPaperStyle(activeFocusForgeDoc());
   });
 
@@ -16962,6 +17028,12 @@
     }
   }
 
+  const BSP_TYPO_MODES = {
+    quiet: { label: "Leise", mult: 0.9, hWeight: 480, bWeight: 400, padX: 18, padY: 14, hLh: 1.12, bLh: 1.54 },
+    standard: { label: "Normal", mult: 1.0, hWeight: 650, bWeight: 400, padX: 16, padY: 12, hLh: 1.06, bLh: 1.46 },
+    poster: { label: "Plakat", mult: 1.2, hWeight: 780, bWeight: 450, padX: 14, padY: 10, hLh: 1.0, bLh: 1.38 },
+  };
+
   function renderInPlaceBspTileHtml(t, sp) {
     const base = DATA.cards.find((c) => c.id === t.baseId) || t;
     const layout = base.layout;
@@ -16978,7 +17050,10 @@
     const gapPx = Number(layout.gap ?? 6);
     const halfGap = gapPx / 2;
     const pinned = isTilePinned(t, sp);
-    const fontCls = st.font === "editorial" ? " font-editorial" : st.font === "mono" ? " font-mono" : "";
+    const fontKey = ["modern", "editorial", "mono"].includes(st.font) ? st.font : "modern";
+    const fontCls = fontKey === "editorial" ? " font-editorial" : fontKey === "mono" ? " font-mono" : "";
+    const typoKey = BSP_TYPO_MODES[layout.typo] ? layout.typo : "standard";
+    const rulesKey = ["none", "fine", "strong"].includes(layout.rules) ? layout.rules : "fine";
 
     const panesHtml = leaves
       .map(({ leaf: p, rect }) => {
@@ -16990,7 +17065,9 @@
         const posStyle = gapPx > 0
           ? `left:calc(${lPct.toFixed(4)}% + ${halfGap}px);top:calc(${tPct.toFixed(4)}% + ${halfGap}px);width:calc(${wPct.toFixed(4)}% - ${gapPx}px);height:calc(${hPct.toFixed(4)}% - ${gapPx}px);`
           : `left:${lPct.toFixed(4)}%;top:${tPct.toFixed(4)}%;width:${wPct.toFixed(4)}%;height:${hPct.toFixed(4)}%;`;
-        const colStyle = `${p.bg ? `--pane-bg:${esc(p.bg)};` : ""}${p.ink ? `--pane-ink:${esc(p.ink)};` : ""}`;
+        const scaleStep = clamp(Math.round(Number(p.scaleStep || 0)), -2, 3);
+        const scaleMult = Math.pow(1.15, scaleStep);
+        const colStyle = `--pane-scale:${scaleMult.toFixed(3)};${p.bg ? `--pane-bg:${esc(p.bg)};` : ""}${p.ink ? `--pane-ink:${esc(p.ink)};` : ""}`;
         let innerHtml = "";
         if (isEditing) {
           if (p.kind === "image") {
@@ -17037,7 +17114,8 @@
         const swapGrip = isEditing && leaves.length > 1
           ? `<button type="button" class="ip-swap-grip" data-ip-swap-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" title="Zelle greifen &amp; mit anderer Zelle tauschen">⋮⋮</button>`
           : "";
-        return `<div class="ip-pane fe-pane kind-${esc(p.kind || "text")} align-${esc(p.align || "left")} valign-${esc(p.valign || "top")}${isSel ? " is-selected" : ""}${gapPx === 0 ? " is-gapless" : ""}" data-ip-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" style="${posStyle}${colStyle}">
+        const edgeCls = `${rect.x < 0.001 ? " is-edge-l" : ""}${rect.x + rect.w > 0.999 ? " is-edge-r" : ""}${p.bg ? " has-pane-bg" : ""}`;
+        return `<div class="ip-pane fe-pane kind-${esc(p.kind || "text")} align-${esc(p.align || "left")} valign-${esc(p.valign || "top")}${isSel ? " is-selected" : ""}${gapPx === 0 ? " is-gapless" : ""}${edgeCls}" data-ip-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" style="${posStyle}${colStyle}">
           <div class="fe-pane-inner">${innerHtml}</div>
           ${swapGrip}
         </div>`;
@@ -17086,13 +17164,53 @@
           const isOn = String(activeLeaf.bg || "").toLowerCase() === tt.bg.toLowerCase();
           return `<button type="button" class="fe-pane-tint ${isOn ? "is-on" : ""}" data-ip-tint="${esc(tt.bg)}" data-ip-tink="${esc(tt.ink)}" data-ip-card="${esc(t.baseId)}" style="background:${tt.bg || "var(--surface)"};" title="${esc(tt.label)}"></button>`;
         }).join("");
+        const activeStep = clamp(Math.round(Number(activeLeaf.scaleStep || 0)), -2, 3);
+        const stepLbl = activeStep === 0 ? "0" : activeStep > 0 ? `+${activeStep}` : String(activeStep);
+        const isMediaPane = activeLeaf.kind === "image" || activeLeaf.kind === "audio";
         stylePopHtml = `
           <div class="ip-style-pop">
             <div class="ip-sp-row">
-              <span class="mono sm muted">Fuge</span>
+              <span class="ip-sp-lbl">Schrift</span>
+              <div class="ip-mb-group">
+                <button type="button" class="ip-mb-btn ${fontKey === "modern" ? "is-on" : ""}" data-ip-font="modern" data-ip-card="${esc(t.baseId)}">Grotesk</button>
+                <button type="button" class="ip-mb-btn ${fontKey === "editorial" ? "is-on" : ""}" data-ip-font="editorial" data-ip-card="${esc(t.baseId)}">Serif</button>
+                <button type="button" class="ip-mb-btn ${fontKey === "mono" ? "is-on" : ""}" data-ip-font="mono" data-ip-card="${esc(t.baseId)}">Mono</button>
+              </div>
+              <span class="ip-mb-sep"></span>
+              <span class="ip-sp-lbl">Satz</span>
+              <div class="ip-mb-group">
+                <button type="button" class="ip-mb-btn ${typoKey === "quiet" ? "is-on" : ""}" data-ip-typo="quiet" data-ip-card="${esc(t.baseId)}" title="Leiser, luftiger editorialer Satz">Leise</button>
+                <button type="button" class="ip-mb-btn ${typoKey === "standard" ? "is-on" : ""}" data-ip-typo="standard" data-ip-card="${esc(t.baseId)}" title="Ausgewogenes Schweizer Raster">Normal</button>
+                <button type="button" class="ip-mb-btn ${typoKey === "poster" ? "is-on" : ""}" data-ip-typo="poster" data-ip-card="${esc(t.baseId)}" title="Kontraststarker Plakatsatz">Plakat</button>
+              </div>
+            </div>
+            <div class="ip-sp-row">
+              <span class="ip-sp-lbl">Fuge</span>
               <div class="ip-mb-group">
                 ${[0, 6, 12].map((g) => `<button type="button" class="ip-mb-btn ${gapPx === g ? "is-on" : ""}" data-ip-gap="${g}" data-ip-card="${esc(t.baseId)}">${g}</button>`).join("")}
               </div>
+              <span class="ip-mb-sep"></span>
+              <span class="ip-sp-lbl">Linien</span>
+              <div class="ip-mb-group">
+                <button type="button" class="ip-mb-btn ${rulesKey === "none" ? "is-on" : ""}" data-ip-rules="none" data-ip-card="${esc(t.baseId)}" title="Keine Rahmen — reines unsichtbares Raster">Keine</button>
+                <button type="button" class="ip-mb-btn ${rulesKey === "fine" ? "is-on" : ""}" data-ip-rules="fine" data-ip-card="${esc(t.baseId)}" title="Feine Haarlinien">Fein</button>
+                <button type="button" class="ip-mb-btn ${rulesKey === "strong" ? "is-on" : ""}" data-ip-rules="strong" data-ip-card="${esc(t.baseId)}" title="Klare Architektur-Linien">Stark</button>
+              </div>
+            </div>
+            <div class="ip-sp-row">
+              ${
+                !isMediaPane
+                  ? `<span class="ip-sp-lbl">Größe</span>
+                     <div class="ip-mb-group">
+                       <button type="button" class="ip-mb-btn" data-ip-scale="-1" data-ip-card="${esc(t.baseId)}" title="Eine harmonische Stufe kleiner">A−</button>
+                       <button type="button" class="ip-mb-btn mono ${activeStep !== 0 ? "is-on" : ""}" data-ip-scale="0" data-ip-card="${esc(t.baseId)}" title="Auf Standardgröße zurücksetzen">${stepLbl}</button>
+                       <button type="button" class="ip-mb-btn" data-ip-scale="1" data-ip-card="${esc(t.baseId)}" title="Eine harmonische Stufe größer">A+</button>
+                     </div>`
+                  : activeLeaf.kind === "image"
+                  ? `<span class="ip-sp-lbl">Bild</span>
+                     <button type="button" class="ip-mb-btn" data-ip-fit="${esc(t.baseId)}">${activeLeaf.fit === "contain" ? "Ganz" : "Füllen"}</button>`
+                  : `<span class="ip-sp-lbl">Zelle</span>`
+              }
               <span class="ip-mb-sep"></span>
               <div class="ip-mb-group">
                 <button type="button" class="ip-mb-btn ${activeLeaf.align === "left" ? "is-on" : ""}" data-ip-align="left" data-ip-card="${esc(t.baseId)}" title="Links">⇤</button>
@@ -17104,9 +17222,8 @@
               </div>
             </div>
             <div class="ip-sp-row">
-              <span class="mono sm muted">Ton</span>
+              <span class="ip-sp-lbl">Ton</span>
               <div class="ip-mb-group" style="gap:4px;">${tints}</div>
-              ${activeLeaf.kind === "image" ? `<button type="button" class="ip-mb-btn" data-ip-fit="${esc(t.baseId)}">${activeLeaf.fit === "contain" ? "Ganz" : "Füllen"}</button>` : ""}
               <button type="button" class="ip-mb-btn is-del" style="margin-left:auto;" data-ip-del-card="${esc(t.baseId)}" title="Ganze Kachel vom Tisch entfernen">Kachel löschen</button>
             </div>
           </div>`;
@@ -17133,7 +17250,7 @@
     const inkVar = st.ink ? `--fe-ink:${esc(st.ink)};` : "";
     const accVar = `--fe-accent:${esc(st.accent || sp.color || "#368470")};`;
     return `
-      <article class="tile is-bsp-tile is-user-card${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${fontCls}" style="${bgVar}${inkVar}${accVar}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}">
+      <article class="tile is-bsp-tile is-user-card typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${fontCls}" style="${bgVar}${inkVar}${accVar}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}">
         ${microBarHtml}
         ${stylePopHtml}
         <div class="ip-stage" data-ip-stage="${esc(t.baseId)}">
@@ -17275,7 +17392,7 @@
       body: "",
       blocks: [],
       tags: [],
-      layout: { version: 2, spanX: 1, spanY: 1, gap: 6, root: leaf1 },
+      layout: { version: 2, spanX: 1, spanY: 1, gap: 6, typo: "standard", rules: "fine", root: leaf1 },
       calmFriendly: true,
     };
     DATA.cards.unshift(card);
@@ -17871,6 +17988,52 @@
       return true;
     }
 
+    const fontBtn = e.target.closest("[data-ip-font]");
+    if (fontBtn) {
+      const card = DATA.cards.find((c) => c.id === fontBtn.dataset.ipCard);
+      if (card) {
+        card.cardStyle = { ...normalizeCardStyle(card.cardStyle), font: fontBtn.dataset.ipFont };
+        syncBspCardSummary(card, true);
+        renderGrid();
+      }
+      return true;
+    }
+
+    const typoBtn = e.target.closest("[data-ip-typo]");
+    if (typoBtn) {
+      const card = DATA.cards.find((c) => c.id === typoBtn.dataset.ipCard);
+      if (card && card.layout && BSP_TYPO_MODES[typoBtn.dataset.ipTypo]) {
+        card.layout.typo = typoBtn.dataset.ipTypo;
+        syncBspCardSummary(card, true);
+        renderGrid();
+      }
+      return true;
+    }
+
+    const rulesBtn = e.target.closest("[data-ip-rules]");
+    if (rulesBtn) {
+      const card = DATA.cards.find((c) => c.id === rulesBtn.dataset.ipCard);
+      if (card && card.layout && ["none", "fine", "strong"].includes(rulesBtn.dataset.ipRules)) {
+        card.layout.rules = rulesBtn.dataset.ipRules;
+        syncBspCardSummary(card, true);
+        renderGrid();
+      }
+      return true;
+    }
+
+    const scaleBtn = e.target.closest("[data-ip-scale]");
+    if (scaleBtn) {
+      const card = DATA.cards.find((c) => c.id === scaleBtn.dataset.ipCard);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, state.editingPaneId);
+      if (leaf) {
+        const delta = Number(scaleBtn.dataset.ipScale);
+        leaf.scaleStep = delta === 0 ? 0 : clamp(Math.round(Number(leaf.scaleStep || 0)) + delta, -2, 3);
+        syncBspCardSummary(card, true);
+        renderGrid();
+      }
+      return true;
+    }
+
     const alignBtn = e.target.closest("[data-ip-align]");
     if (alignBtn) {
       const card = DATA.cards.find((c) => c.id === alignBtn.dataset.ipCard);
@@ -18069,6 +18232,29 @@
          </div>`
       : "";
 
+    const curMod = getTableModule();
+    const curGap = getTableGap();
+    const tableCfgHtml = `
+      <div class="shelf-section shelf-table-cfg">
+        <div class="bp-head"><span class="mono">TISCH · RASTER</span></div>
+        <div class="shelf-dial-row">
+          <span class="mono sm muted">Modul</span>
+          <div class="seg-switch" role="group" aria-label="Tisch-Modul">
+            <button type="button" class="seg-btn ${curMod === "1:1" ? "active" : ""}" data-table-mod="1:1" title="Quadratisches Grundmodul (1:1)">1:1</button>
+            <button type="button" class="seg-btn ${curMod === "4:3" ? "active" : ""}" data-table-mod="4:3" title="Breites Querformat (4:3)">4:3</button>
+            <button type="button" class="seg-btn ${curMod === "3:4" ? "active" : ""}" data-table-mod="3:4" title="Hohes Buch-/Plakatformat (3:4)">3:4</button>
+          </div>
+        </div>
+        <div class="shelf-dial-row">
+          <span class="mono sm muted">Fuge</span>
+          <div class="seg-switch" role="group" aria-label="Tisch-Fuge">
+            <button type="button" class="seg-btn ${curGap === 0 ? "active" : ""}" data-table-gap="0" title="Kontaktbogen — bündige Haarlinien (0 px)">0</button>
+            <button type="button" class="seg-btn ${curGap === 16 ? "active" : ""}" data-table-gap="16" title="Standard-Tischabstand (16 px)">16</button>
+            <button type="button" class="seg-btn ${curGap === 28 ? "active" : ""}" data-table-gap="28" title="Großzügiger Galerie-Abstand (28 px)">28</button>
+          </div>
+        </div>
+      </div>`;
+
     host.innerHTML = `
       <div class="shelf-head">
         <div class="clearing-ring is-mini" style="--ring:${esc(spRing.css)}">
@@ -18082,6 +18268,7 @@
       </div>
       ${pinsHtml}
       ${tilesIdxHtml}
+      ${tableCfgHtml}
       <div class="shelf-actions">
         <button type="button" class="btn primary sm" data-shelf-act="new-tile" title="Neue Kachel direkt vor dir auf dem Tisch anlegen (Taste N)">+ Neue Kachel</button>
         <button type="button" class="btn ghost sm" data-shelf-act="search" title="Suchen (/)">Suchen</button>
@@ -18104,6 +18291,21 @@
     toggleShelfPopover();
   });
   $("#shelf-popover")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const modBtn = e.target.closest("[data-table-mod]");
+    if (modBtn) {
+      setTableModule(modBtn.dataset.tableMod);
+      renderShelfPopover();
+      renderGrid(null, { animateLabyrinth: true });
+      return;
+    }
+    const gapBtn = e.target.closest("[data-table-gap]");
+    if (gapBtn) {
+      setTableGap(Number(gapBtn.dataset.tableGap));
+      renderShelfPopover();
+      renderGrid(null, { animateLabyrinth: true });
+      return;
+    }
     const modeBtn = e.target.closest("[data-shelf-pin-mode]");
     if (modeBtn) {
       state.compositeModeBySpace[activeSpace().id] = modeBtn.dataset.shelfPinMode === "intersect" ? "intersect" : "blend";
@@ -18193,6 +18395,19 @@
     return out;
   }
 
+  function artWrapBalancedLines(ctx, rawText, maxW) {
+    const base = artWrapLines(ctx, rawText, maxW);
+    if (base.length <= 1 || base.length > 4) return base;
+    // Gently balance multi-line display headings to prevent awkward 1-word widows
+    let best = base;
+    for (let f = 0.92; f >= 0.64; f -= 0.04) {
+      const cand = artWrapLines(ctx, rawText, maxW * f);
+      if (cand.length === base.length) best = cand;
+      else break;
+    }
+    return best;
+  }
+
   function artStripNodeForShare(node) {
     if (!node) return null;
     if (node.dir && node.a && node.b) {
@@ -18203,6 +18418,7 @@
     if (node.align && node.align !== "left") clean.align = node.align;
     if (node.valign && node.valign !== "top") clean.valign = node.valign;
     if (node.fit && node.fit !== "cover") clean.fit = node.fit;
+    if (node.scaleStep && Number(node.scaleStep) !== 0) clean.scaleStep = clamp(Math.round(Number(node.scaleStep)), -2, 3);
     if (node.bg) clean.bg = node.bg;
     if (node.ink) clean.ink = node.ink;
     if (node.imageUrl && /^https?:\/\//i.test(node.imageUrl)) clean.imageUrl = node.imageUrl;
@@ -18223,8 +18439,11 @@
       spanY: Math.max(1, Number(card.layout.spanY || 1)),
       gap: Number(card.layout.gap ?? 6),
       font: (card.cardStyle && card.cardStyle.font) || "modern",
+      mod: (card.layout && card.layout.aspectMod) || getTableModule(),
       root: artStripNodeForShare(card.layout.root),
     };
+    if (card.layout.typo && card.layout.typo !== "standard") payload.typo = card.layout.typo;
+    if (card.layout.rules && card.layout.rules !== "fine") payload.rules = card.layout.rules;
     const json = JSON.stringify(payload);
     const bytes = new TextEncoder().encode(json);
     let bin = "";
@@ -18252,6 +18471,9 @@
         spanX: clamp(Math.round(Number(obj.spanX || 1)), 1, 4),
         spanY: clamp(Math.round(Number(obj.spanY || 1)), 1, 4),
         gap: [0, 6, 12].includes(Number(obj.gap)) ? Number(obj.gap) : 6,
+        typo: BSP_TYPO_MODES[obj.typo] ? obj.typo : "standard",
+        rules: ["none", "fine", "strong"].includes(obj.rules) ? obj.rules : "fine",
+        aspectMod: TABLE_MODULES[obj.mod] ? obj.mod : null,
         root: obj.root,
       },
     };
@@ -18265,7 +18487,8 @@
     const layout = card.layout;
     const sx = Math.max(1, Number(layout.spanX || 1));
     const sy = Math.max(1, Number(layout.spanY || 1));
-    const baseDims = tilePixelDims({ spanX: sx, spanY: sy });
+    const modOverride = layout.aspectMod && TABLE_MODULES[layout.aspectMod] ? layout.aspectMod : null;
+    const baseDims = tilePixelDims({ spanX: sx, spanY: sy }, modOverride);
     const innerW = Number(opts.innerWidth || 1680);
     const scale = innerW / baseDims.w;
     const innerH = Math.round(baseDims.h * scale);
@@ -18287,15 +18510,17 @@
         ? 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace'
         : '"Inter", "Helvetica Neue", Helvetica, Arial, sans-serif';
     const monoFont = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace';
+    const typoCfg = BSP_TYPO_MODES[layout.typo] || BSP_TYPO_MODES.standard;
+    const rulesKey = ["none", "fine", "strong"].includes(layout.rules) ? layout.rules : "fine";
     const gapPx = Number(layout.gap ?? 6) * scale;
     const halfGap = gapPx / 2;
-    const strokeW = Math.max(1, Math.round(scale * 0.7));
+    const strokeW = Math.max(1, Math.round(scale * (rulesKey === "strong" ? 0.95 : 0.7)));
 
     // 1. Outer matte sheet + inner stage surface (when gap > 0 on matte, gaps breathe in matte paper tone!)
     ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, totalW, totalH);
-    if (!isMatte || gapPx === 0) {
-      ctx.fillStyle = palette.stageBg;
+    if (!isMatte || gapPx === 0 || rulesKey === "none") {
+      ctx.fillStyle = rulesKey === "none" && isMatte ? palette.bg : palette.stageBg;
       ctx.fillRect(padX, padTop, innerW, innerH);
     }
 
@@ -18314,14 +18539,14 @@
       })
     );
 
-    // 3. Render every BSP leaf crisply in exact geometric position
+    // 3. Render every BSP leaf crisply with shared optical column edges & modular scale
     for (const { leaf: p, rect } of leaves) {
       const px = padX + rect.x * innerW + (gapPx > 0 ? halfGap : 0);
       const py = padTop + rect.y * innerH + (gapPx > 0 ? halfGap : 0);
       const pw = Math.max(4, rect.w * innerW - (gapPx > 0 ? gapPx : 0));
       const ph = Math.max(4, rect.h * innerH - (gapPx > 0 ? gapPx : 0));
 
-      const paneBg = p.bg || palette.stageBg;
+      const paneBg = p.bg || (rulesKey === "none" && isMatte ? palette.bg : palette.stageBg);
       const paneInk = p.ink || palette.ink;
 
       ctx.save();
@@ -18329,7 +18554,7 @@
       ctx.rect(px, py, pw, ph);
       ctx.clip();
 
-      if (p.bg || (isMatte && gapPx > 0)) {
+      if (p.bg || (isMatte && gapPx > 0 && rulesKey !== "none")) {
         ctx.fillStyle = paneBg;
         ctx.fillRect(px, py, pw, ph);
       }
@@ -18354,7 +18579,7 @@
           }
         }
       } else if (p.kind === "audio") {
-        const padIn = Math.round(Math.min(pw * 0.06, ph * 0.14, 24 * scale));
+        const padIn = Math.round(Math.min(typoCfg.padX * scale, pw * 0.1));
         const peaks = Array.isArray(p.peaks) && p.peaks.length ? p.peaks : ENG.syntheticPeaks((card.id || "") + p.id, 32);
         const barAreaW = pw - padIn * 2;
         const barAreaH = Math.min(ph * 0.38, 42 * scale);
@@ -18374,36 +18599,54 @@
       } else {
         const textVal = String(p.text || "").trim();
         if (textVal || (p.kind === "quote" && p.originAuthor)) {
-          const padV = Math.round(clamp(Math.min(pw * 0.026, ph * 0.15), 4 * scale, 18 * scale));
-          const padH = Math.round(clamp(pw * 0.032, 8 * scale, 22 * scale));
+          // Shared optical padding across panes; flush outer edges in borderless mode ("Linien: Keine")!
+          const padH = Math.round(Math.min(typoCfg.padX * scale, pw * 0.1));
+          const padV = Math.round(Math.min(typoCfg.padY * scale, ph * 0.18));
+          const flushOuter = rulesKey === "none" && !p.bg;
+          const padL = flushOuter && rect.x < 0.001 ? 0 : padH;
+          const padR = flushOuter && rect.x + rect.w > 0.999 ? 0 : padH;
           const quoteBarOff = p.kind === "quote" ? Math.round(11 * scale) : 0;
-          const availW = Math.max(20, pw - padH * 2 - quoteBarOff);
+          const availW = Math.max(20, pw - padL - padR - quoteBarOff);
+          const scaleStep = clamp(Math.round(Number(p.scaleStep || 0)), -2, 3);
+          const totalMult = typoCfg.mult * Math.pow(1.15, scaleStep);
 
-          let fs = clamp(Math.min(pw * 0.042, ph * 0.15), 12 * scale, 16.5 * scale);
-          let fw = 400;
-          let lhMult = 1.46;
+          let fs = clamp(Math.min(pw * 0.042, ph * 0.15), 12 * scale, 16.5 * scale) * totalMult;
+          let fw = typoCfg.bWeight;
+          let lhMult = typoCfg.bLh;
           let fam = fontFamily;
           let alpha = 1;
           if (p.kind === "heading") {
-            fs = clamp(Math.min(pw * 0.066, ph * 0.42), 13 * scale, 44 * scale);
-            fw = 650;
-            lhMult = 1.08;
+            fs = clamp(Math.min(pw * 0.066, ph * 0.42), 13 * scale, 44 * scale) * totalMult;
+            fw = typoCfg.hWeight;
+            lhMult = typoCfg.hLh;
           } else if (p.kind === "caption") {
-            fs = clamp(Math.min(pw * 0.038, ph * 0.17), 10 * scale, 12.2 * scale);
+            fs = clamp(Math.min(pw * 0.038, ph * 0.17), 10 * scale, 12.2 * scale) * Math.pow(1.15, scaleStep);
             fw = 400;
             lhMult = 1.38;
             fam = monoFont;
             alpha = 0.76;
           } else if (p.kind === "quote") {
-            fs = clamp(Math.min(pw * 0.044, ph * 0.17), 12 * scale, 16 * scale);
-            fw = 400;
-            lhMult = 1.42;
+            fs = clamp(Math.min(pw * 0.044, ph * 0.17), 12 * scale, 16 * scale) * totalMult;
+            fw = typoCfg.bWeight;
+            lhMult = Math.max(1.34, typoCfg.bLh - 0.04);
           }
           fs = Math.round(fs);
-          const lh = Math.round(fs * lhMult);
-          ctx.font = `${p.kind === "quote" ? "italic " : ""}${fw} ${fs}px ${fam}`;
+          let lh = Math.round(fs * lhMult);
           const displayTxt = p.kind === "quote" && textVal && !/^[„"]/.test(textVal) ? `„${textVal}“` : textVal;
-          const lines = artWrapLines(ctx, displayTxt, availW);
+          ctx.font = `${p.kind === "quote" ? "italic " : ""}${fw} ${fs}px ${fam}`;
+          let lines = p.kind === "heading" ? artWrapBalancedLines(ctx, displayTxt, availW) : artWrapLines(ctx, displayTxt, availW);
+          // Optical anti-clipping guard for display headings: never slice off descenders even at Plakat + A+3
+          if (p.kind === "heading" && lines.length > 0) {
+            const maxH = Math.max(16 * scale, ph - padV * 2);
+            let guard = 0;
+            while (lines.length * lh > maxH && fs > 12 * scale && guard < 12) {
+              fs = Math.max(Math.round(12 * scale), Math.floor(fs * 0.92));
+              lh = Math.round(fs * lhMult);
+              ctx.font = `${fw} ${fs}px ${fam}`;
+              lines = artWrapBalancedLines(ctx, displayTxt, availW);
+              guard++;
+            }
+          }
           const hasCite = p.kind === "quote" && Boolean(p.originAuthor);
           const citeH = hasCite ? Math.round(14 * scale) : 0;
           const blockH = lines.length * lh + citeH;
@@ -18413,17 +18656,18 @@
           else if (p.valign === "bottom") startY = py + Math.max(padV, ph - padV - blockH);
 
           const align = p.align || "left";
+          const optHang = p.kind === "heading" && align === "left" ? -Math.round(fs * 0.035) : 0;
           const drawX =
             align === "center"
-              ? px + padH + quoteBarOff + availW / 2
+              ? px + padL + quoteBarOff + availW / 2
               : align === "right"
-              ? px + pw - padH
-              : px + padH + quoteBarOff;
+              ? px + pw - padR
+              : px + padL + quoteBarOff + optHang;
 
           if (p.kind === "quote") {
             ctx.fillStyle = paneInk;
             ctx.globalAlpha = 0.35;
-            ctx.fillRect(px + padH, startY, Math.max(2, Math.round(2 * scale)), Math.min(ph - padV * 2, Math.max(lh, blockH)));
+            ctx.fillRect(px + padL, startY, Math.max(2, Math.round(2 * scale)), Math.min(ph - padV * 2, Math.max(lh, blockH)));
           }
 
           ctx.fillStyle = paneInk;
@@ -18442,24 +18686,26 @@
         }
       }
 
-      // Subtle hairline border on non-image panes (only if gap > 0 or multiple panes)
-      if (leaves.length > 1 && p.kind !== "image") {
-        ctx.globalAlpha = 0.55;
-        ctx.strokeStyle = palette.border;
+      // Hairline border per rules mode ("none" = pure borderless Swiss grid, "fine" = subtle, "strong" = architectural)
+      if (rulesKey !== "none" && leaves.length > 1 && p.kind !== "image") {
+        ctx.globalAlpha = rulesKey === "strong" ? 0.68 : 0.55;
+        ctx.strokeStyle = rulesKey === "strong" ? palette.ink : palette.border;
         ctx.lineWidth = strokeW;
         ctx.strokeRect(px + strokeW / 2, py + strokeW / 2, pw - strokeW, ph - strokeW);
       }
       ctx.restore();
     }
 
-    // 4. Crisp outer frame (only when gapless, avoiding double hairline!) + museum Colophon flush with pane edges
+    // 4. Crisp outer frame (only when gapless & rules != none) + museum Colophon flush with pane edges
     if (isMatte) {
       const flushL = padX + (gapPx > 0 ? halfGap : 0);
       const flushR = padX + innerW - (gapPx > 0 ? halfGap : 0);
-      if (gapPx === 0) {
-        ctx.strokeStyle = palette.border;
+      if (gapPx === 0 && rulesKey !== "none") {
+        ctx.strokeStyle = rulesKey === "strong" ? palette.ink : palette.border;
+        ctx.globalAlpha = rulesKey === "strong" ? 0.72 : 1;
         ctx.lineWidth = strokeW;
         ctx.strokeRect(padX + strokeW / 2, padTop + strokeW / 2, innerW - strokeW, innerH - strokeW);
+        ctx.globalAlpha = 1;
       }
       const provCnt = leaves.filter((x) => x.leaf.originAuthor || x.leaf.originBaseId).length;
       const dateStr = new Date().toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
@@ -18647,6 +18893,7 @@
   }
   window.addEventListener("hashchange", checkArtifactHashOpen);
 
+  applyTableGeometry();
   renderGrid();
   requestAnimationFrame(tick);
   checkArtifactHashOpen();
