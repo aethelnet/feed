@@ -6866,7 +6866,7 @@
     return { kind: "text", blk: null };
   }
 
-  function renderTileMidHtml(t) {
+  function renderTileMidHtml(t, sourceLabel = "") {
     // 1. Collage card: clean provenance snippet stack
     if (t.isCollage && t.provenance && t.provenance.length) {
       const rows = t.provenance
@@ -6939,14 +6939,25 @@
 
     const bodyStr = String(t.body || "").trim();
     const titleStr = String(t.title || "").trim();
-    const isDupBody = !bodyStr || bodyStr.toLowerCase() === titleStr.toLowerCase() || (bodyStr.toLowerCase().startsWith(titleStr.toLowerCase()) && bodyStr.length < titleStr.length + 14);
+    let host = "";
+    const origUrl = Array.isArray(t.outgoingLinks) && t.outgoingLinks[0] && t.outgoingLinks[0].url;
+    if (origUrl) {
+      try { host = new URL(origUrl).hostname.replace(/^www\./, ""); } catch {}
+    }
+    const bareBodyHost = bodyStr.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/.*$/, "").toLowerCase();
+    const isBareHostOrUrl = !!(bodyStr && !/\s/.test(bodyStr) && /^(https?:\/\/)?[a-z0-9.-]+\.[a-z]{2,}(\/\S*)?$/i.test(bodyStr));
+    const srcNorm = String(`${sourceLabel || ""} ${t.author || ""} ${t.cluster || ""}`).toLowerCase();
+    const isDupBody =
+      !bodyStr ||
+      bodyStr.toLowerCase() === titleStr.toLowerCase() ||
+      (bodyStr.toLowerCase().startsWith(titleStr.toLowerCase()) && bodyStr.length < titleStr.length + 14) ||
+      isBareHostOrUrl ||
+      (bareBodyHost && srcNorm.includes(bareBodyHost));
     if (isDupBody) {
-      let host = "";
-      const origUrl = Array.isArray(t.outgoingLinks) && t.outgoingLinks[0] && t.outgoingLinks[0].url;
-      if (origUrl) {
-        try { host = new URL(origUrl).hostname.replace(/^www\./, ""); } catch {}
-      }
-      return host ? `<p class="t-body is-editorial-body is-link-host mono">${esc(host)}</p>` : "";
+      const hostPrefix = host ? host.toLowerCase().slice(0, 12) : "";
+      const authorHasHost = /\.[a-z]{2,}$/i.test(String(t.author || "").trim());
+      if (!host || authorHasHost || (srcNorm && hostPrefix && srcNorm.includes(hostPrefix))) return "";
+      return `<p class="t-body is-editorial-body is-link-host mono">${esc(host)}</p>`;
     }
 
     return `<p class="t-body is-editorial-body">${esc(bodyStr)}</p>`;
@@ -7513,11 +7524,26 @@
                 <div class="bp-empty-msg">${state.liveBootLoading ? "Verbinde offenes Netz — hole echte Beiträge von Tagesschau, Lobste.rs &amp; arXiv…" : "Noch keine Live-Quellen geladen. Klicke unten auf „Quellen“, um Feeds oder Web-Links hinzuzufügen."}</div>
               </div>`;
           } else {
-            blueprintHtml = `
-              <div class="clearing-blueprint is-empty">
-                <div class="bp-head"><span class="mono">BLUEPRINT</span><span class="mono">0 gepinnt</span></div>
-                <div class="bp-empty-msg">Pinne Karten auf dem Brett, um sie hier als Struktur zu sammeln und direkt in der Forge zusammenzufügen.</div>
-              </div>`;
+            return `
+            <article class="tile is-clearing-tile is-calm-center" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="0" data-gy="0" data-cluster="${esc(sp.name)}" data-base-id="${esc(t.baseId)}">
+              <div class="clearing-calm-body">
+                <div class="clearing-ring is-calm" style="--ring:${esc(spRing.css)}" title="${esc(spRing.tooltip)}">
+                  <span class="clearing-ring-inner">${seenCount}</span>
+                </div>
+                <h3 class="clearing-title is-calm">${esc(sp.name)}</h3>
+                <div class="clearing-stats">${seenCount}/${realTiles.length} gesehen · ${savedTotal} gemerkt${formatFilterSummary(sp) ? ` · <strong>${esc(formatFilterSummary(sp))}</strong>` : ""}</div>
+                <p class="clearing-calm-note">Pinne Karten zum Mischen oder starte direkt</p>
+              </div>
+              <div class="clearing-foot-links">
+                <button type="button" class="cf-link" data-clearing-act="inline-forge" title="Ruhige Blank-Page-Karte schreiben (Taste N)">+ Neue Karte</button>
+                <span aria-hidden="true">·</span>
+                <button type="button" class="cf-link" data-clearing-act="search" title="Artikel, Autoren, Tags &amp; Räume durchsuchen (Taste / oder Strg+K)">Suchen</button>
+                <span aria-hidden="true">·</span>
+                <button type="button" class="cf-link" data-clearing-act="sources" title="Echte RSS/Atom-Feeds, OPML &amp; archive.org">Quellen</button>
+                ${formatFilterSummary(sp) ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="clear-fmt">Alle Formate</button>` : ""}
+                ${hasCustomBoard ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="reset-board" title="Verschiebungen zurücksetzen">Reset</button>` : ""}
+              </div>
+            </article>`;
           }
           return `
           <article class="tile is-clearing-tile is-blueprint-center" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="0" data-gy="0" data-cluster="${esc(sp.name)}" data-base-id="${esc(t.baseId)}">
@@ -7902,12 +7928,18 @@
         if (isHeroImage) {
           const imgUrl = visMeta.blk.imageUrl || (visMeta.blk.blobCid ? state.blobUrls[visMeta.blk.blobCid] : null);
           const visEl = imgUrl
-            ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" onerror="this.closest('.t-hero-media')?.classList.add('is-broken')" />`
+            ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" onerror="this.closest('.t-hero-media')?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />`
             : ENG.renderBuiltInScene(visMeta.blk.svgScene || "canal");
           heroMediaHtml = `<div class="t-hero-media" data-open-uid="${esc(t.uid)}">${visEl}</div>`;
         }
+        const srcNormForTags = String(`${hMeta.label} ${t.cluster || ""} ${t.author || ""}`).toLowerCase().replace(/[^a-z0-9äöüß]+/g, "");
         const quietTagsHtml = (t.tags || [])
-          .filter((tg) => !["rss", "web"].includes(String(tg).toLowerCase()))
+          .filter((tg) => {
+            const k = String(tg || "").toLowerCase().replace(/[^a-z0-9äöüß]+/g, "");
+            if (!k || ["rss", "web", "feed", "hn", "hackernews", "news"].includes(k)) return false;
+            if (k.length >= 4 && srcNormForTags.includes(k)) return false;
+            return true;
+          })
           .slice(0, 2)
           .map((tg) => `<span class="t-vtag">#${esc(tg)}</span>`)
           .join("");
@@ -7922,10 +7954,19 @@
               ${pinned ? `<span class="t-vpill is-pin">Gepinnt</span>` : seen ? `<span class="t-vpill">Gesehen</span>` : t.visibility === "e2ee" ? `<span class="t-vpill is-e2ee">E2EE</span>` : ""}
             </span>
           </div>`;
+        const cleanMidHtml = isHeroImage ? "" : renderTileMidHtml(t, hMeta.label);
         const mainBodyHtml = isHeroImage
           ? `<p class="t-body short is-hero-lead">${esc(t.body)}</p>`
-          : midHtml;
-        const mediaCls = ` is-v-${visMeta.kind}`;
+          : cleanMidHtml;
+        const isLinkOnly =
+          visMeta.kind === "text" &&
+          !cleanMidHtml.trim() &&
+          !traceHtml &&
+          !repostHtml &&
+          !replyHtml &&
+          !forkHtml &&
+          !labyrinthHtml;
+        const mediaCls = ` is-v-${visMeta.kind}${isLinkOnly ? " is-v-link-only" : ""}`;
         return `
         <article class="${cls}${mediaCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}">
           ${anchorBannerHtml}
@@ -8079,7 +8120,15 @@
     if (horizonBadge) horizonBadge.classList.toggle("hidden", state.floorZ !== 1);
 
     const nearest = nearestTileToWorld(state.cam.x, state.cam.y);
-    $("#hud-focus-sector").textContent = nearest ? nearest.cluster : "Freier Raum";
+    const sectorEl = $("#hud-focus-sector");
+    const sectorSep = $("#hud-focus-sep");
+    const sectorTxt = nearest && !nearest.isClearing ? String(nearest.cluster || "").trim() : "";
+    const showSector = !!(sectorTxt && sectorTxt.toLowerCase() !== String(sp.name || "").trim().toLowerCase());
+    if (sectorEl) {
+      sectorEl.textContent = showSector ? sectorTxt : "";
+      sectorEl.classList.toggle("hidden", !showSector);
+    }
+    if (sectorSep) sectorSep.classList.toggle("hidden", !showSector);
 
     const zTargetUid = state.zoom > 1.08 && state.zoomTargetTile ? state.zoomTargetTile.uid : null;
     $$("#grid-tiles .tile").forEach((el) => {
@@ -9641,7 +9690,19 @@
   $("#social-radius-slider")?.addEventListener("input", (e) => setSocialRadius(e.target.value, false));
   $("#social-radius-bar")?.addEventListener("click", (e) => {
     const tk = e.target.closest("[data-sr]");
-    if (tk) setSocialRadius(tk.dataset.sr, true);
+    if (tk) {
+      setSocialRadius(tk.dataset.sr, true);
+      return;
+    }
+    if (!e.target.closest("input")) {
+      $("#social-radius-bar")?.classList.toggle("is-expanded");
+    }
+  });
+  document.addEventListener("pointerdown", (e) => {
+    const srBar = $("#social-radius-bar");
+    if (srBar && srBar.classList.contains("is-expanded") && !e.target.closest("#social-radius-bar")) {
+      srBar.classList.remove("is-expanded");
+    }
   });
 
   $("#btn-floor-up").addEventListener("click", () => animateZoomOut());
