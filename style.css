@@ -9988,3 +9988,147 @@ body.mode-foto .island-pill {
 .tile.is-island-stack.is-swipe-prev {
   animation: islandSwipePrev 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* ==================== v35: DASHED THREAD LINKS, SMART IMAGE/LINK EMBEDS & CLEAN BSP EDITOR ==================== */
+.trail-link-path {
+  fill: none;
+  stroke: var(--text);
+  stroke-opacity: 0.24;
+  stroke-width: 1.5;
+  stroke-dasharray: 4 5;
+  stroke-linecap: round;
+}
+.comp-img-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.comp-img-ref {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  appearance: none;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  padding: 2px 6px;
+  font-size: 9.5px;
+  font-family: var(--mono);
+  text-decoration: none;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, border-color 0.14s ease;
+}
+.ip-pane:hover .comp-img-ref,
+.comp-img-ref:focus-visible {
+  opacity: 1;
+}
+.comp-img-ref:hover {
+  border-color: var(--text);
+}
+.comp-quote-link {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.comp-quote-link:hover {
+  color: var(--text);
+}
+.comp-link-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 2px;
+}
+.comp-link-thumb {
+  width: 46px;
+  height: 46px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.comp-link-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.comp-link-host {
+  font-size: 9.5px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.comp-link-title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--fe-ink, var(--text));
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.comp-link-open {
+  align-self: flex-start;
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.fe-pane-link-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.ip-link-url-inp {
+  width: 100%;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  font-family: var(--mono);
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  flex-shrink: 0;
+}
+.ip-sp-section-lbl {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  padding-bottom: 2px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+.ip-sp-section-lbl.is-card-sec {
+  margin-top: 4px;
+}
+.empty-slot-plus.is-drop-over {
+  border-color: var(--text) !important;
+  background: color-mix(in srgb, var(--text) 7%, var(--surface)) !important;
+  color: var(--text) !important;
+}

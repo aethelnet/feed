@@ -994,6 +994,14 @@
     islandIndexByKey: {}, // Per-island active top card index (Ground-News 1× stacks, ½× Grüppchen, 2-card Duel)
     sublayerDuel: null, // { key, entryBaseId, newBaseId } 2-card duel stack on sub-layer return
     lastIslandSwipe: null, // { key, dir, until } micro paper-slide feedback on Carousel-Flick
+    snapEnabled: (() => {
+      try {
+        return localStorage.getItem("feed_snap_enabled_v1") !== "0";
+      } catch {
+        return true;
+      }
+    })(),
+    visibleThreadEdges: [], // Exact rendered dashed trail/link edges for directional thread-riding swipes!
     snappySnapUntil: 0, // Fast Tinder-snappy spring lerp window after directional flick-swipe
     sublayerResonance: null, // { cardId, tags, cluster, until } when returning from 2x/4x on a new sub-layer card
     pinAlgoModeBySpace: {}, // per-space pin steering: "anchor" (0 algo bias) | "soft" (gentle) | "strong" (live gravity)
@@ -7576,36 +7584,85 @@
   function renderTrailSvg() {
     const svg = $("#trail-svg");
     if (!svg) return;
+    const edges = [];
+    const seenEdgeKeys = new Set();
+    const addEdge = (a, b, kind) => {
+      if (!a || !b || a.uid === b.uid) return;
+      const k = a.uid < b.uid ? `${a.uid}::${b.uid}` : `${b.uid}::${a.uid}`;
+      if (seenEdgeKeys.has(k)) return;
+      seenEdgeKeys.add(k);
+      edges.push({ a, b, kind });
+    };
+
     let depthSpokes = "";
     if (state.floorZ < 0) {
       const cx = 3000;
       const cy = 3000;
       const rHalo = Math.round(Math.min(cellW(), cellH()) * 0.66);
       depthSpokes += `<circle class="depth-halo" cx="${cx}" cy="${cy}" r="${rHalo}"></circle>`;
+      const anchorTile = state.currentTiles.find((t) => t.isAnchorTile) || null;
       for (const t of state.currentTiles) {
         if (t.isAnchorTile || t.isClearing || t.isToothGap) continue;
         if (Math.abs(t.gx) <= 1 && Math.abs(t.gy) <= 1) {
           depthSpokes += `<line class="depth-spoke" x1="${cx}" y1="${cy}" x2="${t.wx + 3000}" y2="${t.wy + 3000}"></line>`;
+          if (anchorTile) addEdge(anchorTile, t, "spoke");
         }
       }
     }
+
+    // Semantic dashed link lines between visible cards (Remix / Reply / Embedded BSP Provenance)!
+    const tileByBaseId = new Map();
+    for (const t of state.currentTiles) {
+      if (t.isClearing || t.isToothGap) continue;
+      tileByBaseId.set(t.baseId, t);
+      if (Array.isArray(t.islandCards)) {
+        for (const ic of t.islandCards) {
+          if (ic && ic.baseId && !tileByBaseId.has(ic.baseId)) tileByBaseId.set(ic.baseId, t);
+        }
+      }
+    }
+    let linkLines = "";
+    const addSemanticLink = (fromTile, targetBaseId) => {
+      if (!fromTile || !targetBaseId) return;
+      const toTile = tileByBaseId.get(targetBaseId);
+      if (!toTile || toTile.uid === fromTile.uid) return;
+      const prevLen = edges.length;
+      addEdge(fromTile, toTile, "link");
+      if (edges.length > prevLen) {
+        linkLines += `<line class="trail-link-path" x1="${fromTile.wx + 3000}" y1="${fromTile.wy + 3000}" x2="${toTile.wx + 3000}" y2="${toTile.wy + 3000}"></line>`;
+      }
+    };
+    for (const t of state.currentTiles) {
+      if (t.isClearing || t.isToothGap) continue;
+      if (t.forkedFrom && t.forkedFrom.baseId) addSemanticLink(t, t.forkedFrom.baseId);
+      if (t.replyTo && t.replyTo.baseId) addSemanticLink(t, t.replyTo.baseId);
+      if (Array.isArray(t.provenance)) {
+        for (const p of t.provenance) if (p && p.originBaseId) addSemanticLink(t, p.originBaseId);
+      }
+    }
+
     const walked = state.currentTiles
-      .filter((t) => !t.isClearing && !t.isAnchorTile && isCardSeen(t))
+      .filter((t) => !t.isClearing && !t.isAnchorTile && !t.isToothGap && isCardSeen(t))
       .map((t) => {
         const rec = state.seenByCid[t.cid] || Object.values(state.seenByCid).find((v) => v.baseId === t.baseId);
-        return { wx: t.wx + 3000, wy: t.wy + 3000, ts: rec ? rec.seenAt : 0 };
+        return { tile: t, wx: t.wx + 3000, wy: t.wy + 3000, ts: rec ? rec.seenAt : 0 };
       })
       .sort((a, b) => a.ts - b.ts);
+    for (let i = 0; i + 1 < walked.length; i++) {
+      addEdge(walked[i].tile, walked[i + 1].tile, "trail");
+    }
+    state.visibleThreadEdges = edges;
+
     if (walked.length < 2) {
       const singleDot = walked.length === 1
         ? `<circle class="trail-pebble" cx="${walked[0].wx}" cy="${walked[0].wy}" r="5"></circle>`
         : "";
-      svg.innerHTML = depthSpokes + singleDot;
+      svg.innerHTML = depthSpokes + linkLines + singleDot;
       return;
     }
     const d = walked.map((p, i) => `${i === 0 ? "M" : "L"}${p.wx} ${p.wy}`).join(" ");
     const dots = walked.map((p) => `<circle class="trail-pebble" cx="${p.wx}" cy="${p.wy}" r="4.5"></circle>`).join("");
-    svg.innerHTML = `${depthSpokes}<path class="trail-path" d="${d}"></path>${dots}`;
+    svg.innerHTML = `${depthSpokes}${linkLines}<path class="trail-path" d="${d}"></path>${dots}`;
   }
 
   // ==================== PER-SPACE RAM-MIXER / FEED COMPOSITES (2.2x CRAFTED VS 1.0x RAW) ====================
@@ -11013,7 +11070,10 @@
 
   // ==================== MAGNETIC CARD-TO-CARD SNAP & DIRECTIONAL FLICK NAVIGATION ====================
   function snapCameraToNearestCard() {
-    if (state.unfoldedCard || state.inlineForgeOpen || state.labyrinthDrag || !state.currentTiles.length) return null;
+    if (!state.snapEnabled || state.unfoldedCard || state.inlineForgeOpen || state.labyrinthDrag || !state.currentTiles.length) {
+      state.pendingSnap = false;
+      return null;
+    }
     const nearest = nearestTileToWorld(state.target.x, state.target.y);
     if (!nearest) return null;
     state.target.x = nearest.wx;
@@ -11051,7 +11111,48 @@
     const cx = cur ? cur.wx : refX;
     const cy = cur ? cur.wy : refY;
 
-    // Tinder-snappy 2D vector snap: prefers connected cards & immediate neighbors strictly along the swipe ray!
+    // Priority 1 (v35): Ride visible dashed thread/link lines!
+    // If a dashed trail/reference line leaves the current card inside your swipe cone, ride it straight to that connected post (even across multiple grid cells)!
+    let threadNext = null;
+    let bestThreadScore = Infinity;
+    if (cur && Array.isArray(state.visibleThreadEdges) && state.visibleThreadEdges.length) {
+      for (const edge of state.visibleThreadEdges) {
+        const target =
+          edge.a && edge.a.uid === cur.uid
+            ? edge.b
+            : edge.b && edge.b.uid === cur.uid
+            ? edge.a
+            : null;
+        if (!target || target.uid === cur.uid) continue;
+        const dx = target.wx - cx;
+        const dy = target.wy - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 24) continue;
+        const along = dx * ux + dy * uy;
+        if (along <= 24) continue;
+        const cosAngle = along / dist;
+        if (cosAngle < 0.50) continue; // Within ±60° of the dashed line direction
+        const kindBias = edge.kind === "link" ? -28 : 0;
+        const tScore = (1 - cosAngle) * 1000 + dist * 0.04 + kindBias;
+        if (tScore < bestThreadScore) {
+          bestThreadScore = tScore;
+          threadNext = target;
+        }
+      }
+    }
+    if (threadNext) {
+      state.target.x = threadNext.wx;
+      state.target.y = threadNext.wy;
+      state.vel.x = 0;
+      state.vel.y = 0;
+      state.pendingSnap = false;
+      state.snappySnapUntil = Date.now() + 260;
+      updateHudNow();
+      toast(`Spur → „${shortLabel(threadNext.title || threadNext.cluster || "Karte", 26)}“`);
+      return threadNext;
+    }
+
+    // Priority 2: Tinder-snappy 2D vector snap to nearest grid neighbor along the swipe ray!
     let next = null;
     let bestScore = Infinity;
     for (const t of state.currentTiles) {
@@ -11641,13 +11742,13 @@
             // Direct Carousel-Flick on any Island-Stack (Ground-News 1×, ½× Grüppchen, or 1/2 Sub-Layer Duel):
             // Swipes cleanly through the island cards; once past the first/last sheet, seamlessly breaks out to neighbor!
             const res = stepIslandStack(capturedIsland.key, totalDx < 0 ? 1 : -1, false);
-            if (!res || res.wrappedOut) {
+            if ((!res || res.wrappedOut) && state.snapEnabled) {
               stepCameraInDirection(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
             }
-          } else {
+          } else if (state.snapEnabled) {
             stepCameraInDirection(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
           }
-        } else {
+        } else if (state.snapEnabled) {
           // Tiny nudge (< 22px) returns cleanly; long multi-card drag glides and snaps onto nearest card!
           state.pendingSnap = true;
         }
@@ -19273,6 +19374,7 @@
       "kind", "text", "align", "valign", "fit", "bg", "ink",
       "blobCid", "imageUrl", "audioLabel", "durationSec", "peaks",
       "audioSignals", "visualSignals", "originBaseId", "originAuthor", "originTitle", "originCid",
+      "originUrl", "originImageUrl", "originBlobCid",
     ];
     for (const k of keys) {
       const tmp = a[k];
@@ -19308,8 +19410,13 @@
   function renderBspLeafReadHtml(p, opts = {}, isMini = false) {
     if (p.kind === "image") {
       const url = p.imageUrl || (p.blobCid ? state.blobUrls[p.blobCid] : null);
+      const refHtml = !isMini && (p.originBaseId || p.originUrl)
+        ? p.originBaseId
+          ? `<button type="button" class="comp-img-ref" data-ip-open-origin="${esc(p.originBaseId)}" title="Original-Karte öffnen (${esc(p.originAuthor || p.originTitle || "Quelle")})">${esc(shortLabel(p.originAuthor || "Quelle", 16))} ↗</button>`
+          : `<a class="comp-img-ref" href="${esc(p.originUrl)}" target="_blank" rel="noopener noreferrer" title="Original-Quelle öffnen">Quelle ↗</a>`
+        : "";
       return url
-        ? `<img class="comp-img" src="${esc(url)}" alt="${esc(p.text || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />`
+        ? `<div class="comp-img-wrap"><img class="comp-img" src="${esc(url)}" alt="${esc(p.text || p.originTitle || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />${refHtml}</div>`
         : `<div class="muted sm" style="margin:auto;opacity:0.4;">Bild</div>`;
     }
     if (p.kind === "audio") {
@@ -19325,10 +19432,38 @@
         <div class="fe-pane-audio-meta">${esc(p.audioLabel || "Audio")}</div>
       </div>`;
     }
+    if (p.kind === "link") {
+      const thumbUrl = p.originImageUrl || p.imageUrl || (p.originBlobCid ? state.blobUrls[p.originBlobCid] : null);
+      let hostLbl = p.originAuthor || "";
+      if (!hostLbl && p.originUrl) {
+        try { hostLbl = new URL(p.originUrl).hostname.replace(/^www\./, ""); } catch {}
+      }
+      const titleTxt = (p.text || "").trim() || p.originTitle || p.originUrl || "Referenz";
+      const portalHtml = p.originBaseId
+        ? `<button type="button" class="comp-link-open" data-ip-open-origin="${esc(p.originBaseId)}" title="Verknüpfte Karte öffnen">Öffnen ↗</button>`
+        : p.originUrl
+        ? `<a class="comp-link-open" href="${esc(p.originUrl)}" target="_blank" rel="noopener noreferrer">Link ↗</a>`
+        : "";
+      return `<div class="comp-link-card">
+        ${thumbUrl && !isMini ? `<img class="comp-link-thumb" src="${esc(thumbUrl)}" alt="" loading="lazy" />` : ""}
+        <div class="comp-link-body">
+          ${hostLbl ? `<div class="comp-link-host mono">${esc(shortLabel(hostLbl, 24))}</div>` : ""}
+          <div class="comp-link-title">${esc(shortLabel(titleTxt, 90))}</div>
+          ${portalHtml}
+        </div>
+      </div>`;
+    }
     if (p.kind === "heading") return `<h3 class="comp-h">${esc(p.text || "")}</h3>`;
     if (p.kind === "caption") return `<p class="comp-cap">${esc(p.text || "")}</p>`;
     if (p.kind === "quote") {
-      return `<blockquote class="comp-quote">„${esc(p.text || "")}“${p.originAuthor ? `<div class="fe-pane-quote-meta">— ${esc(p.originAuthor)}</div>` : ""}</blockquote>`;
+      const authorMeta = p.originAuthor
+        ? p.originBaseId && !isMini
+          ? `<div class="fe-pane-quote-meta"><button type="button" class="comp-quote-link" data-ip-open-origin="${esc(p.originBaseId)}" title="Zur Original-Karte springen">— ${esc(p.originAuthor)} ↗</button></div>`
+          : p.originUrl && !isMini
+          ? `<div class="fe-pane-quote-meta"><a class="comp-quote-link" href="${esc(p.originUrl)}" target="_blank" rel="noopener noreferrer">— ${esc(p.originAuthor)} ↗</a></div>`
+          : `<div class="fe-pane-quote-meta">— ${esc(p.originAuthor)}</div>`
+        : "";
+      return `<blockquote class="comp-quote">„${esc(p.text || "")}“${authorMeta}</blockquote>`;
     }
     return `<p class="comp-txt">${esc(p.text || "")}</p>`;
   }
@@ -19458,8 +19593,13 @@
               <textarea class="fe-pane-ta ip-pane-ta" data-ip-ta="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" placeholder="Zitat — oder Feed-Karte hier reinziehen…">${esc(p.text || "")}</textarea>
               ${p.originAuthor ? `<div class="fe-pane-quote-meta">— ${esc(p.originAuthor)}</div>` : ""}
             </div>`;
+          } else if (p.kind === "link") {
+            innerHtml = `<div class="fe-pane-link-edit">
+              <textarea class="fe-pane-ta ip-pane-ta" data-ip-ta="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" placeholder="Titel oder Referenz-Text…">${esc(p.text || p.originTitle || "")}</textarea>
+              <input type="url" class="ip-link-url-inp" data-ip-link-url="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" value="${esc(p.originUrl || "")}" placeholder="https://… oder Karte reinziehen" aria-label="Link-URL" />
+            </div>`;
           } else {
-            const ph = p.kind === "heading" ? "Überschrift…" : p.kind === "caption" ? "Unterschrift…" : "Tippen, Bild oder Karte reinziehen…";
+            const ph = p.kind === "heading" ? "Überschrift…" : p.kind === "caption" ? "Unterschrift…" : "Tippen, Bild, Link oder Karte reinziehen…";
             innerHtml = `<textarea class="fe-pane-ta ip-pane-ta" data-ip-ta="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" placeholder="${esc(ph)}">${esc(p.text || "")}</textarea>`;
           }
         } else {
@@ -19491,7 +19631,7 @@
     let outerRailsHtml = "";
     let stylePopHtml = "";
     if (isEditing && activeLeaf) {
-      const kinds = [["heading", "Titel"], ["text", "Text"], ["image", "Bild"], ["audio", "Audio"], ["caption", "Cap"]];
+      const kinds = [["heading", "Titel"], ["text", "Text"], ["image", "Bild"], ["quote", "Zitat"], ["link", "Link"], ["audio", "Audio"]];
       const kindBtns = kinds
         .map(([k, lbl]) => `<button type="button" class="ip-mb-btn ${activeLeaf.kind === k ? "is-on" : ""}" data-ip-kind="${k}" data-ip-card="${esc(t.baseId)}">${lbl}</button>`)
         .join("");
@@ -19528,6 +19668,37 @@
         if (dl) dl.innerHTML = allKnownChannels().map((ch) => `<option value="${esc(ch)}"></option>`).join("");
         stylePopHtml = `
           <div class="ip-style-pop">
+            <div class="ip-sp-section-lbl mono">ZELLE</div>
+            <div class="ip-sp-row">
+              ${
+                !isMediaPane
+                  ? `<span class="ip-sp-lbl">Größe</span>
+                     <div class="ip-mb-group">
+                       <button type="button" class="ip-mb-btn" data-ip-scale="-1" data-ip-card="${esc(t.baseId)}" title="Eine harmonische Stufe kleiner">A−</button>
+                       <button type="button" class="ip-mb-btn mono ${activeStep !== 0 ? "is-on" : ""}" data-ip-scale="0" data-ip-card="${esc(t.baseId)}" title="Auf Standardgröße zurücksetzen">${stepLbl}</button>
+                       <button type="button" class="ip-mb-btn" data-ip-scale="1" data-ip-card="${esc(t.baseId)}" title="Eine harmonische Stufe größer">A+</button>
+                     </div>`
+                  : activeLeaf.kind === "image"
+                  ? `<span class="ip-sp-lbl">Bild</span>
+                     <button type="button" class="ip-mb-btn" data-ip-fit="${esc(t.baseId)}">${activeLeaf.fit === "contain" ? "Ganz" : "Füllen"}</button>`
+                  : `<span class="ip-sp-lbl">Zelle</span>`
+              }
+              <span class="ip-mb-sep"></span>
+              <div class="ip-mb-group">
+                <button type="button" class="ip-mb-btn ${activeLeaf.align === "left" ? "is-on" : ""}" data-ip-align="left" data-ip-card="${esc(t.baseId)}" title="Links">⇤</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.align === "center" ? "is-on" : ""}" data-ip-align="center" data-ip-card="${esc(t.baseId)}" title="Mitte">⇔</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.align === "right" ? "is-on" : ""}" data-ip-align="right" data-ip-card="${esc(t.baseId)}" title="Rechts">⇥</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "top" ? "is-on" : ""}" data-ip-valign="top" data-ip-card="${esc(t.baseId)}" title="Oben">⤒</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "center" ? "is-on" : ""}" data-ip-valign="center" data-ip-card="${esc(t.baseId)}" title="Mitte">⇕</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "bottom" ? "is-on" : ""}" data-ip-valign="bottom" data-ip-card="${esc(t.baseId)}" title="Unten">⤓</button>
+              </div>
+            </div>
+            <div class="ip-sp-row">
+              <span class="ip-sp-lbl">Ton</span>
+              <div class="ip-mb-group" style="gap:4px;">${tints}</div>
+              <button type="button" class="ip-mb-btn ${activeLeaf.kind === "caption" ? "is-on" : ""}" style="margin-left:auto;" data-ip-kind="caption" data-ip-card="${esc(t.baseId)}" title="Als leise Bild-/Text-Unterschrift setzen">Cap</button>
+            </div>
+            <div class="ip-sp-section-lbl mono is-card-sec">KARTE · AUCH AUF RÜCKSEITE ↻</div>
             <div class="ip-sp-row">
               <span class="ip-sp-lbl">Schrift</span>
               <div class="ip-mb-group">
@@ -19567,30 +19738,6 @@
                 : ""
             }
             <div class="ip-sp-row">
-              ${
-                !isMediaPane
-                  ? `<span class="ip-sp-lbl">Größe</span>
-                     <div class="ip-mb-group">
-                       <button type="button" class="ip-mb-btn" data-ip-scale="-1" data-ip-card="${esc(t.baseId)}" title="Eine harmonische Stufe kleiner">A−</button>
-                       <button type="button" class="ip-mb-btn mono ${activeStep !== 0 ? "is-on" : ""}" data-ip-scale="0" data-ip-card="${esc(t.baseId)}" title="Auf Standardgröße zurücksetzen">${stepLbl}</button>
-                       <button type="button" class="ip-mb-btn" data-ip-scale="1" data-ip-card="${esc(t.baseId)}" title="Eine harmonische Stufe größer">A+</button>
-                     </div>`
-                  : activeLeaf.kind === "image"
-                  ? `<span class="ip-sp-lbl">Bild</span>
-                     <button type="button" class="ip-mb-btn" data-ip-fit="${esc(t.baseId)}">${activeLeaf.fit === "contain" ? "Ganz" : "Füllen"}</button>`
-                  : `<span class="ip-sp-lbl">Zelle</span>`
-              }
-              <span class="ip-mb-sep"></span>
-              <div class="ip-mb-group">
-                <button type="button" class="ip-mb-btn ${activeLeaf.align === "left" ? "is-on" : ""}" data-ip-align="left" data-ip-card="${esc(t.baseId)}" title="Links">⇤</button>
-                <button type="button" class="ip-mb-btn ${activeLeaf.align === "center" ? "is-on" : ""}" data-ip-align="center" data-ip-card="${esc(t.baseId)}" title="Mitte">⇔</button>
-                <button type="button" class="ip-mb-btn ${activeLeaf.align === "right" ? "is-on" : ""}" data-ip-align="right" data-ip-card="${esc(t.baseId)}" title="Rechts">⇥</button>
-                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "top" ? "is-on" : ""}" data-ip-valign="top" data-ip-card="${esc(t.baseId)}" title="Oben">⤒</button>
-                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "center" ? "is-on" : ""}" data-ip-valign="center" data-ip-card="${esc(t.baseId)}" title="Mitte">⇕</button>
-                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "bottom" ? "is-on" : ""}" data-ip-valign="bottom" data-ip-card="${esc(t.baseId)}" title="Unten">⤓</button>
-              </div>
-            </div>
-            <div class="ip-sp-row">
               <span class="ip-sp-lbl">Kreis</span>
               <div class="ip-mb-group">
                 <button type="button" class="ip-mb-btn ${cardVis === "local" ? "is-on" : ""}" data-ip-vis="local" data-ip-card="${esc(t.baseId)}" title="Nur lokal für dich">Privat</button>
@@ -19603,11 +19750,7 @@
                   ? `<input type="text" class="ip-chan-inp" data-ip-channel="${esc(t.baseId)}" list="ip-channel-list" value="${esc(cardChan)}" placeholder="${cardVis === "e2ee" ? "Alle Freunde" : "Kanal / Rolle…"}" aria-label="Kanal oder Rolle" />`
                   : ""
               }
-            </div>
-            <div class="ip-sp-row">
-              <span class="ip-sp-lbl">Ton</span>
-              <div class="ip-mb-group" style="gap:4px;">${tints}</div>
-              <button type="button" class="ip-mb-btn is-del" style="margin-left:auto;" data-ip-del-card="${esc(t.baseId)}" title="Ganze Kachel vom Tisch entfernen">Kachel löschen</button>
+              <button type="button" class="ip-mb-btn is-del" style="margin-left:auto;" data-ip-del-card="${esc(t.baseId)}" title="Ganze Kachel vom Tisch entfernen">Löschen</button>
             </div>
           </div>`;
       }
@@ -20093,31 +20236,123 @@
     return null;
   }
 
+  function extractCardMediaAndRef(srcCard) {
+    if (!srcCard) return { kind: "quote", text: "", imageUrl: null, blobCid: null, audio: null, originUrl: "", author: "", title: "" };
+    let imageUrl = null;
+    let blobCid = null;
+    let audio = null;
+    let bspTextParts = [];
+
+    // 1. Inspect BSP leaves first (fixes dropping a user's own image/audio BSP tile onto another tile!)
+    if (srcCard.layout && srcCard.layout.root) {
+      const leaves = bspCollectLeaves(srcCard.layout.root);
+      for (const lf of leaves) {
+        if (!imageUrl && !blobCid && lf.kind === "image" && (lf.imageUrl || lf.blobCid)) {
+          imageUrl = lf.imageUrl || null;
+          blobCid = lf.blobCid || null;
+        }
+        if (!audio && lf.kind === "audio" && (lf.blobCid || lf.audioLabel)) {
+          audio = { blobCid: lf.blobCid || null, audioLabel: lf.audioLabel || "Audio", durationSec: lf.durationSec || 30, peaks: lf.peaks || null };
+        }
+        if ((lf.kind === "heading" || lf.kind === "text" || lf.kind === "quote") && (lf.text || "").trim()) {
+          bspTextParts.push(lf.text.trim());
+        }
+      }
+    }
+
+    // 2. Inspect standard blocks & mediaImages
+    const vis = detectTileDefaultVisual(srcCard);
+    if (!imageUrl && !blobCid && vis && vis.kind === "image" && vis.blk && (vis.blk.imageUrl || vis.blk.blobCid)) {
+      imageUrl = vis.blk.imageUrl || null;
+      blobCid = vis.blk.blobCid || null;
+    }
+    if (!imageUrl && Array.isArray(srcCard.mediaImages) && srcCard.mediaImages[0]) {
+      imageUrl = srcCard.mediaImages[0];
+    }
+    if (!audio && Array.isArray(srcCard.blocks)) {
+      const ab = srcCard.blocks.find((b) => b && b.type === "audio");
+      if (ab) audio = { blobCid: ab.blobCid || null, audioLabel: ab.label || srcCard.title || "Audio", durationSec: ab.durationSec || 30, peaks: ab.peaks || null };
+    }
+
+    const rawTitle = String(srcCard.title || "").trim();
+    const isPlaceholderTitle = !rawTitle || /^kachel$/i.test(rawTitle) || /^kachel-komposition$/i.test(rawTitle);
+    const cleanTitle = !isPlaceholderTitle ? rawTitle : bspTextParts[0] || "";
+    const rawBody = String(srcCard.body || "").trim();
+    const cleanBody = !/^kachel-komposition$/i.test(rawBody) ? rawBody : bspTextParts.join(" · ");
+    const originUrl =
+      srcCard.archiveUrl ||
+      (typeof srcCard.meta === "string" && /^https?:\/\//i.test(srcCard.meta) ? srcCard.meta : "") ||
+      (Array.isArray(srcCard.outgoingLinks) && srcCard.outgoingLinks[0] && srcCard.outgoingLinks[0].url) ||
+      "";
+    const author = cleanCardSourceName(srcCard.author || srcCard.cluster || "");
+    const hasImage = !!(imageUrl || blobCid);
+    const isImagePrimary =
+      hasImage &&
+      (isPlaceholderTitle ||
+        (srcCard.layout && srcCard.layout.root && bspTextParts.length === 0) ||
+        (!srcCard.isRssItem && !srcCard.isWebDistilled && srcCard.format === "image" && cleanBody.length < 40));
+    const isAudioPrimary = !!audio && (!cleanTitle || srcCard.format === "audio");
+    return {
+      kind: isImagePrimary ? "image" : isAudioPrimary ? "audio" : "quote",
+      hasImage,
+      imageUrl,
+      blobCid,
+      audio,
+      cleanTitle,
+      cleanBody,
+      originUrl,
+      author,
+      title: cleanTitle || author || "Referenz",
+    };
+  }
+
   function embedFeedCardIntoBspPane(targetCardId, targetPaneId, feedCardId) {
     const targetCard = DATA.cards.find((c) => c.id === targetCardId);
     const srcCard = DATA.cards.find((c) => c.id === feedCardId);
     if (!targetCard || !targetCard.layout || !targetCard.layout.root || !srcCard) return;
     const leaf = bspFindLeaf(targetCard.layout.root, targetPaneId);
     if (!leaf) return;
-    const vis = detectTileDefaultVisual(srcCard);
-    if (leaf.kind === "image" && vis.kind === "image" && vis.blk && (vis.blk.imageUrl || vis.blk.blobCid)) {
-      leaf.imageUrl = vis.blk.imageUrl || null;
-      leaf.blobCid = vis.blk.blobCid || null;
-      leaf.text = srcCard.title || "";
-      leaf.originBaseId = srcCard.id;
-      leaf.originAuthor = srcCard.author || srcCard.cluster || "";
-      leaf.originTitle = srcCard.title || "";
-      leaf.originCid = srcCard.cid || "";
-    } else {
-      leaf.kind = "quote";
-      leaf.text = shortLabel(srcCard.title || srcCard.body || "", 150);
-      leaf.originBaseId = srcCard.id;
-      leaf.originAuthor = cleanCardSourceName(srcCard.author || srcCard.cluster || "");
-      leaf.originTitle = srcCard.title || "";
-      leaf.originCid = srcCard.cid || "";
+    const info = extractCardMediaAndRef(srcCard);
+
+    // Always store rich provenance so user can flip ANY embedded cell between Bild <-> Zitat <-> Link in 1 click!
+    leaf.originBaseId = srcCard.id;
+    leaf.originAuthor = info.author;
+    leaf.originTitle = info.cleanTitle || info.title;
+    leaf.originCid = srcCard.cid || "";
+    leaf.originUrl = info.originUrl || "";
+    if (info.imageUrl) leaf.originImageUrl = info.imageUrl;
+    if (info.blobCid) leaf.originBlobCid = info.blobCid;
+
+    if ((leaf.kind === "image" && info.hasImage) || (info.kind === "image" && info.hasImage)) {
+      leaf.kind = "image";
+      leaf.imageUrl = info.imageUrl || null;
+      leaf.blobCid = info.blobCid || null;
+      leaf.fit = leaf.fit || "cover";
+      leaf.text = info.cleanTitle || "";
+      syncBspCardSummary(targetCard, true);
+      toast(info.cleanTitle ? `Bild aus „${shortLabel(info.cleanTitle, 24)}“ eingebettet` : "Bild direkt in Zelle eingebettet");
+      return;
     }
+    if ((leaf.kind === "audio" && info.audio) || (info.kind === "audio" && info.audio)) {
+      leaf.kind = "audio";
+      leaf.blobCid = info.audio.blobCid;
+      leaf.audioLabel = info.audio.audioLabel;
+      leaf.durationSec = info.audio.durationSec;
+      leaf.peaks = info.audio.peaks;
+      syncBspCardSummary(targetCard, true);
+      toast(`Audio „${shortLabel(info.audio.audioLabel, 24)}“ in Zelle eingebettet`);
+      return;
+    }
+    if (leaf.kind === "link") {
+      leaf.text = shortLabel(info.cleanTitle || info.cleanBody || info.originUrl || "Referenz", 110);
+      syncBspCardSummary(targetCard, true);
+      toast(`Link-Referenz „${shortLabel(leaf.text, 24)}“ eingebettet`);
+      return;
+    }
+    leaf.kind = "quote";
+    leaf.text = shortLabel(info.cleanTitle || info.cleanBody || info.originUrl || "Referenz", 150);
     syncBspCardSummary(targetCard, true);
-    toast(`„${shortLabel(srcCard.title, 26)}“ in Zelle eingebettet`);
+    toast(`„${shortLabel(leaf.text, 26)}“ als Referenz eingebettet`);
   }
 
   // ---- In-Place BSP Seam Drag (stepped 1/8 .. 7/8 right on the 2D table) ----
@@ -20431,6 +20666,13 @@
         leaf.kind = kindBtn.dataset.ipKind;
         if (leaf.kind === "heading") leaf.valign = "center";
         else if (leaf.kind === "caption") leaf.valign = "bottom";
+        else if (leaf.kind === "image" && !leaf.imageUrl && !leaf.blobCid && (leaf.originImageUrl || leaf.originBlobCid)) {
+          leaf.imageUrl = leaf.originImageUrl || null;
+          leaf.blobCid = leaf.originBlobCid || null;
+          leaf.fit = leaf.fit || "cover";
+        } else if ((leaf.kind === "quote" || leaf.kind === "link") && !(leaf.text || "").trim() && leaf.originTitle) {
+          leaf.text = leaf.originTitle;
+        }
         syncBspCardSummary(card, true);
         renderGrid();
         setTimeout(() => {
@@ -20496,7 +20738,7 @@
       return true;
     }
 
-    if (e.target.closest("[data-ip-channel]")) return true;
+    if (e.target.closest("[data-ip-channel], [data-ip-link-url]")) return true;
 
     const visBtn = e.target.closest("[data-ip-vis]");
     if (visBtn) {
@@ -20640,6 +20882,15 @@
       syncBspCardSummary(card, false);
       return;
     }
+    const linkInp = e.target.closest("[data-ip-link-url]");
+    if (linkInp) {
+      const card = DATA.cards.find((c) => c.id === linkInp.dataset.ipCard);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, linkInp.dataset.ipLinkUrl);
+      if (!leaf) return;
+      leaf.originUrl = linkInp.value.trim();
+      syncBspCardSummary(card, false);
+      return;
+    }
     const ta = e.target.closest("[data-ip-ta]");
     if (!ta) return;
     const card = DATA.cards.find((c) => c.id === ta.dataset.ipCard);
@@ -20649,23 +20900,75 @@
     syncBspCardSummary(card, false);
   });
   $("#grid-tiles")?.addEventListener("dragover", (e) => {
-    const paneEl = e.target.closest(".ip-pane[data-ip-pane]");
-    if (!paneEl) return;
+    const target = e.target.closest(".ip-pane[data-ip-pane], [data-empty-slot-add]");
+    if (!target) return;
     e.preventDefault();
-    $$("#grid-tiles .ip-pane.is-drop-over").forEach((el) => { if (el !== paneEl) el.classList.remove("is-drop-over"); });
-    paneEl.classList.add("is-drop-over");
+    $$("#grid-tiles .is-drop-over").forEach((el) => { if (el !== target) el.classList.remove("is-drop-over"); });
+    target.classList.add("is-drop-over");
   });
   $("#grid-tiles")?.addEventListener("dragleave", (e) => {
-    const paneEl = e.target.closest(".ip-pane[data-ip-pane]");
-    if (paneEl) paneEl.classList.remove("is-drop-over");
+    const target = e.target.closest(".ip-pane[data-ip-pane], [data-empty-slot-add]");
+    if (target) target.classList.remove("is-drop-over");
   });
   $("#grid-tiles")?.addEventListener("drop", async (e) => {
-    const paneEl = e.target.closest(".ip-pane[data-ip-pane]");
-    if (!paneEl) return;
+    const emptyBtn = e.target.closest("[data-empty-slot-add]");
+    let paneEl = e.target.closest(".ip-pane[data-ip-pane]");
+    if (!paneEl && !emptyBtn) return;
     e.preventDefault();
-    paneEl.classList.remove("is-drop-over");
+    $$("#grid-tiles .is-drop-over").forEach((el) => el.classList.remove("is-drop-over"));
+
+    let cardId = paneEl ? paneEl.dataset.ipCard : null;
+    let paneId = paneEl ? paneEl.dataset.ipPane : null;
+
+    // Dropping a file, browser image, or URL directly onto an empty '+' slot spawns a fresh BSP card right there!
+    if (!paneEl && emptyBtn) {
+      const [gxStr, gyStr] = String(emptyBtn.dataset.emptySlotAdd || "").split(",");
+      const gx = Number(gxStr);
+      const gy = Number(gyStr);
+      if (Number.isFinite(gx) && Number.isFinite(gy)) {
+        const created = spawnInPlaceTiledCard(gx, gy);
+        if (created && created.layout && created.layout.root) {
+          cardId = created.id;
+          const leaves = bspCollectLeaves(created.layout.root);
+          paneId = leaves[0] ? leaves[0].id : null;
+        }
+      }
+    }
+    if (!cardId || !paneId) return;
+
     const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (file) await attachFileToInPlacePane(paneEl.dataset.ipCard, paneEl.dataset.ipPane, file);
+    if (file) {
+      await attachFileToInPlacePane(cardId, paneId, file);
+      return;
+    }
+    // Handle dragged web images (<img src="...">) or dragged links (text/uri-list / text/plain)!
+    const htmlStr = (e.dataTransfer && e.dataTransfer.getData("text/html")) || "";
+    const uriStr = ((e.dataTransfer && (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain"))) || "").trim().split(/\r?\n/).find((l) => /^https?:\/\//i.test(l.trim())) || "";
+    const imgMatch = htmlStr.match(/<img[^>]+src=["']([^"']+)["']/i);
+    const imgUrl = (imgMatch && imgMatch[1]) || (/\.(png|jpe?g|webp|gif|avif)(\?|$)/i.test(uriStr) ? uriStr : "");
+    const card = DATA.cards.find((c) => c.id === cardId);
+    const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, paneId);
+    if (!leaf) return;
+    if (imgUrl && /^(https?:|data:image\/)/i.test(imgUrl)) {
+      leaf.kind = "image";
+      leaf.imageUrl = imgUrl;
+      leaf.blobCid = null;
+      leaf.fit = "cover";
+      if (uriStr && /^https?:\/\//i.test(uriStr)) leaf.originUrl = uriStr;
+      syncBspCardSummary(card, true);
+      renderGrid();
+      toast("Bild direkt in Zelle gelegt");
+    } else if (uriStr) {
+      let host = uriStr;
+      try { host = new URL(uriStr).hostname.replace(/^www\./, ""); } catch {}
+      leaf.kind = "link";
+      leaf.originUrl = uriStr;
+      leaf.originAuthor = host;
+      leaf.text = leaf.text && !/^kachel$/i.test(leaf.text) ? leaf.text : host;
+      syncBspCardSummary(card, true);
+      renderGrid();
+      toast(`Link-Referenz (${host}) in Zelle gelegt`);
+    }
   });
   $("#ip-pane-img-inp")?.addEventListener("change", async (e) => {
     const file = e.target.files && e.target.files[0];
@@ -20771,6 +21074,13 @@
             <button type="button" class="seg-btn ${curGap === 28 ? "active" : ""}" data-table-gap="28" title="Großzügiger Galerie-Abstand (28 px)">28</button>
           </div>
         </div>
+        <div class="shelf-dial-row">
+          <span class="mono sm muted">Snap</span>
+          <div class="seg-switch" role="group" aria-label="Karten-Einrasten &amp; Spur-Swipe">
+            <button type="button" class="seg-btn ${state.snapEnabled ? "active" : ""}" data-table-snap="on" title="Rastet snappy auf Spur-Linien &amp; Nachbarkarten ein">An</button>
+            <button type="button" class="seg-btn ${!state.snapEnabled ? "active" : ""}" data-table-snap="off" title="Freies Gleiten ohne Einrasten (Insel-Stapel bleiben weiter swipebar)">Frei</button>
+          </div>
+        </div>
       </div>`;
 
     host.innerHTML = `
@@ -20822,6 +21132,14 @@
       setTableGap(Number(gapBtn.dataset.tableGap));
       renderShelfPopover();
       renderGrid(null, { animateLabyrinth: true });
+      return;
+    }
+    const snapBtn = e.target.closest("[data-table-snap]");
+    if (snapBtn) {
+      state.snapEnabled = snapBtn.dataset.tableSnap !== "off";
+      try { localStorage.setItem("feed_snap_enabled_v1", state.snapEnabled ? "1" : "0"); } catch {}
+      renderShelfPopover();
+      toast(state.snapEnabled ? "Snap an — Swipes folgen Spur-Linien & Karten" : "Snap frei — freies Gleiten auf dem Tisch");
       return;
     }
     const algoBtn = e.target.closest("[data-shelf-pin-algo]");
