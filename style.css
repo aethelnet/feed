@@ -9602,3 +9602,323 @@ body:not(.mode-foto) .tile.ed-text-book:not(.is-bsp-tile):not(.is-unfolded) .t-t
   margin-top: auto;
   margin-bottom: 4px;
 }
+
+/* ==================== v33: 2D KOMPASS-TORUS EDGE MARKERS & INTERACTIVE CARD BACK-FACE ==================== */
+.compass-edge-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  transition: opacity 0.22s ease;
+}
+body.mode-foto .compass-edge-labels,
+body[data-dilation="-2"] .compass-edge-labels,
+body[data-floor-depth="1"] .compass-edge-labels,
+body[data-floor-depth="2"] .compass-edge-labels,
+body[data-floor-depth="3"] .compass-edge-labels {
+  opacity: 0;
+}
+.cel-mark {
+  position: absolute;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  opacity: 0.44;
+  user-select: none;
+  white-space: nowrap;
+}
+.cel-mark.is-top {
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.cel-mark.is-bottom {
+  bottom: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.cel-mark.is-left {
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.cel-mark.is-right {
+  right: 54px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+@media (max-width: 720px) {
+  .cel-mark.is-left,
+  .cel-mark.is-right {
+    display: none;
+  }
+}
+
+/* Idle hover flip + move pair on own BSP tiles */
+.ip-idle-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  gap: 3px;
+  z-index: 6;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+.tile.is-bsp-tile:hover .ip-idle-actions,
+.tile.is-bsp-tile:focus-within .ip-idle-actions {
+  opacity: 1;
+}
+.ip-idle-actions .ip-idle-move {
+  position: static;
+  opacity: 1;
+}
+.ip-idle-flip {
+  appearance: none;
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  width: 24px;
+  height: 22px;
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.ip-idle-flip:hover {
+  color: var(--text);
+  border-color: var(--text);
+}
+.t-act.t-flip-btn {
+  padding-left: 6px;
+  padding-right: 6px;
+  font-size: 12px;
+}
+
+/* Flipped Archival Index-Card Back-Face (direct on-canvas stationery — 0px Swiss craft!) */
+.tile.is-flipped {
+  background: color-mix(in srgb, var(--surface) 88%, var(--bg) 12%) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--text) !important;
+  box-shadow: 0 8px 26px rgba(17, 17, 20, 0.10) !important;
+  z-index: 42;
+  display: flex !important;
+  flex-direction: column !important;
+  padding: 0 !important;
+  overflow: hidden;
+  cursor: default !important;
+}
+.cb-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  padding: 11px 12px 9px;
+  gap: 7px;
+  min-height: 0;
+  box-sizing: border-box;
+  font-family: var(--sans);
+}
+.tile.is-flipped .fe-pane-tint {
+  border-radius: 0;
+  width: 16px;
+  height: 16px;
+}
+.cb-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  flex-shrink: 0;
+}
+.cb-head-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.cb-kicker {
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+.cb-compass {
+  font-size: 10.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cb-flip-back {
+  appearance: none;
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  width: 24px;
+  height: 22px;
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.cb-flip-back:hover {
+  border-color: var(--text);
+}
+.cb-title-mini {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+.cb-dials {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 1px;
+}
+.cb-row,
+.cb-bsp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.cb-row.is-src {
+  padding-bottom: 5px;
+  border-bottom: 1px dashed color-mix(in srgb, var(--border) 75%, transparent);
+}
+.cb-lbl {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.cb-row.is-src .cb-lbl {
+  color: var(--text);
+  font-weight: 500;
+}
+.cb-seg {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.cb-btn {
+  appearance: none;
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-right: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 0;
+  padding: 2px 6px;
+  min-width: 22px;
+  height: 21px;
+  font-size: 10.5px;
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.cb-btn:last-child {
+  border-right: none;
+}
+.cb-btn:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.cb-btn.is-pos,
+.cb-btn.is-on {
+  color: var(--text);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--text) 11%, transparent);
+}
+.cb-btn.is-neg {
+  color: var(--danger, #a94442);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--danger, #a94442) 10%, transparent);
+}
+.cb-btn.is-zero {
+  color: var(--text);
+}
+.cb-chan-inp {
+  flex: 1;
+  min-width: 0;
+  height: 22px;
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 0;
+}
+.cb-actions {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+.cb-act {
+  appearance: none;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  padding: 3px 7px;
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cb-act:hover,
+.cb-act.is-on {
+  border-color: var(--text);
+  font-weight: 600;
+}
+.cb-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  font-size: 10px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.cb-link {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 10.5px;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.cb-link.is-del {
+  color: var(--danger, #a94442);
+  text-decoration: none;
+}
+.cb-link.is-del:hover {
+  text-decoration: underline;
+}

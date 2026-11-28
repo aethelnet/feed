@@ -905,6 +905,9 @@
     linkRepairsByCard: loadLinkRepairsLocal(), // Self-healing outgoing link mirrors & warm stewardship entries!
     repairFormLinkId: null, // Active inline link-repair form inside unfolded Reader!
     unfoldedCard: null, // In-board Labyrinth unfolded card: { baseId, uid, card }
+    flippedCardId: null, // In-place flipped card back-face (max 1 card at a time, live canvas stays visible!)
+    flippedAnchorCoords: null, // { baseId, gx, gy } keeps flipped card pinned under cursor during live tuning
+    flippedDirty: false, // True when live tuning happened on back-face so unflip smoothly settles layout
     pulseTargetPassage: null, // { baseId, passage } temporarily pulsed when jumping via Art-Photo / Word-Link!
     boardDragRef: null, // Live cross-card drag payload when dragging a card or selected word onto unfolded Forge!
     modalSelection: null, // Active text selection inside active Reader: { text, blockIndex, cardId }
@@ -2470,6 +2473,20 @@
       }
     }
 
+    // Hold currently flipped card rock-steady at its anchor (gx, gy) while user tunes weights on its back-face!
+    if (state.flippedCardId && state.flippedAnchorCoords && state.flippedAnchorCoords.baseId === state.flippedCardId) {
+      const flCard = ordered.find((c) => c.id === state.flippedCardId);
+      if (flCard && !assignedCoords.has(flCard.id)) {
+        const { sx, sy } = cardGridSpan(flCard);
+        const fx = Number(state.flippedAnchorCoords.gx);
+        const fy = Number(state.flippedAnchorCoords.gy);
+        if (Number.isFinite(fx) && Number.isFinite(fy) && canReserveRect(fx, fy, sx, sy)) {
+          markRectUsed(fx, fy, sx, sy);
+          assignedCoords.set(flCard.id, { gx: fx, gy: fy, spanX: sx, spanY: sy, neighbors: null, manual: false });
+        }
+      }
+    }
+
     const openedGapCoords = [];
     if (!isWeitwinkel) {
       if (!used.has("0,0")) {
@@ -2484,21 +2501,89 @@
         }
       }
     }
-    const spiralPool = spiralCoords(ordered.length * 2 + used.size + 24);
     const toothGapCoords = [...openedGapCoords];
 
-    let spIdx = 0;
+    // 2D Kompass-Torus Placement:
+    //   X-Axis: ← Gegenblick (-x, contrasting / open-world / low match) ↔ Vertiefung (+x, recipe / pin / affinity match)
+    //   Y-Axis: ↑ Aktuell (-y, live RSS / recent practice) ↔ ↓ Archiv (+y, timeless essays / archive / high-substance)
+    const unplacedCards = ordered.filter((c) => !assignedCoords.has(c.id));
+    const compassMetricX = (c) =>
+      Number((c._eval && c._eval.score) || 0) +
+      Number((c._eval && c._eval.ramMatchCount) || 0) * 0.65 +
+      Number(c._aff || 0) * 0.45 -
+      (c._eval && c._eval.isHorizonGuest ? 1.4 : 0);
+    const compassMetricY = (c) => {
+      const mins = typeof c.minutesAgo === "number" ? c.minutesAgo : 240;
+      let y = 0;
+      if (c.isArchiveHarvest) y += 1.25;
+      else if (mins <= 30) y -= 1.05;
+      else if (mins <= 180) y -= 0.62;
+      else if (mins <= 480) y -= 0.12;
+      else if (mins <= 1440) y += 0.48;
+      else y += 0.95;
+      if (c.isRssItem) y -= 0.32;
+      if (c.format === "paper" || c.format === "book") y += 0.38;
+      const tier = Number((c._eval && c._eval.substance && c._eval.substance.tier) || 1);
+      if (tier >= 4 && !c.isRssItem) y += 0.28;
+      return y;
+    };
+
+    const xSorted = [...unplacedCards].sort((a, b) => compassMetricX(a) - compassMetricX(b));
+    const ySorted = [...unplacedCards].sort((a, b) => compassMetricY(a) - compassMetricY(b));
+    const xRankMap = new Map(xSorted.map((c, i) => [c.id, xSorted.length > 1 ? (i / (xSorted.length - 1)) * 2 - 1 : 0]));
+    const yRankMap = new Map(ySorted.map((c, i) => [c.id, ySorted.length > 1 ? (i / (ySorted.length - 1)) * 2 - 1 : 0]));
+    const compassRad = Math.max(2, Math.min(5, Math.ceil(Math.sqrt(Math.max(4, unplacedCards.length)) * 0.62)));
+
+    const findNearestFreeCompassSlot = (prefGx, prefGy, sx, sy) => {
+      if (canReserveRect(prefGx, prefGy, sx, sy)) return { gx: prefGx, gy: prefGy };
+      for (let r = 1; r <= 18; r++) {
+        let best = null;
+        let bestDist = Infinity;
+        for (let dx = -r; dx <= r; dx++) {
+          for (let dy = -r; dy <= r; dy++) {
+            if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+            const gx = prefGx + dx;
+            const gy = prefGy + dy;
+            if (!canReserveRect(gx, gy, sx, sy)) continue;
+            // Slight bias to preserve the same semantic quadrant & stay compact around (0, 0)
+            const d = Math.hypot(dx, dy) + Math.hypot(gx, gy) * 0.08;
+            if (d < bestDist) {
+              bestDist = d;
+              best = { gx, gy };
+            }
+          }
+        }
+        if (best) return best;
+      }
+      return { gx: prefGx + 19, gy: prefGy };
+    };
+
     for (const base of ordered) {
       if (assignedCoords.has(base.id)) continue;
       const { sx, sy } = cardGridSpan(base);
-      while (spIdx < spiralPool.length && !canReserveRect(spiralPool[spIdx].gx, spiralPool[spIdx].gy, sx, sy)) spIdx++;
-      const c = spiralPool[spIdx++] || { gx: ordered.length, gy: 0 };
+      const nx = xRankMap.get(base.id) ?? 0;
+      const ny = yRankMap.get(base.id) ?? 0;
+      const prefGx = Math.round(nx * compassRad);
+      const prefGy = Math.round(ny * compassRad);
+      const c = findNearestFreeCompassSlot(prefGx, prefGy, sx, sy);
       markRectUsed(c.gx, c.gy, sx, sy);
       assignedCoords.set(base.id, { gx: c.gx, gy: c.gy, spanX: sx, spanY: sy, neighbors: null, manual: false });
     }
 
     const cardTiles = ordered.map((base) => {
       const slot = assignedCoords.get(base.id);
+      const compassX = slot.gx >= 1 ? "Vertiefung →" : slot.gx <= -1 ? "← Gegenblick" : "Mitte";
+      const compassY = slot.gy <= -1 ? "↑ Aktuell" : slot.gy >= 1 ? "↓ Archiv" : "Mitte";
+      const compassParts = [];
+      if (slot.gx >= 1) compassParts.push("Rechts · Vertiefung");
+      else if (slot.gx <= -1) compassParts.push("Links · Gegenblick");
+      if (slot.gy <= -1) compassParts.push("Oben · Aktuell");
+      else if (slot.gy >= 1) compassParts.push("Unten · Archiv");
+      const compassSummary = slot.manual
+        ? `Fester Anker (${slot.gx}, ${slot.gy})`
+        : compassParts.length
+        ? compassParts.join(" · ")
+        : "Zentrum · Ausgewogen";
       return {
         uid: `surf::${base.id}`,
         cid: base.cid || makeCid(base.id + base.title),
@@ -2506,6 +2591,9 @@
         gy: slot.gy,
         spanX: slot.spanX || 1,
         spanY: slot.spanY || 1,
+        compassX,
+        compassY,
+        compassSummary,
         spatialNeighbors: slot.neighbors,
         isManualPlaced: slot.manual,
         cluster: base.cluster || base.pool,
@@ -4088,6 +4176,279 @@
     }
     renderGrid();
     if (state.drawerOpen) renderRecipeDrawer();
+  }
+
+  // ==================== INTERACTIVE CARD BACK-FACE (LIVE ON-CANVAS TARGETING & BSP WORKBENCH) ====================
+  function getSpaceTagWeight(sp, tag) {
+    if (!sp || !tag) return 0;
+    const low = String(tag).toLowerCase();
+    for (const g of sp.tagGroups || []) {
+      for (const [k, v] of Object.entries(g.tags || {})) {
+        if (k === tag || k.toLowerCase() === low) return Number(v || 0);
+      }
+    }
+    const ad = sp.mode === "adaptive" && state.adaptiveDelta[sp.id];
+    if (ad && Object.prototype.hasOwnProperty.call(ad, tag)) return Number(ad[tag] || 0);
+    return 0;
+  }
+
+  function setSpaceTagWeight(sp, tag, targetWeight) {
+    if (!sp || !tag) return;
+    const w = round2(clamp(Number(targetWeight || 0), -1.5, 2.0));
+    const low = String(tag).toLowerCase();
+    let found = false;
+    for (const g of sp.tagGroups || []) {
+      g.tags ||= {};
+      for (const k of Object.keys(g.tags)) {
+        if (k === tag || k.toLowerCase() === low) {
+          if (Math.abs(w) < 0.05) delete g.tags[k];
+          else g.tags[k] = w;
+          found = true;
+        }
+      }
+    }
+    if (!found && Math.abs(w) >= 0.05) {
+      if (!Array.isArray(sp.tagGroups) || !sp.tagGroups.length) sp.tagGroups = [{ name: "Fokus", tags: {} }];
+      sp.tagGroups[0].tags ||= {};
+      sp.tagGroups[0].tags[tag] = w;
+    }
+    if (state.adaptiveDelta[sp.id]) {
+      for (const k of Object.keys(state.adaptiveDelta[sp.id])) {
+        if (k === tag || k.toLowerCase() === low) delete state.adaptiveDelta[sp.id][k];
+      }
+    }
+    state.flippedDirty = true;
+    persistSpacesLocal();
+    if (state.drawerOpen) renderRecipeDrawer();
+    renderGrid(null, { animateLabyrinth: true });
+    toast(w > 0 ? `#${tag} verstärkt (Vertiefung →)` : w < 0 ? `#${tag} gedämpft (← leiser)` : `#${tag} neutral`);
+  }
+
+  function getSpaceCuratorWeight(sp, author) {
+    const key = normalizeCuratorKey(author);
+    if (!key || !sp || !sp.curators) return 0;
+    if (Object.prototype.hasOwnProperty.call(sp.curators, key)) return Number(sp.curators[key] || 0);
+    const low = key.toLowerCase();
+    for (const [k, v] of Object.entries(sp.curators)) {
+      if (k.toLowerCase() === low) return Number(v || 0);
+    }
+    return 0;
+  }
+
+  function setSpaceCuratorWeight(sp, author, targetWeight) {
+    const key = normalizeCuratorKey(author);
+    if (!key || !sp) return;
+    const w = round2(clamp(Number(targetWeight || 0), -1.5, 2.0));
+    sp.curators ||= {};
+    const low = key.toLowerCase();
+    for (const k of Object.keys(sp.curators)) {
+      if (k.toLowerCase() === low) delete sp.curators[k];
+    }
+    if (Math.abs(w) >= 0.05) sp.curators[key] = w;
+    state.flippedDirty = true;
+    persistSpacesLocal();
+    if (state.drawerOpen) renderRecipeDrawer();
+    renderGrid(null, { animateLabyrinth: true });
+    toast(w > 0 ? `Quelle „${key}“ verstärkt (Vertiefung →)` : w < 0 ? `Quelle „${key}“ gedämpft` : `Quelle „${key}“ neutral`);
+  }
+
+  function flipCardOnTable(baseId, forceOpen = null) {
+    const shouldClose = forceOpen === false || (!baseId) || (forceOpen === null && state.flippedCardId === baseId);
+    if (shouldClose) {
+      if (!state.flippedCardId) return;
+      const wasDirty = !!state.flippedDirty;
+      state.flippedCardId = null;
+      state.flippedAnchorCoords = null;
+      state.flippedDirty = false;
+      renderGrid(null, { animateLabyrinth: wasDirty });
+      return;
+    }
+    if (state.editingTileId) exitInPlaceEdit();
+    if (state.unfoldedCard) closeUnfoldedCard(false);
+    const tile = state.currentTiles.find((x) => x.baseId === baseId);
+    state.flippedCardId = baseId;
+    state.flippedDirty = false;
+    state.flippedAnchorCoords = tile ? { baseId, gx: tile.gx, gy: tile.gy } : null;
+    renderGrid();
+    if (tile && Math.hypot(tile.wx - state.target.x, tile.wy - state.target.y) > cellW() * 0.65) {
+      state.target.x = tile.wx;
+      state.target.y = tile.wy;
+      state.vel.x = 0;
+      state.vel.y = 0;
+      state.snappySnapUntil = Date.now() + 260;
+    }
+  }
+
+  function renderFeedCardBackHtml(t, sp) {
+    const pinned = isTilePinned(t, sp);
+    const spacesContainingCount = state.spaces.filter((s) => Array.isArray(s.curatedCardIds) && s.curatedCardIds.includes(t.baseId)).length;
+    const srcRaw = t.author || t.cluster || "Quelle";
+    const srcKey = normalizeCuratorKey(srcRaw);
+    const srcLbl = shortLabel(cleanCardSourceName(srcRaw), 22);
+    const srcW = getSpaceCuratorWeight(sp, srcKey);
+    const rawTags = Array.isArray(t.tags) ? t.tags : [];
+    const filteredTags = rawTags.filter((tg) => {
+      const k = String(tg || "").toLowerCase();
+      return k && !["rss", "web", "feed", "news"].includes(k);
+    });
+    const backTags = (filteredTags.length ? filteredTags : rawTags.length ? rawTags : t.cluster ? [t.cluster] : []).slice(0, 3);
+    const tagRowsHtml = backTags
+      .map((tg) => {
+        const w = getSpaceTagWeight(sp, tg);
+        return `
+          <div class="cb-row">
+            <span class="cb-lbl" title="#${esc(tg)} im Raum „${esc(sp.name)}“ direkt gewichten">#${esc(shortLabel(tg, 20))}</span>
+            <div class="cb-seg" role="group" aria-label="#${esc(tg)} gewichten">
+              <button type="button" class="cb-btn ${w <= -0.25 ? "is-neg" : ""}" data-back-tag="${esc(tg)}" data-back-val="-1.0" title="Weniger #${esc(tg)}">−</button>
+              <button type="button" class="cb-btn ${Math.abs(w) < 0.25 ? "is-zero" : ""}" data-back-tag="${esc(tg)}" data-back-val="0" title="Neutral">0</button>
+              <button type="button" class="cb-btn ${w >= 0.25 ? "is-pos" : ""}" data-back-tag="${esc(tg)}" data-back-val="1.2" title="Mehr #${esc(tg)} (Vertiefung →)">+</button>
+            </div>
+          </div>`;
+      })
+      .join("");
+    const extUrl = t.archiveUrl || (typeof t.meta === "string" && /^https?:\/\//i.test(t.meta) ? t.meta : "");
+    const scoreTxt = Number.isFinite(t.score) ? `${t.score >= 0 ? "+" : ""}${Number(t.score).toFixed(1)}` : "";
+    const cidShort = String(t.cid || makeCid(t.baseId || t.title || "")).replace(/^blake3:/i, "").slice(0, 8);
+    return `
+      <div class="cb-wrap">
+        <div class="cb-head">
+          <div class="cb-head-meta">
+            <span class="cb-kicker">RÜCKSEITE</span>
+            <span class="cb-compass">${esc(t.compassSummary || "Kompass · Mitte")}</span>
+          </div>
+          <button type="button" class="cb-flip-back" data-flip-card="${esc(t.baseId)}" title="Vorderseite (R / Esc)">↻</button>
+        </div>
+        <div class="cb-title-mini">${esc(shortLabel(t.title || "", 58))}</div>
+        <div class="cb-dials">
+          ${
+            srcKey
+              ? `<div class="cb-row is-src">
+                   <span class="cb-lbl" title="Quelle / Autor: ${esc(srcRaw)}">Quelle · ${esc(srcLbl)}</span>
+                   <div class="cb-seg" role="group" aria-label="Quelle ${esc(srcLbl)} gewichten">
+                     <button type="button" class="cb-btn ${srcW <= -0.25 ? "is-neg" : ""}" data-back-src="${esc(srcKey)}" data-back-val="-1.2" title="Quelle leiser stellen">−</button>
+                     <button type="button" class="cb-btn ${Math.abs(srcW) < 0.25 ? "is-zero" : ""}" data-back-src="${esc(srcKey)}" data-back-val="0" title="Neutral">0</button>
+                     <button type="button" class="cb-btn ${srcW >= 0.25 ? "is-pos" : ""}" data-back-src="${esc(srcKey)}" data-back-val="1.2" title="Quelle verstärken (Vertiefung →)">+</button>
+                   </div>
+                 </div>`
+              : ""
+          }
+          ${tagRowsHtml}
+        </div>
+        <div class="cb-actions">
+          <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}">${pinned ? "Gepinnt" : "Pinnen"}</button>
+          <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(t.uid)}">${spacesContainingCount ? `Raum (${spacesContainingCount})` : "+ Raum"}</button>
+          <button type="button" class="cb-act" data-back-remix="${esc(t.baseId)}" title="Als eigene bearbeitbare 2-Zellen-Kachel auf den Tisch legen">⑂ Remix</button>
+        </div>
+        <div class="cb-foot">
+          <span class="mono">${esc(cidShort)}${scoreTxt ? ` · ${esc(scoreTxt)}` : ""}</span>
+          ${
+            extUrl
+              ? `<a class="cb-link" href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>`
+              : `<button type="button" class="cb-link" data-open-uid="${esc(t.uid)}">Dokument ↗</button>`
+          }
+        </div>
+      </div>`;
+  }
+
+  function renderBspCardBackHtml(t, sp, base, layout, st, sx, sy, cardAr, pinned) {
+    const fontKey = ["modern", "editorial", "mono"].includes(st.font) ? st.font : "modern";
+    const typoKey = BSP_TYPO_MODES[layout.typo] ? layout.typo : "standard";
+    const gapPx = Number(layout.gap ?? 6);
+    const rulesKey = ["none", "fine", "strong"].includes(layout.rules) ? layout.rules : "fine";
+    const cardVis = ["local", "e2ee", "anon", "public"].includes(base.visibility) ? base.visibility : "local";
+    const cardChan = String(base.channel || "");
+    const dl = $("#ip-channel-list");
+    if (dl) dl.innerHTML = allKnownChannels().map((ch) => `<option value="${esc(ch)}"></option>`).join("");
+    const paperTones = [
+      { bg: "", ink: "", lbl: "Standard" },
+      { bg: "#fbf9f5", ink: "#1b1a17", lbl: "Warm" },
+      { bg: "#f2f3f0", ink: "#191c1a", lbl: "Stein" },
+      { bg: "#17171a", ink: "#f2f1ec", lbl: "Dunkel" },
+    ];
+    const toneBtns = paperTones
+      .map((tt) => {
+        const isOn = String(st.bg || "").toLowerCase() === tt.bg.toLowerCase();
+        return `<button type="button" class="fe-pane-tint ${isOn ? "is-on" : ""}" data-back-card-bg="${esc(tt.bg)}" data-back-card-ink="${esc(tt.ink)}" data-ip-card="${esc(t.baseId)}" style="background:${tt.bg || "var(--surface)"};" title="${esc(tt.lbl)}"></button>`;
+      })
+      .join("");
+    return `
+      <div class="cb-wrap is-bsp-back">
+        <div class="cb-head">
+          <div class="cb-head-meta">
+            <span class="cb-kicker">RÜCKSEITE · KACHEL</span>
+            <span class="cb-compass">${sx}×${sy}${sx === 1 && sy === 1 ? ` · ${esc(cardAr)}` : ""}</span>
+          </div>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <button type="button" class="cb-act" data-ip-artifact="${esc(t.baseId)}" title="Als Artifact drucken oder teilen">↗</button>
+            <button type="button" class="cb-flip-back" data-flip-card="${esc(t.baseId)}" title="Vorderseite (R / Esc)">↻</button>
+          </div>
+        </div>
+        <div class="cb-dials">
+          <div class="cb-bsp-row">
+            <span class="cb-lbl">Schrift</span>
+            <div class="cb-seg">
+              <button type="button" class="cb-btn ${fontKey === "modern" ? "is-on" : ""}" data-ip-font="modern" data-ip-card="${esc(t.baseId)}">Grotesk</button>
+              <button type="button" class="cb-btn ${fontKey === "editorial" ? "is-on" : ""}" data-ip-font="editorial" data-ip-card="${esc(t.baseId)}">Serif</button>
+              <button type="button" class="cb-btn ${fontKey === "mono" ? "is-on" : ""}" data-ip-font="mono" data-ip-card="${esc(t.baseId)}">Mono</button>
+            </div>
+          </div>
+          <div class="cb-bsp-row">
+            <span class="cb-lbl">Satz</span>
+            <div class="cb-seg">
+              <button type="button" class="cb-btn ${typoKey === "quiet" ? "is-on" : ""}" data-ip-typo="quiet" data-ip-card="${esc(t.baseId)}">Leise</button>
+              <button type="button" class="cb-btn ${typoKey === "standard" ? "is-on" : ""}" data-ip-typo="standard" data-ip-card="${esc(t.baseId)}">Normal</button>
+              <button type="button" class="cb-btn ${typoKey === "poster" ? "is-on" : ""}" data-ip-typo="poster" data-ip-card="${esc(t.baseId)}">Plakat</button>
+            </div>
+          </div>
+          <div class="cb-bsp-row">
+            <span class="cb-lbl">Fuge · Linie</span>
+            <div class="cb-seg">
+              ${[0, 6, 12].map((g) => `<button type="button" class="cb-btn mono ${gapPx === g ? "is-on" : ""}" data-ip-gap="${g}" data-ip-card="${esc(t.baseId)}">${g}</button>`).join("")}
+              <button type="button" class="cb-btn ${rulesKey === "none" ? "is-on" : ""}" data-ip-rules="none" data-ip-card="${esc(t.baseId)}">Ohne</button>
+              <button type="button" class="cb-btn ${rulesKey === "fine" ? "is-on" : ""}" data-ip-rules="fine" data-ip-card="${esc(t.baseId)}">Fein</button>
+              <button type="button" class="cb-btn ${rulesKey === "strong" ? "is-on" : ""}" data-ip-rules="strong" data-ip-card="${esc(t.baseId)}">Stark</button>
+            </div>
+          </div>
+          ${
+            sx === 1 && sy === 1
+              ? `<div class="cb-bsp-row">
+                   <span class="cb-lbl">Format</span>
+                   <div class="cb-seg">
+                     ${["1:1", "4:3", "16:9", "3:4", "9:16"].map((ar) => `<button type="button" class="cb-btn mono ${cardAr === ar ? "is-on" : ""}" data-ip-ar="${ar}" data-ip-card="${esc(t.baseId)}">${ar}</button>`).join("")}
+                   </div>
+                 </div>`
+              : ""
+          }
+          <div class="cb-bsp-row">
+            <span class="cb-lbl">Kreis</span>
+            <div class="cb-seg">
+              <button type="button" class="cb-btn ${cardVis === "local" ? "is-on" : ""}" data-ip-vis="local" data-ip-card="${esc(t.baseId)}">Privat</button>
+              <button type="button" class="cb-btn ${cardVis === "e2ee" ? "is-on" : ""}" data-ip-vis="e2ee" data-ip-card="${esc(t.baseId)}">Freunde</button>
+              <button type="button" class="cb-btn ${cardVis === "anon" ? "is-on" : ""}" data-ip-vis="anon" data-ip-card="${esc(t.baseId)}">Anonym</button>
+              <button type="button" class="cb-btn ${cardVis === "public" ? "is-on" : ""}" data-ip-vis="public" data-ip-card="${esc(t.baseId)}">Offen</button>
+            </div>
+          </div>
+          ${
+            cardVis !== "local"
+              ? `<div class="cb-bsp-row">
+                   <span class="cb-lbl">Kanal</span>
+                   <input type="text" class="ip-chan-inp cb-chan-inp" data-ip-channel="${esc(t.baseId)}" list="ip-channel-list" value="${esc(cardChan)}" placeholder="${cardVis === "e2ee" ? "Alle Freunde" : "Kanal / Rolle…"}" aria-label="Kanal oder Rolle" />
+                 </div>`
+              : ""
+          }
+          <div class="cb-bsp-row">
+            <span class="cb-lbl">Papier</span>
+            <div style="display:flex;gap:5px;align-items:center;">${toneBtns}</div>
+          </div>
+        </div>
+        <div class="cb-foot">
+          <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}" title="Als 2.2× Blueprint-Anker festpinnen">${pinned ? "Gepinnt · 2.2×" : "Pinnen · 2.2×"}</button>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button type="button" class="cb-link is-del" data-ip-del-card="${esc(t.baseId)}">Löschen</button>
+            <button type="button" class="cb-link" data-flip-card="${esc(t.baseId)}">Vorderseite ↻</button>
+          </div>
+        </div>
+      </div>`;
   }
 
   function round2(n) {
@@ -9455,6 +9816,13 @@
           t.isStackCard && t.stackSpread !== "deck" && t.stackOrderNum
             ? `<span class="stack-idx-badge mono">${String(t.stackOrderNum).padStart(2, "0")}</span>`
             : "";
+        const isCardFlipped = state.flippedCardId === t.baseId;
+        if (isCardFlipped) {
+          return `
+          <article class="${cls} is-flipped${arCls}${deckStackCls}${t.isParted ? " is-parted" : ""}" style="${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}"${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
+            ${renderFeedCardBackHtml(t, sp)}
+          </article>`;
+        }
         return `
         <article class="${cls}${mediaCls}${arCls}${edCls}${deckStackCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}"${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
           ${stackIdxBadge}
@@ -9474,6 +9842,7 @@
               <div class="t-vtags">${quietTagsHtml}</div>
               <div class="t-actions">
                 ${t.isInterstitial ? `<button type="button" class="t-act is-absorb" data-absorb-uid="${esc(t.uid)}" title="Direkt als Zelle in deine Fokus-Karte einbauen (Platz wird geteilt)">↑ Auf Karte</button>` : ""}
+                <button type="button" class="t-act t-flip-btn" data-flip-card="${esc(t.baseId)}" title="Karte wenden — Quelle &amp; Themen direkt auf der Rückseite feintunen (Taste R)">↻</button>
                 <button type="button" class="t-act ${pinned ? "pinned" : ""}" data-pin-uid="${esc(t.uid)}" title="Anpinnen: fester Anker &amp; Blueprint">${pinned ? "Gepinnt" : "Pinnen"}</button>
                 <button type="button" class="t-act ${spacesContainingCount ? "collected" : ""}" data-space-pick-uid="${esc(t.uid)}" title="In einen Raum oder eine Sammlung legen">${spacesContainingCount ? `Raum (${spacesContainingCount})` : "+ Raum"}</button>
                 ${t.isAnchorTile ? `<button type="button" class="t-act dive" data-exit-anchor="1" title="Wieder rauszoomen">↑ Raus</button>` : ""}
@@ -9574,6 +9943,7 @@
     }
 
     document.body.dataset.floorDepth = state.floorZ < 0 ? String(Math.min(3, Math.abs(state.floorZ))) : "0";
+    document.body.dataset.dilation = String(state.dilationLevel || 0);
     renderTrailSvg();
     highlightKioskActiveTile();
     renderStackControlBar(allTiles);
@@ -10345,6 +10715,46 @@
       }
     }
     if (!next) {
+      // Seamless 4-direction Torus Horizon Wrap on the main 2D table (0..+2 dilation):
+      // Swiping past right (Vertiefung) wraps calmly into a counter-perspective on the left (Gegenblick),
+      // and top (Aktuell) <-> bottom (Archiv) wraps seamlessly in a continuous Torus loop!
+      if (state.floorZ === 0 && state.dilationLevel >= 0 && state.currentTiles.length >= 3) {
+        let wrapTile = null;
+        let bestWrap = Infinity;
+        for (const t of state.currentTiles) {
+          if (t.isToothGap || t.isClearing) continue;
+          if (cur && t.uid === cur.uid) continue;
+          const dx = t.wx - cx;
+          const dy = t.wy - cy;
+          const along = dx * ux + dy * uy; // Most negative = farthest on the opposite edge!
+          const perp = Math.abs(dx * uy - dy * ux);
+          if (along >= -Math.min(cw, ch) * 0.45) continue;
+          const wScore = along + perp * 1.15;
+          if (wScore < bestWrap) {
+            bestWrap = wScore;
+            wrapTile = t;
+          }
+        }
+        if (wrapTile) {
+          state.target.x = wrapTile.wx;
+          state.target.y = wrapTile.wy;
+          state.vel.x = 0;
+          state.vel.y = 0;
+          state.pendingSnap = false;
+          state.snappySnapUntil = Date.now() + 280;
+          const horizMsg =
+            Math.abs(ux) >= Math.abs(uy)
+              ? ux > 0
+                ? "Horizont → Gegenblick (andere Perspektive)"
+                : "Horizont → Vertiefung"
+              : uy > 0
+              ? "Horizont → Aktuell & Praxis"
+              : "Horizont → Archiv & Grundsatz";
+          toast(horizMsg);
+          updateHudNow();
+          return wrapTile;
+        }
+      }
       if (cur) {
         state.target.x = cur.wx;
         state.target.y = cur.wy;
@@ -11880,6 +12290,49 @@
       }
       return;
     }
+    const flipBtn = e.target.closest("[data-flip-card]");
+    if (flipBtn) {
+      e.stopPropagation();
+      flipCardOnTable(flipBtn.dataset.flipCard);
+      return;
+    }
+    const backTagBtn = e.target.closest("[data-back-tag]");
+    if (backTagBtn) {
+      e.stopPropagation();
+      setSpaceTagWeight(activeSpace(), backTagBtn.dataset.backTag, Number(backTagBtn.dataset.backVal || 0));
+      return;
+    }
+    const backSrcBtn = e.target.closest("[data-back-src]");
+    if (backSrcBtn) {
+      e.stopPropagation();
+      setSpaceCuratorWeight(activeSpace(), backSrcBtn.dataset.backSrc, Number(backSrcBtn.dataset.backVal || 0));
+      return;
+    }
+    const backRemixBtn = e.target.closest("[data-back-remix]");
+    if (backRemixBtn) {
+      e.stopPropagation();
+      const orig = DATA.cards.find((c) => c.id === backRemixBtn.dataset.backRemix);
+      if (orig) {
+        flipCardOnTable(null, false);
+        remixCardOntoTable(orig);
+      }
+      return;
+    }
+    const backCardBgBtn = e.target.closest("[data-back-card-bg]");
+    if (backCardBgBtn) {
+      e.stopPropagation();
+      const card = DATA.cards.find((c) => c.id === backCardBgBtn.dataset.ipCard);
+      if (card) {
+        card.cardStyle = {
+          ...normalizeCardStyle(card.cardStyle),
+          bg: backCardBgBtn.dataset.backCardBg || "",
+          ink: backCardBgBtn.dataset.backCardInk || "",
+        };
+        syncBspCardSummary(card, true);
+        renderGrid();
+      }
+      return;
+    }
     if (handleInPlaceGridClick(e)) return;
     const tgOpen = e.target.closest("[data-tg-open]");
     if (tgOpen) {
@@ -12268,8 +12721,8 @@
     }
 
     // Whole-card click unfolds the Card Reader (unless clicking a control or dragging/selecting)!
-    if (!e.target.closest("button, a, input, textarea, select, label, [data-drag-tile], .inline-forge-body, .tg-composer")) {
-      const cardTileEl = e.target.closest(".tile:not(.is-clearing-tile):not(.is-tooth-gap)[data-uid]");
+    if (!e.target.closest("button, a, input, textarea, select, label, [data-drag-tile], .inline-forge-body, .tg-composer, .tile.is-flipped")) {
+      const cardTileEl = e.target.closest(".tile:not(.is-clearing-tile):not(.is-tooth-gap):not(.is-flipped)[data-uid]");
       if (cardTileEl) {
         const sel = window.getSelection ? window.getSelection() : null;
         if (sel && !sel.isCollapsed && sel.toString().trim().length > 2) return;
@@ -15688,6 +16141,10 @@
       toggleInPlaceFocusZoom(false);
       return;
     }
+    if (e.key === "Escape" && state.flippedCardId) {
+      flipCardOnTable(null, false);
+      return;
+    }
     if (e.key === "Escape" && state.editingTileId) {
       exitInPlaceEdit();
       return;
@@ -15742,6 +16199,16 @@
     if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && state.editingTileId) {
       e.preventDefault();
       toggleInPlaceFocusZoom();
+      return;
+    }
+    if (e.key.toLowerCase() === "r" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && !state.editingTileId) {
+      e.preventDefault();
+      if (state.flippedCardId) {
+        flipCardOnTable(null, false);
+      } else {
+        const cur = nearestDiveableTile(state.cam.x, state.cam.y) || nearestTileToWorld(state.cam.x, state.cam.y);
+        if (cur && cur.baseId && !cur.isToothGap && !cur.isClearing) flipCardOnTable(cur.baseId, true);
+      }
       return;
     }
     if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
@@ -18656,6 +19123,7 @@
           </div>
           <span class="ip-mb-sep"></span>
           <button type="button" class="ip-mb-btn ${state.inPlaceStyleOpen ? "is-on" : ""}" data-ip-toggle-style="${esc(t.baseId)}" title="Ausrichtung, Fuge &amp; Ton">⋯</button>
+          <button type="button" class="ip-mb-btn" data-flip-card="${esc(t.baseId)}" title="Rückseite der Kachel — Schrift, Format, Kreis &amp; Papier (Taste R)">↻</button>
           <button type="button" class="ip-mb-btn" data-ip-artifact="${esc(t.baseId)}" title="Als Artifact rahmen, als Druck-PNG laden oder teilen (Shift+E)">↗</button>
           <button type="button" class="ip-mb-btn ${state.inPlaceFocusZoom ? "is-on" : ""}" data-ip-zoom="${esc(t.baseId)}" title="Kamera weich auf diese Kachel ranzoomen (Taste F)">⊡</button>
           <button type="button" class="ip-mb-btn is-done" data-ip-done="${esc(t.baseId)}" title="Fertig (Esc)">✓</button>
@@ -18771,7 +19239,10 @@
     }
 
     const idleHoverActions = !isEditing
-      ? `<button type="button" class="ip-idle-move" data-ip-move-card="${esc(t.baseId)}" title="Kasten frei verschieben">⋮⋮</button>`
+      ? `<div class="ip-idle-actions">
+           <button type="button" class="ip-idle-flip" data-flip-card="${esc(t.baseId)}" title="Kachel wenden — Rückseite (Schrift, Format, Kreis)">↻</button>
+           <button type="button" class="ip-idle-move" data-ip-move-card="${esc(t.baseId)}" title="Kasten frei verschieben">⋮⋮</button>
+         </div>`
       : "";
 
     const bgVar = st.bg ? `--fe-bg:${esc(st.bg)};` : "";
@@ -18794,6 +19265,12 @@
       t.isStackCard && t.stackSpread !== "deck" && t.stackOrderNum
         ? `<span class="stack-idx-badge mono">${String(t.stackOrderNum).padStart(2, "0")}</span>`
         : "";
+    if (state.flippedCardId === t.baseId) {
+      return `
+        <article class="tile is-bsp-tile is-user-card is-flipped${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${stackCls}${fontCls}" style="${bgVar}${inkVar}${accVar}${stackZ}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}"${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
+          ${renderBspCardBackHtml(t, sp, base, layout, st, sx, sy, cardAr, pinned)}
+        </article>`;
+    }
     return `
       <article class="tile is-bsp-tile is-user-card${forkInfo ? " is-remix-tile" : ""} typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}${stackCls}${fontCls}" style="${bgVar}${inkVar}${accVar}${stackZ}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}"${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
         ${stackIdxBadge}
@@ -19724,6 +20201,10 @@
     }
 
     const tileEl = e.target.closest("[data-ip-tile]");
+    if (tileEl && tileEl.classList.contains("is-flipped")) {
+      if (e.target.closest("[data-pin-uid]")) return false;
+      return true;
+    }
     if (tileEl && !e.target.closest("button")) {
       if (state.editingTileId !== tileEl.dataset.ipTile) {
         enterInPlaceEdit(tileEl.dataset.ipTile);
