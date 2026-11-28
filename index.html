@@ -787,6 +787,39 @@
     </div>
   </div>
 
+  <!-- Quiet Studio Artifact Sheet (HiDPI Print PNG, Clipboard Copy & Serverless #artifact= Share Link) -->
+  <div id="artifact-overlay" class="artifact-overlay hidden" role="dialog" aria-modal="true" aria-label="Artifact — Vorschau &amp; Export">
+    <div class="artifact-shell">
+      <div class="artifact-head">
+        <span class="artifact-meta mono" id="art-meta">Artifact · 1×1</span>
+        <button type="button" class="art-btn" id="btn-art-close" title="Schließen (Esc)">×</button>
+      </div>
+      <div class="artifact-stage-wrap">
+        <canvas id="art-preview-canvas" class="art-preview-canvas"></canvas>
+      </div>
+      <div class="artifact-note mono hidden" id="art-note"></div>
+      <div class="artifact-bar" id="art-controls">
+        <div class="art-group" id="art-frame-switch" role="group" aria-label="Rahmen">
+          <button type="button" class="art-btn active" data-art-frame="matte">Passepartout</button>
+          <button type="button" class="art-btn" data-art-frame="bleed">Randlos</button>
+        </div>
+        <span class="art-sep"></span>
+        <div class="art-group" id="art-tone-switch" role="group" aria-label="Papier">
+          <button type="button" class="art-btn active" data-art-tone="warm">Warm</button>
+          <button type="button" class="art-btn" data-art-tone="paper">Weiß</button>
+          <button type="button" class="art-btn" data-art-tone="night">Nacht</button>
+        </div>
+        <span class="art-sep"></span>
+        <div class="art-group art-outputs">
+          <button type="button" class="art-btn is-primary hidden" id="btn-art-import" title="Dieses geteilte Artifact direkt auf deinen 2D-Tisch legen">Auf meinen Tisch legen</button>
+          <button type="button" class="art-btn is-primary" id="btn-art-download" title="Als hochauflösendes Druck-PNG speichern">PNG laden</button>
+          <button type="button" class="art-btn" id="btn-art-copy-png" title="PNG direkt in die Zwischenablage kopieren (Strg+V)">Kopieren</button>
+          <button type="button" class="art-btn" id="btn-art-share-link" title="Teilbaren #artifact= Link kopieren">Link teilen</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
   <script src="data.js"></script>

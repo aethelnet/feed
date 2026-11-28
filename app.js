@@ -14122,6 +14122,10 @@
       closeQuickSearch();
       return;
     }
+    if (e.key === "Escape" && state.artifactSheet) {
+      closeArtifactSheet();
+      return;
+    }
     if (e.key === "Escape" && state.shelfOpen) {
       toggleShelfPopover(false);
       return;
@@ -14173,6 +14177,12 @@
     if (e.key.toLowerCase() === "n" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
       e.preventDefault();
       spawnInPlaceTiledCardNearCamera();
+      return;
+    }
+    if (e.shiftKey && e.key.toLowerCase() === "e" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.quickSearchOpen && state.editingTileId) {
+      e.preventDefault();
+      const c = DATA.cards.find((x) => x.id === state.editingTileId);
+      if (c) openArtifactSheet(c);
       return;
     }
     if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && state.editingTileId) {
@@ -17066,6 +17076,7 @@
           </div>
           <span class="ip-mb-sep"></span>
           <button type="button" class="ip-mb-btn ${state.inPlaceStyleOpen ? "is-on" : ""}" data-ip-toggle-style="${esc(t.baseId)}" title="Ausrichtung, Fuge &amp; Ton">⋯</button>
+          <button type="button" class="ip-mb-btn" data-ip-artifact="${esc(t.baseId)}" title="Als Artifact rahmen, als Druck-PNG laden oder teilen (Shift+E)">↗</button>
           <button type="button" class="ip-mb-btn ${state.inPlaceFocusZoom ? "is-on" : ""}" data-ip-zoom="${esc(t.baseId)}" title="Kamera weich auf diese Kachel ranzoomen (Taste F)">⊡</button>
           <button type="button" class="ip-mb-btn is-done" data-ip-done="${esc(t.baseId)}" title="Fertig (Esc)">✓</button>
         </div>`;
@@ -17256,7 +17267,7 @@
       meta: "Kachel · Lokal",
       source: "Kachel",
       color: sp.color || "#368470",
-      cardStyle: { ...BASE_CLEAN_STYLE, accent: sp.color || "#368470" },
+      cardStyle: { ...BASE_CLEAN_STYLE, font: "modern", accent: sp.color || "#368470" },
       isUserLocal: true,
       isForgeDoc: true,
       visibility: "local",
@@ -17629,7 +17640,13 @@
     }
     const badge = d.stageEl.querySelector(`[data-ip-badge="${CSS.escape(d.card.id)}"]`);
     if (badge) {
-      badge.textContent = snapped.label || `${formatSquareFrac(nextRatio)} · ${formatSquareFrac(1 - nextRatio)}`;
+      const nextLbl = snapped.label || `${formatSquareFrac(nextRatio)} · ${formatSquareFrac(1 - nextRatio)}`;
+      if (badge.textContent !== nextLbl) {
+        badge.classList.remove("is-detent");
+        void badge.offsetWidth;
+        badge.classList.add("is-detent");
+      }
+      badge.textContent = nextLbl;
       badge.classList.remove("hidden");
       const bx = isV ? (d.rect.x + d.rect.w * nextRatio) * 100 : (d.rect.x + d.rect.w * 0.5) * 100;
       const by = isV ? (d.rect.y + d.rect.h * 0.5) * 100 : (d.rect.y + d.rect.h * nextRatio) * 100;
@@ -17759,6 +17776,13 @@
   }
 
   function handleInPlaceGridClick(e) {
+    const artBtn = e.target.closest("[data-ip-artifact]");
+    if (artBtn) {
+      const card = DATA.cards.find((c) => c.id === artBtn.dataset.ipArtifact);
+      if (card) openArtifactSheet(card);
+      return true;
+    }
+
     const doneBtn = e.target.closest("[data-ip-done]");
     if (doneBtn) { exitInPlaceEdit(); return true; }
 
@@ -18130,8 +18154,502 @@
     }
   });
 
+  // ==================== V22: QUIET STUDIO ARTIFACT PAYOFF (HiDPI PRINT PNG + CLIPBOARD + #artifact= SHARE) ====================
+  const ART_TONES = {
+    warm: { bg: "#f6f4ef", stageBg: "#fcfbf9", ink: "#191c1a", muted: "#6c716d", border: "#dcd6ca" },
+    paper: { bg: "#ffffff", stageBg: "#ffffff", ink: "#111111", muted: "#666666", border: "#d8d8d8" },
+    night: { bg: "#111312", stageBg: "#161918", ink: "#efede8", muted: "#8c918e", border: "#2c312f" },
+  };
+
+  function artLoadImage(url) {
+    return new Promise((resolve) => {
+      if (!url) { resolve(null); return; }
+      const img = new Image();
+      if (!url.startsWith("blob:") && !url.startsWith("data:")) img.crossOrigin = "anonymous";
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+  }
+
+  function artWrapLines(ctx, rawText, maxW) {
+    const out = [];
+    const paras = String(rawText || "").split(/\r?\n/);
+    for (const para of paras) {
+      if (!para.trim()) { out.push(""); continue; }
+      const words = para.split(/\s+/);
+      let line = "";
+      for (const word of words) {
+        const test = line ? `${line} ${word}` : word;
+        if (ctx.measureText(test).width <= maxW || !line) {
+          line = test;
+        } else {
+          out.push(line);
+          line = word;
+        }
+      }
+      if (line) out.push(line);
+    }
+    return out;
+  }
+
+  function artStripNodeForShare(node) {
+    if (!node) return null;
+    if (node.dir && node.a && node.b) {
+      return { id: node.id, dir: node.dir, ratio: feR6(node.ratio), a: artStripNodeForShare(node.a), b: artStripNodeForShare(node.b) };
+    }
+    const clean = { id: node.id, kind: node.kind || "text" };
+    if (node.text) clean.text = String(node.text).slice(0, 600);
+    if (node.align && node.align !== "left") clean.align = node.align;
+    if (node.valign && node.valign !== "top") clean.valign = node.valign;
+    if (node.fit && node.fit !== "cover") clean.fit = node.fit;
+    if (node.bg) clean.bg = node.bg;
+    if (node.ink) clean.ink = node.ink;
+    if (node.imageUrl && /^https?:\/\//i.test(node.imageUrl)) clean.imageUrl = node.imageUrl;
+    if (node.audioLabel) { clean.audioLabel = node.audioLabel; clean.durationSec = node.durationSec || 30; }
+    if (node.originAuthor) clean.originAuthor = node.originAuthor;
+    if (node.originTitle) clean.originTitle = node.originTitle;
+    if (node.originCid) clean.originCid = node.originCid;
+    return clean;
+  }
+
+  function encodeArtifactHash(card) {
+    if (!card || !card.layout || !card.layout.root) return "";
+    const payload = {
+      v: 1,
+      title: card.title || "Artifact",
+      cid: card.cid || makeCid(card.id || card.title || "art"),
+      spanX: Math.max(1, Number(card.layout.spanX || 1)),
+      spanY: Math.max(1, Number(card.layout.spanY || 1)),
+      gap: Number(card.layout.gap ?? 6),
+      font: (card.cardStyle && card.cardStyle.font) || "modern",
+      root: artStripNodeForShare(card.layout.root),
+    };
+    const json = JSON.stringify(payload);
+    const bytes = new TextEncoder().encode(json);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const b64 = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return `#artifact=${b64}`;
+  }
+
+  function decodeArtifactHash(hashStr) {
+    const raw = String(hashStr || "").replace(/^#artifact=/, "").trim();
+    if (!raw) return null;
+    const pad = raw.length % 4 === 0 ? "" : "=".repeat(4 - (raw.length % 4));
+    const bin = atob(raw.replace(/-/g, "+").replace(/_/g, "/") + pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const obj = JSON.parse(new TextDecoder().decode(bytes));
+    if (!obj || !obj.root) return null;
+    return {
+      id: `shared-art-${Date.now().toString(36)}`,
+      cid: obj.cid || makeCid(raw.slice(0, 32)),
+      title: obj.title || "Geteiltes Artifact",
+      cardStyle: { ...BASE_CLEAN_STYLE, font: obj.font || "modern" },
+      layout: {
+        version: 2,
+        spanX: clamp(Math.round(Number(obj.spanX || 1)), 1, 4),
+        spanY: clamp(Math.round(Number(obj.spanY || 1)), 1, 4),
+        gap: [0, 6, 12].includes(Number(obj.gap)) ? Number(obj.gap) : 6,
+        root: obj.root,
+      },
+    };
+  }
+
+  async function renderBspArtifactToCanvas(canvas, card, opts = {}) {
+    if (!canvas || !card || !card.layout || !card.layout.root) return null;
+    const frame = opts.frame === "bleed" ? "bleed" : "matte";
+    const toneKey = ART_TONES[opts.tone] ? opts.tone : "warm";
+    const palette = ART_TONES[toneKey];
+    const layout = card.layout;
+    const sx = Math.max(1, Number(layout.spanX || 1));
+    const sy = Math.max(1, Number(layout.spanY || 1));
+    const baseDims = tilePixelDims({ spanX: sx, spanY: sy });
+    const innerW = Number(opts.innerWidth || 1680);
+    const scale = innerW / baseDims.w;
+    const innerH = Math.round(baseDims.h * scale);
+
+    const isMatte = frame === "matte";
+    const padX = isMatte ? Math.round(innerW * 0.08) : 0;
+    const padTop = isMatte ? Math.round(innerW * 0.08) : 0;
+    const padBot = isMatte ? Math.round(innerW * 0.11) : 0;
+    const totalW = innerW + padX * 2;
+    const totalH = innerH + padTop + padBot;
+
+    canvas.width = totalW;
+    canvas.height = totalH;
+    const ctx = canvas.getContext("2d");
+    const fontFamily =
+      card.cardStyle && card.cardStyle.font === "editorial"
+        ? 'Georgia, "Times New Roman", serif'
+        : card.cardStyle && card.cardStyle.font === "mono"
+        ? 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace'
+        : '"Inter", "Helvetica Neue", Helvetica, Arial, sans-serif';
+    const monoFont = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace';
+    const gapPx = Number(layout.gap ?? 6) * scale;
+    const halfGap = gapPx / 2;
+    const strokeW = Math.max(1, Math.round(scale * 0.7));
+
+    // 1. Outer matte sheet + inner stage surface (when gap > 0 on matte, gaps breathe in matte paper tone!)
+    ctx.fillStyle = palette.bg;
+    ctx.fillRect(0, 0, totalW, totalH);
+    if (!isMatte || gapPx === 0) {
+      ctx.fillStyle = palette.stageBg;
+      ctx.fillRect(padX, padTop, innerW, innerH);
+    }
+
+    // 2. Collect BSP leaves + preload any images
+    const leaves = [];
+    bspCollectGeometry(layout.root, { x: 0, y: 0, w: 1, h: 1 }, leaves, []);
+    let hasLocalBlobs = false;
+    const loadedImgs = new Map();
+    await Promise.all(
+      leaves.map(async ({ leaf }) => {
+        if (leaf.blobCid) hasLocalBlobs = true;
+        if (leaf.kind === "image") {
+          const url = leaf.imageUrl || (leaf.blobCid ? state.blobUrls[leaf.blobCid] : null);
+          if (url) loadedImgs.set(leaf.id, await artLoadImage(url));
+        }
+      })
+    );
+
+    // 3. Render every BSP leaf crisply in exact geometric position
+    for (const { leaf: p, rect } of leaves) {
+      const px = padX + rect.x * innerW + (gapPx > 0 ? halfGap : 0);
+      const py = padTop + rect.y * innerH + (gapPx > 0 ? halfGap : 0);
+      const pw = Math.max(4, rect.w * innerW - (gapPx > 0 ? gapPx : 0));
+      const ph = Math.max(4, rect.h * innerH - (gapPx > 0 ? gapPx : 0));
+
+      const paneBg = p.bg || palette.stageBg;
+      const paneInk = p.ink || palette.ink;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(px, py, pw, ph);
+      ctx.clip();
+
+      if (p.bg || (isMatte && gapPx > 0)) {
+        ctx.fillStyle = paneBg;
+        ctx.fillRect(px, py, pw, ph);
+      }
+
+      if (p.kind === "image") {
+        const img = loadedImgs.get(p.id);
+        if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          const iw = img.naturalWidth;
+          const ih = img.naturalHeight;
+          const boxAr = pw / ph;
+          const imgAr = iw / ih;
+          if (p.fit === "contain") {
+            let dw = pw, dh = ph, dx = px, dy = py;
+            if (imgAr > boxAr) { dh = pw / imgAr; dy = py + (ph - dh) / 2; }
+            else { dw = ph * imgAr; dx = px + (pw - dw) / 2; }
+            ctx.drawImage(img, dx, dy, dw, dh);
+          } else {
+            let sx0 = 0, sy0 = 0, sw = iw, sh = ih;
+            if (imgAr > boxAr) { sw = ih * boxAr; sx0 = (iw - sw) / 2; }
+            else { sh = iw / boxAr; sy0 = (ih - sh) / 2; }
+            ctx.drawImage(img, sx0, sy0, sw, sh, px, py, pw, ph);
+          }
+        }
+      } else if (p.kind === "audio") {
+        const padIn = Math.round(Math.min(pw * 0.06, ph * 0.14, 24 * scale));
+        const peaks = Array.isArray(p.peaks) && p.peaks.length ? p.peaks : ENG.syntheticPeaks((card.id || "") + p.id, 32);
+        const barAreaW = pw - padIn * 2;
+        const barAreaH = Math.min(ph * 0.38, 42 * scale);
+        const barTop = py + (ph - barAreaH) / 2 - 8 * scale;
+        const step = barAreaW / peaks.length;
+        ctx.fillStyle = paneInk;
+        ctx.globalAlpha = 0.78;
+        peaks.forEach((v, i) => {
+          const bh = Math.max(3 * scale, Number(v || 0.2) * barAreaH);
+          ctx.fillRect(px + padIn + i * step, barTop + (barAreaH - bh) / 2, Math.max(1.5, step * 0.6), bh);
+        });
+        ctx.globalAlpha = 0.72;
+        ctx.font = `400 ${Math.round(10.5 * scale)}px ${monoFont}`;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillText(`${p.audioLabel || "Audio"} · ${ENG.fmtTime(p.durationSec || 30)}`, px + padIn, barTop + barAreaH + 10 * scale);
+      } else {
+        const textVal = String(p.text || "").trim();
+        if (textVal || (p.kind === "quote" && p.originAuthor)) {
+          const padV = Math.round(clamp(Math.min(pw * 0.026, ph * 0.15), 4 * scale, 18 * scale));
+          const padH = Math.round(clamp(pw * 0.032, 8 * scale, 22 * scale));
+          const quoteBarOff = p.kind === "quote" ? Math.round(11 * scale) : 0;
+          const availW = Math.max(20, pw - padH * 2 - quoteBarOff);
+
+          let fs = clamp(Math.min(pw * 0.042, ph * 0.15), 12 * scale, 16.5 * scale);
+          let fw = 400;
+          let lhMult = 1.46;
+          let fam = fontFamily;
+          let alpha = 1;
+          if (p.kind === "heading") {
+            fs = clamp(Math.min(pw * 0.066, ph * 0.42), 13 * scale, 44 * scale);
+            fw = 650;
+            lhMult = 1.08;
+          } else if (p.kind === "caption") {
+            fs = clamp(Math.min(pw * 0.038, ph * 0.17), 10 * scale, 12.2 * scale);
+            fw = 400;
+            lhMult = 1.38;
+            fam = monoFont;
+            alpha = 0.76;
+          } else if (p.kind === "quote") {
+            fs = clamp(Math.min(pw * 0.044, ph * 0.17), 12 * scale, 16 * scale);
+            fw = 400;
+            lhMult = 1.42;
+          }
+          fs = Math.round(fs);
+          const lh = Math.round(fs * lhMult);
+          ctx.font = `${p.kind === "quote" ? "italic " : ""}${fw} ${fs}px ${fam}`;
+          const displayTxt = p.kind === "quote" && textVal && !/^[„"]/.test(textVal) ? `„${textVal}“` : textVal;
+          const lines = artWrapLines(ctx, displayTxt, availW);
+          const hasCite = p.kind === "quote" && Boolean(p.originAuthor);
+          const citeH = hasCite ? Math.round(14 * scale) : 0;
+          const blockH = lines.length * lh + citeH;
+
+          let startY = py + padV;
+          if (p.valign === "center") startY = py + Math.max(padV, (ph - blockH) / 2);
+          else if (p.valign === "bottom") startY = py + Math.max(padV, ph - padV - blockH);
+
+          const align = p.align || "left";
+          const drawX =
+            align === "center"
+              ? px + padH + quoteBarOff + availW / 2
+              : align === "right"
+              ? px + pw - padH
+              : px + padH + quoteBarOff;
+
+          if (p.kind === "quote") {
+            ctx.fillStyle = paneInk;
+            ctx.globalAlpha = 0.35;
+            ctx.fillRect(px + padH, startY, Math.max(2, Math.round(2 * scale)), Math.min(ph - padV * 2, Math.max(lh, blockH)));
+          }
+
+          ctx.fillStyle = paneInk;
+          ctx.globalAlpha = alpha;
+          ctx.textAlign = align;
+          ctx.textBaseline = "top";
+          lines.forEach((ln, idx) => {
+            ctx.fillText(ln, drawX, startY + idx * lh);
+          });
+
+          if (hasCite) {
+            ctx.font = `400 ${Math.round(10 * scale)}px ${monoFont}`;
+            ctx.globalAlpha = 0.62;
+            ctx.fillText(`— ${p.originAuthor}`, drawX, startY + lines.length * lh + Math.round(4 * scale));
+          }
+        }
+      }
+
+      // Subtle hairline border on non-image panes (only if gap > 0 or multiple panes)
+      if (leaves.length > 1 && p.kind !== "image") {
+        ctx.globalAlpha = 0.55;
+        ctx.strokeStyle = palette.border;
+        ctx.lineWidth = strokeW;
+        ctx.strokeRect(px + strokeW / 2, py + strokeW / 2, pw - strokeW, ph - strokeW);
+      }
+      ctx.restore();
+    }
+
+    // 4. Crisp outer frame (only when gapless, avoiding double hairline!) + museum Colophon flush with pane edges
+    if (isMatte) {
+      const flushL = padX + (gapPx > 0 ? halfGap : 0);
+      const flushR = padX + innerW - (gapPx > 0 ? halfGap : 0);
+      if (gapPx === 0) {
+        ctx.strokeStyle = palette.border;
+        ctx.lineWidth = strokeW;
+        ctx.strokeRect(padX + strokeW / 2, padTop + strokeW / 2, innerW - strokeW, innerH - strokeW);
+      }
+      const provCnt = leaves.filter((x) => x.leaf.originAuthor || x.leaf.originBaseId).length;
+      const dateStr = new Date().toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+      const leftMeta = `${sx}×${sy} · ${dateStr}${provCnt ? ` · ${provCnt} ${provCnt === 1 ? "Quelle" : "Quellen"}` : ""}`;
+      const rightMeta = `${card.cid || makeCid(card.title || "art")} · feed`;
+      const metaY = padTop + innerH + Math.round(padBot * 0.46);
+      ctx.fillStyle = palette.muted;
+      ctx.font = `400 ${Math.round(10.5 * scale)}px ${monoFont}`;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+      ctx.fillText(leftMeta, flushL, metaY);
+      ctx.textAlign = "right";
+      ctx.fillText(rightMeta, flushR, metaY);
+    }
+
+    return { width: totalW, height: totalH, hasLocalBlobs, canvas };
+  }
+
+  async function refreshArtifactPreview() {
+    const sheet = state.artifactSheet;
+    if (!sheet || !sheet.card) return;
+    const canvas = $("#art-preview-canvas");
+    if (!canvas) return;
+    $$("#art-frame-switch [data-art-frame]").forEach((b) => b.classList.toggle("active", b.dataset.artFrame === sheet.frame));
+    $$("#art-tone-switch [data-art-tone]").forEach((b) => b.classList.toggle("active", b.dataset.artTone === sheet.tone));
+    const res = await renderBspArtifactToCanvas(canvas, sheet.card, { frame: sheet.frame, tone: sheet.tone, innerWidth: 1680 });
+    const sx = Math.max(1, Number((sheet.card.layout && sheet.card.layout.spanX) || 1));
+    const sy = Math.max(1, Number((sheet.card.layout && sheet.card.layout.spanY) || 1));
+    const metaEl = $("#art-meta");
+    if (metaEl && res) {
+      metaEl.textContent = `${sheet.isSharedImport ? "Geteiltes Artifact" : "Artifact"} · ${sx}×${sy} · ${res.width}×${res.height} px`;
+    }
+    const noteEl = $("#art-note");
+    if (noteEl) {
+      if (res && res.hasLocalBlobs && !sheet.isSharedImport) {
+        noteEl.textContent = "PNG enthält alle lokalen Bilder in Druckauflösung · Link teilen überträgt Layout, Texte & Web-Quellen";
+        noteEl.classList.remove("hidden");
+      } else {
+        noteEl.classList.add("hidden");
+      }
+    }
+  }
+
+  function openArtifactSheet(card, opts = {}) {
+    if (!card || !card.layout || !card.layout.root) return;
+    const defaultTone = document.body.classList.contains("dark")
+      ? "night"
+      : document.body.classList.contains("mode-light")
+      ? "warm"
+      : "paper";
+    state.artifactSheet = {
+      card,
+      frame: "matte",
+      tone: defaultTone,
+      isSharedImport: !!opts.isSharedImport,
+    };
+    $("#btn-art-import")?.classList.toggle("hidden", !opts.isSharedImport);
+    $("#btn-art-share-link")?.classList.toggle("hidden", !!opts.isSharedImport);
+    $("#artifact-overlay")?.classList.remove("hidden");
+    refreshArtifactPreview();
+  }
+
+  function closeArtifactSheet() {
+    if (!state.artifactSheet) return;
+    state.artifactSheet = null;
+    $("#artifact-overlay")?.classList.add("hidden");
+  }
+
+  $("#btn-art-close")?.addEventListener("click", closeArtifactSheet);
+  $("#artifact-overlay")?.addEventListener("click", (e) => {
+    if (e.target === $("#artifact-overlay")) { closeArtifactSheet(); return; }
+    const fBtn = e.target.closest("[data-art-frame]");
+    if (fBtn && state.artifactSheet) {
+      state.artifactSheet.frame = fBtn.dataset.artFrame;
+      refreshArtifactPreview();
+      return;
+    }
+    const tBtn = e.target.closest("[data-art-tone]");
+    if (tBtn && state.artifactSheet) {
+      state.artifactSheet.tone = tBtn.dataset.artTone;
+      refreshArtifactPreview();
+    }
+  });
+  $("#btn-art-download")?.addEventListener("click", async () => {
+    const canvas = $("#art-preview-canvas");
+    if (!canvas || !state.artifactSheet) return;
+    await refreshArtifactPreview();
+    const slug = String(state.artifactSheet.card.title || "artifact")
+      .toLowerCase()
+      .replace(/[^a-z0-9äöüß]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 36) || "artifact";
+    const a = document.createElement("a");
+    a.download = `feed-${slug}.png`;
+    a.href = canvas.toDataURL("image/png");
+    a.click();
+    toast("PNG gespeichert");
+  });
+  $("#btn-art-copy-png")?.addEventListener("click", async () => {
+    const canvas = $("#art-preview-canvas");
+    if (!canvas || !state.artifactSheet) return;
+    await refreshArtifactPreview();
+    try {
+      const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+      if (blob && navigator.clipboard && window.ClipboardItem) {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        toast("PNG in Zwischenablage kopiert");
+      } else {
+        toast("Zwischenablage nicht unterstützt — nutze PNG laden");
+      }
+    } catch {
+      toast("Kopieren blockiert — nutze PNG laden");
+    }
+  });
+  $("#btn-art-share-link")?.addEventListener("click", async () => {
+    if (!state.artifactSheet || !state.artifactSheet.card) return;
+    const hash = encodeArtifactHash(state.artifactSheet.card);
+    const fullUrl = `${location.origin}${location.pathname}${hash}`;
+    state._lastSharedArtifactUrl = fullUrl;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      toast("Artifact-Link kopiert");
+    } catch {
+      try { history.replaceState(null, "", hash); } catch {}
+      toast("Artifact-Link in Adresszeile gesetzt");
+    }
+  });
+  $("#btn-art-import")?.addEventListener("click", () => {
+    if (!state.artifactSheet || !state.artifactSheet.card) return;
+    const src = state.artifactSheet.card;
+    const sp = activeSpace();
+    const cw = cellW();
+    const ch = cellH();
+    const cx = Math.round(state.cam.x / cw);
+    const cy = Math.round(state.cam.y / ch);
+    const sx = Math.max(1, Number((src.layout && src.layout.spanX) || 1));
+    const sy = Math.max(1, Number((src.layout && src.layout.spanY) || 1));
+    const cardId = `tile-${Date.now().toString(36)}-${(_bspSeq++).toString(36)}`;
+    const imported = {
+      id: cardId,
+      cid: src.cid || makeCid(cardId),
+      pool: (sp.sources && sp.sources[0]) || "archive",
+      cluster: "Werkbank",
+      minutesAgo: 0,
+      author: "Geteilt · Lokal",
+      initials: "AR",
+      meta: `Artifact · ${sx}×${sy}`,
+      source: "Artifact",
+      color: sp.color || "#368470",
+      cardStyle: { ...normalizeCardStyle(src.cardStyle) },
+      isUserLocal: true,
+      isForgeDoc: true,
+      visibility: "local",
+      title: src.title || "Geteiltes Artifact",
+      body: "",
+      blocks: [],
+      tags: [],
+      layout: JSON.parse(JSON.stringify(src.layout)),
+      calmFriendly: true,
+    };
+    DATA.cards.unshift(imported);
+    sp.curatedCardIds = Array.from(new Set([cardId, ...(sp.curatedCardIds || [])]));
+    persistSpacesLocal();
+    pushBoardUndo("Geteiltes Artifact aufgelegt");
+    pushCellsOutOfRect(sp, cardId, cx, cy, sx, sy, 1, 0);
+    syncBspCardSummary(imported, true);
+    closeArtifactSheet();
+    try { history.replaceState(null, "", location.pathname); } catch {}
+    renderGrid(null, { animateLabyrinth: true });
+    const landed = state.currentTiles.find((t) => t.baseId === cardId);
+    if (landed) {
+      state.target.x = landed.wx;
+      state.target.y = landed.wy;
+    }
+    toast("Artifact auf deinen Tisch gelegt");
+  });
+
+  function checkArtifactHashOpen() {
+    if (location.hash && location.hash.startsWith("#artifact=")) {
+      try {
+        const shared = decodeArtifactHash(location.hash);
+        if (shared) openArtifactSheet(shared, { isSharedImport: true });
+      } catch {}
+    }
+  }
+  window.addEventListener("hashchange", checkArtifactHashOpen);
+
   renderGrid();
   requestAnimationFrame(tick);
+  checkArtifactHashOpen();
 
   Promise.all([ENG.loadLocalCards(), ENG.loadTrailEntries(), ENG.loadGalleryItems(), ENG.loadForgeDocs(), ENG.loadSpacePlacements()]).then(
     async ([savedCards, trailList, savedList, docsList, placementsList]) => {
