@@ -7545,11 +7545,29 @@ body:not(.mode-light) .tile.is-bsp-tile {
   border-radius: 0 !important;
   font-family: var(--grotesk);
   font-size: 11px;
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+}
+.ip-mb-btn:hover {
+  background: transparent;
+  color: var(--text);
 }
 .ip-mb-btn.is-on {
-  background: var(--text);
-  color: var(--surface);
-  border-color: var(--text);
+  background: transparent;
+  color: var(--text);
+  border-color: transparent;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1.5px;
+}
+.ip-mb-btn.is-on[data-ip-align],
+.ip-mb-btn.is-on[data-ip-valign],
+.ip-mb-btn.is-on[data-ip-toggle-style],
+.ip-mb-btn.is-on[data-ip-zoom] {
+  text-decoration: none;
+  border-bottom: 1.5px solid var(--text);
 }
 /* Single unboxed whisper grip on idle BSP tile hover — zero boxed toolbar */
 .ip-idle-move {
@@ -7940,15 +7958,15 @@ body.mode-light .ip-stage .comp-h {
 }
 .art-btn.is-primary {
   border-color: var(--text);
-  background: var(--text);
-  color: var(--surface);
+  background: transparent;
+  color: var(--text);
   font-weight: 500;
   padding: 4px 11px;
 }
 .art-btn.is-primary:hover {
-  opacity: 0.86;
-  background: var(--text);
-  color: var(--surface);
+  opacity: 1;
+  background: var(--surface-2);
+  color: var(--text);
 }
 
 /* ==================== V23: SWISS TABLE MODULE + OPTICAL BSP TYPOGRAPHY & INSTRUMENT DIALS ==================== */
@@ -7966,27 +7984,29 @@ body.table-contact-sheet .tile.is-in-place-edit {
 }
 .shelf-dial-row .seg-switch {
   display: inline-flex;
-  border: 1px solid var(--border);
+  border: none;
   background: transparent;
   padding: 0;
-  gap: 0;
+  gap: 10px;
 }
 .shelf-dial-row .seg-btn {
-  padding: 2px 8px;
+  padding: 2px 1px;
   font-family: var(--mono);
   font-size: 11px;
   color: var(--muted);
   border: none;
-  border-right: 1px solid var(--border);
   background: transparent;
 }
-.shelf-dial-row .seg-btn:last-child {
-  border-right: none;
+.shelf-dial-row .seg-btn:hover {
+  color: var(--text);
 }
 .shelf-dial-row .seg-btn.active {
-  background: var(--text);
-  color: var(--surface);
+  background: transparent;
+  color: var(--text);
   font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1.5px;
 }
 
 /* Optical Typography & Shared Column Edge Axis for BSP Compositions */
@@ -8134,17 +8154,23 @@ body.table-contact-sheet .tile.is-in-place-edit {
 }
 .social-radius-bar.is-in-shelf .sr-tick {
   font-size: 10.5px;
-  padding: 3px 2px;
+  padding: 2px 2px;
   white-space: nowrap;
   border: 1px solid transparent;
   background: transparent;
   color: var(--muted);
 }
+.social-radius-bar.is-in-shelf .sr-tick:hover {
+  color: var(--text);
+}
 .social-radius-bar.is-in-shelf .sr-tick.is-active {
-  background: var(--text) !important;
-  color: var(--surface) !important;
-  border-color: var(--text) !important;
+  background: transparent !important;
+  color: var(--text) !important;
+  border-color: transparent !important;
   font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1.5px;
 }
 .ip-chan-inp {
   width: 104px;
@@ -8165,4 +8191,288 @@ body.table-contact-sheet .tile.is-in-place-edit {
 .ip-chan-inp::placeholder {
   color: var(--muted);
   opacity: 0.78;
+}
+
+/* ==================== V25: ZERO-BLACK-BLOCKS VANILLA STATIONERY + LIGHT PAPER-TONE FOCUS STEERING ==================== */
+/* 1. Vanilla Global Buttons, Inputs, Sliders & Drawers — raw drafting paper & ink, zero black bricks */
+.btn,
+.cm-fmt-btn,
+.sp-mini-btn {
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-family: var(--grotesk);
+  font-weight: 400;
+}
+.btn:hover,
+.cm-fmt-btn:hover,
+.sp-mini-btn:hover {
+  border-color: var(--text);
+  color: var(--text);
+  background: transparent;
+}
+.btn.primary {
+  background: transparent !important;
+  color: var(--text) !important;
+  border: 1px solid var(--text) !important;
+  font-weight: 500;
+}
+.btn.primary:hover {
+  background: var(--surface-2) !important;
+  color: var(--text) !important;
+}
+.btn.ghost {
+  background: transparent !important;
+  border-color: transparent !important;
+  color: var(--muted);
+}
+.btn.ghost:hover {
+  background: transparent !important;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.count-pill {
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--muted) !important;
+  border: 1px solid var(--border);
+  font-weight: 500;
+}
+.shelf-head .clearing-ring.is-mini {
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: 1px solid var(--border-strong);
+  padding: 0;
+}
+.shelf-head .clearing-ring.is-mini .clearing-ring-inner {
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--text);
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
+/* Bare typographic tabs & segmented switches across drawers */
+.seg-switch {
+  border-radius: 0 !important;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  padding: 0;
+  gap: 10px;
+}
+.seg-btn {
+  border-radius: 0 !important;
+  background: transparent;
+  color: var(--muted);
+  padding: 4px 2px;
+  font-weight: 400;
+}
+.seg-btn:hover {
+  color: var(--text);
+}
+.seg-btn.active {
+  background: transparent;
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: none !important;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1.5px;
+}
+
+/* Writing-line inputs (no grey SaaS form boxes) & crisp hairline range sliders */
+input[type="text"]:not(.ip-pane-ta),
+input[type="url"],
+input[type="search"],
+input[type="password"],
+.cm-input,
+.qs-input,
+.fe-tags-inp,
+.rmp-collab-row input {
+  border: none !important;
+  border-bottom: 1px solid var(--border-strong) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--text);
+  padding-left: 2px;
+  padding-right: 2px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+input[type="text"]:not(.ip-pane-ta):focus,
+input[type="url"]:focus,
+input[type="search"]:focus,
+input[type="password"]:focus,
+.cm-input:focus,
+.qs-input:focus,
+.fe-tags-inp:focus,
+.rmp-collab-row input:focus {
+  border-bottom-color: var(--text) !important;
+  outline: none;
+}
+.recipe-drawer textarea,
+.cm-textarea,
+.if-text-inp {
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: 1px solid var(--border-strong) !important;
+  box-shadow: none !important;
+}
+.recipe-drawer textarea:focus,
+.cm-textarea:focus,
+.if-text-inp:focus {
+  border-color: var(--text) !important;
+  outline: none;
+}
+.recipe-drawer,
+.qs-card,
+.focus-shell,
+.cm-card {
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 1px;
+  border-radius: 0;
+  background: var(--border-strong);
+}
+input[type="range"]::-webkit-slider-thumb {
+  width: 7px;
+  height: 13px;
+  margin-top: -6px;
+  border-radius: 0;
+  background: var(--surface);
+  border: 1px solid var(--text);
+  box-shadow: none;
+}
+input[type="range"]:hover::-webkit-slider-thumb,
+input[type="range"]:active::-webkit-slider-thumb {
+  background: var(--surface-2);
+  transform: scaleY(1.12);
+}
+input[type="range"]::-moz-range-track {
+  height: 1px;
+  border-radius: 0;
+  background: var(--border-strong);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 7px;
+  height: 13px;
+  border-radius: 0;
+  background: var(--surface);
+  border: 1px solid var(--text);
+  box-shadow: none;
+}
+
+/* 2. LIGHT MODE: Warm Paper-Tone Focus Guidance on Hover, Active Toggles & Focused Inputs */
+body.mode-light {
+  --paper-hover: #f3f0e8;
+  --paper-focus: #ebe6da;
+}
+body.dark.mode-light {
+  --paper-hover: #1d211f;
+  --paper-focus: #262b28;
+}
+
+/* Quiet sibling dimming -> hover & active toggles illuminate softly on warm paper tone! */
+body.mode-light .ip-mb-btn,
+body.mode-light .shelf-dial-row .seg-btn,
+body.mode-light .social-radius-bar.is-in-shelf .sr-tick,
+body.mode-light .art-btn,
+body.mode-light .pres-switch .seg-btn,
+body.mode-light .space-pill,
+body.mode-light .tpill {
+  padding: 2px 7px !important;
+  text-decoration: none !important;
+  border: 1px solid transparent !important;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+body.mode-light .ip-mb-btn:not(.is-on),
+body.mode-light .shelf-dial-row .seg-btn:not(.active),
+body.mode-light .social-radius-bar.is-in-shelf .sr-tick:not(.is-active),
+body.mode-light .art-btn:not(.active):not(.is-primary) {
+  opacity: 0.78;
+}
+body.mode-light .ip-mb-btn:hover,
+body.mode-light .shelf-dial-row .seg-btn:hover,
+body.mode-light .social-radius-bar.is-in-shelf .sr-tick:hover,
+body.mode-light .art-btn:hover,
+body.mode-light .pres-switch .seg-btn:hover,
+body.mode-light .space-pill:hover,
+body.mode-light .tpill:hover,
+body.mode-light .btn.ghost:hover {
+  opacity: 1;
+  background: var(--paper-hover) !important;
+  color: var(--text) !important;
+  text-decoration: none !important;
+}
+body.mode-light .ip-mb-btn.is-on,
+body.mode-light .shelf-dial-row .seg-btn.active,
+body.mode-light .social-radius-bar.is-in-shelf .sr-tick.is-active,
+body.mode-light .art-btn.active,
+body.mode-light .pres-switch .seg-btn.active,
+body.mode-light .space-pill.active,
+body.mode-light .tpill.active,
+body.mode-light .seg-btn.active {
+  opacity: 1;
+  background: var(--paper-focus) !important;
+  color: var(--text) !important;
+  border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent) !important;
+  font-weight: 550;
+  text-decoration: none !important;
+}
+body.mode-light .shelf-dial-row .seg-switch {
+  gap: 4px;
+}
+body.mode-light .btn.primary,
+body.mode-light .art-btn.is-primary {
+  background: var(--paper-focus) !important;
+  border-color: var(--border-strong) !important;
+  color: var(--text) !important;
+  font-weight: 550;
+}
+body.mode-light .btn.primary:hover,
+body.mode-light .art-btn.is-primary:hover {
+  background: color-mix(in srgb, var(--paper-focus) 75%, var(--border-strong)) !important;
+  border-color: var(--text) !important;
+}
+body.mode-light input[type="text"]:not(.ip-pane-ta),
+body.mode-light input[type="url"],
+body.mode-light input[type="search"],
+body.mode-light input[type="password"],
+body.mode-light .cm-input,
+body.mode-light .qs-input,
+body.mode-light .fe-tags-inp,
+body.mode-light .rmp-collab-row input {
+  border-bottom-color: var(--border) !important;
+  padding: 3px 6px;
+}
+body.mode-light input[type="text"]:not(.ip-pane-ta):hover,
+body.mode-light input[type="url"]:hover,
+body.mode-light input[type="search"]:hover,
+body.mode-light .ip-chan-inp:hover {
+  background: var(--paper-hover) !important;
+}
+body.mode-light input[type="text"]:not(.ip-pane-ta):focus,
+body.mode-light input[type="url"]:focus,
+body.mode-light input[type="search"]:focus,
+body.mode-light input[type="password"]:focus,
+body.mode-light .cm-input:focus,
+body.mode-light .qs-input:focus,
+body.mode-light .ip-chan-inp:focus {
+  background: var(--paper-focus) !important;
+  border-bottom-color: var(--text) !important;
+}
+body.mode-light input[type="range"]::-webkit-slider-thumb {
+  background: var(--paper-focus);
+  border-color: var(--border-strong);
+}
+body.mode-light input[type="range"]:hover::-webkit-slider-thumb,
+body.mode-light input[type="range"]:active::-webkit-slider-thumb {
+  background: var(--paper-focus);
+  border-color: var(--text);
 }
