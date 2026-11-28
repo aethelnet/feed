@@ -2607,7 +2607,7 @@ input[type="range"]::-moz-range-thumb {
   grid-template-columns: 1fr 1fr;
   grid-template-rows: 1fr 1fr;
   gap: 2px;
-  background: #111;
+  background: var(--bg);
 }
 .lens-contact-cell {
   overflow: hidden;
@@ -8475,4 +8475,285 @@ body.mode-light input[type="range"]:hover::-webkit-slider-thumb,
 body.mode-light input[type="range"]:active::-webkit-slider-thumb {
   background: var(--paper-focus);
   border-color: var(--text);
+}
+
+/* ==================== V26: ZERO-CHROME READER + STATIONERY SEL-POPOVER + SILENT UNCROPPED FOTO MODE ==================== */
+/* 1. Purified Reader: clean header, zero black #sel-popover, plain mono #hashtags, hairline Quellen, uncropped photos on paper */
+.cm-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.cm-head-acts .btn.is-on {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.cm-more-details {
+  position: relative;
+}
+.cm-more-details summary {
+  list-style: none;
+  cursor: pointer;
+}
+.cm-more-details summary::-webkit-details-marker {
+  display: none;
+}
+.cm-more-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 30;
+  min-width: 158px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+}
+.cm-more-pop .btn {
+  justify-content: flex-start;
+  padding: 4px 8px;
+}
+.cm-foot-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* Bare monochrome #hashtags — zero colored dots or pill chrome */
+.t-tags {
+  gap: 10px;
+}
+.t-tag {
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.t-tag:hover {
+  color: var(--text);
+}
+/* Clean hairline Quellen drawer (zero grey rounded box or thick colored side bar) */
+.cm-sources-details {
+  border: none;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  padding: 8px 0;
+}
+.cm-sources-details summary {
+  font-weight: 500;
+  color: var(--muted);
+}
+.cm-sources-details[open] summary,
+.cm-sources-details summary:hover {
+  color: var(--text);
+}
+.cm-src-row {
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  border-left: none;
+  padding: 6px 0;
+}
+.cm-src-row:last-child {
+  border-bottom: none;
+}
+/* Uncropped Reader photography on calm paper — zero black letterboxing! */
+.cm-img-box {
+  border-radius: 0;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  padding: 12px;
+}
+.cm-img-box img,
+.cm-img-box .scene-svg {
+  width: auto;
+  max-width: 100%;
+  max-height: 440px;
+  height: auto;
+  object-fit: contain;
+  margin: 0 auto;
+}
+.tile.is-unfolded .cm-img-box img,
+.tile.is-unfolded .cm-img-box .scene-svg {
+  max-height: 270px;
+}
+.uf-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.cm-img-cap {
+  padding: 8px 0 0;
+  text-align: center;
+}
+/* Clean inline passage hover triggers */
+.cm-reply-trigger {
+  border-radius: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 2px 4px;
+}
+.cm-reply-trigger:hover,
+.cm-reply-trigger.active {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+/* Stationery Text-Selection Popover — ZERO black bubble, ZERO neon mint! */
+.sel-popover {
+  border-radius: 0 !important;
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--text) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08) !important;
+  padding: 3px 5px;
+}
+body.dark .sel-popover {
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border-color: var(--border-strong) !important;
+}
+.sel-popover::after {
+  display: none;
+}
+.sp-btn {
+  border-radius: 0;
+  font-family: var(--grotesk);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 8px;
+  color: var(--muted);
+}
+.sp-btn:hover {
+  background: transparent;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.sp-btn.is-primary {
+  color: var(--text) !important;
+  font-weight: 600;
+}
+.sp-btn.is-primary:hover {
+  background: var(--surface-2);
+}
+.sp-sep {
+  background: var(--border);
+  height: 12px;
+}
+body.mode-light .sel-popover {
+  border-color: var(--border-strong) !important;
+}
+body.mode-light .sp-btn:hover,
+body.mode-light .sp-btn.is-primary:hover {
+  background: var(--paper-focus) !important;
+  text-decoration: none !important;
+}
+
+/* 2. SILENT UNCROPPED FOTO MODE (body.mode-foto): Museum Light-Table on Matte Paper — Zero Text, Zero Square Crop! */
+body.mode-foto {
+  --bg: #f8f7f4;
+  --surface: #fcfbf9;
+  --surface-2: #f1efe9;
+  --text: #1c1f1d;
+  --text-2: #2e3330;
+  --muted: #787d79;
+  --border: #eae6dd;
+  --border-strong: #cfc9bd;
+}
+body.dark.mode-foto {
+  --bg: #111312;
+  --surface: #151817;
+  --surface-2: #1d211f;
+  --text: #e9e7e1;
+  --text-2: #cfccc4;
+  --muted: #868b88;
+  --border: #232725;
+  --border-strong: #3c433f;
+}
+body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) {
+  border-color: color-mix(in srgb, var(--border) 55%, transparent);
+  background: var(--surface);
+  position: absolute;
+}
+body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media {
+  height: 100% !important;
+  width: 100%;
+  border-bottom: none;
+  background: var(--surface);
+  padding: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+body.mode-foto.table-contact-sheet .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media {
+  padding: 8px;
+}
+body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media img,
+body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media svg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain !important;
+  transform: none !important;
+}
+body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-vinner {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 6px 12px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border-top: 1px solid var(--border);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken):hover .t-vinner {
+  opacity: 1;
+}
+body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-vhead,
+body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-body {
+  display: none !important;
+}
+body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-title {
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+  -webkit-line-clamp: unset;
+}
+/* Non-photo cards recede into quiet empty paper slots in Foto mode (whisper title only on hover!) */
+body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot),
+body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--border) 36%, transparent);
+}
+body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-vinner,
+body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot):hover .t-vinner,
+body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded):hover .t-vinner {
+  opacity: 0.72;
+}
+body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-body,
+body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-vhead {
+  display: none !important;
 }

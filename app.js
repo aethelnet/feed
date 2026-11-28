@@ -957,7 +957,12 @@
     originReturn: null, // { spaceId, spaceName, topicCard } when Spatial Surfacing lands you in a new Space/region!
     lastExitBaseId: null, // highlights the exact tile you just surfaced out of!
     presentationMode: (() => {
-      try { return localStorage.getItem("feed_view_mode_v2") === "light" ? "light" : "vanilla"; } catch { return "vanilla"; }
+      try {
+        const m = localStorage.getItem("feed_view_mode_v2");
+        return m === "light" || m === "foto" ? m : "vanilla";
+      } catch {
+        return "vanilla";
+      }
     })(),
     dailyCalmMode: false,
     shelfOpen: false,
@@ -10250,7 +10255,7 @@
   if ($("#cd-snippets")) $("#cd-snippets").addEventListener("input", () => {});
   if ($("#btn-cd-publish")) $("#btn-cd-publish").addEventListener("click", publishCollagePost);
 
-  $("#btn-edit-active").addEventListener("click", () => setDrawerOpen(!state.drawerOpen));
+  $("#btn-edit-active").addEventListener("click", () => setSourcesDrawerOpen(!state.sourcesDrawerOpen));
   $("#btn-rd-close").addEventListener("click", () => setDrawerOpen(false));
   $("#btn-share-active")?.addEventListener("click", shareActiveRecipe);
   $("#btn-share-recipe").addEventListener("click", shareActiveRecipe);
@@ -11622,11 +11627,12 @@
   });
 
   function applyViewMode(mode, silent = false) {
-    const next = mode === "light" ? "light" : "vanilla";
+    const next = mode === "light" || mode === "foto" ? mode : "vanilla";
     state.presentationMode = next;
     try { localStorage.setItem("feed_view_mode_v2", next); } catch {}
     document.body.classList.remove("view-vanilla-light", "calm-styles", "noise-dimmed");
     document.body.classList.toggle("mode-light", next === "light");
+    document.body.classList.toggle("mode-foto", next === "foto");
     $$("#pres-mode-switch [data-pres]").forEach((b) => b.classList.toggle("active", b.dataset.pres === next));
   }
   $("#pres-mode-switch")?.addEventListener("click", (e) => {
@@ -12391,8 +12397,8 @@
           ${blkInner}
           ${repliesHtml}
           <div class="cm-passage-act-row">
-            <button type="button" class="cm-reply-trigger ${isReplyingHere ? "active" : ""}" data-reply-block="${bi}">Antworten${hereReplies.length ? ` (${hereReplies.length})` : ""}</button>
-            <button type="button" class="cm-reply-trigger" data-forge-block="${bi}" title="Diese Passage als Provenienz-Clip direkt in deinen Forge-Entwurf legen">+ Clip</button>
+            <button type="button" class="cm-reply-trigger ${isReplyingHere ? "active" : ""}" data-reply-block="${bi}">Notiz${hereReplies.length ? ` (${hereReplies.length})` : ""}</button>
+            <button type="button" class="cm-reply-trigger" data-table-block="${bi}" title="Diese Stelle als Zitat direkt auf deinen 2D-Tisch legen">→ Tisch</button>
           </div>
           ${composerHtml}
         </div>`;
@@ -12516,7 +12522,6 @@
         </div>`
       : "";
 
-    const stagedCnt = activeForgeStagedCount();
     const hasBspLayout = !!(c.layout && c.layout.root);
     const hasLegacyCompLayout = !!(c.layout && Array.isArray(c.layout.panes) && (c.layout.panes.length > 1 || (c.layout.cols || 1) > 1 || (c.layout.rows || 1) > 1));
     const hasCompLayout = hasBspLayout || hasLegacyCompLayout;
@@ -12527,13 +12532,6 @@
     const hasCompHeading = !!(hasCompLayout && compLeaves.some((p) => p.kind === "heading" && (p.text || "").trim()));
     const bodyContent = `
       ${hasCompHeading ? "" : `<h2 class="cm-title">${esc(c.title)}</h2>`}
-      <div class="cm-reader-bar">
-        <span class="cm-reader-bar-hint">Text markieren → <strong>Antworten</strong> oder <strong>+ Clip</strong></span>
-        <div class="cm-reader-bar-acts">
-          <button type="button" class="cm-clips-pill ${stagedCnt ? "has-clips" : ""}" id="btn-cm-open-forge-draft" title="Alle geclippten Stellen direkt in deiner Forge bearbeiten">Forge-Entwurf (${stagedCnt})</button>
-          <button type="button" class="btn sm" id="btn-cm-quick-comment" title="Direkt einen Kommentar / Antwort-Post schreiben">+ Kommentar${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
-        </div>
-      </div>
       ${compStageHtml}
       ${hasCompLayout ? "" : `<div class="cm-blocks">${blocksHtml}</div>`}
       ${outLinksHtml}
@@ -12546,38 +12544,43 @@
       const signalBarHtml = sigSummaryTxt || matchTxt
         ? `<div class="cm-signal-bar mono sm">${sigSummaryTxt ? `<span>Signale: ${esc(sigSummaryTxt)}</span>` : ""}${sigSummaryTxt && matchTxt ? `<span>·</span>` : ""}${matchTxt ? `<span>Match: ${esc(matchTxt)}</span>` : ""}</div>`
         : "";
+      const shortCid = String(c.cid || makeCid(c.title)).slice(0, 15);
+      const effVis = c.visibility || (c.pool === "freunde" ? "e2ee" : c.isUserLocal ? "local" : "public");
 
       return `
       <div class="cm-head">
         <div class="cm-who">
-          <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">${esc(c.initials || "DU")}</span></span>
           <div>
-            <div class="t-author">${esc(c.author)}</div>
-            <div class="t-meta">${esc(c.cluster)} · ${esc(c.cid || makeCid(c.title))} · ${esc(ENG.visibilityLabel(c.visibility))}</div>
+            <div class="t-author">${esc(cleanCardSourceName(c.author || c.cluster || ""))}</div>
+            <div class="t-meta">${esc(c.cluster)} · ${esc(shortCid)} · ${esc(ENG.visibilityShort(effVis, c.channel))}</div>
           </div>
         </div>
-        <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
-          ${c.isForgeDoc && c.forgeDocId ? `<button type="button" class="btn primary sm" id="btn-cm-open-forge" title="Vollständiges gestaltetes Forge-Dokument inkl. Zine/CAD-Stil ansehen">Im vollen Stil öffnen</button>` : ""}
-          ${effectiveCardStyle(c) ? `<button type="button" class="btn sm" id="btn-cm-clone-style" title="Farben, Textur, Rahmen &amp; Stempel dieser Karte in deine Forge übernehmen">Stil übernehmen</button>` : ""}
-          ${!c.isUserLocal ? `<button type="button" class="btn sm" id="btn-cm-fork-forge" title="Als eigenen Fork direkt in der Forge weiterbauen (Original bleibt unverändert)">In Forge forken</button>` : ""}
-          <button type="button" class="btn sm" id="btn-cm-edit">${c.isUserLocal ? "Bearbeiten" : "Fork / Remix"}</button>
+        <div class="cm-head-acts">
+          <button type="button" class="btn ghost sm ${isCardSaved(c) ? "is-on" : ""}" id="btn-cm-save-gal" title="Dauerhaft merken">${isCardSaved(c) ? "Gemerkt" : "Merken"}</button>
+          <button type="button" class="btn ghost sm ${isTilePinned(c, sp) ? "is-on" : ""}" id="btn-cm-pin" title="Auf dem Tisch anpinnen">${isTilePinned(c, sp) ? "Gepinnt" : "Pinnen"}</button>
+          ${!c.isUserLocal ? `<button type="button" class="btn sm" id="btn-cm-to-table" title="Als Zitat-Kachel direkt auf deinen 2D-Tisch legen">→ Tisch</button>` : ""}
+          <details class="cm-more-details">
+            <summary class="btn ghost sm" title="Weitere Aktionen">⋯</summary>
+            <div class="cm-more-pop">
+              <button type="button" class="btn ghost sm" id="btn-cm-quick-comment">+ Notiz${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
+              <button type="button" class="btn ghost sm" id="btn-cm-dive">Reinzoomen</button>
+              <button type="button" class="btn ghost sm" id="btn-cm-extract-feed">Rezept extrahieren</button>
+              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? "Curator aktiv" : "Curator folgen"}</button>` : ""}
+              <button type="button" class="btn ghost sm" id="btn-cm-playlist">${isCardInActivePlaylist(c.baseId || c.id) ? "In Playlist" : "+ Playlist"}</button>
+              <button type="button" class="btn ghost sm" id="btn-cm-edit">${c.isUserLocal ? "Bearbeiten" : "Fork / Remix"}</button>
+              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-dismiss">Ausblenden</button>` : ""}
+            </div>
+          </details>
           <button type="button" class="btn ghost icon" id="btn-cm-close" title="${isUnfolded ? "Einklappen (Esc)" : "Schließen (Esc)"}">×</button>
         </div>
       </div>
       ${signalBarHtml}
       ${isUnfolded ? `<div class="uf-scroll">${bodyContent}</div>` : bodyContent}
       <div class="cm-foot">
-        <div class="t-tags">${(c.tags || []).map((tg) => `<span class="t-tag"><span class="tag-dot" style="--tc:${esc(tagColor(tg))}"></span>#${esc(tg)}</span>`).join("")}</div>
-        <div style="display:flex;gap:5px;flex-wrap:wrap;">
-          ${c.archiveUrl ? `<a class="btn ghost sm" href="${esc(c.archiveUrl)}" target="_blank" rel="noopener">Auf archive.org öffnen</a>` : ""}
-          <button type="button" class="btn sm" id="btn-cm-save-gal" title="Dauerhaft merken (Bibliothek + Feed-Album)">${isCardSaved(c) ? "Gemerkt" : "Merken"}</button>
-          <button type="button" class="btn sm" id="btn-cm-extract-feed" title="Feed-Gewichte rund um diese Karte extrahieren &amp; im Delta-Vergleich öffnen">Feed extrahieren</button>
-          ${!c.isUserLocal ? `<button type="button" class="btn sm ${isFollowingCurator(c.author, sp) ? "primary" : ""}" id="btn-cm-follow-curator" title="Cultural Curator abonnieren — zieht Reaktionen &amp; Posts dieser Stimme im Space nach vorn">${isFollowingCurator(c.author, sp) ? "Curator aktiv" : "Curator folgen"}</button>` : ""}
-          <button type="button" class="btn sm" id="btn-cm-playlist" title="Zur aktiven Kiosk-Playlist hinzufügen">${isCardInActivePlaylist(c.baseId || c.id) ? "In Playlist" : "+ Playlist"}</button>
-          <button type="button" class="btn sm" id="btn-cm-pin">${isTilePinned(c, sp) ? "Abpinnen" : "Pinnen"}</button>
-          ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-dismiss" title="Passt nicht — ausblenden &amp; negatives Signal lokal lernen">Weg</button>` : ""}
-          <button type="button" class="btn sm" id="btn-cm-collect" title="Als Provenienz-Clip fürs Arbeits-Tablett mitnehmen (Forge &amp; Collage)">${isTileCollected(c) ? "Geclippt" : "+ Clip"}</button>
-          <button type="button" class="btn primary sm" id="btn-cm-dive">Reinzoomen</button>
+        <div class="t-tags">${(c.tags || []).map((tg) => `<span class="t-tag">#${esc(tg)}</span>`).join("")}</div>
+        <div class="cm-foot-acts">
+          ${c.archiveUrl ? `<a class="btn ghost sm" href="${esc(c.archiveUrl)}" target="_blank" rel="noopener">archive.org ↗</a>` : ""}
+          <button type="button" class="btn ghost sm" id="btn-cm-quick-comment-foot">+ Notiz${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
         </div>
       </div>`;
   }
@@ -13677,6 +13680,29 @@
   });
   window.addEventListener("resize", hideSelectionPopover);
 
+  function dropQuoteOntoTable(card, passageText = "") {
+    if (!card) return;
+    const text = shortLabel(String(passageText || card.title || card.body || "").trim(), 220);
+    const author = cleanCardSourceName(card.author || card.cluster || "");
+    closeCardModal();
+    closeUnfoldedCard(false);
+    const newCard = spawnInPlaceTiledCardNearCamera();
+    if (newCard && newCard.layout && newCard.layout.root) {
+      const leaf = bspCollectLeaves(newCard.layout.root)[0];
+      if (leaf) {
+        leaf.kind = "quote";
+        leaf.text = text;
+        leaf.originBaseId = card.baseId || card.id;
+        leaf.originAuthor = author;
+        leaf.originTitle = card.title || "";
+        leaf.originCid = card.cid || "";
+        syncBspCardSummary(newCard, true);
+        renderGrid();
+      }
+    }
+    toast(`Zitat aus „${shortLabel(author || card.title, 24)}“ auf den Tisch gelegt`);
+  }
+
   const selPopoverEl = $("#sel-popover");
   if (selPopoverEl) {
     selPopoverEl.addEventListener("mousedown", (e) => {
@@ -13691,12 +13717,13 @@
       try { window.getSelection().removeAllRanges(); } catch {}
       hideSelectionPopover();
 
-      if (act === "embed" || act === "forge") {
-        sendSelectedTextToForge(card, selInfo.text, selInfo.blockIndex);
-        openInBoardForge(true, { keepUnfolded: true });
-      } else if (act === "reply") {
-        sendSelectedTextToForge(card, selInfo.text, selInfo.blockIndex);
-        openInBoardForge(true, { keepUnfolded: true });
+      if (act === "table" || act === "embed" || act === "forge") {
+        dropQuoteOntoTable(card, selInfo.text);
+      } else if (act === "note" || act === "reply") {
+        state.modalReplyBlockIdx = Number.isFinite(selInfo.blockIndex) ? selInfo.blockIndex : 0;
+        state.modalReplyCustomPassage = selInfo.text;
+        refreshActiveReader();
+        setTimeout(() => $("#cm-reply-text")?.focus(), 30);
       } else if (act === "clip") {
         clipSelectedTextToCollage(card, selInfo.text, selInfo.blockIndex);
         refreshActiveReader();
@@ -13970,6 +13997,25 @@
       const rid = flyRep.dataset.cmFlyReply;
       closeQuiet();
       flyToSavedOrTrailItem(rid, activeSpace().id);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-to-table")) {
+      dropQuoteOntoTable(c, c.title || c.body || "");
+      return true;
+    }
+    const tblBlk = e.target.closest("[data-table-block]");
+    if (tblBlk) {
+      const bi = Number(tblBlk.dataset.tableBlock);
+      const blks = buildBlocksFallback(c);
+      const b = blks[bi];
+      dropQuoteOntoTable(c, (b && (b.text || b.caption)) || c.title || "");
+      return true;
+    }
+    if (e.target.closest("#btn-cm-quick-comment-foot")) {
+      state.modalReplyBlockIdx = state.modalReplyBlockIdx === 0 ? null : 0;
+      state.modalReplyCustomPassage = null;
+      rerenderSelf();
+      setTimeout(() => (hostEl ? hostEl.querySelector("#cm-reply-text") : $("#cm-reply-text"))?.focus(), 30);
       return true;
     }
     if (e.target.closest("#btn-cm-save-gal")) {
@@ -14363,7 +14409,9 @@
     }
     if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
       e.preventDefault();
-      applyViewMode(state.presentationMode === "light" ? "vanilla" : "light", false);
+      const order = ["vanilla", "light", "foto"];
+      const nextMode = order[(order.indexOf(state.presentationMode) + 1) % order.length];
+      applyViewMode(nextMode, false);
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
@@ -18435,7 +18483,7 @@
       <div class="shelf-actions">
         <button type="button" class="btn primary sm" data-shelf-act="new-tile" title="Neue Kachel direkt vor dir auf dem Tisch anlegen (Taste N)">+ Neue Kachel</button>
         <button type="button" class="btn ghost sm" data-shelf-act="search" title="Suchen (/)">Suchen</button>
-        <button type="button" class="btn ghost sm" data-shelf-act="sources" title="RSS &amp; Quellen">Quellen</button>
+        <button type="button" class="btn ghost sm" data-shelf-act="recipe" title="Feed-Rezept, Tag-Gewichte &amp; Extrakte steuern">Rezept</button>
         ${hasCustomBoard ? `<button type="button" class="btn ghost sm" data-shelf-act="reset-board" title="Verschiebungen zurücksetzen">Reset</button>` : ""}
       </div>`;
   }
@@ -18495,6 +18543,7 @@
     if (act === "close") toggleShelfPopover(false);
     else if (act === "new-tile") { toggleShelfPopover(false); spawnInPlaceTiledCardNearCamera(); }
     else if (act === "search") { toggleShelfPopover(false); openQuickSearch(); }
+    else if (act === "recipe") { toggleShelfPopover(false); setDrawerOpen(true); }
     else if (act === "sources") { toggleShelfPopover(false); setSourcesDrawerOpen(true); }
     else if (act === "dig-seed") { toggleShelfPopover(false); digWithAdapters(); }
     else if (act === "pins-to-forge") { toggleShelfPopover(false); pinsToCollage(); }

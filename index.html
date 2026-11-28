@@ -23,10 +23,11 @@
     <button type="button" class="btn ghost sm spaces-all-btn" id="btn-spaces-overview" title="Alle Räume &amp; Sammlungen verwalten">Räume (<span class="count-pill" id="spaces-total-count">0</span>)</button>
 
     <div class="top-actions">
-      <button type="button" class="btn sm" id="btn-edit-active" title="Feed-Rezept, Quellen &amp; Formate steuern">Quellen</button>
-      <div class="seg-switch pres-switch" id="pres-mode-switch" role="group" aria-label="Ansicht" title="Vanilla (roh, ungestylt) oder Light (gezielter Fokus auf Substanz &amp; Weißraum) — Taste V">
+      <button type="button" class="btn sm" id="btn-edit-active" title="RSS/Atom-Feeds, Web-Links &amp; Archiv-Quellen verwalten">Quellen</button>
+      <div class="seg-switch pres-switch" id="pres-mode-switch" role="group" aria-label="Ansicht" title="Vanilla (roh) · Light (Substanz &amp; Papierton) · Foto (stiller Leuchttisch ohne Beschnitt) — Taste V">
         <button type="button" class="seg-btn active" data-pres="vanilla" title="Vanilla — komplett roh &amp; unstilisiert">Vanilla</button>
-        <button type="button" class="seg-btn" data-pres="light" title="Light — Überschriften sanft abgeschwächt, Subheading/Inhalt klar, bewusste Löcher">Light</button>
+        <button type="button" class="seg-btn" data-pres="light" title="Light — Überschriften sanft, Subheading klar, warmer Papierton-Fokus">Light</button>
+        <button type="button" class="seg-btn" data-pres="foto" title="Foto — komplett stiller Leuchttisch ohne Text &amp; ohne Quadrat-Beschnitt">Foto</button>
       </div>
       <button type="button" class="btn ghost icon" id="btn-theme" title="Hell / Dunkel">◐</button>
     </div>
@@ -136,7 +137,7 @@
       </span>
     </div>
     <div class="hud-pill hud-hint">
-      Ziehen · / Suche · N Kachel · F Fokus · V Vanilla/Light
+      Ziehen · / Suche · N Kachel · F Fokus · V Ansicht
     </div>
   </footer>
 
@@ -677,9 +678,11 @@
     <div id="card-modal" class="card-modal"></div>
   </div>
 
-  <!-- Unified Single Text-Selection Action inside Reader: Quote/Embed into a Card! -->
+  <!-- Clean Stationery Text-Selection Popover inside Reader (Zero Black Blocks!) -->
   <div id="sel-popover" class="sel-popover hidden" role="toolbar" aria-label="Markierte Textstelle">
-    <button type="button" class="sp-btn is-primary" data-sel-act="embed" title="Diese Stelle als Zitat-Embed in den Fokus-Modus übernehmen">Zitieren / Einbetten</button>
+    <button type="button" class="sp-btn is-primary" data-sel-act="table" title="Markierte Stelle als lebendes Zitat direkt auf deinen 2D-Tisch legen">→ Auf Tisch</button>
+    <span class="sp-sep"></span>
+    <button type="button" class="sp-btn" data-sel-act="note" title="Ruhige Randnotiz direkt an diese Textstelle hängen">Notiz</button>
   </div>
 
   <!-- Calm Quick-Search Palette ('/' or Ctrl+K) -->
