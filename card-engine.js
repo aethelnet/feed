@@ -680,8 +680,17 @@
   }
 
   // ==================== PROVENANCE PRIVACY GUARD ====================
+  function _isEn() {
+    return !!(typeof window !== "undefined" && window.FEED_I18N && window.FEED_I18N.isEn());
+  }
   function visibilityLabel(vis, channel = "") {
     const ch = String(channel || "").trim();
+    if (_isEn()) {
+      if (vis === "public") return ch ? `Public · ${ch}` : "Public (with name)";
+      if (vis === "anon") return ch ? `Anonymous · ${ch}` : "Anonymous (public)";
+      if (vis === "e2ee" || vis === "friends") return ch ? `Friends · ${ch}` : "Friends (E2EE)";
+      return "Private (only you)";
+    }
     if (vis === "public") return ch ? `Öffentlich · ${ch}` : "Öffentlich (mit Name)";
     if (vis === "anon") return ch ? `Anonym · ${ch}` : "Anonym (öffentlich)";
     if (vis === "e2ee" || vis === "friends") return ch ? `Freunde · ${ch}` : "Freunde (E2EE)";
@@ -690,6 +699,12 @@
 
   function visibilityShort(vis, channel = "") {
     const ch = String(channel || "").trim();
+    if (_isEn()) {
+      if (vis === "public") return ch ? `Public · ${ch}` : "Public";
+      if (vis === "anon") return ch ? `Anonymous · ${ch}` : "Anonymous";
+      if (vis === "e2ee" || vis === "friends") return ch ? `Friends · ${ch}` : "Friends";
+      return "Private";
+    }
     if (vis === "public") return ch ? `Öffentlich · ${ch}` : "Öffentlich";
     if (vis === "anon") return ch ? `Anonym · ${ch}` : "Anonym";
     if (vis === "e2ee" || vis === "friends") return ch ? `Freunde · ${ch}` : "Freunde";

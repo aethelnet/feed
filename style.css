@@ -10266,6 +10266,31 @@ body.dlens-custom .trail-popover {
   text-underline-offset: 2px;
 }
 
+/* ==================== v54: QUIET 0PX DE/EN LANGUAGE TOGGLE ==================== */
+.lang-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+.lang-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 1px 3px;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.lang-btn:hover { color: var(--text); }
+.lang-btn.active {
+  color: var(--text);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* ==================== v53: QUIET 0PX PRIVACY / IMPRINT MODAL & SOURCES LEGAL FOOTER ==================== */
 .src-legal-foot {
   display: flex;

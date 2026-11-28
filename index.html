@@ -38,7 +38,14 @@
   <aside id="paper-popover" class="paper-popover hidden" role="dialog" aria-label="Papier &amp; Stil">
     <div class="shelf-head-slim">
       <span class="mono sm muted" style="letter-spacing:0.08em;">PAPIER</span>
-      <button type="button" class="btn ghost icon sm" id="btn-paper-close" title="Schließen (Esc)">×</button>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <div class="lang-switch" role="group" aria-label="Language / Sprache">
+          <button type="button" class="lang-btn" data-set-lang="de">DE</button>
+          <span class="muted" aria-hidden="true">/</span>
+          <button type="button" class="lang-btn" data-set-lang="en">EN</button>
+        </div>
+        <button type="button" class="btn ghost icon sm" id="btn-paper-close" title="Schließen (Esc)">×</button>
+      </div>
     </div>
 
     <div class="paper-preset-grid" id="paper-builtin-grid" role="group" aria-label="Papier-Voreinstellungen">
@@ -265,10 +272,15 @@
         <button type="button" class="btn primary sm" id="btn-src-rss-add">Abonnieren</button>
       </div>
       <div class="src-starter-row" id="src-starter-feeds" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://lobste.rs/rss" title="Lobste.rs — ruhige Technik- &amp; Informatik-Links">+ Lobste.rs</button>
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://hnrss.org/best?count=10" title="Hacker News Best — kuratierte Top-Artikel">+ HN Best</button>
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.arxiv.org/rss/cs.SD" title="arXiv Sound &amp; Audio-DSP Paper">+ arXiv Audio</button>
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.tagesschau.de/infoservices/alle-meldungen-100~rss2.xml" title="Tagesschau — offener Nachrichten-RSS">+ Tagesschau</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.dw.com/xml/rss-en-top" title="DW News — public international news in English">+ DW News</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.tagesschau.de/infoservices/alle-meldungen-100~rss2.xml" title="Tagesschau — offener Nachrichten-RSS (DE)">+ Tagesschau</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.dazeddigital.com/rss" data-src-quick-space="fashion-editorial" title="Dazed — Fashion &amp; Visual Culture (→ Fashion · 032c)">+ Dazed</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.anothermag.com/rss" data-src-quick-space="fashion-editorial" title="AnOther Magazine — High Fashion &amp; Photography (→ Fashion · 032c)">+ AnOther</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w" data-src-quick-space="anime-cyber" title="Anime News Network — Manga &amp; Anime (→ Anime · 90s Cyber)">+ Anime News</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.soompi.com/feed" data-src-quick-space="kpop-live" title="Soompi — K-Pop Live (→ K-Pop Live · 0% Drama)">+ Soompi</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://lobste.rs/rss" title="Lobste.rs — calm computing &amp; tech links">+ Lobste.rs</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://hnrss.org/best?count=10" title="Hacker News Best — curated top links">+ HN Best</button>
+        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.arxiv.org/rss/cs.SD" title="arXiv Sound &amp; Audio-DSP papers">+ arXiv Audio</button>
       </div>
       <div id="src-rss-list" class="cd-snippets"></div>
     </div>
@@ -735,6 +747,7 @@
 
   <script src="data.js"></script>
   <script src="card-engine.js"></script>
+  <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -17,6 +17,15 @@
   const $$ = (s) => Array.from(document.querySelectorAll(s));
   const DATA = window.FEED_DATA;
   const ENG = window.FEED_ENGINE;
+  const I18N = window.FEED_I18N || {
+    getLang: () => "de",
+    isEn: () => false,
+    t: (de) => de,
+    setLang: () => {},
+    applyStaticDom: () => {},
+    localizeData: () => {},
+  };
+  const T = (de, en) => I18N.t(de, en);
   const esc = (s) =>
     String(s ?? "")
       .replace(/&/g, "&amp;")
@@ -368,7 +377,8 @@
     const dot = $("#sr-dot");
     if (dot) dot.style.background = def.color;
     const lbl = $("#sr-label");
-    if (lbl) lbl.textContent = `${def.short} · ${pct}%`;
+    const shortLbl = I18N.isEn() ? (["Friends", "Acquaintances", "Topics", "World"][rad] || def.short) : def.short;
+    if (lbl) lbl.textContent = `${shortLbl} · ${pct}%`;
     const slider = $("#social-radius-slider");
     if (slider && Number(slider.value) !== pct) slider.value = String(pct);
     bar.querySelectorAll(".sr-tick").forEach((b) => {
@@ -867,7 +877,7 @@
     const defaults = DATA.defaultSpaces.map((sp, idx) => {
       const cl = cloneSpace(sp);
       if (savedRoomStyles && savedRoomStyles[cl.id]) cl.roomStyle = { ...savedRoomStyles[cl.id] };
-      cl.pinnedHome = idx < 4;
+      cl.pinnedHome = idx < 5;
       cl.lastUsedAt = Date.now() - idx * 60000;
       cl.curatedCardIds = Array.isArray(cl.curatedCardIds) ? cl.curatedCardIds : [];
       cl.collectionOnly = !!cl.collectionOnly;
@@ -880,17 +890,19 @@
       const merged = raw.map((sp, idx) => {
         const cl = cloneSpace(sp);
         if (savedRoomStyles && savedRoomStyles[cl.id]) cl.roomStyle = { ...savedRoomStyles[cl.id] };
-        cl.pinnedHome = typeof sp.pinnedHome === "boolean" ? sp.pinnedHome : idx < 4;
+        cl.pinnedHome = typeof sp.pinnedHome === "boolean" ? sp.pinnedHome : idx < 5;
         cl.lastUsedAt = Number(sp.lastUsedAt || Date.now() - idx * 60000);
         cl.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
         cl.collectionOnly = !!sp.collectionOnly;
         cl.liveOnly = !!sp.liveOnly;
         return cl;
       });
-      // Automatically surface the live open-web Space for existing users once
-      if (!merged.some((s) => s.id === "live-netz")) {
-        const liveDef = defaults.find((d) => d.id === "live-netz");
-        if (liveDef) merged.unshift({ ...cloneSpace(liveDef), pinnedHome: true, liveOnly: true, lastUsedAt: Date.now() + 1000 });
+      // Automatically surface core starter spaces for existing users once
+      for (const reqId of ["live-netz", "fashion-editorial", "anime-cyber"]) {
+        if (!merged.some((s) => s.id === reqId)) {
+          const def = defaults.find((d) => d.id === reqId);
+          if (def) merged.splice(reqId === "live-netz" ? 0 : 1, 0, { ...cloneSpace(def), pinnedHome: true, lastUsedAt: Date.now() + 500 });
+        }
       }
       return merged;
     } catch {
@@ -1577,6 +1589,16 @@
     kpop: /\b(?:k-?pop|bts|blackpink|newjeans|stray\s+kids|seventeen|aespa|le\s+sserafim|ateez|enhypen|twice|itzy|jungkook|jimin|suga|taehyung|jennie|jisoo|hybe)\b/i,
     "local-first": /\b(?:local-?first|offline-?first|crdt|sqlite|self-?hosted|peer-?to-?peer)\b/i,
     privacy: /\b(?:privacy|datenschutz|e2ee|end-to-end\s+encrypt|encryption|verschlüsselung)\b/i,
+    "032c": /\b(?:032c|st\.?\s*agnes|joerg\s+koch)\b/i,
+    balenciaga: /\b(?:balenciaga|demna|crist[oó]bal)\b/i,
+    fashion: /\b(?:fashion|couture|runway|menswear|womenswear|ready-to-wear|tailoring|margiela|rick\s+owens|issey\s+miyake|dazed|anothermag|mode)\b/i,
+    runway: /\b(?:runway|catwalk|fashion\s+week|paris\s+fashion|couture)\b/i,
+    brutalism: /\b(?:brutalis[mt]|monochrome|concrete\s+architecture|beton)\b/i,
+    nihei: /\b(?:nihei|tsutomu\s+nihei|biomega|abara|knights\s+of\s+sidonia|megastructure)\b/i,
+    blame: /\b(?:blame!|killy|silicon\s+life|safeguard|megastructure)\b/i,
+    "cyberpunk-90s": /\b(?:serial\s+experiments\s+lain|ghost\s+in\s+the\s+shell|texhnolyze|ergo\s+proxy|akira|angel['’]s\s+egg|mamoru\s+oshii|yoshitoshi\s+abe|cyberpunk)\b/i,
+    anime: /\b(?:anime|ova|sakuga|studio\s+ghibli|madhouse|production\s+i\.g|gainax|cel\s+animation)\b/i,
+    manga: /\b(?:manga|seinen|tankobon|kodansha|shonen|mangaka)\b/i,
   };
   const recipePhraseReCache = new Map();
   const cardHaystackCache = new WeakMap();
@@ -4929,11 +4951,11 @@
     const pinAlgo = pinned ? activePinAlgoMode(sp) : "anchor";
     const pinAlgoRowHtml = pinned
       ? `<div class="cb-row is-pin-algo">
-           <span class="cb-lbl" title="Wie stark dieser Pin den Raum-Feed mitsteuert">Pin-Algo</span>
-           <div class="cb-seg" role="group" aria-label="Pin-Wirkung auf Feed">
-             <button type="button" class="cb-btn ${pinAlgo === "anchor" ? "is-on" : ""}" data-back-pin-algo="anchor" title="Nur fester Anker — 0 % Algo-Einfluss">Anker</button>
-             <button type="button" class="cb-btn ${pinAlgo === "soft" ? "is-on" : ""}" data-back-pin-algo="soft" title="Leiser Einfluss auf Empfehlungen">Leise</button>
-             <button type="button" class="cb-btn ${pinAlgo === "strong" ? "is-on" : ""}" data-back-pin-algo="strong" title="Zieht ähnliche Karten aktiv nach vorn">Stark</button>
+           <span class="cb-lbl" title="${T("Wie stark dieser Pin den Raum-Feed mitsteuert", "How strongly this pin steers recommendations")}">${T("Pin-Algo", "Pin Algo")}</span>
+           <div class="cb-seg" role="group" aria-label="${T("Pin-Wirkung auf Feed", "Pin steering")}">
+             <button type="button" class="cb-btn ${pinAlgo === "anchor" ? "is-on" : ""}" data-back-pin-algo="anchor" title="${T("Nur fester Anker — 0 % Algo-Einfluss", "Static anchor — 0% algo steering")}">${T("Anker", "Anchor")}</button>
+             <button type="button" class="cb-btn ${pinAlgo === "soft" ? "is-on" : ""}" data-back-pin-algo="soft" title="${T("Leiser Einfluss auf Empfehlungen", "Gentle recommendation steering")}">${T("Leise", "Soft")}</button>
+             <button type="button" class="cb-btn ${pinAlgo === "strong" ? "is-on" : ""}" data-back-pin-algo="strong" title="${T("Zieht ähnliche Karten aktiv nach vorn", "Actively pulls similar cards forward")}">${T("Stark", "Strong")}</button>
            </div>
          </div>`
       : "";
@@ -4941,21 +4963,21 @@
       <div class="cb-wrap">
         <div class="cb-head">
           <div class="cb-head-meta">
-            <span class="cb-kicker">RÜCKSEITE</span>
-            <span class="cb-compass">${esc(t.compassSummary || "Kompass · Mitte")}</span>
+            <span class="cb-kicker">${T("RÜCKSEITE", "BACK")}</span>
+            <span class="cb-compass">${esc(t.compassSummary || T("Kompass · Mitte", "Compass · Center"))}</span>
           </div>
-          <button type="button" class="cb-flip-back" data-flip-card="${esc(t.baseId)}" title="Vorderseite (R / Esc)">↻</button>
+          <button type="button" class="cb-flip-back" data-flip-card="${esc(t.baseId)}" title="${T("Vorderseite (R / Esc)", "Front (R / Esc)")}">↻</button>
         </div>
         <div class="cb-title-mini">${esc(shortLabel(t.title || "", 58))}</div>
         <div class="cb-dials">
           ${
             srcKey
               ? `<div class="cb-row is-src">
-                   <span class="cb-lbl" title="Quelle / Autor: ${esc(srcRaw)}">Quelle · ${esc(srcLbl)}</span>
-                   <div class="cb-seg" role="group" aria-label="Quelle ${esc(srcLbl)} gewichten">
-                     <button type="button" class="cb-btn ${srcW <= -0.25 ? "is-neg" : ""}" data-back-src="${esc(srcKey)}" data-back-val="-1.2" title="Quelle leiser stellen">−</button>
+                   <span class="cb-lbl" title="${T("Quelle / Autor", "Source / Author")}: ${esc(srcRaw)}">${T("Quelle", "Source")} · ${esc(srcLbl)}</span>
+                   <div class="cb-seg" role="group" aria-label="${esc(srcLbl)}">
+                     <button type="button" class="cb-btn ${srcW <= -0.25 ? "is-neg" : ""}" data-back-src="${esc(srcKey)}" data-back-val="-1.2" title="${T("Quelle leiser stellen", "Mute source")}">−</button>
                      <button type="button" class="cb-btn ${Math.abs(srcW) < 0.25 ? "is-zero" : ""}" data-back-src="${esc(srcKey)}" data-back-val="0" title="Neutral">0</button>
-                     <button type="button" class="cb-btn ${srcW >= 0.25 ? "is-pos" : ""}" data-back-src="${esc(srcKey)}" data-back-val="1.2" title="Quelle verstärken (Vertiefung →)">+</button>
+                     <button type="button" class="cb-btn ${srcW >= 0.25 ? "is-pos" : ""}" data-back-src="${esc(srcKey)}" data-back-val="1.2" title="${T("Quelle verstärken (Vertiefung →)", "Boost source (Deep Dive →)")}">+</button>
                    </div>
                  </div>`
               : ""
@@ -4964,18 +4986,18 @@
           ${pinAlgoRowHtml}
         </div>
         <div class="cb-actions">
-          <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}">${pinned ? "Gepinnt" : "Pinnen"}</button>
-          <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(t.uid)}">${spacesContainingCount ? `Raum (${spacesContainingCount})` : "+ Raum"}</button>
-          <button type="button" class="cb-act" data-back-remix="${esc(t.baseId)}" title="Als eigene bearbeitbare 2-Zellen-Kachel auf den Tisch legen">⑂ Remix</button>
+          <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}">${pinned ? T("Gepinnt", "Pinned") : T("Pinnen", "Pin")}</button>
+          <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(t.uid)}">${spacesContainingCount ? `${T("Raum", "Space")} (${spacesContainingCount})` : T("+ Raum", "+ Space")}</button>
+          <button type="button" class="cb-act" data-back-remix="${esc(t.baseId)}" title="${T("Als eigene bearbeitbare 2-Zellen-Kachel auf den Tisch legen", "Spawn as editable 2-pane tile on your desk")}">⑂ Remix</button>
         </div>
         <div class="cb-foot">
           <span class="mono">${esc(cidShort)}${scoreTxt ? ` · ${esc(scoreTxt)}` : ""}</span>
           <span class="cb-foot-links">
-            <button type="button" class="cb-link" data-back-open-recipe="1" title="Gesamtes Raum-Rezept &amp; alle #Tag-Gewichte öffnen">Rezept</button>
+            <button type="button" class="cb-link" data-back-open-recipe="1" title="${T("Gesamtes Raum-Rezept & alle #Tag-Gewichte öffnen", "Open full space recipe & #tag weights")}">${T("Rezept", "Recipe")}</button>
             ${
               extUrl
                 ? `<a class="cb-link" href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>`
-                : `<button type="button" class="cb-link" data-open-uid="${esc(t.uid)}">Dokument ↗</button>`
+                : `<button type="button" class="cb-link" data-open-uid="${esc(t.uid)}">${T("Dokument ↗", "Document ↗")}</button>`
             }
           </span>
         </div>
@@ -7547,12 +7569,12 @@
   function fmtCompactAge(minutesAgo) {
     const m = Number(minutesAgo);
     if (!Number.isFinite(m) || m < 0) return "";
-    if (m < 2) return "gerade";
-    if (m < 60) return `vor ${Math.round(m)}m`;
+    if (m < 2) return T("gerade", "just now");
+    if (m < 60) return T(`vor ${Math.round(m)}m`, `${Math.round(m)}m ago`);
     const h = Math.round(m / 60);
-    if (h < 48) return `vor ${h}h`;
+    if (h < 48) return T(`vor ${h}h`, `${h}h ago`);
     const d = Math.round(h / 24);
-    if (d < 60) return `vor ${d}T`;
+    if (d < 60) return T(`vor ${d}T`, `${d}d ago`);
     return "";
   }
 
@@ -9543,51 +9565,51 @@
     const flipHtml =
       sp === "deck" && n > 1
         ? `<div class="scb-group">
-             <button type="button" class="scb-btn" data-stack-flip="-1" title="Vorherige Karte im Stapel">←</button>
+             <button type="button" class="scb-btn" data-stack-flip="-1" title="${T("Vorherige Karte im Stapel", "Previous card")}">←</button>
              <span class="scb-counter mono">${curIdx + 1}/${n}</span>
-             <button type="button" class="scb-btn" data-stack-flip="1" title="Nächste Karte im Stapel (Anki-Durchlauf)">→</button>
-             <button type="button" class="scb-btn" data-stack-reorder="top" title="Aktuelle Karte fest nach ganz vorn (Platz 1) sortieren">↑ 1.</button>
-             <button type="button" class="scb-btn" data-stack-reorder="bottom" title="Aktuelle Karte ans Ende des Stapels legen">↓ Ende</button>
-             <button type="button" class="scb-btn" data-stack-peel="1" title="Oberste Karte abheben und daneben ablegen — einzeln vertiefen oder neuen Stapel sammeln">↗ Abheben</button>
+             <button type="button" class="scb-btn" data-stack-flip="1" title="${T("Nächste Karte im Stapel (Anki-Durchlauf)", "Next card")}">→</button>
+             <button type="button" class="scb-btn" data-stack-reorder="top" title="${T("Aktuelle Karte fest nach ganz vorn (Platz 1) sortieren", "Move to top (1st)")}">↑ 1.</button>
+             <button type="button" class="scb-btn" data-stack-reorder="bottom" title="${T("Aktuelle Karte ans Ende des Stapels legen", "Move to bottom")}">${T("↓ Ende", "↓ End")}</button>
+             <button type="button" class="scb-btn" data-stack-peel="1" title="${T("Oberste Karte abheben und daneben ablegen", "Peel top card beside stack")}">${T("↗ Abheben", "↗ Peel")}</button>
            </div>`
         : sp === "deck" && n === 1
         ? `<div class="scb-group">
              <span class="scb-counter mono">1/1</span>
-             <button type="button" class="scb-btn" data-stack-peel="1" title="Karte abheben und daneben ablegen">↗ Abheben</button>
+             <button type="button" class="scb-btn" data-stack-peel="1" title="${T("Karte abheben und daneben ablegen", "Peel card beside stack")}">${T("↗ Abheben", "↗ Peel")}</button>
            </div>`
-        : `<span class="scb-counter mono">${n} ${n === 1 ? "Karte" : "Karten"}</span>`;
+        : `<span class="scb-counter mono">${n} ${n === 1 ? T("Karte", "card") : T("Karten", "cards")}</span>`;
 
-    const finishLabel = peeledCount > 0 ? `Deck sichern (${peeledCount}) ✓` : "Fertig ✓";
+    const finishLabel = peeledCount > 0 ? T(`Deck sichern (${peeledCount}) ✓`, `Save Deck (${peeledCount}) ✓`) : T("Fertig ✓", "Save Deck ✓");
     const finishTitle = peeledCount > 0
-      ? "Abgehobene Karte(n) als eigenständiges fertiges Deck daneben ablegen"
-      : "Aktuellen Stapel als eigenständiges fertiges Deck daneben ablegen (bleibt auch bei neuen Karten stabil)";
+      ? T("Abgehobene Karte(n) als eigenständiges fertiges Deck daneben ablegen", "Bundle peeled card(s) as an independent deck")
+      : T("Aktuellen Stapel als eigenständiges fertiges Deck daneben ablegen", "Save current stack as an independent deck");
     const deckBadgeHtml = finishedCount > 0
-      ? `<span class="scb-counter mono" title="Eigenständige fertige Decks auf deiner Frontpage">· ${finishedCount} ${finishedCount === 1 ? "Deck" : "Decks"}</span>`
+      ? `<span class="scb-counter mono" title="${T("Eigenständige fertige Decks auf deiner Frontpage", "Independent finished decks")}">· ${finishedCount} ${finishedCount === 1 ? "Deck" : "Decks"}</span>`
       : "";
 
     bar.innerHTML = `
       <div class="scb-row">
-        <div class="scb-group" title="Welche Karten-Schichten im Stapel liegen">
-          <span class="scb-lbl">Schicht</span>
-          <button type="button" class="scb-btn ${ly === "own" ? "is-on" : ""}" data-stack-layer="own">Eigene</button>
-          <button type="button" class="scb-btn ${ly === "pinned" ? "is-on" : ""}" data-stack-layer="pinned">+ Gepinnt</button>
-          <button type="button" class="scb-btn ${ly === "saved" ? "is-on" : ""}" data-stack-layer="saved">+ Gemerkt</button>
+        <div class="scb-group" title="${T("Welche Karten-Schichten im Stapel liegen", "Which card layers are in this stack")}">
+          <span class="scb-lbl">${T("Schicht", "Layer")}</span>
+          <button type="button" class="scb-btn ${ly === "own" ? "is-on" : ""}" data-stack-layer="own">${T("Eigene", "Mine")}</button>
+          <button type="button" class="scb-btn ${ly === "pinned" ? "is-on" : ""}" data-stack-layer="pinned">${T("+ Gepinnt", "+ Pinned")}</button>
+          <button type="button" class="scb-btn ${ly === "saved" ? "is-on" : ""}" data-stack-layer="saved">${T("+ Gemerkt", "+ Saved")}</button>
         </div>
         <span class="scb-sep"></span>
-        <div class="scb-group" title="Reihenfolge beim Auflegen">
-          <span class="scb-lbl">Folge</span>
-          <button type="button" class="scb-btn ${or === "layers" ? "is-on" : ""}" data-stack-order="layers" title="Ebenen-basiert: Eigene → Gepinnt → Gemerkt (älteste zuerst)">Ebenen</button>
-          <button type="button" class="scb-btn ${or === "table" ? "is-on" : ""}" data-stack-order="table" title="Deine Tisch-Leserichtung (oben links → unten rechts)">Tisch</button>
-          <button type="button" class="scb-btn ${or === "custom" ? "is-on" : ""}" data-stack-order="custom" title="Deine manuell umsortierte Stapel-Folge">Eigene</button>
+        <div class="scb-group" title="${T("Reihenfolge beim Auflegen", "Card order")}">
+          <span class="scb-lbl">${T("Folge", "Order")}</span>
+          <button type="button" class="scb-btn ${or === "layers" ? "is-on" : ""}" data-stack-order="layers">${T("Ebenen", "Layers")}</button>
+          <button type="button" class="scb-btn ${or === "table" ? "is-on" : ""}" data-stack-order="table">${T("Tisch", "Desk")}</button>
+          <button type="button" class="scb-btn ${or === "custom" ? "is-on" : ""}" data-stack-order="custom">${T("Eigene", "Custom")}</button>
         </div>
         <span class="scb-sep"></span>
-        <div class="scb-group" title="Lege-Muster (Karten legen)">
-          <span class="scb-lbl">Legen</span>
-          <button type="button" class="scb-btn ${sp === "deck" ? "is-on" : ""}" data-stack-spread="deck">Stapel</button>
-          <button type="button" class="scb-btn ${sp === "grid" ? "is-on" : ""}" data-stack-spread="grid">Raster</button>
-          <button type="button" class="scb-btn ${sp === "line" ? "is-on" : ""}" data-stack-spread="line">Linie</button>
-          <button type="button" class="scb-btn ${sp === "circle" ? "is-on" : ""}" data-stack-spread="circle" title="Karte 1 ins Zentrum, alle weiteren im Ring darum">Kreis</button>
-          <button type="button" class="scb-btn ${sp === "fan" ? "is-on" : ""}" data-stack-spread="fan" title="Aufgefächerte Skat-Hand">Fächer</button>
+        <div class="scb-group" title="${T("Lege-Muster (Karten legen)", "Spread layout")}">
+          <span class="scb-lbl">${T("Legen", "Spread")}</span>
+          <button type="button" class="scb-btn ${sp === "deck" ? "is-on" : ""}" data-stack-spread="deck">${T("Stapel", "Deck")}</button>
+          <button type="button" class="scb-btn ${sp === "grid" ? "is-on" : ""}" data-stack-spread="grid">${T("Raster", "Grid")}</button>
+          <button type="button" class="scb-btn ${sp === "line" ? "is-on" : ""}" data-stack-spread="line">${T("Linie", "Row")}</button>
+          <button type="button" class="scb-btn ${sp === "circle" ? "is-on" : ""}" data-stack-spread="circle">${T("Kreis", "Circle")}</button>
+          <button type="button" class="scb-btn ${sp === "fan" ? "is-on" : ""}" data-stack-spread="fan">${T("Fächer", "Fan")}</button>
         </div>
       </div>
       <div class="scb-row is-actions">
@@ -9596,7 +9618,7 @@
         <div class="scb-group">
           <button type="button" class="scb-btn" data-stack-finish="1" ${n || peeledCount ? "" : "disabled"} title="${esc(finishTitle)}">${finishLabel}</button>
           ${deckBadgeHtml}
-          <button type="button" class="scb-btn is-primary" data-stack-share="1" ${n ? "" : "disabled"} title="Diesen Stapel inkl. Lege-Muster als serverlosen #deck=-Link teilen">↗ Teilen</button>
+          <button type="button" class="scb-btn is-primary" data-stack-share="1" ${n ? "" : "disabled"} title="${T("Diesen Stapel inkl. Lege-Muster als serverlosen #deck=-Link teilen", "Share stack as serverless #deck= link")}">${T("↗ Teilen", "↗ Share")}</button>
         </div>
       </div>
     `;
@@ -12955,14 +12977,14 @@
     const lblEl = $("#paper-toggle-lbl");
     const swEl = $("#paper-swatch-mini");
     const presetMeta = {
-      vanilla: { lbl: "Papier", sw: "#ffffff" },
-      light: { lbl: "Papier · Warm", sw: "#ebe6da" },
-      dark: { lbl: "Papier · Nacht", sw: "#151515" },
-      zeitung: { lbl: "Papier · Zeitung", sw: "#f3efe4" },
+      vanilla: { lbl: T("Papier", "Paper"), sw: "#ffffff" },
+      light: { lbl: T("Papier · Warm", "Paper · Warm"), sw: "#ebe6da" },
+      dark: { lbl: T("Papier · Nacht", "Paper · Night"), sw: "#151515" },
+      zeitung: { lbl: T("Papier · Zeitung", "Paper · Newsprint"), sw: "#f3efe4" },
     };
     if (activePreset === "custom") {
       const saved = (state.savedDisplayLenses || []).find((x) => x.id === dl.activeSavedId);
-      if (lblEl) lblEl.textContent = saved ? `Papier · ${shortLabel(saved.name, 12)}` : "Papier · Eigene";
+      if (lblEl) lblEl.textContent = saved ? `${T("Papier", "Paper")} · ${shortLabel(saved.name, 12)}` : T("Papier · Eigene", "Paper · Custom");
       if (swEl) swEl.style.background = dl.bg || "#f3efe6";
     } else {
       const pm = presetMeta[activePreset] || presetMeta.vanilla;
@@ -13000,7 +13022,7 @@
     const wbEl = $("#rd-dlens-workbench");
     const wbBtn = $("#btn-rd-dlens-edit");
     if (wbEl) wbEl.classList.toggle("hidden", !state.displayLensWorkbenchOpen);
-    if (wbBtn) wbBtn.textContent = state.displayLensWorkbenchOpen ? "Mischen ▾" : "Mischen ▸";
+    if (wbBtn) wbBtn.textContent = state.displayLensWorkbenchOpen ? T("Mischen ▾", "Mix ▾") : T("Mischen ▸", "Mix ▸");
     if ($("#dl-bg")) $("#dl-bg").value = dl.bg;
     if ($("#dl-surface")) $("#dl-surface").value = dl.surface;
     if ($("#dl-text")) $("#dl-text").value = dl.text;
@@ -15094,11 +15116,19 @@
 
   // Pull-based "Deine Spur" Drawer (Discussions, Interacted & Seen — zero red-dot notifications!)
   // ==================== REAL SOURCES: WEB DISTILLER, RSS/ATOM SUBSCRIPTIONS, DEMO TOGGLE & BACKUP ====================
-  const DEFAULT_LIVE_STARTER_FEEDS = [
+  const DEFAULT_LIVE_STARTER_FEEDS_DE = [
     "https://www.tagesschau.de/infoservices/alle-meldungen-100~rss2.xml",
     "https://lobste.rs/rss",
     "https://hnrss.org/best?count=8",
   ];
+  const DEFAULT_LIVE_STARTER_FEEDS_EN = [
+    "https://rss.dw.com/xml/rss-en-top",
+    "https://lobste.rs/rss",
+    "https://hnrss.org/best?count=8",
+  ];
+  function getDefaultStarterFeeds() {
+    return I18N.isEn() ? DEFAULT_LIVE_STARTER_FEEDS_EN : DEFAULT_LIVE_STARTER_FEEDS_DE;
+  }
 
   async function probeLocalCompanion() {
     try {
@@ -15118,7 +15148,7 @@
           (async () => {
             let total = 0;
             const results = await Promise.allSettled(
-              DEFAULT_LIVE_STARTER_FEEDS.map((u) => fetchAndStoreRssFeed(u, true, 8, { spaceIds: [] }))
+              getDefaultStarterFeeds().map((u) => fetchAndStoreRssFeed(u, true, 8, { spaceIds: [] }))
             );
             for (const res of results) {
               if (res.status === "fulfilled") total += Number(res.value || 0);
@@ -15163,7 +15193,7 @@
   function renderSourcesDrawer() {
     const pill = $("#src-server-pill");
     if (pill) {
-      pill.textContent = state.localCompanionOnline ? "Lokal aktiv" : "Offline";
+      pill.textContent = state.localCompanionOnline ? T("Lokal aktiv", "Local active") : "Offline";
       pill.classList.toggle("is-online", state.localCompanionOnline);
     }
     const archSum = $("#src-archive-summary");
@@ -15234,22 +15264,22 @@
           .map((sid) => (state.spaces || []).find((s) => s.id === sid)?.name || sid)
           .filter(Boolean);
         const scopeLbl = bound.length
-          ? `Nur ${shortLabel(boundNames[0] || curSp.name, 14)}`
-          : "Alle offenen";
+          ? `${T("Nur", "Only")} ${shortLabel(boundNames[0] || curSp.name, 14)}`
+          : T("Alle offenen", "All open");
         const scopeTitle = bound.length
-          ? `Dieser Feed landet gezielt in: ${boundNames.join(", ")}. Klicken zum Wechseln auf alle offenen Räume.`
-          : `Dieser Feed läuft in allen offenen Räumen. Klicken, um ihn nur an „${curSp.name}“ zu binden.`;
+          ? T(`Dieser Feed landet gezielt in: ${boundNames.join(", ")}. Klicken zum Wechseln auf alle offenen Räume.`, `Pinned to: ${boundNames.join(", ")}. Click to show in all open spaces.`)
+          : T(`Dieser Feed läuft in allen offenen Räumen. Klicken, um ihn nur an „${curSp.name}“ zu binden.`, `Runs in all open spaces. Click to bind only to "${curSp.name}".`);
         return `
       <div class="src-sub-row ${sub.muted ? "is-muted" : ""}">
         <div style="min-width:0;">
-          <div style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sub.title || host)}${sub.muted ? ` <span class="mono sm muted">(pausiert)</span>` : ""}</div>
-          <div class="mono sm muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(host)}${shownCnt ? ` · ${shownCnt} Karten` : ""}</div>
+          <div style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sub.title || host)}${sub.muted ? ` <span class="mono sm muted">(${T("pausiert", "paused")})</span>` : ""}</div>
+          <div class="mono sm muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(host)}${shownCnt ? ` · ${shownCnt} ${T("Karten", "cards")}` : ""}</div>
         </div>
         <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;">
           <button type="button" class="btn ghost sm" data-src-scope-idx="${idx}" title="${esc(scopeTitle)}">${esc(scopeLbl)}</button>
-          <button type="button" class="btn ghost sm" data-src-mute-idx="${idx}" title="${sub.muted ? "Feed wieder einblenden" : "Feed vorübergehend pausieren / stummschalten"}">${sub.muted ? "Aktiv" : "Pause"}</button>
-          <button type="button" class="btn ghost sm" data-src-refresh-idx="${idx}" title="Diesen Feed aktualisieren">↻</button>
-          <button type="button" class="btn ghost sm danger-txt" data-src-del-idx="${idx}" title="Abo &amp; ungespeicherte Feed-Karten entfernen">×</button>
+          <button type="button" class="btn ghost sm" data-src-mute-idx="${idx}" title="${sub.muted ? T("Feed wieder einblenden", "Resume feed") : T("Feed pausieren", "Pause feed")}">${sub.muted ? T("Aktiv", "Resume") : "Pause"}</button>
+          <button type="button" class="btn ghost sm" data-src-refresh-idx="${idx}" title="${T("Diesen Feed aktualisieren", "Refresh feed")}">↻</button>
+          <button type="button" class="btn ghost sm danger-txt" data-src-del-idx="${idx}" title="${T("Abo entfernen", "Remove feed")}">×</button>
         </div>
       </div>`;
       })
@@ -15939,10 +15969,12 @@
     const qSub = e.target.closest("[data-src-quick-sub]");
     if (qSub) {
       try {
-        const n = await fetchAndStoreRssFeed(qSub.dataset.srcQuickSub, true, 8);
-        toast(`Feed abonniert (${n} Karten)!`);
+        const targetSpace = (qSub.dataset.srcQuickSpace || "").trim();
+        const opts = targetSpace ? { spaceIds: [targetSpace] } : {};
+        const n = await fetchAndStoreRssFeed(qSub.dataset.srcQuickSub, true, 8, opts);
+        toast(T(`Feed abonniert (${n} Karten)!`, `Subscribed (${n} cards)!`));
       } catch (err) {
-        toast(`Feed-Abruf fehlgeschlagen: ${err.message || err}`);
+        toast(`${T("Feed-Abruf fehlgeschlagen", "Feed fetch failed")}: ${err.message || err}`);
       }
       return;
     }
@@ -18483,9 +18515,10 @@
     const pct = activeSocialRadiusPct(sp);
     const rad = activeSocialRadius(sp);
     const def = SOCIAL_RADIUS_DEFS[rad];
-    if (def && rad !== 2) hints.push(def.short);
-    if (!state.snapEnabled) hints.push("Frei");
-    lbl.textContent = hints.length ? `Tisch · ${hints.slice(0, 2).join(" · ")}` : "Tisch & Filter";
+    const defShort = I18N.isEn() ? (["Friends", "Acquaintances", "Topics", "World"][rad] || def?.short) : def?.short;
+    if (def && rad !== 2) hints.push(defShort);
+    if (!state.snapEnabled) hints.push(T("Frei", "Free"));
+    lbl.textContent = hints.length ? `${T("Tisch", "Desk")} · ${hints.slice(0, 2).join(" · ")}` : T("Tisch & Filter", "Desk & Filter");
     lbl.classList.toggle("has-active-filter", hints.length > 0);
   }
 
@@ -18519,9 +18552,9 @@
         <div class="shelf-head-slim">
           <div class="shelf-head-meta">
             <span class="shelf-title">${esc(sp.name)}</span>
-            <span class="mono sm muted">${seenCount}/${realTiles.length} gesehen</span>
+            <span class="mono sm muted">${seenCount}/${realTiles.length} ${T("gesehen", "read")}</span>
           </div>
-          <button type="button" class="btn ghost icon sm" data-shelf-act="close" title="Schließen (Esc)">×</button>
+          <button type="button" class="btn ghost icon sm" data-shelf-act="close" title="${T("Schließen (Esc)", "Close (Esc)")}">×</button>
         </div>`;
     }
 
@@ -18568,15 +18601,15 @@
       feedExtraHost.innerHTML = `
         ${pinsHtml}
         <div class="shelf-feed-actions">
-          <button type="button" class="btn primary sm" data-shelf-act="recipe" title="Feed-Rezept, #Tag-Gewichte, Aktualität &amp; Formate steuern">Rezept${activeTagCount ? ` (${activeTagCount})` : ""}</button>
-          <button type="button" class="btn ghost sm" data-shelf-act="sources" title="RSS/Atom-Feeds, Web-Links &amp; Archiv-Quellen verwalten">Quellen</button>
-          <span class="mono sm muted shelf-back-hint" title="Taste R auf jeder Karte dreht sie für direkte #Tag- &amp; Quellen-Regler um">R = Rückseite</span>
+          <button type="button" class="btn primary sm" data-shelf-act="recipe" title="${T("Feed-Rezept, #Tag-Gewichte, Aktualität & Formate steuern", "Tune recipe, #tag weights, freshness & formats")}">${T("Rezept", "Recipe")}${activeTagCount ? ` (${activeTagCount})` : ""}</button>
+          <button type="button" class="btn ghost sm" data-shelf-act="sources" title="${T("RSS/Atom-Feeds, Web-Links & Archiv-Quellen verwalten", "Manage RSS/Atom feeds, web links & archive sources")}">${T("Quellen", "Sources")}</button>
+          <span class="mono sm muted shelf-back-hint" title="${T("Taste R auf jeder Karte dreht sie für direkte #Tag- & Quellen-Regler um", "Press R on any card to flip for instant #tag & source dials")}">${T("R = Rückseite", "R = Flip")}</span>
         </div>`;
     }
 
     const tilesIdxHtml = userTiles.length
       ? `<div class="shelf-section">
-           <div class="bp-head"><span class="mono">EIGENE KACHELN</span><span class="mono">${userTiles.length}</span></div>
+           <div class="bp-head"><span class="mono">${T("EIGENE KACHELN", "YOUR TILES")}</span><span class="mono">${userTiles.length}</span></div>
            <div class="bp-list">${userTiles
              .map((ut) => {
                const spanTxt = `${ut.spanX || 1}×${ut.spanY || 1}`;
@@ -18595,31 +18628,31 @@
     const tableCfgHtml = `
       <div class="shelf-section shelf-table-cfg">
         <div class="bp-head">
-          <span class="mono">TISCH</span>
-          ${hasCustomBoard ? `<button type="button" class="cf-link" data-shelf-act="reset-board" title="Manuelle Verschiebungen zurücksetzen">Zurücksetzen</button>` : ""}
+          <span class="mono">${T("TISCH", "DESK")}</span>
+          ${hasCustomBoard ? `<button type="button" class="cf-link" data-shelf-act="reset-board" title="${T("Manuelle Verschiebungen zurücksetzen", "Reset manual placements")}">${T("Zurücksetzen", "Reset")}</button>` : ""}
         </div>
         <div class="shelf-dial-row">
           <span class="mono sm muted">Format</span>
-          <div class="seg-switch" role="group" aria-label="Tisch-Format">
-            <button type="button" class="seg-btn ${curMod === "auto" ? "active" : ""}" data-table-mod="auto" title="Museums-Hängung — jede Karte in ihrer echten Ratio (9:16, 16:9, 3:4, 4:3, 1:1)">Echt</button>
-            <button type="button" class="seg-btn ${curMod === "1:1" ? "active" : ""}" data-table-mod="1:1" title="Quadratisches Grundmodul (1:1)">1:1</button>
-            <button type="button" class="seg-btn ${curMod === "4:3" ? "active" : ""}" data-table-mod="4:3" title="Breites Querformat (4:3)">4:3</button>
-            <button type="button" class="seg-btn ${curMod === "3:4" ? "active" : ""}" data-table-mod="3:4" title="Hohes Buch-/Plakatformat (3:4)">3:4</button>
+          <div class="seg-switch" role="group" aria-label="${T("Tisch-Format", "Desk format")}">
+            <button type="button" class="seg-btn ${curMod === "auto" ? "active" : ""}" data-table-mod="auto" title="${T("Museums-Hängung — jede Karte in ihrer echten Ratio", "Museum hanging — native aspect ratios")}">${T("Echt", "True")}</button>
+            <button type="button" class="seg-btn ${curMod === "1:1" ? "active" : ""}" data-table-mod="1:1">1:1</button>
+            <button type="button" class="seg-btn ${curMod === "4:3" ? "active" : ""}" data-table-mod="4:3">4:3</button>
+            <button type="button" class="seg-btn ${curMod === "3:4" ? "active" : ""}" data-table-mod="3:4">3:4</button>
           </div>
         </div>
         <div class="shelf-dial-row">
-          <span class="mono sm muted">Fuge</span>
-          <div class="seg-switch" role="group" aria-label="Tisch-Fuge">
-            <button type="button" class="seg-btn ${curGap === 0 ? "active" : ""}" data-table-gap="0" title="Kontaktbogen — bündige Haarlinien (0 px)">0</button>
-            <button type="button" class="seg-btn ${curGap === 16 ? "active" : ""}" data-table-gap="16" title="Standard-Tischabstand (16 px)">16</button>
-            <button type="button" class="seg-btn ${curGap === 28 ? "active" : ""}" data-table-gap="28" title="Großzügiger Galerie-Abstand (28 px)">28</button>
+          <span class="mono sm muted">${T("Fuge", "Gap")}</span>
+          <div class="seg-switch" role="group" aria-label="${T("Tisch-Fuge", "Desk gap")}">
+            <button type="button" class="seg-btn ${curGap === 0 ? "active" : ""}" data-table-gap="0">0</button>
+            <button type="button" class="seg-btn ${curGap === 16 ? "active" : ""}" data-table-gap="16">16</button>
+            <button type="button" class="seg-btn ${curGap === 28 ? "active" : ""}" data-table-gap="28">28</button>
           </div>
         </div>
         <div class="shelf-dial-row">
           <span class="mono sm muted">Swipe</span>
-          <div class="seg-switch" role="group" aria-label="Karten-Einrasten &amp; Spur-Swipe">
-            <button type="button" class="seg-btn ${state.snapEnabled ? "active" : ""}" data-table-snap="on" title="Rastet snappy auf Spur-Linien &amp; Nachbarkarten ein">Snap</button>
-            <button type="button" class="seg-btn ${!state.snapEnabled ? "active" : ""}" data-table-snap="off" title="Freies Gleiten ohne Einrasten (Insel-Stapel bleiben weiter swipebar)">Frei</button>
+          <div class="seg-switch" role="group" aria-label="Snap / Free">
+            <button type="button" class="seg-btn ${state.snapEnabled ? "active" : ""}" data-table-snap="on">Snap</button>
+            <button type="button" class="seg-btn ${!state.snapEnabled ? "active" : ""}" data-table-snap="off">${T("Frei", "Free")}</button>
           </div>
         </div>
       </div>`;
@@ -19673,6 +19706,28 @@
   }
   window.addEventListener("hashchange", checkArtifactHashOpen);
 
+  document.addEventListener("click", (e) => {
+    const langBtn = e.target.closest("[data-set-lang]");
+    if (langBtn) {
+      e.stopPropagation();
+      I18N.setLang(langBtn.dataset.setLang, () => {
+        I18N.localizeData(DATA, state.spaces);
+        renderSpacePills();
+        renderPaperPopover();
+        renderSocialRadiusBar();
+        renderShelfPopover();
+        if (state.sourcesDrawerOpen) renderSourcesDrawer();
+        if (state.spacesDrawerOpen) renderSpacesOverview();
+        renderGrid();
+        toast(T("Sprache: Deutsch", "Language: English"));
+      });
+    }
+  }, true);
+
+  I18N.localizeData(DATA, state.spaces);
+  I18N.applyStaticDom();
+  renderPaperPopover();
+  renderSocialRadiusBar();
   applyTableGeometry();
   renderGrid();
   requestAnimationFrame(tick);

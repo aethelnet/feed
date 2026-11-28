@@ -322,6 +322,16 @@ EDITORIAL_TAG_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("rust", re.compile(r"\b(?:rust|rustlang|cargo|wasm|webassembly)\b", re.I)),
     ("linux", re.compile(r"\b(?:linux|kernel|fedora|debian|arch\s+linux|wayland|gnome|kde)\b", re.I)),
     ("archiv", re.compile(r"\b(?:archive\.org|internet\s+archive|archiv|retro|vintage)\b", re.I)),
+    ("032c", re.compile(r"\b(?:032c|st\.?\s*agnes|joerg\s+koch)\b", re.I)),
+    ("balenciaga", re.compile(r"\b(?:balenciaga|demna|crist[oó]bal)\b", re.I)),
+    ("fashion", re.compile(r"\b(?:fashion|couture|runway|menswear|womenswear|ready-to-wear|rtw|tailoring|margiela|rick\s+owens|issey\s+miyake|dazed|anothermag|mode)\b", re.I)),
+    ("runway", re.compile(r"\b(?:runway|catwalk|fashion\s+week|paris\s+fashion|fw2\d|ss2\d|couture)\b", re.I)),
+    ("brutalism", re.compile(r"\b(?:brutalis[mt]|monochrome|concrete\s+architecture|beton)\b", re.I)),
+    ("nihei", re.compile(r"\b(?:nihei|tsutomu\s+nihei|biomega|abara|knights\s+of\s+sidonia|megastructure)\b", re.I)),
+    ("blame", re.compile(r"\b(?:blame!|killy|silicon\s+life|safeguard|megastructure)\b", re.I)),
+    ("cyberpunk-90s", re.compile(r"\b(?:serial\s+experiments\s+lain|ghost\s+in\s+the\s+shell|texhnolyze|ergo\s+proxy|akira|angel['’]s\s+egg|mamoru\s+oshii|yoshitoshi\s+abe|cyberpunk)\b", re.I)),
+    ("anime", re.compile(r"\b(?:anime|ova|sakuga|studio\s+ghibli|madhouse|production\s+i\.g|gainax|cel\s+animation)\b", re.I)),
+    ("manga", re.compile(r"\b(?:manga|seinen|tankobon|kodansha|shonen|mangaka)\b", re.I)),
 ]
 
 
