@@ -9621,33 +9621,39 @@ body[data-floor-depth="3"] .compass-edge-labels {
 .cel-mark {
   position: absolute;
   font-family: var(--mono);
-  font-size: 9.5px;
-  letter-spacing: 0.1em;
+  font-size: 9px;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: var(--muted);
-  opacity: 0.44;
+  color: color-mix(in srgb, var(--muted) 86%, transparent);
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  padding: 2px 7px;
   user-select: none;
   white-space: nowrap;
 }
 .cel-mark.is-top {
-  top: 10px;
+  top: 0;
   left: 50%;
   transform: translateX(-50%);
+  border-top: none;
 }
 .cel-mark.is-bottom {
-  bottom: 58px;
+  bottom: 0;
   left: 50%;
   transform: translateX(-50%);
+  border-bottom: none;
 }
 .cel-mark.is-left {
-  left: 12px;
+  left: 0;
   top: 50%;
   transform: translateY(-50%);
+  border-left: none;
 }
 .cel-mark.is-right {
-  right: 54px;
+  right: 0;
   top: 50%;
   transform: translateY(-50%);
+  border-right: none;
 }
 @media (max-width: 720px) {
   .cel-mark.is-left,
@@ -10220,7 +10226,13 @@ body.mode-foto .island-pill {
   background: var(--text);
 }
 body.mode-foto .island-nav-btn,
-body.mode-foto .island-dots {
+body.mode-foto .island-dots,
+.tile.is-in-place-edit .island-nav-btn,
+.tile.is-in-place-edit .island-dots,
+.tile.is-in-place-edit .island-pill,
+.tile.is-flipped .island-nav-btn,
+.tile.is-flipped .island-dots,
+.tile.is-flipped .island-pill {
   opacity: 0 !important;
   pointer-events: none !important;
 }

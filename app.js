@@ -2573,42 +2573,86 @@
     const ySorted = [...unplacedCards].sort((a, b) => compassMetricY(a) - compassMetricY(b));
     const xRankMap = new Map(xSorted.map((c, i) => [c.id, xSorted.length > 1 ? (i / (xSorted.length - 1)) * 2 - 1 : 0]));
     const yRankMap = new Map(ySorted.map((c, i) => [c.id, ySorted.length > 1 ? (i / (ySorted.length - 1)) * 2 - 1 : 0]));
-    const compassRad = Math.max(2, Math.min(5, Math.ceil(Math.sqrt(Math.max(4, unplacedCards.length)) * 0.62)));
 
-    const findNearestFreeCompassSlot = (prefGx, prefGy, sx, sy) => {
-      if (canReserveRect(prefGx, prefGy, sx, sy)) return { gx: prefGx, gy: prefGy };
-      for (let r = 1; r <= 18; r++) {
-        let best = null;
-        let bestDist = Infinity;
-        for (let dx = -r; dx <= r; dx++) {
-          for (let dy = -r; dy <= r; dy++) {
-            if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
-            const gx = prefGx + dx;
-            const gy = prefGy + dy;
-            if (!canReserveRect(gx, gy, sx, sy)) continue;
-            // Slight bias to preserve the same semantic quadrant & stay compact around (0, 0)
-            const d = Math.hypot(dx, dy) + Math.hypot(gx, gy) * 0.08;
-            if (d < bestDist) {
-              bestDist = d;
-              best = { gx, gy };
-            }
+    // Compact Hole-Free 2D Compass Packing helper:
+    // Collects the EXACT K tightest free slots around (0,0) (slightly landscape-weighted for calm desk balance)
+    // and bijectively assigns each card to the slot best matching its (nx, ny) compass vector -> ZERO empty white desert!
+    const packDynamicCompassSlots = (items, usedSet, canFitRect, markFitRect) => {
+      const n = items.length;
+      if (!n) return new Map();
+      // Gather candidate free 1x1 slots in expanding rings around (0,0)
+      const freeSlots = [];
+      const maxR = Math.max(3, Math.ceil(Math.sqrt(n + usedSet.size + 6)) + 3);
+      for (let gx = -maxR; gx <= maxR; gx++) {
+        for (let gy = -maxR; gy <= maxR; gy++) {
+          if (canFitRect(gx, gy, 1, 1)) {
+            // Subtle landscape aspect (0.86 on X) fills widescreen desktops harmoniously around (0,0)
+            freeSlots.push({ gx, gy, dist: Math.hypot(gx * 0.86, gy) });
           }
         }
-        if (best) return best;
       }
-      return { gx: prefGx + 19, gy: prefGy };
+      freeSlots.sort((a, b) => a.dist - b.dist || Math.abs(a.gy) - Math.abs(b.gy) || Math.abs(a.gx) - Math.abs(b.gx));
+      const pool = freeSlots.slice(0, n);
+      if (!pool.length) return new Map();
+
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const s of pool) {
+        if (s.gx < minX) minX = s.gx;
+        if (s.gx > maxX) maxX = s.gx;
+        if (s.gy < minY) minY = s.gy;
+        if (s.gy > maxY) maxY = s.gy;
+      }
+      const spanX = Math.max(1, maxX - minX);
+      const spanY = Math.max(1, maxY - minY);
+      const normPool = pool.map((s, idx) => ({
+        ...s,
+        idx,
+        sx: maxX === minX ? 0 : ((s.gx - minX) / spanX) * 2 - 1,
+        sy: maxY === minY ? 0 : ((s.gy - minY) / spanY) * 2 - 1,
+        taken: false,
+      }));
+
+      // Most compass-distinct cards (strong corners/edges) claim their semantic direction first; neutral cards settle near center!
+      const rankedItems = [...items].sort((a, b) => Math.hypot(b.nx, b.ny) - Math.hypot(a.nx, a.ny));
+      const result = new Map();
+      for (const it of rankedItems) {
+        let best = null;
+        let bestCost = Infinity;
+        for (const s of normPool) {
+          if (s.taken) continue;
+          const cost = Math.hypot(s.sx - it.nx, s.sy - it.ny);
+          if (cost < bestCost) {
+            bestCost = cost;
+            best = s;
+          }
+        }
+        if (best) {
+          best.taken = true;
+          markFitRect(best.gx, best.gy, 1, 1);
+          result.set(it.id, { gx: best.gx, gy: best.gy });
+        }
+      }
+      return result;
     };
 
+    // Place any multi-span unplaced cards first, then pack all 1x1 dynamic cards compactly with zero holes
+    const singleDynamicItems = [];
     for (const base of ordered) {
       if (assignedCoords.has(base.id)) continue;
       const { sx, sy } = cardGridSpan(base);
-      const nx = xRankMap.get(base.id) ?? 0;
-      const ny = yRankMap.get(base.id) ?? 0;
-      const prefGx = Math.round(nx * compassRad);
-      const prefGy = Math.round(ny * compassRad);
-      const c = findNearestFreeCompassSlot(prefGx, prefGy, sx, sy);
-      markRectUsed(c.gx, c.gy, sx, sy);
-      assignedCoords.set(base.id, { gx: c.gx, gy: c.gy, spanX: sx, spanY: sy, neighbors: null, manual: false });
+      if (sx > 1 || sy > 1) {
+        const spPool = spiralCoords(120);
+        const found = spPool.find((c) => canReserveRect(c.gx, c.gy, sx, sy)) || { gx: 0, gy: 2 };
+        markRectUsed(found.gx, found.gy, sx, sy);
+        assignedCoords.set(base.id, { gx: found.gx, gy: found.gy, spanX: sx, spanY: sy, neighbors: null, manual: false });
+      } else {
+        singleDynamicItems.push({ id: base.id, nx: xRankMap.get(base.id) ?? 0, ny: yRankMap.get(base.id) ?? 0 });
+      }
+    }
+    const packedCoords = packDynamicCompassSlots(singleDynamicItems, used, canReserveRect, markRectUsed);
+    for (const it of singleDynamicItems) {
+      const c = packedCoords.get(it.id) || { gx: 1, gy: 0 };
+      assignedCoords.set(it.id, { gx: c.gx, gy: c.gy, spanX: 1, spanY: 1, neighbors: null, manual: false });
     }
 
     const cardTiles = ordered.map((base) => {
@@ -3561,6 +3605,75 @@
         outCards.push(ct);
       }
       surfaceCards = outCards;
+    }
+
+    // 3. Post-Stacking Compact Desk Pass (v38):
+    // After Ground-News & manual stacks fold duplicate cards together, close any vacated white holes around (0,0)
+    // while keeping ALL manual anchors, own BSP tiles, pinned cards, flipped card, active island & duels rock-steady!
+    if (!isWeitwinkel && surfaceCards.length > 0) {
+      const compactUsed = new Set();
+      const canCompact = (gx, gy, sx, sy) => {
+        for (let dx = 0; dx < sx; dx++) {
+          for (let dy = 0; dy < sy; dy++) {
+            if (compactUsed.has(`${gx + dx},${gy + dy}`)) return false;
+          }
+        }
+        return true;
+      };
+      const markCompact = (gx, gy, sx, sy) => {
+        for (let dx = 0; dx < sx; dx++) {
+          for (let dy = 0; dy < sy; dy++) compactUsed.add(`${gx + dx},${gy + dy}`);
+        }
+      };
+
+      const isStickySurface = (ct) =>
+        ct.isManualPlaced ||
+        ct.isUserLocal ||
+        ct.isForgeDoc ||
+        pinnedIds.has(ct.baseId) ||
+        (ct.spanX || 1) > 1 ||
+        (ct.spanY || 1) > 1 ||
+        state.flippedCardId === ct.baseId ||
+        (state.sublayerDuel && ct.islandKey === state.sublayerDuel.key) ||
+        (state.activeIslandAnchor &&
+          Date.now() < state.activeIslandAnchor.until &&
+          (ct.islandKey === state.activeIslandAnchor.key || ct.baseId === state.activeIslandAnchor.baseId));
+
+      for (const ct of surfaceCards) {
+        if (isStickySurface(ct)) markCompact(ct.gx, ct.gy, ct.spanX || 1, ct.spanY || 1);
+      }
+      for (const g of toothGapTiles) {
+        if (canCompact(g.gx, g.gy, 1, 1)) markCompact(g.gx, g.gy, 1, 1);
+      }
+
+      const dynSurface = surfaceCards.filter((ct) => !isStickySurface(ct));
+      if (dynSurface.length > 0) {
+        const dynItems = dynSurface.map((ct) => ({
+          id: ct.baseId,
+          nx: xRankMap.get(ct.baseId) ?? clamp(ct.gx / 3, -1, 1),
+          ny: yRankMap.get(ct.baseId) ?? clamp(ct.gy / 3, -1, 1),
+        }));
+        const repacked = packDynamicCompassSlots(dynItems, compactUsed, canCompact, markCompact);
+        surfaceCards = surfaceCards.map((ct) => {
+          const nc = repacked.get(ct.baseId);
+          if (!nc) return ct;
+          const compassX = nc.gx >= 1 ? "Vertiefung →" : nc.gx <= -1 ? "← Gegenblick" : "Mitte";
+          const compassY = nc.gy <= -1 ? "↑ Aktuell" : nc.gy >= 1 ? "↓ Archiv" : "Mitte";
+          const parts = [];
+          if (nc.gx >= 1) parts.push("Rechts · Vertiefung");
+          else if (nc.gx <= -1) parts.push("Links · Gegenblick");
+          if (nc.gy <= -1) parts.push("Oben · Aktuell");
+          else if (nc.gy >= 1) parts.push("Unten · Archiv");
+          return {
+            ...ct,
+            gx: nc.gx,
+            gy: nc.gy,
+            compassX,
+            compassY,
+            compassSummary: parts.length ? parts.join(" · ") : "Zentrum · Ausgewogen",
+          };
+        });
+      }
     }
 
     return [...surfaceCards, ...toothGapTiles];
