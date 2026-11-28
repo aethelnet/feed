@@ -2332,6 +2332,7 @@
     const rawCandidates = DATA.cards
       .filter((c) => {
         if (dismissedSet.has(c.id) && !pinnedIds.has(c.id)) return false;
+        if (c.isDepthChildOf && !curatedSet.has(c.id) && !pinnedIds.has(c.id)) return false;
         if (isCollectionOnly) {
           return curatedSet.has(c.id) || pinnedIds.has(c.id);
         }
@@ -2608,10 +2609,11 @@
       })
       .filter(Boolean);
 
-    // Localized Leporello Dilation Zoom (1x -> 2x -> 4x):
+    // Localized Card-Specific Leporello Dilation Zoom (1x -> 2x -> 4x):
     // Fixed Level-0 anchor tiles dilate cleanly to (gx * stride, gy * stride) while keeping physical size 1:1
-    // (mathematically 100% overlap-free even for 1x1..4x4 BSP tiles!), and contextual bridge/deeper cards
-    // unfold flatly like a paper Leporello into the seams around the zoom focal point.
+    // (mathematically 100% overlap-free even for 1x1..4x4 BSP tiles!). Only the tight local neighborhood
+    // around the exact focal card unfolds — drawing FIRST from that card's OWN provenance, replies,
+    // depthFloors & live-distilled web links, and ONLY falling back to strictly related cards (never random noise!).
     const dilLevel = !isWeitwinkel ? clamp(Number(state.dilationLevel || 0), 0, 2) : 0;
     if (dilLevel > 0) {
       const stride = 1 << dilLevel;
@@ -2622,6 +2624,9 @@
         }
       };
 
+      const foc = state.dilationFocus || { gx: 0, gy: 0, baseId: null };
+      const focusBaseId = foc.baseId || null;
+
       const dilatedAnchors = cardTiles.map((ct) => {
         const origGx = ct.gx;
         const origGy = ct.gy;
@@ -2630,7 +2635,15 @@
         const sx = ct.spanX || 1;
         const sy = ct.spanY || 1;
         markDilRect(dgx, dgy, sx, sy);
-        return { ...ct, gx: dgx, gy: dgy, origGx, origGy, isDilationAnchor: true };
+        return {
+          ...ct,
+          gx: dgx,
+          gy: dgy,
+          origGx,
+          origGy,
+          isDilationAnchor: true,
+          isDilationFocus: !!(focusBaseId && ct.baseId === focusBaseId),
+        };
       });
       const dilatedGaps = toothGapTiles.map((gt) => {
         const dgx = gt.gx * stride;
@@ -2639,10 +2652,11 @@
         return { ...gt, gx: dgx, gy: dgy };
       });
 
-      const foc = state.dilationFocus || { gx: 0, gy: 0 };
-      const focusGx = Number(foc.gx || 0) * stride;
-      const focusGy = Number(foc.gy || 0) * stride;
-      const maxFocusDist = dilLevel === 1 ? 8 : 13;
+      const focusAnchor = (focusBaseId && dilatedAnchors.find((a) => a.baseId === focusBaseId)) || null;
+      const focusGx = focusAnchor ? focusAnchor.gx + ((focusAnchor.spanX || 1) - 1) * 0.5 : Number(foc.gx || 0) * stride;
+      const focusGy = focusAnchor ? focusAnchor.gy + ((focusAnchor.spanY || 1) - 1) * 0.5 : Number(foc.gy || 0) * stride;
+      // Tight local unfolding island around the card you zoomed into (2x = immediate card seams; 4x = one ring deeper!)
+      const maxFocusDist = dilLevel === 1 ? 3.3 : 5.6;
 
       const slotMap = new Map();
       const offerSlot = (sgx, sgy, foldAxis, anchor) => {
@@ -2652,12 +2666,15 @@
         if (dist > maxFocusDist) return;
         let rec = slotMap.get(key);
         if (!rec) {
-          rec = { gx: sgx, gy: sgy, foldAxis, dist, anchors: [] };
+          rec = { gx: sgx, gy: sgy, foldAxis, dist, anchors: [], touchesFocus: false };
           slotMap.set(key, rec);
         } else if (rec.foldAxis !== foldAxis) {
           rec.foldAxis = "xy";
         }
-        if (anchor && !rec.anchors.includes(anchor)) rec.anchors.push(anchor);
+        if (anchor && !rec.anchors.includes(anchor)) {
+          rec.anchors.push(anchor);
+          if (anchor.isDilationFocus) rec.touchesFocus = true;
+        }
       };
 
       for (const a of dilatedAnchors) {
@@ -2667,68 +2684,252 @@
         offerSlot(a.gx - 1, a.gy, "x", a);
         offerSlot(a.gx, a.gy + sy, "y", a);
         offerSlot(a.gx, a.gy - 1, "y", a);
-        if (dilLevel >= 2) {
+        if (a.isDilationFocus || dilLevel >= 2) {
           offerSlot(a.gx + sx, a.gy + sy, "xy", a);
+          offerSlot(a.gx - 1, a.gy - 1, "xy", a);
+          offerSlot(a.gx + sx, a.gy - 1, "xy", a);
+          offerSlot(a.gx - 1, a.gy + sy, "xy", a);
+        }
+        if (dilLevel >= 2 && a.isDilationFocus) {
           offerSlot(a.gx + sx + 1, a.gy, "x", a);
+          offerSlot(a.gx - 2, a.gy, "x", a);
           offerSlot(a.gx, a.gy + sy + 1, "y", a);
+          offerSlot(a.gx, a.gy - 2, "y", a);
         }
       }
 
       const candidateSlots = Array.from(slotMap.values()).sort((a, b) => {
-        const bridgeBonusA = a.anchors.length >= 2 ? -1.4 : 0;
-        const bridgeBonusB = b.anchors.length >= 2 ? -1.4 : 0;
-        return (a.dist + bridgeBonusA) - (b.dist + bridgeBonusB);
+        const focA = a.touchesFocus ? -3.0 : 0;
+        const focB = b.touchesFocus ? -3.0 : 0;
+        const bridgeA = a.anchors.length >= 2 ? -0.9 : 0;
+        const bridgeB = b.anchors.length >= 2 ? -0.9 : 0;
+        return (a.dist + focA + bridgeA) - (b.dist + focB + bridgeB);
       });
 
+      const STOP_WORDS = new Set([
+        "über", "unter", "nicht", "eine", "einen", "einem", "einer", "nach", "mehr", "wird", "sind", "auch", "oder",
+        "dass", "sich", "beim", "ohne", "durch", "gegen", "aber", "noch", "schon", "diese", "dieser", "dieses",
+        "with", "from", "that", "this", "your", "have", "about", "into", "their", "what", "when", "where", "article", "https", "http",
+      ]);
+      const extractKeywords = (txt) => {
+        const out = new Set();
+        for (const w of String(txt || "").toLowerCase().split(/[^a-z0-9äöüß]+/)) {
+          if (w.length >= 4 && !STOP_WORDS.has(w)) out.add(w);
+        }
+        return out;
+      };
+      const anchorKeywords = (a) => {
+        const parts = [a.title || "", a.cluster || "", a.author || ""];
+        if (a.layout && a.layout.root) {
+          for (const lf of bspCollectLeaves(a.layout.root)) {
+            if (lf.text) parts.push(lf.text);
+            if (lf.originAuthor) parts.push(lf.originAuthor);
+            if (lf.originTitle) parts.push(lf.originTitle);
+          }
+        }
+        return extractKeywords(parts.join(" "));
+      };
+
       const shownBaseIds = new Set(cardTiles.map((ct) => ct.baseId));
+      const usedInterIds = new Set();
+
+      // Ensure a card's own depthFloors / web-link items are materialized as real promotable DATA.cards entries
+      const materializeDepthItem = (parentBase, item, depthKey, idx) => {
+        if (!item) return null;
+        if (item.id && DATA.cards.some((c) => c.id === item.id)) {
+          return DATA.cards.find((c) => c.id === item.id);
+        }
+        const synId = item.id || `depth::${parentBase.id}::${depthKey}::${idx}`;
+        const existing = DATA.cards.find((c) => c.id === synId);
+        if (existing) return existing;
+        const cid = item.cid || makeCid(`${synId}:${item.title || ""}`);
+        const obj = {
+          id: synId,
+          cid,
+          pool: item.pool || parentBase.pool || "offen",
+          cluster: item.cluster || parentBase.cluster || sp.name,
+          minutesAgo: typeof item.minutesAgo === "number" ? item.minutesAgo : 12,
+          author: item.author || parentBase.author || "Tiefe",
+          initials: item.initials || parentBase.initials || "TI",
+          meta: item.badge || `${depthKey} · ${shortLabel(parentBase.cluster || parentBase.author || "", 16)}`,
+          source: item.badge || `Tiefe · ${shortLabel(parentBase.title || "", 18)}`,
+          color: item.color || parentBase.color || sp.color,
+          visibility: item.visibility || parentBase.visibility || "public",
+          title: item.title || parentBase.title || "Vertiefung",
+          body: item.body || "",
+          artifact: item.artifact || "",
+          blocks: Array.isArray(item.blocks) ? item.blocks : null,
+          tags: Array.isArray(item.tags) && item.tags.length ? item.tags : [...(parentBase.tags || [])],
+          archiveUrl: item.archiveUrl || null,
+          outgoingLinks: Array.isArray(item.outgoingLinks) ? item.outgoingLinks : null,
+          isWebLinkStub: !!item.isWebLinkStub,
+          isDepthChildOf: parentBase.id,
+          calmFriendly: true,
+          depthFloors: item.depthFloors || {},
+        };
+        DATA.cards.push(obj);
+        return obj;
+      };
+
+      // Collect card-specific personal depth queue for any anchor tile (provenance -> replies -> own depthFloors -> outgoing links!)
+      const collectOwnDepthForAnchor = (anchorTile) => {
+        const base = DATA.cards.find((c) => c.id === anchorTile.baseId) || anchorTile;
+        if (!base) return [];
+        const own = [];
+        const seenOwn = new Set();
+        const pushOwn = (cardObj, labelTag) => {
+          if (!cardObj || !cardObj.id || seenOwn.has(cardObj.id)) return;
+          if (shownBaseIds.has(cardObj.id) || usedInterIds.has(cardObj.id)) return;
+          if (dismissedSet.has(cardObj.id)) return;
+          seenOwn.add(cardObj.id);
+          own.push({ base: cardObj, labelTag });
+        };
+
+        // 1. Forked original & provenance sources & BSP embedded origin cards
+        if (base.forkedFrom && base.forkedFrom.baseId) {
+          const orig = DATA.cards.find((c) => c.id === base.forkedFrom.baseId);
+          if (orig) pushOwn(orig, "Original");
+        }
+        if (Array.isArray(base.provenance)) {
+          for (const p of base.provenance) {
+            if (p && p.originBaseId) {
+              const orig = DATA.cards.find((c) => c.id === p.originBaseId);
+              if (orig) pushOwn(orig, "Quelle");
+            }
+          }
+        }
+        if (base.layout && base.layout.root) {
+          for (const lf of bspCollectLeaves(base.layout.root)) {
+            if (lf.originBaseId) {
+              const orig = DATA.cards.find((c) => c.id === lf.originBaseId);
+              if (orig) {
+                pushOwn(orig, "Quelle");
+                // Also pull depth of that referenced origin card when zooming into a quote/remix BSP card!
+                const origDf = orig.depthFloors && Array.isArray(orig.depthFloors["-1"]) ? orig.depthFloors["-1"] : [];
+                origDf.forEach((it, idx) => pushOwn(materializeDepthItem(orig, it, "-1", idx), "Tiefe"));
+              }
+            }
+          }
+        }
+
+        // 2. Direct replies / curator reactions anchored specifically to this card
+        for (const r of DATA.cards) {
+          if (r && r.replyTo && r.replyTo.baseId === base.id) {
+            pushOwn(r, "Reaktion");
+          }
+        }
+
+        // 3. Card's own authored / live-distilled depthFloors (-1 at 2x, plus -2 at 4x)
+        const df = base.depthFloors && typeof base.depthFloors === "object" ? base.depthFloors : {};
+        const floorKeys = dilLevel >= 2 ? ["-1", "-2"] : ["-1"];
+        for (const fk of floorKeys) {
+          if (Array.isArray(df[fk])) {
+            df[fk].forEach((it, idx) => pushOwn(materializeDepthItem(base, it, fk, idx), it.badge || `Ebene ${fk}`));
+          }
+        }
+
+        // 4. Live web/RSS card outgoing links (when not yet materialized into depthFloors)
+        if (Array.isArray(base.outgoingLinks) && base.outgoingLinks.length) {
+          const refs = base.outgoingLinks.filter((l) => l && l.url && /^https?:\/\//i.test(l.url));
+          refs.slice(0, 3).forEach((rl, idx) => {
+            if (idx === 0 && refs.length > 1 && !rl.isReferencedLink) return;
+            let dom = "web";
+            try { dom = new URL(rl.url).hostname.replace(/^www\./, ""); } catch {}
+            const item = {
+              id: `depthlink::${base.id}::${idx}`,
+              badge: rl.isReferencedLink ? `Verlinkt · ${dom}` : `Quelle · ${dom}`,
+              author: dom,
+              initials: dom.slice(0, 2).toUpperCase(),
+              title: rl.label || (rl.isReferencedLink ? dom : `Volltext & Kontext: ${shortLabel(base.title || dom, 52)}`),
+              body: rl.isReferencedLink
+                ? `Verlinkte Referenz direkt aus „${shortLabel(base.title || "", 46)}“.`
+                : `Direkte Web-Quelle zu „${shortLabel(base.title || "", 46)}“ — weitere Links werden live aus dem Artikel geladen.`,
+              artifact: `${dom} · Referenz`,
+              tags: [...(base.tags || [])],
+              isWebLinkStub: true,
+              outgoingLinks: [rl],
+            };
+            pushOwn(materializeDepthItem(base, item, "link", idx), item.badge);
+          });
+        }
+        return own;
+      };
+
       const poolExtra = DATA.cards.filter((c) => {
         if (!c || shownBaseIds.has(c.id)) return false;
+        if (c.isDepthChildOf) return false; // Depth children belong strictly to their own parent anchor!
         if (dismissedSet.has(c.id)) return false;
         if (isCardFromMutedFeed(c)) return false;
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
         return true;
       });
 
-      const usedExtra = new Set();
       const interstitialTiles = [];
-      const maxInterstitial = dilLevel === 1 ? 18 : 34;
+      const maxInterstitial = dilLevel === 1 ? 8 : 18;
 
       for (const slot of candidateSlots) {
         if (interstitialTiles.length >= maxInterstitial) break;
         if (dilUsed.has(`${slot.gx},${slot.gy}`)) continue;
 
-        const neighborTags = new Set();
-        const neighborClusters = new Set();
-        const neighborAuthors = new Set();
-        for (const a of slot.anchors) {
-          if (a.cluster) neighborClusters.add(String(a.cluster).toLowerCase());
-          if (a.author) neighborAuthors.add(String(a.author).toLowerCase());
-          for (const tg of a.tags || []) neighborTags.add(String(tg).toLowerCase());
-        }
-
-        let bestCard = null;
-        let bestAffinity = -Infinity;
-        for (const c of poolExtra) {
-          if (usedExtra.has(c.id)) continue;
-          let aff = 0;
-          const cTags = (c.tags || []).map((t) => String(t).toLowerCase());
-          for (const tg of cTags) {
-            if (neighborTags.has(tg)) aff += 3.2;
-          }
-          if (c.cluster && neighborClusters.has(String(c.cluster).toLowerCase())) aff += 2.6;
-          if (c.author && neighborAuthors.has(String(c.author).toLowerCase())) aff += 1.5;
-          if (c.isRssItem || c.isWebDistilled) aff += 0.4;
-          const ev = scoreBaseCard(c, sp, true);
-          aff += (ev.score || 0) * 0.5;
-          if (aff > bestAffinity) {
-            bestAffinity = aff;
-            bestCard = { base: c, ev };
+        // Prioritize the focal card's OWN personal depth items before any bridge search!
+        const orderedAnchors = [...slot.anchors].sort((a, b) => (b.isDilationFocus ? 1 : 0) - (a.isDilationFocus ? 1 : 0));
+        let chosen = null;
+        for (const a of orderedAnchors) {
+          const ownList = collectOwnDepthForAnchor(a);
+          if (ownList.length) {
+            const pick = ownList[0];
+            chosen = { base: pick.base, ev: scoreBaseCard(pick.base, sp, true), labelTag: pick.labelTag };
+            break;
           }
         }
-        if (!bestCard) break;
 
-        const { base, ev } = bestCard;
-        usedExtra.add(base.id);
+        // Strict contextual bridge fallback: ONLY pull cards that genuinely share tags, cluster, author, or title keywords!
+        if (!chosen) {
+          const neighborTags = new Set();
+          const neighborClusters = new Set();
+          const neighborAuthors = new Set();
+          const neighborWords = new Set();
+          for (const a of orderedAnchors) {
+            if (a.cluster) neighborClusters.add(String(a.cluster).toLowerCase());
+            if (a.author) neighborAuthors.add(String(cleanCardSourceName(a.author)).toLowerCase());
+            for (const tg of a.tags || []) {
+              const tgl = String(tg).toLowerCase();
+              if (!["rss", "web", "feed", "news", "offen"].includes(tgl)) neighborTags.add(tgl);
+            }
+            for (const kw of anchorKeywords(a)) neighborWords.add(kw);
+          }
+
+          let bestCard = null;
+          let bestAffinity = 0;
+          for (const c of poolExtra) {
+            if (usedInterIds.has(c.id)) continue;
+            let aff = 0;
+            const cTags = (c.tags || []).map((t) => String(t).toLowerCase());
+            for (const tg of cTags) {
+              if (neighborTags.has(tg)) aff += 3.5;
+            }
+            if (c.cluster && neighborClusters.has(String(c.cluster).toLowerCase())) aff += 3.0;
+            if (c.author && neighborAuthors.has(String(cleanCardSourceName(c.author)).toLowerCase())) aff += 2.4;
+            const cWords = extractKeywords(`${c.title || ""} ${c.body || ""}`);
+            let wordHits = 0;
+            for (const w of cWords) {
+              if (neighborWords.has(w)) wordHits++;
+            }
+            aff += Math.min(wordHits, 3) * 2.2;
+            if (aff < 2.2) continue; // Strict relevance gate — zero unrelated leftovers!
+            const ev = scoreBaseCard(c, sp, true);
+            const total = aff + (ev.score || 0) * 0.35;
+            if (total > bestAffinity) {
+              bestAffinity = total;
+              bestCard = { base: c, ev, labelTag: c.cluster || c.source || "Verwandt" };
+            }
+          }
+          if (bestCard) chosen = bestCard;
+        }
+        if (!chosen) continue;
+
+        const { base, ev, labelTag } = chosen;
+        usedInterIds.add(base.id);
         dilUsed.add(`${slot.gx},${slot.gy}`);
         const dist = cardSocialDistance(base, sp, ev.score, interMap);
         interstitialTiles.push({
@@ -2743,7 +2944,7 @@
           isInterstitial: true,
           dilationDepth: dilLevel,
           foldAxis: slot.foldAxis,
-          bridgeFrom: slot.anchors.slice(0, 2).map((a) => shortLabel(a.title || a.author || "", 24)),
+          bridgeFrom: orderedAnchors.slice(0, 2).map((a) => shortLabel(a.title || a.author || "", 24)),
           cluster: base.cluster || base.pool,
           baseId: base.id,
           color: base.color,
@@ -2751,7 +2952,7 @@
           initials: base.initials,
           minutesAgo: typeof base.minutesAgo === "number" ? base.minutesAgo : null,
           meta: base.meta,
-          badge: `${stride}× · ${shortLabel(base.cluster || base.source || "Tiefe", 20)}`,
+          badge: `${stride}× · ${shortLabel(labelTag || base.cluster || "Tiefe", 20)}`,
           badgeCls: "deep",
           title: base.title,
           body: base.body,
@@ -6514,7 +6715,7 @@
       }
       if (items.length) {
         base.depthFloors = { ...(base.depthFloors || {}), "-1": items };
-        if (state.floorZ < 0) renderGrid();
+        if (state.floorZ < 0 || state.dilationLevel > 0) renderGrid(null, { animateLabyrinth: true, leporello: "unfold" });
       }
     } catch {}
   }
@@ -6581,7 +6782,7 @@
           return refCardObj;
         });
         base.depthFloors = { ...(base.depthFloors || {}), "-1": depthItems };
-        if (state.floorZ < 0) renderGrid();
+        if (state.floorZ < 0 || state.dilationLevel > 0) renderGrid(null, { animateLabyrinth: true, leporello: "unfold" });
       }
     } catch {}
   }
@@ -8755,7 +8956,7 @@
           rawBodyClean.length >= 24 &&
           (isHeroImage || (!isLinkOnly && !cleanMidHtml.includes("is-link-host")))
         );
-        const mediaCls = ` is-v-${visMeta.kind}${isLinkOnly ? " is-v-link-only" : ""}${hasLeadText ? " has-lead" : ""}${isRawUrlBody ? " has-url-noise" : ""}${t.isInterstitial ? ` is-interstitial is-fold-${t.foldAxis || "xy"}` : ""}${t.isDilationAnchor ? " is-dilation-anchor" : ""}`;
+        const mediaCls = ` is-v-${visMeta.kind}${isLinkOnly ? " is-v-link-only" : ""}${hasLeadText ? " has-lead" : ""}${isRawUrlBody ? " has-url-noise" : ""}${t.isInterstitial ? ` is-interstitial is-fold-${t.foldAxis || "xy"}` : ""}${t.isDilationAnchor ? " is-dilation-anchor" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}`;
         let arStyle = "";
         let arCls = "";
         if (getTableModule() === "auto" || (t.aspectRatio && CARD_ASPECTS[t.aspectRatio])) {
@@ -8930,7 +9131,8 @@
         horizonBadge.textContent = "Weitwinkel";
         horizonBadge.classList.remove("hidden");
       } else if (state.floorZ === 0 && state.dilationLevel > 0) {
-        horizonBadge.textContent = `${1 << state.dilationLevel}× Aufgeklappt`;
+        const fLbl = state.dilationFocus && state.dilationFocus.label ? ` · ${state.dilationFocus.label}` : " Aufgeklappt";
+        horizonBadge.textContent = `${1 << state.dilationLevel}×${fLbl}`;
         horizonBadge.title = "Klicken zum Zusammenklappen (1×)";
         horizonBadge.classList.remove("hidden");
       } else {
@@ -9290,11 +9492,22 @@
     const ratio = nextStride / prevStride;
     const cw = cellW();
     const ch = cellH();
-    const fx = focusTile ? focusTile.wx : state.cam.x;
-    const fy = focusTile ? focusTile.wy : state.cam.y;
+    const targetTile = focusTile || state.zoomTargetTile || nearestDiveableTile(state.cam.x, state.cam.y) || null;
+    const fx = targetTile ? targetTile.wx : state.cam.x;
+    const fy = targetTile ? targetTile.wy : state.cam.y;
+    const focLabel = targetTile
+      ? shortLabel(
+          targetTile.isUserLocal
+            ? (targetTile.title || targetTile.cluster || "Eigene Kachel")
+            : cleanCardSourceName(targetTile.author || targetTile.cluster || targetTile.title || ""),
+          18
+        )
+      : "";
     state.dilationFocus = {
       gx: Math.round(fx / Math.max(1, cw * prevStride)),
       gy: Math.round(fy / Math.max(1, ch * prevStride)),
+      baseId: targetTile ? targetTile.baseId : null,
+      label: focLabel,
     };
     state.dilationLevel = nextLevel;
     state.autoZoom = null;
@@ -9306,7 +9519,37 @@
     state.zoom = state.targetZoom = 1.0;
     renderGrid(null, { animateLabyrinth: true, leporello: delta > 0 ? "unfold" : "fold" });
     updateHudNow();
-    toast(nextLevel === 0 ? "Tisch zusammengeklappt (1×)" : `Zwischenräume aufgeklappt (${nextStride}×)`);
+    if (delta > 0 && targetTile) {
+      const targetBase = DATA.cards.find((c) => c.id === targetTile.baseId) || targetTile;
+      hydrateArchiveDepthForCard(targetBase);
+      hydrateWebDepthForCard(targetBase);
+      // If zooming into a user's quote/remix BSP card, also live-hydrate its referenced origin article!
+      if (targetBase.layout && targetBase.layout.root) {
+        for (const lf of bspCollectLeaves(targetBase.layout.root)) {
+          if (lf.originBaseId) {
+            const orig = DATA.cards.find((c) => c.id === lf.originBaseId);
+            if (orig) {
+              hydrateArchiveDepthForCard(orig);
+              hydrateWebDepthForCard(orig);
+            }
+          }
+        }
+      }
+      if (targetBase.forkedFrom && targetBase.forkedFrom.baseId) {
+        const orig = DATA.cards.find((c) => c.id === targetBase.forkedFrom.baseId);
+        if (orig) {
+          hydrateArchiveDepthForCard(orig);
+          hydrateWebDepthForCard(orig);
+        }
+      }
+    }
+    toast(
+      nextLevel === 0
+        ? "Tisch zusammengeklappt (1×)"
+        : focLabel
+        ? `${nextStride}× aufgeklappt um „${focLabel}“`
+        : `Zwischenräume aufgeklappt (${nextStride}×)`
+    );
     return true;
   }
 

@@ -8845,8 +8845,8 @@ body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-vhead
 }
 
 /* ==================== V28: FULL-APP VANILLA PURITY SWEEP (ZERO PILLS, ZERO FOREIGN NEON CARDS, SHARP PAPER SHEETS) ==================== */
-/* 1. Neutralize foreign custom-styled cards (neon terminal, dark purple, thick zine stamps) in Vanilla & Foto — BOTH collapsed AND unfolded! */
-body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) {
+/* 1. Neutralize foreign custom-styled cards (neon terminal, dark purple, thick zine stamps) in Vanilla, Light & Foto unless custom Ausgabe-Stil lens is active! */
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
   --text: #111111;
   --text-2: #2c2c2c;
   --muted: #767676;
@@ -8865,11 +8865,19 @@ body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) {
   box-shadow: none !important;
   font-family: var(--grotesk) !important;
 }
-body:not(.mode-light) .tile.has-custom-style.is-unfolded:not(.is-bsp-tile) {
-  border-color: var(--border-strong) !important;
-  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.1) !important;
+body.mode-light:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
+  --text: #222624;
+  --text-2: #4a504c;
+  --muted: #838884;
+  --border: #eae7df;
+  --border-strong: #d3cec2;
+  --surface: #fbf9f5;
+  --surface-2: #f2efe7;
+  --bg: #f6f4ef;
+  --accent: #222624;
+  --card-col: #222624;
 }
-body.dark:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) {
+body.dark:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
   --text: #f0f0f0;
   --text-2: #d0d0d0;
   --muted: #8a8a8a;
@@ -8881,27 +8889,34 @@ body.dark:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) {
   --accent: #f0f0f0;
   --card-col: #f0f0f0;
 }
-body:not(.mode-light) .tile.has-custom-style.is-interstitial:not(.is-bsp-tile):not(.is-unfolded) {
+body:not(.dlens-custom) .tile.has-custom-style.is-unfolded:not(.is-bsp-tile) {
+  border-color: var(--border-strong) !important;
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.1) !important;
+}
+body:not(.dlens-custom) .tile.has-custom-style.is-interstitial:not(.is-bsp-tile):not(.is-unfolded) {
   border-style: dashed !important;
   border-color: var(--border-strong) !important;
 }
-body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded):hover {
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded):hover {
   border-style: solid !important;
   border-color: var(--text) !important;
 }
-body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) .tile-stamp-wrap {
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) .tile-stamp-wrap {
   display: none !important;
 }
-body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) .t-vhead {
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) .t-vhead {
   padding-right: 0 !important;
 }
-body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile)::before {
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile)::before {
   display: none !important;
 }
-body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) .t-title {
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) .t-title {
   text-transform: none !important;
   letter-spacing: -0.015em !important;
   font-family: var(--grotesk) !important;
+}
+.tile.is-dilation-focus:not(.is-unfolded) {
+  border-color: var(--text) !important;
 }
 /* Quiet monochrome source dot & audio controls on Vanilla paper */
 body:not(.mode-light) .tile .t-vdot {
