@@ -798,9 +798,8 @@
     diveStack: [], // [{ anchorTile, parentCamX, parentCamY, returnFloorZ }]
     originReturn: null, // { spaceId, spaceName, topicCard } when Spatial Surfacing lands you in a new Space/region!
     lastExitBaseId: null, // highlights the exact tile you just surfaced out of!
-    presentationMode: "vanilla",
-    noiseDimmed: (() => {
-      try { return localStorage.getItem("feed_noise_dim_v1") === "1"; } catch { return false; }
+    presentationMode: (() => {
+      try { return localStorage.getItem("feed_view_mode_v2") === "light" ? "light" : "vanilla"; } catch { return "vanilla"; }
     })(),
     dailyCalmMode: false,
     shelfOpen: false,
@@ -8328,7 +8327,15 @@
           !replyHtml &&
           !forkHtml &&
           !labyrinthHtml;
-        const mediaCls = ` is-v-${visMeta.kind}${isLinkOnly ? " is-v-link-only" : ""}`;
+        const rawBodyClean = String(t.body || "").trim();
+        const isRawUrlBody = /^(article url|https?:\/\/)/i.test(rawBodyClean);
+        const hasLeadText = Boolean(
+          !compLayout &&
+          !isRawUrlBody &&
+          rawBodyClean.length >= 24 &&
+          (isHeroImage || (!isLinkOnly && !cleanMidHtml.includes("is-link-host")))
+        );
+        const mediaCls = ` is-v-${visMeta.kind}${isLinkOnly ? " is-v-link-only" : ""}${hasLeadText ? " has-lead" : ""}${isRawUrlBody ? " has-url-noise" : ""}`;
         return `
         <article class="${cls}${mediaCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}">
           ${anchorBannerHtml}
@@ -11443,22 +11450,23 @@
     renderGrid();
   });
 
-  function applyNoiseDimMode(on, silent = false) {
-    state.noiseDimmed = !!on;
-    try { localStorage.setItem("feed_noise_dim_v1", state.noiseDimmed ? "1" : "0"); } catch {}
-    document.body.classList.remove("view-vanilla-light", "calm-styles");
-    document.body.classList.toggle("noise-dimmed", state.noiseDimmed);
-    const btn = $("#btn-noise-dim");
-    if (btn) {
-      btn.classList.toggle("is-active", state.noiseDimmed);
-      btn.setAttribute("aria-pressed", state.noiseDimmed ? "true" : "false");
-    }
+  function applyViewMode(mode, silent = false) {
+    const next = mode === "light" ? "light" : "vanilla";
+    state.presentationMode = next;
+    try { localStorage.setItem("feed_view_mode_v2", next); } catch {}
+    document.body.classList.remove("view-vanilla-light", "calm-styles", "noise-dimmed");
+    document.body.classList.toggle("mode-light", next === "light");
+    $$("#pres-mode-switch [data-pres]").forEach((b) => b.classList.toggle("active", b.dataset.pres === next));
     if (!silent) {
-      toast(state.noiseDimmed ? "Ruhe aktiv — Feed-Rauschen abgeblendet, deine Karten bleiben klar" : "Volles Brett sichtbar");
+      toast(next === "light" ? "Light — Überschriften sanft, Inhalt klar, bewusste Freiräume" : "Vanilla — komplett roh & unstilisiert");
     }
   }
-  $("#btn-noise-dim")?.addEventListener("click", () => applyNoiseDimMode(!state.noiseDimmed, false));
-  applyNoiseDimMode(state.noiseDimmed, true);
+  $("#pres-mode-switch")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-pres]");
+    if (!btn) return;
+    applyViewMode(btn.dataset.pres, false);
+  });
+  applyViewMode(state.presentationMode, true);
 
   if ($("#btn-rd-dlens-edit")) {
     $("#btn-rd-dlens-edit").addEventListener("click", () => {
@@ -14177,7 +14185,7 @@
     }
     if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
       e.preventDefault();
-      applyNoiseDimMode(!state.noiseDimmed, false);
+      applyViewMode(state.presentationMode === "light" ? "vanilla" : "light", false);
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
@@ -16661,7 +16669,10 @@
   probeLocalCompanion();
 
   if ($("#btn-trace-drawer")) {
-    $("#btn-trace-drawer").addEventListener("click", () => setTraceDrawerOpen(!state.traceDrawerOpen));
+    $("#btn-trace-drawer").addEventListener("click", () => {
+      toggleShelfPopover(false);
+      setTraceDrawerOpen(!state.traceDrawerOpen);
+    });
   }
   if ($("#btn-td-close")) {
     $("#btn-td-close").addEventListener("click", () => setTraceDrawerOpen(false));
@@ -17986,7 +17997,7 @@
 
   // ---- Collapsible Corner Regal / Shelf Popover (bottom-left toggle, replaces old (0,0) center card!) ----
   function renderShelfPopover() {
-    const host = $("#shelf-popover");
+    const host = $("#shelf-dynamic");
     if (!host) return;
     const sp = activeSpace();
     const realTiles = state.currentTiles.filter((t) => !t.isClearing && !t.isToothGap);

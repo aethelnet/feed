@@ -15,24 +15,19 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 32 32" fill="none">
-          <rect x="4" y="4" width="10" height="10" rx="2.5" fill="#368470" fill-opacity="0.92"/>
-          <rect x="18" y="4" width="10" height="10" rx="2.5" fill="#3d6b7d" fill-opacity="0.82"/>
-          <rect x="4" y="18" width="10" height="10" rx="2.5" fill="#8e5ea2" fill-opacity="0.82"/>
-          <rect x="18" y="18" width="10" height="10" rx="2.5" fill="#b4783c" fill-opacity="0.72"/>
-        </svg>
-      </span>
       <span class="brand-name">Feed</span>
     </div>
 
-    <!-- Active Space switcher (pinned Home spaces + 'Alle Räume' overview for infinite Spaces & Collections!) -->
+    <!-- Active Space switcher (plain un-styled text links in Vanilla!) -->
     <div class="space-pills" id="space-pills" role="tablist" aria-label="Spaces"></div>
-    <button type="button" class="btn ghost sm spaces-all-btn" id="btn-spaces-overview" title="Alle Räume &amp; Sammlungen verwalten, anpinnen, einmischen oder teilen">Räume <span class="count-pill" id="spaces-total-count">0</span></button>
+    <button type="button" class="btn ghost sm spaces-all-btn" id="btn-spaces-overview" title="Alle Räume &amp; Sammlungen verwalten">Räume (<span class="count-pill" id="spaces-total-count">0</span>)</button>
 
     <div class="top-actions">
-      <button type="button" class="btn sm" id="btn-edit-active" title="Feed-Rezept, Quellen &amp; Formate steuern">Feed</button>
-      <button type="button" class="btn ghost sm noise-dim-btn" id="btn-noise-dim" title="Feed-Rauschen sanft abblenden — deine Karten bleiben klar (Taste V)" aria-pressed="false">Ruhe</button>
+      <button type="button" class="btn sm" id="btn-edit-active" title="Feed-Rezept, Quellen &amp; Formate steuern">Quellen</button>
+      <div class="seg-switch pres-switch" id="pres-mode-switch" role="group" aria-label="Ansicht" title="Vanilla (roh, ungestylt) oder Light (gezielter Fokus auf Substanz &amp; Weißraum) — Taste V">
+        <button type="button" class="seg-btn active" data-pres="vanilla" title="Vanilla — komplett roh &amp; unstilisiert">Vanilla</button>
+        <button type="button" class="seg-btn" data-pres="light" title="Light — Überschriften sanft abgeschwächt, Subheading/Inhalt klar, bewusste Löcher">Light</button>
+      </div>
       <button type="button" class="btn ghost icon" id="btn-theme" title="Hell / Dunkel">◐</button>
     </div>
   </header>
@@ -52,19 +47,6 @@
     <div style="display:flex;gap:5px;flex-shrink:0;">
       <button type="button" class="btn primary sm" id="btn-pb-auto">Sofort ablegen</button>
       <button type="button" class="btn ghost sm" id="btn-pb-cancel">Abbrechen</button>
-    </div>
-  </div>
-
-  <!-- Continuous 0–100% Social Radius Fader (Orthogonal to Z-Zoom: Nur Freunde 0% <-> Offene Welt 100%!) -->
-  <div id="social-radius-bar" class="social-radius-bar" role="region" aria-label="Sozialer Radius">
-    <span class="sr-dot" id="sr-dot" aria-hidden="true"></span>
-    <span class="sr-label" id="sr-label">Themen · 67%</span>
-    <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="100" step="1" value="67" aria-label="Sozialer Radius stufenlos (0 % = Nur Freunde bis 100 % = Offene Welt)" />
-    <div class="sr-ticks" role="group" aria-label="Radius direkt wählen">
-      <button type="button" class="sr-tick" data-sr="0" title="0 % · Nur Freunde (1. Grad · E2EE — kompletter Rest ausgeblendet)">Freunde</button>
-      <button type="button" class="sr-tick" data-sr="33" title="33 % · Über Freunde (2. Grad × gemeinsame Interessen)">2. Grad</button>
-      <button type="button" class="sr-tick" data-sr="67" title="67 % · Themen-Netz (dein kuratiertes Rezept)">Themen</button>
-      <button type="button" class="sr-tick" data-sr="100" title="100 % · Offene Welt (weit weg von deinem Umfeld)">Welt</button>
     </div>
   </div>
 
@@ -104,17 +86,40 @@
     <button type="button" class="zd-btn zd-center" id="btn-grid-center" title="Auf Mitte zentrieren (Taste C)">◎</button>
   </aside>
 
-  <!-- Collapsible Corner Shelf / Regal Popover (bottom-left toggle — keeps center (0,0) 100% free!) -->
-  <aside id="shelf-popover" class="shelf-popover hidden" role="dialog" aria-label="Regal, Blueprint &amp; Entwürfe"></aside>
+  <!-- Collapsible Corner Shelf / Regal Popover (hosts Blueprint, Radius & Spur — zero floating bubbles over the table!) -->
+  <aside id="shelf-popover" class="shelf-popover hidden" role="dialog" aria-label="Regal, Radius &amp; Spur">
+    <div id="shelf-dynamic"></div>
+    <div class="shelf-persistent">
+      <div id="social-radius-bar" class="social-radius-bar is-in-shelf" role="region" aria-label="Sozialer Radius">
+        <div class="sr-shelf-head">
+          <span class="sr-dot" id="sr-dot" aria-hidden="true"></span>
+          <span class="sr-label" id="sr-label">Themen · 67%</span>
+        </div>
+        <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="100" step="1" value="67" aria-label="Sozialer Radius stufenlos" />
+        <div class="sr-ticks" role="group" aria-label="Radius direkt wählen">
+          <button type="button" class="sr-tick" data-sr="0">Freunde</button>
+          <button type="button" class="sr-tick" data-sr="33">2. Grad</button>
+          <button type="button" class="sr-tick" data-sr="67">Themen</button>
+          <button type="button" class="sr-tick" data-sr="100">Welt</button>
+        </div>
+      </div>
+      <div class="shelf-spur-row">
+        <button type="button" class="shelf-spur-btn" id="btn-trace-drawer" title="Deine Diskussionen, Interaktionen &amp; gelesene Spur">
+          <span>Deine Spur</span>
+          <span class="count-pill hidden" id="trace-count">0</span>
+        </button>
+      </div>
+    </div>
+  </aside>
 
   <!-- Hidden file pickers for direct In-Place BSP Pane Media (Images & Audio) -->
   <input type="file" accept="image/*" id="ip-pane-img-inp" class="hidden" />
   <input type="file" accept="audio/*" id="ip-pane-audio-inp" class="hidden" />
 
-  <!-- Bottom calm orientation bar: live clickable semantic trail + Regal toggle -->
+  <!-- Minimal bottom-left orientation trigger (zero floating notification badges!) -->
   <footer class="hud-bottom">
     <div class="hud-pill hud-crumb-pill" id="hud-where">
-      <button type="button" class="shelf-toggle-btn" id="btn-shelf-toggle" aria-expanded="false" title="Regal, Blueprint, eigene Karten &amp; Quellen aufklappen">
+      <button type="button" class="shelf-toggle-btn" id="btn-shelf-toggle" aria-expanded="false" title="Regal, Radius, eigene Kacheln &amp; Spur aufklappen">
         <span class="tdot" id="hud-space-dot"></span>
         <span class="shelf-caret" aria-hidden="true">▴</span>
       </button>
@@ -129,12 +134,8 @@
       </span>
     </div>
     <div class="hud-pill hud-hint">
-      Ziehen · / Suche · N Kachel · F Fokus · V Ruhe
+      Ziehen · / Suche · N Kachel · F Fokus · V Vanilla/Light
     </div>
-    <button type="button" class="hud-pill hud-trace-btn" id="btn-trace-drawer" title="Deine Diskussionen, Interaktionen &amp; gelesene Spur — ganz ohne Benachrichtigungs-Druck">
-      <span>Deine Spur</span>
-      <span class="count-pill hidden" id="trace-count">0</span>
-    </button>
   </footer>
 
   <!-- Pull-Based Discussion & Interaction Trace Drawer (Zero Red-Dot Notifications!) -->
