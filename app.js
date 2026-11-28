@@ -158,10 +158,11 @@
 
   // ==================== CONTINUOUS 0–100% ORTHOGONAL SOCIAL RADIUS (0% NUR FREUNDE .. 100% OFFENE WELT) ====================
   const SOCIAL_RADIUS_DEFS = [
-    { level: 0, pct: 0, short: "Freunde", label: "Nur Freunde", color: "#368470", desc: "0 % — Nur direkte Kontakte (1. Grad · E2EE) & eigene Karten" },
-    { level: 1, pct: 33, short: "2. Grad", label: "Über Freunde", color: "#4d86a8", desc: "1–35 % — Freunde + passende öffentliche Posts aus dem 2. Grad" },
-    { level: 2, pct: 67, short: "Themen", label: "Themen-Netz", color: "#5e56a6", desc: "36–72 % — Dein kuratiertes Themen-Rezept (RSS, Archive, Communities)" },
-    { level: 3, pct: 100, short: "Welt", label: "Offene Welt", color: "#b4783c", desc: "73–100 % — Gewichte öffnen sich stufenlos bis zum breiten öffentlichen Strom" },
+    { level: 0, pct: 0, short: "Du", label: "Nur du", color: "#111111", desc: "0 % — Nur deine eigenen Kacheln, Entwürfe & persönlichen Notizen" },
+    { level: 1, pct: 25, short: "Freunde", label: "Freunde", color: "#368470", desc: "1–34 % — Du + direkte Freunde & am stärksten interagierte Nodes" },
+    { level: 2, pct: 50, short: "Bekannte", label: "Bekannte", color: "#4d86a8", desc: "35–62 % — Freunde, Bekannte (2. Grad) & regelmäßig gelesene Quellen" },
+    { level: 3, pct: 75, short: "Themen", label: "Themen", color: "#5e56a6", desc: "63–87 % — Dein kuratiertes Themen-Netz, Kanäle & RSS-Feeds" },
+    { level: 4, pct: 100, short: "Welt", label: "Welt", color: "#b4783c", desc: "88–100 % — Alles offen — breiter Strom bis zum Horizont" },
   ];
 
   // Deterministic social-graph defaults for demo cards that don't explicitly carry socialDegree
@@ -175,67 +176,167 @@
     "of-calm-essay": "über Mira",
   };
   const GLOBAL_STREAM_IDS = new Set(["of-hype-demo", "kp-drama-demo", "gw-global-stadium-debate", "gw-global-coffee-price"]);
+  const DEFAULT_CHANNEL_SUGGESTIONS = ["Werkstatt", "Musik", "Alltag", "Studio", "Familie"];
+
+  function allKnownChannels() {
+    const set = new Set(DEFAULT_CHANNEL_SUGGESTIONS);
+    for (const c of DATA.cards || []) {
+      const ch = String((c && c.channel) || "").trim();
+      if (ch) set.add(ch);
+    }
+    return Array.from(set);
+  }
+
+  function cardAuthorForVisibility(vis, channel = "") {
+    const ch = String(channel || "").trim();
+    if (vis === "e2ee" || vis === "friends") return ch ? `Du · Freunde (${ch})` : "Du · Freunde";
+    if (vis === "anon") return ch ? `Anonym · ${ch}` : "Anonym";
+    if (vis === "public") return ch ? `Du · ${ch}` : "Du · Öffentlich";
+    return "Du · Privat";
+  }
 
   function activeSocialRadiusPct(sp = activeSpace()) {
     if (sp && typeof sp.socialRadiusPct === "number" && !Number.isNaN(sp.socialRadiusPct)) {
       return clamp(Math.round(sp.socialRadiusPct), 0, 100);
     }
     if (sp && typeof sp.socialRadius === "number" && !Number.isNaN(sp.socialRadius)) {
-      // Backwards-compatible migration from legacy 0..3 discrete step to 0..100% continuous fader
-      if (sp.socialRadius <= 3) return [0, 33, 67, 100][clamp(Math.round(sp.socialRadius), 0, 3)];
+      // Backwards-compatible migration from legacy 0..3 discrete step to 0..100% Du..Welt fader
+      if (sp.socialRadius <= 3) return [25, 50, 75, 100][clamp(Math.round(sp.socialRadius), 0, 3)];
       return clamp(Math.round(sp.socialRadius), 0, 100);
     }
-    return sp && sp.id === "wohnzimmer" ? 0 : 67;
+    return sp && sp.id === "wohnzimmer" ? 25 : 75;
   }
 
   function activeSocialRadius(sp = activeSpace()) {
     const pct = activeSocialRadiusPct(sp);
     if (pct === 0) return 0;
-    if (pct <= 35) return 1;
-    if (pct <= 72) return 2;
-    return 3;
+    if (pct <= 34) return 1;
+    if (pct <= 62) return 2;
+    if (pct <= 87) return 3;
+    return 4;
   }
 
   function cardSocialMeta(card) {
-    if (!card) return { degree: 2, via: "" };
-    if (typeof card.socialDegree === "number") {
-      return { degree: clamp(Math.round(card.socialDegree), 0, 3), via: card.socialVia || "" };
+    if (!card) return { degree: 3, via: "" };
+    if (card.isUserLocal || card.isForgeDoc) {
+      return { degree: 0, via: "Du" };
     }
-    if (card.pool === "freunde" || card.isUserLocal || (card.visibility === "e2ee" && card.pool === "freunde")) {
-      return { degree: 0, via: card.isUserLocal ? "Deine Karte" : "Freund · 1. Grad" };
+    if (typeof card.socialDegree === "number") {
+      // Legacy 0..3 -> shift friend=1, 2nd=2, topic=3, world=4
+      const raw = clamp(Math.round(card.socialDegree), 0, 3);
+      return { degree: raw + 1, via: card.socialVia || "" };
+    }
+    if (card.pool === "freunde" || card.visibility === "e2ee" || card.visibility === "friends") {
+      return { degree: 1, via: card.channel ? `Freunde · ${card.channel}` : "Freund · 1. Grad" };
     }
     if (SECOND_DEGREE_VIA_BY_ID[card.id]) {
-      return { degree: 1, via: SECOND_DEGREE_VIA_BY_ID[card.id] };
+      return { degree: 2, via: SECOND_DEGREE_VIA_BY_ID[card.id] };
     }
     if (GLOBAL_STREAM_IDS.has(card.id)) {
-      return { degree: 3, via: "Offene Welt" };
+      return { degree: 4, via: "Offene Welt" };
     }
-    return { degree: 2, via: "" };
+    return { degree: 3, via: "" };
+  }
+
+  function cardNodeKey(card) {
+    if (!card) return "";
+    const raw = card.author || card.cluster || card.source || card.pool || "";
+    return cleanCardSourceName(raw).toLowerCase().trim();
+  }
+
+  // Real local interaction affinity: tracks which nodes/authors & cards YOU actually saved, cited, replied to, pinned, or read!
+  function computeNodeInteractionMap(sp = activeSpace()) {
+    const byNode = new Map();
+    const byCard = new Map();
+    const bumpNode = (key, amt) => {
+      if (!key) return;
+      byNode.set(key, (byNode.get(key) || 0) + amt);
+    };
+    const bumpCard = (id, amt) => {
+      if (!id) return;
+      byCard.set(id, (byCard.get(id) || 0) + amt);
+    };
+    const pinnedSet = new Set(activePins(sp).map((p) => p.baseId));
+    for (const c of DATA.cards || []) {
+      if (!c) continue;
+      const nk = cardNodeKey(c);
+      if (state.savedByBaseId && state.savedByBaseId[c.id]) {
+        bumpCard(c.id, 3.0);
+        bumpNode(nk, 2.2);
+      }
+      if (pinnedSet.has(c.id)) {
+        bumpCard(c.id, 3.5);
+        bumpNode(nk, 2.5);
+      }
+      const vote = state.votes && state.votes[`${sp.id}::${c.id}`];
+      if (vote > 0) {
+        bumpCard(c.id, 2.0);
+        bumpNode(nk, 1.4);
+      }
+      const hl = state.highlightsByCard && state.highlightsByCard[c.id];
+      if (Array.isArray(hl) && hl.length) {
+        bumpCard(c.id, 2.5);
+        bumpNode(nk, 1.8);
+      }
+      if (isCardSeen(c)) {
+        bumpCard(c.id, 0.7);
+        bumpNode(nk, 0.45);
+      }
+      // Citations/embeds inside user's own BSP tiles & collages pull the cited author/card strongly closer!
+      if ((c.isUserLocal || c.isForgeDoc) && Array.isArray(c.provenance)) {
+        for (const pr of c.provenance) {
+          if (pr.originBaseId) bumpCard(pr.originBaseId, 3.8);
+          if (pr.originAuthor) bumpNode(cleanCardSourceName(pr.originAuthor).toLowerCase().trim(), 2.8);
+        }
+      }
+      if (c.replyTo && c.replyTo.baseId) {
+        bumpCard(c.replyTo.baseId, 3.0);
+        if (c.replyTo.author) bumpNode(cleanCardSourceName(c.replyTo.author).toLowerCase().trim(), 2.2);
+      }
+    }
+    return {
+      byNode,
+      byCard,
+      cardAffinity(card) {
+        if (!card) return 0;
+        const cScore = byCard.get(card.id) || 0;
+        const nScore = byNode.get(cardNodeKey(card)) || 0;
+        return cScore + Math.min(8, nScore * 0.75);
+      },
+    };
+  }
+
+  // Continuous 0..100 concentric social distance from YOU (0 = Du, ~18 = Freunde, ~42 = Bekannte, ~66 = Themen, ~90 = Welt)
+  function cardSocialDistance(card, sp = activeSpace(), score = 0, interMap = null) {
+    if (!card) return 100;
+    if (card.isUserLocal || card.isForgeDoc) return 0; // Always YOUR core (survives down to 0% = Du)
+    const meta = cardSocialMeta(card);
+    const aff = interMap ? interMap.cardAffinity(card) : 0;
+    // Strong interaction pulls familiar/cited/saved nodes right into the Freunde/Bekannte rings (up to -48 pts), never down to 0!
+    const affinityPull = Math.min(48, aff * 8.2);
+    // Gentle deterministic spread across each ring so cards fade out piece-by-piece as the slider moves!
+    const scoreNudge = clamp(-Number(score || 0) * 3.5, -8, 9);
+    const hashJitter = (parseInt(makeCid(card.id || card.title).slice(-3), 16) % 13) - 6; // -6..+6
+    let base = 66;
+    if (meta.degree === 1) base = 18 + Math.round(hashJitter * 0.6); // Freunde: ~14..22
+    else if (meta.degree === 2) base = 42 + Math.round(hashJitter * 1.1) + scoreNudge * 0.4; // Bekannte: ~34..50
+    else if (meta.degree === 3) {
+      const inSpace = (sp.sources || []).includes(card.pool) || card.isRssItem || card.isWebDistilled || card.isWebLinkStub;
+      base = (inSpace ? 64 : 84) + hashJitter * 1.4 + scoreNudge; // Themen: ~52..76
+    } else {
+      base = 90 + Math.round(hashJitter * 1.2) + scoreNudge * 0.5; // Welt: ~80..100
+    }
+    return clamp(Math.round(base - affinityPull), 4, 100);
   }
 
   function cardMatchesSocialRadius(card, sp = activeSpace(), tw = null, pinnedIds = null) {
     if (!card) return false;
-    if (pinnedIds && pinnedIds.has(card.id)) return true;
     const pct = activeSocialRadiusPct(sp);
+    if (pct === 0) return !!(card.isUserLocal || card.isForgeDoc);
+    if (pinnedIds && pinnedIds.has(card.id)) return true;
     const meta = cardSocialMeta(card);
-    if (pct === 0) {
-      // Hard lock at 0%: ONLY direct 1st-degree friends + user's own local/forged cards!
-      return meta.degree === 0;
-    }
-    if (pct <= 35) {
-      if (meta.degree === 0) return true;
-      if (meta.degree !== 1) return false;
-      if (card.visibility === "e2ee" && !card.isUserLocal) return false;
-      const weights = tw || flattenedTags(sp);
-      const posKeys = Object.entries(weights)
-        .filter(([, w]) => Number(w) > 0.08)
-        .map(([k]) => k);
-      if (!posKeys.length) return true;
-      return (card.tags || []).some((tg) => posKeys.includes(tg));
-    }
-    if (pct <= 72) {
-      return meta.degree <= 2;
-    }
+    if (meta.degree === 0) return true;
+    if (card.visibility === "e2ee" && meta.degree > 1) return false;
     return true;
   }
 
@@ -244,22 +345,23 @@
     if (!bar) return;
     const pct = activeSocialRadiusPct(sp);
     const rad = activeSocialRadius(sp);
-    const def = SOCIAL_RADIUS_DEFS[rad] || SOCIAL_RADIUS_DEFS[2];
+    const def = SOCIAL_RADIUS_DEFS[rad] || SOCIAL_RADIUS_DEFS[3];
     bar.dataset.radius = String(rad);
     bar.dataset.pct = String(pct);
     const dot = $("#sr-dot");
     if (dot) dot.style.background = def.color;
     const lbl = $("#sr-label");
-    if (lbl) lbl.textContent = pct === 0 ? "Nur Freunde" : `${def.short} · ${pct}%`;
+    if (lbl) lbl.textContent = pct === 0 ? "Nur du · 0%" : `${def.short} · ${pct}%`;
     const slider = $("#social-radius-slider");
     if (slider && Number(slider.value) !== pct) slider.value = String(pct);
     bar.querySelectorAll(".sr-tick").forEach((b) => {
       const targetPct = Number(b.dataset.sr);
       const isActive =
         (targetPct === 0 && pct === 0) ||
-        (targetPct === 33 && pct > 0 && pct <= 35) ||
-        (targetPct === 67 && pct > 35 && pct <= 72) ||
-        (targetPct === 100 && pct > 72);
+        (targetPct === 25 && pct > 0 && pct <= 34) ||
+        (targetPct === 50 && pct > 34 && pct <= 62) ||
+        (targetPct === 75 && pct > 62 && pct <= 87) ||
+        (targetPct === 100 && pct > 87);
       b.classList.toggle("is-active", isActive);
     });
     bar.title = `${def.label} (${pct} %): ${def.desc}`;
@@ -1070,7 +1172,7 @@
             }
           : null,
       mode: obj.mode === "fixed" ? "fixed" : "adaptive",
-      socialRadius: typeof obj.socialRadius === "number" ? (obj.socialRadius <= 3 ? [0, 33, 67, 100][clamp(Math.round(obj.socialRadius), 0, 3)] : clamp(Math.round(obj.socialRadius), 0, 100)) : 67,
+      socialRadius: typeof obj.socialRadius === "number" ? (obj.socialRadius <= 3 ? [25, 50, 75, 100][clamp(Math.round(obj.socialRadius), 0, 3)] : clamp(Math.round(obj.socialRadius), 0, 100)) : 75,
       freshness: clamp(Number(obj.freshness ?? 0.5), 0, 1),
       substancePref: clamp(Number(obj.substancePref ?? 0), -1, 1),
       formatFilter: normalizeFormatFilter(obj.formatFilter),
@@ -2191,12 +2293,17 @@
     const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
     const dismissedSet = new Set((state.coreLoop && state.coreLoop.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
     const isCollectionOnly = !!sp.collectionOnly && !isWeitwinkel;
+    const interMap = computeNodeInteractionMap(sp);
 
     const rawCandidates = DATA.cards
       .filter((c) => {
         if (dismissedSet.has(c.id) && !pinnedIds.has(c.id)) return false;
         if (isCollectionOnly) {
           return curatedSet.has(c.id) || pinnedIds.has(c.id);
+        }
+        // At 0% ("Du"), strictly only YOUR own local/forged tiles & notes stay!
+        if (radPct === 0) {
+          return !!(c.isUserLocal || c.isForgeDoc);
         }
         if (curatedSet.has(c.id)) return true;
         if (c.isLiveAdapter && c.dugForSpaceId === sp.id) return cardMatchesFormatFilter(c, sp);
@@ -2205,10 +2312,12 @@
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
         if (!cardMatchesFormatFilter(c, sp)) return false;
         if (!cardMatchesSocialRadius(c, sp, tw, pinnedIds)) return false;
+        const sm = cardSocialMeta(c);
+        if (c.isUserLocal || c.isForgeDoc) return true;
         if (c.isRssItem || c.isWebDistilled || c.isWebLinkStub || (c.isUserLocal && c.outgoingLinks && c.outgoingLinks.length)) return true;
-        if (rad === 0 || rad === 1 || rad === 3) return true;
-        // Between 36% and 66%, keep 1st/2nd-degree social bridge active while curated Space sources trickle in smoothly
-        if (radPct > 35 && radPct < 67 && cardSocialMeta(c).degree <= 1) return true;
+        // When pulling toward Freunde/Bekannte (1..62%), bring friends & 2nd-degree acquaintances into the candidate pool so they glide inward!
+        if (radPct <= 62 && sm.degree <= 2) return true;
+        if (radPct > 87) return true;
         if (isWeitwinkel || (sp.sources || []).includes(c.pool) || pinnedIds.has(c.id)) return true;
         if (!comp) return false;
         if (ramSources.has(c.pool)) return true;
@@ -2220,46 +2329,42 @@
           ev.score = round2(ev.score + 3.5);
           ev.reasons = [`Gesammelt in ${sp.name}`, ...(ev.reasons || [])];
         }
-        return { ...c, _eval: ev, _sm: cardSocialMeta(c), _isCuratedInSpace: curatedSet.has(c.id) };
+        const sm = cardSocialMeta(c);
+        const dist = cardSocialDistance(c, sp, ev.score, interMap);
+        const aff = interMap.cardAffinity(c);
+        return { ...c, _eval: ev, _sm: sm, _dist: dist, _aff: aff, _isCuratedInSpace: curatedSet.has(c.id) };
       });
 
-    // Continuous 0..100% Dry/Wet Fader Trickle: smoothly admits higher-degree cards by relevance as the fader rises!
+    // Continuous 0..100% Concentric Radius Filter ("Du -> Freunde -> Bekannte -> Themen -> Welt"):
+    // Stück für Stück fade out cards farther than radPct, while pulling closer / interacted nodes toward the center!
     let poolCards = rawCandidates;
-    if (!isCollectionOnly && radPct > 0 && radPct < 33) {
-      const deg0 = rawCandidates.filter((c) => c._sm.degree === 0 || pinnedIds.has(c.id) || c._isCuratedInSpace);
-      const deg1 = rawCandidates.filter((c) => c._sm.degree === 1 && !pinnedIds.has(c.id) && !c._isCuratedInSpace).sort((a, b) => b._eval.score - a._eval.score);
-      const keepN = Math.max(1, Math.ceil((radPct / 33) * deg1.length));
-      poolCards = [...deg0, ...deg1.slice(0, keepN)];
-    } else if (!isCollectionOnly && radPct > 35 && radPct < 67) {
-      const frac = (radPct - 35) / 32;
-      const spaceSources = new Set(sp.sources || []);
-      const coreKeep = rawCandidates.filter((c) => pinnedIds.has(c.id) || c._isCuratedInSpace || c.isRssItem || c.isUserLocal || (c._sm.degree <= 1 && spaceSources.has(c.pool)));
-      const socialBridge = rawCandidates
-        .filter((c) => c._sm.degree <= 1 && !coreKeep.includes(c))
-        .sort((a, b) => b._eval.score - a._eval.score);
-      const deg2 = rawCandidates
-        .filter((c) => c._sm.degree === 2 && !coreKeep.includes(c))
-        .sort((a, b) => b._eval.score - a._eval.score);
-      const keepSocial = Math.round((1 - frac) * socialBridge.length);
-      const keepDeg2 = Math.max(1, Math.ceil(frac * deg2.length));
-      poolCards = [...coreKeep, ...socialBridge.slice(0, keepSocial), ...deg2.slice(0, keepDeg2)];
-    } else if (!isCollectionOnly && radPct > 72 && radPct < 100) {
-      const inner = rawCandidates.filter((c) => c._isCuratedInSpace || (c._sm.degree <= 2 && ((sp.sources || []).includes(c.pool) || pinnedIds.has(c.id) || c.isRssItem || c.isUserLocal)));
-      const outer = rawCandidates.filter((c) => !inner.includes(c)).sort((a, b) => b._eval.score - a._eval.score);
-      const frac = (radPct - 72) / 28;
-      const keepN = Math.max(1, Math.ceil(frac * outer.length));
-      poolCards = [...inner, ...outer.slice(0, keepN)];
+    if (!isCollectionOnly && radPct > 0 && radPct < 100) {
+      poolCards = rawCandidates.filter((c) => {
+        if (c._dist === 0) return true; // Your own cards always stay
+        if (pinnedIds.has(c.id) && radPct >= 10) return true;
+        return c._dist <= radPct;
+      });
     }
 
     let ordered = [];
+    const proxWeight = clamp((88 - radPct) / 68, 0, 1);
     if (pins.length > 0) {
-      // Live Pin Gravity: Feed always rebuilds directly around what's pinned (pinned anchors + highest-scoring matches radiate from (0,0)!)
+      // Live Pin Gravity: Feed always rebuilds directly around what's pinned + proximity pull
       ordered = [...poolCards].sort((a, b) => {
         const dp = (b._eval.directPin ? 1 : 0) - (a._eval.directPin ? 1 : 0);
         if (dp !== 0) return dp;
+        if (proxWeight > 0.25 && a._dist !== b._dist) {
+          const ka = a._dist * proxWeight - a._eval.score * 4;
+          const kb = b._dist * proxWeight - b._eval.score * 4;
+          if (Math.abs(ka - kb) > 0.5) return ka - kb;
+        }
         if (b._eval.score !== a._eval.score) return b._eval.score - a._eval.score;
         return (b._eval.ramMatchCount || 0) - (a._eval.ramMatchCount || 0);
       });
+    } else if (proxWeight >= 0.22) {
+      // Dynamic Proximity Re-Sorting: pulls Du -> Freunde -> Bekannte & heavily interacted nodes straight into inner rings!
+      const rankKey = (c) => c._dist * proxWeight - c._eval.score * 5.5 * (1 - proxWeight * 0.72) - c._aff * 3.2 * proxWeight;
+      ordered = [...poolCards].sort((a, b) => rankKey(a) - rankKey(b));
     } else {
       const clusterMap = new Map();
       for (const c of poolCards) {
@@ -2269,8 +2374,8 @@
       }
       const orderedClusters = Array.from(clusterMap.entries())
         .map(([name, list]) => {
-          list.sort((a, b) => b._eval.score - a._eval.score);
-          return { name, list, topScore: list[0]._eval.score };
+          list.sort((a, b) => (b._eval.score + b._aff * 0.35) - (a._eval.score + a._aff * 0.35));
+          return { name, list, topScore: list[0]._eval.score + list[0]._aff * 0.35 };
         })
         .sort((a, b) => b.topScore - a.topScore);
 
@@ -2422,6 +2527,9 @@
         cardStyle: base.cardStyle || null,
         stripStyleForPublic: !!base.stripStyleForPublic,
         visibility: base.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
+        channel: base.channel || "",
+        socialDistance: typeof base._dist === "number" ? base._dist : 65,
+        isRadiusEdge: radPct > 0 && radPct < 100 && typeof base._dist === "number" && base._dist > 0 && base._dist > radPct - 7,
         provenance: base.provenance || null,
         isMuted: !base._eval.directPin && base._eval.score < -0.15,
         isHorizon: isWeitwinkel && base._eval.isHorizonGuest,
@@ -8000,8 +8108,9 @@
                 <textarea id="tg-body-inp" class="if-text-inp" rows="3" placeholder="Dein Antwort-Post direkt in diese Lücke (wird eine vollwertige Karte)…"></textarea>
                 <div class="rd-row-between" style="flex-wrap:wrap;gap:4px;">
                   <div class="seg-switch" role="group">
-                    <button type="button" class="seg-btn ${vis === "local" ? "active" : ""}" data-tg-vis="local">Lokal</button>
-                    <button type="button" class="seg-btn ${vis === "e2ee" ? "active" : ""}" data-tg-vis="e2ee">E2EE</button>
+                    <button type="button" class="seg-btn ${vis === "local" ? "active" : ""}" data-tg-vis="local">Privat</button>
+                    <button type="button" class="seg-btn ${vis === "e2ee" ? "active" : ""}" data-tg-vis="e2ee">Freunde</button>
+                    <button type="button" class="seg-btn ${vis === "anon" ? "active" : ""}" data-tg-vis="anon" ${pubAllowed ? "" : "disabled"}>Anonym</button>
                     <button type="button" class="seg-btn ${vis === "public" ? "active" : ""}" data-tg-vis="public" ${pubAllowed ? "" : "disabled"}>Öffentlich</button>
                   </div>
                   <div style="display:flex;gap:4px;">
@@ -8100,6 +8209,7 @@
           isLastExit ? "is-last-exit" : "",
           t.isHorizon ? "is-horizon-tile" : "",
           t.isDistantDrift ? "is-distant-drift" : "",
+          t.isRadiusEdge ? "is-radius-edge" : "",
           t.isMuted ? "is-muted" : "",
         ]
           .filter(Boolean)
@@ -10198,12 +10308,12 @@
     const num = Number(rawVal);
     const nextPct = clamp(Math.round(num), 0, 100);
     if (activeSocialRadiusPct(sp) === nextPct) return;
-    if (recordUndo) pushBoardUndo("Sozialer Radius");
+    if (recordUndo) pushBoardUndo("Nähe & Radius");
     sp.socialRadiusPct = nextPct;
     sp.socialRadius = nextPct;
     const def = SOCIAL_RADIUS_DEFS[activeSocialRadius(sp)];
-    renderGrid();
-    if (recordUndo) toast(`Sozialer Radius: ${nextPct === 0 ? "Nur Freunde (0 %)" : `${def.label} (${nextPct} %)`}`);
+    renderGrid(null, { animateLabyrinth: !!recordUndo });
+    if (recordUndo) toast(nextPct === 0 ? "Nur du (0 %)" : `${def.label} (${nextPct} %)`);
   }
   $("#social-radius-slider")?.addEventListener("pointerdown", () => pushBoardUndo("Sozialer Radius"));
   $("#social-radius-slider")?.addEventListener("input", (e) => setSocialRadius(e.target.value, false));
@@ -15963,9 +16073,9 @@
     if (linkInp && document.activeElement !== linkInp) linkInp.value = existingLink;
     const visBtn = $("#btn-fe-vis");
     if (visBtn) {
-      const isPub = doc.visibility === "public";
-      visBtn.textContent = isPub ? "Teilbar" : "Privat";
-      visBtn.classList.toggle("is-public", isPub);
+      const v = doc.visibility || "local";
+      visBtn.textContent = ENG.visibilityShort(v, doc.channel);
+      visBtn.classList.toggle("is-public", v === "public" || v === "anon");
     }
 
     const hasContent = layout.panes.some((p) => (p.text || "").trim() || p.blobCid || p.imageUrl) || layout.panes.length > 1 || layout.cols > 1 || layout.rows > 1;
@@ -16289,7 +16399,9 @@
   $("#fe-tags")?.addEventListener("input", () => syncFocusFieldsToDoc());
   $("#btn-fe-vis")?.addEventListener("click", () => {
     const doc = activeFocusForgeDoc();
-    doc.visibility = doc.visibility === "public" ? "local" : "public";
+    const order = ["local", "e2ee", "anon", "public"];
+    const idx = order.indexOf(doc.visibility || "local");
+    doc.visibility = order[(idx + 1) % order.length];
     persistActiveForgeDoc();
     renderFocusEditor();
   });
@@ -17169,6 +17281,10 @@
         const activeStep = clamp(Math.round(Number(activeLeaf.scaleStep || 0)), -2, 3);
         const stepLbl = activeStep === 0 ? "0" : activeStep > 0 ? `+${activeStep}` : String(activeStep);
         const isMediaPane = activeLeaf.kind === "image" || activeLeaf.kind === "audio";
+        const cardVis = ["local", "e2ee", "anon", "public"].includes(base.visibility) ? base.visibility : "local";
+        const cardChan = String(base.channel || "");
+        const dl = $("#ip-channel-list");
+        if (dl) dl.innerHTML = allKnownChannels().map((ch) => `<option value="${esc(ch)}"></option>`).join("");
         stylePopHtml = `
           <div class="ip-style-pop">
             <div class="ip-sp-row">
@@ -17222,6 +17338,20 @@
                 <button type="button" class="ip-mb-btn ${activeLeaf.valign === "center" ? "is-on" : ""}" data-ip-valign="center" data-ip-card="${esc(t.baseId)}" title="Mitte">⇕</button>
                 <button type="button" class="ip-mb-btn ${activeLeaf.valign === "bottom" ? "is-on" : ""}" data-ip-valign="bottom" data-ip-card="${esc(t.baseId)}" title="Unten">⤓</button>
               </div>
+            </div>
+            <div class="ip-sp-row">
+              <span class="ip-sp-lbl">Kreis</span>
+              <div class="ip-mb-group">
+                <button type="button" class="ip-mb-btn ${cardVis === "local" ? "is-on" : ""}" data-ip-vis="local" data-ip-card="${esc(t.baseId)}" title="Nur lokal für dich">Privat</button>
+                <button type="button" class="ip-mb-btn ${cardVis === "e2ee" ? "is-on" : ""}" data-ip-vis="e2ee" data-ip-card="${esc(t.baseId)}" title="Standard für Freunde (E2EE, optional Kanal/Rolle)">Freunde</button>
+                <button type="button" class="ip-mb-btn ${cardVis === "anon" ? "is-on" : ""}" data-ip-vis="anon" data-ip-card="${esc(t.baseId)}" title="Standard öffentlich: anonym ohne persönlichen Namen">Anonym</button>
+                <button type="button" class="ip-mb-btn ${cardVis === "public" ? "is-on" : ""}" data-ip-vis="public" data-ip-card="${esc(t.baseId)}" title="Öffentlich mit Name / Rolle">Öffentlich</button>
+              </div>
+              ${
+                cardVis !== "local"
+                  ? `<input type="text" class="ip-chan-inp" data-ip-channel="${esc(t.baseId)}" list="ip-channel-list" value="${esc(cardChan)}" placeholder="${cardVis === "e2ee" ? "Alle Freunde" : "Kanal / Rolle…"}" aria-label="Kanal oder Rolle" />`
+                  : ""
+              }
             </div>
             <div class="ip-sp-row">
               <span class="ip-sp-lbl">Ton</span>
@@ -17375,21 +17505,25 @@
     toggleShelfPopover(false);
     const cardId = `tile-${Date.now().toString(36)}-${(_bspSeq++).toString(36)}`;
     const leaf1 = bspCreateLeaf({ id: "p1", kind: opts.kind || "text", text: opts.text || "" });
+    const isFriendsSpace = (sp.sources || []).includes("freunde") || sp.id === "wohnzimmer";
+    const defaultVis = opts.visibility || (isFriendsSpace ? "e2ee" : "local");
+    const defaultChan = String(opts.channel || "").trim();
     const card = {
       id: cardId,
       cid: makeCid(cardId),
       pool: (sp.sources && sp.sources[0]) || "archive",
       cluster: "Werkbank",
       minutesAgo: 0,
-      author: "Du · Lokal",
-      initials: "DU",
-      meta: "Kachel · Lokal",
+      author: cardAuthorForVisibility(defaultVis, defaultChan),
+      initials: defaultVis === "anon" ? "AN" : "DU",
+      meta: `Kachel · ${ENG.visibilityShort(defaultVis, defaultChan)}`,
       source: "Kachel",
       color: sp.color || "#368470",
       cardStyle: { ...BASE_CLEAN_STYLE, font: "modern", accent: sp.color || "#368470" },
       isUserLocal: true,
       isForgeDoc: true,
-      visibility: "local",
+      visibility: defaultVis,
+      channel: defaultChan,
       title: "Neue Kachel",
       body: "",
       blocks: [],
@@ -18023,6 +18157,23 @@
       return true;
     }
 
+    if (e.target.closest("[data-ip-channel]")) return true;
+
+    const visBtn = e.target.closest("[data-ip-vis]");
+    if (visBtn) {
+      const card = DATA.cards.find((c) => c.id === visBtn.dataset.ipCard);
+      if (card && ["local", "e2ee", "anon", "public"].includes(visBtn.dataset.ipVis)) {
+        card.visibility = visBtn.dataset.ipVis;
+        if (card.visibility === "local") card.channel = "";
+        card.author = cardAuthorForVisibility(card.visibility, card.channel);
+        card.meta = `Kachel · ${ENG.visibilityShort(card.visibility, card.channel)}`;
+        card.initials = card.visibility === "anon" ? "AN" : "DU";
+        syncBspCardSummary(card, true);
+        renderGrid();
+      }
+      return true;
+    }
+
     const scaleBtn = e.target.closest("[data-ip-scale]");
     if (scaleBtn) {
       const card = DATA.cards.find((c) => c.id === scaleBtn.dataset.ipCard);
@@ -18134,8 +18285,18 @@
     return false;
   }
 
-  // Live typing + file drag-and-drop directly onto any BSP pane on the 2D table!
+  // Live typing + channel/role input + file drag-and-drop directly onto any BSP pane on the 2D table!
   $("#grid-tiles")?.addEventListener("input", (e) => {
+    const chInp = e.target.closest("[data-ip-channel]");
+    if (chInp) {
+      const card = DATA.cards.find((c) => c.id === chInp.dataset.ipChannel);
+      if (!card) return;
+      card.channel = chInp.value.trim().slice(0, 32);
+      card.author = cardAuthorForVisibility(card.visibility || "local", card.channel);
+      card.meta = `Kachel · ${ENG.visibilityShort(card.visibility || "local", card.channel)}`;
+      syncBspCardSummary(card, false);
+      return;
+    }
     const ta = e.target.closest("[data-ip-ta]");
     if (!ta) return;
     const card = DATA.cards.find((c) => c.id === ta.dataset.ipCard);
@@ -18431,12 +18592,17 @@
     return clean;
   }
 
-  function encodeArtifactHash(card) {
+  function encodeArtifactHash(card, shareVisOverride = null) {
     if (!card || !card.layout || !card.layout.root) return "";
+    // Default for public sharing is ALWAYS anonymous ("anon") unless explicitly friends ("e2ee") or named ("public")!
+    const rawVis = shareVisOverride || (card.visibility === "e2ee" || card.visibility === "public" ? card.visibility : "anon");
+    const vis = ["anon", "e2ee", "public"].includes(rawVis) ? rawVis : "anon";
+    const ch = String(card.channel || "").trim();
     const payload = {
       v: 1,
       title: card.title || "Artifact",
       cid: card.cid || makeCid(card.id || card.title || "art"),
+      vis,
       spanX: Math.max(1, Number(card.layout.spanX || 1)),
       spanY: Math.max(1, Number(card.layout.spanY || 1)),
       gap: Number(card.layout.gap ?? 6),
@@ -18444,6 +18610,7 @@
       mod: (card.layout && card.layout.aspectMod) || getTableModule(),
       root: artStripNodeForShare(card.layout.root),
     };
+    if (ch && vis !== "anon") payload.ch = ch;
     if (card.layout.typo && card.layout.typo !== "standard") payload.typo = card.layout.typo;
     if (card.layout.rules && card.layout.rules !== "fine") payload.rules = card.layout.rules;
     const json = JSON.stringify(payload);
@@ -18463,10 +18630,14 @@
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     const obj = JSON.parse(new TextDecoder().decode(bytes));
     if (!obj || !obj.root) return null;
+    const vis = ["anon", "e2ee", "public"].includes(obj.vis) ? obj.vis : "anon";
+    const ch = String(obj.ch || "").trim();
     return {
       id: `shared-art-${Date.now().toString(36)}`,
       cid: obj.cid || makeCid(raw.slice(0, 32)),
       title: obj.title || "Geteiltes Artifact",
+      visibility: vis,
+      channel: ch,
       cardStyle: { ...BASE_CLEAN_STYLE, font: obj.font || "modern" },
       layout: {
         version: 2,
@@ -18712,7 +18883,15 @@
       const provCnt = leaves.filter((x) => x.leaf.originAuthor || x.leaf.originBaseId).length;
       const dateStr = new Date().toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
       const leftMeta = `${sx}×${sy} · ${dateStr}${provCnt ? ` · ${provCnt} ${provCnt === 1 ? "Quelle" : "Quellen"}` : ""}`;
-      const rightMeta = `${card.cid || makeCid(card.title || "art")} · feed`;
+      const shareVis = opts.shareVis || (card.visibility === "e2ee" || card.visibility === "public" ? card.visibility : "anon");
+      const chTag = String(card.channel || "").trim();
+      const visSlug =
+        shareVis === "e2ee"
+          ? (chTag ? `freunde · ${chTag.toLowerCase()}` : "freunde")
+          : shareVis === "public"
+          ? (chTag ? chTag.toLowerCase() : "öffentlich")
+          : "anonym";
+      const rightMeta = `${card.cid || makeCid(card.title || "art")} · ${visSlug} · feed`;
       const metaY = padTop + innerH + Math.round(padBot * 0.46);
       ctx.fillStyle = palette.muted;
       ctx.font = `400 ${Math.round(10.5 * scale)}px ${monoFont}`;
@@ -18733,12 +18912,19 @@
     if (!canvas) return;
     $$("#art-frame-switch [data-art-frame]").forEach((b) => b.classList.toggle("active", b.dataset.artFrame === sheet.frame));
     $$("#art-tone-switch [data-art-tone]").forEach((b) => b.classList.toggle("active", b.dataset.artTone === sheet.tone));
-    const res = await renderBspArtifactToCanvas(canvas, sheet.card, { frame: sheet.frame, tone: sheet.tone, innerWidth: 1680 });
+    $$("#art-vis-switch [data-art-vis]").forEach((b) => b.classList.toggle("active", b.dataset.artVis === sheet.shareVis));
+    const res = await renderBspArtifactToCanvas(canvas, sheet.card, {
+      frame: sheet.frame,
+      tone: sheet.tone,
+      shareVis: sheet.shareVis,
+      innerWidth: 1680,
+    });
     const sx = Math.max(1, Number((sheet.card.layout && sheet.card.layout.spanX) || 1));
     const sy = Math.max(1, Number((sheet.card.layout && sheet.card.layout.spanY) || 1));
     const metaEl = $("#art-meta");
     if (metaEl && res) {
-      metaEl.textContent = `${sheet.isSharedImport ? "Geteiltes Artifact" : "Artifact"} · ${sx}×${sy} · ${res.width}×${res.height} px`;
+      const visLbl = ENG.visibilityShort(sheet.shareVis, sheet.card.channel);
+      metaEl.textContent = `${sheet.isSharedImport ? "Geteiltes Artifact" : "Artifact"} · ${sx}×${sy} · ${visLbl} · ${res.width}×${res.height} px`;
     }
     const noteEl = $("#art-note");
     if (noteEl) {
@@ -18758,12 +18944,21 @@
       : document.body.classList.contains("mode-light")
       ? "warm"
       : "paper";
+    // Default for public sharing is always anonymous ("anon"); friends cards default to "e2ee"!
+    const defaultShareVis =
+      card.visibility === "e2ee" || card.visibility === "friends"
+        ? "e2ee"
+        : card.visibility === "public"
+        ? "public"
+        : "anon";
     state.artifactSheet = {
       card,
       frame: "matte",
       tone: defaultTone,
+      shareVis: defaultShareVis,
       isSharedImport: !!opts.isSharedImport,
     };
+    $("#art-vis-switch")?.classList.toggle("hidden", !!opts.isSharedImport);
     $("#btn-art-import")?.classList.toggle("hidden", !opts.isSharedImport);
     $("#btn-art-share-link")?.classList.toggle("hidden", !!opts.isSharedImport);
     $("#artifact-overlay")?.classList.remove("hidden");
@@ -18788,6 +18983,12 @@
     const tBtn = e.target.closest("[data-art-tone]");
     if (tBtn && state.artifactSheet) {
       state.artifactSheet.tone = tBtn.dataset.artTone;
+      refreshArtifactPreview();
+      return;
+    }
+    const vBtn = e.target.closest("[data-art-vis]");
+    if (vBtn && state.artifactSheet) {
+      state.artifactSheet.shareVis = vBtn.dataset.artVis;
       refreshArtifactPreview();
     }
   });
@@ -18824,12 +19025,12 @@
   });
   $("#btn-art-share-link")?.addEventListener("click", async () => {
     if (!state.artifactSheet || !state.artifactSheet.card) return;
-    const hash = encodeArtifactHash(state.artifactSheet.card);
+    const hash = encodeArtifactHash(state.artifactSheet.card, state.artifactSheet.shareVis);
     const fullUrl = `${location.origin}${location.pathname}${hash}`;
     state._lastSharedArtifactUrl = fullUrl;
     try {
       await navigator.clipboard.writeText(fullUrl);
-      toast("Artifact-Link kopiert");
+      toast(`Artifact-Link (${ENG.visibilityShort(state.artifactSheet.shareVis, state.artifactSheet.card.channel)}) kopiert`);
     } catch {
       try { history.replaceState(null, "", hash); } catch {}
       toast("Artifact-Link in Adresszeile gesetzt");
@@ -18846,21 +19047,24 @@
     const sx = Math.max(1, Number((src.layout && src.layout.spanX) || 1));
     const sy = Math.max(1, Number((src.layout && src.layout.spanY) || 1));
     const cardId = `tile-${Date.now().toString(36)}-${(_bspSeq++).toString(36)}`;
+    const impVis = ["local", "e2ee", "anon", "public"].includes(src.visibility) ? src.visibility : "local";
+    const impChan = String(src.channel || "").trim();
     const imported = {
       id: cardId,
       cid: src.cid || makeCid(cardId),
       pool: (sp.sources && sp.sources[0]) || "archive",
       cluster: "Werkbank",
       minutesAgo: 0,
-      author: "Geteilt · Lokal",
-      initials: "AR",
+      author: cardAuthorForVisibility(impVis, impChan),
+      initials: impVis === "anon" ? "AN" : "AR",
       meta: `Artifact · ${sx}×${sy}`,
       source: "Artifact",
       color: sp.color || "#368470",
       cardStyle: { ...normalizeCardStyle(src.cardStyle) },
       isUserLocal: true,
       isForgeDoc: true,
-      visibility: "local",
+      visibility: impVis,
+      channel: impChan,
       title: src.title || "Geteiltes Artifact",
       body: "",
       blocks: [],

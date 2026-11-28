@@ -680,16 +680,20 @@
   }
 
   // ==================== PROVENANCE PRIVACY GUARD ====================
-  function visibilityLabel(vis) {
-    if (vis === "public") return "Öffentlich erlaubt";
-    if (vis === "e2ee") return "Wohnzimmer (E2EE)";
-    return "Lokal (Gerät)";
+  function visibilityLabel(vis, channel = "") {
+    const ch = String(channel || "").trim();
+    if (vis === "public") return ch ? `Öffentlich · ${ch}` : "Öffentlich (mit Name)";
+    if (vis === "anon") return ch ? `Anonym · ${ch}` : "Anonym (öffentlich)";
+    if (vis === "e2ee" || vis === "friends") return ch ? `Freunde · ${ch}` : "Freunde (E2EE)";
+    return "Privat (nur du)";
   }
 
-  function visibilityShort(vis) {
-    if (vis === "public") return "Öffentlich";
-    if (vis === "e2ee") return "E2EE";
-    return "Lokal";
+  function visibilityShort(vis, channel = "") {
+    const ch = String(channel || "").trim();
+    if (vis === "public") return ch ? `Öffentlich · ${ch}` : "Öffentlich";
+    if (vis === "anon") return ch ? `Anonym · ${ch}` : "Anonym";
+    if (vis === "e2ee" || vis === "friends") return ch ? `Freunde · ${ch}` : "Freunde";
+    return "Privat";
   }
 
   function checkPublicAllowed(provenance, allCards) {
@@ -697,7 +701,7 @@
     for (const p of provenance || []) {
       const src = (allCards || []).find((c) => c.id === p.originBaseId);
       const srcVis = p.originVisibility || (src && src.visibility) || (src && src.pool === "freunde" ? "e2ee" : "public");
-      if (srcVis === "e2ee" || srcVis === "local") {
+      if (srcVis === "e2ee" || srcVis === "friends" || srcVis === "local") {
         blockedBy.push(`${p.originAuthor || "Privat"} (${visibilityShort(srcVis)})`);
       }
     }

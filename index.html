@@ -90,17 +90,18 @@
   <aside id="shelf-popover" class="shelf-popover hidden" role="dialog" aria-label="Regal, Radius &amp; Spur">
     <div id="shelf-dynamic"></div>
     <div class="shelf-persistent">
-      <div id="social-radius-bar" class="social-radius-bar is-in-shelf" role="region" aria-label="Sozialer Radius">
+      <div id="social-radius-bar" class="social-radius-bar is-in-shelf" role="region" aria-label="Nähe &amp; Radius">
         <div class="sr-shelf-head">
           <span class="sr-dot" id="sr-dot" aria-hidden="true"></span>
-          <span class="sr-label" id="sr-label">Themen · 67%</span>
+          <span class="sr-label" id="sr-label">Themen · 75%</span>
         </div>
-        <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="100" step="1" value="67" aria-label="Sozialer Radius stufenlos" />
-        <div class="sr-ticks" role="group" aria-label="Radius direkt wählen">
-          <button type="button" class="sr-tick" data-sr="0">Freunde</button>
-          <button type="button" class="sr-tick" data-sr="33">2. Grad</button>
-          <button type="button" class="sr-tick" data-sr="67">Themen</button>
-          <button type="button" class="sr-tick" data-sr="100">Welt</button>
+        <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="100" step="1" value="75" aria-label="Nähe von Du bis Welt stufenlos" />
+        <div class="sr-ticks" role="group" aria-label="Nähe direkt wählen">
+          <button type="button" class="sr-tick" data-sr="0" title="0 % — Nur deine eigenen Kacheln &amp; Notizen">Du</button>
+          <button type="button" class="sr-tick" data-sr="25" title="25 % — Du, direkte Freunde &amp; stark interagierte Nodes">Freunde</button>
+          <button type="button" class="sr-tick" data-sr="50" title="50 % — Bekannte (2. Grad) &amp; gelesene Quellen">Bekannte</button>
+          <button type="button" class="sr-tick" data-sr="75" title="75 % — Kuratierte Themen &amp; RSS-Feeds">Themen</button>
+          <button type="button" class="sr-tick" data-sr="100" title="100 % — Alles offen">Welt</button>
         </div>
       </div>
       <div class="shelf-spur-row">
@@ -115,6 +116,7 @@
   <!-- Hidden file pickers for direct In-Place BSP Pane Media (Images & Audio) -->
   <input type="file" accept="image/*" id="ip-pane-img-inp" class="hidden" />
   <input type="file" accept="audio/*" id="ip-pane-audio-inp" class="hidden" />
+  <datalist id="ip-channel-list"></datalist>
 
   <!-- Minimal bottom-left orientation trigger (zero floating notification badges!) -->
   <footer class="hud-bottom">
@@ -808,6 +810,12 @@
           <button type="button" class="art-btn active" data-art-tone="warm">Warm</button>
           <button type="button" class="art-btn" data-art-tone="paper">Weiß</button>
           <button type="button" class="art-btn" data-art-tone="night">Nacht</button>
+        </div>
+        <span class="art-sep"></span>
+        <div class="art-group" id="art-vis-switch" role="group" aria-label="Absender beim Teilen" title="Standard beim öffentlichen Teilen ist Anonym; für Freunde wird der Kreis/Kanal gezeigt">
+          <button type="button" class="art-btn active" data-art-vis="anon" title="Standard öffentlich: anonym ohne persönlichen Namen">Anonym</button>
+          <button type="button" class="art-btn" data-art-vis="e2ee" title="Für Freunde (inkl. optionalem Kanal / Rolle)">Freunde</button>
+          <button type="button" class="art-btn" data-art-vis="public" title="Öffentlich mit Name / Rolle">Mit Name</button>
         </div>
         <span class="art-sep"></span>
         <div class="art-group art-outputs">
