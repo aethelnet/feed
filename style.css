@@ -54,7 +54,6 @@ html, body {
   color: var(--text);
   font-family: var(--sans);
   line-height: 1.46;
-  -webkit-font-smoothing: antialiased;
 }
 .hidden { display: none !important; }
 .muted { color: var(--muted); }
@@ -754,10 +753,10 @@ body.has-pins .zoom-portal-hud { top: 104px; }
 /* Free color cascade for styled Forge sheets & collapsed Grid tiles */
 .has-custom-style {
   --text: var(--cs-ink);
-  --text-2: color-mix(in srgb, var(--cs-ink) 80%, var(--cs-bg));
-  --muted: color-mix(in srgb, var(--cs-ink) 58%, var(--cs-bg));
-  --border: color-mix(in srgb, var(--cs-ink) 24%, var(--cs-bg));
-  --border-strong: color-mix(in srgb, var(--cs-ink) 44%, var(--cs-bg));
+  --text-2: color-mix(in srgb, var(--cs-ink) 90%, var(--cs-bg));
+  --muted: color-mix(in srgb, var(--cs-ink) 72%, var(--cs-bg));
+  --border: color-mix(in srgb, var(--cs-ink) 26%, var(--cs-bg));
+  --border-strong: color-mix(in srgb, var(--cs-ink) 46%, var(--cs-bg));
   --surface: color-mix(in srgb, var(--cs-bg) 94%, var(--cs-ink));
   --surface-2: color-mix(in srgb, var(--cs-bg) 86%, var(--cs-ink));
   --bg: color-mix(in srgb, var(--cs-bg) 92%, var(--cs-ink));
@@ -3730,13 +3729,13 @@ body.dlens-custom {
   --surface: var(--dl-surface);
   --surface-2: color-mix(in srgb, var(--dl-bg) 42%, var(--dl-surface));
   --text: var(--dl-text);
-  --text-2: color-mix(in srgb, var(--dl-text) 80%, var(--dl-bg));
-  --muted: color-mix(in srgb, var(--dl-text) 56%, var(--dl-bg));
+  --text-2: color-mix(in srgb, var(--dl-text) 90%, var(--dl-bg));
+  --muted: color-mix(in srgb, var(--dl-text) 72%, var(--dl-bg));
   --accent: var(--dl-accent);
   --pos: var(--dl-accent);
   --pos-bg: color-mix(in srgb, var(--dl-accent) 16%, transparent);
-  --border: color-mix(in srgb, var(--dl-text) 20%, transparent);
-  --border-strong: color-mix(in srgb, var(--dl-text) 38%, transparent);
+  --border: color-mix(in srgb, var(--dl-text) 24%, transparent);
+  --border-strong: color-mix(in srgb, var(--dl-text) 46%, transparent);
 }
 body.dlens-custom .grid-viewport,
 body.dlens-custom .grid-viewport.has-room-style {
@@ -5112,7 +5111,7 @@ body[data-floor-depth="3"] .grid-viewport {
 }
 .fe-pane-ta::placeholder {
   color: inherit;
-  opacity: 0.36;
+  opacity: 0.56;
 }
 .fe-pane.kind-heading .fe-pane-ta {
   font-size: clamp(14px, min(10cqw, 62cqh), 64px);
@@ -5688,7 +5687,7 @@ body[data-floor-depth="3"] .grid-viewport {
 .t-body.is-editorial-body.is-link-host {
   font-size: 11px;
   color: var(--muted);
-  opacity: 0.72;
+  opacity: 1;
 }
 .t-body.is-hero-lead {
   font-size: 12px;
@@ -6142,13 +6141,13 @@ body.in-place-zoom .tile:not(.is-in-place-edit):hover {
 :root {
   --bg: #ffffff;
   --surface: #ffffff;
-  --surface-2: #f5f5f5;
-  --text: #111111;
-  --text-2: #2b2b2b;
-  --muted: #6e6e6e;
-  --border: #e0e0e0;
-  --border-strong: #ababab;
-  --accent: #111111;
+  --surface-2: #f4f4f4;
+  --text: #0a0a0a;
+  --text-2: #1c1c1c;
+  --muted: #4a4a4a;
+  --border: #d6d6d6;
+  --border-strong: #969696;
+  --accent: #0a0a0a;
   --radius: 0px;
   --shadow-sm: none;
   --shadow-md: none;
@@ -6158,12 +6157,12 @@ body.dark {
   --bg: #111111;
   --surface: #151515;
   --surface-2: #1f1f1f;
-  --text: #f0f0f0;
-  --text-2: #cdcdcd;
-  --muted: #8a8a8a;
-  --border: #2a2a2a;
-  --border-strong: #4e4e4e;
-  --accent: #f0f0f0;
+  --text: #f5f5f5;
+  --text-2: #dcdcdc;
+  --muted: #a6a6a6;
+  --border: #333333;
+  --border-strong: #5c5c5c;
+  --accent: #f5f5f5;
   --shadow-sm: none;
   --shadow-md: none;
 }
@@ -6223,7 +6222,7 @@ html, body {
   color: var(--muted);
   font-family: var(--grotesk);
   font-size: 13px;
-  font-weight: 400;
+  font-weight: 450;
   letter-spacing: -0.006em;
 }
 .space-pill:hover,
@@ -6258,7 +6257,7 @@ html, body {
   color: var(--muted);
   font-family: var(--grotesk);
   font-size: 12.5px;
-  font-weight: 400;
+  font-weight: 450;
 }
 .topbar .btn:hover,
 .topbar .spaces-all-btn:hover {
@@ -6329,9 +6328,14 @@ html, body {
 .tile .t-vhead {
   font-family: var(--grotesk);
   font-size: 11px;
-  font-weight: 400;
+  font-weight: 450;
   color: var(--muted);
-  opacity: 0.92;
+  opacity: 1;
+  transition: color 0.14s ease, opacity 0.14s ease;
+}
+.tile:hover .t-vhead {
+  color: var(--text-2);
+  opacity: 1;
 }
 .tile .t-vstate,
 .tile .t-vpill {
@@ -6367,10 +6371,16 @@ html, body {
 .tile .t-body.is-editorial-body {
   font-family: var(--grotesk);
   font-size: 13px;
-  font-weight: 400;
+  font-weight: 420;
   line-height: 1.44;
   color: var(--text-2);
   opacity: 1;
+  transition: color 0.14s ease;
+}
+.tile:hover .t-body,
+.tile:hover .t-body.is-hero-lead,
+.tile:hover .t-body.is-editorial-body {
+  color: var(--text);
 }
 /* Strip social-media footer & hover button bars from cards completely (except depth ↑ Raus anchor) */
 .tile:not(.is-anchor-tile) .t-foot {
@@ -6615,54 +6625,55 @@ body.mode-light {
   --bg: #f8f7f4;
   --surface: #fcfbf9;
   --surface-2: #f1efe9;
-  --text: #1c1f1d;
-  --text-2: #2e3330;
-  --muted: #787d79;
-  --border: #e9e6de;
-  --border-strong: #cfc9bd;
+  --text: #121413;
+  --text-2: #222624;
+  --muted: #4c514d;
+  --border: #ddd8ce;
+  --border-strong: #b0a99b;
   --accent: #2e6656;
 }
 body.dark.mode-light {
   --bg: #121413;
   --surface: #161918;
   --surface-2: #1e2220;
-  --text: #e9e7e1;
-  --text-2: #cfccc4;
-  --muted: #868b88;
-  --border: #232725;
-  --border-strong: #3c433f;
+  --text: #f2f0ea;
+  --text-2: #dad7cf;
+  --muted: #a5a8a6;
+  --border: #2c312e;
+  --border-strong: #4d5551;
   --accent: #63ad97;
 }
 
 /* Feather-light topbar & corner hairlines */
 body.mode-light .topbar {
-  border-bottom-color: color-mix(in srgb, var(--border) 68%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--border) 82%, transparent);
 }
 body.mode-light .brand-name,
 body.mode-light .space-pill.active,
 body.mode-light .pres-switch .seg-btn.active {
-  font-weight: 500;
+  font-weight: 560;
 }
 body.mode-light .hud-bottom .hud-pill,
 body.mode-light .zoom-dock {
-  border-color: color-mix(in srgb, var(--border) 72%, transparent);
+  border-color: var(--border);
   color: var(--muted);
 }
 
-/* Nearly borderless airy cards — light weight, open holes, content breathes */
+/* Clean warm paper cards — calm weight, legible ink, content breathes */
 body.mode-light .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) {
-  border-color: color-mix(in srgb, var(--border) 45%, transparent);
+  border-color: color-mix(in srgb, var(--border) 78%, transparent);
   background: var(--surface);
 }
 body.mode-light .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot):hover {
   border-color: var(--border-strong);
 }
 body.mode-light .tile:not(.is-bsp-tile):not(.is-unfolded) .t-vhead {
-  opacity: 0;
-  transition: opacity 0.16s ease;
+  opacity: 0.85;
+  transition: opacity 0.14s ease, color 0.14s ease;
 }
 body.mode-light .tile:not(.is-bsp-tile):not(.is-unfolded):hover .t-vhead {
-  opacity: 0.72;
+  opacity: 1;
+  color: var(--text-2);
 }
 body.mode-light .tile:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
   padding: 13px 16px 14px;
@@ -6670,12 +6681,12 @@ body.mode-light .tile:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
 }
 
 /* Cards with informative Subheading/Lead (.has-lead):
-   Headline steps softly back to 1 light line -> Subheading stands clear & feather-light! */
+   Headline steps softly back to 1 quiet line -> Subheading stands clear & crisp! */
 body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
   height: 112px;
 }
 body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media img {
-  filter: saturate(0.8) contrast(0.96);
+  filter: saturate(0.84) contrast(0.98);
   transition: filter 0.18s ease;
 }
 body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded):hover .t-hero-media img {
@@ -6683,33 +6694,35 @@ body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded):hover .t-hero
 }
 body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded) .t-title {
   font-size: 11.5px;
-  font-weight: 400;
+  font-weight: 450;
   letter-spacing: 0;
   line-height: 1.3;
   color: var(--muted);
-  opacity: 0.74;
+  opacity: 1;
   display: -webkit-box;
   -webkit-line-clamp: 1;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  transition: color 0.14s ease;
 }
 body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded):hover .t-title {
+  color: var(--text);
   opacity: 1;
 }
 body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead,
 body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-editorial-body {
   font-size: 14px;
-  font-weight: 400;
+  font-weight: 420;
   line-height: 1.5;
   color: var(--text);
-  opacity: 0.96;
+  opacity: 1;
   -webkit-line-clamp: 3;
 }
 
-/* Headline-only / URL-noise cards: light weight headline + deliberate empty hole below */
+/* Headline-only / URL-noise cards: calm headline + deliberate empty hole below */
 body.mode-light .tile:not(.has-lead):not(.is-bsp-tile):not(.is-unfolded) .t-title {
   font-size: 15px;
-  font-weight: 450;
+  font-weight: 500;
   letter-spacing: -0.012em;
   line-height: 1.36;
   color: var(--text);
@@ -6720,7 +6733,7 @@ body.mode-light .tile.has-url-noise:not(.is-bsp-tile):not(.is-unfolded) .t-body 
 }
 body.mode-light .tile.has-url-noise:not(.is-bsp-tile):not(.is-unfolded):hover .t-body {
   visibility: visible;
-  opacity: 0.65;
+  opacity: 0.9;
 }
 
 /* Your own BSP compositions stay crisp & foregrounded with feather-light framing */
@@ -7086,7 +7099,7 @@ body.table-contact-sheet .tile.is-in-place-edit {
 }
 .ip-chan-inp::placeholder {
   color: var(--muted);
-  opacity: 0.78;
+  opacity: 0.92;
 }
 
 /* ==================== V25: ZERO-BLACK-BLOCKS VANILLA STATIONERY + LIGHT PAPER-TONE FOCUS STEERING ==================== */
@@ -7291,7 +7304,7 @@ body.mode-light .ip-mb-btn:not(.is-on),
 body.mode-light .shelf-dial-row .seg-btn:not(.active),
 body.mode-light .social-radius-bar.is-in-shelf .sr-tick:not(.is-active),
 body.mode-light .art-btn:not(.active):not(.is-primary) {
-  opacity: 0.78;
+  opacity: 1;
 }
 body.mode-light .ip-mb-btn:hover,
 body.mode-light .shelf-dial-row .seg-btn:hover,
@@ -7564,21 +7577,21 @@ body.mode-foto {
   --bg: #f8f7f4;
   --surface: #fcfbf9;
   --surface-2: #f1efe9;
-  --text: #1c1f1d;
-  --text-2: #2e3330;
-  --muted: #787d79;
-  --border: #eae6dd;
-  --border-strong: #cfc9bd;
+  --text: #121413;
+  --text-2: #222624;
+  --muted: #4c514d;
+  --border: #ddd8ce;
+  --border-strong: #b0a99b;
 }
 body.dark.mode-foto {
   --bg: #111312;
   --surface: #151817;
   --surface-2: #1d211f;
-  --text: #e9e7e1;
-  --text-2: #cfccc4;
-  --muted: #868b88;
-  --border: #232725;
-  --border-strong: #3c433f;
+  --text: #f2f0ea;
+  --text-2: #dad7cf;
+  --muted: #a5a8a6;
+  --border: #2c312e;
+  --border-strong: #4d5551;
 }
 body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) {
   border-color: color-mix(in srgb, var(--border) 55%, transparent);
@@ -7743,16 +7756,16 @@ body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-vhead
 /* ==================== V28: FULL-APP VANILLA PURITY SWEEP (ZERO PILLS, ZERO FOREIGN NEON CARDS, SHARP PAPER SHEETS) ==================== */
 /* 1. Neutralize foreign custom-styled cards (neon terminal, dark purple, thick zine stamps) in Vanilla, Light & Foto unless custom Ausgabe-Stil lens is active! */
 body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
-  --text: #111111;
-  --text-2: #2c2c2c;
-  --muted: #767676;
-  --border: #e5e5e5;
-  --border-strong: #c8c8c8;
+  --text: #0a0a0a;
+  --text-2: #1c1c1c;
+  --muted: #4a4a4a;
+  --border: #d6d6d6;
+  --border-strong: #969696;
   --surface: #ffffff;
-  --surface-2: #f7f7f7;
+  --surface-2: #f4f4f4;
   --bg: #ffffff;
-  --accent: #111111;
-  --card-col: #111111;
+  --accent: #0a0a0a;
+  --card-col: #0a0a0a;
   background-color: var(--surface) !important;
   background-image: none !important;
   color: var(--text) !important;
@@ -7762,28 +7775,28 @@ body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
   font-family: var(--grotesk) !important;
 }
 body.mode-light:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
-  --text: #222624;
-  --text-2: #4a504c;
-  --muted: #838884;
-  --border: #eae7df;
-  --border-strong: #d3cec2;
+  --text: #121413;
+  --text-2: #222624;
+  --muted: #4c514d;
+  --border: #ddd8ce;
+  --border-strong: #b0a99b;
   --surface: #fbf9f5;
   --surface-2: #f2efe7;
   --bg: #f6f4ef;
-  --accent: #222624;
-  --card-col: #222624;
+  --accent: #121413;
+  --card-col: #121413;
 }
 body.dark:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
-  --text: #f0f0f0;
-  --text-2: #d0d0d0;
-  --muted: #8a8a8a;
-  --border: #262626;
-  --border-strong: #404040;
+  --text: #f5f5f5;
+  --text-2: #dcdcdc;
+  --muted: #a6a6a6;
+  --border: #333333;
+  --border-strong: #5c5c5c;
   --surface: #141414;
   --surface-2: #1c1c1c;
   --bg: #0f0f0f;
-  --accent: #f0f0f0;
-  --card-col: #f0f0f0;
+  --accent: #f5f5f5;
+  --card-col: #f5f5f5;
 }
 body:not(.dlens-custom) .tile.has-custom-style.is-unfolded:not(.is-bsp-tile) {
   border-color: var(--border-strong) !important;
@@ -8528,12 +8541,13 @@ body[data-floor-depth="3"] .compass-edge-labels {
 .cel-mark {
   position: absolute;
   font-family: var(--mono);
-  font-size: 9px;
-  letter-spacing: 0.09em;
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: color-mix(in srgb, var(--muted) 86%, transparent);
+  color: var(--muted);
   background: var(--surface);
-  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  border: 1px solid var(--border);
   padding: 2px 7px;
   user-select: none;
   white-space: nowrap;
@@ -9975,11 +9989,11 @@ body.dlens-custom {
   --surface: var(--dl-surface);
   --surface-2: color-mix(in srgb, var(--dl-text) 6%, var(--dl-surface));
   --text: var(--dl-text);
-  --text-2: color-mix(in srgb, var(--dl-text) 82%, var(--dl-bg));
-  --muted: color-mix(in srgb, var(--dl-text) 56%, var(--dl-bg));
+  --text-2: color-mix(in srgb, var(--dl-text) 90%, var(--dl-bg));
+  --muted: color-mix(in srgb, var(--dl-text) 72%, var(--dl-bg));
   --accent: var(--dl-accent);
-  --border: color-mix(in srgb, var(--dl-text) 18%, transparent);
-  --border-strong: color-mix(in srgb, var(--dl-text) 38%, transparent);
+  --border: color-mix(in srgb, var(--dl-text) 24%, transparent);
+  --border-strong: color-mix(in srgb, var(--dl-text) 46%, transparent);
 }
 body.dlens-custom .paper-popover,
 body.dlens-custom .shelf-popover,
@@ -10295,7 +10309,8 @@ body.dlens-custom .trail-popover {
 }
 @media (max-width: 640px) {
   #spaces-count { display: none; }
-  .space-pill:not(.active) { display: none; }
+  .space-pill:not(.active),
+  .tpill:not(.active) { display: none; }
   .toast {
     top: 48px !important;
     bottom: auto !important;
