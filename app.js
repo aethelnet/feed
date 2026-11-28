@@ -8864,7 +8864,7 @@
       const ring = buildSpaceRing(sp);
       const curCnt = (sp.curatedCardIds || []).length;
       const isAct = sp.id === state.activeSpaceId;
-      const kindTxt = sp.collectionOnly ? `Sammlung · ${curCnt} Karten` : `Live-Feed · ${sp.mode === "fixed" ? "Fix" : "Adaptiv"}${curCnt ? ` · ${curCnt} gesammelt` : ""}`;
+      const kindTxt = sp.collectionOnly ? `Sammlung · ${curCnt}` : `${sp.mode === "fixed" ? "Fix" : "Adaptiv"}${curCnt ? ` · ${curCnt}` : ""}`;
       const isDefault = DATA.defaultSpaces.some((d) => d.id === sp.id);
       return `
         <div class="sp-item ${isAct ? "is-active" : ""}" data-sp-row="${esc(sp.id)}">
@@ -8874,10 +8874,10 @@
             <span class="sp-item-meta">${esc(kindTxt)}</span>
           </div>
           <div class="sp-item-actions">
-            <button type="button" class="sp-mini-btn ${sp.pinnedHome ? "is-pinned" : ""}" data-sp-pin-home="${esc(sp.id)}" title="${sp.pinnedHome ? "Aus Home-Leiste lösen" : "In Home-Leiste anpinnen"}">${sp.pinnedHome ? "★ Home" : "☆ Home"}</button>
-            <button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten">${sp.collectionOnly ? "Als Live-Feed" : "Nur Sammlung"}</button>
-            <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="Als Sammlung / Rezept-Link an Freunde teilen">Teilen</button>
-            ${!isAct ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="Karten &amp; Themen (+35 %) in „${esc(curSp.name)}“ aufnehmen">→ In ${esc(shortLabel(curSp.name, 12))}</button>` : ""}
+            <button type="button" class="sp-mini-btn ${sp.pinnedHome ? "is-pinned" : ""}" data-sp-pin-home="${esc(sp.id)}" title="${sp.pinnedHome ? "Aus Home-Leiste lösen" : "In Home-Leiste anpinnen"}">${sp.pinnedHome ? "Home ✓" : "+ Home"}</button>
+            <button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten">${sp.collectionOnly ? "Live-Feed" : "Sammlung"}</button>
+            <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="Als Sammlung / Rezept-Link teilen">Teilen</button>
+            ${!isAct ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="Karten &amp; Themen (+35 %) in „${esc(curSp.name)}“ aufnehmen">→ ${esc(shortLabel(curSp.name, 12))}</button>` : ""}
             ${!isDefault && state.spaces.length > 1 ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="Raum entfernen">×</button>` : ""}
           </div>
         </div>`;
@@ -17266,7 +17266,7 @@
   function renderSourcesDrawer() {
     const pill = $("#src-server-pill");
     if (pill) {
-      pill.textContent = state.localCompanionOnline ? "Lokal-Server aktiv" : "Offline-PWA (XML)";
+      pill.textContent = state.localCompanionOnline ? "Lokal aktiv" : "Offline";
       pill.classList.toggle("is-online", state.localCompanionOnline);
     }
     const archSum = $("#src-archive-summary");

@@ -10581,3 +10581,233 @@ body.mode-light .qs-row.is-active {
   font-size: 10px;
   letter-spacing: 0.02em;
 }
+
+/* ==================== v42: FULL-APP 0px STATIONERY SWEEP (QUELLEN, RÄUME, REZEPT, SPUR & +RAUM) ==================== */
+.recipe-drawer {
+  font-family: var(--grotesk);
+}
+.recipe-drawer select,
+.sp-kind-select,
+.add-tag-form select {
+  border: none !important;
+  border-bottom: 1px solid var(--border-strong) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--text);
+  padding: 4px 2px;
+  font-size: 12px;
+}
+.recipe-drawer .btn,
+.recipe-drawer .seg-switch,
+.recipe-drawer .seg-btn,
+.recipe-drawer .count-pill,
+.card-space-popover .btn {
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+
+/* Quellen drawer: plain mono status, flush hairline subscriptions, flat toggles, 0px adapter chips */
+.src-status-pill {
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+.src-status-pill.is-online {
+  border: none !important;
+  background: transparent !important;
+  color: var(--text);
+  font-weight: 500;
+}
+.src-sub-row {
+  padding: 7px 0 !important;
+  border: none !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+.src-sub-row:last-child {
+  border-bottom: none !important;
+}
+.src-toggle-row {
+  padding: 5px 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  font-size: 12px;
+}
+.src-ad-chip {
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: 1px solid var(--border);
+  padding: 3px 7px;
+}
+.src-ad-chip.is-active {
+  border-color: var(--text) !important;
+  background: transparent !important;
+  color: var(--text);
+}
+body.mode-light .src-ad-chip.is-active {
+  background: var(--paper-focus) !important;
+}
+.src-key-field input {
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+
+/* Räume drawer: flush hairline rows, no rainbow dots, quiet text-only mini actions */
+.sp-list {
+  gap: 0 !important;
+}
+.sp-item {
+  border: none !important;
+  border-left: 2px solid transparent !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 8px 6px 8px 10px !important;
+  gap: 4px;
+}
+.sp-item:last-child {
+  border-bottom: none !important;
+}
+.sp-item.is-active {
+  border-left-color: var(--text) !important;
+  background: transparent !important;
+}
+body.mode-light .sp-item.is-active {
+  background: var(--paper-focus) !important;
+}
+.sp-item .tdot,
+.csp-row .bp-dot,
+.tpill .tdot {
+  display: none !important;
+}
+.sp-item-actions {
+  gap: 10px;
+}
+.sp-mini-btn {
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 1px 0 !important;
+  text-decoration: none;
+}
+.sp-mini-btn:hover {
+  color: var(--text) !important;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.sp-mini-btn.is-pinned {
+  color: var(--text) !important;
+  font-weight: 600;
+  background: transparent !important;
+}
+.src-starter-row .sp-mini-btn {
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+/* Rezept drawer: 0px Format toggles, flush tag groups, crisp quick-tags, monochrome pools */
+.rd-fmt-pill {
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: 1px solid var(--border);
+}
+.rd-fmt-pill.is-inc {
+  border-color: var(--text) !important;
+  background: transparent !important;
+}
+body.mode-light .rd-fmt-pill.is-inc {
+  background: var(--paper-focus) !important;
+}
+.rd-fmt-pill.is-exc {
+  border-color: var(--border-strong) !important;
+  background: transparent !important;
+}
+.tag-group-box {
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  border-left: 1px solid var(--border) !important;
+  padding: 2px 0 4px 10px !important;
+}
+.qtag-btn {
+  border-radius: 0 !important;
+  border: none !important;
+  padding: 1px 3px !important;
+}
+.qtag-btn:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.source-pills .tpill {
+  border-radius: 0 !important;
+  border: 1px solid transparent !important;
+  padding: 2px 6px;
+}
+.source-pills .tpill.active {
+  border-color: var(--text) !important;
+  background: transparent !important;
+  color: var(--text) !important;
+  font-weight: 600;
+}
+body.mode-light .source-pills .tpill.active {
+  background: var(--paper-focus) !important;
+}
+
+/* Trace drawer ('Deine Spur') & +Raum floating popover */
+.trace-card {
+  border-radius: 0 !important;
+  border: none !important;
+  border-left: 2px solid var(--border-strong) !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent) !important;
+  background: transparent !important;
+  padding: 8px 4px 8px 10px !important;
+}
+.t-trace-chip,
+.care-url-line {
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+.card-space-popover {
+  border-radius: 0 !important;
+  box-shadow: 0 10px 28px rgba(17, 17, 20, 0.09) !important;
+  border: 1px solid var(--border-strong) !important;
+  font-family: var(--grotesk);
+}
+.csp-opt-row {
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 3px 0 !important;
+}
+.csp-row {
+  border: none !important;
+  border-left: 2px solid transparent !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 6px 6px 6px 8px !important;
+}
+.csp-row:hover {
+  background: var(--surface-2) !important;
+}
+.csp-row.is-in {
+  border-left-color: var(--text) !important;
+  background: transparent !important;
+  font-weight: 600;
+}
+body.mode-light .csp-row.is-in {
+  background: var(--paper-focus) !important;
+}
+.csp-new-form input {
+  border-radius: 0 !important;
+}
+.empty-slot-plus {
+  border-radius: 0 !important;
+}

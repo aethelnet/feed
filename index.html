@@ -162,7 +162,6 @@
     <div class="rd-head">
       <div class="rd-head-title">
         <span class="rd-lbl" style="font-size:14px;">Deine Spur</span>
-        <span class="mono sm muted">ohne Push · nur auf Abruf</span>
       </div>
       <button type="button" class="btn ghost icon" id="btn-td-close">×</button>
     </div>
@@ -179,11 +178,11 @@
     </div>
   </aside>
 
-  <!-- Live Real Sources Drawer: Web Link Distiller, Real RSS/Atom Subscriptions, Demo Toggle & Backup -->
-  <aside id="sources-drawer" class="recipe-drawer hidden" aria-label="Echte Quellen, RSS &amp; Backup">
+  <!-- Live Real Sources Drawer (v42 decluttered: RSS + Web-Link up front; Adapters, Archive & Backup cleanly collapsed!) -->
+  <aside id="sources-drawer" class="recipe-drawer hidden" aria-label="Quellen, RSS &amp; Backup">
     <div class="rd-head">
       <div class="rd-head-title">
-        <span class="rd-lbl" style="font-size:14px;">Quellen &amp; RSS</span>
+        <span class="rd-lbl" style="font-size:14px;">Quellen</span>
         <span class="src-status-pill mono sm" id="src-server-pill">Prüfe…</span>
       </div>
       <div style="display:flex;gap:5px;align-items:center;">
@@ -193,111 +192,111 @@
     </div>
 
     <div class="rd-section">
-      <div class="rd-row-between" style="margin-bottom:6px;">
-        <span class="rd-lbl">Web-Link entschlacken</span>
-        <span class="mono sm muted">ohne Ads · Self-Healing Link</span>
-      </div>
-      <div class="rmp-collab-row">
-        <input type="url" id="src-web-url" placeholder="https://blog.example/artikel…" />
-        <button type="button" class="btn primary sm" id="btn-src-distill">Entschlacken</button>
-      </div>
-      <div id="src-discovered-rss" class="hidden" style="margin-top:6px;"></div>
-    </div>
-
-    <div class="rd-section">
       <div class="rd-row-between" style="margin-bottom:6px;gap:6px;">
-        <span class="rd-lbl">Echte RSS / Atom-Feeds</span>
-        <div style="display:flex;gap:4px;align-items:center;">
-          <label class="btn ghost sm" style="cursor:pointer;" title="OPML-Abo-Liste (.opml / .xml) aus anderem RSS-Reader importieren">OPML ↑<input type="file" accept=".opml,.xml,text/xml,application/xml" id="src-opml-file" style="display:none;" /></label>
-          <button type="button" class="btn ghost sm" id="btn-src-rss-refresh-all" title="Alle aktiven Feeds neu laden">Alle laden ↻</button>
-        </div>
+        <span class="rd-lbl">RSS / Atom-Feeds</span>
+        <button type="button" class="btn ghost sm" id="btn-src-rss-refresh-all" title="Alle aktiven Feeds neu laden">Alle laden ↻</button>
       </div>
       <div class="rmp-collab-row" style="margin-bottom:8px;">
-        <input type="url" id="src-rss-url" placeholder="Blog-URL, RSS/Atom-Link oder YouTube-Feed…" />
-        <button type="button" class="btn sm" id="btn-src-rss-add">Abonnieren</button>
+        <input type="url" id="src-rss-url" placeholder="Blog-, RSS-, Atom- oder YouTube-URL…" />
+        <button type="button" class="btn primary sm" id="btn-src-rss-add">Abonnieren</button>
       </div>
-      <div class="src-starter-row" id="src-starter-feeds" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
+      <div class="src-starter-row" id="src-starter-feeds" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
         <button type="button" class="sp-mini-btn" data-src-quick-sub="https://lobste.rs/rss" title="Lobste.rs — ruhige Technik- &amp; Informatik-Links">+ Lobste.rs</button>
         <button type="button" class="sp-mini-btn" data-src-quick-sub="https://hnrss.org/best?count=10" title="Hacker News Best — kuratierte Top-Artikel">+ HN Best</button>
         <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.arxiv.org/rss/cs.SD" title="arXiv Sound &amp; Audio-DSP Paper">+ arXiv Audio</button>
         <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.tagesschau.de/infoservices/alle-meldungen-100~rss2.xml" title="Tagesschau — offener Nachrichten-RSS">+ Tagesschau</button>
       </div>
       <div id="src-rss-list" class="cd-snippets"></div>
-      <details style="margin-top:8px;">
-        <summary class="mono sm muted" style="cursor:pointer;">Offline-Import (RSS/Atom-XML direkt einfügen)</summary>
-        <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
-          <textarea id="src-xml-inp" rows="3" placeholder="&lt;rss&gt;… oder &lt;feed&gt;… XML einfügen (funktioniert auch ohne Lokal-Server)" style="width:100%;font-family:var(--mono);font-size:11px;padding:6px;border-radius:7px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);"></textarea>
-          <div style="display:flex;justify-content:flex-end;">
-            <button type="button" class="btn sm" id="btn-src-xml-import">XML importieren</button>
+    </div>
+
+    <div class="rd-section">
+      <div class="rd-row-between" style="margin-bottom:6px;">
+        <span class="rd-lbl">Web-Link entschlacken</span>
+      </div>
+      <div class="rmp-collab-row">
+        <input type="url" id="src-web-url" placeholder="https://blog.example/artikel…" />
+        <button type="button" class="btn sm" id="btn-src-distill">Laden</button>
+      </div>
+      <div id="src-discovered-rss" class="hidden" style="margin-top:6px;"></div>
+    </div>
+
+    <details class="rd-advanced-details" id="src-adapters-details">
+      <summary class="rd-advanced-sum">Graben · Adapter &amp; Internet Archive</summary>
+      <div class="rd-section">
+        <div class="rd-row-between" style="margin-bottom:6px;gap:8px;">
+          <span class="rd-lbl">Quellen-Adapter</span>
+          <span class="mono sm muted" id="src-adapter-mode-lbl">Seed → Karten</span>
+        </div>
+        <div class="mono sm muted" id="src-seed-summary" style="margin-bottom:7px;line-height:1.45;">Pinne Karten oder gib Begriffe ein — Adapter liefern normale Feed-Karten.</div>
+        <div id="src-adapter-chips" class="src-adapter-chips"></div>
+        <div class="rmp-collab-row" style="margin-top:8px;">
+          <input type="text" id="src-adapter-query" placeholder="Suchbegriffe (leer = aus Pins &amp; Tags)…" autocomplete="off" />
+          <button type="button" class="btn primary sm" id="btn-src-adapter-dig">Graben</button>
+        </div>
+        <details style="margin-top:8px;">
+          <summary class="mono sm muted" style="cursor:pointer;">API-Keys (Discogs, Freesound · lokal)</summary>
+          <div class="src-keys-grid">
+            <label class="src-key-field">
+              <span class="mono sm muted">Discogs Personal Token</span>
+              <input type="password" id="src-key-discogs" placeholder="Optional · Vinyl/Labels/Sub-Styles" autocomplete="off" />
+            </label>
+            <label class="src-key-field">
+              <span class="mono sm muted">Freesound API-Key</span>
+              <input type="password" id="src-key-freesound" placeholder="Optional · Samples &amp; Field Recordings" autocomplete="off" />
+            </label>
           </div>
-        </div>
-      </details>
-    </div>
+        </details>
+      </div>
 
-    <div class="rd-section">
-      <div class="rd-row-between" style="margin-bottom:6px;gap:8px;">
-        <span class="rd-lbl">Quellen-Adapter (Formatunabhängig graben)</span>
-        <span class="mono sm muted" id="src-adapter-mode-lbl">Seed → Karten</span>
-      </div>
-      <div class="mono sm muted" id="src-seed-summary" style="margin-bottom:7px;line-height:1.45;">Pinne Karten oder gib Begriffe ein — Adapter liefern normale Feed-Karten.</div>
-      <div id="src-adapter-chips" class="src-adapter-chips"></div>
-      <div class="rmp-collab-row" style="margin-top:8px;">
-        <input type="text" id="src-adapter-query" placeholder="Suchbegriffe (leer = automatisch aus deinen Pins &amp; Tags)…" autocomplete="off" />
-        <button type="button" class="btn primary sm" id="btn-src-adapter-dig">Graben</button>
-      </div>
-      <details style="margin-top:8px;">
-        <summary class="mono sm muted" style="cursor:pointer;">Optionale API-Keys (Discogs, Freesound · nur lokal)</summary>
-        <div class="src-keys-grid">
-          <label class="src-key-field">
-            <span class="mono sm muted">Discogs Personal Token</span>
-            <input type="password" id="src-key-discogs" placeholder="Optional · für Vinyl/Labels/Sub-Styles" autocomplete="off" />
-          </label>
-          <label class="src-key-field">
-            <span class="mono sm muted">Freesound API-Key</span>
-            <input type="password" id="src-key-freesound" placeholder="Optional · für Samples &amp; Field Recordings" autocomplete="off" />
-          </label>
+      <div class="rd-section" style="border-bottom:none;">
+        <div class="rd-row-between" style="gap:8px;">
+          <div style="min-width:0;">
+            <span class="rd-lbl">Internet Archive</span>
+            <div class="mono sm muted" id="src-archive-summary">Bücher, Magazine &amp; Audio von archive.org</div>
+          </div>
+          <button type="button" class="btn sm" id="btn-src-open-archive" title="Bücher, Magazine &amp; Audio-Sets von archive.org ernten">Ernten</button>
         </div>
-      </details>
-    </div>
+      </div>
+    </details>
 
-    <div class="rd-section">
-      <div class="rd-row-between" style="gap:8px;">
-        <div style="min-width:0;">
-          <span class="rd-lbl">Internet Archive</span>
-          <div class="mono sm muted" id="src-archive-summary">Bücher, Magazine &amp; Audio direkt von archive.org</div>
+    <details class="rd-advanced-details" id="src-backup-details">
+      <summary class="rd-advanced-sum">Import, Backup &amp; Optionen</summary>
+      <div class="rd-section" style="border-bottom:none;">
+        <label class="src-toggle-row" title="Blendet mitgelieferte Demo-Karten aus — zeigt nur deine echten RSS-Feeds, Web-Funde, Archiv-Ernten &amp; eigenen Kacheln">
+          <input type="checkbox" id="toggle-hide-demos" />
+          <span>Demo-Karten ausblenden <span class="muted sm">(nur eigene Quellen)</span></span>
+        </label>
+        <label class="src-toggle-row" title="Standardmäßig bleibt dein Sortieren 100 % lokal. Opt-in teilt anonyme Nachbarschafts-Signale zwischen öffentlichen Karten.">
+          <input type="checkbox" id="toggle-share-spatial-tags" />
+          <span>Tag-Schärfen teilen <span class="muted sm" id="src-spatial-sig-lbl">(Opt-in · öffentlich)</span></span>
+        </label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+          <label class="btn sm" style="cursor:pointer;" title="OPML-Abo-Liste (.opml / .xml) importieren">OPML ↑<input type="file" accept=".opml,.xml,text/xml,application/xml" id="src-opml-file" style="display:none;" /></label>
+          <button type="button" class="btn sm" id="btn-src-backup">Backup ↓</button>
+          <label class="btn sm" style="cursor:pointer;">Backup ↑<input type="file" accept="application/json,.json" id="src-restore-file" style="display:none;" /></label>
         </div>
-        <button type="button" class="btn sm" id="btn-src-open-archive" title="Echte Bücher, Magazine &amp; Audio-Sets von archive.org ins Archiv-Regal ernten">Archiv ernten</button>
+        <details style="margin-top:8px;">
+          <summary class="mono sm muted" style="cursor:pointer;">Offline-XML direkt einfügen</summary>
+          <div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">
+            <textarea id="src-xml-inp" rows="3" placeholder="&lt;rss&gt;… oder &lt;feed&gt;… XML einfügen" style="width:100%;font-family:var(--mono);font-size:11px;padding:6px;"></textarea>
+            <div style="display:flex;justify-content:flex-end;">
+              <button type="button" class="btn sm" id="btn-src-xml-import">XML importieren</button>
+            </div>
+          </div>
+        </details>
       </div>
-    </div>
-
-    <div class="rd-section" style="border-bottom:none;">
-      <div class="rd-row-between" style="margin-bottom:8px;">
-        <span class="rd-lbl">Dein eigenes Brett &amp; Backup</span>
-      </div>
-      <label class="src-toggle-row" title="Blendet alle mitgelieferten Demo-Karten aus — zeigt nur deine echten RSS-Feeds, Web-Funde, Archiv-Ernten &amp; Forge-Karten">
-        <input type="checkbox" id="toggle-hide-demos" />
-        <span><strong>Demo-Karten ausblenden</strong> <span class="muted sm">(nur echte eigene Quellen)</span></span>
-      </label>
-      <label class="src-toggle-row" style="margin-top:6px;" title="Standardmäßig bleibt dein Sortieren 100 % lokal. Opt-in teilt anonyme Nachbarschafts-Signale ausschließlich zwischen öffentlichen Karten (niemals E2EE/Lokal), um globales Tagging organisch zu schärfen.">
-        <input type="checkbox" id="toggle-share-spatial-tags" />
-        <span><strong>Tag-Schärfen global teilen</strong> <span class="muted sm" id="src-spatial-sig-lbl">(Opt-in · nur öffentlich)</span></span>
-      </label>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
-        <button type="button" class="btn sm" id="btn-src-backup">Komplett-Backup ↓ (.json)</button>
-        <label class="btn sm" style="cursor:pointer;">Backup laden ↑<input type="file" accept="application/json,.json" id="src-restore-file" style="display:none;" /></label>
-      </div>
-    </div>
+    </details>
   </aside>
 
-  <!-- Compact Floating Card -> Space / Collection Picker ("Oh, DAS will ich in diesem Feed haben!") -->
+  <!-- Compact Floating Card -> Space / Collection Picker -->
   <div id="card-space-popover" class="card-space-popover hidden" role="dialog" aria-label="Karte in Raum oder Sammlung legen">
     <div class="csp-head">
       <strong id="csp-title" style="font-size:12px;">In Raum / Sammlung</strong>
       <button type="button" class="btn ghost icon sm" id="btn-csp-close" title="Schließen">×</button>
     </div>
-    <label class="csp-opt-row" title="Wenn aktiv, werden die Top-Tags dieser Karte auch sanft ins Feed-Rezept des Ziel-Raums aufgenommen">
+    <label class="csp-opt-row" title="Top-Tags dieser Karte auch sanft ins Feed-Rezept des Ziel-Raums aufnehmen">
       <input type="checkbox" id="csp-absorb-tags" />
-      <span>Auch Themen ins Feed-Rezept aufnehmen</span>
+      <span>Themen ins Rezept aufnehmen</span>
     </label>
     <div id="csp-list" class="csp-list"></div>
     <form id="csp-new-form" class="csp-new-form">
@@ -306,27 +305,28 @@
     </form>
   </div>
 
-  <!-- Spaces & Collections Overview Drawer (Infinite Feeds: Home pinned bar vs. quiet archive/collections!) -->
+  <!-- Spaces & Collections Overview Drawer (v42 decluttered flat stationery list!) -->
   <aside id="spaces-drawer" class="recipe-drawer hidden" aria-label="Alle Räume &amp; Sammlungen">
     <div class="rd-head">
-      <div>
-        <strong style="font-size:14px;">Räume &amp; Sammlungen</strong>
-        <div class="mono sm muted">Home-Leiste ruhig halten · Sammlungen teilen &amp; einmischen</div>
+      <div class="rd-head-title">
+        <span class="rd-lbl" style="font-size:14px;">Räume</span>
       </div>
-      <button type="button" class="btn ghost icon" id="btn-sp-close" title="Schließen">✕</button>
+      <div style="display:flex;gap:5px;align-items:center;">
+        <label class="btn ghost sm" style="cursor:pointer;" title="Geteiltes Raum-Paket (.feed-space.json) importieren">Paket ↑<input type="file" accept="application/json,.json" id="sp-import-bundle-file" style="display:none;" /></label>
+        <button type="button" class="btn ghost icon" id="btn-sp-close" title="Schließen">×</button>
+      </div>
     </div>
     <div class="rd-section">
       <div style="display:flex;gap:6px;margin-bottom:8px;">
-        <input type="text" id="sp-search-inp" class="tag-add-inp" placeholder="Räume &amp; Sammlungen filtern…" style="flex:1;" />
+        <input type="text" id="sp-search-inp" class="tag-add-inp" placeholder="Räume filtern…" style="flex:1;" />
       </div>
-      <form id="sp-quick-create-form" style="display:flex;gap:6px;flex-wrap:wrap;">
-        <input type="text" id="sp-new-name-inp" class="tag-add-inp" placeholder="Name für neuen Raum oder Sammlung…" style="flex:1;min-width:140px;" required />
+      <form id="sp-quick-create-form" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <input type="text" id="sp-new-name-inp" class="tag-add-inp" placeholder="Neuer Raum oder Sammlung…" style="flex:1;min-width:130px;" required />
         <select id="sp-new-kind" class="sp-kind-select" title="Sammlung (nur handverlesene Karten) oder Live-Feed">
           <option value="collection">Sammlung</option>
           <option value="feed">Live-Feed</option>
         </select>
         <button type="submit" class="btn primary sm">+ Anlegen</button>
-        <label class="btn ghost sm" style="cursor:pointer;" title="Geteiltes Raum-Paket (.feed-space.json) importieren">Paket ↑<input type="file" accept="application/json,.json" id="sp-import-bundle-file" style="display:none;" /></label>
       </form>
     </div>
     <div class="rd-section" style="border-bottom:none;">
@@ -389,7 +389,7 @@
 
       <div class="rd-section">
         <div class="rd-row-between">
-          <span class="rd-lbl">Live-Aktualität (sofort mitbekommen)</span>
+          <span class="rd-lbl">Aktualität</span>
           <span class="mono sm" id="rd-fresh-val">85 %</span>
         </div>
         <input type="range" id="rd-freshness" min="0" max="1" step="0.05" value="0.85" />
@@ -397,24 +397,24 @@
 
       <div class="rd-section">
         <div class="rd-row-between">
-          <span class="rd-lbl">Substanz-Fokus (Tiefe vs. leichte Kost)</span>
+          <span class="rd-lbl">Substanz</span>
           <span class="mono sm" id="rd-sub-val">Ausgewogen</span>
         </div>
         <input type="range" id="rd-substance" min="-1" max="1" step="0.1" value="0" />
         <div class="rd-row-between muted sm" style="font-size:10.5px;">
-          <span>Leicht &amp; Roh</span>
+          <span>Leicht</span>
           <span>Ausgewogen</span>
-          <span>Tief &amp; Belegt</span>
+          <span>Tief</span>
         </div>
       </div>
 
       <div class="rd-section">
         <div class="rd-row-between" style="margin-bottom:5px;">
-          <span class="rd-lbl">Formate (Nur / Kombinieren / Ausblenden)</span>
+          <span class="rd-lbl">Formate</span>
           <button type="button" class="btn ghost sm" id="btn-rd-fmt-all">Alle</button>
         </div>
         <div id="rd-formats" class="rd-formats"></div>
-        <div class="muted sm" style="margin-top:4px;font-size:10.5px;">Klick = ein/aus · <strong>−</strong> = gezielt ausblenden (z. B. keine Reels/Videos)</div>
+        <div class="muted sm" style="margin-top:4px;font-size:10.5px;">Klick = filtern · <strong>−</strong> = ausblenden</div>
       </div>
 
       <div class="rd-section">
