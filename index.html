@@ -205,6 +205,32 @@
     </div>
 
     <div class="rd-section">
+      <div class="rd-row-between" style="margin-bottom:6px;gap:8px;">
+        <span class="rd-lbl">Quellen-Adapter (Formatunabhängig graben)</span>
+        <span class="mono sm muted" id="src-adapter-mode-lbl">Seed → Karten</span>
+      </div>
+      <div class="mono sm muted" id="src-seed-summary" style="margin-bottom:7px;line-height:1.45;">Pinne Karten oder gib Begriffe ein — Adapter liefern normale Feed-Karten.</div>
+      <div id="src-adapter-chips" class="src-adapter-chips"></div>
+      <div class="rmp-collab-row" style="margin-top:8px;">
+        <input type="text" id="src-adapter-query" placeholder="Suchbegriffe (leer = automatisch aus deinen Pins &amp; Tags)…" autocomplete="off" />
+        <button type="button" class="btn primary sm" id="btn-src-adapter-dig">Graben</button>
+      </div>
+      <details style="margin-top:8px;">
+        <summary class="mono sm muted" style="cursor:pointer;">Optionale API-Keys (Discogs, Freesound · nur lokal)</summary>
+        <div class="src-keys-grid">
+          <label class="src-key-field">
+            <span class="mono sm muted">Discogs Personal Token</span>
+            <input type="password" id="src-key-discogs" placeholder="Optional · für Vinyl/Labels/Sub-Styles" autocomplete="off" />
+          </label>
+          <label class="src-key-field">
+            <span class="mono sm muted">Freesound API-Key</span>
+            <input type="password" id="src-key-freesound" placeholder="Optional · für Samples &amp; Field Recordings" autocomplete="off" />
+          </label>
+        </div>
+      </details>
+    </div>
+
+    <div class="rd-section">
       <div class="rd-row-between" style="gap:8px;">
         <div style="min-width:0;">
           <span class="rd-lbl">Internet Archive</span>
@@ -703,7 +729,11 @@
           <div class="fe-snippets-section">
             <div class="fe-snippets-head">
               <span class="mono sm muted" id="fe-snippets-label">Eingebettete Schnipsel (0)</span>
-              <button type="button" class="cf-link" id="btn-fe-pick-card">+ Karte vom Brett einbetten</button>
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <label class="cf-link" style="cursor:pointer;" title="Eigene Aufnahme / Audio-Datei lokal einbetten &amp; analysieren (BPM, Wärme, Energie)">+ Audio<input type="file" accept="audio/*" id="fe-add-audio-inp" style="display:none;" /></label>
+                <label class="cf-link" style="cursor:pointer;" title="Eigenes Bild lokal einbetten &amp; Farbstimmung analysieren">+ Bild<input type="file" accept="image/*" id="fe-add-image-inp" style="display:none;" /></label>
+                <button type="button" class="cf-link" id="btn-fe-pick-card">+ Karte einbetten</button>
+              </div>
             </div>
             <div id="fe-card-picker" class="fe-card-picker hidden">
               <input type="search" id="fe-picker-inp" class="cm-input" placeholder="Artikel oder Karte zum Einbetten filtern…" autocomplete="off" />

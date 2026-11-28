@@ -733,6 +733,26 @@
     cardSpacePickerUid: null,
     localCompanionOnline: false,
     liveBootLoading: false,
+    adapterDigLoading: false,
+    coreLoop: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_core_loop_v1") || "null");
+        if (raw && typeof raw === "object") {
+          return {
+            activeAdapters: Array.isArray(raw.activeAdapters) && raw.activeAdapters.length ? raw.activeAdapters : ["deezer", "archive_audio"],
+            keys: raw.keys && typeof raw.keys === "object" ? raw.keys : { discogs: "", freesound: "" },
+            dismissedBySpace: raw.dismissedBySpace && typeof raw.dismissedBySpace === "object" ? raw.dismissedBySpace : {},
+            negSignalsBySpace: raw.negSignalsBySpace && typeof raw.negSignalsBySpace === "object" ? raw.negSignalsBySpace : {},
+          };
+        }
+      } catch {}
+      return {
+        activeAdapters: ["deezer", "archive_audio"],
+        keys: { discogs: "", freesound: "" },
+        dismissedBySpace: {},
+        negSignalsBySpace: {},
+      };
+    })(),
     rssSubs: loadRssSubsLocal(),
     hideDemoCards: loadHideDemosLocal(),
     spatialTagsByCard: loadSpatialTagsLocal(), // Local tag-sharpening learned from spatial card neighbors!
@@ -1324,6 +1344,19 @@
     if (rad === 1 && sm.degree === 0) score += 0.55;
     if (card._pinnedTop) score += 2.5;
     if (state.dailyCalmMode && !directPin) score += card.calmFriendly ? 0.35 : -1.5;
+
+    // Format-agnostic multimodal Seed signal matching (Text + Visual Mood + Audio DSP + Skip repulsion)
+    let matchReasons = [];
+    const seedProf = computeSpaceSeedProfile(sp);
+    if (seedProf && (seedProf.seedCount > 0 || Object.keys(seedProf.negTerms || {}).length > 0)) {
+      const sigRes = ENG.scoreCandidateAgainstSeed(card, seedProf);
+      if (!directPin) score += sigRes.bonus;
+      matchReasons = sigRes.reasons || [];
+    }
+    if (card.isLiveAdapter && card.dugForSpaceId === sp.id) {
+      score += 0.95;
+    }
+
     return {
       score: Math.round(score * 100) / 100,
       isHorizonGuest: !inPool,
@@ -1331,7 +1364,184 @@
       substance: sub,
       ramMatchCount,
       ramTotalPins: pins.length,
+      reasons: matchReasons,
     };
+  }
+
+  // ==================== FORMAT-AGNOSTIC CORE LOOP (SIGNALS, ADAPTERS & PIN/SKIP LEARNING) ====================
+  const CORE_ADAPTER_DEFS = [
+    { id: "deezer", label: "Deezer 30s", kind: "Audio", needsKey: false },
+    { id: "archive_audio", label: "Archive Audio", kind: "Audio", needsKey: false },
+    { id: "musicbrainz", label: "MusicBrainz", kind: "Katalog", needsKey: false },
+    { id: "discogs", label: "Discogs", kind: "Vinyl", needsKey: true, keyName: "discogs" },
+    { id: "freesound", label: "Freesound", kind: "Samples", needsKey: true, keyName: "freesound" },
+    { id: "openlibrary", label: "OpenLibrary", kind: "Bücher", needsKey: false },
+    { id: "arxiv", label: "arXiv", kind: "Paper", needsKey: false },
+  ];
+
+  function persistCoreLoopState() {
+    try {
+      localStorage.setItem("feed_core_loop_v1", JSON.stringify(state.coreLoop));
+    } catch {}
+  }
+
+  const pendingVisualCards = new Set();
+  function ensureCardVisualSignal(card, rerenderOnReady = false) {
+    if (!card || (card.signals && card.signals.visual) || pendingVisualCards.has(card.id)) return;
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    const imgBlk = blocks.find((b) => b && (b.type === "image" || b.type === "linked-photo"));
+    const url = imgBlk ? (imgBlk.imageUrl || (imgBlk.blobCid ? state.blobUrls[imgBlk.blobCid] : null)) : null;
+    if (!url || !ENG.analyzeImageVisual) return;
+    pendingVisualCards.add(card.id);
+    ENG.analyzeImageVisual(url)
+      .then((vis) => {
+        if (!vis) return;
+        card.signals = { ...(card.signals || {}), visual: vis };
+        if (rerenderOnReady) {
+          renderGrid();
+          if (state.sourcesDrawerOpen) renderSourcesDrawer();
+        }
+      })
+      .finally(() => pendingVisualCards.delete(card.id));
+  }
+
+  function computeSpaceSeedProfile(sp = activeSpace()) {
+    if (!sp || !ENG.buildSeedSignalProfile) return null;
+    const pins = activePins(sp);
+    const seedCards = [];
+    for (const p of pins) {
+      const card = DATA.cards.find((c) => c.id === p.baseId);
+      if (!card) continue;
+      ensureCardVisualSignal(card, true);
+      seedCards.push({
+        card,
+        weight: clamp(Number(p.mixWeight ?? 1.0) * (p.precision >= 2 ? 1.4 : 1.0), 0.3, 3.0),
+      });
+    }
+    const baseTags = {};
+    for (const g of sp.tagGroups || []) {
+      for (const [k, v] of Object.entries(g.tags || {})) baseTags[k] = (baseTags[k] || 0) + Number(v || 0);
+    }
+    const negDelta = (state.coreLoop.negSignalsBySpace && state.coreLoop.negSignalsBySpace[sp.id]) || null;
+    return ENG.buildSeedSignalProfile(seedCards, baseTags, negDelta);
+  }
+
+  function dismissCardAndLearn(card, sp = activeSpace()) {
+    if (!card || !sp) return;
+    const cid = card.baseId || card.id;
+    const list = (state.coreLoop.dismissedBySpace[sp.id] ||= []);
+    if (!list.includes(cid)) list.push(cid);
+
+    // Unpin if pinned
+    const pins = activePins(sp);
+    const pIdx = pins.findIndex((p) => p.baseId === cid);
+    if (pIdx >= 0) pins.splice(pIdx, 1);
+
+    // Record negative terms delta (excluding terms strongly pinned in active seed)
+    const seedProf = computeSpaceSeedProfile(sp);
+    const ts = card.signals?.text || (ENG.extractTextSignals ? ENG.extractTextSignals(card) : { terms: [] });
+    const negEntry = (state.coreLoop.negSignalsBySpace[sp.id] ||= { terms: {} });
+    const candTerms = Array.from(new Set([...(card.tags || []).map((t) => String(t).toLowerCase()), ...(ts.terms || []).slice(0, 4)]));
+    let learned = 0;
+    for (const term of candTerms) {
+      if (!term || term.length < 3 || ["audio", "buch", "paper", "music", "vinyl", "sample"].includes(term)) continue;
+      if (seedProf && seedProf.terms && Number(seedProf.terms[term] || 0) >= 1.2) continue;
+      negEntry.terms[term] = Math.min(2.0, round2(Number(negEntry.terms[term] || 0) + 0.45));
+      learned += 1;
+      if (learned >= 4) break;
+    }
+    persistCoreLoopState();
+    if (state.modal && (state.modal.card?.id === cid || state.modal.card?.baseId === cid)) closeCardModal();
+    if (state.unfoldedCard && state.unfoldedCard.baseId === cid) state.unfoldedCard = null;
+    renderPinRail();
+    renderGrid();
+    if (state.sourcesDrawerOpen) renderSourcesDrawer();
+    toast("Ausgeblendet — Signal im lokalen Space-Profil gelernt");
+  }
+
+  async function digWithAdapters({ customQuery = "", adaptersOverride = null } = {}) {
+    if (state.adapterDigLoading) return;
+    const sp = activeSpace();
+    const seedProf = computeSpaceSeedProfile(sp);
+    const built = ENG.buildAdapterQueryFromSeed ? ENG.buildAdapterQueryFromSeed(seedProf, []) : { query: "", tags: [], signals: {} };
+    const finalQuery = String(customQuery || "").trim() || built.query;
+    if (!finalQuery) {
+      toast("Pinne erst 1+ Karten oder gib Suchbegriffe in Quellen ein");
+      setSourcesDrawerOpen(true);
+      $("#src-adapter-query")?.focus();
+      return;
+    }
+    const adapters = Array.isArray(adaptersOverride) && adaptersOverride.length
+      ? adaptersOverride
+      : (state.coreLoop.activeAdapters && state.coreLoop.activeAdapters.length ? state.coreLoop.activeAdapters : ["deezer", "archive_audio"]);
+
+    state.adapterDigLoading = true;
+    const digBtn = $("#btn-src-adapter-dig");
+    if (digBtn) { digBtn.disabled = true; digBtn.textContent = "Grabe…"; }
+    toast(`Grabe nach „${finalQuery}“ (${adapters.length} Adapter)…`);
+
+    try {
+      const res = await fetch("/api/adapters/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          adapters,
+          query: finalQuery,
+          tags: built.tags,
+          signals: built.signals,
+          limit: 6,
+          keys: state.coreLoop.keys || {},
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok || !payload.ok) throw new Error(payload.error || `HTTP ${res.status}`);
+
+      const existingIds = new Set(DATA.cards.map((c) => c.id));
+      const dismissed = new Set((state.coreLoop.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
+      let added = 0;
+      const newCards = [];
+      for (const raw of payload.cards || []) {
+        if (!raw || !raw.id || dismissed.has(raw.id)) continue;
+        const enriched = {
+          ...raw,
+          dugForSpaceId: sp.id,
+          dugQuery: finalQuery,
+          signals: {
+            ...(raw.signals || {}),
+            text: (raw.signals && raw.signals.text) || (ENG.extractTextSignals ? ENG.extractTextSignals(raw) : { terms: [], era: null }),
+          },
+        };
+        if (!existingIds.has(enriched.id)) {
+          DATA.cards.unshift(enriched);
+          existingIds.add(enriched.id);
+          added += 1;
+          newCards.push(enriched);
+        }
+      }
+      if (sp.collectionOnly && newCards.length) {
+        sp.curatedCardIds = Array.from(new Set([...newCards.map((c) => c.id), ...(sp.curatedCardIds || [])]));
+        persistSpacesLocal();
+      }
+      // Quietly extract visual signals from returned covers to refine multimodal moodboard ranking
+      newCards.slice(0, 12).forEach((c) => ensureCardVisualSignal(c, true));
+
+      const okReps = (payload.reports || []).filter((r) => r.ok && r.count > 0).map((r) => `${r.adapter}: ${r.count}`);
+      const errReps = (payload.reports || []).filter((r) => !r.ok).map((r) => `${r.adapter} (${r.error})`);
+      renderGrid();
+      if (state.sourcesDrawerOpen) renderSourcesDrawer();
+      if (added > 0) {
+        toast(`${added} neue Karten gegraben (${okReps.join(" · ")})`);
+      } else if (errReps.length) {
+        toast(`Keine neuen Treffer — ${errReps[0]}`);
+      } else {
+        toast(`Keine neuen Treffer für „${finalQuery}“`);
+      }
+    } catch (err) {
+      toast(`Graben fehlgeschlagen: ${err.message || err}`);
+    } finally {
+      state.adapterDigLoading = false;
+      if (digBtn) { digBtn.disabled = false; digBtn.textContent = "Graben"; }
+    }
   }
 
   // ==================== MAHJONG × DAS VERRÜCKTE LABYRINTH ENGINE ====================
@@ -1840,14 +2050,17 @@
     );
 
     const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
+    const dismissedSet = new Set((state.coreLoop && state.coreLoop.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
     const isCollectionOnly = !!sp.collectionOnly && !isWeitwinkel;
 
     const rawCandidates = DATA.cards
       .filter((c) => {
+        if (dismissedSet.has(c.id) && !pinnedIds.has(c.id)) return false;
         if (isCollectionOnly) {
           return curatedSet.has(c.id) || pinnedIds.has(c.id);
         }
         if (curatedSet.has(c.id)) return true;
+        if (c.isLiveAdapter && c.dugForSpaceId === sp.id) return cardMatchesFormatFilter(c, sp);
         if (sp.liveOnly && !isWeitwinkel && isBuiltInDemoCard(c) && !pinnedIds.has(c.id)) return false;
         if (isCardFromMutedFeed(c) && !pinnedIds.has(c.id)) return false;
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
@@ -5544,7 +5757,13 @@
           linkScope: b.linkScope || (b.originPassage ? "passage" : "post"),
         });
       } else if (b.type === "audio") blocks.push({ ...b });
-      else if (b.type === "gallery" && b.items && b.items[0]) {
+      else if (b.type === "image") {
+        galleryFrameCount += 1;
+        if (galleryPreviewItems.length < 4) {
+          galleryPreviewItems.push({ blobCid: b.blobCid || null, imageUrl: b.imageUrl || null, caption: b.caption || "" });
+        }
+        blocks.push({ ...b });
+      } else if (b.type === "gallery" && b.items && b.items[0]) {
         galleryFrameCount += b.items.length;
         for (const im of b.items) {
           if (galleryPreviewItems.length < 4) galleryPreviewItems.push({ ...im });
@@ -5597,10 +5816,18 @@
       label: inheritedVec ? inheritedVec.label || "Forge-Mix (2.2×)" : "Gestaltete Forge-Karte",
     };
     const outgoingLinks = Array.isArray(doc.outgoingLinks) ? doc.outgoingLinks.filter((l) => l && l.url) : [];
+    const docAudSig = (blocks.find((b) => b.type === "audio" && b.audioSignals) || {}).audioSignals || null;
+    const docVisSig = (doc.bricks || []).find((b) => b && b.visualSignals)?.visualSignals || null;
+    const docCardSignals = {
+      text: ENG.extractTextSignals ? ENG.extractTextSignals({ title: doc.title, body: doc.subtitle, tags: doc.tags }) : { terms: [], era: null },
+      ...(docAudSig ? { audio: docAudSig } : {}),
+      ...(docVisSig ? { visual: docVisSig } : {}),
+    };
     const card = {
       id: cardId,
       cid,
       pool: targetPool,
+      signals: docCardSignals,
       outgoingLinks: outgoingLinks.length ? outgoingLinks : undefined,
       cluster: "Forge-Blog",
       minutesAgo: 0,
@@ -7468,16 +7695,22 @@
                    <button type="button" class="cf-link" data-clearing-act="clear-pins" title="Alle Pins lösen">Lösen</button>
                  </div>`
               : `<div class="bp-mode-row"><span class="mono sm muted">Live-Fokus aktiv</span><button type="button" class="cf-link" data-clearing-act="clear-pins" title="Pin lösen">Lösen</button></div>`;
+            const seedProf = computeSpaceSeedProfile(sp);
+            const seedSigSummary = seedProf && ENG.formatSignalSummary ? ENG.formatSignalSummary(seedProf) : "";
             blueprintHtml = `
               <div class="clearing-blueprint is-active-pins">
                 <div class="bp-head">
-                  <span class="mono">BLUEPRINT · ${pins.length} GEPINNT</span>
+                  <span class="mono">SEED · ${pins.length} GEPINNT</span>
                   ${comp ? `<span class="mono">${comp.sharpnessPct} % Schärfe</span>` : ""}
                 </div>
                 <div class="bp-list">${rowsHtml}${moreTxt}</div>
                 ${topTags ? `<div class="bp-dna mono">${esc(topTags)}</div>` : ""}
+                ${seedSigSummary ? `<div class="bp-sig mono">${esc(seedSigSummary)}</div>` : ""}
                 ${modeRow}
-                <button type="button" class="btn primary sm bp-merge-btn" data-clearing-act="pins-to-forge" title="Gepinnte Karten + Mix-Vektor als neue Karte zusammenfügen">→ Als Karte zusammenfügen</button>
+                <div class="bp-btn-row">
+                  <button type="button" class="btn primary sm" style="flex:1;justify-content:center;" data-clearing-act="dig-seed" title="Mit diesem Seed (Pins + Tags + Bild/Audio-Signale) aus aktiven Quellen-Adaptern graben">Graben</button>
+                  <button type="button" class="btn sm" style="flex:1;justify-content:center;" data-clearing-act="pins-to-forge" title="Gepinnte Karten + Mix-Vektor als neue Karte zusammenfügen">→ Karte</button>
+                </div>
               </div>`;
           } else if (forgedCards.length || draftDocs.length) {
             const items = [
@@ -10310,6 +10543,8 @@
       const act = clearAct.dataset.clearingAct;
       if (act === "inline-forge") {
         openInBoardForge(true);
+      } else if (act === "dig-seed") {
+        digWithAdapters();
       } else if (act === "pins-to-forge") {
         pinsToCollage();
       } else if (act === "clear-pins") {
@@ -11901,7 +12136,14 @@
       ${provHtml}
       ${visBarHtml}`;
 
-    return `
+      const sigSummaryTxt = c.signals && ENG.formatSignalSummary ? ENG.formatSignalSummary(c.signals) : "";
+      const cardMatchEval = computeSpaceSeedProfile(sp) && ENG.scoreCandidateAgainstSeed ? ENG.scoreCandidateAgainstSeed(c, computeSpaceSeedProfile(sp)) : null;
+      const matchTxt = cardMatchEval && cardMatchEval.reasons && cardMatchEval.reasons.length ? cardMatchEval.reasons.join(" · ") : "";
+      const signalBarHtml = sigSummaryTxt || matchTxt
+        ? `<div class="cm-signal-bar mono sm">${sigSummaryTxt ? `<span>Signale: ${esc(sigSummaryTxt)}</span>` : ""}${sigSummaryTxt && matchTxt ? `<span>·</span>` : ""}${matchTxt ? `<span>Match: ${esc(matchTxt)}</span>` : ""}</div>`
+        : "";
+
+      return `
       <div class="cm-head">
         <div class="cm-who">
           <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">${esc(c.initials || "DU")}</span></span>
@@ -11918,6 +12160,7 @@
           <button type="button" class="btn ghost icon" id="btn-cm-close" title="${isUnfolded ? "Einklappen (Esc)" : "Schließen (Esc)"}">×</button>
         </div>
       </div>
+      ${signalBarHtml}
       ${isUnfolded ? `<div class="uf-scroll">${bodyContent}</div>` : bodyContent}
       <div class="cm-foot">
         <div class="t-tags">${(c.tags || []).map((tg) => `<span class="t-tag"><span class="tag-dot" style="--tc:${esc(tagColor(tg))}"></span>#${esc(tg)}</span>`).join("")}</div>
@@ -11928,6 +12171,7 @@
           ${!c.isUserLocal ? `<button type="button" class="btn sm ${isFollowingCurator(c.author, sp) ? "primary" : ""}" id="btn-cm-follow-curator" title="Cultural Curator abonnieren — zieht Reaktionen &amp; Posts dieser Stimme im Space nach vorn">${isFollowingCurator(c.author, sp) ? "Curator aktiv" : "Curator folgen"}</button>` : ""}
           <button type="button" class="btn sm" id="btn-cm-playlist" title="Zur aktiven Kiosk-Playlist hinzufügen">${isCardInActivePlaylist(c.baseId || c.id) ? "In Playlist" : "+ Playlist"}</button>
           <button type="button" class="btn sm" id="btn-cm-pin">${isTilePinned(c, sp) ? "Abpinnen" : "Pinnen"}</button>
+          ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-dismiss" title="Passt nicht — ausblenden &amp; negatives Signal lokal lernen">Weg</button>` : ""}
           <button type="button" class="btn sm" id="btn-cm-collect" title="Als Provenienz-Clip fürs Arbeits-Tablett mitnehmen (Forge &amp; Collage)">${isTileCollected(c) ? "Geclippt" : "+ Clip"}</button>
           <button type="button" class="btn primary sm" id="btn-cm-dive">Reinzoomen</button>
         </div>
@@ -13328,6 +13572,10 @@
       if (hostKind === "modal") renderCardModal();
       return true;
     }
+    if (e.target.closest("#btn-cm-dismiss")) {
+      dismissCardAndLearn(c, activeSpace());
+      return true;
+    }
     if (e.target.closest("#btn-cm-collect")) {
       toggleCollectTile(c);
       if (hostKind === "modal") renderCardModal();
@@ -13782,6 +14030,37 @@
       const archCount = (DATA.cards || []).filter((c) => c.isArchiveHarvest).length;
       archSum.textContent = `${archCount} Werk${archCount === 1 ? "" : "e"} im Archiv-Regal · archive.org`;
     }
+    const seedProf = computeSpaceSeedProfile(activeSpace());
+    const builtQ = ENG.buildAdapterQueryFromSeed ? ENG.buildAdapterQueryFromSeed(seedProf, []) : { query: "" };
+    const seedSumEl = $("#src-seed-summary");
+    if (seedSumEl) {
+      const sigTxt = seedProf && ENG.formatSignalSummary ? ENG.formatSignalSummary(seedProf) : "";
+      const negCnt = seedProf ? Object.keys(seedProf.negTerms || {}).length : 0;
+      if (seedProf && seedProf.seedCount > 0) {
+        seedSumEl.textContent = `Seed (${seedProf.seedCount} Pins): ${builtQ.query || "—"}${sigTxt ? ` · ${sigTxt}` : ""}${negCnt ? ` · ${negCnt} Negativ-Signale` : ""}`;
+      } else {
+        seedSumEl.textContent = builtQ.query
+          ? `Space-Rezept: ${builtQ.query} · Pinne Karten (Bilder, Audio, Texte) zum multimodalen Schärfen.`
+          : "Pinne Karten (Bilder, Audio, Texte) oder gib Begriffe ein — alle Adapter liefern normale Feed-Karten.";
+      }
+    }
+    const qInp = $("#src-adapter-query");
+    if (qInp && !qInp.value && document.activeElement !== qInp && builtQ.query) {
+      qInp.placeholder = `Auto aus Seed: „${builtQ.query}“`;
+    }
+    const chipsEl = $("#src-adapter-chips");
+    if (chipsEl) {
+      const activeSet = new Set(state.coreLoop.activeAdapters || []);
+      chipsEl.innerHTML = CORE_ADAPTER_DEFS.map((ad) => {
+        const on = activeSet.has(ad.id);
+        const hasKey = !ad.needsKey || !!(state.coreLoop.keys && state.coreLoop.keys[ad.keyName]);
+        return `<button type="button" class="src-ad-chip ${on ? "is-active" : ""} ${!hasKey ? "needs-key" : ""}" data-src-adapter="${esc(ad.id)}" title="${esc(ad.label)} (${esc(ad.kind)})${ad.needsKey ? (hasKey ? " · Key gesetzt" : " · optionaler API-Key nötig") : " · ohne Key"}">${esc(ad.label)} <span class="mono">${esc(ad.kind)}</span></button>`;
+      }).join("");
+    }
+    const dgInp = $("#src-key-discogs");
+    if (dgInp && document.activeElement !== dgInp) dgInp.value = (state.coreLoop.keys && state.coreLoop.keys.discogs) || "";
+    const fsInp = $("#src-key-freesound");
+    if (fsInp && document.activeElement !== fsInp) fsInp.value = (state.coreLoop.keys && state.coreLoop.keys.freesound) || "";
     const demoCb = $("#toggle-hide-demos");
     if (demoCb) demoCb.checked = !!state.hideDemoCards;
     const spShareCb = $("#toggle-share-spatial-tags");
@@ -14119,12 +14398,46 @@
     toast(`${activeSubs.length} Feed(s) aktualisiert (${total} Karten)`);
   });
   $("#btn-src-open-archive")?.addEventListener("click", () => setArchiveDrawerOpen(true));
+  $("#btn-src-adapter-dig")?.addEventListener("click", () => {
+    const q = ($("#src-adapter-query")?.value || "").trim();
+    digWithAdapters({ customQuery: q });
+  });
+  $("#src-adapter-query")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      digWithAdapters({ customQuery: e.target.value.trim() });
+    }
+  });
+  $("#src-key-discogs")?.addEventListener("input", (e) => {
+    state.coreLoop.keys.discogs = e.target.value.trim();
+    persistCoreLoopState();
+    renderSourcesDrawer();
+  });
+  $("#src-key-freesound")?.addEventListener("input", (e) => {
+    state.coreLoop.keys.freesound = e.target.value.trim();
+    persistCoreLoopState();
+    renderSourcesDrawer();
+  });
   $("#src-opml-file")?.addEventListener("change", (e) => {
     const f = e.target.files && e.target.files[0];
     if (f) importOpmlFile(f);
     e.target.value = "";
   });
   $("#sources-drawer")?.addEventListener("click", async (e) => {
+    const adBtn = e.target.closest("[data-src-adapter]");
+    if (adBtn) {
+      const id = adBtn.dataset.srcAdapter;
+      const cur = new Set(state.coreLoop.activeAdapters || []);
+      if (cur.has(id)) {
+        if (cur.size > 1) cur.delete(id);
+      } else {
+        cur.add(id);
+      }
+      state.coreLoop.activeAdapters = Array.from(cur);
+      persistCoreLoopState();
+      renderSourcesDrawer();
+      return;
+    }
     const qSub = e.target.closest("[data-src-quick-sub]");
     if (qSub) {
       try {
@@ -14496,19 +14809,45 @@
         snList.innerHTML = `<div class="muted sm" style="font-size:12px;opacity:0.7;">Noch keine Schnipsel — markiere eine Stelle in einem echten Artikel oder wähle oben „+ Karte vom Brett einbetten“.</div>`;
       } else {
         snList.innerHTML = snippets
-          .map(
-            ({ b, idx }) => `
-          <div class="fe-snippet-card" style="--sn-col:${esc(b.originColor || "#368470")}">
-            <div class="fe-snippet-top">
-              <span class="mono">${esc(shortLabel(b.originAuthor || "Quelle", 24))}${b.originTitle ? ` · ${esc(shortLabel(b.originTitle, 34))}` : ""}</span>
-              <div style="display:flex;gap:6px;align-items:center;">
-                ${b.originBaseId ? `<button type="button" class="cf-link" data-fe-jump-src="${esc(b.originBaseId)}" data-fe-jump-passage="${esc(b.originPassage || "")}">Quelle</button>` : ""}
-                <button type="button" class="cf-link danger-txt" data-fe-del-brick="${idx}" title="Schnipsel entfernen">×</button>
+          .map(({ b, idx }) => {
+            if (b.type === "audio") {
+              const sigTxt = b.audioSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ audio: b.audioSignals }) : "";
+              return `
+              <div class="fe-snippet-card" style="--sn-col:#368470">
+                <div class="fe-snippet-top">
+                  <span class="mono">Audio · ${esc(shortLabel(b.label || "Aufnahme", 36))}${b.durationSec ? ` (${ENG.fmtTime(b.durationSec)})` : ""}</span>
+                  <button type="button" class="cf-link danger-txt" data-fe-del-brick="${idx}" title="Audio entfernen">×</button>
+                </div>
+                ${sigTxt ? `<div class="mono sm muted" style="font-size:10.5px;">Analyse: ${esc(sigTxt)}</div>` : ""}
+              </div>`;
+            }
+            if (b.type === "image" || b.type === "linked-photo") {
+              const imgUrl = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
+              const visTxt = b.visualSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ visual: b.visualSignals }) : "";
+              return `
+              <div class="fe-snippet-card" style="--sn-col:${esc((b.visualSignals && b.visualSignals.hex) || "#3d6b7d")}">
+                <div class="fe-snippet-top">
+                  <span class="mono">Bild · ${esc(shortLabel(b.caption || "Foto", 34))}</span>
+                  <button type="button" class="cf-link danger-txt" data-fe-del-brick="${idx}" title="Bild entfernen">×</button>
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;margin-top:4px;">
+                  ${imgUrl ? `<img src="${esc(imgUrl)}" alt="" style="width:48px;height:36px;object-fit:cover;border-radius:6px;flex-shrink:0;" />` : ""}
+                  ${visTxt ? `<span class="mono sm muted" style="font-size:10.5px;">Optik: ${esc(visTxt)}</span>` : ""}
+                </div>
+              </div>`;
+            }
+            return `
+            <div class="fe-snippet-card" style="--sn-col:${esc(b.originColor || "#368470")}">
+              <div class="fe-snippet-top">
+                <span class="mono">${esc(shortLabel(b.originAuthor || "Quelle", 24))}${b.originTitle ? ` · ${esc(shortLabel(b.originTitle, 34))}` : ""}</span>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  ${b.originBaseId ? `<button type="button" class="cf-link" data-fe-jump-src="${esc(b.originBaseId)}" data-fe-jump-passage="${esc(b.originPassage || "")}">Quelle</button>` : ""}
+                  <button type="button" class="cf-link danger-txt" data-fe-del-brick="${idx}" title="Schnipsel entfernen">×</button>
+                </div>
               </div>
-            </div>
-            <div class="fe-snippet-quote">„${esc(b.text || b.linkLabel || b.originTitle || "")}“</div>
-          </div>`
-          )
+              <div class="fe-snippet-quote">„${esc(b.text || b.linkLabel || b.originTitle || "")}“</div>
+            </div>`;
+          })
           .join("");
       }
     }
@@ -14604,6 +14943,52 @@
     state.focusPickerOpen = !state.focusPickerOpen;
     renderFocusEditor();
     if (state.focusPickerOpen) $("#fe-picker-inp")?.focus();
+  });
+  $("#fe-add-audio-inp")?.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    e.target.value = "";
+    const doc = syncFocusFieldsToDoc();
+    toast(`Analysiere Audio „${shortLabel(file.name, 26)}“…`);
+    const meta = await ENG.decodeAudioFileMeta(file);
+    const cid = makeCid(file.name + file.size + Date.now());
+    const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+    state.blobUrls[cid] = url;
+    doc.bricks.push({
+      type: "audio",
+      blobCid: cid,
+      label: file.name.replace(/\.[^.]+$/, ""),
+      durationSec: meta.durationSec,
+      peaks: meta.peaks,
+      startSec: 0,
+      endSec: meta.durationSec,
+      audioSignals: meta.audioSignals || null,
+    });
+    if (!doc.title) doc.title = file.name.replace(/\.[^.]+$/, "");
+    persistActiveForgeDoc();
+    renderFocusEditor();
+    const s = meta.audioSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ audio: meta.audioSignals }) : "";
+    toast(`Audio angehängt${s ? ` (${s})` : ""}`);
+  });
+  $("#fe-add-image-inp")?.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    e.target.value = "";
+    const doc = syncFocusFieldsToDoc();
+    const cid = makeCid(file.name + file.size + Date.now());
+    const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+    state.blobUrls[cid] = url;
+    const vis = ENG.analyzeImageVisual ? await ENG.analyzeImageVisual(url) : null;
+    doc.bricks.push({
+      type: "image",
+      blobCid: cid,
+      caption: file.name.replace(/\.[^.]+$/, ""),
+      visualSignals: vis || null,
+    });
+    persistActiveForgeDoc();
+    renderFocusEditor();
+    const s = vis && ENG.formatSignalSummary ? ENG.formatSignalSummary({ visual: vis }) : "";
+    toast(`Bild angehängt${s ? ` (${s})` : ""}`);
   });
   $("#fe-picker-inp")?.addEventListener("input", renderFocusPickerList);
   $("#fe-target-space")?.addEventListener("change", (e) => {

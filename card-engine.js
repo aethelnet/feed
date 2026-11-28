@@ -918,6 +918,482 @@
     return out;
   }
 
+  // ==================== FORMAT-AGNOSTIC MULTIMODAL SIGNAL EXTRACTOR (AUDIO DSP · VISION · TEXT) ====================
+  const STOPWORDS = new Set([
+    "der", "die", "das", "ein", "eine", "einer", "eines", "und", "oder", "aber", "mit", "von", "für", "auf", "aus",
+    "bei", "nach", "über", "unter", "durch", "nicht", "auch", "noch", "nur", "schon", "sehr", "mehr", "wie", "was",
+    "wer", "wir", "ihr", "sie", "ich", "man", "als", "zum", "zur", "dem", "den", "des", "ist", "sind", "war", "hat",
+    "haben", "wird", "kann", "hier", "dort", "dann", "wenn", "weil", "dass", "diese", "dieser", "dieses", "vom", "im",
+    "am", "an", "in", "zu", "um", "es", "so", "da", "ab", "ob", "bis", "vor", "the", "and", "for", "with", "from",
+    "that", "this", "into", "over", "under", "about", "after", "before", "between", "through", "without", "your",
+    "our", "their", "they", "them", "have", "has", "had", "was", "were", "are", "been", "being", "will", "would",
+    "could", "should", "not", "but", "all", "any", "can", "out", "new", "one", "two", "how", "why", "who", "what",
+    "when", "where", "which", "more", "most", "some", "such", "than", "then", "too", "very", "just", "its", "http",
+    "https", "www", "com", "org", "net", "de", "html", "rss", "web", "feed", "vor",
+  ]);
+
+  function clamp01(v) {
+    return v < 0 ? 0 : v > 1 ? 1 : v;
+  }
+
+  function extractTextSignals(card) {
+    const rawParts = [
+      card?.title || "",
+      card?.body || "",
+      card?.cluster || "",
+      card?.author || "",
+      ...(Array.isArray(card?.tags) ? card.tags : []),
+    ];
+    const joined = rawParts.join(" ");
+    const freq = new Map();
+    const tokens = joined
+      .toLowerCase()
+      .replace(/https?:\/\/\S+/g, " ")
+      .replace(/[^a-z0-9äöüß+#-]+/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && w.length <= 28 && !STOPWORDS.has(w) && !/^\d+$/.test(w));
+    for (const w of tokens) {
+      const clean = w.replace(/^#+/, "");
+      if (clean.length < 3 || STOPWORDS.has(clean)) continue;
+      freq.set(clean, (freq.get(clean) || 0) + 1);
+    }
+    for (const tg of Array.isArray(card?.tags) ? card.tags : []) {
+      const clean = String(tg || "").toLowerCase().replace(/^#+/, "").trim();
+      if (clean.length >= 2 && !STOPWORDS.has(clean)) {
+        freq.set(clean, (freq.get(clean) || 0) + 2.5);
+      }
+    }
+    const terms = Array.from(freq.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 12)
+      .map(([w]) => w);
+    const yearMatch = joined.match(/\b(18[89]\d|19\d\d|20[0-2]\d)\b/);
+    return {
+      terms,
+      era: yearMatch ? Number(yearMatch[1]) : null,
+    };
+  }
+
+  function analyzeAudioBuffer(decoded) {
+    try {
+      const ch = decoded.getChannelData(0);
+      const sr = decoded.sampleRate || 44100;
+      const len = Math.min(ch.length, Math.floor(sr * 45));
+      if (len < 1024) {
+        return { bpm: null, bpmConfidence: 0, warmth: 0.5, brightness: 0.5, energy: 0.4, dynamics: 0.4, durSec: Math.round(decoded.duration || 1) };
+      }
+
+      // 1-pole lowpass (420 Hz) + 1-pole highpass (2200 Hz) + ZCR for real spectral warmth vs brightness
+      const lpA = 1 - Math.exp((-2 * Math.PI * 420) / sr);
+      const hpA = Math.exp((-2 * Math.PI * 2200) / sr);
+      let lp = 0;
+      let hp = 0;
+      let prevX = 0;
+      let lowSq = 0;
+      let hiSq = 0;
+      let zc = 0;
+
+      const stride = Math.max(1, Math.floor(len / 90000));
+      let sampleCount = 0;
+      for (let i = 0; i < len; i += stride) {
+        const x = ch[i];
+        lp += lpA * (x - lp);
+        hp = hpA * (hp + x - prevX);
+        if ((x >= 0 && prevX < 0) || (x < 0 && prevX >= 0)) zc += 1;
+        prevX = x;
+        lowSq += lp * lp;
+        hiSq += hp * hp;
+        sampleCount += 1;
+      }
+      const lowRms = Math.sqrt(lowSq / Math.max(1, sampleCount));
+      const hiRms = Math.sqrt(hiSq / Math.max(1, sampleCount));
+      const zcr = zc / Math.max(1, sampleCount);
+      const brightness = clamp01((hiRms / Math.max(1e-6, lowRms + hiRms)) * 1.15 + clamp01(zcr / 0.22) * 0.22);
+      const warmth = clamp01(1 - brightness);
+
+      // Short-time energy envelope + onset flux autocorrelation for BPM
+      const hop = 1024;
+      const numFrames = Math.floor(len / hop);
+      const rmsArr = new Float32Array(numFrames);
+      const flux = new Float32Array(numFrames);
+      let rmsSum = 0;
+      for (let f = 0; f < numFrames; f++) {
+        let sq = 0;
+        const start = f * hop;
+        for (let k = 0; k < hop; k += 4) {
+          const v = ch[start + k];
+          sq += v * v;
+        }
+        const r = Math.sqrt(sq / (hop / 4));
+        rmsArr[f] = r;
+        rmsSum += r;
+        flux[f] = f > 0 ? Math.max(0, r - rmsArr[f - 1]) : 0;
+      }
+      const sortedRms = Array.from(rmsArr).sort((a, b) => a - b);
+      const p20 = sortedRms[Math.floor(sortedRms.length * 0.2)] || 0;
+      const p90 = sortedRms[Math.floor(sortedRms.length * 0.9)] || 0.01;
+      const meanRms = rmsSum / Math.max(1, numFrames);
+      const energy = clamp01(meanRms * 3.6);
+      const dynamics = clamp01((p90 - p20) / Math.max(0.015, p90));
+
+      // BPM estimation (66..172 BPM)
+      const hopSec = hop / sr;
+      const minLag = Math.max(4, Math.floor(60 / (172 * hopSec)));
+      const maxLag = Math.min(Math.floor(numFrames / 2), Math.ceil(60 / (66 * hopSec)));
+      let bestLag = -1;
+      let bestScore = 0;
+      let zeroLag = 0;
+      for (let i = 0; i < numFrames; i++) zeroLag += flux[i] * flux[i];
+
+      if (zeroLag > 1e-6 && maxLag > minLag + 2) {
+        for (let lag = minLag; lag <= maxLag; lag++) {
+          let corr = 0;
+          const lim = numFrames - lag;
+          for (let i = 0; i < lim; i++) corr += flux[i] * flux[i + lag];
+          const norm = corr / zeroLag;
+          const candBpm = 60 / (lag * hopSec);
+          // Mild perceptual prior around 88..136 BPM to avoid octave ambiguity
+          const prior = 1 - Math.min(0.28, Math.abs(Math.log2(candBpm / 110)) * 0.35);
+          const weighted = norm * prior;
+          if (weighted > bestScore) {
+            bestScore = weighted;
+            bestLag = lag;
+          }
+        }
+      }
+      const bpmConfidence = Math.round(clamp01(bestScore * 2.4) * 100) / 100;
+      let bpm = bestLag > 0 && bpmConfidence >= 0.14 ? Math.round(60 / (bestLag * hopSec)) : null;
+      if (bpm && bpm < 68) bpm *= 2;
+      if (bpm && bpm > 176) bpm = Math.round(bpm / 2);
+
+      return {
+        bpm,
+        bpmConfidence,
+        warmth: Math.round(warmth * 100) / 100,
+        brightness: Math.round(brightness * 100) / 100,
+        energy: Math.round(energy * 100) / 100,
+        dynamics: Math.round(dynamics * 100) / 100,
+        durSec: Math.max(1, Math.round(decoded.duration || 1)),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  const visualSignalCache = new Map();
+  function analyzeImageVisual(imgUrl) {
+    const u = String(imgUrl || "").trim();
+    if (!u) return Promise.resolve(null);
+    if (visualSignalCache.has(u)) return Promise.resolve(visualSignalCache.get(u));
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      const done = (val) => {
+        if (val) visualSignalCache.set(u, val);
+        resolve(val);
+      };
+      const timer = setTimeout(() => done(null), 4500);
+      img.onload = () => {
+        clearTimeout(timer);
+        try {
+          const sz = 24;
+          const cvs = document.createElement("canvas");
+          cvs.width = sz;
+          cvs.height = sz;
+          const ctx = cvs.getContext("2d", { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0, sz, sz);
+          const data = ctx.getImageData(0, 0, sz, sz).data;
+          const n = sz * sz;
+          let rAcc = 0, gAcc = 0, bAcc = 0, lumaAcc = 0, satAcc = 0;
+          const lumas = new Float32Array(n);
+          for (let i = 0; i < n; i++) {
+            const r = data[i * 4] / 255;
+            const g = data[i * 4 + 1] / 255;
+            const b = data[i * 4 + 2] / 255;
+            rAcc += r; gAcc += g; bAcc += b;
+            const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            lumas[i] = l;
+            lumaAcc += l;
+            const mx = Math.max(r, g, b);
+            const mn = Math.min(r, g, b);
+            satAcc += mx > 0.001 ? (mx - mn) / mx : 0;
+          }
+          const luma = lumaAcc / n;
+          let varAcc = 0;
+          for (let i = 0; i < n; i++) {
+            const d = lumas[i] - luma;
+            varAcc += d * d;
+          }
+          const contrast = clamp01(Math.sqrt(varAcc / n) * 3.1);
+          const meanR = rAcc / n;
+          const meanG = gAcc / n;
+          const meanB = bAcc / n;
+          const warmth = Math.max(-1, Math.min(1, (meanR - meanB) * 1.45));
+          const toHex = (c) => Math.round(clamp01(c) * 255).toString(16).padStart(2, "0");
+          done({
+            luma: Math.round(luma * 100) / 100,
+            warmth: Math.round(warmth * 100) / 100,
+            saturation: Math.round((satAcc / n) * 100) / 100,
+            contrast: Math.round(contrast * 100) / 100,
+            hex: `#${toHex(meanR)}${toHex(meanG)}${toHex(meanB)}`,
+          });
+        } catch {
+          done(null);
+        }
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        done(null);
+      };
+      img.src = u;
+    });
+  }
+
+  function formatSignalSummary(sig) {
+    if (!sig) return "";
+    const parts = [];
+    if (sig.audio) {
+      const a = sig.audio;
+      if (a.bpm) parts.push(`${a.bpm} BPM`);
+      if (typeof a.warmth === "number") parts.push(a.warmth >= 0.6 ? "warm" : a.warmth <= 0.38 ? "hell" : "ausgewogen");
+      if (typeof a.energy === "number") parts.push(a.energy >= 0.62 ? "treibend" : a.energy <= 0.32 ? "ruhig" : "mittel");
+    }
+    if (sig.visual) {
+      const v = sig.visual;
+      parts.push(v.luma <= 0.36 ? "dunkel" : v.luma >= 0.68 ? "hell" : "gedämpft");
+      if (Math.abs(v.warmth || 0) >= 0.14) parts.push(v.warmth > 0 ? "warme Palette" : "kühle Palette");
+    }
+    if (sig.text && sig.text.era) parts.push(String(sig.text.era));
+    return parts.slice(0, 4).join(" · ");
+  }
+
+  function buildSeedSignalProfile(seedCards, recipeTags = {}, negDelta = null) {
+    const termsW = new Map();
+    const addTerm = (k, w) => {
+      const clean = String(k || "").toLowerCase().replace(/^#+/, "").trim();
+      if (!clean || clean.length < 2 || STOPWORDS.has(clean)) return;
+      termsW.set(clean, (termsW.get(clean) || 0) + w);
+    };
+
+    for (const [k, v] of Object.entries(recipeTags || {})) {
+      const n = Number(v || 0);
+      if (Math.abs(n) >= 0.15) addTerm(k, n * 1.45);
+    }
+
+    let audW = 0, bpmSin = 0, bpmAcc = 0, bpmW = 0, aWarm = 0, aEnergy = 0;
+    let visW = 0, vLuma = 0, vWarm = 0, vSat = 0, vCon = 0;
+    let eraAcc = 0, eraW = 0;
+
+    for (const item of seedCards || []) {
+      const c = item?.card || item;
+      const w = Number(item?.weight || 1.0);
+      if (!c) continue;
+      const ts = c.signals?.text || extractTextSignals(c);
+      for (const tg of c.tags || []) addTerm(tg, 1.15 * w);
+      for (let i = 0; i < Math.min(6, (ts.terms || []).length); i++) {
+        addTerm(ts.terms[i], (0.65 - i * 0.07) * w);
+      }
+      if (ts.era) {
+        eraAcc += ts.era * w;
+        eraW += w;
+      }
+      const a = c.signals?.audio || (Array.isArray(c.blocks) && c.blocks.find((b) => b.type === "audio")?.audioSignals) || null;
+      if (a) {
+        if (a.bpm) {
+          bpmAcc += a.bpm * w;
+          bpmW += w;
+          bpmSin += 1;
+        }
+        if (typeof a.warmth === "number") aWarm += a.warmth * w;
+        if (typeof a.energy === "number") aEnergy += a.energy * w;
+        audW += w;
+      }
+      const v = c.signals?.visual || null;
+      if (v) {
+        vLuma += (v.luma ?? 0.5) * w;
+        vWarm += (v.warmth ?? 0) * w;
+        vSat += (v.saturation ?? 0.3) * w;
+        vCon += (v.contrast ?? 0.4) * w;
+        visW += w;
+      }
+    }
+
+    // Apply negative Skip ("Weg") learning deltas cleanly!
+    const negTerms = {};
+    if (negDelta && negDelta.terms) {
+      for (const [k, v] of Object.entries(negDelta.terms)) {
+        const val = Number(v || 0);
+        if (val > 0) {
+          negTerms[k] = val;
+          if (termsW.has(k)) termsW.set(k, termsW.get(k) - val * 0.9);
+        }
+      }
+    }
+
+    const visual = visW > 0
+      ? {
+          luma: Math.round((vLuma / visW) * 100) / 100,
+          warmth: Math.round((vWarm / visW) * 100) / 100,
+          saturation: Math.round((vSat / visW) * 100) / 100,
+          contrast: Math.round((vCon / visW) * 100) / 100,
+        }
+      : null;
+
+    const audio = audW > 0
+      ? {
+          bpm: bpmW > 0 ? Math.round(bpmAcc / bpmW) : null,
+          warmth: Math.round((aWarm / audW) * 100) / 100,
+          energy: Math.round((aEnergy / audW) * 100) / 100,
+        }
+      : null;
+
+    // Cross-modal descriptors (never override explicit user tags, only enrich when helpful)
+    const crossDescriptors = [];
+    if (audio) {
+      if (audio.bpm && audio.bpm <= 96 && audio.warmth >= 0.56) crossDescriptors.push("downtempo", "dub", "ambient");
+      else if (audio.bpm && audio.bpm >= 122 && audio.energy >= 0.58) crossDescriptors.push("electronic", "groove");
+      else if (audio.warmth >= 0.65) crossDescriptors.push("analog", "warm");
+      else if (audio.energy <= 0.34) crossDescriptors.push("ambient", "minimal");
+    }
+    if (visual) {
+      if (visual.luma <= 0.36) crossDescriptors.push("nocturnal", "dark");
+      else if (visual.luma >= 0.72) crossDescriptors.push("minimal", "airy");
+      if (visual.warmth >= 0.16) crossDescriptors.push("warm", "analog");
+      else if (visual.warmth <= -0.14) crossDescriptors.push("cool", "atmospheric");
+    }
+
+    const posTerms = Array.from(termsW.entries())
+      .filter(([, w]) => w > 0.18)
+      .sort((a, b) => b[1] - a[1]);
+
+    return {
+      terms: Object.fromEntries(posTerms.slice(0, 20)),
+      topTerms: posTerms.slice(0, 6).map(([k]) => k),
+      negTerms,
+      audio,
+      visual,
+      era: eraW > 0 ? Math.round(eraAcc / eraW) : null,
+      crossDescriptors: Array.from(new Set(crossDescriptors)).filter((d) => !negTerms[d]).slice(0, 4),
+      seedCount: (seedCards || []).length,
+    };
+  }
+
+  function scoreCandidateAgainstSeed(card, seedProfile) {
+    if (!card || !seedProfile) return { bonus: 0, reasons: [] };
+    const ts = card.signals?.text || extractTextSignals(card);
+    const reasons = [];
+    let bonus = 0;
+
+    // 1. Semantic terms overlap + negative skip repulsion
+    const cardTermSet = new Set([
+      ...(ts.terms || []),
+      ...(card.tags || []).map((t) => String(t).toLowerCase().replace(/^#+/, "")),
+    ]);
+    let posHits = [];
+    let negPenalty = 0;
+    for (const term of cardTermSet) {
+      const pw = Number(seedProfile.terms?.[term] || 0);
+      if (pw > 0.2) {
+        bonus += Math.min(0.65, pw * 0.24);
+        if (posHits.length < 2) posHits.push(`#${term}`);
+      }
+      const nw = Number(seedProfile.negTerms?.[term] || 0);
+      if (nw > 0) negPenalty += Math.min(0.9, nw * 0.55);
+    }
+    if (posHits.length) reasons.push(posHits.join(" "));
+    bonus -= negPenalty;
+
+    // 2. Audio-to-Audio matching (BPM incl. half/double-time + warmth + energy)
+    const cAud = card.signals?.audio || (Array.isArray(card.blocks) && card.blocks.find((b) => b.type === "audio")?.audioSignals) || null;
+    if (cAud && seedProfile.audio) {
+      const sAud = seedProfile.audio;
+      if (cAud.bpm && sAud.bpm) {
+        const d1 = Math.abs(cAud.bpm - sAud.bpm);
+        const d2 = Math.abs(cAud.bpm * 2 - sAud.bpm);
+        const d3 = Math.abs(cAud.bpm / 2 - sAud.bpm);
+        const bestDiff = Math.min(d1, d2, d3);
+        const bpmSim = clamp01(1 - bestDiff / 28);
+        bonus += (bpmSim - 0.35) * 1.15;
+        if (bpmSim >= 0.72) reasons.push(`${cAud.bpm} BPM ≈ Seed (${sAud.bpm})`);
+      }
+      if (typeof cAud.warmth === "number" && typeof sAud.warmth === "number") {
+        const wSim = clamp01(1 - Math.abs(cAud.warmth - sAud.warmth) * 1.8);
+        bonus += (wSim - 0.4) * 0.75;
+        if (wSim >= 0.75) reasons.push(cAud.warmth >= 0.58 ? "warmes Spektrum" : "klare Höhen");
+      }
+      if (typeof cAud.energy === "number" && typeof sAud.energy === "number") {
+        const eSim = clamp01(1 - Math.abs(cAud.energy - sAud.energy) * 1.7);
+        bonus += (eSim - 0.4) * 0.55;
+      }
+    }
+
+    // 3. Visual-to-Visual matching (Moodboard luminance, warmth, saturation, contrast)
+    const cVis = card.signals?.visual || null;
+    if (cVis && seedProfile.visual) {
+      const sVis = seedProfile.visual;
+      const dist =
+        Math.abs((cVis.luma ?? 0.5) - (sVis.luma ?? 0.5)) * 1.3 +
+        Math.abs((cVis.warmth ?? 0) - (sVis.warmth ?? 0)) * 0.7 +
+        Math.abs((cVis.saturation ?? 0.3) - (sVis.saturation ?? 0.3)) * 0.6;
+      const visSim = clamp01(1 - dist * 0.85);
+      bonus += (visSim - 0.45) * 0.9;
+      if (visSim >= 0.72) {
+        reasons.push(cVis.luma <= 0.38 ? "dunkle Bildstimmung" : cVis.warmth >= 0.14 ? "warme Bildstimmung" : "passende Optik");
+      }
+    }
+
+    // 4. Cross-modal bridge (e.g. dark moodboard images matching warm/nocturnal audio or era!)
+    if (cAud && !seedProfile.audio && seedProfile.visual) {
+      const targetWarmth = clamp01(0.5 + (0.45 - seedProfile.visual.luma) * 0.55 + seedProfile.visual.warmth * 0.25);
+      const bridgeSim = clamp01(1 - Math.abs((cAud.warmth ?? 0.5) - targetWarmth) * 1.8);
+      bonus += (bridgeSim - 0.4) * 0.55;
+      if (bridgeSim >= 0.74) reasons.push("stimmige Klangfarbe zum Moodboard");
+    }
+    if (ts.era && seedProfile.era) {
+      const eraDiff = Math.abs(ts.era - seedProfile.era);
+      if (eraDiff <= 12) {
+        bonus += 0.32;
+        reasons.push(`Ära ${ts.era}`);
+      }
+    }
+
+    return {
+      bonus: Math.round(bonus * 100) / 100,
+      reasons: reasons.slice(0, 3),
+    };
+  }
+
+  function buildAdapterQueryFromSeed(seedProfile, extraTags = []) {
+    const picked = [];
+    const seen = new Set();
+    const push = (w) => {
+      const k = String(w || "").toLowerCase().replace(/^#+/, "").trim();
+      if (!k || k.length < 2 || STOPWORDS.has(k) || seen.has(k) || seedProfile?.negTerms?.[k]) return;
+      seen.add(k);
+      picked.push(k);
+    };
+    for (const t of extraTags || []) push(t);
+    for (const t of seedProfile?.topTerms || []) {
+      if (picked.length >= 3) break;
+      push(t);
+    }
+    if (picked.length < 3) {
+      for (const d of seedProfile?.crossDescriptors || []) {
+        if (picked.length >= 3) break;
+        push(d);
+      }
+    }
+    return {
+      query: picked.slice(0, 3).join(" "),
+      tags: picked.slice(0, 5),
+      signals: {
+        audio: seedProfile?.audio || null,
+        visual: seedProfile?.visual || null,
+        era: seedProfile?.era || null,
+      },
+    };
+  }
+
   // ==================== DETERMINISTIC WAVEFORM PEAKS + REAL FILE DECODER ====================
   function syntheticPeaks(seed, count = 44) {
     let h = 2166136261;
@@ -935,7 +1411,7 @@
 
   async function decodeAudioFileMeta(file) {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return { durationSec: 30, peaks: syntheticPeaks(file.name, 44) };
+    if (!AudioCtx) return { durationSec: 30, peaks: syntheticPeaks(file.name, 44), audioSignals: null };
     const ctx = new AudioCtx();
     try {
       const buf = await file.arrayBuffer();
@@ -956,12 +1432,14 @@
         peaks.push(avg);
         if (avg > maxP) maxP = avg;
       }
+      const audioSignals = analyzeAudioBuffer(decoded);
       return {
         durationSec: Math.max(1, Math.round(decoded.duration)),
         peaks: peaks.map((v) => Math.max(0.14, Math.round((v / maxP) * 100) / 100)),
+        audioSignals,
       };
     } catch {
-      return { durationSec: 45, peaks: syntheticPeaks(file.name, 44) };
+      return { durationSec: 45, peaks: syntheticPeaks(file.name, 44), audioSignals: null };
     } finally {
       try { await ctx.close(); } catch {}
     }
@@ -1020,16 +1498,29 @@
 
     if (streamUrl) {
       const el = new Audio(streamUrl);
-      el.crossOrigin = "anonymous";
+      if (streamUrl.startsWith("/") || streamUrl.startsWith("blob:")) el.crossOrigin = "anonymous";
       el.currentTime = startSec;
       const onTime = () => {
         if (el.currentTime >= endSec) stopAudio(true);
       };
       el.addEventListener("timeupdate", onTime);
       el.addEventListener("ended", () => stopAudio(true));
-      el.play().catch(() => stopAudio(true));
+      el.play().catch(() => {
+        // Fallback through local companion audio proxy if direct CORS/hotlink blocked
+        if (/^https?:\/\//i.test(streamUrl) && !streamUrl.includes("/api/proxy/audio")) {
+          el.src = `/api/proxy/audio?url=${encodeURIComponent(streamUrl)}`;
+          el.currentTime = startSec;
+          el.play().catch(() => stopAudio(true));
+        } else {
+          stopAudio(true);
+        }
+      });
       activeAudio = {
         key,
+        getProgress() {
+          const span = Math.max(1, endSec - startSec);
+          return clamp01((el.currentTime - startSec) / span);
+        },
         stop() {
           el.removeEventListener("timeupdate", onTime);
           el.pause();
@@ -1168,6 +1659,13 @@
     fetchArchiveDetails,
     syntheticPeaks,
     decodeAudioFileMeta,
+    analyzeAudioBuffer,
+    analyzeImageVisual,
+    extractTextSignals,
+    formatSignalSummary,
+    buildSeedSignalProfile,
+    scoreCandidateAgainstSeed,
+    buildAdapterQueryFromSeed,
     renderWaveformBars,
     togglePlayAudio,
     stopAudio,

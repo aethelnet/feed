@@ -109,24 +109,37 @@ def validate_public_http_url(raw_url: str, *, allow_local_test: bool = False) ->
     return url
 
 
-def fetch_url_bytes(url: str, *, allow_local_test: bool = False) -> tuple[bytes, str, str]:
+def fetch_url_bytes(
+    url: str,
+    *,
+    allow_local_test: bool = False,
+    max_bytes: int = MAX_FETCH_BYTES,
+    extra_headers: dict[str, str] | None = None,
+) -> tuple[bytes, str, str]:
     safe_url = validate_public_http_url(url, allow_local_test=allow_local_test)
-    req = urllib.request.Request(
-        safe_url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.9, */*;q=0.5",
-            "Accept-Language": "de,en;q=0.8",
-        },
-    )
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json, application/rss+xml, application/atom+xml, application/xml, text/xml, text/html;q=0.9, */*;q=0.5",
+        "Accept-Language": "de,en;q=0.8",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+    req = urllib.request.Request(safe_url, headers=headers)
     with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
         final_url = resp.geturl()
         validate_public_http_url(final_url, allow_local_test=allow_local_test)
         ctype = resp.headers.get("Content-Type", "")
-        data = resp.read(MAX_FETCH_BYTES + 1)
-        if len(data) > MAX_FETCH_BYTES:
-            data = data[:MAX_FETCH_BYTES]
+        data = resp.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            data = data[:max_bytes]
     return data, ctype, final_url
+
+
+def proxy_audio_url(raw_audio_url: str) -> str:
+    u = (raw_audio_url or "").strip()
+    if not re.match(r"^https?://", u, re.I):
+        return ""
+    return f"/api/proxy/audio?url={urllib.parse.quote(u, safe='')}"
 
 
 def decode_bytes(raw: bytes, content_type: str = "") -> str:
@@ -670,6 +683,489 @@ def fetch_rss_with_autodiscovery(url: str, max_items: int = 12, *, allow_local_t
         return parse_rss_or_atom(decode_bytes(raw2, ctype2), final_feed_url, max_items=max_items)
 
 
+# ==================== FORMAT-AGNOSTIC SOURCE ADAPTERS (STANDARD FeedCard[] OUTPUT) ====================
+ADAPTER_CATALOG: list[dict] = [
+    {"id": "deezer", "label": "Deezer Previews", "modality": "audio", "requiresKey": False, "desc": "30s-Hörproben + Cover (ohne Key)"},
+    {"id": "archive_audio", "label": "Internet Archive Audio", "modality": "audio", "requiresKey": False, "desc": "Volle freie Audio-Aufnahmen & Sessions"},
+    {"id": "musicbrainz", "label": "MusicBrainz", "modality": "audio", "requiresKey": False, "desc": "Offener Musik-Katalog (Labels, Jahre, Releases)"},
+    {"id": "discogs", "label": "Discogs", "modality": "audio", "requiresKey": True, "keyName": "discogs", "desc": "Vinyl/Labels/Sub-Styles (eigener Personal Token)"},
+    {"id": "freesound", "label": "Freesound", "modality": "audio", "requiresKey": True, "keyName": "freesound", "desc": "Samples & Field Recordings (eigener API-Key)"},
+    {"id": "openlibrary", "label": "OpenLibrary", "modality": "book", "requiresKey": False, "desc": "Bücher, Cover & Themen (ohne Key)"},
+    {"id": "arxiv", "label": "arXiv", "modality": "paper", "requiresKey": False, "desc": "Forschungspapiere & Abstracts (ohne Key)"},
+]
+
+
+def _slug_tag(raw: str) -> str:
+    s = re.sub(r"[^a-z0-9äöüß_-]+", "", (raw or "").strip().lower().replace(" ", "-"))
+    return s[:24]
+
+
+def _adapter_link(url: str, label: str) -> list[dict]:
+    u = (url or "").strip()
+    if not re.match(r"^https?://", u, re.I):
+        return []
+    return [{
+        "id": f"lnk-{make_cid(u).split(':')[1]}",
+        "label": clean_ws(label)[:80] or "Quelle",
+        "url": u,
+        "status": "ok",
+        "archiveFallback": f"https://web.archive.org/web/*/{u}",
+    }]
+
+
+def _adapter_deezer(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    q = urllib.parse.quote(query)
+    raw, ctype, _ = fetch_url_bytes(f"https://api.deezer.com/search?q={q}&limit={limit}", allow_local_test=allow_local_test)
+    payload = json.loads(decode_bytes(raw, ctype))
+    cards: list[dict] = []
+    for item in (payload.get("data") or [])[:limit]:
+        tid = str(item.get("id") or "")
+        title = clean_ws(str(item.get("title") or ""))
+        artist = clean_ws(str((item.get("artist") or {}).get("name") or "Unbekannt"))
+        album = clean_ws(str((item.get("album") or {}).get("title") or ""))
+        preview = str(item.get("preview") or "").strip()
+        cover_raw = str((item.get("album") or {}).get("cover_big") or (item.get("album") or {}).get("cover_medium") or "").strip()
+        cover = proxy_image_url(cover_raw)
+        link = str(item.get("link") or "").strip()
+        dur = int(item.get("duration") or 30)
+        if not title:
+            continue
+        blocks: list[dict] = []
+        if preview:
+            blocks.append({
+                "type": "audio",
+                "label": f"{artist} — {title}",
+                "audioUrl": proxy_audio_url(preview),
+                "durationSec": 30,
+                "startSec": 0,
+                "endSec": 30,
+            })
+        if cover:
+            blocks.append({"type": "image", "imageUrl": cover, "caption": album or title})
+        body = f"{artist} · {album}" if album and album.lower() != title.lower() else artist
+        blocks.append({"type": "text", "text": f"{body} ({dur // 60}:{dur % 60:02d})"})
+        cid = make_cid(f"deezer:{tid}:{artist}:{title}")
+        tags = [t for t in ["audio", _slug_tag(artist.split(" ")[0])] if t]
+        cards.append({
+            "id": f"ad-dz-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "deezer",
+            "isLiveAdapter": True,
+            "cluster": "Deezer",
+            "author": artist,
+            "initials": (artist[:2] or "DZ").upper(),
+            "color": "#368470",
+            "title": title,
+            "body": body,
+            "meta": f"Deezer · 30s Hörprobe · {dur // 60}:{dur % 60:02d}",
+            "tags": tags,
+            "minutesAgo": 15,
+            "visibility": "public",
+            "blocks": blocks,
+            "outgoingLinks": _adapter_link(link, f"Deezer · {artist} — {title}"),
+            "signals": {"text": {"terms": [t for t in [_slug_tag(artist), _slug_tag(album)] if t], "era": None}},
+        })
+    return cards
+
+
+def _adapter_archive_audio(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    full_q = f"({query}) AND mediatype:(audio)"
+    qs = urllib.parse.urlencode({
+        "q": full_q,
+        "fl[]": ["identifier", "title", "creator", "year", "description", "subject"],
+        "sort[]": "downloads desc",
+        "rows": str(limit),
+        "page": "1",
+        "output": "json",
+    }, doseq=True)
+    raw, ctype, _ = fetch_url_bytes(f"https://archive.org/advancedsearch.php?{qs}", allow_local_test=allow_local_test)
+    payload = json.loads(decode_bytes(raw, ctype))
+    docs = ((payload.get("response") or {}).get("docs") or [])[:limit]
+    cards: list[dict] = []
+    for d in docs:
+        ident = str(d.get("identifier") or "").strip()
+        title = clean_ws(str(d.get("title") or ident))
+        if not ident or not title:
+            continue
+        creator_raw = d.get("creator")
+        author = clean_ws(creator_raw[0] if isinstance(creator_raw, list) and creator_raw else str(creator_raw or "Internet Archive"))
+        year_raw = str(d.get("year") or "").strip()
+        ym = re.search(r"\b(1[89]\d\d|20[0-2]\d)\b", year_raw)
+        era = int(ym.group(1)) if ym else None
+        desc_raw = d.get("description")
+        desc = clean_ws(strip_html_tags(desc_raw[0] if isinstance(desc_raw, list) and desc_raw else str(desc_raw or "")))[:220]
+        subj = d.get("subject")
+        subj_list = subj if isinstance(subj, list) else ([subj] if isinstance(subj, str) else [])
+        tags = ["audio"] + [t for t in (_slug_tag(s) for s in subj_list[:4]) if t and t != "audio"]
+        cover = proxy_image_url(f"https://archive.org/services/img/{urllib.parse.quote(ident, safe='')}")
+        item_url = f"https://archive.org/details/{urllib.parse.quote(ident, safe='')}"
+        cid = make_cid(f"ia-audio:{ident}")
+        blocks = [
+            {
+                "type": "audio",
+                "label": title[:54],
+                "archiveIdentifier": ident,
+                "durationSec": 180,
+                "startSec": 0,
+                "endSec": 180,
+            },
+            {"type": "image", "imageUrl": cover, "caption": f"archive.org · {ident}"},
+        ]
+        if desc:
+            blocks.append({"type": "text", "text": desc})
+        cards.append({
+            "id": f"ad-ia-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "archive",
+            "adapterId": "archive_audio",
+            "isLiveAdapter": True,
+            "isArchiveHarvest": True,
+            "archiveIdentifier": ident,
+            "cluster": "Internet Archive",
+            "author": author[:48],
+            "initials": "IA",
+            "color": "#3d6b7d",
+            "title": title[:140],
+            "body": desc or f"{author}{f' ({era})' if era else ''} · Freier Audio-Stream auf archive.org",
+            "meta": f"Archive Audio{f' · {era}' if era else ''}",
+            "tags": tags[:5],
+            "minutesAgo": 25,
+            "visibility": "public",
+            "blocks": blocks,
+            "outgoingLinks": _adapter_link(item_url, f"archive.org/{ident}"),
+            "signals": {"text": {"terms": tags, "era": era}},
+        })
+    return cards
+
+
+def _adapter_musicbrainz(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    q = urllib.parse.quote(query)
+    raw, ctype, _ = fetch_url_bytes(
+        f"https://musicbrainz.org/ws/2/release/?query={q}&limit={limit}&fmt=json",
+        allow_local_test=allow_local_test,
+        extra_headers={"Accept": "application/json"},
+    )
+    payload = json.loads(decode_bytes(raw, ctype))
+    cards: list[dict] = []
+    for rel in (payload.get("releases") or [])[:limit]:
+        mbid = str(rel.get("id") or "").strip()
+        title = clean_ws(str(rel.get("title") or ""))
+        if not mbid or not title:
+            continue
+        credits = rel.get("artist-credit") or []
+        artist = clean_ws(" ".join(str(c.get("name") or "") for c in credits if isinstance(c, dict))) or "Unbekannt"
+        date_str = str(rel.get("date") or "")
+        ym = re.search(r"\b(1[89]\d\d|20[0-2]\d)\b", date_str)
+        era = int(ym.group(1)) if ym else None
+        labels = [clean_ws(str((li.get("label") or {}).get("name") or "")) for li in (rel.get("label-info") or []) if isinstance(li, dict)]
+        labels = [l for l in labels if l]
+        country = str(rel.get("country") or "").strip()
+        rel_tags = [_slug_tag(str(tg.get("name") or "")) for tg in (rel.get("tags") or []) if isinstance(tg, dict)]
+        tags = ["music"] + [t for t in rel_tags if t][:4]
+        body_parts = [artist]
+        if labels:
+            body_parts.append(labels[0])
+        if era:
+            body_parts.append(str(era))
+        if country:
+            body_parts.append(country)
+        body = " · ".join(body_parts)
+        url = f"https://musicbrainz.org/release/{mbid}"
+        cid = make_cid(f"mb:{mbid}")
+        cards.append({
+            "id": f"ad-mb-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "musicbrainz",
+            "isLiveAdapter": True,
+            "cluster": "MusicBrainz",
+            "author": artist[:48],
+            "initials": "MB",
+            "color": "#8e5ea2",
+            "title": title[:140],
+            "body": body,
+            "meta": f"MusicBrainz{f' · {era}' if era else ''}",
+            "tags": tags,
+            "minutesAgo": 30,
+            "visibility": "public",
+            "blocks": [{"type": "text", "text": body}],
+            "outgoingLinks": _adapter_link(url, f"MusicBrainz · {title}"),
+            "signals": {"text": {"terms": tags, "era": era}},
+        })
+    return cards
+
+
+def _adapter_discogs(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    token = str((keys or {}).get("discogs") or "").strip()
+    if not token:
+        raise ValueError("Discogs Personal Token fehlt (in Quellen -> Optionale API-Keys eintragen)")
+    qs = urllib.parse.urlencode({"q": query, "type": "release", "per_page": str(limit)})
+    raw, ctype, _ = fetch_url_bytes(
+        f"https://api.discogs.com/database/search?{qs}",
+        allow_local_test=allow_local_test,
+        extra_headers={"Authorization": f"Discogs token={token}", "Accept": "application/json"},
+    )
+    payload = json.loads(decode_bytes(raw, ctype))
+    cards: list[dict] = []
+    for item in (payload.get("results") or [])[:limit]:
+        did = str(item.get("id") or "")
+        title = clean_ws(str(item.get("title") or ""))
+        if not title:
+            continue
+        parts = [p.strip() for p in title.split(" - ", 1)]
+        author = parts[0] if len(parts) == 2 else "Discogs"
+        rel_title = parts[1] if len(parts) == 2 else title
+        year_raw = str(item.get("year") or "")
+        era = int(year_raw) if year_raw.isdigit() else None
+        labels = [clean_ws(str(x)) for x in (item.get("label") or [])[:2]]
+        styles = [clean_ws(str(x)) for x in ((item.get("style") or []) + (item.get("genre") or []))[:4]]
+        cover = proxy_image_url(str(item.get("cover_image") or item.get("thumb") or ""))
+        uri = str(item.get("uri") or "").strip()
+        full_url = urllib.parse.urljoin("https://www.discogs.com", uri) if uri else ""
+        tags = ["vinyl"] + [t for t in (_slug_tag(s) for s in styles) if t][:4]
+        body_bits = []
+        if labels:
+            body_bits.append(labels[0])
+        if era:
+            body_bits.append(str(era))
+        if styles:
+            body_bits.append(" / ".join(styles[:3]))
+        body = " · ".join(body_bits) or author
+        blocks: list[dict] = []
+        if cover and "spacer.gif" not in cover:
+            blocks.append({"type": "image", "imageUrl": cover, "caption": f"Discogs · {title}"})
+        blocks.append({"type": "text", "text": body})
+        cid = make_cid(f"discogs:{did}:{title}")
+        cards.append({
+            "id": f"ad-dg-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "discogs",
+            "isLiveAdapter": True,
+            "cluster": "Discogs",
+            "author": author[:48],
+            "initials": "DG",
+            "color": "#b4783c",
+            "title": rel_title[:140],
+            "body": body,
+            "meta": f"Discogs{f' · {era}' if era else ''}",
+            "tags": tags,
+            "minutesAgo": 20,
+            "visibility": "public",
+            "blocks": blocks,
+            "outgoingLinks": _adapter_link(full_url, f"Discogs · {title}"),
+            "signals": {"text": {"terms": tags, "era": era}},
+        })
+    return cards
+
+
+def _adapter_freesound(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    api_key = str((keys or {}).get("freesound") or "").strip()
+    if not api_key:
+        raise ValueError("Freesound API-Key fehlt (in Quellen -> Optionale API-Keys eintragen)")
+    qs = urllib.parse.urlencode({
+        "query": query,
+        "page_size": str(limit),
+        "fields": "id,name,username,tags,duration,description,previews,url",
+    })
+    raw, ctype, _ = fetch_url_bytes(
+        f"https://freesound.org/apiv2/search/text/?{qs}",
+        allow_local_test=allow_local_test,
+        extra_headers={"Authorization": f"Token {api_key}", "Accept": "application/json"},
+    )
+    payload = json.loads(decode_bytes(raw, ctype))
+    cards: list[dict] = []
+    for item in (payload.get("results") or [])[:limit]:
+        fid = str(item.get("id") or "")
+        title = clean_ws(str(item.get("name") or ""))
+        if not title:
+            continue
+        author = clean_ws(str(item.get("username") or "Freesound"))
+        dur = max(1, int(round(float(item.get("duration") or 12))))
+        previews = item.get("previews") or {}
+        prev_url = str(previews.get("preview-hq-mp3") or previews.get("preview-lq-mp3") or "").strip()
+        desc = clean_ws(strip_html_tags(str(item.get("description") or "")))[:200]
+        tags = ["audio", "sample"] + [t for t in (_slug_tag(x) for x in (item.get("tags") or [])[:3]) if t]
+        blocks: list[dict] = []
+        if prev_url:
+            blocks.append({
+                "type": "audio",
+                "label": title[:54],
+                "audioUrl": proxy_audio_url(prev_url),
+                "durationSec": min(dur, 120),
+                "startSec": 0,
+                "endSec": min(dur, 120),
+            })
+        blocks.append({"type": "text", "text": desc or f"{author} · {dur}s Sample auf Freesound"})
+        cid = make_cid(f"freesound:{fid}")
+        cards.append({
+            "id": f"ad-fs-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "freesound",
+            "isLiveAdapter": True,
+            "cluster": "Freesound",
+            "author": author[:42],
+            "initials": "FS",
+            "color": "#2f855a",
+            "title": title[:140],
+            "body": desc or f"{author} · {dur}s",
+            "meta": f"Freesound · {dur}s",
+            "tags": tags[:5],
+            "minutesAgo": 18,
+            "visibility": "public",
+            "blocks": blocks,
+            "outgoingLinks": _adapter_link(str(item.get("url") or ""), f"Freesound · {title}"),
+            "signals": {"text": {"terms": tags, "era": None}},
+        })
+    return cards
+
+
+def _adapter_openlibrary(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    qs = urllib.parse.urlencode({"q": query, "limit": str(limit), "fields": "key,title,author_name,first_publish_year,cover_i,subject"})
+    raw, ctype, _ = fetch_url_bytes(f"https://openlibrary.org/search.json?{qs}", allow_local_test=allow_local_test)
+    payload = json.loads(decode_bytes(raw, ctype))
+    cards: list[dict] = []
+    for doc in (payload.get("docs") or [])[:limit]:
+        key = str(doc.get("key") or "").strip()
+        title = clean_ws(str(doc.get("title") or ""))
+        if not title:
+            continue
+        authors = [clean_ws(str(a)) for a in (doc.get("author_name") or [])[:2]]
+        author = ", ".join(authors) or "OpenLibrary"
+        era = int(doc["first_publish_year"]) if str(doc.get("first_publish_year") or "").isdigit() else None
+        cover_id = doc.get("cover_i")
+        cover = proxy_image_url(f"https://covers.openlibrary.org/b/id/{cover_id}-M.jpg") if cover_id else ""
+        subjs = [clean_ws(str(s)) for s in (doc.get("subject") or [])[:4]]
+        tags = ["buch"] + [t for t in (_slug_tag(s) for s in subjs) if t][:3]
+        body = f"{author}{f' · {era}' if era else ''}{f' · ' + ', '.join(subjs[:3]) if subjs else ''}"
+        blocks: list[dict] = []
+        if cover:
+            blocks.append({"type": "image", "imageUrl": cover, "caption": f"Buchcover · {title}"})
+        blocks.append({"type": "text", "text": body})
+        url = f"https://openlibrary.org{key}" if key.startswith("/") else ""
+        cid = make_cid(f"ol:{key}:{title}")
+        cards.append({
+            "id": f"ad-ol-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "openlibrary",
+            "isLiveAdapter": True,
+            "cluster": "OpenLibrary",
+            "author": author[:48],
+            "initials": "OL",
+            "color": "#7b5e3b",
+            "title": title[:140],
+            "body": body,
+            "meta": f"Buch{f' · {era}' if era else ''}",
+            "tags": tags,
+            "minutesAgo": 40,
+            "visibility": "public",
+            "blocks": blocks,
+            "outgoingLinks": _adapter_link(url, f"OpenLibrary · {title}"),
+            "signals": {"text": {"terms": tags, "era": era}},
+        })
+    return cards
+
+
+def _adapter_arxiv(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    qs = urllib.parse.urlencode({"search_query": f"all:{query}", "start": "0", "max_results": str(limit)})
+    raw, ctype, _ = fetch_url_bytes(f"https://export.arxiv.org/api/query?{qs}", allow_local_test=allow_local_test)
+    root = ET.fromstring(decode_bytes(raw, ctype).strip())
+    cards: list[dict] = []
+    for entry in root:
+        if _strip_ns(entry.tag) != "entry":
+            continue
+        title = clean_ws(_child_text(entry, "title"))
+        summary = clean_ws(_child_text(entry, "summary"))
+        entry_id = clean_ws(_child_text(entry, "id"))
+        published = clean_ws(_child_text(entry, "published"))
+        ym = re.search(r"\b(19\d\d|20[0-2]\d)\b", published)
+        era = int(ym.group(1)) if ym else None
+        authors = []
+        for ch in entry:
+            if _strip_ns(ch.tag) == "author":
+                nm = clean_ws(_child_text(ch, "name"))
+                if nm:
+                    authors.append(nm)
+        author = ", ".join(authors[:2]) + (" et al." if len(authors) > 2 else "") if authors else "arXiv"
+        if not title:
+            continue
+        cid = make_cid(f"arxiv:{entry_id or title}")
+        cards.append({
+            "id": f"ad-ax-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "arxiv",
+            "isLiveAdapter": True,
+            "cluster": "arXiv",
+            "author": author[:48],
+            "initials": "AX",
+            "color": "#554b8a",
+            "title": title[:140],
+            "body": summary[:230],
+            "meta": f"arXiv Paper{f' · {era}' if era else ''}",
+            "tags": ["paper", "forschung"],
+            "minutesAgo": 35,
+            "visibility": "public",
+            "blocks": [{"type": "text", "text": summary[:1200] or title}],
+            "outgoingLinks": _adapter_link(entry_id, f"arXiv · {title}"),
+            "signals": {"text": {"terms": ["paper", "forschung"], "era": era}},
+        })
+        if len(cards) >= limit:
+            break
+    return cards
+
+
+ADAPTER_HANDLERS = {
+    "deezer": _adapter_deezer,
+    "archive_audio": _adapter_archive_audio,
+    "musicbrainz": _adapter_musicbrainz,
+    "discogs": _adapter_discogs,
+    "freesound": _adapter_freesound,
+    "openlibrary": _adapter_openlibrary,
+    "arxiv": _adapter_arxiv,
+}
+
+
+def query_source_adapters(
+    adapters: list[str],
+    query: str,
+    *,
+    tags: list[str] | None = None,
+    limit_per_adapter: int = 6,
+    keys: dict | None = None,
+    allow_local_test: bool = False,
+) -> dict:
+    clean_q = clean_ws(query)
+    if not clean_q and tags:
+        clean_q = " ".join(clean_ws(str(t)).lstrip("#") for t in tags[:3] if str(t).strip())
+    if not clean_q:
+        raise ValueError("Suchbegriff oder Seed-Tags fehlen zum Graben")
+    selected = [a for a in (adapters or ["deezer", "archive_audio"]) if a in ADAPTER_HANDLERS]
+    if not selected:
+        selected = ["deezer", "archive_audio"]
+    lim = max(1, min(12, int(limit_per_adapter or 6)))
+    all_cards: list[dict] = []
+    seen_ids: set[str] = set()
+    reports: list[dict] = []
+    for aid in selected:
+        fn = ADAPTER_HANDLERS[aid]
+        try:
+            got = fn(clean_q, lim, keys or {}, allow_local_test=allow_local_test)
+            added = 0
+            for c in got:
+                if c["id"] not in seen_ids:
+                    seen_ids.add(c["id"])
+                    all_cards.append(c)
+                    added += 1
+            reports.append({"adapter": aid, "ok": True, "count": added})
+        except Exception as exc:
+            reports.append({"adapter": aid, "ok": False, "count": 0, "error": str(exc)})
+    return {"query": clean_q, "cards": all_cards, "reports": reports}
+
+
 class FeedRequestHandler(SimpleHTTPRequestHandler):
     allow_local_test = False
 
@@ -698,7 +1194,10 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/health":
-            self._send_json({"ok": True, "mode": "local-companion", "version": "0.2"})
+            self._send_json({"ok": True, "mode": "local-companion", "version": "0.3", "adapters": [a["id"] for a in ADAPTER_CATALOG]})
+            return
+        if parsed.path == "/api/adapters":
+            self._send_json({"ok": True, "adapters": ADAPTER_CATALOG})
             return
         if parsed.path == "/api/proxy/image":
             qs = urllib.parse.parse_qs(parsed.query)
@@ -721,6 +1220,28 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             except Exception:
                 self.send_error(HTTPStatus.BAD_GATEWAY, "Image fetch failed")
             return
+        if parsed.path == "/api/proxy/audio":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_u = (qs.get("url") or [""])[0].strip()
+            try:
+                data, ctype, _final = fetch_url_bytes(raw_u, allow_local_test=self.allow_local_test, max_bytes=10_000_000)
+                mime = (ctype.split(";", 1)[0] or "").strip().lower()
+                if not (mime.startswith("audio/") or mime in ("application/ogg", "application/octet-stream")):
+                    self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Not audio")
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", mime if mime.startswith("audio/") else "audio/mpeg")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "public, max-age=1800")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(data)
+            except ValueError as exc:
+                self.send_error(HTTPStatus.BAD_REQUEST, str(exc))
+            except Exception:
+                self.send_error(HTTPStatus.BAD_GATEWAY, "Audio fetch failed")
+            return
         super().do_GET()
 
     def do_POST(self):
@@ -737,6 +1258,22 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 url = str(body.get("url") or "").strip()
                 raw, ctype, final_url = fetch_url_bytes(url, allow_local_test=self.allow_local_test)
                 res = distill_html_to_card(decode_bytes(raw, ctype), final_url)
+                self._send_json({"ok": True, **res})
+                return
+            if parsed.path == "/api/adapters/query":
+                adapters = body.get("adapters") or ["deezer", "archive_audio"]
+                query = str(body.get("query") or "").strip()
+                tags = body.get("tags") or []
+                lim = max(1, min(12, int(body.get("limit") or 6)))
+                keys = body.get("keys") if isinstance(body.get("keys"), dict) else {}
+                res = query_source_adapters(
+                    adapters,
+                    query,
+                    tags=tags,
+                    limit_per_adapter=lim,
+                    keys=keys,
+                    allow_local_test=self.allow_local_test,
+                )
                 self._send_json({"ok": True, **res})
                 return
             self._send_json({"ok": False, "error": "Unbekannter API-Endpunkt"}, status=HTTPStatus.NOT_FOUND)

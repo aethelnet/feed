@@ -1,7 +1,11 @@
+import json
 import unittest
+from unittest.mock import patch
 from feed_server import (
+    ADAPTER_CATALOG,
     distill_html_to_card,
     parse_rss_or_atom,
+    query_source_adapters,
     validate_public_http_url,
 )
 
@@ -127,6 +131,56 @@ class TestFeedServer(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError, msg=f"Should block {bad}"):
                 validate_public_http_url(bad)
+
+    def test_adapters_dispatch_format_agnostic_cards_and_key_guards(self):
+        self.assertGreaterEqual(len(ADAPTER_CATALOG), 7)
+        with self.assertRaises(ValueError):
+            query_source_adapters(["deezer"], "")
+
+        fake_deezer = json.dumps({
+            "data": [{
+                "id": 991,
+                "title": "Rainy Dub Session",
+                "duration": 214,
+                "preview": "https://cdns-preview.dzcdn.net/stream/rainy.mp3",
+                "link": "https://www.deezer.com/track/991",
+                "artist": {"name": "Basic Channel"},
+                "album": {"title": "BCD", "cover_big": "https://e-cdns-images.dzcdn.net/images/cover/abc/500x500.jpg"},
+            }]
+        }).encode("utf-8")
+        fake_ol = json.dumps({
+            "docs": [{
+                "key": "/works/OL123W",
+                "title": "Ocean of Sound",
+                "author_name": ["David Toop"],
+                "first_publish_year": 1995,
+                "cover_i": 4242,
+                "subject": ["Ambient music", "Dub"],
+            }]
+        }).encode("utf-8")
+
+        def fake_fetch(url, **kwargs):
+            if "api.deezer.com" in url:
+                return fake_deezer, "application/json", url
+            if "openlibrary.org" in url:
+                return fake_ol, "application/json", url
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch("feed_server.fetch_url_bytes", side_effect=fake_fetch):
+            res = query_source_adapters(["deezer", "openlibrary", "discogs"], "dub ambient", limit_per_adapter=4)
+
+        self.assertEqual(res["query"], "dub ambient")
+        self.assertEqual(len(res["cards"]), 2)
+        dz = next(c for c in res["cards"] if c["adapterId"] == "deezer")
+        ol = next(c for c in res["cards"] if c["adapterId"] == "openlibrary")
+        self.assertTrue(any(b["type"] == "audio" and "/api/proxy/audio?url=" in b["audioUrl"] for b in dz["blocks"]))
+        self.assertTrue(any(b["type"] == "image" and "/api/proxy/image?url=" in b["imageUrl"] for b in dz["blocks"]))
+        self.assertEqual(ol["signals"]["text"]["era"], 1995)
+        self.assertTrue(any(b["type"] == "image" for b in ol["blocks"]))
+        # Discogs without token reports a graceful error without breaking other adapters
+        dg_rep = next(r for r in res["reports"] if r["adapter"] == "discogs")
+        self.assertFalse(dg_rep["ok"])
+        self.assertIn("Token", dg_rep["error"])
 
 
 if __name__ == "__main__":
