@@ -1012,6 +1012,25 @@
     diveStack: [], // [{ anchorTile, parentCamX, parentCamY, returnFloorZ }]
     originReturn: null, // { spaceId, spaceName, topicCard } when Spatial Surfacing lands you in a new Space/region!
     lastExitBaseId: null, // highlights the exact tile you just surfaced out of!
+    paperOpen: false,
+    fotoMode: (() => {
+      try {
+        return localStorage.getItem("feed_foto_mode_v1") === "1" || localStorage.getItem("feed_view_mode_v2") === "foto";
+      } catch {
+        return false;
+      }
+    })(),
+    paperPreset: (() => {
+      try {
+        const p = localStorage.getItem("feed_paper_preset_v1");
+        if (["vanilla", "light", "dark", "zeitung", "custom"].includes(p)) return p;
+        if (localStorage.getItem("feed_theme") === "dark") return "dark";
+        if (localStorage.getItem("feed_view_mode_v2") === "light") return "light";
+        return "vanilla";
+      } catch {
+        return "vanilla";
+      }
+    })(),
     presentationMode: (() => {
       try {
         const m = localStorage.getItem("feed_view_mode_v2");
@@ -4454,6 +4473,7 @@
     if (except !== "kiosk" && state.kioskDrawerOpen) { state.kioskDrawerOpen = false; $("#kiosk-drawer").classList.add("hidden"); }
     if (except !== "sources" && state.sourcesDrawerOpen) { state.sourcesDrawerOpen = false; $("#sources-drawer")?.classList.add("hidden"); }
     if (except !== "spaces" && state.spacesDrawerOpen) { state.spacesDrawerOpen = false; $("#spaces-drawer")?.classList.add("hidden"); }
+    if (except !== "paper" && state.paperOpen) togglePaperPopover(false);
     if (except !== "card-space") closeCardSpacePopover();
     if (except !== "trace" && state.traceDrawerOpen) {
       state.traceDrawerOpen = false;
@@ -12273,50 +12293,6 @@
     $("#rd-name").value = sp.name;
     $("#rd-color").value = sp.color;
     $("#rd-color-wrap").style.background = sp.color;
-    const dl = normalizeDisplayLens(state.displayLens);
-    const lensChipsEl = $("#rd-lens-chips");
-    if (lensChipsEl) {
-      const origChip = `
-        <span class="preset-chip is-base ${!dl.active ? "is-active" : ""}" style="--pc:var(--accent)">
-          <button type="button" class="preset-chip-btn" data-apply-dlens="__original__">
-            <span class="preset-chip-dot"></span><span>Original</span>
-          </button>
-        </span>`;
-      const customLiveChip =
-        dl.active && !dl.activeSavedId
-          ? `<span class="preset-chip is-active" style="--pc:${esc(dl.accent)}">
-              <button type="button" class="preset-chip-btn" data-apply-dlens="__live__">
-                <span class="preset-chip-dot" style="background:${esc(dl.accent)};box-shadow:inset 0 0 0 1px ${esc(dl.text)}"></span><span>Aktiv (ungespeichert)</span>
-              </button>
-            </span>`
-          : "";
-      const savedChips = (state.savedDisplayLenses || [])
-        .map(
-          (sl) => `
-          <span class="preset-chip ${dl.active && dl.activeSavedId === sl.id ? "is-active" : ""}" style="--pc:${esc(sl.accent || "#368470")}">
-            <button type="button" class="preset-chip-btn" data-apply-dlens="${esc(sl.id)}" title="Ausgabe-Linse „${esc(sl.name)}“ aktivieren (gilt auch als Grundlage neuer Forge-Notizen)">
-              <span class="preset-chip-dot" style="background:${esc(sl.accent)};box-shadow:inset 0 0 0 1.5px ${esc(sl.bg)}"></span><span>${esc(shortLabel(sl.name, 20))}</span>
-            </button>
-            <button type="button" class="preset-chip-mini is-del" data-del-dlens="${esc(sl.id)}" title="Linse löschen">×</button>
-          </span>`
-        )
-        .join("");
-      lensChipsEl.innerHTML = origChip + customLiveChip + savedChips;
-    }
-    const wbEl = $("#rd-dlens-workbench");
-    const wbBtn = $("#btn-rd-dlens-edit");
-    if (wbEl) wbEl.classList.toggle("hidden", !state.displayLensWorkbenchOpen);
-    if (wbBtn) wbBtn.textContent = state.displayLensWorkbenchOpen ? "Anpassen ▾" : "Anpassen ▸";
-    if ($("#dl-bg")) $("#dl-bg").value = dl.bg;
-    if ($("#dl-surface")) $("#dl-surface").value = dl.surface;
-    if ($("#dl-text")) $("#dl-text").value = dl.text;
-    if ($("#dl-accent")) $("#dl-accent").value = dl.accent;
-    $$("#dl-media-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.dlMedia === dl.media));
-    $$("#dl-font-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.dlFont === dl.font));
-    $$("#dl-fx-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.dlFx === dl.fx));
-    $$("#rd-override-toggles [data-ro]").forEach((cb) => {
-      cb.checked = dl[cb.dataset.ro] !== false;
-    });
     const rs = sp.roomStyle || { bg: "", pattern: "none" };
     $("#rd-room-bg").value = /^#[0-9a-f]{6}$/i.test(rs.bg || "") ? rs.bg : "#f1ede2";
     $("#rd-room-bg-wrap").style.background = rs.bg || "var(--bg)";
@@ -14226,26 +14202,165 @@
     renderGrid();
   });
 
-  function applyViewMode(mode, silent = false) {
-    const next = mode === "light" || mode === "foto" ? mode : "vanilla";
-    state.presentationMode = next;
-    try { localStorage.setItem("feed_view_mode_v2", next); } catch {}
+  // ==================== V43: UNIFIED PAPIER PRESETS, BUILDER & STANDALONE FOTO LIGHT-TABLE ====================
+  const PAPER_ZEITUNG = {
+    bg: "#f3efe4",
+    surface: "#f8f5ec",
+    text: "#1b1a17",
+    accent: "#3f5b4e",
+    media: "soft",
+    font: "serif",
+    fx: "grain",
+  };
+
+  function setFotoMode(on, silent = false) {
+    state.fotoMode = !!on;
+    try { localStorage.setItem("feed_foto_mode_v1", state.fotoMode ? "1" : "0"); } catch {}
+    document.body.classList.toggle("mode-foto", state.fotoMode);
+    const btn = $("#btn-foto-toggle");
+    if (btn) {
+      btn.classList.toggle("is-active", state.fotoMode);
+      btn.setAttribute("aria-pressed", state.fotoMode ? "true" : "false");
+    }
+    if (!silent) toast(state.fotoMode ? "Foto-Leuchttisch an — Text ausgeblendet" : "Foto-Leuchttisch aus");
+  }
+
+  function renderPaperPopover() {
+    const dl = normalizeDisplayLens(state.displayLens);
+    const activePreset = dl.active ? (dl.activeSavedId === "__zeitung__" ? "zeitung" : "custom") : state.paperPreset || "vanilla";
+    $$("#paper-builtin-grid [data-paper-preset]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.paperPreset === activePreset);
+    });
+
+    const lblEl = $("#paper-toggle-lbl");
+    const swEl = $("#paper-swatch-mini");
+    const presetMeta = {
+      vanilla: { lbl: "Papier", sw: "#ffffff" },
+      light: { lbl: "Papier · Warm", sw: "#ebe6da" },
+      dark: { lbl: "Papier · Nacht", sw: "#151515" },
+      zeitung: { lbl: "Papier · Zeitung", sw: "#f3efe4" },
+    };
+    if (activePreset === "custom") {
+      const saved = (state.savedDisplayLenses || []).find((x) => x.id === dl.activeSavedId);
+      if (lblEl) lblEl.textContent = saved ? `Papier · ${shortLabel(saved.name, 12)}` : "Papier · Eigene";
+      if (swEl) swEl.style.background = dl.bg || "#f3efe6";
+    } else {
+      const pm = presetMeta[activePreset] || presetMeta.vanilla;
+      if (lblEl) lblEl.textContent = pm.lbl;
+      if (swEl) swEl.style.background = pm.sw;
+    }
+
+    const savedSec = $("#paper-saved-sec");
+    const lensChipsEl = $("#rd-lens-chips");
+    const savedList = state.savedDisplayLenses || [];
+    if (savedSec) savedSec.classList.toggle("hidden", savedList.length === 0 && !(dl.active && !dl.activeSavedId));
+    if (lensChipsEl) {
+      const customLiveChip =
+        dl.active && !dl.activeSavedId
+          ? `<span class="preset-chip is-active" style="--pc:${esc(dl.accent)}">
+              <button type="button" class="preset-chip-btn" data-apply-dlens="__live__">
+                <span class="paper-chip-sw" style="background:${esc(dl.bg)};border-color:${esc(dl.text)};"></span><span>Aktuelle Mischung</span>
+              </button>
+            </span>`
+          : "";
+      const savedChips = savedList
+        .map(
+          (sl) => `
+          <span class="preset-chip ${dl.active && dl.activeSavedId === sl.id ? "is-active" : ""}" style="--pc:${esc(sl.accent || "#368470")}">
+            <button type="button" class="preset-chip-btn" data-apply-dlens="${esc(sl.id)}" title="Eigenes Papier „${esc(sl.name)}“ aktivieren">
+              <span class="paper-chip-sw" style="background:${esc(sl.bg)};border-color:${esc(sl.text)};"></span><span>${esc(shortLabel(sl.name, 18))}</span>
+            </button>
+            <button type="button" class="preset-chip-mini is-del" data-del-dlens="${esc(sl.id)}" title="Papier löschen">×</button>
+          </span>`
+        )
+        .join("");
+      lensChipsEl.innerHTML = customLiveChip + savedChips;
+    }
+
+    const wbEl = $("#rd-dlens-workbench");
+    const wbBtn = $("#btn-rd-dlens-edit");
+    if (wbEl) wbEl.classList.toggle("hidden", !state.displayLensWorkbenchOpen);
+    if (wbBtn) wbBtn.textContent = state.displayLensWorkbenchOpen ? "Mischen ▾" : "Mischen ▸";
+    if ($("#dl-bg")) $("#dl-bg").value = dl.bg;
+    if ($("#dl-surface")) $("#dl-surface").value = dl.surface;
+    if ($("#dl-text")) $("#dl-text").value = dl.text;
+    if ($("#dl-accent")) $("#dl-accent").value = dl.accent;
+    $$("#dl-media-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.dlMedia === dl.media));
+    $$("#dl-font-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.dlFont === dl.font));
+    $$("#dl-fx-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.dlFx === dl.fx));
+    $$("#rd-override-toggles [data-ro]").forEach((cb) => {
+      cb.checked = dl[cb.dataset.ro] !== false;
+    });
+  }
+
+  function togglePaperPopover(force = null) {
+    state.paperOpen = force === null ? !state.paperOpen : !!force;
+    if (state.paperOpen) closeAllSideDrawers("paper");
+    const el = $("#paper-popover");
+    const btn = $("#btn-paper-toggle");
+    if (el) el.classList.toggle("hidden", !state.paperOpen);
+    if (btn) btn.setAttribute("aria-expanded", state.paperOpen ? "true" : "false");
+    if (state.paperOpen) renderPaperPopover();
+  }
+
+  function applyPaperPreset(preset, silent = false) {
+    const next = ["vanilla", "light", "dark", "zeitung", "custom"].includes(preset) ? preset : "vanilla";
+    state.paperPreset = next;
+    state.presentationMode = next === "light" ? "light" : "vanilla";
+    try {
+      localStorage.setItem("feed_paper_preset_v1", next);
+      localStorage.setItem("feed_view_mode_v2", next === "light" ? "light" : "vanilla");
+      localStorage.setItem("feed_theme", next === "dark" ? "dark" : "light");
+    } catch {}
     document.body.classList.remove("view-vanilla-light", "calm-styles", "noise-dimmed");
     document.body.classList.toggle("mode-light", next === "light");
-    document.body.classList.toggle("mode-foto", next === "foto");
-    $$("#pres-mode-switch [data-pres]").forEach((b) => b.classList.toggle("active", b.dataset.pres === next));
+    document.body.classList.toggle("dark", next === "dark");
+    if (next === "zeitung") {
+      state.displayLens = normalizeDisplayLens({ ...state.displayLens, ...PAPER_ZEITUNG, active: true, activeSavedId: "__zeitung__" });
+    } else if (next !== "custom") {
+      state.displayLens = normalizeDisplayLens({ ...state.displayLens, active: false, activeSavedId: null });
+    }
+    applyDisplayLensToBody();
+    persistDisplayLens();
+    applyRoomStyle(activeSpace());
+    renderPaperPopover();
+    if (!silent) {
+      const names = { vanilla: "Vanilla", light: "Warm", dark: "Nacht", zeitung: "Zeitung", custom: "Eigene Mischung" };
+      toast(`Papier: ${names[next] || next}`);
+    }
   }
-  $("#pres-mode-switch")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-pres]");
-    if (!btn) return;
-    applyViewMode(btn.dataset.pres, false);
+
+  function applyViewMode(mode, silent = false) {
+    if (mode === "foto") {
+      setFotoMode(true, silent);
+      return;
+    }
+    setFotoMode(false, true);
+    applyPaperPreset(mode === "light" ? "light" : "vanilla", silent);
+  }
+
+  $("#btn-foto-toggle")?.addEventListener("click", () => setFotoMode(!state.fotoMode, false));
+  $("#btn-paper-toggle")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    togglePaperPopover();
   });
-  applyViewMode(state.presentationMode, true);
+  $("#btn-paper-close")?.addEventListener("click", () => togglePaperPopover(false));
+  $("#paper-popover")?.addEventListener("click", (e) => e.stopPropagation());
+  $("#paper-builtin-grid")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-paper-preset]");
+    if (!btn) return;
+    applyPaperPreset(btn.dataset.paperPreset, false);
+  });
+  document.addEventListener("click", (e) => {
+    if (state.paperOpen && !e.target.closest("#paper-popover") && !e.target.closest("#btn-paper-toggle")) {
+      togglePaperPopover(false);
+    }
+  });
 
   if ($("#btn-rd-dlens-edit")) {
     $("#btn-rd-dlens-edit").addEventListener("click", () => {
       state.displayLensWorkbenchOpen = !state.displayLensWorkbenchOpen;
-      renderRecipeDrawer();
+      renderPaperPopover();
     });
   }
   if ($("#rd-lens-chips")) {
@@ -14254,26 +14369,24 @@
       if (del) {
         const id = del.dataset.delDlens;
         state.savedDisplayLenses = state.savedDisplayLenses.filter((x) => x.id !== id);
-        if (state.displayLens.activeSavedId === id) state.displayLens.activeSavedId = null;
+        if (state.displayLens.activeSavedId === id) {
+          state.displayLens.activeSavedId = null;
+          state.displayLens.active = false;
+          state.paperPreset = "vanilla";
+        }
         persistSavedDisplayLenses();
         persistDisplayLens();
-        renderRecipeDrawer();
-        toast("Ausgabe-Linse gelöscht");
+        applyDisplayLensToBody();
+        renderPaperPopover();
+        toast("Eigenes Papier gelöscht");
         return;
       }
       const ap = e.target.closest("[data-apply-dlens]");
       if (!ap) return;
       const id = ap.dataset.applyDlens;
-      if (id === "__original__") {
-        state.displayLens.active = false;
-        state.displayLens.activeSavedId = null;
-        applyDisplayLensToBody();
-        persistDisplayLens();
-        renderRecipeDrawer();
-        toast("Ausgabe-Stil: Original (volle Community-Stile)");
-      } else if (id === "__live__") {
+      if (id === "__live__") {
         state.displayLensWorkbenchOpen = true;
-        renderRecipeDrawer();
+        renderPaperPopover();
       } else {
         const sl = state.savedDisplayLenses.find((x) => x.id === id);
         if (sl) {
@@ -14283,18 +14396,20 @@
             active: true,
             activeSavedId: sl.id,
           });
-          applyDisplayLensToBody();
-          persistDisplayLens();
-          renderRecipeDrawer();
-          toast(`Ausgabe-Linse „${sl.name}“ aktiv (auch Grundlage für neue Forge-Notizen)`);
+          applyPaperPreset("custom", true);
+          toast(`Papier „${sl.name}“ aktiv`);
         }
       }
     });
   }
   const updateCustomLensField = (patch) => {
     state.displayLens = normalizeDisplayLens({ ...state.displayLens, ...patch, active: true, activeSavedId: null });
+    state.paperPreset = "custom";
+    document.body.classList.remove("mode-light", "dark");
+    try { localStorage.setItem("feed_paper_preset_v1", "custom"); } catch {}
     applyDisplayLensToBody();
     persistDisplayLens();
+    renderPaperPopover();
   };
   for (const [elId, prop] of [["#dl-bg", "bg"], ["#dl-surface", "surface"], ["#dl-text", "text"], ["#dl-accent", "accent"]]) {
     const inp = $(elId);
@@ -14309,7 +14424,6 @@
       const b = e.target.closest("[data-dl-media]");
       if (!b) return;
       updateCustomLensField({ media: b.dataset.dlMedia });
-      renderRecipeDrawer();
     });
   }
   if ($("#dl-font-switch")) {
@@ -14317,7 +14431,6 @@
       const b = e.target.closest("[data-dl-font]");
       if (!b) return;
       updateCustomLensField({ font: b.dataset.dlFont });
-      renderRecipeDrawer();
     });
   }
   if ($("#dl-fx-switch")) {
@@ -14325,28 +14438,26 @@
       const b = e.target.closest("[data-dl-fx]");
       if (!b) return;
       updateCustomLensField({ fx: b.dataset.dlFx });
-      renderRecipeDrawer();
     });
   }
   if ($("#btn-dl-random")) {
     $("#btn-dl-random").addEventListener("click", () => {
-      const isDark = Math.random() < 0.65;
+      const isDark = Math.random() < 0.45;
       const h = Math.floor(Math.random() * 360);
-      const bg = isDark ? hslToHex(h, 28, 7) : hslToHex(h, 22, 94);
-      const surface = isDark ? hslToHex(h, 26, 11) : hslToHex(h, 28, 98);
-      const text = isDark ? hslToHex(h, 72, 74) : hslToHex(h, 24, 14);
-      const accent = isDark ? hslToHex(h, 88, 66) : hslToHex((h + 18) % 360, 56, 38);
-      const media = isDark ? "tint" : Math.random() < 0.5 ? "mono" : "soft";
+      const bg = isDark ? hslToHex(h, 20, 9) : hslToHex(h, 24, 94);
+      const surface = isDark ? hslToHex(h, 18, 13) : hslToHex(h, 26, 98);
+      const text = isDark ? hslToHex(h, 20, 88) : hslToHex(h, 18, 14);
+      const accent = isDark ? hslToHex(h, 58, 66) : hslToHex((h + 18) % 360, 48, 36);
+      const media = isDark ? "soft" : Math.random() < 0.45 ? "mono" : "full";
       const font = isDark ? "mono" : "serif";
-      const fx = isDark ? "scanlines" : "grain";
+      const fx = isDark ? "none" : "grain";
       updateCustomLensField({ bg, surface, text, accent, media, font, fx });
-      renderRecipeDrawer();
     });
   }
   if ($("#btn-dl-save")) {
     $("#btn-dl-save").addEventListener("click", () => {
       const inp = $("#dl-save-name");
-      const name = shortLabel((inp && inp.value.trim()) || `Linse ${state.savedDisplayLenses.length + 1}`, 26);
+      const name = shortLabel((inp && inp.value.trim()) || `Papier ${state.savedDisplayLenses.length + 1}`, 24);
       const dl = normalizeDisplayLens(state.displayLens);
       const entry = {
         id: `dlens-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 4)}`,
@@ -14366,11 +14477,9 @@
       state.savedDisplayLenses = state.savedDisplayLenses.slice(0, 20);
       state.displayLens = normalizeDisplayLens({ ...dl, active: true, activeSavedId: entry.id });
       persistSavedDisplayLenses();
-      persistDisplayLens();
-      applyDisplayLensToBody();
       if (inp) inp.value = "";
-      renderRecipeDrawer();
-      toast(`Ausgabe-Linse „${name}“ gemerkt!`);
+      applyPaperPreset("custom", true);
+      toast(`Papier „${name}“ gespeichert`);
     });
   }
   if ($("#btn-dl-to-room")) {
@@ -14384,8 +14493,8 @@
       };
       persistRoomStyles();
       applyRoomStyle(sp);
-      renderRecipeDrawer();
-      toast(`Ausgabe-Stil als teilbaren Raum-Stil in „${sp.name}“ übernommen!`);
+      if (state.drawerOpen) renderRecipeDrawer();
+      toast(`Papier als Raum-Atmosphäre in „${sp.name}“ übernommen`);
     });
   }
   if ($("#rd-override-toggles")) {
@@ -14397,17 +14506,14 @@
       persistDisplayLens();
     });
   }
-  applyDisplayLensToBody();
 
-  $("#btn-theme").addEventListener("click", () => {
-    document.body.classList.toggle("dark");
-    localStorage.setItem("feed_theme", document.body.classList.contains("dark") ? "dark" : "light");
-    applyRoomStyle(activeSpace());
-  });
-  if (localStorage.getItem("feed_theme") === "dark") {
-    document.body.classList.add("dark");
-    applyRoomStyle(activeSpace());
+  // Initialize Papier preset & independent Foto toggle on startup
+  if (state.displayLens && state.displayLens.active) {
+    applyPaperPreset(state.displayLens.activeSavedId === "__zeitung__" ? "zeitung" : "custom", true);
+  } else {
+    applyPaperPreset(state.paperPreset, true);
   }
+  setFotoMode(state.fotoMode, true);
 
   // ==================== CALM CARD READER & COMPOSABLE BLOCK EDITOR ====================
   function hideSelectionPopover() {
@@ -17075,6 +17181,10 @@
       closeArtifactSheet();
       return;
     }
+    if (e.key === "Escape" && state.paperOpen) {
+      togglePaperPopover(false);
+      return;
+    }
     if (e.key === "Escape" && state.shelfOpen) {
       toggleShelfPopover(false);
       return;
@@ -17155,9 +17265,10 @@
     }
     if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
       e.preventDefault();
-      const order = ["vanilla", "light", "foto"];
-      const nextMode = order[(order.indexOf(state.presentationMode) + 1) % order.length];
-      applyViewMode(nextMode, false);
+      const order = ["vanilla", "light", "dark", "zeitung"];
+      const cur = order.includes(state.paperPreset) ? state.paperPreset : "vanilla";
+      const nextPreset = order[(order.indexOf(cur) + 1) % order.length];
+      applyPaperPreset(nextPreset, false);
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {

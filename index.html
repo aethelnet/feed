@@ -24,14 +24,97 @@
 
     <div class="top-actions">
       <button type="button" class="btn sm" id="btn-edit-active" title="RSS/Atom-Feeds, Web-Links &amp; Archiv-Quellen verwalten">Quellen</button>
-      <div class="seg-switch pres-switch" id="pres-mode-switch" role="group" aria-label="Ansicht" title="Vanilla (roh) · Light (Substanz &amp; Papierton) · Foto (stiller Leuchttisch ohne Beschnitt) — Taste V">
-        <button type="button" class="seg-btn active" data-pres="vanilla" title="Vanilla — komplett roh &amp; unstilisiert">Vanilla</button>
-        <button type="button" class="seg-btn" data-pres="light" title="Light — Überschriften sanft, Subheading klar, warmer Papierton-Fokus">Light</button>
-        <button type="button" class="seg-btn" data-pres="foto" title="Foto — komplett stiller Leuchttisch ohne Text &amp; ohne Quadrat-Beschnitt">Foto</button>
-      </div>
-      <button type="button" class="btn ghost icon" id="btn-theme" title="Hell / Dunkel">◐</button>
+      <button type="button" class="btn ghost sm top-foto-btn" id="btn-foto-toggle" aria-pressed="false" title="Stiller Leuchttisch — Text aus, Bilder unbeschnitten (funktioniert auf jedem Papier)">Foto</button>
+      <button type="button" class="btn ghost sm top-paper-btn" id="btn-paper-toggle" aria-expanded="false" title="Papier, Presets, Nacht &amp; eigener Papier-Builder (Taste V)">
+        <span class="paper-swatch-mini" id="paper-swatch-mini" aria-hidden="true"></span>
+        <span id="paper-toggle-lbl">Papier</span>
+        <span class="shelf-caret" aria-hidden="true">▾</span>
+      </button>
     </div>
   </header>
+
+  <!-- Unified Papier Preset & Builder Popover (replaces Vanilla/Light/Dark split + hidden Rezept Lese-Linse!) -->
+  <aside id="paper-popover" class="paper-popover hidden" role="dialog" aria-label="Papier &amp; Stil">
+    <div class="shelf-head-slim">
+      <span class="mono sm muted" style="letter-spacing:0.08em;">PAPIER</span>
+      <button type="button" class="btn ghost icon sm" id="btn-paper-close" title="Schließen (Esc)">×</button>
+    </div>
+
+    <div class="paper-preset-grid" id="paper-builtin-grid" role="group" aria-label="Papier-Voreinstellungen">
+      <button type="button" class="paper-preset-btn active" data-paper-preset="vanilla" title="Roh, weißes Papier &amp; 0px Haarlinien">
+        <span class="paper-preset-sw" style="background:#ffffff;border-color:#d0d0d0;"><i style="background:#111111;"></i></span>
+        <span>Vanilla</span>
+      </button>
+      <button type="button" class="paper-preset-btn" data-paper-preset="light" title="Sanfte Überschriften &amp; warmer Papierton-Fokus">
+        <span class="paper-preset-sw" style="background:#faf8f3;border-color:#d4cec0;"><i style="background:#ebe6da;"></i></span>
+        <span>Warm</span>
+      </button>
+      <button type="button" class="paper-preset-btn" data-paper-preset="dark" title="Ruhiges Nachtpapier mit geringer Blendung">
+        <span class="paper-preset-sw" style="background:#111111;border-color:#3a3a3a;"><i style="background:#f0f0f0;"></i></span>
+        <span>Nacht</span>
+      </button>
+      <button type="button" class="paper-preset-btn" data-paper-preset="zeitung" title="Creme-warmes Druckpapier mit Serif &amp; feinem Korn">
+        <span class="paper-preset-sw" style="background:#f3efe4;border-color:#cec7b8;"><i style="background:#3f5b4e;"></i></span>
+        <span>Zeitung</span>
+      </button>
+    </div>
+
+    <div id="paper-saved-sec" class="paper-saved-sec hidden">
+      <div class="bp-head"><span class="mono">EIGENE PAPIERE</span></div>
+      <div id="rd-lens-chips" class="preset-bar"></div>
+    </div>
+
+    <div class="paper-builder-sec">
+      <div class="rd-row-between">
+        <span class="mono sm muted" style="letter-spacing:0.06em;">EIGENE MISCHUNG</span>
+        <button type="button" class="btn ghost sm" id="btn-rd-dlens-edit" title="Farben, Schrift, Medien &amp; Textur frei mischen">Mischen ▸</button>
+      </div>
+      <div id="rd-dlens-workbench" class="dlens-workbench hidden">
+        <div class="fss-row">
+          <label class="fss-color-chip"><input type="color" id="dl-bg" value="#f3efe6" />Grund</label>
+          <label class="fss-color-chip"><input type="color" id="dl-surface" value="#fbf8f1" />Karte</label>
+          <label class="fss-color-chip"><input type="color" id="dl-text" value="#1c2421" />Tinte</label>
+          <label class="fss-color-chip"><input type="color" id="dl-accent" value="#368470" />Akzent</label>
+          <button type="button" class="btn ghost sm" id="btn-dl-random" title="Harmonische Papier-Mischung würfeln">Zufall</button>
+        </div>
+        <div class="shelf-dial-row">
+          <span class="mono sm muted">Schrift</span>
+          <div class="seg-switch" id="dl-font-switch" role="group">
+            <button type="button" class="seg-btn active" data-dl-font="auto">Auto</button>
+            <button type="button" class="seg-btn" data-dl-font="serif">Serif</button>
+            <button type="button" class="seg-btn" data-dl-font="mono">Mono</button>
+          </div>
+        </div>
+        <div class="shelf-dial-row">
+          <span class="mono sm muted">Medien</span>
+          <div class="seg-switch" id="dl-media-switch" role="group">
+            <button type="button" class="seg-btn active" data-dl-media="full">Voll</button>
+            <button type="button" class="seg-btn" data-dl-media="soft">Sanft</button>
+            <button type="button" class="seg-btn" data-dl-media="mono">S/W</button>
+            <button type="button" class="seg-btn" data-dl-media="tint">Getönt</button>
+          </div>
+        </div>
+        <div class="shelf-dial-row">
+          <span class="mono sm muted">Textur</span>
+          <div class="seg-switch" id="dl-fx-switch" role="group">
+            <button type="button" class="seg-btn active" data-dl-fx="none">Glatt</button>
+            <button type="button" class="seg-btn" data-dl-fx="grain">Korn</button>
+            <button type="button" class="seg-btn" data-dl-fx="scanlines">Lines</button>
+          </div>
+        </div>
+        <div class="ro-toggles" id="rd-override-toggles">
+          <label class="ro-chip" title="Farben der Autoren-Karten zulassen"><input type="checkbox" data-ro="allowColors" checked /><span>Farben</span></label>
+          <label class="ro-chip" title="Muster &amp; Hintergrundbilder zulassen"><input type="checkbox" data-ro="allowTextures" checked /><span>Muster</span></label>
+          <label class="ro-chip" title="Autoren-Schriften zulassen"><input type="checkbox" data-ro="allowFonts" checked /><span>Schriften</span></label>
+        </div>
+        <div class="delta-pour-row" style="margin-top:2px;">
+          <input type="text" id="dl-save-name" class="cm-input" style="font-size:11.5px;padding:3px 2px;" placeholder="Name für dieses Papier…" />
+          <button type="button" class="btn primary sm" id="btn-dl-save">+ Merken</button>
+          <button type="button" class="btn ghost sm" id="btn-dl-to-room" title="Als Raum-Atmosphäre in diesen Feed übernehmen">→ Raum</button>
+        </div>
+      </div>
+    </div>
+  </aside>
 
   <!-- Main Omnidirectional Ordered 2D Tile Grid Viewport (Infinite Zoom-In!) -->
   <main id="grid-viewport" class="grid-viewport">
@@ -434,56 +517,7 @@
       </div>
 
       <details class="rd-advanced-details" id="rd-advanced-details">
-        <summary class="rd-advanced-sum">Erweitert · Raum-Optik, Lese-Linse &amp; Stimmen</summary>
-
-        <div class="rd-section">
-          <div class="rd-row-between" style="margin-bottom:5px;">
-            <span class="rd-lbl">Ausgabe-Stil (Lese-Linse · nur bei dir)</span>
-            <button type="button" class="btn ghost sm" id="btn-rd-dlens-edit" title="Farben, Medien-Tönung, Typo &amp; Effekt frei schrauben">Anpassen ▸</button>
-          </div>
-          <div id="rd-lens-chips" class="preset-bar"></div>
-          <div id="rd-dlens-workbench" class="dlens-workbench hidden">
-            <div class="fss-row">
-              <label class="fss-color-chip"><input type="color" id="dl-bg" value="#f3efe6" />Bg</label>
-              <label class="fss-color-chip"><input type="color" id="dl-surface" value="#fbf8f1" />Karte</label>
-              <label class="fss-color-chip"><input type="color" id="dl-text" value="#1c2421" />Text</label>
-              <label class="fss-color-chip"><input type="color" id="dl-accent" value="#368470" />Akz</label>
-              <button type="button" class="cm-fmt-btn" id="btn-dl-random" title="Harmonischen Zufalls-Look würfeln">Zufall</button>
-            </div>
-            <div class="fss-row">
-              <span class="mono sm muted" style="min-width:46px;">Medien</span>
-              <div class="seg-switch" id="dl-media-switch" role="group" style="flex:1;">
-                <button type="button" class="seg-btn active" data-dl-media="full">Voll</button>
-                <button type="button" class="seg-btn" data-dl-media="soft">Sanft</button>
-                <button type="button" class="seg-btn" data-dl-media="mono">S/W</button>
-                <button type="button" class="seg-btn" data-dl-media="tint">Getönt</button>
-              </div>
-            </div>
-            <div class="fss-row">
-              <span class="mono sm muted" style="min-width:46px;">Typo</span>
-              <div class="seg-switch" id="dl-font-switch" role="group">
-                <button type="button" class="seg-btn active" data-dl-font="auto">Auto</button>
-                <button type="button" class="seg-btn" data-dl-font="mono">Mono</button>
-                <button type="button" class="seg-btn" data-dl-font="serif">Serif</button>
-              </div>
-              <div class="seg-switch" id="dl-fx-switch" role="group" style="margin-left:auto;">
-                <button type="button" class="seg-btn active" data-dl-fx="none">Glatt</button>
-                <button type="button" class="seg-btn" data-dl-fx="scanlines">Lines</button>
-                <button type="button" class="seg-btn" data-dl-fx="grain">Korn</button>
-              </div>
-            </div>
-            <div class="delta-pour-row" style="margin-top:2px;">
-              <input type="text" id="dl-save-name" class="cm-input" style="font-size:11.5px;padding:4px 7px;" placeholder="Name deiner Ausgabe-Linse…" />
-              <button type="button" class="btn primary sm" id="btn-dl-save">+ Linse merken</button>
-              <button type="button" class="btn ghost sm" id="btn-dl-to-room" title="Bg &amp; Oberfläche als teilbaren Raum-Stil in diesen Feed übernehmen">→ Raum</button>
-            </div>
-          </div>
-          <div class="ro-toggles" id="rd-override-toggles">
-            <label class="ro-chip" title="Farben der Autoren-Karten &amp; Raum-Atmosphäre zulassen"><input type="checkbox" data-ro="allowColors" checked /><span>Fremde Farben</span></label>
-            <label class="ro-chip" title="CRT, Korn, Halftone &amp; Hintergrundbilder hinter Karten zulassen"><input type="checkbox" data-ro="allowTextures" checked /><span>Muster &amp; HG</span></label>
-            <label class="ro-chip" title="Custom-Fonts &amp; Poster-Schriften der Autoren zulassen"><input type="checkbox" data-ro="allowFonts" checked /><span>Fremde Schriften</span></label>
-          </div>
-        </div>
+        <summary class="rd-advanced-sum">Erweitert · Raum-Atmosphäre &amp; Stimmen</summary>
 
         <div class="rd-section">
           <div class="rd-row-between">

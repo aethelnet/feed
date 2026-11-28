@@ -10811,3 +10811,229 @@ body.mode-light .csp-row.is-in {
 .empty-slot-plus {
   border-radius: 0 !important;
 }
+
+/* ==================== v43: UNIFIED PAPIER POPOVER, BUILDER & STANDALONE FOTO TOGGLE ==================== */
+.top-foto-btn,
+.top-paper-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  border: none !important;
+  border-bottom: 1.5px solid transparent !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 2px 3px !important;
+}
+.top-foto-btn:hover,
+.top-paper-btn:hover,
+.top-paper-btn[aria-expanded="true"] {
+  color: var(--text) !important;
+}
+.top-foto-btn.is-active {
+  color: var(--text) !important;
+  font-weight: 600;
+  border-bottom-color: var(--text) !important;
+}
+.paper-swatch-mini {
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+.paper-popover {
+  position: fixed;
+  top: 46px;
+  right: 12px;
+  z-index: 62;
+  width: min(334px, calc(100vw - 24px));
+  max-height: min(76vh, 540px);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 0 !important;
+  box-shadow: 0 12px 34px rgba(17, 17, 20, 0.09);
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-family: var(--grotesk);
+}
+.paper-popover .btn,
+.paper-popover .seg-switch,
+.paper-popover .seg-btn {
+  border-radius: 0 !important;
+  box-shadow: none !important;
+}
+.paper-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.paper-preset-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--grotesk);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.paper-preset-btn:hover {
+  border-color: var(--border-strong);
+}
+.paper-preset-btn.active {
+  border-color: var(--text);
+  font-weight: 600;
+}
+body.mode-light .paper-preset-btn.active {
+  background: var(--paper-focus);
+}
+.paper-preset-sw {
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--border-strong);
+  position: relative;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.paper-preset-sw i {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  height: 6px;
+  display: block;
+}
+.paper-saved-sec,
+.paper-builder-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+.paper-popover .preset-chip {
+  border-radius: 0 !important;
+  border: 1px solid var(--border);
+  background: transparent !important;
+  padding: 2px 5px 2px 7px;
+}
+.paper-popover .preset-chip.is-active {
+  border-color: var(--text) !important;
+  font-weight: 600;
+}
+.paper-chip-sw {
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--border-strong);
+  display: inline-block;
+  flex-shrink: 0;
+}
+.paper-popover .dlens-workbench {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+.paper-popover .dlens-workbench.hidden {
+  display: none !important;
+}
+.paper-popover .fss-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.paper-popover .fss-color-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.paper-popover .fss-color-chip:hover {
+  color: var(--text);
+}
+.paper-popover .fss-color-chip input {
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 0 !important;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.paper-popover .ro-toggles {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+.paper-popover .ro-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  border: none !important;
+  background: transparent !important;
+  padding: 0 !important;
+  cursor: pointer;
+}
+.paper-popover .delta-pour-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+/* Ensure custom Papier builder colors cleanly drive the entire 0px Swiss shell */
+body.dlens-custom {
+  --bg: var(--dl-bg);
+  --surface: var(--dl-surface);
+  --surface-2: color-mix(in srgb, var(--dl-text) 6%, var(--dl-surface));
+  --text: var(--dl-text);
+  --text-2: color-mix(in srgb, var(--dl-text) 82%, var(--dl-bg));
+  --muted: color-mix(in srgb, var(--dl-text) 56%, var(--dl-bg));
+  --accent: var(--dl-accent);
+  --border: color-mix(in srgb, var(--dl-text) 18%, transparent);
+  --border-strong: color-mix(in srgb, var(--dl-text) 38%, transparent);
+}
+body.dlens-custom .paper-popover,
+body.dlens-custom .shelf-popover,
+body.dlens-custom .qs-card,
+body.dlens-custom .topbar,
+body.dlens-custom .recipe-drawer,
+body.dlens-custom .hud-pill,
+body.dlens-custom .zoom-dock {
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border-color: var(--border) !important;
+}
+body.dlens-custom .btn.primary {
+  background: transparent !important;
+  color: var(--text) !important;
+  border-color: var(--text) !important;
+}
