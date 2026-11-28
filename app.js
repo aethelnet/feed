@@ -14964,6 +14964,10 @@
       else openQuickSearch();
       return;
     }
+    if (e.key === "Escape" && !$("#privacy-modal")?.classList.contains("hidden")) {
+      $("#privacy-modal")?.classList.add("hidden");
+      return;
+    }
     if (e.key === "Escape" && state.quickSearchOpen) {
       closeQuickSearch();
       return;
@@ -16033,6 +16037,34 @@
     );
   });
   $("#btn-src-backup")?.addEventListener("click", exportFullBackupJson);
+  $("#btn-src-privacy")?.addEventListener("click", () => {
+    $("#privacy-modal")?.classList.remove("hidden");
+  });
+  $("#btn-privacy-close")?.addEventListener("click", () => {
+    $("#privacy-modal")?.classList.add("hidden");
+  });
+  $("#privacy-modal")?.addEventListener("click", (e) => {
+    if (e.target.id === "privacy-modal") $("#privacy-modal").classList.add("hidden");
+  });
+  $("#btn-src-wipe-local")?.addEventListener("click", async () => {
+    if (!confirm("Alle lokal in diesem Browser gespeicherten Karten, Räume, Feeds, Stapel und Einstellungen unwiderruflich löschen?")) return;
+    try {
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith("feed_")) localStorage.removeItem(k);
+      }
+    } catch {}
+    try {
+      if (window.indexedDB && typeof indexedDB.deleteDatabase === "function") {
+        await new Promise((res) => {
+          const req = indexedDB.deleteDatabase("feed_local_first_v1");
+          req.onsuccess = req.onerror = req.onblocked = () => res();
+          setTimeout(res, 600);
+        });
+      }
+    } catch {}
+    toast("Alle lokalen Browser-Daten gelöscht — lade neu…");
+    setTimeout(() => location.reload(), 350);
+  });
   $("#src-restore-file")?.addEventListener("change", (e) => {
     const f = e.target.files && e.target.files[0];
     if (f) importFullBackupJson(f);

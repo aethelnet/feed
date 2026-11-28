@@ -3,12 +3,16 @@ import unittest
 from unittest.mock import patch
 from feed_server import (
     ADAPTER_CATALOG,
+    SAFE_IMAGE_MIMES,
+    TokenBucketLimiter,
     clean_source_title,
     distill_html_to_card,
     extract_content_tags,
+    is_same_origin_request,
     parse_rss_or_atom,
     query_source_adapters,
     refresh_adapter_audio_url,
+    resolve_allowed_static_path,
     validate_public_http_url,
 )
 
@@ -240,6 +244,30 @@ class TestFeedServer(unittest.TestCase):
         self.assertTrue(any(t in news_c["tags"] for t in ("falklandinseln", "ölförderung", "seegerichtshof")))
         self.assertNotIn("kpop", news_c["tags"])
         self.assertTrue(live_c.get("signals", {}).get("text", {}).get("terms"))
+
+    def test_public_hosting_security_and_gdpr_guards(self):
+        # 1. Static asset allowlist blocks source code, .git, tests & traversal
+        self.assertIsNotNone(resolve_allowed_static_path("/"))
+        self.assertIsNotNone(resolve_allowed_static_path("/index.html"))
+        self.assertIsNotNone(resolve_allowed_static_path("/app.js"))
+        for secret in ("/feed_server.py", "/.git/HEAD", "/tests/test_feed_server.py", "/README.md", "/../etc/passwd"):
+            self.assertIsNone(resolve_allowed_static_path(secret), f"Must not expose {secret}")
+
+        # 2. Image proxy blocks SVG XSS on same origin while allowing raster images
+        self.assertNotIn("image/svg+xml", SAFE_IMAGE_MIMES)
+        self.assertIn("image/png", SAFE_IMAGE_MIMES)
+        self.assertIn("image/webp", SAFE_IMAGE_MIMES)
+
+        # 3. Same-origin guard rejects cross-site POST abuse
+        self.assertTrue(is_same_origin_request("", "feed.aethelburg.network"))
+        self.assertTrue(is_same_origin_request("https://feed.aethelburg.network", "feed.aethelburg.network"))
+        self.assertFalse(is_same_origin_request("https://evil.example", "feed.aethelburg.network"))
+
+        # 4. Token bucket rate limiter throttles bursts cleanly
+        lim = TokenBucketLimiter(rate_per_sec=0.01, capacity=2.0)
+        self.assertTrue(lim.allow("203.0.113.10"))
+        self.assertTrue(lim.allow("203.0.113.10"))
+        self.assertFalse(lim.allow("203.0.113.10"))
 
 
 if __name__ == "__main__":

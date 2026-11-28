@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
   <meta name="theme-color" content="#368470" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -337,6 +338,7 @@
           <label class="btn sm" style="cursor:pointer;" title="OPML-Abo-Liste (.opml / .xml) importieren">OPML ↑<input type="file" accept=".opml,.xml,text/xml,application/xml" id="src-opml-file" style="display:none;" /></label>
           <button type="button" class="btn sm" id="btn-src-backup" title="Komplettes Tisch-Backup als JSON (Karten, Räume, Stapel, fertige Decks, Papiere, Feeds &amp; Medien — ohne API-Keys)">Backup ↓</button>
           <label class="btn sm" style="cursor:pointer;" title="Komplettes Tisch-Backup (.json) wiederherstellen">Backup ↑<input type="file" accept="application/json,.json" id="src-restore-file" style="display:none;" /></label>
+          <button type="button" class="btn ghost sm danger-txt" id="btn-src-wipe-local" title="Alle lokal gespeicherten Karten, Räume, Feeds &amp; Einstellungen in diesem Browser löschen (DSGVO Art. 17)">Daten löschen</button>
         </div>
         <details style="margin-top:8px;">
           <summary class="mono sm muted" style="cursor:pointer;">Offline-XML direkt einfügen</summary>
@@ -349,6 +351,10 @@
         </details>
       </div>
     </details>
+    <div class="src-legal-foot">
+      <button type="button" class="btn ghost sm" id="btn-src-privacy" title="Datenschutz (DSGVO) &amp; Impressum">Datenschutz &amp; Impressum</button>
+      <span class="mono sm muted">AGPL-3.0 · Lokal</span>
+    </div>
   </aside>
 
   <!-- Compact Floating Card -> Space / Collection Picker -->
@@ -693,6 +699,34 @@
             <button type="button" class="art-btn" id="btn-art-share-link" title="Teilbaren #artifact= Link kopieren">Link teilen</button>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quiet 0px Privacy (GDPR / DSGVO) & Imprint Modal -->
+  <div id="privacy-modal" class="qs-overlay hidden" role="dialog" aria-modal="true" aria-label="Datenschutz &amp; Impressum / Privacy &amp; Imprint">
+    <div class="privacy-card">
+      <div class="privacy-head">
+        <span class="mono sm" style="letter-spacing:0.08em;">DATENSCHUTZ · PRIVACY · IMPRESSUM</span>
+        <button type="button" class="btn ghost icon sm" id="btn-privacy-close" title="Schließen (Esc)">×</button>
+      </div>
+      <div class="privacy-body">
+        <section>
+          <h4>Datenschutz (DSGVO / GDPR)</h4>
+          <p><strong>0 Cookies · 0 Tracking · 0 Accounts · 0 externe Fonts.</strong> Alle Räume, Karten, Notizen, Rezepte, Stapel und Medien bleiben ausschließlich lokal in deinem Browser (<code>localStorage</code> &amp; <code>IndexedDB</code> — technisch erforderlich nach § 25 Abs. 2 TDDDG).</p>
+          <p><strong>Zustandsloser Fetch-Proxy:</strong> Beim Laden von RSS/Atom-Feeds, Web-Artikeln, Adaptern oder Medienbildern ruft der Server die angefragte öffentliche Quelle serverseitig ab, damit deine IP-Adresse nicht an Drittseiten fließt. Der Server speichert keine Profile, keine gelesenen Artikel und loggt standardmäßig keine Client-IPs oder Proxy-URLs (Art. 6 Abs. 1 lit. f DSGVO). Ausgehende Links (<code>Original ↗</code>) öffnen mit <code>no-referrer</code>.</p>
+          <p><strong>Deine Rechte (Art. 15–20 DSGVO):</strong> Du kannst jederzeit dein komplettes lokales Backup exportieren (<em>Quellen → Backup ↓</em>) oder sämtliche Browser-Daten mit 1 Klick löschen (<em>Quellen → Daten löschen</em>).</p>
+        </section>
+        <section>
+          <h4>Privacy Summary (English)</h4>
+          <p><strong>Local-first by design:</strong> Zero cookies, zero analytics, zero accounts, zero external font CDNs. Your spaces, cards, notes, and feeds stay strictly in your browser. The stateless companion proxy fetches public RSS feeds and media server-side without storing user histories or logging client IPs. Export or wipe all local browser data anytime under <em>Sources → Import, Backup &amp; Options</em>.</p>
+        </section>
+        <section>
+          <h4>Impressum (§ 5 DDG)</h4>
+          <p>Niklas Herlyn · <code>feed.aethelburg.network</code><br />
+          Kontakt: <code>nika.hrlyn@gmail.com</code> · Lizenz: <code>GNU AGPL-3.0-only</code><br />
+          <span class="muted sm">(Ladungsfähige Anschrift vor öffentlichem Launch auf eigener Domain ergänzen.)</span></p>
+        </section>
       </div>
     </div>
   </div>

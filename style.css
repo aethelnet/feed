@@ -10266,6 +10266,60 @@ body.dlens-custom .trail-popover {
   text-underline-offset: 2px;
 }
 
+/* ==================== v53: QUIET 0PX PRIVACY / IMPRINT MODAL & SOURCES LEGAL FOOTER ==================== */
+.src-legal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--border);
+  margin-top: auto;
+}
+.privacy-card {
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(82vh, 660px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 0;
+  overflow: hidden;
+}
+.privacy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.privacy-body {
+  padding: 14px 16px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.privacy-body h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+}
+.privacy-body p {
+  margin: 0 0 7px;
+  color: var(--text-2);
+}
+.privacy-body p:last-child { margin-bottom: 0; }
+.privacy-body code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+}
+
 /* ==================== v50: MOBILE RESPONSIVE POLISH (390px–780px) ==================== */
 @media (max-width: 780px) {
   .topbar {

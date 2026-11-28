@@ -20,6 +20,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -32,9 +33,89 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent
-USER_AGENT = "FeedLocalReader/0.1 (+local-first; https://github.com/aethelnet)"
+USER_AGENT = "FeedLocalReader/0.2 (+https://feed.aethelburg.network)"
 MAX_FETCH_BYTES = 3_500_000
 FETCH_TIMEOUT = 14
+
+# Strict public static asset allowlist — never expose .git/, feed_server.py, tests/, or dotfiles!
+ALLOWED_STATIC_FILES = {
+    "/": "index.html",
+    "/index.html": "index.html",
+    "/style.css": "style.css",
+    "/app.js": "app.js",
+    "/data.js": "data.js",
+    "/card-engine.js": "card-engine.js",
+    "/i18n.js": "i18n.js",
+    "/sw.js": "sw.js",
+    "/icon.svg": "icon.svg",
+    "/manifest.webmanifest": "manifest.webmanifest",
+}
+
+# Only safe raster formats may be proxied on same origin (blocks image/svg+xml XSS!)
+SAFE_IMAGE_MIMES = {
+    "image/jpeg",
+    "image/jpg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/avif",
+}
+
+
+class TokenBucketLimiter:
+    """Zero-dependency thread-safe per-key rate limiter (never persists IPs to disk)."""
+
+    def __init__(self, rate_per_sec: float, capacity: float):
+        self.rate = rate_per_sec
+        self.capacity = capacity
+        self._lock = threading.Lock()
+        self._buckets: dict[str, tuple[float, float]] = {}
+
+    def allow(self, key: str, cost: float = 1.0) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            if len(self._buckets) > 4096:
+                cutoff = now - 300.0
+                self._buckets = {k: v for k, v in self._buckets.items() if v[1] >= cutoff}
+            tokens, last = self._buckets.get(key, (self.capacity, now))
+            tokens = min(self.capacity, tokens + (now - last) * self.rate)
+            if tokens < cost:
+                self._buckets[key] = (tokens, now)
+                return False
+            self._buckets[key] = (tokens - cost, now)
+            return True
+
+
+API_RATE_LIMITER = TokenBucketLimiter(rate_per_sec=1.5, capacity=90.0)
+PROXY_RATE_LIMITER = TokenBucketLimiter(rate_per_sec=5.0, capacity=260.0)
+
+
+def is_same_origin_request(origin_header: str, host_header: str) -> bool:
+    """Allow requests without Origin (same-origin GET/curl/local) or whose Origin host matches Host."""
+    orig = (origin_header or "").strip()
+    if not orig:
+        return True
+    try:
+        parsed_orig = urllib.parse.urlparse(orig)
+        orig_netloc = (parsed_orig.netloc or "").lower()
+    except Exception:
+        return False
+    host = (host_header or "").strip().lower()
+    if not orig_netloc or not host:
+        return False
+    return orig_netloc == host or orig_netloc.split(":")[0] == host.split(":")[0]
+
+
+def resolve_allowed_static_path(url_path: str) -> Path | None:
+    """Resolve only explicitly allowlisted frontend assets inside ROOT_DIR."""
+    clean = urllib.parse.unquote(url_path or "")
+    rel = ALLOWED_STATIC_FILES.get(clean)
+    if not rel:
+        return None
+    full = (ROOT_DIR / rel).resolve()
+    if full.parent != ROOT_DIR or not full.is_file():
+        return None
+    return full
 
 
 def make_cid(seed: str) -> str:
@@ -1385,12 +1466,46 @@ def query_source_adapters(
 
 class FeedRequestHandler(SimpleHTTPRequestHandler):
     allow_local_test = False
+    trust_proxy = False
+    verbose_logs = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT_DIR), **kwargs)
 
+    def _client_rate_key(self) -> str:
+        ip = self.client_address[0] if self.client_address else "local"
+        if self.trust_proxy:
+            xff = (self.headers.get("X-Real-IP") or self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+            if xff:
+                ip = xff
+        return ip
+
+    def _is_loopback_client(self) -> bool:
+        ip = self._client_rate_key()
+        return ip in ("127.0.0.1", "::1", "localhost")
+
+    def _check_rate(self, limiter: TokenBucketLimiter) -> bool:
+        if self._is_loopback_client():
+            return True
+        if limiter.allow(self._client_rate_key()):
+            return True
+        self._send_json({"ok": False, "error": "Too many requests — please pause briefly"}, status=HTTPStatus.TOO_MANY_REQUESTS)
+        return False
+
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        super().end_headers()
+
     def log_message(self, format: str, *args):
-        sys.stderr.write(f"[feed-server] {self.address_string()} - {format % args}\n")
+        if self.verbose_logs:
+            sys.stderr.write(f"[feed-server] {self.address_string()} - {format % args}\n")
+            return
+        # Privacy-first GDPR logging: never write client IPs or proxied URLs/query strings to logs!
+        raw_msg = format % args
+        sanitized = re.sub(r"\?[^\s\"]+", "", raw_msg)
+        sys.stderr.write(f"[feed-server] {sanitized}\n")
 
     def _send_json(self, payload: dict, status: int = 200):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -1411,12 +1526,14 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/health":
-            self._send_json({"ok": True, "mode": "local-companion", "version": "0.3", "adapters": [a["id"] for a in ADAPTER_CATALOG]})
+            self._send_json({"ok": True, "mode": "local-companion", "version": "0.4", "adapters": [a["id"] for a in ADAPTER_CATALOG]})
             return
         if parsed.path == "/api/adapters":
             self._send_json({"ok": True, "adapters": ADAPTER_CATALOG})
             return
         if parsed.path == "/api/adapters/audio-refresh":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
             qs = urllib.parse.parse_qs(parsed.query)
             aid = (qs.get("adapter") or [""])[0].strip()
             tid = (qs.get("id") or [""])[0].strip()
@@ -1429,19 +1546,21 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": False, "error": f"Audio-Refresh fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
             return
         if parsed.path == "/api/proxy/image":
+            if not self._check_rate(PROXY_RATE_LIMITER):
+                return
             qs = urllib.parse.parse_qs(parsed.query)
             raw_u = (qs.get("url") or [""])[0].strip()
             try:
                 data, ctype, _final = fetch_url_bytes(raw_u, allow_local_test=self.allow_local_test)
                 mime = (ctype.split(";", 1)[0] or "").strip().lower()
-                if not mime.startswith("image/"):
-                    self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Not an image")
+                if mime not in SAFE_IMAGE_MIMES:
+                    self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported or unsafe image type")
                     return
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", mime)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "public, max-age=3600")
-                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
                 self.end_headers()
                 self.wfile.write(data)
             except ValueError as exc:
@@ -1450,6 +1569,8 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self.send_error(HTTPStatus.BAD_GATEWAY, "Image fetch failed")
             return
         if parsed.path == "/api/proxy/audio":
+            if not self._check_rate(PROXY_RATE_LIMITER):
+                return
             qs = urllib.parse.parse_qs(parsed.query)
             raw_u = (qs.get("url") or [""])[0].strip()
             try:
@@ -1463,7 +1584,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Cache-Control", "public, max-age=1800")
-                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
                 self.end_headers()
                 self.wfile.write(data)
             except ValueError as exc:
@@ -1471,9 +1592,17 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             except Exception:
                 self.send_error(HTTPStatus.BAD_GATEWAY, "Audio fetch failed")
             return
+        if resolve_allowed_static_path(parsed.path) is None:
+            self.send_error(HTTPStatus.NOT_FOUND, "Not found")
+            return
         super().do_GET()
 
     def do_POST(self):
+        if not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
+            self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
+            return
+        if not self._check_rate(API_RATE_LIMITER):
+            return
         parsed = urllib.parse.urlparse(self.path)
         try:
             body = self._read_json_body()
@@ -1519,9 +1648,19 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8092)
     ap.add_argument("--allow-local-test", action="store_true", help="Allow loopback URLs (for automated tests only)")
+    ap.add_argument("--trust-proxy", action="store_true", help="Trust X-Real-IP / X-Forwarded-For for rate limiting behind Caddy/Nginx")
+    ap.add_argument("--verbose-logs", action="store_true", help="Include IP/query details in stderr logs (off by default for GDPR)")
     args = ap.parse_args()
 
-    handler_cls = type("BoundFeedHandler", (FeedRequestHandler,), {"allow_local_test": args.allow_local_test})
+    handler_cls = type(
+        "BoundFeedHandler",
+        (FeedRequestHandler,),
+        {
+            "allow_local_test": args.allow_local_test,
+            "trust_proxy": args.trust_proxy,
+            "verbose_logs": args.verbose_logs,
+        },
+    )
     srv = ThreadingHTTPServer((args.host, args.port), handler_cls)
     print(f"Feed Local Server listening on http://{args.host}:{args.port}/", flush=True)
     try:

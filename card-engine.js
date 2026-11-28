@@ -813,7 +813,10 @@
         const mt = d.mediatype || mediatype || "texts";
         const rawDesc = Array.isArray(d.description) ? d.description.join(" ") : d.description || "";
         const desc = stripHtml(rawDesc).slice(0, 420) || `Direkt aus dem Internet Archive (${year}) geerntet — frei zugänglich und ohne Werbe-Wrapper.`;
-        const coverUrl = `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`;
+        const rawCoverUrl = `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`;
+        const coverUrl = (typeof location !== "undefined" && /^https?:/i.test(location.protocol))
+          ? `/api/proxy/image?url=${encodeURIComponent(rawCoverUrl)}`
+          : rawCoverUrl;
         const archiveUrl = `https://archive.org/details/${encodeURIComponent(d.identifier)}`;
         const tags = normalizeArchiveSubjects(d.subject, mt);
         const dl = d.downloads ? `${Number(d.downloads).toLocaleString("de-DE")} Abrufe` : "Freies Archiv";
