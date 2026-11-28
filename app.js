@@ -810,7 +810,14 @@
     archiveDrawerOpen: false,
     collageVisibility: "e2ee", // "local" | "e2ee" | "public"
     collageTray: [], // collected provenance snippets across any Space / floor!
-    pinsBySpace: {}, // spaceId -> [{ uid, baseId, cid, author, cluster, color, title, body, artifact, tags }]
+    pinsBySpace: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_pins_v1") || "null");
+        return raw && typeof raw === "object" ? raw : {};
+      } catch {
+        return {};
+      }
+    })(), // spaceId -> [{ uid, baseId, cid, author, cluster, color, title, body, artifact, tags }]
     placementsBySpace: {}, // spaceId -> { [baseId]: { gx, gy, neighbors: [...] } }
     openedGapsBySpace: {}, // spaceId -> [{ gx, gy }] explicitly freed slots after sliding a card/row away!
     placingCard: null, // { card } when placing a carefully forged card into an exact gap!
@@ -925,8 +932,12 @@
     for (const tg of usedTags) {
       if (state.tagColors[tg]) tagColors[tg] = state.tagColors[tg];
     }
+    const activeRssUrls = (state.rssSubs || [])
+      .filter((s) => s && !s.muted && /^https?:\/\//i.test(String(s.url || "")))
+      .map((s) => s.url)
+      .slice(0, 6);
     const json = JSON.stringify({
-      v: 1,
+      v: 2,
       name: sp.name,
       color: sp.color,
       roomStyle: sp.roomStyle || null,
@@ -937,6 +948,9 @@
       formatFilter: normalizeFormatFilter(sp.formatFilter),
       curators: sp.curators || {},
       sources: sp.sources,
+      liveOnly: !!sp.liveOnly,
+      activeAdapters: (state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) ? state.coreLoop.activeAdapters : []).slice(0, 6),
+      rssUrls: sp.liveOnly ? activeRssUrls : [],
       tagGroups: sp.tagGroups,
       curatedCardIds: Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds.slice(0, 80) : [],
       collectionOnly: !!sp.collectionOnly,
@@ -986,6 +1000,7 @@
             )
           : {},
       sources: Array.isArray(obj.sources) && obj.sources.length ? obj.sources.filter((s) => DATA.pools[s]) : ["fanclub"],
+      liveOnly: !!obj.liveOnly,
       curatedCardIds: Array.isArray(obj.curatedCardIds) ? obj.curatedCardIds.map((x) => String(x)).slice(0, 80) : [],
       collectionOnly: !!obj.collectionOnly,
       pinnedHome: false,
@@ -999,6 +1014,21 @@
           }))
         : [{ name: "Fokus", tags: {} }],
     };
+    if (Array.isArray(obj.activeAdapters) && obj.activeAdapters.length) {
+      const validIds = new Set(CORE_ADAPTER_DEFS.map((d) => d.id));
+      const cleanAdapters = obj.activeAdapters.filter((id) => validIds.has(id));
+      if (cleanAdapters.length) {
+        state.coreLoop.activeAdapters = cleanAdapters;
+        persistCoreLoopState();
+      }
+    }
+    if (Array.isArray(obj.rssUrls) && obj.rssUrls.length && state.localCompanionOnline) {
+      const existingUrls = new Set((state.rssSubs || []).map((s) => s.url));
+      obj.rssUrls
+        .filter((u) => /^https?:\/\//i.test(String(u || "")) && !existingUrls.has(u))
+        .slice(0, 5)
+        .forEach((u) => { fetchAndStoreRssFeed(u, true, 6).catch(() => {}); });
+    }
     if (obj.tagColors && typeof obj.tagColors === "object") {
       for (const [k, v] of Object.entries(obj.tagColors)) {
         if (/^#[0-9a-f]{6}$/i.test(String(v || ""))) {
@@ -1385,6 +1415,12 @@
     } catch {}
   }
 
+  function persistPinsLocal() {
+    try {
+      localStorage.setItem("feed_pins_v1", JSON.stringify(state.pinsBySpace || {}));
+    } catch {}
+  }
+
   const pendingVisualCards = new Set();
   function ensureCardVisualSignal(card, rerenderOnReady = false) {
     if (!card || (card.signals && card.signals.visual) || pendingVisualCards.has(card.id)) return;
@@ -1397,6 +1433,7 @@
       .then((vis) => {
         if (!vis) return;
         card.signals = { ...(card.signals || {}), visual: vis };
+        if (!isBuiltInDemoCard(card)) ENG.saveLocalCard(card).catch(() => {});
         if (rerenderOnReady) {
           renderGrid();
           if (state.sourcesDrawerOpen) renderSourcesDrawer();
@@ -1516,6 +1553,7 @@
           existingIds.add(enriched.id);
           added += 1;
           newCards.push(enriched);
+          ENG.saveLocalCard(enriched).catch(() => {});
         }
       }
       if (sp.collectionOnly && newCards.length) {
@@ -2603,10 +2641,10 @@
           isToothGap: true,
           isClearing: false,
           isDeep: true,
-          cluster: anchor.cluster,
+          cluster: cleanCardSourceName(anchor.cluster || anchor.author || ""),
           baseId: `provgap::${depthZ}::${s.gx},${s.gy}`,
           color: anchor.color,
-          title: `Lücke bei ${anchor.cluster}`,
+          title: `Notiz zu ${cleanCardSourceName(anchor.cluster || anchor.author || "")}`,
           tags: [...(anchor.tags || [])],
           anchorCard: anchor,
           passage: pInfo.passage,
@@ -2933,10 +2971,10 @@
         isToothGap: true,
         isClearing: false,
         isDeep: true,
-        cluster: anchorCardTile.cluster,
+        cluster: cleanCardSourceName(anchorCardTile.cluster || anchorCardTile.author || ""),
         baseId: `deepgap::${depthZ}::${slot.gx},${slot.gy}`,
         color: anchorCardTile.color,
-        title: `Lücke bei ${anchorCardTile.cluster}`,
+        title: `Notiz zu ${cleanCardSourceName(anchorCardTile.cluster || anchorCardTile.author || "")}`,
         tags: [...(anchorCardTile.tags || [])],
         anchorCard: anchorCardTile,
         passage: pInfo.passage,
@@ -6459,6 +6497,7 @@
   }
 
   function renderPinRail() {
+    persistPinsLocal();
     const sp = activeSpace();
     const pins = activePins(sp);
     const has = pins.length > 0;
@@ -7813,7 +7852,7 @@
             <article class="tile is-tooth-gap is-open" style="--card-col:${esc(t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-tooth-key="${esc(t.gapKey)}">
               <div class="tg-composer">
                 <div class="tg-kicker">
-                  <span>Antwort-Platz · zu ${esc(shortLabel(t.anchorCard.author, 16))}</span>
+                  <span>Notiz · zu ${esc(shortLabel(cleanCardSourceName(t.anchorCard.author || t.anchorCard.cluster), 22))}</span>
                   <button type="button" class="ts-del" data-tg-close="1" title="Schließen">×</button>
                 </div>
                 <div class="tg-quote">„${esc(shortLabel(t.passage, 105))}“</div>
@@ -7843,7 +7882,7 @@
           return `
           <article class="tile is-tooth-gap ${t.isParted ? "is-parted" : ""}" style="--card-col:${esc(t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-tooth-key="${esc(t.gapKey)}">
             <div class="tg-kicker">
-              <span>Antwort-Platz · zu ${esc(shortLabel(t.anchorCard.author, 18))}</span>
+              <span>Notiz · zu ${esc(shortLabel(cleanCardSourceName(t.anchorCard.author || t.anchorCard.cluster), 22))}</span>
               <span>Antwort = Post</span>
             </div>
             <div class="tg-quote">„${esc(shortLabel(t.passage, 130))}“</div>
@@ -9864,6 +9903,12 @@
   $("#btn-rd-close").addEventListener("click", () => setDrawerOpen(false));
   $("#btn-share-active")?.addEventListener("click", shareActiveRecipe);
   $("#btn-share-recipe").addEventListener("click", shareActiveRecipe);
+  $("#btn-export-space-bundle")?.addEventListener("click", () => exportSpaceBundleJson(activeSpace()));
+  $("#sp-import-bundle-file")?.addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) importSpaceBundleJson(f);
+    e.target.value = "";
+  });
 
   $("#btn-new-space")?.addEventListener("click", () => {
     const sp = {
@@ -14299,10 +14344,165 @@
     toast(`${count} echte RSS-Karten lokal importiert!`);
   }
 
-  function exportFullBackupJson() {
-    const persistedCards = DATA.cards.filter((c) => !isBuiltInDemoCard(c));
+  async function collectBlobsForExport(cards, docs, maxPerBlobBytes = 6_000_000, maxTotalBytes = 24_000_000) {
+    const cids = new Set();
+    const scanBlocks = (arr) => {
+      for (const b of arr || []) {
+        if (b && b.blobCid) cids.add(b.blobCid);
+        if (b && Array.isArray(b.items)) {
+          for (const im of b.items) if (im && im.blobCid) cids.add(im.blobCid);
+        }
+      }
+    };
+    for (const c of cards || []) {
+      scanBlocks(c.blocks);
+      if (c.cardStyle && c.cardStyle.bgImageBlobCid) cids.add(c.cardStyle.bgImageBlobCid);
+    }
+    for (const d of docs || []) {
+      scanBlocks(d.bricks);
+      if (d.style && d.style.bgImageBlobCid) cids.add(d.style.bgImageBlobCid);
+    }
+    const blobs = {};
+    let totalBytes = 0;
+    for (const cid of cids) {
+      try {
+        const dataUrl = await ENG.blobCidToDataUrl(cid);
+        if (!dataUrl || dataUrl.length > maxPerBlobBytes * 1.4) continue;
+        if (totalBytes + dataUrl.length > maxTotalBytes * 1.4) break;
+        blobs[cid] = dataUrl;
+        totalBytes += dataUrl.length;
+      } catch {}
+    }
+    return blobs;
+  }
+
+  async function restoreBlobsFromImport(blobsObj) {
+    if (!blobsObj || typeof blobsObj !== "object") return 0;
+    let restored = 0;
+    for (const [cid, dataUrl] of Object.entries(blobsObj)) {
+      if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:")) continue;
+      try {
+        const res = await fetch(dataUrl);
+        const blob = await res.blob();
+        const url = await ENG.putBlob(cid, blob, { type: blob.type });
+        state.blobUrls[cid] = url;
+        restored += 1;
+      } catch {}
+    }
+    return restored;
+  }
+
+  function isCardShareablePublicly(card) {
+    if (!card || isBuiltInDemoCard(card)) return false;
+    // Public web/RSS/adapter/archive cards are always shareable references; user-authored cards ONLY if visibility === "public"!
+    if (card.isUserLocal || card.isForgeDoc) {
+      if (card.visibility !== "public") return false;
+      const guard = ENG.checkPublicAllowed(card.provenance, DATA.cards);
+      return !!(guard && guard.allowed);
+    }
+    return card.visibility !== "e2ee";
+  }
+
+  function sanitizeCardForPublicShare(card) {
+    const clone = JSON.parse(JSON.stringify(card));
+    if (clone.stripStyleForPublic) {
+      clone.cardStyle = null;
+      clone.publicCardStyle = null;
+    }
+    delete clone._eval;
+    delete clone._sm;
+    delete clone._pinnedTop;
+    return clone;
+  }
+
+  async function exportSpaceBundleJson(sp = activeSpace()) {
+    const pins = activePins(sp);
+    const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
+    const pinSet = new Set(pins.map((p) => p.baseId));
+    const spaceCandidates = DATA.cards.filter((c) => {
+      if (isBuiltInDemoCard(c)) return false;
+      return curatedSet.has(c.id) || pinSet.has(c.id) || c.dugForSpaceId === sp.id || (sp.liveOnly && (c.isRssItem || c.isWebDistilled || c.isLiveAdapter));
+    });
+    const shareableCards = [];
+    let skippedPrivate = 0;
+    for (const c of spaceCandidates) {
+      if (isCardShareablePublicly(c)) shareableCards.push(sanitizeCardForPublicShare(c));
+      else skippedPrivate += 1;
+    }
+    const blobs = await collectBlobsForExport(shareableCards, [], 4_000_000, 14_000_000);
+    const activeRssUrls = (state.rssSubs || [])
+      .filter((s) => s && !s.muted && /^https?:\/\//i.test(String(s.url || "")))
+      .map((s) => s.url)
+      .slice(0, 8);
     const payload = {
-      schema: "feed-local-backup-v1",
+      schema: "feed-space-bundle-v1",
+      exportedAt: new Date().toISOString(),
+      recipe: decodeRecipe(encodeRecipe(sp)),
+      activeAdapters: (state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) ? state.coreLoop.activeAdapters : []),
+      rssUrls: sp.liveOnly ? activeRssUrls : [],
+      pinnedCardIds: pins.filter((p) => shareableCards.some((c) => c.id === p.baseId)).map((p) => p.baseId),
+      cards: shareableCards,
+      blobs,
+    };
+    const slug = String(sp.name || "raum").toLowerCase().replace(/[^a-z0-9äöüß]+/g, "-").replace(/^-|-$/g, "") || "raum";
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${slug}.feed-space.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    const privNote = skippedPrivate ? ` · ${skippedPrivate} private lokal behalten` : "";
+    toast(`Raum-Paket „${sp.name}“ exportiert (${shareableCards.length} Karten${privNote})`);
+  }
+
+  async function importSpaceBundleJson(file) {
+    try {
+      const txt = await file.text();
+      const obj = JSON.parse(txt);
+      if (!obj || typeof obj !== "object") throw new Error("Ungültige Datei");
+      if (obj.schema === "feed-local-backup-v1" || obj.schema === "feed-local-backup-v2") {
+        await importFullBackupJson(file);
+        return;
+      }
+      if (obj.schema !== "feed-space-bundle-v1" || !obj.recipe) {
+        throw new Error("Kein gültiges Feed Raum-Paket (.feed-space.json)");
+      }
+      await restoreBlobsFromImport(obj.blobs);
+      const sp = importRecipeObject(obj.recipe, " (Import)");
+      const addedIds = [];
+      for (const rawCard of obj.cards || []) {
+        if (!rawCard || !rawCard.id) continue;
+        const card = { ...rawCard, dugForSpaceId: sp.id };
+        await upsertPersistedCard(card, false);
+        addedIds.push(card.id);
+      }
+      if (addedIds.length) {
+        sp.curatedCardIds = Array.from(new Set([...addedIds, ...(sp.curatedCardIds || [])]));
+        persistSpacesLocal();
+      }
+      if (Array.isArray(obj.activeAdapters) && obj.activeAdapters.length) {
+        state.coreLoop.activeAdapters = obj.activeAdapters.filter((id) => CORE_ADAPTER_DEFS.some((d) => d.id === id));
+        persistCoreLoopState();
+      }
+      selectSpaceById(sp.id);
+      setSpacesDrawerOpen(false);
+      toast(`Raum „${sp.name}“ importiert (${addedIds.length} Karten)!`);
+    } catch (err) {
+      toast(`Raum-Import fehlgeschlagen: ${err.message || err}`);
+    }
+  }
+
+  async function exportFullBackupJson() {
+    const persistedCards = DATA.cards.filter((c) => !isBuiltInDemoCard(c));
+    const blobs = await collectBlobsForExport(persistedCards, state.forgeDocs || []);
+    // NEVER leak user API keys (discogs/freesound) into backup JSON!
+    const safeCoreLoop = {
+      activeAdapters: state.coreLoop?.activeAdapters || ["deezer", "archive_audio"],
+      dismissedBySpace: state.coreLoop?.dismissedBySpace || {},
+      negSignalsBySpace: state.coreLoop?.negSignalsBySpace || {},
+    };
+    const payload = {
+      schema: "feed-local-backup-v2",
       exportedAt: new Date().toISOString(),
       spaces: state.spaces,
       rssSubs: state.rssSubs,
@@ -14313,8 +14513,12 @@
       recipeSnapshots: state.recipeSnapshots,
       feedPresets: state.feedPresets,
       savedStyles: state.savedStyles,
+      pinsBySpace: state.pinsBySpace,
+      placementsBySpace: state.placementsBySpace,
+      coreLoop: safeCoreLoop,
       forgeDocs: state.forgeDocs,
       cards: persistedCards,
+      blobs,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
@@ -14322,15 +14526,21 @@
     a.download = `feed-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    toast(`Backup exportiert (${persistedCards.length} eigene/RSS-Karten, ${state.rssSubs.length} Feeds)!`);
+    const blobCnt = Object.keys(blobs).length;
+    toast(`Komplett-Backup exportiert (${persistedCards.length} Karten, ${state.rssSubs.length} Feeds${blobCnt ? `, ${blobCnt} Medien` : ""})!`);
   }
 
   async function importFullBackupJson(file) {
     try {
       const txt = await file.text();
       const obj = JSON.parse(txt);
-      if (!obj || obj.schema !== "feed-local-backup-v1") {
+      if (!obj || !["feed-local-backup-v1", "feed-local-backup-v2"].includes(obj.schema)) {
         throw new Error("Unbekanntes Backup-Format");
+      }
+      const blobCnt = await restoreBlobsFromImport(obj.blobs);
+      if (Array.isArray(obj.spaces) && obj.spaces.length) {
+        state.spaces = obj.spaces;
+        persistSpacesLocal();
       }
       if (Array.isArray(obj.rssSubs)) {
         state.rssSubs = obj.rssSubs;
@@ -14352,12 +14562,39 @@
         state.linkRepairsByCard = { ...state.linkRepairsByCard, ...obj.linkRepairsByCard };
         persistLinkRepairs();
       }
+      if (obj.pinsBySpace && typeof obj.pinsBySpace === "object") {
+        state.pinsBySpace = { ...state.pinsBySpace, ...obj.pinsBySpace };
+        persistPinsLocal();
+      }
+      if (obj.placementsBySpace && typeof obj.placementsBySpace === "object") {
+        for (const [spId, pos] of Object.entries(obj.placementsBySpace)) {
+          state.placementsBySpace[spId] = pos;
+          ENG.saveSpacePlacements(spId, pos).catch(() => {});
+        }
+      }
+      if (obj.coreLoop && typeof obj.coreLoop === "object") {
+        state.coreLoop = {
+          activeAdapters: Array.isArray(obj.coreLoop.activeAdapters) && obj.coreLoop.activeAdapters.length
+            ? obj.coreLoop.activeAdapters
+            : state.coreLoop.activeAdapters,
+          keys: state.coreLoop.keys || { discogs: "", freesound: "" },
+          dismissedBySpace: { ...(state.coreLoop.dismissedBySpace || {}), ...(obj.coreLoop.dismissedBySpace || {}) },
+          negSignalsBySpace: { ...(state.coreLoop.negSignalsBySpace || {}), ...(obj.coreLoop.negSignalsBySpace || {}) },
+        };
+        persistCoreLoopState();
+      }
+      if (Array.isArray(obj.forgeDocs) && obj.forgeDocs.length) {
+        state.forgeDocs = obj.forgeDocs;
+        for (const d of obj.forgeDocs) await ENG.saveForgeDoc(d);
+      }
       if (Array.isArray(obj.cards)) {
         for (const c of obj.cards) await upsertPersistedCard(c, false);
       }
+      renderSpacePills();
+      renderPinRail();
       renderSourcesDrawer();
       renderGrid();
-      toast(`Backup wiederhergestellt (${(obj.cards || []).length} Karten, ${(obj.rssSubs || []).length} Feeds)!`);
+      toast(`Backup wiederhergestellt (${(obj.cards || []).length} Karten, ${(obj.rssSubs || []).length} Feeds${blobCnt ? `, ${blobCnt} Medien` : ""})!`);
     } catch (err) {
       toast(`Backup-Import fehlgeschlagen: ${err.message || err}`);
     }
@@ -14770,6 +15007,17 @@
     if (tagsInp && document.activeElement !== tagsInp) {
       tagsInp.value = (doc.tags || []).map((t) => `#${String(t).replace(/^#/, "")}`).join(", ");
     }
+    const existingLink = (doc.outgoingLinks && doc.outgoingLinks[0] && doc.outgoingLinks[0].url) || "";
+    const linkRow = $("#fe-link-row");
+    if (linkRow) linkRow.classList.toggle("hidden", !(state.focusLinkOpen || existingLink));
+    const linkInp = $("#fe-link-url");
+    if (linkInp && document.activeElement !== linkInp) linkInp.value = existingLink;
+    const visBtn = $("#btn-fe-vis");
+    if (visBtn) {
+      const isPub = doc.visibility === "public";
+      visBtn.textContent = isPub ? "Teilbar" : "Privat";
+      visBtn.classList.toggle("is-public", isPub);
+    }
 
     const snippets = (doc.bricks || [])
       .map((b, idx) => ({ b, idx }))
@@ -14896,6 +15144,23 @@
         .filter((s) => s.length >= 2 && s.length <= 24);
       doc.tags = Array.from(new Set(rawTags)).slice(0, 8);
     }
+    if ($("#fe-link-url")) {
+      const rawUrl = $("#fe-link-url").value.trim();
+      if (rawUrl) {
+        const full = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+        let host = full;
+        try { host = new URL(full).hostname.replace(/^www\./, ""); } catch {}
+        doc.outgoingLinks = [{
+          id: `lnk-${makeCid(full).split(":")[1]}`,
+          label: host,
+          url: full,
+          status: "ok",
+          archiveFallback: `https://web.archive.org/web/*/${full}`,
+        }];
+      } else {
+        doc.outgoingLinks = [];
+      }
+    }
     const firstProse = String(tb.text || "").trim().split(/\n+/)[0] || "";
     const firstQuote = ((doc.bricks || []).find((b) => b && b.type === "quote") || {}).text || "";
     doc.subtitle = (firstProse || (firstQuote ? `„${firstQuote}“` : "") || doc.title || "Eigene Karte").slice(0, 220);
@@ -14943,6 +15208,18 @@
     state.focusPickerOpen = !state.focusPickerOpen;
     renderFocusEditor();
     if (state.focusPickerOpen) $("#fe-picker-inp")?.focus();
+  });
+  $("#btn-fe-toggle-link")?.addEventListener("click", () => {
+    state.focusLinkOpen = !state.focusLinkOpen;
+    renderFocusEditor();
+    if (state.focusLinkOpen) $("#fe-link-url")?.focus();
+  });
+  $("#fe-link-url")?.addEventListener("input", () => syncFocusFieldsToDoc());
+  $("#btn-fe-vis")?.addEventListener("click", () => {
+    const doc = ensureWorkingForgeDraft();
+    doc.visibility = doc.visibility === "public" ? "local" : "public";
+    persistActiveForgeDoc();
+    renderFocusEditor();
   });
   $("#fe-add-audio-inp")?.addEventListener("change", async (e) => {
     const file = e.target.files && e.target.files[0];
@@ -15197,6 +15474,10 @@
         if (sp.roomStyle && sp.roomStyle.bgImageBlobCid) await hydrateBlobCid(sp.roomStyle.bgImageBlobCid);
       }
       for (const c of savedCards || []) {
+        if (c.isRssItem) {
+          if (c.cluster) c.cluster = cleanCardSourceName(c.cluster);
+          if (c.author) c.author = cleanCardSourceName(c.author);
+        }
         const idx = DATA.cards.findIndex((x) => x.id === c.id);
         if (idx >= 0) DATA.cards[idx] = c;
         else DATA.cards.unshift(c);

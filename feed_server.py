@@ -158,6 +158,15 @@ def clean_ws(text: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(text or "")).strip()
 
 
+def clean_source_title(raw: str, fallback: str = "") -> str:
+    """Normalize verbose RSS/Atom channel titles like 'tagesschau.de - Die Nachrichten der ARD' -> 'tagesschau.de'."""
+    s = clean_ws(raw)
+    if s:
+        s = re.sub(r"\s*[-–—|·]\s*(Die Nachrichten der ARD|Nachrichten|News|Home|Startseite|RSS|Atom|Feed|Official).*$", "", s, flags=re.I).strip()
+        s = re.sub(r"^https?://(www\.)?", "", s, flags=re.I).rstrip("/")
+    return (s or clean_ws(fallback) or "Quelle")[:36]
+
+
 def strip_html_tags(raw: str) -> str:
     if not raw:
         return ""
@@ -488,7 +497,7 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
 
     if rtag == "rss" or rtag == "rdf":
         channel = next((ch for ch in root if _strip_ns(ch.tag) == "channel"), root)
-        feed_title = clean_ws(_child_text(channel, "title") or domain)[:46]
+        feed_title = clean_source_title(_child_text(channel, "title"), domain)
         items = [ch for ch in channel if _strip_ns(ch.tag) == "item"]
         if not items and rtag == "rdf":
             items = [ch for ch in root if _strip_ns(ch.tag) == "item"]
@@ -497,7 +506,7 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
             link = clean_ws(_child_text(it, "link") or feed_url)
             desc_raw = _child_text(it, "encoded", "description", "summary")
             desc_plain = strip_html_tags(desc_raw)
-            author = clean_ws(_child_text(it, "creator", "author") or feed_title)[:38]
+            author = clean_source_title(_child_text(it, "creator", "author"), feed_title)
             pub = _child_text(it, "pubdate", "date", "updated")
             mins = _parse_minutes_ago(pub)
             cats = [clean_ws("".join(ch.itertext())).lower() for ch in it if _strip_ns(ch.tag) == "category"]
@@ -571,7 +580,7 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 "depthFloors": {},
             })
     elif rtag == "feed":
-        feed_title = clean_ws(_child_text(root, "title") or domain)[:46]
+        feed_title = clean_source_title(_child_text(root, "title"), domain)
         entries = [ch for ch in root if _strip_ns(ch.tag) == "entry"]
         for en in entries[:max_items]:
             title = clean_ws(_child_text(en, "title") or "Ohne Titel")[:140]
@@ -734,6 +743,8 @@ def _adapter_deezer(query: str, limit: int, keys: dict, *, allow_local_test: boo
         if preview:
             blocks.append({
                 "type": "audio",
+                "adapterId": "deezer",
+                "trackId": tid,
                 "label": f"{artist} — {title}",
                 "audioUrl": proxy_audio_url(preview),
                 "durationSec": 30,
@@ -1118,6 +1129,22 @@ def _adapter_arxiv(query: str, limit: int, keys: dict, *, allow_local_test: bool
     return cards
 
 
+def refresh_adapter_audio_url(adapter: str, track_id: str, *, allow_local_test: bool = False) -> dict:
+    """Self-healing audio URL resolver for expiring signed preview URLs (e.g. Deezer 30s previews)."""
+    aid = (adapter or "").strip().lower()
+    tid = re.sub(r"[^a-zA-Z0-9_-]+", "", (track_id or "").strip())
+    if not tid:
+        raise ValueError("Track-ID fehlt")
+    if aid == "deezer":
+        raw, ctype, _ = fetch_url_bytes(f"https://api.deezer.com/track/{tid}", allow_local_test=allow_local_test)
+        payload = json.loads(decode_bytes(raw, ctype))
+        prev = str(payload.get("preview") or "").strip()
+        if not prev:
+            raise ValueError("Keine frische Hörprobe für diesen Track verfügbar")
+        return {"ok": True, "adapter": "deezer", "trackId": tid, "audioUrl": proxy_audio_url(prev), "durationSec": 30}
+    raise ValueError(f"Audio-Refresh für Adapter '{aid}' nicht unterstützt")
+
+
 ADAPTER_HANDLERS = {
     "deezer": _adapter_deezer,
     "archive_audio": _adapter_archive_audio,
@@ -1198,6 +1225,18 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/adapters":
             self._send_json({"ok": True, "adapters": ADAPTER_CATALOG})
+            return
+        if parsed.path == "/api/adapters/audio-refresh":
+            qs = urllib.parse.parse_qs(parsed.query)
+            aid = (qs.get("adapter") or [""])[0].strip()
+            tid = (qs.get("id") or [""])[0].strip()
+            try:
+                res = refresh_adapter_audio_url(aid, tid, allow_local_test=self.allow_local_test)
+                self._send_json(res)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"Audio-Refresh fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
             return
         if parsed.path == "/api/proxy/image":
             qs = urllib.parse.parse_qs(parsed.query)

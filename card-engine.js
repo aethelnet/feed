@@ -1500,21 +1500,40 @@
       const el = new Audio(streamUrl);
       if (streamUrl.startsWith("/") || streamUrl.startsWith("blob:")) el.crossOrigin = "anonymous";
       el.currentTime = startSec;
+      let retriedRefresh = false;
+      const trySelfHealAudio = async () => {
+        if (retriedRefresh) { stopAudio(true); return; }
+        retriedRefresh = true;
+        // 1. Self-heal expired signed adapter preview URLs (e.g. Deezer 30s previews after reload/hours)
+        if (block.adapterId === "deezer" && block.trackId) {
+          try {
+            const r = await fetch(`/api/adapters/audio-refresh?adapter=deezer&id=${encodeURIComponent(block.trackId)}`);
+            const j = await r.json();
+            if (r.ok && j && j.ok && j.audioUrl) {
+              block.audioUrl = j.audioUrl;
+              el.src = j.audioUrl;
+              el.currentTime = startSec;
+              el.play().catch(() => stopAudio(true));
+              return;
+            }
+          } catch {}
+        }
+        // 2. Fallback through local companion audio proxy if direct CORS/hotlink blocked
+        if (/^https?:\/\//i.test(streamUrl) && !streamUrl.includes("/api/proxy/audio")) {
+          el.src = `/api/proxy/audio?url=${encodeURIComponent(streamUrl)}`;
+          el.currentTime = startSec;
+          el.play().catch(() => stopAudio(true));
+          return;
+        }
+        stopAudio(true);
+      };
       const onTime = () => {
         if (el.currentTime >= endSec) stopAudio(true);
       };
       el.addEventListener("timeupdate", onTime);
       el.addEventListener("ended", () => stopAudio(true));
-      el.play().catch(() => {
-        // Fallback through local companion audio proxy if direct CORS/hotlink blocked
-        if (/^https?:\/\//i.test(streamUrl) && !streamUrl.includes("/api/proxy/audio")) {
-          el.src = `/api/proxy/audio?url=${encodeURIComponent(streamUrl)}`;
-          el.currentTime = startSec;
-          el.play().catch(() => stopAudio(true));
-        } else {
-          stopAudio(true);
-        }
-      });
+      el.addEventListener("error", () => { trySelfHealAudio(); });
+      el.play().catch(() => { trySelfHealAudio(); });
       activeAudio = {
         key,
         getProgress() {

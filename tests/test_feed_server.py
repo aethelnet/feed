@@ -3,9 +3,11 @@ import unittest
 from unittest.mock import patch
 from feed_server import (
     ADAPTER_CATALOG,
+    clean_source_title,
     distill_html_to_card,
     parse_rss_or_atom,
     query_source_adapters,
+    refresh_adapter_audio_url,
     validate_public_http_url,
 )
 
@@ -181,6 +183,20 @@ class TestFeedServer(unittest.TestCase):
         dg_rep = next(r for r in res["reports"] if r["adapter"] == "discogs")
         self.assertFalse(dg_rep["ok"])
         self.assertIn("Token", dg_rep["error"])
+
+    def test_source_title_normalization_and_self_healing_audio_refresh(self):
+        self.assertEqual(clean_source_title("tagesschau.de - Die Nachrichten der ARD", "tagesschau.de"), "tagesschau.de")
+        self.assertEqual(clean_source_title("Lobste.rs | RSS Feed", "lobste.rs"), "Lobste.rs")
+
+        fake_track = json.dumps({
+            "id": 991,
+            "preview": "https://cdns-preview.dzcdn.net/stream/fresh-991.mp3?hdnea=exp=999999",
+        }).encode("utf-8")
+        with patch("feed_server.fetch_url_bytes", return_value=(fake_track, "application/json", "https://api.deezer.com/track/991")):
+            ref = refresh_adapter_audio_url("deezer", "991")
+        self.assertTrue(ref["ok"])
+        self.assertIn("/api/proxy/audio?url=", ref["audioUrl"])
+        self.assertIn("fresh-991.mp3", ref["audioUrl"])
 
 
 if __name__ == "__main__":

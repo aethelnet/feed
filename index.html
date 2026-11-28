@@ -296,6 +296,7 @@
           <option value="feed">Live-Feed</option>
         </select>
         <button type="submit" class="btn primary sm">+ Anlegen</button>
+        <label class="btn ghost sm" style="cursor:pointer;" title="Geteiltes Raum-Paket (.feed-space.json) importieren">Paket ↑<input type="file" accept="application/json,.json" id="sp-import-bundle-file" style="display:none;" /></label>
       </form>
     </div>
     <div class="rd-section" style="border-bottom:none;">
@@ -313,8 +314,9 @@
         <input type="text" id="rd-name" class="rd-name-input" placeholder="Feed-Name…" />
       </div>
       <div style="display:flex;gap:5px;align-items:center;">
-        <button type="button" class="btn sm" id="btn-rd-open-sources" title="Echte RSS-Feeds, Web-Links &amp; Backup">Quellen</button>
-        <button type="button" class="btn primary sm" id="btn-share-recipe">Teilen</button>
+        <button type="button" class="btn sm" id="btn-rd-open-sources" title="Echte RSS-Feeds, Web-Links, Adapter &amp; Backup">Quellen</button>
+        <button type="button" class="btn sm" id="btn-export-space-bundle" title="Diesen Raum inkl. öffentlicher Karten, Rezept &amp; Adapter als teilbares Paket (.feed-space.json) exportieren — private Karten &amp; API-Keys bleiben immer lokal">Paket ↓</button>
+        <button type="button" class="btn primary sm" id="btn-share-recipe" title="Kompakten Rezept-Link (#recipe=…) kopieren">Teilen</button>
         <button type="button" class="btn ghost icon" id="btn-rd-close">✕</button>
       </div>
     </div>
@@ -732,8 +734,12 @@
               <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
                 <label class="cf-link" style="cursor:pointer;" title="Eigene Aufnahme / Audio-Datei lokal einbetten &amp; analysieren (BPM, Wärme, Energie)">+ Audio<input type="file" accept="audio/*" id="fe-add-audio-inp" style="display:none;" /></label>
                 <label class="cf-link" style="cursor:pointer;" title="Eigenes Bild lokal einbetten &amp; Farbstimmung analysieren">+ Bild<input type="file" accept="image/*" id="fe-add-image-inp" style="display:none;" /></label>
+                <button type="button" class="cf-link" id="btn-fe-toggle-link" title="Optionalen Web-Link / Quelle an diese Karte hängen">+ Link</button>
                 <button type="button" class="cf-link" id="btn-fe-pick-card">+ Karte einbetten</button>
               </div>
+            </div>
+            <div id="fe-link-row" class="fe-link-row hidden">
+              <input type="url" id="fe-link-url" class="cm-input" placeholder="https://… (optionaler Quellen-Link)" autocomplete="off" />
             </div>
             <div id="fe-card-picker" class="fe-card-picker hidden">
               <input type="search" id="fe-picker-inp" class="cm-input" placeholder="Artikel oder Karte zum Einbetten filtern…" autocomplete="off" />
@@ -744,7 +750,10 @@
 
           <div class="fe-foot">
             <input type="text" id="fe-tags" class="fe-tags-inp" placeholder="#tags (optional, kommagetrennt)…" autocomplete="off" />
-            <span class="mono sm muted fe-draft-hint">Schließen behält Entwurf zum Weitersammeln</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+              <button type="button" class="fe-vis-pill" id="btn-fe-vis" title="Sichtbarkeit: Privat (bleibt lokal) oder Teilbar (darf in Raum-Pakete exportiert werden)">Privat</button>
+              <span class="mono sm muted fe-draft-hint">Entwurf bleibt lokal</span>
+            </div>
           </div>
         </div>
       </div>

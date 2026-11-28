@@ -5082,6 +5082,29 @@ body.has-pins .zoom-portal-hud {
   font-family: var(--mono);
   font-size: 11px;
 }
+.fe-link-row {
+  margin-bottom: 8px;
+}
+.fe-vis-pill {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+.fe-vis-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.fe-vis-pill.is-public {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
 .cm-signal-bar {
   display: flex;
   flex-wrap: wrap;
