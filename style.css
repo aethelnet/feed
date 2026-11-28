@@ -8754,6 +8754,92 @@ body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded):hover .t
   opacity: 0.72;
 }
 body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-body,
-body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-vhead {
+body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-vhead,
+body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-body,
+body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-vhead {
   display: none !important;
+}
+
+/* ==================== V27: MUSEUMS-HÄNGUNG PER-CARD RATIOS + LEPORELLO ACCORDION-FOLD DILATION ZOOM ==================== */
+/* Proportion-aware internal framing on Museums-Hängung ("Echt") cards */
+.tile.ar-16x9:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 98px;
+}
+.tile.ar-16x9:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  padding: 8px 12px 9px;
+  gap: 3px;
+}
+.tile.ar-16x9:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  font-size: 13px;
+  -webkit-line-clamp: 2;
+}
+.tile.ar-16x9:not(.is-bsp-tile):not(.is-unfolded) .t-body {
+  display: none;
+}
+.tile.ar-4x3:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 112px;
+}
+.tile.ar-4x3:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  padding: 9px 12px 10px;
+  gap: 4px;
+}
+.tile.ar-4x3:not(.is-bsp-tile):not(.is-unfolded) .t-body {
+  -webkit-line-clamp: 2;
+}
+.tile.ar-9x16:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 164px;
+}
+.tile.ar-9x16:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  padding: 9px 10px 10px;
+  gap: 4px;
+}
+.tile.ar-9x16:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  font-size: 13px;
+  line-height: 1.24;
+  -webkit-line-clamp: 3;
+}
+.tile.ar-9x16:not(.is-bsp-tile):not(.is-unfolded) .t-body {
+  font-size: 11.5px;
+  -webkit-line-clamp: 2;
+}
+.tile.ar-3x4:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 146px;
+}
+.tile.ar-3x4:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  padding: 10px 12px 11px;
+  gap: 5px;
+}
+
+/* Flat Paper Leporello Accordion-Fold Unfolding Animation (100% Vanilla Paper Physics — Zero 3D Cheese!) */
+@keyframes leporelloInX {
+  0% { opacity: 0; transform: translate(-50%, -50%) scaleX(0.08); }
+  100% { opacity: 1; transform: translate(-50%, -50%) scaleX(1); }
+}
+@keyframes leporelloInY {
+  0% { opacity: 0; transform: translate(-50%, -50%) scaleY(0.08); }
+  100% { opacity: 1; transform: translate(-50%, -50%) scaleY(1); }
+}
+@keyframes leporelloInXY {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.84); }
+  100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+.tile.is-interstitial {
+  border-style: dashed;
+  border-color: var(--border-strong);
+}
+.tile.is-interstitial:hover {
+  border-style: solid;
+  border-color: var(--text);
+}
+.tile.is-interstitial.is-fold-x.is-leporello-in {
+  animation: leporelloInX 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.tile.is-interstitial.is-fold-y.is-leporello-in {
+  animation: leporelloInY 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.tile.is-interstitial.is-fold-xy.is-leporello-in {
+  animation: leporelloInXY 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+#hud-horizon-badge {
+  cursor: pointer;
 }

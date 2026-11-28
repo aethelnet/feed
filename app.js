@@ -42,7 +42,15 @@
     return `blake3:${h1.toString(16).padStart(8, "0").slice(0, 4)}${h2.toString(16).padStart(8, "0").slice(0, 4)}`;
   }
 
+  const CARD_ASPECTS = {
+    "9:16": { dw: 182, dh: 308, mw: 164, mh: 272 },
+    "3:4": { dw: 232, dh: 308, mw: 204, mh: 272 },
+    "1:1": { dw: 308, dh: 308, mw: 272, mh: 272 },
+    "4:3": { dw: 308, dh: 232, mw: 272, mh: 204 },
+    "16:9": { dw: 308, dh: 182, mw: 272, mh: 164 },
+  };
   const TABLE_MODULES = {
+    auto: { dw: 308, dh: 308, mw: 272, mh: 272 },
     "1:1": { dw: 308, dh: 308, mw: 272, mh: 272 },
     "4:3": { dw: 336, dh: 252, mw: 288, mh: 216 },
     "3:4": { dw: 264, dh: 352, mw: 234, mh: 312 },
@@ -84,10 +92,23 @@
     const gap = modOverride ? 16 : _tableGap;
     return gap === 0 ? th - 1 : th + gap;
   };
+  function cardNativeAspect(card) {
+    if (!card) return "1:1";
+    if (card.aspectRatio && CARD_ASPECTS[card.aspectRatio]) return card.aspectRatio;
+    const tags = (card.tags || []).map((t) => String(t).toLowerCase());
+    if (card.format === "video" || tags.some((t) => ["reel", "reels", "clip", "choreo", "short", "vertical"].includes(t))) return "9:16";
+    if (tags.some((t) => ["anime", "cinema", "film", "trailer", "widescreen", "stage", "live-vocals"].includes(t))) return "16:9";
+    if (card.isArchiveHarvest || card.format === "paper" || tags.some((t) => ["buch", "book", "magazin", "archiv", "poster", "fotografie"].includes(t))) return "3:4";
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    const hasImg = card.format === "image" || blocks.some((b) => b.type === "image" || b.type === "linked-photo");
+    if (hasImg && (card.isRssItem || card.isWebDistilled)) return "4:3";
+    return "1:1";
+  }
   function applyTableGeometry() {
     document.documentElement.style.setProperty("--tile-w", `${tileW()}px`);
     document.documentElement.style.setProperty("--tile-h", `${tileH()}px`);
     document.body.classList.toggle("table-contact-sheet", _tableGap === 0);
+    document.body.classList.toggle("table-mod-auto", _tableMod === "auto");
   }
   function setTableModule(mod) {
     if (!TABLE_MODULES[mod]) return;
@@ -113,6 +134,11 @@
   function tilePixelDims(t, modOverride = null) {
     const sx = Math.max(1, Number((t && t.spanX) || 1));
     const sy = Math.max(1, Number((t && t.spanY) || 1));
+    const ar = t && (t.aspectRatio || (t.layout && t.layout.aspectRatio));
+    if (sx === 1 && sy === 1 && ar && CARD_ASPECTS[ar]) {
+      const a = CARD_ASPECTS[ar];
+      return { w: isMobile() ? a.mw : a.dw, h: isMobile() ? a.mh : a.dh };
+    }
     return {
       w: tileW(modOverride) + (sx - 1) * cellW(modOverride),
       h: tileH(modOverride) + (sy - 1) * cellH(modOverride),
@@ -952,7 +978,10 @@
     },
     tagColors: { ...(DATA.defaultTagColors || {}) },
     activeSpaceId: "live-netz",
-    floorZ: 0, // +1 = Weitwinkel, 0 = Kompass-Lichtung, -1, -2, -3, ... unlimited dive stack!
+    floorZ: 0, // +1 = Weitwinkel, 0 = Tisch, -1..-N = deep dive
+    dilationLevel: 0, // 0 = 1× normal, 1 = 2× Leporello unfolded, 2 = 4× deeply unfolded between fixed anchors
+    dilationFocus: { gx: 0, gy: 0 }, // Level-0 grid focal point where user zoomed in
+    pinAlgoModeBySpace: {}, // per-space pin steering: "anchor" (0 algo bias) | "soft" (gentle) | "strong" (live gravity)
     diveStack: [], // [{ anchorTile, parentCamX, parentCamY, returnFloorZ }]
     originReturn: null, // { spaceId, spaceName, topicCard } when Spatial Surfacing lands you in a new Space/region!
     lastExitBaseId: null, // highlights the exact tile you just surfaced out of!
@@ -2353,8 +2382,9 @@
 
     let ordered = [];
     const proxWeight = clamp((88 - radPct) / 68, 0, 1);
-    if (pins.length > 0) {
-      // Live Pin Gravity: Feed always rebuilds directly around what's pinned + proximity pull
+    const pinAlgo = activePinAlgoMode(sp);
+    if (pins.length > 0 && pinAlgo === "strong") {
+      // Live Pin Gravity ("Stark"): Feed rebuilds directly around pinned anchors + proximity pull
       ordered = [...poolCards].sort((a, b) => {
         const dp = (b._eval.directPin ? 1 : 0) - (a._eval.directPin ? 1 : 0);
         if (dp !== 0) return dp;
@@ -2368,9 +2398,11 @@
       });
     } else if (proxWeight >= 0.22) {
       // Dynamic Proximity Re-Sorting: pulls Du -> Freunde -> Bekannte & heavily interacted nodes straight into inner rings!
-      const rankKey = (c) => c._dist * proxWeight - c._eval.score * 5.5 * (1 - proxWeight * 0.72) - c._aff * 3.2 * proxWeight;
+      const pinNudge = (c) => (pinAlgo === "soft" ? Number(c._eval.ramMatchCount || 0) * 1.6 : 0);
+      const rankKey = (c) => c._dist * proxWeight - (c._eval.score * 5.5 + pinNudge(c)) * (1 - proxWeight * 0.72) - c._aff * 3.2 * proxWeight;
       ordered = [...poolCards].sort((a, b) => rankKey(a) - rankKey(b));
     } else {
+      const pinNudge = (c) => (pinAlgo === "soft" ? Number(c._eval.ramMatchCount || 0) * 0.45 : 0);
       const clusterMap = new Map();
       for (const c of poolCards) {
         const key = c.cluster || c.pool;
@@ -2379,8 +2411,8 @@
       }
       const orderedClusters = Array.from(clusterMap.entries())
         .map(([name, list]) => {
-          list.sort((a, b) => (b._eval.score + b._aff * 0.35) - (a._eval.score + a._aff * 0.35));
-          return { name, list, topScore: list[0]._eval.score + list[0]._aff * 0.35 };
+          list.sort((a, b) => (b._eval.score + b._aff * 0.35 + pinNudge(b)) - (a._eval.score + a._aff * 0.35 + pinNudge(a)));
+          return { name, list, topScore: list[0]._eval.score + list[0]._aff * 0.35 + pinNudge(list[0]) };
         })
         .sort((a, b) => b.topScore - a.topScore);
 
@@ -2503,6 +2535,7 @@
         body: base.body,
         artifact: base.artifact,
         format: base.format || null,
+        aspectRatio: base.aspectRatio || (base.layout && base.layout.aspectRatio) || null,
         blocks: base.blocks || null,
         layout: base.layout || null,
         isUserLocal: !!base.isUserLocal,
@@ -2574,6 +2607,199 @@
         };
       })
       .filter(Boolean);
+
+    // Localized Leporello Dilation Zoom (1x -> 2x -> 4x):
+    // Fixed Level-0 anchor tiles dilate cleanly to (gx * stride, gy * stride) while keeping physical size 1:1
+    // (mathematically 100% overlap-free even for 1x1..4x4 BSP tiles!), and contextual bridge/deeper cards
+    // unfold flatly like a paper Leporello into the seams around the zoom focal point.
+    const dilLevel = !isWeitwinkel ? clamp(Number(state.dilationLevel || 0), 0, 2) : 0;
+    if (dilLevel > 0) {
+      const stride = 1 << dilLevel;
+      const dilUsed = new Set();
+      const markDilRect = (gx, gy, sx, sy) => {
+        for (let dx = 0; dx < sx; dx++) {
+          for (let dy = 0; dy < sy; dy++) dilUsed.add(`${gx + dx},${gy + dy}`);
+        }
+      };
+
+      const dilatedAnchors = cardTiles.map((ct) => {
+        const origGx = ct.gx;
+        const origGy = ct.gy;
+        const dgx = origGx * stride;
+        const dgy = origGy * stride;
+        const sx = ct.spanX || 1;
+        const sy = ct.spanY || 1;
+        markDilRect(dgx, dgy, sx, sy);
+        return { ...ct, gx: dgx, gy: dgy, origGx, origGy, isDilationAnchor: true };
+      });
+      const dilatedGaps = toothGapTiles.map((gt) => {
+        const dgx = gt.gx * stride;
+        const dgy = gt.gy * stride;
+        dilUsed.add(`${dgx},${dgy}`);
+        return { ...gt, gx: dgx, gy: dgy };
+      });
+
+      const foc = state.dilationFocus || { gx: 0, gy: 0 };
+      const focusGx = Number(foc.gx || 0) * stride;
+      const focusGy = Number(foc.gy || 0) * stride;
+      const maxFocusDist = dilLevel === 1 ? 8 : 13;
+
+      const slotMap = new Map();
+      const offerSlot = (sgx, sgy, foldAxis, anchor) => {
+        const key = `${sgx},${sgy}`;
+        if (dilUsed.has(key)) return;
+        const dist = Math.hypot(sgx - focusGx, sgy - focusGy);
+        if (dist > maxFocusDist) return;
+        let rec = slotMap.get(key);
+        if (!rec) {
+          rec = { gx: sgx, gy: sgy, foldAxis, dist, anchors: [] };
+          slotMap.set(key, rec);
+        } else if (rec.foldAxis !== foldAxis) {
+          rec.foldAxis = "xy";
+        }
+        if (anchor && !rec.anchors.includes(anchor)) rec.anchors.push(anchor);
+      };
+
+      for (const a of dilatedAnchors) {
+        const sx = a.spanX || 1;
+        const sy = a.spanY || 1;
+        offerSlot(a.gx + sx, a.gy, "x", a);
+        offerSlot(a.gx - 1, a.gy, "x", a);
+        offerSlot(a.gx, a.gy + sy, "y", a);
+        offerSlot(a.gx, a.gy - 1, "y", a);
+        if (dilLevel >= 2) {
+          offerSlot(a.gx + sx, a.gy + sy, "xy", a);
+          offerSlot(a.gx + sx + 1, a.gy, "x", a);
+          offerSlot(a.gx, a.gy + sy + 1, "y", a);
+        }
+      }
+
+      const candidateSlots = Array.from(slotMap.values()).sort((a, b) => {
+        const bridgeBonusA = a.anchors.length >= 2 ? -1.4 : 0;
+        const bridgeBonusB = b.anchors.length >= 2 ? -1.4 : 0;
+        return (a.dist + bridgeBonusA) - (b.dist + bridgeBonusB);
+      });
+
+      const shownBaseIds = new Set(cardTiles.map((ct) => ct.baseId));
+      const poolExtra = DATA.cards.filter((c) => {
+        if (!c || shownBaseIds.has(c.id)) return false;
+        if (dismissedSet.has(c.id)) return false;
+        if (isCardFromMutedFeed(c)) return false;
+        if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
+        return true;
+      });
+
+      const usedExtra = new Set();
+      const interstitialTiles = [];
+      const maxInterstitial = dilLevel === 1 ? 18 : 34;
+
+      for (const slot of candidateSlots) {
+        if (interstitialTiles.length >= maxInterstitial) break;
+        if (dilUsed.has(`${slot.gx},${slot.gy}`)) continue;
+
+        const neighborTags = new Set();
+        const neighborClusters = new Set();
+        const neighborAuthors = new Set();
+        for (const a of slot.anchors) {
+          if (a.cluster) neighborClusters.add(String(a.cluster).toLowerCase());
+          if (a.author) neighborAuthors.add(String(a.author).toLowerCase());
+          for (const tg of a.tags || []) neighborTags.add(String(tg).toLowerCase());
+        }
+
+        let bestCard = null;
+        let bestAffinity = -Infinity;
+        for (const c of poolExtra) {
+          if (usedExtra.has(c.id)) continue;
+          let aff = 0;
+          const cTags = (c.tags || []).map((t) => String(t).toLowerCase());
+          for (const tg of cTags) {
+            if (neighborTags.has(tg)) aff += 3.2;
+          }
+          if (c.cluster && neighborClusters.has(String(c.cluster).toLowerCase())) aff += 2.6;
+          if (c.author && neighborAuthors.has(String(c.author).toLowerCase())) aff += 1.5;
+          if (c.isRssItem || c.isWebDistilled) aff += 0.4;
+          const ev = scoreBaseCard(c, sp, true);
+          aff += (ev.score || 0) * 0.5;
+          if (aff > bestAffinity) {
+            bestAffinity = aff;
+            bestCard = { base: c, ev };
+          }
+        }
+        if (!bestCard) break;
+
+        const { base, ev } = bestCard;
+        usedExtra.add(base.id);
+        dilUsed.add(`${slot.gx},${slot.gy}`);
+        const dist = cardSocialDistance(base, sp, ev.score, interMap);
+        interstitialTiles.push({
+          uid: `dil::${dilLevel}::${base.id}`,
+          cid: base.cid || makeCid(base.id + base.title),
+          gx: slot.gx,
+          gy: slot.gy,
+          spanX: 1,
+          spanY: 1,
+          spatialNeighbors: null,
+          isManualPlaced: false,
+          isInterstitial: true,
+          dilationDepth: dilLevel,
+          foldAxis: slot.foldAxis,
+          bridgeFrom: slot.anchors.slice(0, 2).map((a) => shortLabel(a.title || a.author || "", 24)),
+          cluster: base.cluster || base.pool,
+          baseId: base.id,
+          color: base.color,
+          author: base.author,
+          initials: base.initials,
+          minutesAgo: typeof base.minutesAgo === "number" ? base.minutesAgo : null,
+          meta: base.meta,
+          badge: `${stride}× · ${shortLabel(base.cluster || base.source || "Tiefe", 20)}`,
+          badgeCls: "deep",
+          title: base.title,
+          body: base.body,
+          artifact: base.artifact,
+          format: base.format || null,
+          aspectRatio: base.aspectRatio || (base.layout && base.layout.aspectRatio) || null,
+          blocks: base.blocks || null,
+          layout: base.layout || null,
+          isUserLocal: !!base.isUserLocal,
+          isRssItem: !!base.isRssItem,
+          isWebDistilled: !!base.isWebDistilled,
+          isWebLinkStub: !!base.isWebLinkStub,
+          outgoingLinks: base.outgoingLinks || null,
+          isArchiveHarvest: !!base.isArchiveHarvest,
+          isCompositeCard: !!base.isCompositeCard,
+          feedVector: base.feedVector || null,
+          socialDegree: cardSocialMeta(base).degree,
+          socialVia: cardSocialMeta(base).via,
+          ramMatchCount: Number(ev.ramMatchCount || 0),
+          ramTotalPins: Number(ev.ramTotalPins || 0),
+          archiveIdentifier: base.archiveIdentifier || null,
+          archiveUrl: base.archiveUrl || null,
+          tags: base.tags,
+          score: ev.score,
+          substance: ev.substance || computeCardSubstance(base),
+          isCollage: !!base.isCollage,
+          isForgeDoc: !!base.isForgeDoc,
+          forgeDocId: base.forgeDocId || null,
+          galleryFrameCount: Number(base.galleryFrameCount || 0),
+          galleryPreviewItems: Array.isArray(base.galleryPreviewItems) ? base.galleryPreviewItems : null,
+          forkedFrom: base.forkedFrom || null,
+          replyTo: base.replyTo || null,
+          cardStyle: base.cardStyle || null,
+          stripStyleForPublic: !!base.stripStyleForPublic,
+          visibility: base.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
+          channel: base.channel || "",
+          socialDistance: typeof dist === "number" ? dist : 65,
+          isRadiusEdge: false,
+          provenance: base.provenance || null,
+          isMuted: false,
+          isHorizon: false,
+          isDeep: true,
+          e2eeOverlay: !!(base.visibility === "e2ee" && (base.isCollage || base.isUserLocal)),
+        });
+      }
+
+      return [...dilatedAnchors, ...interstitialTiles, ...dilatedGaps];
+    }
 
     return [...cardTiles, ...toothGapTiles];
   }
@@ -6696,6 +6922,18 @@
     `;
   }
 
+  function activePinAlgoMode(sp = activeSpace()) {
+    const m = state.pinAlgoModeBySpace && state.pinAlgoModeBySpace[sp.id];
+    return m === "anchor" || m === "strong" ? m : "soft";
+  }
+
+  function promoteCardToSurface(cardId) {
+    const sp = activeSpace();
+    if (!cardId) return;
+    sp.curatedCardIds = Array.from(new Set([cardId, ...(sp.curatedCardIds || [])]));
+    persistSpacesLocal();
+  }
+
   function togglePinTile(tile) {
     const sp = activeSpace();
     const pins = activePins(sp);
@@ -6704,6 +6942,7 @@
       const removed = pins.splice(idx, 1)[0];
       toast(`Abgepinnt: „${shortLabel(removed.title, 28)}“ — Space entspannt zurück aufs Rezept`);
     } else {
+      if (tile.isInterstitial || state.dilationLevel > 0) promoteCardToSurface(tile.baseId);
       const fullBase = DATA.cards.find((c) => c.id === tile.baseId);
       const craftedVec = (tile.feedVector || (fullBase && fullBase.feedVector)) || null;
       const isCrafted = !!(craftedVec && craftedVec.tags && Object.keys(craftedVec.tags).length);
@@ -7593,6 +7832,11 @@
     updateTraceBadge();
 
     const sp = activeSpace();
+    if (state._lastRenderedSpaceId && state._lastRenderedSpaceId !== sp.id) {
+      state.dilationLevel = 0;
+      state.dilationFocus = { gx: 0, gy: 0 };
+    }
+    state._lastRenderedSpaceId = sp.id;
     applyRoomStyle(sp);
     const tw = flattenedTags(sp);
     let rawTiles;
@@ -8511,9 +8755,19 @@
           rawBodyClean.length >= 24 &&
           (isHeroImage || (!isLinkOnly && !cleanMidHtml.includes("is-link-host")))
         );
-        const mediaCls = ` is-v-${visMeta.kind}${isLinkOnly ? " is-v-link-only" : ""}${hasLeadText ? " has-lead" : ""}${isRawUrlBody ? " has-url-noise" : ""}`;
+        const mediaCls = ` is-v-${visMeta.kind}${isLinkOnly ? " is-v-link-only" : ""}${hasLeadText ? " has-lead" : ""}${isRawUrlBody ? " has-url-noise" : ""}${t.isInterstitial ? ` is-interstitial is-fold-${t.foldAxis || "xy"}` : ""}${t.isDilationAnchor ? " is-dilation-anchor" : ""}`;
+        let arStyle = "";
+        let arCls = "";
+        if (getTableModule() === "auto" || (t.aspectRatio && CARD_ASPECTS[t.aspectRatio])) {
+          const arKey = cardNativeAspect(t);
+          const ad = CARD_ASPECTS[arKey];
+          if (ad) {
+            arStyle = `width:${isMobile() ? ad.mw : ad.dw}px;height:${isMobile() ? ad.mh : ad.dh}px;`;
+            arCls = ` ar-${arKey.replace(":", "x")}`;
+          }
+        }
         return `
-        <article class="${cls}${mediaCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}">
+        <article class="${cls}${mediaCls}${arCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}${arStyle}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}">
           ${anchorBannerHtml}
           ${stampHtml}
           ${heroMediaHtml}
@@ -8580,14 +8834,20 @@
     // Smooth FLIP Labyrinth Glide when unfolding or folding a card so neighbors physically slide aside & back!
     if (opts && opts.animateLabyrinth && prevBoxes.size && tilesHost) {
       const gliding = [];
+      const unfolding = [];
       tilesHost.querySelectorAll(".tile[data-base-id]").forEach((el) => {
         const prev = prevBoxes.get(el.dataset.baseId);
-        if (!prev) return;
+        if (!prev) {
+          if (opts && opts.leporello === "unfold" && el.classList.contains("is-interstitial")) {
+            unfolding.push(el);
+          }
+          return;
+        }
         const target = {
           left: el.style.left,
           top: el.style.top,
-          width: el.style.width || "324px",
-          height: el.style.height || "280px",
+          width: el.style.width || `${el.offsetWidth}px`,
+          height: el.style.height || `${el.offsetHeight}px`,
           clearSizeAfter: !el.style.width,
         };
         if (prev.left === target.left && prev.top === target.top && prev.width === target.width && prev.height === target.height) return;
@@ -8598,8 +8858,9 @@
         el.style.height = prev.height;
         gliding.push({ el, target });
       });
-      if (gliding.length) {
+      if (gliding.length || unfolding.length) {
         void tilesHost.offsetWidth;
+        for (const el of unfolding) el.classList.add("is-leporello-in");
         for (const { el, target } of gliding) {
           el.classList.add("is-labyrinth-glide");
           el.style.transition = "";
@@ -8609,6 +8870,7 @@
           el.style.height = target.height;
         }
         setTimeout(() => {
+          for (const el of unfolding) el.classList.remove("is-leporello-in");
           for (const { el, target } of gliding) {
             el.classList.remove("is-labyrinth-glide");
             if (target.clearSizeAfter && !el.classList.contains("is-unfolded")) {
@@ -8663,7 +8925,18 @@
     dot.title = spRing.tooltip || sp.name;
 
     const horizonBadge = $("#hud-horizon-badge");
-    if (horizonBadge) horizonBadge.classList.toggle("hidden", state.floorZ !== 1);
+    if (horizonBadge) {
+      if (state.floorZ === 1) {
+        horizonBadge.textContent = "Weitwinkel";
+        horizonBadge.classList.remove("hidden");
+      } else if (state.floorZ === 0 && state.dilationLevel > 0) {
+        horizonBadge.textContent = `${1 << state.dilationLevel}× Aufgeklappt`;
+        horizonBadge.title = "Klicken zum Zusammenklappen (1×)";
+        horizonBadge.classList.remove("hidden");
+      } else {
+        horizonBadge.classList.add("hidden");
+      }
+    }
 
     const nearest = nearestTileToWorld(state.cam.x, state.cam.y);
     const sectorEl = $("#hud-focus-sector");
@@ -9003,7 +9276,45 @@
     updateHudNow();
   }
 
+  function stepDilationZoom(delta, focusTile = null) {
+    if (state.floorZ !== 0) return false;
+    const oldLevel = clamp(Number(state.dilationLevel || 0), 0, 2);
+    const nextLevel = clamp(oldLevel + delta, 0, 2);
+    if (nextLevel === oldLevel) return false;
+    if (state.unfoldedCard) {
+      state.unfoldedCard = null;
+      hideSelectionPopover();
+    }
+    const prevStride = 1 << oldLevel;
+    const nextStride = 1 << nextLevel;
+    const ratio = nextStride / prevStride;
+    const cw = cellW();
+    const ch = cellH();
+    const fx = focusTile ? focusTile.wx : state.cam.x;
+    const fy = focusTile ? focusTile.wy : state.cam.y;
+    state.dilationFocus = {
+      gx: Math.round(fx / Math.max(1, cw * prevStride)),
+      gy: Math.round(fy / Math.max(1, ch * prevStride)),
+    };
+    state.dilationLevel = nextLevel;
+    state.autoZoom = null;
+    state.zoomTargetTile = null;
+    state.zoomLockUntil = Date.now() + 420;
+    state.cam.x = state.target.x = fx * ratio;
+    state.cam.y = state.target.y = fy * ratio;
+    state.vel.x = state.vel.y = 0;
+    state.zoom = state.targetZoom = 1.0;
+    renderGrid(null, { animateLabyrinth: true, leporello: delta > 0 ? "unfold" : "fold" });
+    updateHudNow();
+    toast(nextLevel === 0 ? "Tisch zusammengeklappt (1×)" : `Zwischenräume aufgeklappt (${nextStride}×)`);
+    return true;
+  }
+
   function animateDiveInto(tile) {
+    if (state.floorZ === 0 && state.dilationLevel < 2) {
+      stepDilationZoom(1, tile || null);
+      return;
+    }
     if (state.unfoldedCard) {
       state.unfoldedCard = null;
       hideSelectionPopover();
@@ -9022,6 +9333,10 @@
   function animateZoomOut() {
     if (state.unfoldedCard) {
       closeUnfoldedCard(true);
+      return;
+    }
+    if (state.floorZ === 0 && state.dilationLevel > 0) {
+      stepDilationZoom(-1);
       return;
     }
     if (state.floorZ >= 1) return;
@@ -9272,9 +9587,17 @@
     if (Date.now() >= state.zoomLockUntil && !state.inPlaceFocusZoom) {
       if (state.zoom >= ZOOM_IN_THRESHOLD) {
         const diveTile = (state.autoZoom && state.autoZoom.tile) || state.zoomTargetTile || nearestDiveableTile(state.cam.x, state.cam.y);
-        enterClusterForTile(diveTile);
+        if (state.floorZ === 0 && state.dilationLevel < 2) {
+          stepDilationZoom(1, diveTile);
+        } else {
+          enterClusterForTile(diveTile);
+        }
       } else if (state.zoom <= ZOOM_OUT_THRESHOLD && state.floorZ < 1) {
-        exitFloorUp();
+        if (state.floorZ === 0 && state.dilationLevel > 0) {
+          stepDilationZoom(-1);
+        } else {
+          exitFloorUp();
+        }
       }
     }
 
@@ -12556,6 +12879,7 @@
           </div>
         </div>
         <div class="cm-head-acts">
+          ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="Diese Karte aus der Tiefe dauerhaft nach oben auf deinen Haupttisch (1×) holen">↑ Hochholen</button>` : ""}
           <button type="button" class="btn ghost sm ${isCardSaved(c) ? "is-on" : ""}" id="btn-cm-save-gal" title="Dauerhaft merken">${isCardSaved(c) ? "Gemerkt" : "Merken"}</button>
           <button type="button" class="btn ghost sm ${isTilePinned(c, sp) ? "is-on" : ""}" id="btn-cm-pin" title="Auf dem Tisch anpinnen">${isTilePinned(c, sp) ? "Gepinnt" : "Pinnen"}</button>
           ${!c.isUserLocal ? `<button type="button" class="btn sm" id="btn-cm-to-table" title="Als Zitat-Kachel direkt auf deinen 2D-Tisch legen">→ Tisch</button>` : ""}
@@ -13997,6 +14321,13 @@
       const rid = flyRep.dataset.cmFlyReply;
       closeQuiet();
       flyToSavedOrTrailItem(rid, activeSpace().id);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-promote")) {
+      promoteCardToSurface(c.baseId || c.id);
+      if (!isTilePinned(c, activeSpace())) togglePinTile(c);
+      closeQuiet();
+      toast(`„${shortLabel(c.title, 26)}“ nach oben auf deinen Tisch (1×) geholt`);
       return true;
     }
     if (e.target.closest("#btn-cm-to-table")) {
@@ -17199,7 +17530,10 @@
   function renderInPlaceBspTileHtml(t, sp) {
     const base = DATA.cards.find((c) => c.id === t.baseId) || t;
     const layout = base.layout;
-    const dims = tilePixelDims(t);
+    const sx = t.spanX || 1;
+    const sy = t.spanY || 1;
+    const cardAr = base.aspectRatio && CARD_ASPECTS[base.aspectRatio] ? base.aspectRatio : "1:1";
+    const dims = tilePixelDims({ spanX: sx, spanY: sy, aspectRatio: sx === 1 && sy === 1 ? base.aspectRatio : null });
     const isEditing = state.editingTileId === t.baseId;
     const leaves = [];
     const seams = [];
@@ -17363,6 +17697,16 @@
                 <button type="button" class="ip-mb-btn ${rulesKey === "strong" ? "is-on" : ""}" data-ip-rules="strong" data-ip-card="${esc(t.baseId)}" title="Klare Architektur-Linien">Stark</button>
               </div>
             </div>
+            ${
+              sx === 1 && sy === 1
+                ? `<div class="ip-sp-row">
+                     <span class="ip-sp-lbl">Format</span>
+                     <div class="ip-mb-group">
+                       ${["1:1", "4:3", "16:9", "3:4", "9:16"].map((ar) => `<button type="button" class="ip-mb-btn mono ${cardAr === ar ? "is-on" : ""}" data-ip-ar="${ar}" data-ip-card="${esc(t.baseId)}" title="Seitenverhältnis dieser Kachel (${ar})">${ar}</button>`).join("")}
+                     </div>
+                   </div>`
+                : ""
+            }
             <div class="ip-sp-row">
               ${
                 !isMediaPane
@@ -17409,8 +17753,6 @@
           </div>`;
       }
 
-      const sx = t.spanX || 1;
-      const sy = t.spanY || 1;
       outerRailsHtml = `
         <div class="ip-span-rail is-right">
           ${sx < 4 ? `<button type="button" class="ip-span-btn" data-ip-grow="1,0" data-ip-card="${esc(t.baseId)}" title="Nach rechts über nächste Spalte erweitern (+ Spalte)">+</button>` : ""}
@@ -18194,6 +18536,18 @@
       return true;
     }
 
+    const arBtn = e.target.closest("[data-ip-ar]");
+    if (arBtn) {
+      const card = DATA.cards.find((c) => c.id === arBtn.dataset.ipCard);
+      if (card && CARD_ASPECTS[arBtn.dataset.ipAr]) {
+        card.aspectRatio = arBtn.dataset.ipAr === "1:1" ? null : arBtn.dataset.ipAr;
+        if (card.layout) card.layout.aspectRatio = card.aspectRatio;
+        syncBspCardSummary(card, true);
+        renderGrid();
+      }
+      return true;
+    }
+
     const rulesBtn = e.target.closest("[data-ip-rules]");
     if (rulesBtn) {
       const card = DATA.cards.find((c) => c.id === rulesBtn.dataset.ipCard);
@@ -18413,6 +18767,16 @@
              <button type="button" class="cf-link" data-shelf-act="clear-pins">Lösen</button>
            </div>`
         : `<div class="bp-mode-row"><span class="mono sm muted">Live-Pin aktiv</span><button type="button" class="cf-link" data-shelf-act="clear-pins">Lösen</button></div>`;
+      const pinAlgo = activePinAlgoMode(sp);
+      const algoRow = `
+        <div class="shelf-dial-row" style="margin-top:4px;">
+          <span class="mono sm muted">Algo</span>
+          <div class="seg-switch" role="group" aria-label="Einfluss der Pins auf den Algorithmus">
+            <button type="button" class="seg-btn ${pinAlgo === "anchor" ? "active" : ""}" data-shelf-pin-algo="anchor" title="Nur fester Anker auf dem Tisch — 0 % Algo-Einfluss">Anker</button>
+            <button type="button" class="seg-btn ${pinAlgo === "soft" ? "active" : ""}" data-shelf-pin-algo="soft" title="Leiser Einfluss auf Empfehlungen &amp; Tiefen">Leise</button>
+            <button type="button" class="seg-btn ${pinAlgo === "strong" ? "active" : ""}" data-shelf-pin-algo="strong" title="Zieht ähnliche Karten aktiv nach vorn">Stark</button>
+          </div>
+        </div>`;
       const topTags = comp ? Object.entries(comp.blendedTags).filter(([, w]) => w > 0.12).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => `#${k}`).join(" ") : "";
       pinsHtml = `
         <div class="shelf-section">
@@ -18420,9 +18784,10 @@
           <div class="bp-list">${rows}</div>
           ${topTags ? `<div class="bp-dna mono">${esc(topTags)}</div>` : ""}
           ${modeRow}
+          ${algoRow}
           <div class="bp-btn-row">
-            <button type="button" class="btn primary sm" style="flex:1;justify-content:center;" data-shelf-act="dig-seed">Graben</button>
-            <button type="button" class="btn sm" style="flex:1;justify-content:center;" data-shelf-act="pins-to-forge">→ Karte</button>
+            <button type="button" class="btn primary sm" style="flex:1;justify-content:center;" data-shelf-act="bake-pins-recipe" title="Gelernte Tag-Gewichte dieser Pins dauerhaft ins Space-Rezept übernehmen">→ Ins Rezept</button>
+            <button type="button" class="btn sm" style="flex:1;justify-content:center;" data-shelf-act="dig-seed">Graben</button>
           </div>
         </div>`;
     }
@@ -18451,6 +18816,7 @@
         <div class="shelf-dial-row">
           <span class="mono sm muted">Modul</span>
           <div class="seg-switch" role="group" aria-label="Tisch-Modul">
+            <button type="button" class="seg-btn ${curMod === "auto" ? "active" : ""}" data-table-mod="auto" title="Museums-Hängung — jede Karte in ihrer echten Ratio (9:16, 16:9, 3:4, 4:3, 1:1) auf fester Mittelachse">Echt</button>
             <button type="button" class="seg-btn ${curMod === "1:1" ? "active" : ""}" data-table-mod="1:1" title="Quadratisches Grundmodul (1:1)">1:1</button>
             <button type="button" class="seg-btn ${curMod === "4:3" ? "active" : ""}" data-table-mod="4:3" title="Breites Querformat (4:3)">4:3</button>
             <button type="button" class="seg-btn ${curMod === "3:4" ? "active" : ""}" data-table-mod="3:4" title="Hohes Buch-/Plakatformat (3:4)">3:4</button>
@@ -18517,6 +18883,16 @@
       renderGrid(null, { animateLabyrinth: true });
       return;
     }
+    const algoBtn = e.target.closest("[data-shelf-pin-algo]");
+    if (algoBtn) {
+      const m = algoBtn.dataset.shelfPinAlgo;
+      if (["anchor", "soft", "strong"].includes(m)) {
+        state.pinAlgoModeBySpace[activeSpace().id] = m;
+        renderShelfPopover();
+        renderGrid(null, { animateLabyrinth: true });
+      }
+      return;
+    }
     const modeBtn = e.target.closest("[data-shelf-pin-mode]");
     if (modeBtn) {
       state.compositeModeBySpace[activeSpace().id] = modeBtn.dataset.shelfPinMode === "intersect" ? "intersect" : "blend";
@@ -18546,6 +18922,22 @@
     else if (act === "recipe") { toggleShelfPopover(false); setDrawerOpen(true); }
     else if (act === "sources") { toggleShelfPopover(false); setSourcesDrawerOpen(true); }
     else if (act === "dig-seed") { toggleShelfPopover(false); digWithAdapters(); }
+    else if (act === "bake-pins-recipe") {
+      const sp = activeSpace();
+      const comp = computeRamComposite(sp);
+      if (comp && comp.blendedTags) {
+        const topEntries = Object.entries(comp.blendedTags).filter(([, w]) => w > 0.14).sort((a, b) => b[1] - a[1]).slice(0, 6);
+        if (topEntries.length) {
+          sp.tagGroups = Array.isArray(sp.tagGroups) ? sp.tagGroups : [];
+          let grp = sp.tagGroups.find((g) => g.name === "Aus Pins gelernt");
+          if (!grp) { grp = { name: "Aus Pins gelernt", tags: {} }; sp.tagGroups.unshift(grp); }
+          for (const [tg, w] of topEntries) grp.tags[tg] = round2(Math.min(1.5, Number(grp.tags[tg] || 0) + Math.min(0.6, w * 0.5)));
+          persistSpacesLocal();
+          renderGrid(null, { animateLabyrinth: true });
+          toast(`Pin-Profil (${topEntries.map(([k]) => `#${k}`).slice(0, 3).join(" ")}) ins Rezept übernommen`);
+        }
+      }
+    }
     else if (act === "pins-to-forge") { toggleShelfPopover(false); pinsToCollage(); }
     else if (act === "clear-pins") {
       state.pinsBySpace[activeSpace().id] = [];
@@ -18641,6 +19033,12 @@
     return clean;
   }
 
+  $("#hud-horizon-badge")?.addEventListener("click", () => {
+    if (state.floorZ === 0 && state.dilationLevel > 0) {
+      stepDilationZoom(-state.dilationLevel);
+    }
+  });
+
   function encodeArtifactHash(card, shareVisOverride = null) {
     if (!card || !card.layout || !card.layout.root) return "";
     // Default for public sharing is ALWAYS anonymous ("anon") unless explicitly friends ("e2ee") or named ("public")!
@@ -18660,6 +19058,8 @@
       root: artStripNodeForShare(card.layout.root),
     };
     if (ch && vis !== "anon") payload.ch = ch;
+    const ar = card.aspectRatio || (card.layout && card.layout.aspectRatio);
+    if (ar && CARD_ASPECTS[ar] && ar !== "1:1") payload.ar = ar;
     if (card.layout.typo && card.layout.typo !== "standard") payload.typo = card.layout.typo;
     if (card.layout.rules && card.layout.rules !== "fine") payload.rules = card.layout.rules;
     const json = JSON.stringify(payload);
@@ -18687,6 +19087,7 @@
       title: obj.title || "Geteiltes Artifact",
       visibility: vis,
       channel: ch,
+      aspectRatio: obj.ar && CARD_ASPECTS[obj.ar] ? obj.ar : null,
       cardStyle: { ...BASE_CLEAN_STYLE, font: obj.font || "modern" },
       layout: {
         version: 2,
@@ -18696,6 +19097,7 @@
         typo: BSP_TYPO_MODES[obj.typo] ? obj.typo : "standard",
         rules: ["none", "fine", "strong"].includes(obj.rules) ? obj.rules : "fine",
         aspectMod: TABLE_MODULES[obj.mod] ? obj.mod : null,
+        aspectRatio: obj.ar && CARD_ASPECTS[obj.ar] ? obj.ar : null,
         root: obj.root,
       },
     };
@@ -18710,7 +19112,8 @@
     const sx = Math.max(1, Number(layout.spanX || 1));
     const sy = Math.max(1, Number(layout.spanY || 1));
     const modOverride = layout.aspectMod && TABLE_MODULES[layout.aspectMod] ? layout.aspectMod : null;
-    const baseDims = tilePixelDims({ spanX: sx, spanY: sy }, modOverride);
+    const arOverride = sx === 1 && sy === 1 ? (card.aspectRatio || layout.aspectRatio || null) : null;
+    const baseDims = tilePixelDims({ spanX: sx, spanY: sy, aspectRatio: arOverride }, modOverride);
     const innerW = Number(opts.innerWidth || 1680);
     const scale = innerW / baseDims.w;
     const innerH = Math.round(baseDims.h * scale);
