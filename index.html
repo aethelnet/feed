@@ -32,10 +32,7 @@
 
     <div class="top-actions">
       <button type="button" class="btn sm" id="btn-edit-active" title="Feed-Rezept, Quellen &amp; Formate steuern">Feed</button>
-      <div class="seg-switch pres-switch" id="pres-mode-switch" role="group" aria-label="Karten-Präsentation" title="Standard-Ansicht: Vanilla oder Vanilla Light (Taste V)">
-        <button type="button" class="seg-btn active" data-pres="vanilla" title="Vanilla — klare, ruhige Standard-Karten">Vanilla</button>
-        <button type="button" class="seg-btn" data-pres="light" title="Vanilla Light — stark reduziert, Nebensachen auf Karten abgeschwächt &amp; versteckt">Light</button>
-      </div>
+      <button type="button" class="btn ghost sm noise-dim-btn" id="btn-noise-dim" title="Feed-Rauschen sanft abblenden — deine Karten bleiben klar (Taste V)" aria-pressed="false">Ruhe</button>
       <button type="button" class="btn ghost icon" id="btn-theme" title="Hell / Dunkel">◐</button>
     </div>
   </header>
@@ -107,10 +104,20 @@
     <button type="button" class="zd-btn zd-center" id="btn-grid-center" title="Auf Mitte zentrieren (Taste C)">◎</button>
   </aside>
 
-  <!-- Bottom calm orientation bar: live clickable semantic trail (zero depth numbers!) -->
+  <!-- Collapsible Corner Shelf / Regal Popover (bottom-left toggle — keeps center (0,0) 100% free!) -->
+  <aside id="shelf-popover" class="shelf-popover hidden" role="dialog" aria-label="Regal, Blueprint &amp; Entwürfe"></aside>
+
+  <!-- Hidden file pickers for direct In-Place BSP Pane Media (Images & Audio) -->
+  <input type="file" accept="image/*" id="ip-pane-img-inp" class="hidden" />
+  <input type="file" accept="audio/*" id="ip-pane-audio-inp" class="hidden" />
+
+  <!-- Bottom calm orientation bar: live clickable semantic trail + Regal toggle -->
   <footer class="hud-bottom">
     <div class="hud-pill hud-crumb-pill" id="hud-where">
-      <span class="tdot" id="hud-space-dot"></span>
+      <button type="button" class="shelf-toggle-btn" id="btn-shelf-toggle" aria-expanded="false" title="Regal, Blueprint, eigene Karten &amp; Quellen aufklappen">
+        <span class="tdot" id="hud-space-dot"></span>
+        <span class="shelf-caret" aria-hidden="true">▴</span>
+      </button>
       <nav id="dive-breadcrumbs" class="dive-breadcrumbs" aria-label="Pfad"></nav>
       <span id="hud-horizon-badge" class="horizon-pill hidden">Weitwinkel</span>
       <span id="hud-focus-sep" class="muted hidden">·</span>
@@ -122,7 +129,7 @@
       </span>
     </div>
     <div class="hud-pill hud-hint">
-      Ziehen · / Suche · N Karte · V Ansicht
+      Ziehen · / Suche · N Kachel · F Fokus · V Ruhe
     </div>
     <button type="button" class="hud-pill hud-trace-btn" id="btn-trace-drawer" title="Deine Diskussionen, Interaktionen &amp; gelesene Spur — ganz ohne Benachrichtigungs-Druck">
       <span>Deine Spur</span>

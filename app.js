@@ -43,6 +43,25 @@
   const isMobile = () => window.innerWidth <= 780;
   const cellW = () => (isMobile() ? 294 : 342);
   const cellH = () => (isMobile() ? 284 : 298);
+  const tileW = () => (isMobile() ? 278 : 324);
+  const tileH = () => (isMobile() ? 268 : 280);
+
+  function cardGridSpan(card) {
+    const l = card && card.layout;
+    if (!l) return { sx: 1, sy: 1 };
+    return {
+      sx: Math.max(1, Math.min(4, Math.round(Number(l.spanX || 1)))),
+      sy: Math.max(1, Math.min(4, Math.round(Number(l.spanY || 1)))),
+    };
+  }
+  function tilePixelDims(t) {
+    const sx = Math.max(1, Number((t && t.spanX) || 1));
+    const sy = Math.max(1, Number((t && t.spanY) || 1));
+    return {
+      w: tileW() + (sx - 1) * cellW(),
+      h: tileH() + (sy - 1) * cellH(),
+    };
+  }
 
   const ZOOM_IN_THRESHOLD = 1.54;
   const ZOOM_OUT_THRESHOLD = 0.64;
@@ -779,10 +798,17 @@
     diveStack: [], // [{ anchorTile, parentCamX, parentCamY, returnFloorZ }]
     originReturn: null, // { spaceId, spaceName, topicCard } when Spatial Surfacing lands you in a new Space/region!
     lastExitBaseId: null, // highlights the exact tile you just surfaced out of!
-    presentationMode: (() => {
-      try { return localStorage.getItem("feed_presentation_v1") === "light" ? "light" : "vanilla"; } catch { return "vanilla"; }
+    presentationMode: "vanilla",
+    noiseDimmed: (() => {
+      try { return localStorage.getItem("feed_noise_dim_v1") === "1"; } catch { return false; }
     })(),
     dailyCalmMode: false,
+    shelfOpen: false,
+    editingTileId: null, // baseId of the BSP tiled card currently edited in-place directly on the 2D table
+    editingPaneId: null, // active leaf pane id inside editingTileId
+    inPlaceFocusZoom: false, // soft camera zoom onto editingTileId without leaving the 2D table
+    inPlaceStyleOpen: false, // quiet per-tile style/gap/align mini popover (collapsed by default)
+    inPlaceBoxDrag: null, // live free-move drag for moving a whole BSP box anywhere on the 2D table
     drawerOpen: false,
     collageDrawerOpen: false,
     galleryDrawerOpen: false,
@@ -1599,10 +1625,17 @@
     const occMap = new Map();
     for (const t of state.currentTiles) {
       if (t.isClearing || t.isToothGap) continue;
-      occMap.set(`${t.gx},${t.gy}`, t.baseId);
+      const sx = Math.max(1, Number(t.spanX || 1));
+      const sy = Math.max(1, Number(t.spanY || 1));
+      for (let dx = 0; dx < sx; dx++) {
+        for (let dy = 0; dy < sy; dy++) {
+          occMap.set(`${t.gx + dx},${t.gy + dy}`, t.baseId);
+        }
+      }
     }
 
     const railCards = [{ baseId: movingBaseId, pos: 0, gx: originGx, gy: originGy }];
+    const seenRail = new Set([movingBaseId]);
     let obsPos = null;
     let obsKind = null;
     let obsBaseId = null;
@@ -1610,19 +1643,17 @@
     for (let pos = 1; pos <= 28; pos++) {
       const gx = originGx + ux * pos;
       const gy = originGy + uy * pos;
-      if (gx === 0 && gy === 0) {
-        obsPos = pos;
-        obsKind = "clearing";
-        break;
-      }
       const occupant = occMap.get(`${gx},${gy}`);
-      if (occupant && occupant !== movingBaseId) {
-        if (pinnedSet.has(occupant)) {
+      if (occupant && occupant !== movingBaseId && !seenRail.has(occupant)) {
+        const occTile = state.currentTiles.find((t) => t.baseId === occupant);
+        const isMulti = occTile && ((occTile.spanX || 1) > 1 || (occTile.spanY || 1) > 1);
+        if (pinnedSet.has(occupant) || isMulti) {
           obsPos = pos;
           obsKind = "pinned";
           obsBaseId = occupant;
           break;
         }
+        seenRail.add(occupant);
         railCards.push({ baseId: occupant, pos, gx, gy });
       }
     }
@@ -1683,18 +1714,27 @@
     for (const t of state.currentTiles) {
       if (t.isClearing || t.isToothGap) continue;
       posMap.set(t.baseId, { gx: t.gx, gy: t.gy });
-      occMap.set(`${t.gx},${t.gy}`, t.baseId);
+      const sx = Math.max(1, Number(t.spanX || 1));
+      const sy = Math.max(1, Number(t.spanY || 1));
+      for (let dx = 0; dx < sx; dx++) {
+        for (let dy = 0; dy < sy; dy++) {
+          occMap.set(`${t.gx + dx},${t.gy + dy}`, t.baseId);
+        }
+      }
     }
 
     const railCards = [{ baseId: movingBaseId, pos: 0, gx: originGx, gy: originGy }];
+    const seenRail = new Set([movingBaseId]);
     let obsPos = null;
     for (let pos = 1; pos <= 28; pos++) {
       const gx = originGx + ux * pos;
       const gy = originGy + uy * pos;
-      if (gx === 0 && gy === 0) { obsPos = pos; break; }
       const occ = occMap.get(`${gx},${gy}`);
-      if (occ && occ !== movingBaseId) {
-        if (pinnedSet.has(occ)) { obsPos = pos; break; }
+      if (occ && occ !== movingBaseId && !seenRail.has(occ)) {
+        const occTile = state.currentTiles.find((t) => t.baseId === occ);
+        const isMulti = occTile && ((occTile.spanX || 1) > 1 || (occTile.spanY || 1) > 1);
+        if (pinnedSet.has(occ) || isMulti) { obsPos = pos; break; }
+        seenRail.add(occ);
         railCards.push({ baseId: occ, pos, gx, gy });
       }
     }
@@ -1793,12 +1833,19 @@
     state.placementsBySpace[sp.id] = nextPositions;
 
     // Open quiet empty '+' slots for every vacated cell behind the pushed rail!
-    const occupiedKeys = new Set(Object.values(nextPositions).map((p) => `${p.gx},${p.gy}`));
-    const prevGaps = (state.openedGapsBySpace[sp.id] || []).filter((g) => !occupiedKeys.has(`${g.gx},${g.gy}`) && !(g.gx === 0 && g.gy === 0));
+    const occupiedKeys = new Set();
+    for (const [id, p] of Object.entries(nextPositions)) {
+      const cObj = DATA.cards.find((x) => x.id === id);
+      const { sx, sy } = cardGridSpan(cObj);
+      for (let dx = 0; dx < sx; dx++) {
+        for (let dy = 0; dy < sy; dy++) occupiedKeys.add(`${p.gx + dx},${p.gy + dy}`);
+      }
+    }
+    const prevGaps = (state.openedGapsBySpace[sp.id] || []).filter((g) => !occupiedKeys.has(`${g.gx},${g.gy}`));
     for (let s = 0; s < clampedSteps; s++) {
       const vx = originGx + ux * s;
       const vy = originGy + uy * s;
-      if (!(vx === 0 && vy === 0) && !occupiedKeys.has(`${vx},${vy}`) && !prevGaps.some((g) => g.gx === vx && g.gy === vy)) {
+      if (!occupiedKeys.has(`${vx},${vy}`) && !prevGaps.some((g) => g.gx === vx && g.gy === vy)) {
         prevGaps.unshift({ gx: vx, gy: vy });
       }
     }
@@ -1864,7 +1911,6 @@
   }
 
   function applyLabyrinthMove(sp, movingBaseId, targetGx, targetGy, originGx = null, originGy = null) {
-    if (targetGx === 0 && targetGy === 0) return { ok: false, reason: "clearing" };
     if (originGx !== null && originGy !== null && targetGx === originGx && targetGy === originGy) {
       return { ok: false, reason: "same" };
     }
@@ -2176,56 +2222,69 @@
       for (const cl of orderedClusters) for (const card of cl.list) ordered.push(card);
     }
 
-    // Reserve (0, 0) as Kompass-Lichtung + explicitly freed slots first, then saved placements!
+    // Free center (0, 0) — NO fixed Regal card blocking the table!
+    // First place saved manual placements (honoring multi-span footprints), then keep (0, 0) as a calm '+' start square if unoccupied!
     const savedMap = spacePlacements(sp);
-    const used = new Set(["0,0"]);
+    const used = new Set();
+    const canReserveRect = (gx, gy, sx, sy) => {
+      for (let dx = 0; dx < sx; dx++) {
+        for (let dy = 0; dy < sy; dy++) {
+          if (used.has(`${gx + dx},${gy + dy}`)) return false;
+        }
+      }
+      return true;
+    };
+    const markRectUsed = (gx, gy, sx, sy) => {
+      for (let dx = 0; dx < sx; dx++) {
+        for (let dy = 0; dy < sy; dy++) used.add(`${gx + dx},${gy + dy}`);
+      }
+    };
+
+    const assignedCoords = new Map();
+    // Place multi-span & manually placed cards first so their exact footprints win cleanly
+    const sortedForPlace = [...ordered].sort((a, b) => {
+      const sa = cardGridSpan(a);
+      const sb = cardGridSpan(b);
+      return (sb.sx * sb.sy) - (sa.sx * sa.sy);
+    });
+    for (const base of sortedForPlace) {
+      if (pins.length > 0 && !pinnedIds.has(base.id) && !Object.keys(savedMap).length) continue;
+      const p = savedMap[base.id];
+      const { sx, sy } = cardGridSpan(base);
+      if (p && typeof p.gx === "number" && typeof p.gy === "number") {
+        if (canReserveRect(p.gx, p.gy, sx, sy)) {
+          markRectUsed(p.gx, p.gy, sx, sy);
+          assignedCoords.set(base.id, { gx: p.gx, gy: p.gy, spanX: sx, spanY: sy, neighbors: p.neighbors || null, manual: true });
+        }
+      }
+    }
+
     const openedGapCoords = [];
     if (!isWeitwinkel) {
+      if (!used.has("0,0")) {
+        used.add("0,0");
+        openedGapCoords.push({ gx: 0, gy: 0, isOpenedGap: true });
+      }
       for (const g of state.openedGapsBySpace[sp.id] || []) {
         const k = `${g.gx},${g.gy}`;
-        if (k !== "0,0" && !used.has(k)) {
+        if (!used.has(k)) {
           used.add(k);
           openedGapCoords.push({ gx: g.gx, gy: g.gy, isOpenedGap: true });
         }
       }
     }
-    const assignedCoords = new Map();
-    for (const base of ordered) {
-      if (pins.length > 0 && !pinnedIds.has(base.id) && !Object.keys(savedMap).length) continue;
-      const p = savedMap[base.id];
-      if (p && typeof p.gx === "number" && typeof p.gy === "number" && !(p.gx === 0 && p.gy === 0)) {
-        const key = `${p.gx},${p.gy}`;
-        if (!used.has(key)) {
-          used.add(key);
-          assignedCoords.set(base.id, { gx: p.gx, gy: p.gy, neighbors: p.neighbors || null, manual: true });
-        }
-      }
-    }
-    const spiralPool = spiralCoords(ordered.length + used.size + 18).slice(1);
-    // Keep Floor 0 serene while sorting: ONLY explicitly freed slots render as whisper-quiet empty drop targets (NO comment-box spam!)
+    const spiralPool = spiralCoords(ordered.length * 2 + used.size + 24);
     const toothGapCoords = [...openedGapCoords];
 
     let spIdx = 0;
     for (const base of ordered) {
       if (assignedCoords.has(base.id)) continue;
-      while (spIdx < spiralPool.length && used.has(`${spiralPool[spIdx].gx},${spiralPool[spIdx].gy}`)) spIdx++;
+      const { sx, sy } = cardGridSpan(base);
+      while (spIdx < spiralPool.length && !canReserveRect(spiralPool[spIdx].gx, spiralPool[spIdx].gy, sx, sy)) spIdx++;
       const c = spiralPool[spIdx++] || { gx: ordered.length, gy: 0 };
-      used.add(`${c.gx},${c.gy}`);
-      assignedCoords.set(base.id, { gx: c.gx, gy: c.gy, neighbors: null, manual: false });
+      markRectUsed(c.gx, c.gy, sx, sy);
+      assignedCoords.set(base.id, { gx: c.gx, gy: c.gy, spanX: sx, spanY: sy, neighbors: null, manual: false });
     }
-
-    const clearingTile = {
-      uid: `clearing::${sp.id}`,
-      cid: `clearing:${sp.id}`,
-      gx: 0,
-      gy: 0,
-      cluster: sp.name,
-      baseId: `clearing::${sp.id}`,
-      color: sp.color,
-      title: sp.name,
-      isClearing: true,
-      tags: [],
-    };
 
     const cardTiles = ordered.map((base) => {
       const slot = assignedCoords.get(base.id);
@@ -2234,6 +2293,8 @@
         cid: base.cid || makeCid(base.id + base.title),
         gx: slot.gx,
         gy: slot.gy,
+        spanX: slot.spanX || 1,
+        spanY: slot.spanY || 1,
         spatialNeighbors: slot.neighbors,
         isManualPlaced: slot.manual,
         cluster: base.cluster || base.pool,
@@ -2320,23 +2381,25 @@
         const adj = [[1, 0], [-1, 0], [0, 1], [0, -1]]
           .map(([dx, dy]) => byCoord.get(`${gc.gx + dx},${gc.gy + dy}`))
           .filter(Boolean);
-        const anchor = adj[0] || cardTiles[gi] || cardTiles[0];
-        if (!anchor) return null;
-        const pInfo = extractKeyPassage(anchor);
+        const anchor = adj[0] || cardTiles[gi] || cardTiles[0] || null;
+        if (!anchor && !gc.isOpenedGap) return null;
+        const pInfo = anchor ? extractKeyPassage(anchor) : { passage: "", blockIndex: 0 };
         return {
           uid: `tooth::${sp.id}::${gc.gx},${gc.gy}`,
           cid: `tooth:${gc.gx},${gc.gy}`,
           gx: gc.gx,
           gy: gc.gy,
+          spanX: 1,
+          spanY: 1,
           gapKey: `${gc.gx},${gc.gy}`,
           isToothGap: true,
           isOpenedGap: !!gc.isOpenedGap,
           isClearing: false,
-          cluster: anchor.cluster,
+          cluster: (anchor && anchor.cluster) || sp.name,
           baseId: `tooth::${gc.gx},${gc.gy}`,
-          color: anchor.color,
-          title: `Antwort zu ${anchor.author}`,
-          tags: [...(anchor.tags || [])],
+          color: (anchor && anchor.color) || sp.color,
+          title: anchor ? `Antwort zu ${anchor.author}` : "Freies Feld",
+          tags: anchor ? [...(anchor.tags || [])] : [],
           anchorCard: anchor,
           passage: pInfo.passage,
           blockIndex: pInfo.blockIndex,
@@ -2344,7 +2407,7 @@
       })
       .filter(Boolean);
 
-    return [clearingTile, ...cardTiles, ...toothGapTiles];
+    return [...cardTiles, ...toothGapTiles];
   }
 
   function extractKeyPassage(card, explicitBlockIdx = null) {
@@ -7369,13 +7432,19 @@
 
     const cw = cellW();
     const ch = cellH();
-    const allTiles = rawTiles.map((t) => ({
-      ...t,
-      wx: t.gx * cw,
-      wy: t.gy * ch,
-      isParted: false,
-      isUnfolded: false,
-    }));
+    const allTiles = rawTiles.map((t) => {
+      const sx = Math.max(1, Number(t.spanX || 1));
+      const sy = Math.max(1, Number(t.spanY || 1));
+      return {
+        ...t,
+        spanX: sx,
+        spanY: sy,
+        wx: (t.gx + (sx - 1) / 2) * cw,
+        wy: (t.gy + (sy - 1) / 2) * ch,
+        isParted: false,
+        isUnfolded: false,
+      };
+    });
 
     // In-board Das-Verrückte-Labyrinth unfolding:
     // Supports (A) Center-Forge (0,0) alone, (B) single unfolded card alone, OR
@@ -7943,6 +8012,10 @@
           </article>`;
         }
 
+        if (isBspTiledCard(t)) {
+          return renderInPlaceBspTileHtml(t, sp);
+        }
+
         const vote = state.votes[`${sp.id}::${t.baseId}`] || 0;
         const collected = isTileCollected(t);
         const pinned = isTilePinned(t, sp);
@@ -8301,6 +8374,7 @@
         .join("");
     }
     $("#grid-tiles").innerHTML = tilesHtml + frontierHtml;
+    if (state.shelfOpen) renderShelfPopover();
 
     // Apply inline passage highlights & restore scroll inside unfolded in-board card or unfolded Forge!
     if (isBoardForgeOpen && prevForgeScrollTop !== null) {
@@ -9012,7 +9086,7 @@
     state.cam.y += (state.target.y - state.cam.y) * lerpSpeed;
     state.zoom += (state.targetZoom - state.zoom) * (state.autoZoom ? 0.26 : 0.28);
 
-    if (Date.now() >= state.zoomLockUntil) {
+    if (Date.now() >= state.zoomLockUntil && !state.inPlaceFocusZoom) {
       if (state.zoom >= ZOOM_IN_THRESHOLD) {
         const diveTile = (state.autoZoom && state.autoZoom.tile) || state.zoomTargetTile || nearestDiveableTile(state.cam.x, state.cam.y);
         enterClusterForTile(diveTile);
@@ -9070,6 +9144,29 @@
 
     clearPushPreviewStyles();
     if (ld.el) ld.el.classList.add("is-rail-leader");
+
+    // Check if dragging a feed card directly onto an In-Place BSP cell -> live embed target!
+    $$("#grid-tiles .ip-pane.is-embed-target").forEach((el) => el.classList.remove("is-embed-target"));
+    ld.embedTarget = null;
+    if (typeof ld.clientX === "number" && typeof ld.clientY === "number") {
+      const hitPane = findBspPaneAtPoint(ld.clientX, ld.clientY, ld.baseId);
+      if (hitPane) {
+        hitPane.el.classList.add("is-embed-target");
+        ld.embedTarget = { cardId: hitPane.cardId, paneId: hitPane.paneId };
+        if (ld.el) {
+          ld.el.classList.add("is-rail-sliding");
+          ld.el.style.setProperty("--push-dx", `${(wx - ld.startWx).toFixed(1)}px`);
+          ld.el.style.setProperty("--push-dy", `${(wy - ld.startWy).toFixed(1)}px`);
+        }
+        ghost.style.left = `${wx}px`;
+        ghost.style.top = `${wy - 34}px`;
+        ghost.style.transform = "translate(-50%,-50%)";
+        ghost.classList.remove("hidden", "is-blocked");
+        ghost.classList.add("is-push");
+        ghost.textContent = "↳ In diese Zelle einbetten";
+        return;
+      }
+    }
 
     // Unlock axis near origin so user can seamlessly choose row (X) vs column (Y)
     if (dist < 10) {
@@ -9139,6 +9236,31 @@
 
   viewport.addEventListener("pointerdown", (e) => {
     cancelHoldLift();
+    // 1. In-Place BSP Seam Drag (stepped harmonic denominators 1/8..7/8 right on the 2D table!)
+    const ipSeam = e.target.closest("[data-ip-seam]");
+    if (ipSeam && e.button === 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      startInPlaceSeamDrag(e, ipSeam);
+      return;
+    }
+    // 2. In-Place Whole-Box Free Workspace Move (drag any 1×1..4×4 tiled box freely where there's space!)
+    const ipMove = e.target.closest("[data-ip-move-card]");
+    if (ipMove && e.button === 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      startInPlaceBoxMove(e, ipMove.dataset.ipMoveCard);
+      return;
+    }
+    // 3. In-Place BSP Pane Swap Drag (rearrange panes inside the box!)
+    const ipSwap = e.target.closest("[data-ip-swap-pane]");
+    if (ipSwap && e.button === 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      startInPlacePaneSwap(e, ipSwap.dataset.ipCard, ipSwap.dataset.ipSwapPane);
+      return;
+    }
+
     const grip = e.target.closest("[data-drag-tile]");
     if (grip && state.floorZ === 0 && !state.placingCard) {
       if (grip.classList.contains("is-locked")) {
@@ -9155,7 +9277,7 @@
       }
     }
 
-    if (e.target.closest("button, input, textarea, select, label, a, .inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging")) {
+    if (e.target.closest("button, input, textarea, select, label, a, .inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging, .tile.is-in-place-edit")) {
       moved = false;
       return;
     }
@@ -9208,7 +9330,21 @@
   });
 
   viewport.addEventListener("pointermove", (e) => {
+    if (state.inPlaceSeamDrag && e.pointerId === state.inPlaceSeamDrag.pointerId) {
+      moveInPlaceSeamDrag(e);
+      return;
+    }
+    if (state.inPlaceBoxDrag && e.pointerId === state.inPlaceBoxDrag.pointerId) {
+      moveInPlaceBoxDrag(e);
+      return;
+    }
+    if (state.inPlaceSwapDrag && e.pointerId === state.inPlaceSwapDrag.pointerId) {
+      moveInPlacePaneSwap(e);
+      return;
+    }
     if (state.labyrinthDrag && e.pointerId === state.labyrinthDrag.pointerId) {
+      state.labyrinthDrag.clientX = e.clientX;
+      state.labyrinthDrag.clientY = e.clientY;
       const w = screenToWorld(e.clientX, e.clientY);
       updateLabyrinthGhost(w.wx, w.wy);
       return;
@@ -9262,6 +9398,18 @@
 
   const endPointer = (e) => {
     cancelHoldLift();
+    if (state.inPlaceSeamDrag && e.pointerId === state.inPlaceSeamDrag.pointerId) {
+      endInPlaceSeamDrag(e);
+      return;
+    }
+    if (state.inPlaceBoxDrag && e.pointerId === state.inPlaceBoxDrag.pointerId) {
+      endInPlaceBoxDrag(e);
+      return;
+    }
+    if (state.inPlaceSwapDrag && e.pointerId === state.inPlaceSwapDrag.pointerId) {
+      endInPlacePaneSwap(e);
+      return;
+    }
     if (state.labyrinthDrag && e.pointerId === state.labyrinthDrag.pointerId) {
       const ld = state.labyrinthDrag;
       state.labyrinthDrag = null;
@@ -9269,6 +9417,12 @@
       setTimeout(() => { moved = false; }, 0);
       try { viewport.releasePointerCapture(e.pointerId); } catch {}
       $("#labyrinth-ghost").classList.add("hidden");
+      $$("#grid-tiles .ip-pane.is-embed-target").forEach((el) => el.classList.remove("is-embed-target"));
+      if (ld.embedTarget) {
+        embedFeedCardIntoBspPane(ld.embedTarget.cardId, ld.embedTarget.paneId, ld.baseId);
+        renderGrid(null, { animateLabyrinth: true });
+        return;
+      }
       if (ld.steps >= 1) {
         pushBoardUndo("Reihe geschoben");
         const res = applyRailSlideMove(activeSpace(), ld.baseId, ld.originGx, ld.originGy, ld.ux, ld.uy, ld.steps);
@@ -9305,7 +9459,7 @@
     if (activePointers.size < 2) {
       pinchPrevDist = 0;
       pinchPrevMid = null;
-      if (Math.abs(state.targetZoom - 1.0) > 0.01 && !state.autoZoom) {
+      if (Math.abs(state.targetZoom - 1.0) > 0.01 && !state.autoZoom && !state.inPlaceFocusZoom) {
         scheduleZoomSpringBack();
       }
     }
@@ -9315,8 +9469,10 @@
       if (moved) {
         state.suppressClickUntil = Math.max(state.suppressClickUntil || 0, Date.now() + 140);
         setTimeout(() => { moved = false; }, 0);
+      } else if (state.editingTileId && !e.target.closest(".tile.is-in-place-edit") && !e.target.closest("#shelf-popover") && !e.target.closest("button")) {
+        exitInPlaceEdit();
       }
-      if (wasMovedPan && !state.unfoldedCard && !state.inlineForgeOpen) {
+      if (wasMovedPan && !state.unfoldedCard && !state.inlineForgeOpen && !state.inPlaceFocusZoom) {
         const dist = Math.hypot(totalDx, totalDy);
         // Deliberate swipe/drag (>= 52px, under 78% cell) -> ALWAYS commits 1 crisp card step instead of snapping back!
         if (dist >= 52 && dist < cellW() * 0.78) {
@@ -10345,12 +10501,11 @@
       const gx = Number(gxStr);
       const gy = Number(gyStr);
       if (Number.isFinite(gx) && Number.isFinite(gy)) {
-        state.pendingForgeSlotCoord = { spaceId: activeSpace().id, gx, gy };
-        openInBoardForge(true);
-        toast("Neue Karte für deinen freien Platz — nach dem Veröffentlichen landet sie genau dort");
+        spawnInPlaceTiledCard(gx, gy);
       }
       return;
     }
+    if (handleInPlaceGridClick(e)) return;
     const tgOpen = e.target.closest("[data-tg-open]");
     if (tgOpen) {
       state.activeToothGapKey = tgOpen.dataset.tgOpen;
@@ -11288,25 +11443,22 @@
     renderGrid();
   });
 
-  function applyPresentationMode(mode, silent = false) {
-    const next = mode === "light" ? "light" : "vanilla";
-    state.presentationMode = next;
-    state.dailyCalmMode = next === "light";
-    try { localStorage.setItem("feed_presentation_v1", next); } catch {}
-    document.body.classList.toggle("view-vanilla-light", next === "light");
-    document.body.classList.toggle("calm-styles", next === "light");
-    $$("#pres-mode-switch [data-pres]").forEach((b) => b.classList.toggle("active", b.dataset.pres === next));
+  function applyNoiseDimMode(on, silent = false) {
+    state.noiseDimmed = !!on;
+    try { localStorage.setItem("feed_noise_dim_v1", state.noiseDimmed ? "1" : "0"); } catch {}
+    document.body.classList.remove("view-vanilla-light", "calm-styles");
+    document.body.classList.toggle("noise-dimmed", state.noiseDimmed);
+    const btn = $("#btn-noise-dim");
+    if (btn) {
+      btn.classList.toggle("is-active", state.noiseDimmed);
+      btn.setAttribute("aria-pressed", state.noiseDimmed ? "true" : "false");
+    }
     if (!silent) {
-      renderGrid();
-      toast(next === "light" ? "Vanilla Light — ruhige Karten, Nebensachen ausgeblendet" : "Vanilla — klare Standard-Präsentation");
+      toast(state.noiseDimmed ? "Ruhe aktiv — Feed-Rauschen abgeblendet, deine Karten bleiben klar" : "Volles Brett sichtbar");
     }
   }
-  $("#pres-mode-switch")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-pres]");
-    if (!btn) return;
-    applyPresentationMode(btn.dataset.pres, false);
-  });
-  applyPresentationMode(state.presentationMode, true);
+  $("#btn-noise-dim")?.addEventListener("click", () => applyNoiseDimMode(!state.noiseDimmed, false));
+  applyNoiseDimMode(state.noiseDimmed, true);
 
   if ($("#btn-rd-dlens-edit")) {
     $("#btn-rd-dlens-edit").addEventListener("click", () => {
@@ -12189,11 +12341,14 @@
       : "";
 
     const stagedCnt = activeForgeStagedCount();
-    const hasCompLayout = c.layout && Array.isArray(c.layout.panes) && (c.layout.panes.length > 1 || (c.layout.cols || 1) > 1 || (c.layout.rows || 1) > 1);
+    const hasBspLayout = !!(c.layout && c.layout.root);
+    const hasLegacyCompLayout = !!(c.layout && Array.isArray(c.layout.panes) && (c.layout.panes.length > 1 || (c.layout.cols || 1) > 1 || (c.layout.rows || 1) > 1));
+    const hasCompLayout = hasBspLayout || hasLegacyCompLayout;
     const compStageHtml = hasCompLayout
       ? renderCompositionStageHtml(c.layout, effectiveCardStyle(c) || c.cardStyle, { mode: "read", cardUid: c.id || c.baseId })
       : "";
-    const hasCompHeading = !!(hasCompLayout && c.layout.panes.some((p) => p.kind === "heading" && (p.text || "").trim()));
+    const compLeaves = hasBspLayout ? bspCollectLeaves(c.layout.root) : (c.layout && c.layout.panes) || [];
+    const hasCompHeading = !!(hasCompLayout && compLeaves.some((p) => p.kind === "heading" && (p.text || "").trim()));
     const bodyContent = `
       ${hasCompHeading ? "" : `<h2 class="cm-title">${esc(c.title)}</h2>`}
       <div class="cm-reader-bar">
@@ -13461,13 +13616,15 @@
       closeSelf();
       return true;
     }
-    if (e.target.closest("#btn-cm-open-forge") && c.forgeDocId) {
-      const fId = c.forgeDocId;
+    if (e.target.closest("#btn-cm-open-forge") && (c.forgeDocId || (c.layout && c.layout.root))) {
       closeQuiet();
-      state.activeForgeId = fId;
-      if (c.layout && Array.isArray(c.layout.panes)) {
+      if (c.layout && c.layout.root) {
+        enterInPlaceEdit(c.baseId || c.id, null, { focusZoom: true });
+      } else if (c.layout && Array.isArray(c.layout.panes)) {
+        state.activeForgeId = c.forgeDocId;
         openFocusEditor(false, { editExisting: true });
       } else {
+        state.activeForgeId = c.forgeDocId;
         state.forgeView = "preview";
         setGalleryDrawerOpen(true);
       }
@@ -13960,6 +14117,18 @@
       closeQuickSearch();
       return;
     }
+    if (e.key === "Escape" && state.shelfOpen) {
+      toggleShelfPopover(false);
+      return;
+    }
+    if (e.key === "Escape" && state.inPlaceFocusZoom) {
+      toggleInPlaceFocusZoom(false);
+      return;
+    }
+    if (e.key === "Escape" && state.editingTileId) {
+      exitInPlaceEdit();
+      return;
+    }
     if (e.key === "Escape" && state.focusEditorOpen) {
       closeFocusEditor();
       return;
@@ -13998,12 +14167,17 @@
     }
     if (e.key.toLowerCase() === "n" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
       e.preventDefault();
-      openFocusEditor(true);
+      spawnInPlaceTiledCardNearCamera();
+      return;
+    }
+    if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && state.editingTileId) {
+      e.preventDefault();
+      toggleInPlaceFocusZoom();
       return;
     }
     if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
       e.preventDefault();
-      applyPresentationMode(state.presentationMode === "light" ? "vanilla" : "light", false);
+      applyNoiseDimMode(!state.noiseDimmed, false);
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
@@ -15491,7 +15665,36 @@
   }
 
   function renderCompositionStageHtml(layout, style, opts = {}) {
-    if (!layout || !Array.isArray(layout.panes) || !layout.panes.length) return "";
+    if (!layout) return "";
+    if (layout.root) {
+      const st = normalizeCardStyle(style);
+      const sx = Math.max(1, Number(layout.spanX || 1));
+      const sy = Math.max(1, Number(layout.spanY || 1));
+      const dims = tilePixelDims({ spanX: sx, spanY: sy });
+      const arNum = (dims.w / dims.h).toFixed(4);
+      const isMini = opts.mode === "mini";
+      const gapPx = isMini ? Math.round(Number(layout.gap ?? 6) / 2) : Number(layout.gap ?? 6);
+      const halfGap = gapPx / 2;
+      const fontCls = st.font === "editorial" ? " font-editorial" : st.font === "mono" ? " font-mono" : "";
+      const stageCls = isMini ? `t-comp-stage${fontCls}` : `cm-comp-stage${fontCls}`;
+      const leaves = [];
+      bspCollectGeometry(layout.root, { x: 0, y: 0, w: 1, h: 1 }, leaves, []);
+      const panesHtml = leaves
+        .map(({ leaf: p, rect }) => {
+          const lPct = rect.x * 100;
+          const tPct = rect.y * 100;
+          const wPct = rect.w * 100;
+          const hPct = rect.h * 100;
+          const posStyle = gapPx > 0
+            ? `left:calc(${lPct.toFixed(4)}% + ${halfGap}px);top:calc(${tPct.toFixed(4)}% + ${halfGap}px);width:calc(${wPct.toFixed(4)}% - ${gapPx}px);height:calc(${hPct.toFixed(4)}% - ${gapPx}px);--comp-pane-r:${isMini ? 4 : 7}px;`
+            : `left:${lPct.toFixed(4)}%;top:${tPct.toFixed(4)}%;width:${wPct.toFixed(4)}%;height:${hPct.toFixed(4)}%;--comp-pane-r:0px;`;
+          const colStyle = `${p.bg ? `--pane-bg:${esc(p.bg)};` : ""}${p.ink ? `--pane-ink:${esc(p.ink)};` : ""}`;
+          return `<div class="comp-pane kind-${esc(p.kind || "text")} align-${esc(p.align || "left")} valign-${esc(p.valign || "top")}" style="${posStyle}${colStyle}"><div class="comp-pane-in">${renderBspLeafReadHtml(p, opts, isMini)}</div></div>`;
+        })
+        .join("");
+      return `<div class="${stageCls}" style="aspect-ratio:${dims.w} / ${dims.h};--comp-ar:${arNum};--comp-bg:${esc(st.bg || "var(--surface)")};--comp-ink:${esc(st.ink || "var(--text)")};--comp-accent:${esc(st.accent || "var(--accent)")};">${panesHtml}</div>`;
+    }
+    if (!Array.isArray(layout.panes) || !layout.panes.length) return "";
     const st = normalizeCardStyle(style);
     const cols = Math.max(1, Number(layout.cols || 1));
     const rows = Math.max(1, Number(layout.rows || 1));
@@ -16537,6 +16740,1395 @@
     } catch {}
   }
 
+  // ==================== V19: RÄUMLICHER 2D-TISCH + IN-PLACE BSP TILING + ECK-REGAL ====================
+  let _bspSeq = 1;
+  function bspGenId(prefix = "p") {
+    return `${prefix}${Date.now().toString(36).slice(-4)}${(_bspSeq++).toString(36)}`;
+  }
+
+  function bspCreateLeaf(overrides = {}) {
+    return {
+      id: overrides.id || bspGenId("p"),
+      kind: overrides.kind || "text",
+      text: overrides.text || "",
+      align: overrides.align || "left",
+      valign: overrides.valign || (overrides.kind === "heading" ? "center" : overrides.kind === "caption" ? "bottom" : "top"),
+      fit: overrides.fit || "cover",
+      bg: overrides.bg || "",
+      ink: overrides.ink || "",
+      blobCid: overrides.blobCid || null,
+      imageUrl: overrides.imageUrl || null,
+      audioLabel: overrides.audioLabel || "",
+      durationSec: overrides.durationSec || 0,
+      peaks: overrides.peaks || null,
+      audioSignals: overrides.audioSignals || null,
+      visualSignals: overrides.visualSignals || null,
+      originBaseId: overrides.originBaseId || null,
+      originAuthor: overrides.originAuthor || "",
+      originTitle: overrides.originTitle || "",
+      originCid: overrides.originCid || "",
+    };
+  }
+
+  function isBspTiledCard(t) {
+    return !!(t && !t.isClearing && !t.isToothGap && t.layout && t.layout.root);
+  }
+
+  function bspCollectLeaves(node, out = []) {
+    if (!node) return out;
+    if (node.dir && node.a && node.b) {
+      bspCollectLeaves(node.a, out);
+      bspCollectLeaves(node.b, out);
+    } else {
+      out.push(node);
+    }
+    return out;
+  }
+
+  function bspFindLeaf(node, id) {
+    if (!node) return null;
+    if (node.dir && node.a && node.b) return bspFindLeaf(node.a, id) || bspFindLeaf(node.b, id);
+    return node.id === id ? node : null;
+  }
+
+  function bspFindSplit(node, id) {
+    if (!node || !node.dir) return null;
+    if (node.id === id) return node;
+    return bspFindSplit(node.a, id) || bspFindSplit(node.b, id);
+  }
+
+  function bspSplitLeaf(node, leafId, dir) {
+    if (!node) return { root: node, newLeafId: null };
+    if (node.dir && node.a && node.b) {
+      const ra = bspSplitLeaf(node.a, leafId, dir);
+      if (ra.newLeafId) return { root: { ...node, a: ra.root }, newLeafId: ra.newLeafId };
+      const rb = bspSplitLeaf(node.b, leafId, dir);
+      if (rb.newLeafId) return { root: { ...node, b: rb.root }, newLeafId: rb.newLeafId };
+      return { root: node, newLeafId: null };
+    }
+    if (node.id !== leafId) return { root: node, newLeafId: null };
+    const nextKind = dir === "v" && node.kind === "heading" ? "image" : "text";
+    const fresh = bspCreateLeaf({ kind: nextKind });
+    return {
+      root: { id: bspGenId("s"), dir: dir === "v" ? "v" : "h", ratio: 0.5, a: node, b: fresh },
+      newLeafId: fresh.id,
+    };
+  }
+
+  function bspDeleteLeaf(node, leafId) {
+    if (!node || !node.dir || !node.a || !node.b) return { root: node, deleted: false, fallbackId: node ? node.id : null };
+    if (!node.a.dir && node.a.id === leafId) {
+      const first = bspCollectLeaves(node.b)[0];
+      return { root: node.b, deleted: true, fallbackId: first ? first.id : null };
+    }
+    if (!node.b.dir && node.b.id === leafId) {
+      const first = bspCollectLeaves(node.a)[0];
+      return { root: node.a, deleted: true, fallbackId: first ? first.id : null };
+    }
+    const ra = bspDeleteLeaf(node.a, leafId);
+    if (ra.deleted) return { root: { ...node, a: ra.root }, deleted: true, fallbackId: ra.fallbackId };
+    const rb = bspDeleteLeaf(node.b, leafId);
+    if (rb.deleted) return { root: { ...node, b: rb.root }, deleted: true, fallbackId: rb.fallbackId };
+    return { root: node, deleted: false, fallbackId: null };
+  }
+
+  function bspSwapLeaves(root, idA, idB) {
+    if (!root || !idA || !idB || idA === idB) return false;
+    const a = bspFindLeaf(root, idA);
+    const b = bspFindLeaf(root, idB);
+    if (!a || !b) return false;
+    const keys = [
+      "kind", "text", "align", "valign", "fit", "bg", "ink",
+      "blobCid", "imageUrl", "audioLabel", "durationSec", "peaks",
+      "audioSignals", "visualSignals", "originBaseId", "originAuthor", "originTitle", "originCid",
+    ];
+    for (const k of keys) {
+      const tmp = a[k];
+      a[k] = b[k];
+      b[k] = tmp;
+    }
+    return true;
+  }
+
+  function bspCollectGeometry(node, rect = { x: 0, y: 0, w: 1, h: 1 }, leaves = [], seams = []) {
+    if (!node) return { leaves, seams };
+    if (node.dir && node.a && node.b) {
+      const r = clamp(Number(node.ratio || 0.5), 0.125, 0.875);
+      if (node.dir === "h") {
+        const wA = rect.w * r;
+        const seamX = rect.x + wA;
+        seams.push({ splitId: node.id, axis: "v", ratio: r, rect, pos: seamX, spanStart: rect.y, spanEnd: rect.y + rect.h });
+        bspCollectGeometry(node.a, { x: rect.x, y: rect.y, w: wA, h: rect.h }, leaves, seams);
+        bspCollectGeometry(node.b, { x: seamX, y: rect.y, w: rect.w - wA, h: rect.h }, leaves, seams);
+      } else {
+        const hA = rect.h * r;
+        const seamY = rect.y + hA;
+        seams.push({ splitId: node.id, axis: "h", ratio: r, rect, pos: seamY, spanStart: rect.x, spanEnd: rect.x + rect.w });
+        bspCollectGeometry(node.a, { x: rect.x, y: rect.y, w: rect.w, h: hA }, leaves, seams);
+        bspCollectGeometry(node.b, { x: rect.x, y: seamY, w: rect.w, h: rect.h - hA }, leaves, seams);
+      }
+    } else {
+      leaves.push({ leaf: node, rect });
+    }
+    return { leaves, seams };
+  }
+
+  function renderBspLeafReadHtml(p, opts = {}, isMini = false) {
+    if (p.kind === "image") {
+      const url = p.imageUrl || (p.blobCid ? state.blobUrls[p.blobCid] : null);
+      return url
+        ? `<img class="comp-img" src="${esc(url)}" alt="${esc(p.text || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />`
+        : `<div class="muted sm" style="margin:auto;opacity:0.4;">Bild</div>`;
+    }
+    if (p.kind === "audio") {
+      const playKey = `comp::${opts.cardUid || "c"}::${p.id}`;
+      const playing = ENG.isAudioPlaying(playKey);
+      const peaks = p.peaks || ENG.syntheticPeaks((opts.cardUid || "") + (p.audioLabel || p.id), isMini ? 18 : 32);
+      return `<div class="fe-pane-audio-box">
+        <div class="t-wave-strip">
+          <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(opts.cardUid || "")}" data-comp-play="${esc(playKey)}" data-comp-pane-id="${esc(p.id)}">${playing ? "Stop" : "Play"}</button>
+          <div class="wf-bars">${ENG.renderWaveformBars(peaks, p.durationSec || 30, 0, p.durationSec || 30)}</div>
+          <span class="wf-slice-lbl">${ENG.fmtTime(p.durationSec || 30)}</span>
+        </div>
+        <div class="fe-pane-audio-meta">${esc(p.audioLabel || "Audio")}</div>
+      </div>`;
+    }
+    if (p.kind === "heading") return `<h3 class="comp-h">${esc(p.text || "")}</h3>`;
+    if (p.kind === "caption") return `<p class="comp-cap">${esc(p.text || "")}</p>`;
+    if (p.kind === "quote") {
+      return `<blockquote class="comp-quote">„${esc(p.text || "")}“${p.originAuthor ? `<div class="fe-pane-quote-meta">— ${esc(p.originAuthor)}</div>` : ""}</blockquote>`;
+    }
+    return `<p class="comp-txt">${esc(p.text || "")}</p>`;
+  }
+
+  let _bspSaveTimer = null;
+  function syncBspCardSummary(card, immediate = false) {
+    if (!card || !card.layout || !card.layout.root) return;
+    const leaves = bspCollectLeaves(card.layout.root);
+    const hLeaf = leaves.find((p) => p.kind === "heading" && (p.text || "").trim());
+    const tLeaf = leaves.find((p) => (p.kind === "text" || p.kind === "quote" || p.kind === "caption") && (p.text || "").trim());
+    const rawTitle = (hLeaf && hLeaf.text) || (tLeaf && tLeaf.text.split("\n")[0]) || "Kachel";
+    card.title = shortLabel(rawTitle.replace(/\s+/g, " ").trim(), 72) || "Kachel";
+    card.body = leaves.map((p) => (p.text || "").trim()).filter(Boolean).join("\n").slice(0, 260) || "Kachel-Komposition";
+    card.blocks = leaves
+      .map((p) => {
+        if (p.kind === "image" && (p.blobCid || p.imageUrl)) return { type: "image", blobCid: p.blobCid || null, imageUrl: p.imageUrl || null, caption: p.text || "" };
+        if (p.kind === "audio" && (p.blobCid || p.audioLabel)) return { type: "audio", blobCid: p.blobCid || null, label: p.audioLabel || "Audio", durationSec: p.durationSec || 30, peaks: p.peaks || null };
+        if (p.kind === "quote" && (p.text || "").trim()) return { type: "quote", text: p.text.trim(), cite: p.originAuthor || "", originBaseId: p.originBaseId || null };
+        if ((p.text || "").trim()) return { type: "text", text: p.kind === "heading" ? `**${p.text.trim()}**` : p.text.trim() };
+        return null;
+      })
+      .filter(Boolean);
+    const prov = leaves
+      .filter((p) => p.originBaseId)
+      .map((p, idx) => ({
+        originBaseId: p.originBaseId,
+        originCid: p.originCid || "",
+        originAuthor: p.originAuthor || "",
+        originTitle: p.originTitle || "",
+        sliceText: `[${idx + 1}] ${p.originTitle || p.text || ""}`,
+      }));
+    card.provenance = prov.length ? prov : null;
+    card.isCollage = prov.length > 0;
+    const visLeaf = leaves.find((p) => p.visualSignals);
+    const audLeaf = leaves.find((p) => p.audioSignals);
+    card.signals = {
+      text: ENG.extractTextSignals ? ENG.extractTextSignals({ title: card.title, body: card.body, tags: card.tags || [] }) : { terms: [], era: null },
+      ...(visLeaf ? { visual: visLeaf.visualSignals } : {}),
+      ...(audLeaf ? { audio: audLeaf.audioSignals } : {}),
+    };
+    const saveNow = () => { ENG.saveLocalCard(card).catch(() => {}); };
+    if (immediate) {
+      clearTimeout(_bspSaveTimer);
+      saveNow();
+    } else {
+      clearTimeout(_bspSaveTimer);
+      _bspSaveTimer = setTimeout(saveNow, 220);
+    }
+  }
+
+  function renderInPlaceBspTileHtml(t, sp) {
+    const base = DATA.cards.find((c) => c.id === t.baseId) || t;
+    const layout = base.layout;
+    const dims = tilePixelDims(t);
+    const isEditing = state.editingTileId === t.baseId;
+    const leaves = [];
+    const seams = [];
+    bspCollectGeometry(layout.root, { x: 0, y: 0, w: 1, h: 1 }, leaves, seams);
+    if (isEditing && (!state.editingPaneId || !leaves.some((x) => x.leaf.id === state.editingPaneId))) {
+      state.editingPaneId = leaves[0] ? leaves[0].leaf.id : null;
+    }
+    const activeLeaf = isEditing ? (leaves.find((x) => x.leaf.id === state.editingPaneId)?.leaf || leaves[0]?.leaf) : null;
+    const st = normalizeCardStyle(base.cardStyle || { bg: "", ink: "", accent: sp.color || "#368470", font: "modern" });
+    const gapPx = Number(layout.gap ?? 6);
+    const halfGap = gapPx / 2;
+    const pinned = isTilePinned(t, sp);
+    const fontCls = st.font === "editorial" ? " font-editorial" : st.font === "mono" ? " font-mono" : "";
+
+    const panesHtml = leaves
+      .map(({ leaf: p, rect }) => {
+        const isSel = isEditing && activeLeaf && p.id === activeLeaf.id;
+        const lPct = rect.x * 100;
+        const tPct = rect.y * 100;
+        const wPct = rect.w * 100;
+        const hPct = rect.h * 100;
+        const posStyle = gapPx > 0
+          ? `left:calc(${lPct.toFixed(4)}% + ${halfGap}px);top:calc(${tPct.toFixed(4)}% + ${halfGap}px);width:calc(${wPct.toFixed(4)}% - ${gapPx}px);height:calc(${hPct.toFixed(4)}% - ${gapPx}px);`
+          : `left:${lPct.toFixed(4)}%;top:${tPct.toFixed(4)}%;width:${wPct.toFixed(4)}%;height:${hPct.toFixed(4)}%;`;
+        const colStyle = `${p.bg ? `--pane-bg:${esc(p.bg)};` : ""}${p.ink ? `--pane-ink:${esc(p.ink)};` : ""}`;
+        let innerHtml = "";
+        if (isEditing) {
+          if (p.kind === "image") {
+            const url = p.imageUrl || (p.blobCid ? state.blobUrls[p.blobCid] : null);
+            innerHtml = url
+              ? `<div class="fe-pane-img-wrap">
+                   <img src="${esc(url)}" alt="${esc(p.text || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />
+                   <button type="button" class="fe-pane-img-chip" data-ip-pick-img="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">Tauschen</button>
+                 </div>`
+              : `<button type="button" class="fe-pane-media-empty" data-ip-pick-img="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">
+                   <span style="font-size:18px;line-height:1;">+</span>
+                   <span>Bild oder Karte reinziehen</span>
+                 </button>`;
+          } else if (p.kind === "audio") {
+            const hasAud = Boolean(p.blobCid || p.audioLabel);
+            const playKey = `comp::${t.baseId}::${p.id}`;
+            const playing = ENG.isAudioPlaying(playKey);
+            const peaks = p.peaks || ENG.syntheticPeaks(t.baseId + p.id, 26);
+            innerHtml = hasAud
+              ? `<div class="fe-pane-audio-box">
+                   <div class="t-wave-strip">
+                     <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">${playing ? "Stop" : "Play"}</button>
+                     <div class="wf-bars">${ENG.renderWaveformBars(peaks, p.durationSec || 30, 0, p.durationSec || 30)}</div>
+                     <span class="wf-slice-lbl">${ENG.fmtTime(p.durationSec || 30)}</span>
+                   </div>
+                   <div class="fe-pane-audio-meta">${esc(p.audioLabel || "Audio")}</div>
+                 </div>`
+              : `<button type="button" class="fe-pane-media-empty" data-ip-pick-audio="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">
+                   <span style="font-size:18px;line-height:1;">♪</span>
+                   <span>Audio laden</span>
+                 </button>`;
+          } else if (p.kind === "quote") {
+            innerHtml = `<div class="fe-pane-quote-bar">
+              <textarea class="fe-pane-ta ip-pane-ta" data-ip-ta="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" placeholder="Zitat — oder Feed-Karte hier reinziehen…">${esc(p.text || "")}</textarea>
+              ${p.originAuthor ? `<div class="fe-pane-quote-meta">— ${esc(p.originAuthor)}</div>` : ""}
+            </div>`;
+          } else {
+            const ph = p.kind === "heading" ? "Überschrift…" : p.kind === "caption" ? "Unterschrift…" : "Tippen, Bild oder Karte reinziehen…";
+            innerHtml = `<textarea class="fe-pane-ta ip-pane-ta" data-ip-ta="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" placeholder="${esc(ph)}">${esc(p.text || "")}</textarea>`;
+          }
+        } else {
+          innerHtml = renderBspLeafReadHtml(p, { cardUid: t.baseId }, false);
+        }
+        const swapGrip = isEditing && leaves.length > 1
+          ? `<button type="button" class="ip-swap-grip" data-ip-swap-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" title="Zelle greifen &amp; mit anderer Zelle tauschen">⋮⋮</button>`
+          : "";
+        return `<div class="ip-pane fe-pane kind-${esc(p.kind || "text")} align-${esc(p.align || "left")} valign-${esc(p.valign || "top")}${isSel ? " is-selected" : ""}${gapPx === 0 ? " is-gapless" : ""}" data-ip-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" style="${posStyle}${colStyle}">
+          <div class="fe-pane-inner">${innerHtml}</div>
+          ${swapGrip}
+        </div>`;
+      })
+      .join("");
+
+    const seamsHtml = isEditing
+      ? seams
+          .map((sm) => {
+            if (sm.axis === "v") {
+              return `<div class="fe-seam-handle is-v ip-seam" data-ip-seam="${esc(sm.splitId)}" data-ip-card="${esc(t.baseId)}" style="left:${(sm.pos * 100).toFixed(4)}%;top:calc(${(sm.spanStart * 100).toFixed(4)}% + 7px);height:calc(${((sm.spanEnd - sm.spanStart) * 100).toFixed(4)}% - 14px);" title="Ziehen — rastet auf 1/2, 1/3, 1/4 … 1/8"></div>`;
+            }
+            return `<div class="fe-seam-handle is-h ip-seam" data-ip-seam="${esc(sm.splitId)}" data-ip-card="${esc(t.baseId)}" style="top:${(sm.pos * 100).toFixed(4)}%;left:calc(${(sm.spanStart * 100).toFixed(4)}% + 7px);width:calc(${((sm.spanEnd - sm.spanStart) * 100).toFixed(4)}% - 14px);" title="Ziehen — rastet auf 1/2, 1/3, 1/4 … 1/8"></div>`;
+          })
+          .join("")
+      : "";
+
+    let microBarHtml = "";
+    let outerRailsHtml = "";
+    let stylePopHtml = "";
+    if (isEditing && activeLeaf) {
+      const kinds = [["heading", "Titel"], ["text", "Text"], ["image", "Bild"], ["audio", "Audio"], ["caption", "Cap"]];
+      const kindBtns = kinds
+        .map(([k, lbl]) => `<button type="button" class="ip-mb-btn ${activeLeaf.kind === k ? "is-on" : ""}" data-ip-kind="${k}" data-ip-card="${esc(t.baseId)}">${lbl}</button>`)
+        .join("");
+      microBarHtml = `
+        <div class="ip-micro-bar" role="toolbar" aria-label="Kachel-Steuerung">
+          <button type="button" class="ip-mb-btn ip-move-grip" data-ip-move-card="${esc(t.baseId)}" title="Ganzen Kasten frei auf dem Tisch verschieben">⋮⋮</button>
+          <span class="ip-mb-sep"></span>
+          <div class="ip-mb-group">${kindBtns}</div>
+          <span class="ip-mb-sep"></span>
+          <div class="ip-mb-group">
+            <button type="button" class="ip-mb-btn is-struct" data-ip-split="h" data-ip-card="${esc(t.baseId)}" title="Fenster vertikal teilen (links | rechts)">|</button>
+            <button type="button" class="ip-mb-btn is-struct" data-ip-split="v" data-ip-card="${esc(t.baseId)}" title="Fenster horizontal teilen (oben — unten)">—</button>
+            ${leaves.length > 1 ? `<button type="button" class="ip-mb-btn is-del" data-ip-del-pane="${esc(activeLeaf.id)}" data-ip-card="${esc(t.baseId)}" title="Dieses Fenster löschen (Nachbar übernimmt Platz)">×</button>` : ""}
+          </div>
+          <span class="ip-mb-sep"></span>
+          <button type="button" class="ip-mb-btn ${state.inPlaceStyleOpen ? "is-on" : ""}" data-ip-toggle-style="${esc(t.baseId)}" title="Ausrichtung, Fuge &amp; Ton">⋯</button>
+          <button type="button" class="ip-mb-btn ${state.inPlaceFocusZoom ? "is-on" : ""}" data-ip-zoom="${esc(t.baseId)}" title="Kamera weich auf diese Kachel ranzoomen (Taste F)">⊡</button>
+          <button type="button" class="ip-mb-btn is-done" data-ip-done="${esc(t.baseId)}" title="Fertig (Esc)">✓</button>
+        </div>`;
+
+      if (state.inPlaceStyleOpen) {
+        const tints = FE_PANE_TINTS.map((tt) => {
+          const isOn = String(activeLeaf.bg || "").toLowerCase() === tt.bg.toLowerCase();
+          return `<button type="button" class="fe-pane-tint ${isOn ? "is-on" : ""}" data-ip-tint="${esc(tt.bg)}" data-ip-tink="${esc(tt.ink)}" data-ip-card="${esc(t.baseId)}" style="background:${tt.bg || "var(--surface)"};" title="${esc(tt.label)}"></button>`;
+        }).join("");
+        stylePopHtml = `
+          <div class="ip-style-pop">
+            <div class="ip-sp-row">
+              <span class="mono sm muted">Fuge</span>
+              <div class="ip-mb-group">
+                ${[0, 6, 12].map((g) => `<button type="button" class="ip-mb-btn ${gapPx === g ? "is-on" : ""}" data-ip-gap="${g}" data-ip-card="${esc(t.baseId)}">${g}</button>`).join("")}
+              </div>
+              <span class="ip-mb-sep"></span>
+              <div class="ip-mb-group">
+                <button type="button" class="ip-mb-btn ${activeLeaf.align === "left" ? "is-on" : ""}" data-ip-align="left" data-ip-card="${esc(t.baseId)}" title="Links">⇤</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.align === "center" ? "is-on" : ""}" data-ip-align="center" data-ip-card="${esc(t.baseId)}" title="Mitte">⇔</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.align === "right" ? "is-on" : ""}" data-ip-align="right" data-ip-card="${esc(t.baseId)}" title="Rechts">⇥</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "top" ? "is-on" : ""}" data-ip-valign="top" data-ip-card="${esc(t.baseId)}" title="Oben">⤒</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "center" ? "is-on" : ""}" data-ip-valign="center" data-ip-card="${esc(t.baseId)}" title="Mitte">⇕</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "bottom" ? "is-on" : ""}" data-ip-valign="bottom" data-ip-card="${esc(t.baseId)}" title="Unten">⤓</button>
+              </div>
+            </div>
+            <div class="ip-sp-row">
+              <span class="mono sm muted">Ton</span>
+              <div class="ip-mb-group" style="gap:4px;">${tints}</div>
+              ${activeLeaf.kind === "image" ? `<button type="button" class="ip-mb-btn" data-ip-fit="${esc(t.baseId)}">${activeLeaf.fit === "contain" ? "Ganz" : "Füllen"}</button>` : ""}
+              <button type="button" class="ip-mb-btn is-del" style="margin-left:auto;" data-ip-del-card="${esc(t.baseId)}" title="Ganze Kachel vom Tisch entfernen">Kachel löschen</button>
+            </div>
+          </div>`;
+      }
+
+      const sx = t.spanX || 1;
+      const sy = t.spanY || 1;
+      outerRailsHtml = `
+        <div class="ip-span-rail is-right">
+          ${sx < 4 ? `<button type="button" class="ip-span-btn" data-ip-grow="1,0" data-ip-card="${esc(t.baseId)}" title="Nach rechts über nächste Spalte erweitern (+ Spalte)">+</button>` : ""}
+          ${sx > 1 ? `<button type="button" class="ip-span-btn is-minus" data-ip-grow="-1,0" data-ip-card="${esc(t.baseId)}" title="Eine Spalte schmaler">−</button>` : ""}
+        </div>
+        <div class="ip-span-rail is-bottom">
+          ${sy < 4 ? `<button type="button" class="ip-span-btn" data-ip-grow="0,1" data-ip-card="${esc(t.baseId)}" title="Nach unten über nächste Zeile erweitern (+ Zeile)">+</button>` : ""}
+          ${sy > 1 ? `<button type="button" class="ip-span-btn is-minus" data-ip-grow="0,-1" data-ip-card="${esc(t.baseId)}" title="Eine Zeile kürzer">−</button>` : ""}
+        </div>`;
+    }
+
+    const idleHoverActions = !isEditing
+      ? `<div class="ip-idle-bar">
+           <button type="button" class="ip-idle-btn" data-ip-move-card="${esc(t.baseId)}" title="Kasten frei verschieben">⋮⋮</button>
+           <button type="button" class="ip-idle-btn" data-ip-enter="${esc(t.baseId)}" title="Direkt auf dem Tisch bearbeiten">Teilen</button>
+           <button type="button" class="ip-idle-btn ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}" title="Am Tisch festpinnen">${pinned ? "Gepinnt" : "Pin"}</button>
+         </div>`
+      : "";
+
+    const bgVar = st.bg ? `--fe-bg:${esc(st.bg)};` : "";
+    const inkVar = st.ink ? `--fe-ink:${esc(st.ink)};` : "";
+    const accVar = `--fe-accent:${esc(st.accent || sp.color || "#368470")};`;
+    return `
+      <article class="tile is-bsp-tile is-user-card${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${fontCls}" style="${bgVar}${inkVar}${accVar}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}">
+        ${microBarHtml}
+        ${stylePopHtml}
+        <div class="ip-stage" data-ip-stage="${esc(t.baseId)}">
+          ${panesHtml}
+          ${seamsHtml}
+          <div class="fe-drag-badge ip-drag-badge hidden" data-ip-badge="${esc(t.baseId)}"></div>
+        </div>
+        ${outerRailsHtml}
+        ${idleHoverActions}
+      </article>`;
+  }
+
+  function pushCellsOutOfRect(sp, movingBaseId, rx, ry, sx, sy, pushDirX = 1, pushDirY = 0) {
+    const pinnedSet = new Set(activePins(sp).map((p) => p.baseId));
+    const posMap = new Map();
+    const occMap = new Map();
+    const spanById = new Map();
+    for (const t of state.currentTiles) {
+      if (t.isClearing || t.isToothGap) continue;
+      posMap.set(t.baseId, { gx: t.gx, gy: t.gy });
+      const tsx = Math.max(1, Number(t.spanX || 1));
+      const tsy = Math.max(1, Number(t.spanY || 1));
+      spanById.set(t.baseId, { sx: tsx, sy: tsy });
+      if (t.baseId === movingBaseId) continue;
+      for (let dx = 0; dx < tsx; dx++) {
+        for (let dy = 0; dy < tsy; dy++) occMap.set(`${t.gx + dx},${t.gy + dy}`, t.baseId);
+      }
+    }
+    const targetCells = new Set();
+    const displaced = new Set();
+    for (let dx = 0; dx < sx; dx++) {
+      for (let dy = 0; dy < sy; dy++) {
+        const k = `${rx + dx},${ry + dy}`;
+        targetCells.add(k);
+        const occ = occMap.get(k);
+        if (occ && occ !== movingBaseId) {
+          if (pinnedSet.has(occ)) return { ok: false, reason: "pinned" };
+          displaced.add(occ);
+        }
+      }
+    }
+    // Lift displaced cards out of occMap
+    for (const id of displaced) {
+      const p = posMap.get(id);
+      const spn = spanById.get(id) || { sx: 1, sy: 1 };
+      if (!p) continue;
+      for (let dx = 0; dx < spn.sx; dx++) {
+        for (let dy = 0; dy < spn.sy; dy++) {
+          if (occMap.get(`${p.gx + dx},${p.gy + dy}`) === id) occMap.delete(`${p.gx + dx},${p.gy + dy}`);
+        }
+      }
+    }
+    // Claim destination rect
+    for (const k of targetCells) occMap.set(k, movingBaseId);
+    posMap.set(movingBaseId, { gx: rx, gy: ry });
+
+    // Re-seat each displaced card cleanly along pushDir (or nearest free neighbor)
+    const dirX = pushDirX || 0;
+    const dirY = pushDirY || 0;
+    for (const id of displaced) {
+      const oldP = posMap.get(id);
+      const spn = spanById.get(id) || { sx: 1, sy: 1 };
+      let placed = false;
+      const tryFit = (cx, cy) => {
+        for (let dx = 0; dx < spn.sx; dx++) {
+          for (let dy = 0; dy < spn.sy; dy++) {
+            if (occMap.has(`${cx + dx},${cy + dy}`)) return false;
+          }
+        }
+        return true;
+      };
+      if (oldP && (dirX || dirY)) {
+        for (let step = 1; step <= 16; step++) {
+          const nx = oldP.gx + dirX * step;
+          const ny = oldP.gy + dirY * step;
+          if (tryFit(nx, ny)) {
+            posMap.set(id, { gx: nx, gy: ny });
+            for (let dx = 0; dx < spn.sx; dx++) {
+              for (let dy = 0; dy < spn.sy; dy++) occMap.set(`${nx + dx},${ny + dy}`, id);
+            }
+            placed = true;
+            break;
+          }
+        }
+      }
+      if (!placed) {
+        const spCoords = spiralCoords(96);
+        for (const sc of spCoords) {
+          const nx = (oldP ? oldP.gx : rx) + sc.gx;
+          const ny = (oldP ? oldP.gy : ry) + sc.gy;
+          if (tryFit(nx, ny)) {
+            posMap.set(id, { gx: nx, gy: ny });
+            for (let dx = 0; dx < spn.sx; dx++) {
+              for (let dy = 0; dy < spn.sy; dy++) occMap.set(`${nx + dx},${ny + dy}`, id);
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    const prevPlace = spacePlacements(sp);
+    const nextPositions = {};
+    for (const [id, p] of posMap.entries()) {
+      const prevRec = prevPlace[id];
+      nextPositions[id] = { gx: p.gx, gy: p.gy, neighbors: (prevRec && prevRec.neighbors) || null };
+    }
+    state.placementsBySpace[sp.id] = nextPositions;
+    state.openedGapsBySpace[sp.id] = (state.openedGapsBySpace[sp.id] || []).filter((g) => !occMap.has(`${g.gx},${g.gy}`));
+    ENG.saveSpacePlacements({ spaceId: sp.id, positions: nextPositions, updatedAt: Date.now() });
+    return { ok: true, displacedCount: displaced.size };
+  }
+
+  function spawnInPlaceTiledCard(gx, gy, opts = {}) {
+    const sp = activeSpace();
+    state.floorZ = 0;
+    state.diveStack = [];
+    state.unfoldedCard = null;
+    state.shelfOpen = false;
+    toggleShelfPopover(false);
+    const cardId = `tile-${Date.now().toString(36)}-${(_bspSeq++).toString(36)}`;
+    const leaf1 = bspCreateLeaf({ id: "p1", kind: opts.kind || "text", text: opts.text || "" });
+    const card = {
+      id: cardId,
+      cid: makeCid(cardId),
+      pool: (sp.sources && sp.sources[0]) || "archive",
+      cluster: "Werkbank",
+      minutesAgo: 0,
+      author: "Du · Lokal",
+      initials: "DU",
+      meta: "Kachel · Lokal",
+      source: "Kachel",
+      color: sp.color || "#368470",
+      cardStyle: { ...BASE_CLEAN_STYLE, accent: sp.color || "#368470" },
+      isUserLocal: true,
+      isForgeDoc: true,
+      visibility: "local",
+      title: "Neue Kachel",
+      body: "",
+      blocks: [],
+      tags: [],
+      layout: { version: 2, spanX: 1, spanY: 1, gap: 6, root: leaf1 },
+      calmFriendly: true,
+    };
+    DATA.cards.unshift(card);
+    sp.curatedCardIds = Array.from(new Set([cardId, ...(sp.curatedCardIds || [])]));
+    persistSpacesLocal();
+    pushBoardUndo("Neue Kachel angelegt");
+    const res = pushCellsOutOfRect(sp, cardId, gx, gy, 1, 1, 1, 0);
+    if (!res.ok) {
+      // Fallback: place in nearest free spiral cell if target was pinned
+      const occupied = new Set(state.currentTiles.filter((t) => !t.isClearing && !t.isToothGap).map((t) => `${t.gx},${t.gy}`));
+      const free = spiralCoords(60).find((c) => !occupied.has(`${gx + c.gx},${gy + c.gy}`)) || { gx: 0, gy: 0 };
+      pushCellsOutOfRect(sp, cardId, gx + free.gx, gy + free.gy, 1, 1, 1, 0);
+    }
+    syncBspCardSummary(card, true);
+    state.editingTileId = cardId;
+    state.editingPaneId = leaf1.id;
+    state.inPlaceStyleOpen = false;
+    renderGrid(null, { animateLabyrinth: true });
+    const landed = state.currentTiles.find((t) => t.baseId === cardId);
+    if (landed) {
+      state.target.x = landed.wx;
+      state.target.y = landed.wy;
+      state.vel.x = state.vel.y = 0;
+    }
+    setTimeout(() => {
+      $(`#grid-tiles [data-ip-ta="${CSS.escape(leaf1.id)}"][data-ip-card="${CSS.escape(cardId)}"]`)?.focus();
+    }, 30);
+    return card;
+  }
+
+  function spawnInPlaceTiledCardNearCamera() {
+    const cw = cellW();
+    const ch = cellH();
+    const cx = Math.round(state.cam.x / cw);
+    const cy = Math.round(state.cam.y / ch);
+    // Prefer an existing opened '+' gap near the camera if one is visible!
+    const openGaps = state.currentTiles.filter((t) => t.isToothGap && t.isOpenedGap);
+    if (openGaps.length) {
+      openGaps.sort((a, b) => Math.hypot(a.gx - cx, a.gy - cy) - Math.hypot(b.gx - cx, b.gy - cy));
+      if (Math.hypot(openGaps[0].gx - cx, openGaps[0].gy - cy) <= 2.5) {
+        return spawnInPlaceTiledCard(openGaps[0].gx, openGaps[0].gy);
+      }
+    }
+    return spawnInPlaceTiledCard(cx, cy);
+  }
+
+  function enterInPlaceEdit(cardId, paneId = null, opts = {}) {
+    const card = DATA.cards.find((c) => c.id === cardId);
+    if (!card || !card.layout || !card.layout.root) return;
+    state.unfoldedCard = null;
+    state.editingTileId = cardId;
+    const leaves = bspCollectLeaves(card.layout.root);
+    state.editingPaneId = paneId && leaves.some((l) => l.id === paneId) ? paneId : (leaves[0] ? leaves[0].id : null);
+    state.inPlaceStyleOpen = false;
+    renderGrid();
+    const tile = state.currentTiles.find((t) => t.baseId === cardId);
+    if (tile) {
+      state.target.x = tile.wx;
+      state.target.y = tile.wy;
+      state.vel.x = state.vel.y = 0;
+    }
+    if (opts.focusZoom) toggleInPlaceFocusZoom(true);
+    if (state.editingPaneId && opts.focusInput !== false) {
+      setTimeout(() => {
+        $(`#grid-tiles [data-ip-ta="${CSS.escape(state.editingPaneId)}"][data-ip-card="${CSS.escape(cardId)}"]`)?.focus();
+      }, 20);
+    }
+  }
+
+  function exitInPlaceEdit() {
+    if (!state.editingTileId) return;
+    const card = DATA.cards.find((c) => c.id === state.editingTileId);
+    if (card) syncBspCardSummary(card, true);
+    state.editingTileId = null;
+    state.editingPaneId = null;
+    state.inPlaceStyleOpen = false;
+    if (state.inPlaceFocusZoom) toggleInPlaceFocusZoom(false);
+    renderGrid();
+  }
+
+  function toggleInPlaceFocusZoom(forceState = null) {
+    const next = forceState === null ? !state.inPlaceFocusZoom : !!forceState;
+    state.inPlaceFocusZoom = next && !!state.editingTileId;
+    document.body.classList.toggle("in-place-zoom", state.inPlaceFocusZoom);
+    if (state.inPlaceFocusZoom) {
+      const tile = state.currentTiles.find((t) => t.baseId === state.editingTileId);
+      if (tile) {
+        const dims = tilePixelDims(tile);
+        const vw = viewport.clientWidth || window.innerWidth || 1280;
+        const vh = viewport.clientHeight || window.innerHeight || 820;
+        const fitZ = clamp(Math.min((vw * 0.74) / dims.w, (vh * 0.68) / dims.h), 1.04, 1.85);
+        state.target.x = tile.wx;
+        state.target.y = tile.wy;
+        state.targetZoom = fitZ;
+        state.vel.x = state.vel.y = 0;
+      }
+    } else {
+      state.targetZoom = 1.0;
+    }
+    if (state.editingTileId) renderGrid();
+  }
+
+  function growInPlaceCard(card, dSpanX, dSpanY) {
+    if (!card || !card.layout) return;
+    const sp = activeSpace();
+    const tile = state.currentTiles.find((t) => t.baseId === card.id);
+    if (!tile) return;
+    const oldSx = Math.max(1, Number(card.layout.spanX || 1));
+    const oldSy = Math.max(1, Number(card.layout.spanY || 1));
+    const nextSx = clamp(oldSx + dSpanX, 1, 4);
+    const nextSy = clamp(oldSy + dSpanY, 1, 4);
+    if (nextSx === oldSx && nextSy === oldSy) return;
+    pushBoardUndo("Kachel-Fläche angepasst");
+    const res = pushCellsOutOfRect(sp, card.id, tile.gx, tile.gy, nextSx, nextSy, dSpanX > 0 ? 1 : 0, dSpanY > 0 ? 1 : 0);
+    if (!res.ok) {
+      state.undoStack.pop();
+      toast("Gepinnte Karte blockiert daneben — erst lösen oder Kachel verschieben");
+      return;
+    }
+    card.layout.spanX = nextSx;
+    card.layout.spanY = nextSy;
+    // Open vacated slots cleanly when shrinking back
+    if (nextSx < oldSx || nextSy < oldSy) {
+      const gaps = state.openedGapsBySpace[sp.id] || [];
+      for (let dx = 0; dx < oldSx; dx++) {
+        for (let dy = 0; dy < oldSy; dy++) {
+          if (dx >= nextSx || dy >= nextSy) {
+            const gx = tile.gx + dx;
+            const gy = tile.gy + dy;
+            if (!gaps.some((g) => g.gx === gx && g.gy === gy)) gaps.unshift({ gx, gy });
+          }
+        }
+      }
+      state.openedGapsBySpace[sp.id] = gaps.slice(0, 12);
+    }
+    syncBspCardSummary(card, true);
+    renderGrid(null, { animateLabyrinth: true });
+    const updated = state.currentTiles.find((t) => t.baseId === card.id);
+    if (updated) {
+      state.target.x = updated.wx;
+      state.target.y = updated.wy;
+      if (state.inPlaceFocusZoom) toggleInPlaceFocusZoom(true);
+    }
+  }
+
+  function moveInPlaceCard(card, newGx, newGy) {
+    if (!card || !card.layout) return false;
+    const sp = activeSpace();
+    const tile = state.currentTiles.find((t) => t.baseId === card.id);
+    if (!tile) return false;
+    if (tile.gx === newGx && tile.gy === newGy) return false;
+    const sx = Math.max(1, Number(card.layout.spanX || 1));
+    const sy = Math.max(1, Number(card.layout.spanY || 1));
+    const dxDir = Math.abs(newGx - tile.gx) >= Math.abs(newGy - tile.gy) ? Math.sign(newGx - tile.gx) || 1 : 0;
+    const dyDir = dxDir === 0 ? Math.sign(newGy - tile.gy) || 1 : 0;
+    pushBoardUndo("Kachel verschoben");
+    const res = pushCellsOutOfRect(sp, card.id, newGx, newGy, sx, sy, dxDir, dyDir);
+    if (!res.ok) {
+      state.undoStack.pop();
+      toast("Dort blockiert eine gepinnte Karte");
+      return false;
+    }
+    // Leave a quiet open '+' slot where the moved box came from!
+    const gaps = state.openedGapsBySpace[sp.id] || [];
+    const occSet = new Set();
+    for (const [id, p] of Object.entries(spacePlacements(sp))) {
+      const cObj = DATA.cards.find((x) => x.id === id);
+      const spn = cardGridSpan(cObj);
+      for (let ox = 0; ox < spn.sx; ox++) {
+        for (let oy = 0; oy < spn.sy; oy++) occSet.add(`${p.gx + ox},${p.gy + oy}`);
+      }
+    }
+    if (!occSet.has(`${tile.gx},${tile.gy}`) && !gaps.some((g) => g.gx === tile.gx && g.gy === tile.gy)) {
+      gaps.unshift({ gx: tile.gx, gy: tile.gy });
+    }
+    state.openedGapsBySpace[sp.id] = gaps.filter((g) => !occSet.has(`${g.gx},${g.gy}`)).slice(0, 12);
+    renderGrid(null, { animateLabyrinth: true });
+    const landed = state.currentTiles.find((t) => t.baseId === card.id);
+    if (landed) {
+      state.target.x = landed.wx;
+      state.target.y = landed.wy;
+    }
+    return true;
+  }
+
+  function deleteInPlaceCard(cardId) {
+    const sp = activeSpace();
+    const tile = state.currentTiles.find((t) => t.baseId === cardId);
+    DATA.cards = DATA.cards.filter((c) => c.id !== cardId);
+    for (const s of state.spaces) {
+      if (Array.isArray(s.curatedCardIds)) s.curatedCardIds = s.curatedCardIds.filter((id) => id !== cardId);
+      if (state.placementsBySpace[s.id]) delete state.placementsBySpace[s.id][cardId];
+    }
+    if (tile) {
+      const gaps = state.openedGapsBySpace[sp.id] || [];
+      if (!gaps.some((g) => g.gx === tile.gx && g.gy === tile.gy)) gaps.unshift({ gx: tile.gx, gy: tile.gy });
+      state.openedGapsBySpace[sp.id] = gaps.slice(0, 12);
+    }
+    if (state.editingTileId === cardId) {
+      state.editingTileId = null;
+      state.editingPaneId = null;
+      if (state.inPlaceFocusZoom) toggleInPlaceFocusZoom(false);
+    }
+    persistSpacesLocal();
+    ENG.saveSpacePlacements({ spaceId: sp.id, positions: spacePlacements(sp), updatedAt: Date.now() });
+    if (ENG.deleteLocalCard) ENG.deleteLocalCard(cardId).catch(() => {});
+    renderGrid(null, { animateLabyrinth: true });
+    toast("Kachel entfernt");
+  }
+
+  async function attachFileToInPlacePane(cardId, paneId, file) {
+    if (!file) return;
+    const card = DATA.cards.find((c) => c.id === cardId);
+    if (!card || !card.layout || !card.layout.root) return;
+    const leaf = bspFindLeaf(card.layout.root, paneId) || bspCollectLeaves(card.layout.root)[0];
+    if (!leaf) return;
+    const isAudio = String(file.type || "").startsWith("audio/") || /\.(mp3|wav|ogg|flac|m4a|opus)$/i.test(file.name || "");
+    const cid = makeCid(file.name + file.size + Date.now());
+    if (isAudio) {
+      const meta = await ENG.decodeAudioFileMeta(file);
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      leaf.kind = "audio";
+      leaf.blobCid = cid;
+      leaf.audioLabel = file.name.replace(/\.[^.]+$/, "");
+      leaf.durationSec = meta.durationSec;
+      leaf.peaks = meta.peaks;
+      leaf.audioSignals = meta.audioSignals || null;
+      syncBspCardSummary(card, true);
+      renderGrid();
+      toast(`Audio geladen: ${shortLabel(leaf.audioLabel, 24)}`);
+    } else {
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      const vis = ENG.analyzeImageVisual ? await ENG.analyzeImageVisual(url) : null;
+      leaf.kind = "image";
+      leaf.blobCid = cid;
+      leaf.imageUrl = null;
+      leaf.text = leaf.text || file.name.replace(/\.[^.]+$/, "");
+      leaf.visualSignals = vis || null;
+      syncBspCardSummary(card, true);
+      renderGrid();
+      toast("Bild in Zelle gelegt");
+    }
+  }
+
+  function findBspPaneAtPoint(clientX, clientY, excludeCardId = null) {
+    const els = $$("#grid-tiles .ip-pane[data-ip-card][data-ip-pane]");
+    for (const el of els) {
+      if (excludeCardId && el.dataset.ipCard === excludeCardId) continue;
+      const r = el.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        return { el, cardId: el.dataset.ipCard, paneId: el.dataset.ipPane };
+      }
+    }
+    return null;
+  }
+
+  function embedFeedCardIntoBspPane(targetCardId, targetPaneId, feedCardId) {
+    const targetCard = DATA.cards.find((c) => c.id === targetCardId);
+    const srcCard = DATA.cards.find((c) => c.id === feedCardId);
+    if (!targetCard || !targetCard.layout || !targetCard.layout.root || !srcCard) return;
+    const leaf = bspFindLeaf(targetCard.layout.root, targetPaneId);
+    if (!leaf) return;
+    const vis = detectTileDefaultVisual(srcCard);
+    if (leaf.kind === "image" && vis.kind === "image" && vis.blk && (vis.blk.imageUrl || vis.blk.blobCid)) {
+      leaf.imageUrl = vis.blk.imageUrl || null;
+      leaf.blobCid = vis.blk.blobCid || null;
+      leaf.text = srcCard.title || "";
+      leaf.originBaseId = srcCard.id;
+      leaf.originAuthor = srcCard.author || srcCard.cluster || "";
+      leaf.originTitle = srcCard.title || "";
+      leaf.originCid = srcCard.cid || "";
+    } else {
+      leaf.kind = "quote";
+      leaf.text = shortLabel(srcCard.title || srcCard.body || "", 150);
+      leaf.originBaseId = srcCard.id;
+      leaf.originAuthor = cleanCardSourceName(srcCard.author || srcCard.cluster || "");
+      leaf.originTitle = srcCard.title || "";
+      leaf.originCid = srcCard.cid || "";
+    }
+    syncBspCardSummary(targetCard, true);
+    toast(`„${shortLabel(srcCard.title, 26)}“ in Zelle eingebettet`);
+  }
+
+  // ---- In-Place BSP Seam Drag (stepped 1/8 .. 7/8 right on the 2D table) ----
+  function startInPlaceSeamDrag(e, seamEl) {
+    const cardId = seamEl.dataset.ipCard;
+    const splitId = seamEl.dataset.ipSeam;
+    const card = DATA.cards.find((c) => c.id === cardId);
+    const stageEl = $(`#grid-tiles [data-ip-stage="${CSS.escape(cardId)}"]`);
+    if (!card || !card.layout || !card.layout.root || !stageEl) return;
+    const splitNode = bspFindSplit(card.layout.root, splitId);
+    if (!splitNode) return;
+    const seams = [];
+    bspCollectGeometry(card.layout.root, { x: 0, y: 0, w: 1, h: 1 }, [], seams);
+    const sm = seams.find((s) => s.splitId === splitId);
+    if (!sm) return;
+    seamEl.classList.add("is-active");
+    state.inPlaceSeamDrag = {
+      pointerId: e.pointerId,
+      card,
+      splitNode,
+      rect: sm.rect,
+      axis: sm.axis,
+      stageEl,
+      stageRect: stageEl.getBoundingClientRect(),
+      seamEl,
+    };
+    try { viewport.setPointerCapture(e.pointerId); } catch {}
+  }
+
+  function moveInPlaceSeamDrag(e) {
+    const d = state.inPlaceSeamDrag;
+    if (!d) return;
+    const sr = d.stageRect;
+    const isV = d.axis === "v";
+    const norm = isV
+      ? (e.clientX - sr.left) / Math.max(1, sr.width)
+      : (e.clientY - sr.top) / Math.max(1, sr.height);
+    const localRaw = isV
+      ? (norm - d.rect.x) / Math.max(0.01, d.rect.w)
+      : (norm - d.rect.y) / Math.max(0.01, d.rect.h);
+    const snapped = snapHarmonicSplit(localRaw, 0, 1, 0.12);
+    const nextRatio = clamp(snapped.pos, 0.125, 0.875);
+    if (Math.abs(nextRatio - d.splitNode.ratio) > FE_EPS) {
+      d.splitNode.ratio = nextRatio;
+      // Live DOM update of all leaves + seams inside this card without losing pointer capture
+      const leaves = [];
+      const seams = [];
+      bspCollectGeometry(d.card.layout.root, { x: 0, y: 0, w: 1, h: 1 }, leaves, seams);
+      const gapPx = Number(d.card.layout.gap ?? 6);
+      const halfGap = gapPx / 2;
+      for (const { leaf, rect } of leaves) {
+        const el = d.stageEl.querySelector(`[data-ip-pane="${CSS.escape(leaf.id)}"]`);
+        if (!el) continue;
+        if (gapPx > 0) {
+          el.style.left = `calc(${(rect.x * 100).toFixed(4)}% + ${halfGap}px)`;
+          el.style.top = `calc(${(rect.y * 100).toFixed(4)}% + ${halfGap}px)`;
+          el.style.width = `calc(${(rect.w * 100).toFixed(4)}% - ${gapPx}px)`;
+          el.style.height = `calc(${(rect.h * 100).toFixed(4)}% - ${gapPx}px)`;
+        } else {
+          el.style.left = `${(rect.x * 100).toFixed(4)}%`;
+          el.style.top = `${(rect.y * 100).toFixed(4)}%`;
+          el.style.width = `${(rect.w * 100).toFixed(4)}%`;
+          el.style.height = `${(rect.h * 100).toFixed(4)}%`;
+        }
+      }
+      for (const s of seams) {
+        const sel = d.stageEl.querySelector(`[data-ip-seam="${CSS.escape(s.splitId)}"]`);
+        if (!sel) continue;
+        if (s.axis === "v") {
+          sel.style.left = `${(s.pos * 100).toFixed(4)}%`;
+          sel.style.top = `calc(${(s.spanStart * 100).toFixed(4)}% + 7px)`;
+          sel.style.height = `calc(${((s.spanEnd - s.spanStart) * 100).toFixed(4)}% - 14px)`;
+        } else {
+          sel.style.top = `${(s.pos * 100).toFixed(4)}%`;
+          sel.style.left = `calc(${(s.spanStart * 100).toFixed(4)}% + 7px)`;
+          sel.style.width = `calc(${((s.spanEnd - s.spanStart) * 100).toFixed(4)}% - 14px)`;
+        }
+      }
+    }
+    const badge = d.stageEl.querySelector(`[data-ip-badge="${CSS.escape(d.card.id)}"]`);
+    if (badge) {
+      badge.textContent = snapped.label || `${formatSquareFrac(nextRatio)} · ${formatSquareFrac(1 - nextRatio)}`;
+      badge.classList.remove("hidden");
+      const bx = isV ? (d.rect.x + d.rect.w * nextRatio) * 100 : (d.rect.x + d.rect.w * 0.5) * 100;
+      const by = isV ? (d.rect.y + d.rect.h * 0.5) * 100 : (d.rect.y + d.rect.h * nextRatio) * 100;
+      badge.style.left = `${bx.toFixed(2)}%`;
+      badge.style.top = `${by.toFixed(2)}%`;
+    }
+  }
+
+  function endInPlaceSeamDrag(e) {
+    const d = state.inPlaceSeamDrag;
+    state.inPlaceSeamDrag = null;
+    try { viewport.releasePointerCapture(e.pointerId); } catch {}
+    if (!d) return;
+    d.seamEl?.classList.remove("is-active");
+    d.stageEl?.querySelector(`[data-ip-badge="${CSS.escape(d.card.id)}"]`)?.classList.add("hidden");
+    syncBspCardSummary(d.card, true);
+    renderGrid();
+  }
+
+  // ---- In-Place Whole-Box Free Workspace Move (drag any box wherever there's space!) ----
+  function startInPlaceBoxMove(e, cardId) {
+    const card = DATA.cards.find((c) => c.id === cardId);
+    const tile = state.currentTiles.find((t) => t.baseId === cardId);
+    const el = $(`#grid-tiles .tile[data-base-id="${CSS.escape(cardId)}"]`);
+    if (!card || !tile || !el) return;
+    const w = screenToWorld(e.clientX, e.clientY);
+    state.inPlaceBoxDrag = {
+      pointerId: e.pointerId,
+      card,
+      originGx: tile.gx,
+      originGy: tile.gy,
+      spanX: tile.spanX || 1,
+      spanY: tile.spanY || 1,
+      startWx: w.wx,
+      startWy: w.wy,
+      targetGx: tile.gx,
+      targetGy: tile.gy,
+      el,
+    };
+    el.classList.add("is-box-moving");
+    try { viewport.setPointerCapture(e.pointerId); } catch {}
+  }
+
+  function moveInPlaceBoxDrag(e) {
+    const d = state.inPlaceBoxDrag;
+    if (!d) return;
+    const w = screenToWorld(e.clientX, e.clientY);
+    const dx = w.wx - d.startWx;
+    const dy = w.wy - d.startWy;
+    d.el.style.setProperty("--push-dx", `${dx.toFixed(1)}px`);
+    d.el.style.setProperty("--push-dy", `${dy.toFixed(1)}px`);
+    const cw = cellW();
+    const ch = cellH();
+    d.targetGx = d.originGx + Math.round(dx / cw);
+    d.targetGy = d.originGy + Math.round(dy / ch);
+    const ghost = $("#labyrinth-ghost");
+    if (ghost) {
+      const dims = tilePixelDims({ spanX: d.spanX, spanY: d.spanY });
+      const gwx = (d.targetGx + (d.spanX - 1) / 2) * cw;
+      const gwy = (d.targetGy + (d.spanY - 1) / 2) * ch;
+      ghost.style.left = `${gwx}px`;
+      ghost.style.top = `${gwy}px`;
+      ghost.style.width = `${dims.w}px`;
+      ghost.style.height = `${dims.h}px`;
+      ghost.style.transform = "translate(-50%,-50%)";
+      ghost.classList.remove("hidden", "is-blocked");
+      ghost.classList.add("is-push");
+      ghost.textContent = d.targetGx === d.originGx && d.targetGy === d.originGy ? "Frei verschieben" : `Hier ablegen (${d.targetGx}, ${d.targetGy})`;
+    }
+  }
+
+  function endInPlaceBoxDrag(e) {
+    const d = state.inPlaceBoxDrag;
+    state.inPlaceBoxDrag = null;
+    state.suppressClickUntil = Date.now() + 160;
+    try { viewport.releasePointerCapture(e.pointerId); } catch {}
+    const ghost = $("#labyrinth-ghost");
+    if (ghost) {
+      ghost.classList.add("hidden");
+      ghost.style.width = "";
+      ghost.style.height = "";
+    }
+    if (!d) return;
+    d.el.classList.remove("is-box-moving");
+    d.el.style.removeProperty("--push-dx");
+    d.el.style.removeProperty("--push-dy");
+    if (d.targetGx !== d.originGx || d.targetGy !== d.originGy) {
+      moveInPlaceCard(d.card, d.targetGx, d.targetGy);
+    } else {
+      renderGrid();
+    }
+  }
+
+  // ---- In-Place BSP Pane Swap Drag (rearrange panes inside the box!) ----
+  function startInPlacePaneSwap(e, cardId, paneId) {
+    const card = DATA.cards.find((c) => c.id === cardId);
+    if (!card || !card.layout || !card.layout.root) return;
+    state.inPlaceSwapDrag = { pointerId: e.pointerId, card, sourcePaneId: paneId, targetPaneId: null };
+    $(`#grid-tiles .ip-pane[data-ip-card="${CSS.escape(cardId)}"][data-ip-pane="${CSS.escape(paneId)}"]`)?.classList.add("is-swap-src");
+    try { viewport.setPointerCapture(e.pointerId); } catch {}
+  }
+
+  function moveInPlacePaneSwap(e) {
+    const d = state.inPlaceSwapDrag;
+    if (!d) return;
+    $$("#grid-tiles .ip-pane.is-swap-target").forEach((el) => el.classList.remove("is-swap-target"));
+    d.targetPaneId = null;
+    const hit = findBspPaneAtPoint(e.clientX, e.clientY);
+    if (hit && hit.cardId === d.card.id && hit.paneId !== d.sourcePaneId) {
+      hit.el.classList.add("is-swap-target");
+      d.targetPaneId = hit.paneId;
+    }
+  }
+
+  function endInPlacePaneSwap(e) {
+    const d = state.inPlaceSwapDrag;
+    state.inPlaceSwapDrag = null;
+    state.suppressClickUntil = Date.now() + 140;
+    try { viewport.releasePointerCapture(e.pointerId); } catch {}
+    $$("#grid-tiles .ip-pane.is-swap-src, #grid-tiles .ip-pane.is-swap-target").forEach((el) => el.classList.remove("is-swap-src", "is-swap-target"));
+    if (d && d.targetPaneId && bspSwapLeaves(d.card.layout.root, d.sourcePaneId, d.targetPaneId)) {
+      state.editingPaneId = d.targetPaneId;
+      syncBspCardSummary(d.card, true);
+      renderGrid();
+      toast("Zellen getauscht");
+    }
+  }
+
+  function handleInPlaceGridClick(e) {
+    const doneBtn = e.target.closest("[data-ip-done]");
+    if (doneBtn) { exitInPlaceEdit(); return true; }
+
+    const zoomBtn = e.target.closest("[data-ip-zoom]");
+    if (zoomBtn) { toggleInPlaceFocusZoom(); return true; }
+
+    const styleBtn = e.target.closest("[data-ip-toggle-style]");
+    if (styleBtn) {
+      state.inPlaceStyleOpen = !state.inPlaceStyleOpen;
+      renderGrid();
+      return true;
+    }
+
+    const delCardBtn = e.target.closest("[data-ip-del-card]");
+    if (delCardBtn) {
+      deleteInPlaceCard(delCardBtn.dataset.ipDelCard);
+      return true;
+    }
+
+    const growBtn = e.target.closest("[data-ip-grow]");
+    if (growBtn) {
+      const card = DATA.cards.find((c) => c.id === growBtn.dataset.ipCard);
+      const [dx, dy] = growBtn.dataset.ipGrow.split(",").map(Number);
+      if (card) growInPlaceCard(card, dx || 0, dy || 0);
+      return true;
+    }
+
+    const splitBtn = e.target.closest("[data-ip-split]");
+    if (splitBtn) {
+      const card = DATA.cards.find((c) => c.id === splitBtn.dataset.ipCard);
+      if (card && card.layout && card.layout.root && state.editingPaneId) {
+        const res = bspSplitLeaf(card.layout.root, state.editingPaneId, splitBtn.dataset.ipSplit);
+        if (res.newLeafId) {
+          card.layout.root = res.root;
+          state.editingPaneId = res.newLeafId;
+          syncBspCardSummary(card, true);
+          renderGrid();
+          setTimeout(() => {
+            $(`#grid-tiles [data-ip-ta="${CSS.escape(res.newLeafId)}"][data-ip-card="${CSS.escape(card.id)}"]`)?.focus();
+          }, 20);
+        }
+      }
+      return true;
+    }
+
+    const delPaneBtn = e.target.closest("[data-ip-del-pane]");
+    if (delPaneBtn) {
+      const card = DATA.cards.find((c) => c.id === delPaneBtn.dataset.ipCard);
+      if (card && card.layout && card.layout.root) {
+        const res = bspDeleteLeaf(card.layout.root, delPaneBtn.dataset.ipDelPane);
+        if (res.deleted) {
+          card.layout.root = res.root;
+          state.editingPaneId = res.fallbackId;
+          syncBspCardSummary(card, true);
+          renderGrid();
+        }
+      }
+      return true;
+    }
+
+    const kindBtn = e.target.closest("[data-ip-kind]");
+    if (kindBtn) {
+      const card = DATA.cards.find((c) => c.id === kindBtn.dataset.ipCard);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, state.editingPaneId);
+      if (leaf) {
+        leaf.kind = kindBtn.dataset.ipKind;
+        if (leaf.kind === "heading") leaf.valign = "center";
+        else if (leaf.kind === "caption") leaf.valign = "bottom";
+        syncBspCardSummary(card, true);
+        renderGrid();
+        setTimeout(() => {
+          $(`#grid-tiles [data-ip-ta="${CSS.escape(leaf.id)}"][data-ip-card="${CSS.escape(card.id)}"]`)?.focus();
+        }, 20);
+      }
+      return true;
+    }
+
+    const gapBtn = e.target.closest("[data-ip-gap]");
+    if (gapBtn) {
+      const card = DATA.cards.find((c) => c.id === gapBtn.dataset.ipCard);
+      if (card && card.layout) {
+        card.layout.gap = Number(gapBtn.dataset.ipGap);
+        syncBspCardSummary(card, true);
+        renderGrid();
+      }
+      return true;
+    }
+
+    const alignBtn = e.target.closest("[data-ip-align]");
+    if (alignBtn) {
+      const card = DATA.cards.find((c) => c.id === alignBtn.dataset.ipCard);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, state.editingPaneId);
+      if (leaf) { leaf.align = alignBtn.dataset.ipAlign; syncBspCardSummary(card, true); renderGrid(); }
+      return true;
+    }
+
+    const valignBtn = e.target.closest("[data-ip-valign]");
+    if (valignBtn) {
+      const card = DATA.cards.find((c) => c.id === valignBtn.dataset.ipCard);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, state.editingPaneId);
+      if (leaf) { leaf.valign = valignBtn.dataset.ipValign; syncBspCardSummary(card, true); renderGrid(); }
+      return true;
+    }
+
+    const tintBtn = e.target.closest("[data-ip-tint]");
+    if (tintBtn) {
+      const card = DATA.cards.find((c) => c.id === tintBtn.dataset.ipCard);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, state.editingPaneId);
+      if (leaf) {
+        leaf.bg = tintBtn.dataset.ipTint || "";
+        leaf.ink = tintBtn.dataset.ipTink || "";
+        syncBspCardSummary(card, true);
+        renderGrid();
+      }
+      return true;
+    }
+
+    const fitBtn = e.target.closest("[data-ip-fit]");
+    if (fitBtn) {
+      const card = DATA.cards.find((c) => c.id === fitBtn.dataset.ipFit);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, state.editingPaneId);
+      if (leaf) { leaf.fit = leaf.fit === "contain" ? "cover" : "contain"; syncBspCardSummary(card, true); renderGrid(); }
+      return true;
+    }
+
+    const pickImg = e.target.closest("[data-ip-pick-img]");
+    if (pickImg) {
+      state._ipPendingMedia = { cardId: pickImg.dataset.ipCard, paneId: pickImg.dataset.ipPickImg };
+      $("#ip-pane-img-inp")?.click();
+      return true;
+    }
+
+    const pickAud = e.target.closest("[data-ip-pick-audio]");
+    if (pickAud) {
+      state._ipPendingMedia = { cardId: pickAud.dataset.ipCard, paneId: pickAud.dataset.ipPickAudio };
+      $("#ip-pane-audio-inp")?.click();
+      return true;
+    }
+
+    const playPane = e.target.closest("[data-ip-play-pane]");
+    if (playPane) {
+      const card = DATA.cards.find((c) => c.id === playPane.dataset.ipCard);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, playPane.dataset.ipPlayPane);
+      if (leaf) {
+        const key = `comp::${card.id}::${leaf.id}`;
+        if (ENG.isAudioPlaying(key)) ENG.stopAudio(true);
+        else ENG.playAudioSlice({ key, audioUrl: leaf.blobCid ? state.blobUrls[leaf.blobCid] : null, startSec: 0, endSec: leaf.durationSec || 30, synthPreset: "tape" }, () => renderGrid());
+        renderGrid();
+      }
+      return true;
+    }
+
+    const enterBtn = e.target.closest("[data-ip-enter]");
+    if (enterBtn) {
+      enterInPlaceEdit(enterBtn.dataset.ipEnter);
+      return true;
+    }
+
+    const paneEl = e.target.closest(".ip-pane[data-ip-pane]");
+    if (paneEl) {
+      const cid = paneEl.dataset.ipCard;
+      const pid = paneEl.dataset.ipPane;
+      if (state.editingTileId !== cid) {
+        enterInPlaceEdit(cid, pid);
+        return true;
+      }
+      if (state.editingPaneId !== pid) {
+        state.editingPaneId = pid;
+        renderGrid();
+      }
+      if (!e.target.closest("button")) {
+        $(`#grid-tiles [data-ip-ta="${CSS.escape(pid)}"][data-ip-card="${CSS.escape(cid)}"]`)?.focus();
+      }
+      return true;
+    }
+
+    const tileEl = e.target.closest("[data-ip-tile]");
+    if (tileEl && !e.target.closest("button")) {
+      if (state.editingTileId !== tileEl.dataset.ipTile) {
+        enterInPlaceEdit(tileEl.dataset.ipTile);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // Live typing + file drag-and-drop directly onto any BSP pane on the 2D table!
+  $("#grid-tiles")?.addEventListener("input", (e) => {
+    const ta = e.target.closest("[data-ip-ta]");
+    if (!ta) return;
+    const card = DATA.cards.find((c) => c.id === ta.dataset.ipCard);
+    const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, ta.dataset.ipTa);
+    if (!leaf) return;
+    leaf.text = ta.value;
+    syncBspCardSummary(card, false);
+  });
+  $("#grid-tiles")?.addEventListener("dragover", (e) => {
+    const paneEl = e.target.closest(".ip-pane[data-ip-pane]");
+    if (!paneEl) return;
+    e.preventDefault();
+    $$("#grid-tiles .ip-pane.is-drop-over").forEach((el) => { if (el !== paneEl) el.classList.remove("is-drop-over"); });
+    paneEl.classList.add("is-drop-over");
+  });
+  $("#grid-tiles")?.addEventListener("dragleave", (e) => {
+    const paneEl = e.target.closest(".ip-pane[data-ip-pane]");
+    if (paneEl) paneEl.classList.remove("is-drop-over");
+  });
+  $("#grid-tiles")?.addEventListener("drop", async (e) => {
+    const paneEl = e.target.closest(".ip-pane[data-ip-pane]");
+    if (!paneEl) return;
+    e.preventDefault();
+    paneEl.classList.remove("is-drop-over");
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) await attachFileToInPlacePane(paneEl.dataset.ipCard, paneEl.dataset.ipPane, file);
+  });
+  $("#ip-pane-img-inp")?.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (file && state._ipPendingMedia) await attachFileToInPlacePane(state._ipPendingMedia.cardId, state._ipPendingMedia.paneId, file);
+  });
+  $("#ip-pane-audio-inp")?.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (file && state._ipPendingMedia) await attachFileToInPlacePane(state._ipPendingMedia.cardId, state._ipPendingMedia.paneId, file);
+  });
+
+  // ---- Collapsible Corner Regal / Shelf Popover (bottom-left toggle, replaces old (0,0) center card!) ----
+  function renderShelfPopover() {
+    const host = $("#shelf-popover");
+    if (!host) return;
+    const sp = activeSpace();
+    const realTiles = state.currentTiles.filter((t) => !t.isClearing && !t.isToothGap);
+    const seenCount = realTiles.filter((t) => isCardSeen(t)).length;
+    const savedTotal = Object.keys(state.savedByBaseId).length;
+    const spRing = buildSpaceRing(sp);
+    const pins = activePins(sp);
+    const comp = pins.length ? computeRamComposite(sp) : null;
+    const mode = state.compositeModeBySpace[sp.id] === "intersect" ? "intersect" : "blend";
+    const userTiles = realTiles.filter((t) => t.isUserLocal || (t.layout && t.layout.root)).slice(0, 6);
+    const hasCustomBoard = Object.keys(spacePlacements(sp)).length > 0;
+
+    let pinsHtml = "";
+    if (pins.length) {
+      const rows = pins
+        .slice(0, 4)
+        .map((p) => `<div class="bp-row"><span class="bp-dot" style="background:${esc(p.color || sp.color)}"></span><span class="bp-name">${esc(shortLabel(p.title, 26))}</span><span class="bp-prec mono">×${Number(p.precision || 1).toFixed(1)}</span></div>`)
+        .join("");
+      const modeRow = pins.length >= 2
+        ? `<div class="bp-mode-row">
+             <div class="seg-switch" role="group">
+               <button type="button" class="seg-btn ${mode === "blend" ? "active" : ""}" data-shelf-pin-mode="blend">Mischen</button>
+               <button type="button" class="seg-btn ${mode === "intersect" ? "active" : ""}" data-shelf-pin-mode="intersect">Schnitt</button>
+             </div>
+             <button type="button" class="cf-link" data-shelf-act="clear-pins">Lösen</button>
+           </div>`
+        : `<div class="bp-mode-row"><span class="mono sm muted">Live-Pin aktiv</span><button type="button" class="cf-link" data-shelf-act="clear-pins">Lösen</button></div>`;
+      const topTags = comp ? Object.entries(comp.blendedTags).filter(([, w]) => w > 0.12).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => `#${k}`).join(" ") : "";
+      pinsHtml = `
+        <div class="shelf-section">
+          <div class="bp-head"><span class="mono">BLUEPRINT · ${pins.length} PINS</span></div>
+          <div class="bp-list">${rows}</div>
+          ${topTags ? `<div class="bp-dna mono">${esc(topTags)}</div>` : ""}
+          ${modeRow}
+          <div class="bp-btn-row">
+            <button type="button" class="btn primary sm" style="flex:1;justify-content:center;" data-shelf-act="dig-seed">Graben</button>
+            <button type="button" class="btn sm" style="flex:1;justify-content:center;" data-shelf-act="pins-to-forge">→ Karte</button>
+          </div>
+        </div>`;
+    }
+
+    const tilesIdxHtml = userTiles.length
+      ? `<div class="shelf-section">
+           <div class="bp-head"><span class="mono">DEINE KACHELN AM TISCH</span><span class="mono">${userTiles.length}</span></div>
+           <div class="bp-list">${userTiles
+             .map((ut) => {
+               const spanTxt = `${ut.spanX || 1}×${ut.spanY || 1}`;
+               return `<button type="button" class="bp-row is-clickable" data-shelf-fly="${esc(ut.baseId)}">
+                 <span class="bp-dot" style="background:${esc(ut.color || sp.color)}"></span>
+                 <span class="bp-name">${esc(shortLabel(ut.title, 26))}</span>
+                 <span class="bp-prec mono">${spanTxt}</span>
+               </button>`;
+             })
+             .join("")}</div>
+         </div>`
+      : "";
+
+    host.innerHTML = `
+      <div class="shelf-head">
+        <div class="clearing-ring is-mini" style="--ring:${esc(spRing.css)}">
+          <span class="clearing-ring-inner">${seenCount}</span>
+        </div>
+        <div class="clearing-head-txt">
+          <div class="shelf-title">${esc(sp.name)}</div>
+          <div class="clearing-stats">${seenCount}/${realTiles.length} gesehen · ${savedTotal} gemerkt</div>
+        </div>
+        <button type="button" class="btn ghost icon sm" data-shelf-act="close" title="Regal zuklappen">×</button>
+      </div>
+      ${pinsHtml}
+      ${tilesIdxHtml}
+      <div class="shelf-actions">
+        <button type="button" class="btn primary sm" data-shelf-act="new-tile" title="Neue Kachel direkt vor dir auf dem Tisch anlegen (Taste N)">+ Neue Kachel</button>
+        <button type="button" class="btn ghost sm" data-shelf-act="search" title="Suchen (/)">Suchen</button>
+        <button type="button" class="btn ghost sm" data-shelf-act="sources" title="RSS &amp; Quellen">Quellen</button>
+        ${hasCustomBoard ? `<button type="button" class="btn ghost sm" data-shelf-act="reset-board" title="Verschiebungen zurücksetzen">Reset</button>` : ""}
+      </div>`;
+  }
+
+  function toggleShelfPopover(force = null) {
+    state.shelfOpen = force === null ? !state.shelfOpen : !!force;
+    const host = $("#shelf-popover");
+    const btn = $("#btn-shelf-toggle");
+    if (host) host.classList.toggle("hidden", !state.shelfOpen);
+    if (btn) btn.setAttribute("aria-expanded", state.shelfOpen ? "true" : "false");
+    if (state.shelfOpen) renderShelfPopover();
+  }
+
+  $("#btn-shelf-toggle")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleShelfPopover();
+  });
+  $("#shelf-popover")?.addEventListener("click", (e) => {
+    const modeBtn = e.target.closest("[data-shelf-pin-mode]");
+    if (modeBtn) {
+      state.compositeModeBySpace[activeSpace().id] = modeBtn.dataset.shelfPinMode === "intersect" ? "intersect" : "blend";
+      renderPinRail();
+      renderGrid();
+      return;
+    }
+    const flyBtn = e.target.closest("[data-shelf-fly]");
+    if (flyBtn) {
+      const targetId = flyBtn.dataset.shelfFly;
+      toggleShelfPopover(false);
+      const tile = state.currentTiles.find((t) => t.baseId === targetId);
+      if (tile) {
+        state.target.x = tile.wx;
+        state.target.y = tile.wy;
+        state.vel.x = state.vel.y = 0;
+        if (tile.layout && tile.layout.root) enterInPlaceEdit(tile.baseId);
+      }
+      return;
+    }
+    const actBtn = e.target.closest("[data-shelf-act]");
+    if (!actBtn) return;
+    const act = actBtn.dataset.shelfAct;
+    if (act === "close") toggleShelfPopover(false);
+    else if (act === "new-tile") { toggleShelfPopover(false); spawnInPlaceTiledCardNearCamera(); }
+    else if (act === "search") { toggleShelfPopover(false); openQuickSearch(); }
+    else if (act === "sources") { toggleShelfPopover(false); setSourcesDrawerOpen(true); }
+    else if (act === "dig-seed") { toggleShelfPopover(false); digWithAdapters(); }
+    else if (act === "pins-to-forge") { toggleShelfPopover(false); pinsToCollage(); }
+    else if (act === "clear-pins") {
+      state.pinsBySpace[activeSpace().id] = [];
+      renderPinRail();
+      renderGrid();
+      toast("Pins gelöst");
+    } else if (act === "reset-board") {
+      pushBoardUndo("Brett zurückgesetzt");
+      const sp = activeSpace();
+      delete state.placementsBySpace[sp.id];
+      delete state.openedGapsBySpace[sp.id];
+      ENG.deleteSpacePlacements(sp.id);
+      renderGrid(null, { animateLabyrinth: true });
+      toast("Brett zurückgesetzt");
+    }
+  });
+  document.addEventListener("click", (e) => {
+    if (state.shelfOpen && !e.target.closest("#shelf-popover") && !e.target.closest("#btn-shelf-toggle")) {
+      toggleShelfPopover(false);
+    }
+  });
+
   renderGrid();
   requestAnimationFrame(tick);
 
@@ -16574,6 +18166,7 @@
         if (idx >= 0) DATA.cards[idx] = c;
         else DATA.cards.unshift(c);
         await hydrateBlobsForBlocks(c.blocks);
+        if (c.layout && c.layout.root) await hydrateBlobsForBlocks(bspCollectLeaves(c.layout.root));
         if (c.layout && Array.isArray(c.layout.panes)) await hydrateBlobsForBlocks(c.layout.panes);
         if (c.cardStyle && c.cardStyle.bgImageBlobCid) await hydrateBlobCid(c.cardStyle.bgImageBlobCid);
         if (c.cardStyle && c.cardStyle.customFontCid && c.cardStyle.customFontFamily) {

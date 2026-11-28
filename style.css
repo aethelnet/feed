@@ -6036,6 +6036,10 @@ body[data-floor-depth="3"] .grid-viewport {
   margin: 0;
   padding: 0;
   overflow: auto;
+  scrollbar-width: none;
+}
+.fe-pane-ta::-webkit-scrollbar {
+  display: none;
 }
 .fe-pane-ta::placeholder {
   color: inherit;
@@ -6849,4 +6853,402 @@ body.dark.view-vanilla-light .tile .t-vhead {
     opacity: 0.78;
     pointer-events: auto;
   }
+}
+
+/* ==================== V19: RÄUMLICHER 2D-TISCH + IN-PLACE BSP TILING + ECK-REGAL ==================== */
+.noise-dim-btn.is-active {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-2));
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--border));
+  color: var(--text);
+}
+
+/* Ruhe-Modus: Feed-Noise sanft abblenden, eigene Kacheln & gepinnte Steine bleiben 100% klar */
+body.noise-dimmed .tile:not(.is-bsp-tile):not(.is-user-card):not(.is-pinned-stone):not(.is-tooth-gap):not(.is-unfolded) {
+  opacity: 0.24;
+  transition: opacity 0.2s ease, border-color 0.16s, box-shadow 0.16s;
+}
+body.noise-dimmed .tile:not(.is-bsp-tile):not(.is-user-card):not(.is-pinned-stone):not(.is-tooth-gap):not(.is-unfolded):hover {
+  opacity: 0.96;
+}
+
+/* In-Place Fokus-Zoom: umliegende Noise weich dimmen, Nachbarn bleiben greifbar */
+body.in-place-zoom .tile:not(.is-in-place-edit) {
+  opacity: 0.22;
+  transition: opacity 0.22s ease;
+}
+body.in-place-zoom .tile:not(.is-in-place-edit):hover {
+  opacity: 0.85;
+}
+
+/* Ruhiges freies Start-/Lücken-Quadrat (+) auf dem 2D-Tisch */
+.tile.is-quiet-empty-slot {
+  background: color-mix(in srgb, var(--surface) 45%, transparent);
+  border: 1.5px dashed color-mix(in srgb, var(--border-strong) 82%, transparent);
+  box-shadow: none;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+}
+.tile.is-quiet-empty-slot::before {
+  display: none;
+}
+.tile.is-quiet-empty-slot:hover {
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  box-shadow: var(--shadow-sm);
+}
+.tile.is-quiet-empty-slot .empty-slot-plus {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 26px;
+  font-weight: 300;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.14s, transform 0.14s;
+}
+.tile.is-quiet-empty-slot:hover .empty-slot-plus {
+  color: var(--accent);
+  transform: scale(1.08);
+}
+
+/* In-Place BSP Tiled Card directly on the 2D Table */
+.tile.is-bsp-tile {
+  padding: 0;
+  gap: 0;
+  background: var(--fe-bg, var(--surface));
+  color: var(--fe-ink, var(--text));
+  border: 1px solid color-mix(in srgb, var(--border-strong) 78%, transparent);
+  transition: border-color 0.16s, box-shadow 0.16s, opacity 0.18s;
+}
+.tile.is-bsp-tile::before {
+  display: none;
+}
+.tile.is-bsp-tile.font-editorial { font-family: Georgia, "Times New Roman", serif; }
+.tile.is-bsp-tile.font-mono { font-family: var(--mono); }
+.tile.is-bsp-tile.is-in-place-edit {
+  overflow: visible;
+  z-index: 16;
+  border-color: var(--fe-accent, var(--accent));
+  box-shadow: 0 14px 40px rgba(16, 22, 19, 0.14), 0 0 0 1px color-mix(in srgb, var(--fe-accent, var(--accent)) 36%, transparent);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.tile.is-bsp-tile.is-box-moving {
+  transform: translate(calc(-50% + var(--push-dx, 0px)), calc(-50% + var(--push-dy, 0px))) scale(1.015) !important;
+  z-index: 25;
+  opacity: 0.92;
+  box-shadow: 0 22px 54px rgba(16, 22, 19, 0.22);
+  pointer-events: none;
+}
+.ip-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: calc(var(--radius) - 1px);
+  overflow: hidden;
+  background: var(--fe-bg, var(--surface));
+  color: var(--fe-ink, var(--text));
+}
+.ip-stage .fe-pane.kind-heading .fe-pane-ta,
+.ip-stage .comp-h {
+  font-size: clamp(13px, min(6.6cqw, 42cqh), 44px);
+  font-weight: 760;
+  letter-spacing: -0.028em;
+  line-height: 1.08;
+}
+.tile.is-bsp-tile:not(.is-in-place-edit) .ip-pane {
+  border-color: color-mix(in srgb, currentColor 7%, transparent);
+  cursor: pointer;
+}
+.tile.is-bsp-tile:not(.is-in-place-edit) .ip-pane .fe-pane-inner {
+  pointer-events: none;
+}
+.tile.is-bsp-tile:not(.is-in-place-edit) .ip-pane .wf-play-btn {
+  pointer-events: auto;
+}
+.ip-pane.is-embed-target,
+.ip-pane.is-swap-target {
+  border-color: var(--fe-accent, var(--accent)) !important;
+  background: color-mix(in srgb, var(--fe-accent, var(--accent)) 14%, var(--pane-bg, transparent)) !important;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fe-accent, var(--accent)) 55%, transparent);
+}
+.ip-pane.is-swap-src {
+  opacity: 0.55;
+}
+.ip-swap-grip {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 6;
+  border: 1px solid color-mix(in srgb, var(--border-strong) 70%, transparent);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  color: var(--muted);
+  border-radius: 5px;
+  padding: 1px 4px;
+  font-size: 10px;
+  line-height: 1.2;
+  cursor: grab;
+  opacity: 0;
+  transition: opacity 0.14s, color 0.14s;
+}
+.ip-pane:hover .ip-swap-grip,
+.ip-pane.is-selected .ip-swap-grip {
+  opacity: 0.72;
+}
+.ip-swap-grip:hover {
+  opacity: 1 !important;
+  color: var(--text);
+}
+
+/* Minimal floating micro-bar strictly above active BSP tile */
+.ip-micro-bar {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 7px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 6px 20px rgba(16, 22, 19, 0.12);
+  white-space: nowrap;
+  user-select: none;
+}
+.ip-mb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.ip-mb-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+  margin: 0 2px;
+}
+.ip-mb-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1.35;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.ip-mb-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.ip-mb-btn.is-on {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface-2));
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  color: var(--text);
+  font-weight: 600;
+}
+.ip-mb-btn.is-struct {
+  font-family: var(--mono);
+  font-weight: 700;
+  padding: 2px 7px;
+}
+.ip-mb-btn.is-del:hover {
+  color: var(--neg);
+  background: var(--neg-bg);
+}
+.ip-mb-btn.is-done {
+  color: var(--accent);
+  font-weight: 700;
+}
+.ip-mb-btn.ip-move-grip {
+  cursor: grab;
+  letter-spacing: -1px;
+  padding: 2px 5px;
+}
+.ip-mb-btn.ip-move-grip:active {
+  cursor: grabbing;
+}
+
+.ip-style-pop {
+  position: absolute;
+  bottom: calc(100% + 44px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 21;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 28px rgba(16, 22, 19, 0.16);
+  white-space: nowrap;
+}
+.ip-sp-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Quiet outer span tabs (+ / −) on right & bottom edges of active tile */
+.ip-span-rail {
+  position: absolute;
+  z-index: 18;
+  display: flex;
+  gap: 4px;
+}
+.ip-span-rail.is-right {
+  left: calc(100% + 6px);
+  top: 50%;
+  transform: translateY(-50%);
+  flex-direction: column;
+}
+.ip-span-rail.is-bottom {
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  flex-direction: row;
+}
+.ip-span-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px dashed var(--border-strong);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.7;
+  transition: opacity 0.14s, background 0.14s, border-color 0.14s, color 0.14s;
+}
+.ip-span-btn:hover {
+  opacity: 1;
+  border-style: solid;
+  border-color: var(--fe-accent, var(--accent));
+  background: color-mix(in srgb, var(--fe-accent, var(--accent)) 10%, var(--surface));
+  color: var(--text);
+}
+
+/* Whisper-quiet hover actions on idle BSP tiles */
+.ip-idle-bar {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+.tile.is-bsp-tile:hover .ip-idle-bar {
+  opacity: 0.96;
+  pointer-events: auto;
+}
+.ip-idle-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ip-idle-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.ip-idle-btn.is-on {
+  color: var(--accent);
+  font-weight: 600;
+}
+.ip-idle-btn[data-ip-move-card] {
+  cursor: grab;
+  letter-spacing: -1px;
+}
+
+/* Collapsible Bottom-Left Regal / Shelf Popover */
+.shelf-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 0 3px 0 0;
+  cursor: pointer;
+}
+.shelf-caret {
+  font-size: 9px;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.shelf-toggle-btn[aria-expanded="true"] .shelf-caret {
+  transform: rotate(180deg);
+  color: var(--accent);
+}
+.shelf-popover {
+  position: fixed;
+  left: 14px;
+  bottom: 56px;
+  z-index: 55;
+  width: min(326px, calc(100vw - 28px));
+  max-height: min(68vh, 520px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--surface) 97%, transparent);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 16px 44px rgba(16, 22, 19, 0.16);
+  backdrop-filter: blur(12px);
+}
+.shelf-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.shelf-title {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text);
+  line-height: 1.2;
+}
+.shelf-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.shelf-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
 }
