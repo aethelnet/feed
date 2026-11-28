@@ -1,5 +1,7 @@
 # Feed — Local-First 2D Grid × Infinite Zoom × Open Web
 
+[![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-334155?style=flat-square)](LICENSE)
+
 Ein ruhiger, lokaler 2D-Browser für echte RSS/Atom-Feeds, entschlackte Web-Links, Internet-Archive-Funde, eigene gestaltbare HTML5-Karten (*Forge*) und kleine Freundeskreise — ohne Paywalls, ohne Werbe-Algorithmus und ohne Plattform-Käfig.
 
 ## Kernideen
@@ -21,3 +23,9 @@ python3 feed_server.py --port 8092
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+## Lizenz
+
+**GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)** — Copyright © 2026 Niklas Herlyn. Siehe [`LICENSE`](LICENSE).
+
+Jede veränderte Version, die weitergegeben **oder über ein Netzwerk als Web-/Server-Dienst betrieben wird**, muss ihren vollständigen korrespondierenden Quellcode (einschließlich serverseitiger Änderungen) den Nutzern ebenfalls unter `AGPL-3.0-only` offenlegen (Abschnitt 13).

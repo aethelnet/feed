@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Niklas Herlyn
 /* Feed — Geordnetes 2D-Grid × Infinite Pinch-Zoom-In (Z) × Collage-Transklusion & Provenienz
  * Core paradigm ("Infinite Zoom-In statt Infinite Scroll nach unten"):
  *   - Every card snaps cleanly onto an aligned 2D grid (zero messy overlaps).

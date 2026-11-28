@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Niklas Herlyn
 """
 Feed Local Companion Server (100% Python stdlib — zero external dependencies).
 - Serves the static Offline-First PWA on 127.0.0.1 (default port 8092).

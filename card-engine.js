@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Niklas Herlyn
 /* Feed Card Engine — Local-First IndexedDB Vault (Cards, Media Blobs, Kieselstein Trail,
  * 0-Click Saved Gallery), Safe Rich Formatting, Playable Web-Audio/Stream Waveform Deck,
  * Provenance Privacy Guard & Live Internet Archive (archive.org) Harvester.
