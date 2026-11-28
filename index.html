@@ -713,8 +713,9 @@
   <div id="quick-search-overlay" class="qs-overlay hidden" role="dialog" aria-modal="true" aria-label="Schnellsuche">
     <div class="qs-card">
       <div class="qs-head">
+        <span class="qs-slash mono" aria-hidden="true">/</span>
         <input type="search" id="qs-input" class="qs-input" placeholder="Artikel, Autoren, #Tags oder Räume suchen…" autocomplete="off" spellcheck="false" />
-        <span class="mono sm muted qs-kbd">Esc</span>
+        <button type="button" class="qs-kbd mono" id="btn-qs-close" title="Schließen (Esc)">Esc</button>
       </div>
       <div id="qs-results" class="qs-results" role="listbox"></div>
       <div class="qs-foot mono sm muted">

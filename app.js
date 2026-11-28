@@ -18059,6 +18059,7 @@
     state.quickSearchOpen = false;
     $("#quick-search-overlay")?.classList.add("hidden");
   }
+  $("#btn-qs-close")?.addEventListener("click", () => closeQuickSearch());
 
   function jumpToSearchResult(item) {
     if (!item) return;

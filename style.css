@@ -10463,3 +10463,121 @@ body.mode-foto .island-dots,
   align-items: center;
   gap: 10px;
 }
+
+/* ==================== v41: SWISS VANILLA & LIGHT STATIONERY QUICK-SEARCH ('/') ==================== */
+.qs-overlay {
+  background: color-mix(in srgb, var(--bg) 58%, transparent) !important;
+  backdrop-filter: none !important;
+  padding: min(11vh, 88px) 16px 24px;
+}
+.qs-card {
+  width: min(560px, 100%);
+  max-height: min(68vh, 520px);
+  background: var(--surface) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: 0 !important;
+  box-shadow: 0 12px 36px rgba(17, 17, 20, 0.08) !important;
+  font-family: var(--grotesk);
+}
+.qs-head {
+  padding: 10px 14px;
+  gap: 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.qs-slash {
+  font-size: 13px;
+  color: var(--muted);
+  flex-shrink: 0;
+  user-select: none;
+}
+.qs-input,
+.qs-input:focus,
+body.mode-light .qs-input,
+body.mode-light .qs-input:hover,
+body.mode-light .qs-input:focus {
+  border: none !important;
+  border-bottom: none !important;
+  background: transparent !important;
+  padding: 2px 0 !important;
+  font-size: 14px;
+  font-family: var(--grotesk);
+  color: var(--text);
+}
+.qs-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.qs-kbd {
+  appearance: none;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 0 !important;
+  padding: 2px 6px;
+  font-size: 10px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.qs-kbd:hover {
+  border-color: var(--text);
+  color: var(--text);
+}
+.qs-results {
+  padding: 0 !important;
+  gap: 0 !important;
+  background: var(--surface);
+}
+.qs-row {
+  gap: 12px;
+  padding: 9px 14px 9px 12px;
+  border: none !important;
+  border-left: 2px solid transparent !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent) !important;
+  border-radius: 0 !important;
+  background: transparent;
+  transition: background 0.1s ease, border-left-color 0.1s ease;
+}
+.qs-row:last-child {
+  border-bottom: none !important;
+}
+.qs-row:hover,
+.qs-row.is-active {
+  background: var(--surface-2) !important;
+  border-left-color: var(--text) !important;
+}
+body.mode-light .qs-row:hover,
+body.mode-light .qs-row.is-active {
+  background: var(--paper-focus) !important;
+  border-left-color: var(--text) !important;
+}
+.qs-dot {
+  display: none !important;
+}
+.qs-row-title {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text);
+}
+.qs-row-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+.qs-row-kind {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 0 !important;
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+.qs-foot {
+  padding: 7px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface) !important;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
