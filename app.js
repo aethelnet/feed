@@ -4673,6 +4673,17 @@
     const extUrl = t.archiveUrl || (typeof t.meta === "string" && /^https?:\/\//i.test(t.meta) ? t.meta : "");
     const scoreTxt = Number.isFinite(t.score) ? `${t.score >= 0 ? "+" : ""}${Number(t.score).toFixed(1)}` : "";
     const cidShort = String(t.cid || makeCid(t.baseId || t.title || "")).replace(/^blake3:/i, "").slice(0, 8);
+    const pinAlgo = pinned ? activePinAlgoMode(sp) : "anchor";
+    const pinAlgoRowHtml = pinned
+      ? `<div class="cb-row is-pin-algo">
+           <span class="cb-lbl" title="Wie stark dieser Pin den Raum-Feed mitsteuert">Pin-Algo</span>
+           <div class="cb-seg" role="group" aria-label="Pin-Wirkung auf Feed">
+             <button type="button" class="cb-btn ${pinAlgo === "anchor" ? "is-on" : ""}" data-back-pin-algo="anchor" title="Nur fester Anker — 0 % Algo-Einfluss">Anker</button>
+             <button type="button" class="cb-btn ${pinAlgo === "soft" ? "is-on" : ""}" data-back-pin-algo="soft" title="Leiser Einfluss auf Empfehlungen">Leise</button>
+             <button type="button" class="cb-btn ${pinAlgo === "strong" ? "is-on" : ""}" data-back-pin-algo="strong" title="Zieht ähnliche Karten aktiv nach vorn">Stark</button>
+           </div>
+         </div>`
+      : "";
     return `
       <div class="cb-wrap">
         <div class="cb-head">
@@ -4697,6 +4708,7 @@
               : ""
           }
           ${tagRowsHtml}
+          ${pinAlgoRowHtml}
         </div>
         <div class="cb-actions">
           <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}">${pinned ? "Gepinnt" : "Pinnen"}</button>
@@ -4705,11 +4717,14 @@
         </div>
         <div class="cb-foot">
           <span class="mono">${esc(cidShort)}${scoreTxt ? ` · ${esc(scoreTxt)}` : ""}</span>
-          ${
-            extUrl
-              ? `<a class="cb-link" href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>`
-              : `<button type="button" class="cb-link" data-open-uid="${esc(t.uid)}">Dokument ↗</button>`
-          }
+          <span class="cb-foot-links">
+            <button type="button" class="cb-link" data-back-open-recipe="1" title="Gesamtes Raum-Rezept &amp; alle #Tag-Gewichte öffnen">Rezept</button>
+            ${
+              extUrl
+                ? `<a class="cb-link" href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>`
+                : `<button type="button" class="cb-link" data-open-uid="${esc(t.uid)}">Dokument ↗</button>`
+            }
+          </span>
         </div>
       </div>`;
   }
@@ -10623,13 +10638,12 @@
     const nearest = nearestTileToWorld(state.cam.x, state.cam.y);
     const sectorEl = $("#hud-focus-sector");
     const sectorSep = $("#hud-focus-sep");
-    const sectorTxt = nearest && !nearest.isClearing ? String(nearest.cluster || "").trim() : "";
-    const showSector = !!(sectorTxt && sectorTxt.toLowerCase() !== String(sp.name || "").trim().toLowerCase());
     if (sectorEl) {
-      sectorEl.textContent = showSector ? sectorTxt : "";
-      sectorEl.classList.toggle("hidden", !showSector);
+      sectorEl.textContent = "";
+      sectorEl.classList.add("hidden");
     }
-    if (sectorSep) sectorSep.classList.toggle("hidden", !showSector);
+    if (sectorSep) sectorSep.classList.add("hidden");
+    updateShelfToggleLabel(sp);
 
     const zTargetUid = state.zoom > 1.08 && state.zoomTargetTile ? state.zoomTargetTile.uid : null;
     $$("#grid-tiles .tile").forEach((el) => {
@@ -12699,7 +12713,13 @@
   $("#dive-breadcrumbs").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-crumb-depth]");
     if (!btn) return;
-    jumpToBreadcrumbDepth(Number(btn.dataset.crumbDepth));
+    const depth = Number(btn.dataset.crumbDepth);
+    if (depth === 0 && state.diveStack.length === 0) {
+      e.stopPropagation();
+      toggleShelfPopover();
+      return;
+    }
+    jumpToBreadcrumbDepth(depth);
   });
 
   if ($("#btn-collage-drawer")) $("#btn-collage-drawer").addEventListener("click", () => openInBoardForge(false));
@@ -13185,6 +13205,25 @@
     if (backSrcBtn) {
       e.stopPropagation();
       setSpaceCuratorWeight(activeSpace(), backSrcBtn.dataset.backSrc, Number(backSrcBtn.dataset.backVal || 0));
+      return;
+    }
+    const backPinAlgoBtn = e.target.closest("[data-back-pin-algo]");
+    if (backPinAlgoBtn) {
+      e.stopPropagation();
+      const m = backPinAlgoBtn.dataset.backPinAlgo;
+      if (["anchor", "soft", "strong"].includes(m)) {
+        state.pinAlgoModeBySpace[activeSpace().id] = m;
+        if (state.shelfOpen) renderShelfPopover();
+        renderGrid(null, { animateLabyrinth: true });
+        const lbls = { anchor: "Anker (0 % Algo)", soft: "Leise", strong: "Stark" };
+        toast(`Pin-Wirkung: ${lbls[m] || m}`);
+      }
+      return;
+    }
+    const backRecipeBtn = e.target.closest("[data-back-open-recipe]");
+    if (backRecipeBtn) {
+      e.stopPropagation();
+      setDrawerOpen(true);
       return;
     }
     const backRemixBtn = e.target.closest("[data-back-remix]");
@@ -21583,26 +21622,63 @@
     if (file && state._ipPendingMedia) await attachFileToInPlacePane(state._ipPendingMedia.cardId, state._ipPendingMedia.paneId, file);
   });
 
-  // ---- Collapsible Corner Regal / Shelf Popover (bottom-left toggle, replaces old (0,0) center card!) ----
+  // ---- Collapsible Bottom-Left Desk & Feed Popover (v39 decluttered: 2 clear blocks — Feed & Nähe + Tisch) ----
+  function updateShelfToggleLabel(sp = activeSpace()) {
+    const lbl = $("#shelf-toggle-lbl");
+    if (!lbl) return;
+    const hints = [];
+    const pins = activePins(sp);
+    if (pins.length) hints.push(`${pins.length} ${pins.length === 1 ? "Pin" : "Pins"}`);
+    const pct = activeSocialRadiusPct(sp);
+    const rad = activeSocialRadius(sp);
+    const def = SOCIAL_RADIUS_DEFS[rad];
+    if (def && rad !== 2) hints.push(def.short);
+    if (!state.snapEnabled) hints.push("Frei");
+    lbl.textContent = hints.length ? `Tisch · ${hints.slice(0, 2).join(" · ")}` : "Tisch & Filter";
+    lbl.classList.toggle("has-active-filter", hints.length > 0);
+  }
+
+  function countActiveSpaceRecipeTags(sp) {
+    let n = 0;
+    for (const g of sp.tagGroups || []) {
+      for (const w of Object.values(g.tags || {})) {
+        if (Math.abs(Number(w || 0)) >= 0.15) n += 1;
+      }
+    }
+    return n;
+  }
+
   function renderShelfPopover() {
+    const topHost = $("#shelf-top");
+    const feedExtraHost = $("#shelf-feed-extra");
     const host = $("#shelf-dynamic");
     if (!host) return;
     const sp = activeSpace();
     const realTiles = state.currentTiles.filter((t) => !t.isClearing && !t.isToothGap);
     const seenCount = realTiles.filter((t) => isCardSeen(t)).length;
-    const savedTotal = Object.keys(state.savedByBaseId).length;
-    const spRing = buildSpaceRing(sp);
     const pins = activePins(sp);
     const comp = pins.length ? computeRamComposite(sp) : null;
     const mode = state.compositeModeBySpace[sp.id] === "intersect" ? "intersect" : "blend";
     const userTiles = realTiles.filter((t) => t.isUserLocal || (t.layout && t.layout.root)).slice(0, 6);
     const hasCustomBoard = Object.keys(spacePlacements(sp)).length > 0;
+    const activeTagCount = countActiveSpaceRecipeTags(sp);
+
+    if (topHost) {
+      topHost.innerHTML = `
+        <div class="shelf-head-slim">
+          <div class="shelf-head-meta">
+            <span class="shelf-title">${esc(sp.name)}</span>
+            <span class="mono sm muted">${seenCount}/${realTiles.length} gesehen</span>
+          </div>
+          <button type="button" class="btn ghost icon sm" data-shelf-act="close" title="Schließen (Esc)">×</button>
+        </div>`;
+    }
 
     let pinsHtml = "";
     if (pins.length) {
       const rows = pins
         .slice(0, 4)
-        .map((p) => `<div class="bp-row"><span class="bp-dot" style="background:${esc(p.color || sp.color)}"></span><span class="bp-name">${esc(shortLabel(p.title, 26))}</span><span class="bp-prec mono">×${Number(p.precision || 1).toFixed(1)}</span></div>`)
+        .map((p) => `<button type="button" class="bp-row is-clickable" data-shelf-fly="${esc(p.baseId || p.id || "")}"><span class="bp-dot" style="background:${esc(p.color || sp.color)}"></span><span class="bp-name">${esc(shortLabel(p.title, 24))}</span><span class="bp-prec mono">×${Number(p.precision || 1).toFixed(1)}</span></button>`)
         .join("");
       const modeRow = pins.length >= 2
         ? `<div class="bp-mode-row">
@@ -21612,11 +21688,11 @@
              </div>
              <button type="button" class="cf-link" data-shelf-act="clear-pins">Lösen</button>
            </div>`
-        : `<div class="bp-mode-row"><span class="mono sm muted">Live-Pin aktiv</span><button type="button" class="cf-link" data-shelf-act="clear-pins">Lösen</button></div>`;
+        : `<div class="bp-mode-row"><span class="mono sm muted">${pins.length} Pin aktiv</span><button type="button" class="cf-link" data-shelf-act="clear-pins">Lösen</button></div>`;
       const pinAlgo = activePinAlgoMode(sp);
       const algoRow = `
         <div class="shelf-dial-row" style="margin-top:4px;">
-          <span class="mono sm muted">Algo</span>
+          <span class="mono sm muted">Pin-Algo</span>
           <div class="seg-switch" role="group" aria-label="Einfluss der Pins auf den Algorithmus">
             <button type="button" class="seg-btn ${pinAlgo === "anchor" ? "active" : ""}" data-shelf-pin-algo="anchor" title="Nur fester Anker auf dem Tisch — 0 % Algo-Einfluss">Anker</button>
             <button type="button" class="seg-btn ${pinAlgo === "soft" ? "active" : ""}" data-shelf-pin-algo="soft" title="Leiser Einfluss auf Empfehlungen &amp; Tiefen">Leise</button>
@@ -21625,22 +21701,31 @@
         </div>`;
       const topTags = comp ? Object.entries(comp.blendedTags).filter(([, w]) => w > 0.12).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => `#${k}`).join(" ") : "";
       pinsHtml = `
-        <div class="shelf-section">
-          <div class="bp-head"><span class="mono">BLUEPRINT · ${pins.length} PINS</span></div>
+        <div class="shelf-pins-sub">
           <div class="bp-list">${rows}</div>
           ${topTags ? `<div class="bp-dna mono">${esc(topTags)}</div>` : ""}
           ${modeRow}
           ${algoRow}
           <div class="bp-btn-row">
-            <button type="button" class="btn primary sm" style="flex:1;justify-content:center;" data-shelf-act="bake-pins-recipe" title="Gelernte Tag-Gewichte dieser Pins dauerhaft ins Space-Rezept übernehmen">→ Ins Rezept</button>
-            <button type="button" class="btn sm" style="flex:1;justify-content:center;" data-shelf-act="dig-seed">Graben</button>
+            <button type="button" class="btn sm" style="flex:1;justify-content:center;" data-shelf-act="bake-pins-recipe" title="Gelernte Tag-Gewichte dieser Pins dauerhaft ins Space-Rezept übernehmen">→ Ins Rezept</button>
+            <button type="button" class="btn ghost sm" style="flex:1;justify-content:center;" data-shelf-act="dig-seed">Graben</button>
           </div>
+        </div>`;
+    }
+
+    if (feedExtraHost) {
+      feedExtraHost.innerHTML = `
+        ${pinsHtml}
+        <div class="shelf-feed-actions">
+          <button type="button" class="btn primary sm" data-shelf-act="recipe" title="Feed-Rezept, #Tag-Gewichte, Aktualität &amp; Formate steuern">Rezept${activeTagCount ? ` (${activeTagCount})` : ""}</button>
+          <button type="button" class="btn ghost sm" data-shelf-act="sources" title="RSS/Atom-Feeds, Web-Links &amp; Archiv-Quellen verwalten">Quellen</button>
+          <span class="mono sm muted shelf-back-hint" title="Taste R auf jeder Karte dreht sie für direkte #Tag- &amp; Quellen-Regler um">R = Rückseite</span>
         </div>`;
     }
 
     const tilesIdxHtml = userTiles.length
       ? `<div class="shelf-section">
-           <div class="bp-head"><span class="mono">DEINE KACHELN AM TISCH</span><span class="mono">${userTiles.length}</span></div>
+           <div class="bp-head"><span class="mono">EIGENE KACHELN</span><span class="mono">${userTiles.length}</span></div>
            <div class="bp-list">${userTiles
              .map((ut) => {
                const spanTxt = `${ut.spanX || 1}×${ut.spanY || 1}`;
@@ -21658,11 +21743,14 @@
     const curGap = getTableGap();
     const tableCfgHtml = `
       <div class="shelf-section shelf-table-cfg">
-        <div class="bp-head"><span class="mono">TISCH · RASTER</span></div>
+        <div class="bp-head">
+          <span class="mono">TISCH</span>
+          ${hasCustomBoard ? `<button type="button" class="cf-link" data-shelf-act="reset-board" title="Manuelle Verschiebungen zurücksetzen">Zurücksetzen</button>` : ""}
+        </div>
         <div class="shelf-dial-row">
-          <span class="mono sm muted">Modul</span>
-          <div class="seg-switch" role="group" aria-label="Tisch-Modul">
-            <button type="button" class="seg-btn ${curMod === "auto" ? "active" : ""}" data-table-mod="auto" title="Museums-Hängung — jede Karte in ihrer echten Ratio (9:16, 16:9, 3:4, 4:3, 1:1) auf fester Mittelachse">Echt</button>
+          <span class="mono sm muted">Format</span>
+          <div class="seg-switch" role="group" aria-label="Tisch-Format">
+            <button type="button" class="seg-btn ${curMod === "auto" ? "active" : ""}" data-table-mod="auto" title="Museums-Hängung — jede Karte in ihrer echten Ratio (9:16, 16:9, 3:4, 4:3, 1:1)">Echt</button>
             <button type="button" class="seg-btn ${curMod === "1:1" ? "active" : ""}" data-table-mod="1:1" title="Quadratisches Grundmodul (1:1)">1:1</button>
             <button type="button" class="seg-btn ${curMod === "4:3" ? "active" : ""}" data-table-mod="4:3" title="Breites Querformat (4:3)">4:3</button>
             <button type="button" class="seg-btn ${curMod === "3:4" ? "active" : ""}" data-table-mod="3:4" title="Hohes Buch-/Plakatformat (3:4)">3:4</button>
@@ -21677,34 +21765,16 @@
           </div>
         </div>
         <div class="shelf-dial-row">
-          <span class="mono sm muted">Snap</span>
+          <span class="mono sm muted">Swipe</span>
           <div class="seg-switch" role="group" aria-label="Karten-Einrasten &amp; Spur-Swipe">
-            <button type="button" class="seg-btn ${state.snapEnabled ? "active" : ""}" data-table-snap="on" title="Rastet snappy auf Spur-Linien &amp; Nachbarkarten ein">An</button>
+            <button type="button" class="seg-btn ${state.snapEnabled ? "active" : ""}" data-table-snap="on" title="Rastet snappy auf Spur-Linien &amp; Nachbarkarten ein">Snap</button>
             <button type="button" class="seg-btn ${!state.snapEnabled ? "active" : ""}" data-table-snap="off" title="Freies Gleiten ohne Einrasten (Insel-Stapel bleiben weiter swipebar)">Frei</button>
           </div>
         </div>
       </div>`;
 
-    host.innerHTML = `
-      <div class="shelf-head">
-        <div class="clearing-ring is-mini" style="--ring:${esc(spRing.css)}">
-          <span class="clearing-ring-inner">${seenCount}</span>
-        </div>
-        <div class="clearing-head-txt">
-          <div class="shelf-title">${esc(sp.name)}</div>
-          <div class="clearing-stats">${seenCount}/${realTiles.length} gesehen · ${savedTotal} gemerkt</div>
-        </div>
-        <button type="button" class="btn ghost icon sm" data-shelf-act="close" title="Regal zuklappen">×</button>
-      </div>
-      ${pinsHtml}
-      ${tilesIdxHtml}
-      ${tableCfgHtml}
-      <div class="shelf-actions">
-        <button type="button" class="btn primary sm" data-shelf-act="new-tile" title="Neue Kachel direkt vor dir auf dem Tisch anlegen (Taste N)">+ Neue Kachel</button>
-        <button type="button" class="btn ghost sm" data-shelf-act="search" title="Suchen (/)">Suchen</button>
-        <button type="button" class="btn ghost sm" data-shelf-act="recipe" title="Feed-Rezept, Tag-Gewichte &amp; Extrakte steuern">Rezept</button>
-        ${hasCustomBoard ? `<button type="button" class="btn ghost sm" data-shelf-act="reset-board" title="Verschiebungen zurücksetzen">Reset</button>` : ""}
-      </div>`;
+    host.innerHTML = `${tableCfgHtml}${tilesIdxHtml}`;
+    updateShelfToggleLabel(sp);
   }
 
   function toggleShelfPopover(force = null) {
@@ -21719,6 +21789,20 @@
   $("#btn-shelf-toggle")?.addEventListener("click", (e) => {
     e.stopPropagation();
     toggleShelfPopover();
+  });
+  $("#btn-hud-search")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleShelfPopover(false);
+    openQuickSearch();
+  });
+  $("#btn-shelf-search")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleShelfPopover(false);
+    openQuickSearch();
+  });
+  $("#btn-src-open-recipe")?.addEventListener("click", () => {
+    setSourcesDrawerOpen(false);
+    setDrawerOpen(true);
   });
   $("#shelf-popover")?.addEventListener("click", (e) => {
     e.stopPropagation();

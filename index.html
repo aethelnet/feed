@@ -93,16 +93,17 @@
     <button type="button" class="zd-btn zd-center" id="btn-grid-center" title="Auf Mitte zentrieren (Taste C)">◎</button>
   </aside>
 
-  <!-- Collapsible Corner Shelf / Regal Popover (hosts Blueprint, Radius & Spur — zero floating bubbles over the table!) -->
-  <aside id="shelf-popover" class="shelf-popover hidden" role="dialog" aria-label="Regal, Radius &amp; Spur">
-    <div id="shelf-dynamic"></div>
-    <div class="shelf-persistent">
+  <!-- Collapsible Bottom-Left Desk & Feed Popover (clean 2-block structure: Feed & Nähe + Tisch) -->
+  <aside id="shelf-popover" class="shelf-popover hidden" role="dialog" aria-label="Tisch &amp; Feed">
+    <div id="shelf-top"></div>
+    <div class="shelf-section shelf-feed-sec">
+      <div class="bp-head">
+        <span class="mono">FEED &amp; NÄHE</span>
+        <span class="mono sm muted" id="sr-label">Themen · 75%</span>
+      </div>
       <div id="social-radius-bar" class="social-radius-bar is-in-shelf" role="region" aria-label="Nähe &amp; Radius">
-        <div class="sr-shelf-head">
-          <span class="sr-dot" id="sr-dot" aria-hidden="true"></span>
-          <span class="sr-label" id="sr-label">Themen · 75%</span>
-        </div>
-        <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="100" step="1" value="75" aria-label="Nähe von Du bis Welt stufenlos" />
+        <span class="sr-dot hidden" id="sr-dot" aria-hidden="true"></span>
+        <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="100" step="1" value="75" aria-label="Nähe von Freunde bis Welt stufenlos" />
         <div class="sr-ticks" role="group" aria-label="Quellen-Herkunft direkt wählen">
           <button type="button" class="sr-tick" data-sr="0" title="0 % — Direkte Freunde &amp; eng interagierte Nodes">Freunde</button>
           <button type="button" class="sr-tick" data-sr="33" title="33 % — Bekannte (2. Grad) &amp; gelesene Quellen">Bekannte</button>
@@ -110,12 +111,15 @@
           <button type="button" class="sr-tick" data-sr="100" title="100 % — Offene Themen-Welt unabhängig von Kontakten">Welt</button>
         </div>
       </div>
-      <div class="shelf-spur-row">
-        <button type="button" class="shelf-spur-btn" id="btn-trace-drawer" title="Deine Diskussionen, Interaktionen &amp; gelesene Spur">
-          <span>Deine Spur</span>
-          <span class="count-pill hidden" id="trace-count">0</span>
-        </button>
-      </div>
+      <div id="shelf-feed-extra"></div>
+    </div>
+    <div id="shelf-dynamic"></div>
+    <div class="shelf-footer">
+      <button type="button" class="shelf-spur-btn" id="btn-trace-drawer" title="Deine Diskussionen, Interaktionen &amp; gelesene Spur">
+        <span>Deine Spur</span>
+        <span class="count-pill hidden" id="trace-count">0</span>
+      </button>
+      <button type="button" class="shelf-foot-link" id="btn-shelf-search" title="Auf dem Tisch &amp; in allen Räumen suchen (/)">Suchen <kbd>/</kbd></button>
     </div>
   </aside>
 
@@ -127,13 +131,9 @@
   <!-- Floating Vanilla Stationery Stack Control Bar (visible ONLY at ¼× Stapel zoom-out!) -->
   <div id="stack-control-bar" class="stack-control-bar hidden" role="toolbar" aria-label="Stapel &amp; Karten legen"></div>
 
-  <!-- Minimal bottom-left orientation trigger (zero floating notification badges!) -->
+  <!-- Minimal bottom-left orientation & Desk/Feed trigger (clear labels, zero mystery carets!) -->
   <footer class="hud-bottom">
     <div class="hud-pill hud-crumb-pill" id="hud-where">
-      <button type="button" class="shelf-toggle-btn" id="btn-shelf-toggle" aria-expanded="false" title="Regal, Radius, eigene Kacheln &amp; Spur aufklappen">
-        <span class="tdot" id="hud-space-dot"></span>
-        <span class="shelf-caret" aria-hidden="true">▴</span>
-      </button>
       <nav id="dive-breadcrumbs" class="dive-breadcrumbs" aria-label="Pfad"></nav>
       <span id="hud-horizon-badge" class="horizon-pill hidden">Weitwinkel</span>
       <span id="hud-focus-sep" class="muted hidden">·</span>
@@ -143,6 +143,14 @@
         <button type="button" class="origin-back-btn" id="btn-origin-back" title="Zurück zum ursprünglichen Start-Space">← Zurück</button>
         <button type="button" class="origin-save-btn" id="btn-origin-save" title="Diese entdeckte Nachbarschaft als neuen Space speichern">+ Als Space</button>
       </span>
+      <span class="hud-pill-sep" aria-hidden="true"></span>
+      <button type="button" class="shelf-toggle-btn" id="btn-shelf-toggle" aria-expanded="false" title="Tisch-Format, Nähe, Pins, Rezept &amp; Spur">
+        <span class="tdot" id="hud-space-dot"></span>
+        <span class="shelf-toggle-lbl" id="shelf-toggle-lbl">Tisch &amp; Filter</span>
+        <span class="shelf-caret" aria-hidden="true">▴</span>
+      </button>
+      <span class="hud-pill-sep" aria-hidden="true"></span>
+      <button type="button" class="hud-search-btn" id="btn-hud-search" title="Suchen (/)">/</button>
     </div>
     <div class="hud-pill hud-hint">
       Ziehen · / Suche · N Kachel · R Rückseite · V Ansicht
@@ -178,7 +186,10 @@
         <span class="rd-lbl" style="font-size:14px;">Quellen &amp; RSS</span>
         <span class="src-status-pill mono sm" id="src-server-pill">Prüfe…</span>
       </div>
-      <button type="button" class="btn ghost icon" id="btn-src-close">×</button>
+      <div style="display:flex;gap:5px;align-items:center;">
+        <button type="button" class="btn ghost sm" id="btn-src-open-recipe" title="Feed-Rezept &amp; #Tag-Gewichte dieses Raums öffnen">Rezept</button>
+        <button type="button" class="btn ghost icon" id="btn-src-close">×</button>
+      </div>
     </div>
 
     <div class="rd-section">
@@ -358,94 +369,22 @@
       <div id="rd-presets-bar" class="preset-bar"></div>
     </div>
 
-    <!-- TAB 1: TUNING -->
+    <!-- TAB 1: TUNING (Feed-Steuerung direkt oben, Raum-Optik & Lese-Linse sauber eingeklappt!) -->
     <div id="rd-pane-tuning">
       <div class="rd-section">
         <div class="rd-row-between" style="margin-bottom:5px;">
-          <span class="rd-lbl">Ausgabe-Stil (Lese-Linse · nur bei dir)</span>
-          <button type="button" class="btn ghost sm" id="btn-rd-dlens-edit" title="Farben, Medien-Tönung, Typo &amp; Effekt frei schrauben">Anpassen ▸</button>
+          <span class="rd-lbl">#Hashtag-Weights &amp; Gruppen</span>
+          <button type="button" class="btn ghost sm" id="btn-add-group">+ Gruppe</button>
         </div>
-        <div id="rd-lens-chips" class="preset-bar"></div>
-        <div id="rd-dlens-workbench" class="dlens-workbench hidden">
-          <div class="fss-row">
-            <label class="fss-color-chip"><input type="color" id="dl-bg" value="#f3efe6" />Bg</label>
-            <label class="fss-color-chip"><input type="color" id="dl-surface" value="#fbf8f1" />Karte</label>
-            <label class="fss-color-chip"><input type="color" id="dl-text" value="#1c2421" />Text</label>
-            <label class="fss-color-chip"><input type="color" id="dl-accent" value="#368470" />Akz</label>
-            <button type="button" class="cm-fmt-btn" id="btn-dl-random" title="Harmonischen Zufalls-Look würfeln">Zufall</button>
-          </div>
-          <div class="fss-row">
-            <span class="mono sm muted" style="min-width:46px;">Medien</span>
-            <div class="seg-switch" id="dl-media-switch" role="group" style="flex:1;">
-              <button type="button" class="seg-btn active" data-dl-media="full">Voll</button>
-              <button type="button" class="seg-btn" data-dl-media="soft">Sanft</button>
-              <button type="button" class="seg-btn" data-dl-media="mono">S/W</button>
-              <button type="button" class="seg-btn" data-dl-media="tint">Getönt</button>
-            </div>
-          </div>
-          <div class="fss-row">
-            <span class="mono sm muted" style="min-width:46px;">Typo</span>
-            <div class="seg-switch" id="dl-font-switch" role="group">
-              <button type="button" class="seg-btn active" data-dl-font="auto">Auto</button>
-              <button type="button" class="seg-btn" data-dl-font="mono">Mono</button>
-              <button type="button" class="seg-btn" data-dl-font="serif">Serif</button>
-            </div>
-            <div class="seg-switch" id="dl-fx-switch" role="group" style="margin-left:auto;">
-              <button type="button" class="seg-btn active" data-dl-fx="none">Glatt</button>
-              <button type="button" class="seg-btn" data-dl-fx="scanlines">Lines</button>
-              <button type="button" class="seg-btn" data-dl-fx="grain">Korn</button>
-            </div>
-          </div>
-          <div class="delta-pour-row" style="margin-top:2px;">
-            <input type="text" id="dl-save-name" class="cm-input" style="font-size:11.5px;padding:4px 7px;" placeholder="Name deiner Ausgabe-Linse…" />
-            <button type="button" class="btn primary sm" id="btn-dl-save">+ Linse merken</button>
-            <button type="button" class="btn ghost sm" id="btn-dl-to-room" title="Bg &amp; Oberfläche als teilbaren Raum-Stil in diesen Feed übernehmen">→ Raum</button>
-          </div>
-        </div>
-        <div class="ro-toggles" id="rd-override-toggles">
-          <label class="ro-chip" title="Farben der Autoren-Karten &amp; Raum-Atmosphäre zulassen"><input type="checkbox" data-ro="allowColors" checked /><span>Fremde Farben</span></label>
-          <label class="ro-chip" title="CRT, Korn, Halftone &amp; Hintergrundbilder hinter Karten zulassen"><input type="checkbox" data-ro="allowTextures" checked /><span>Muster &amp; HG</span></label>
-          <label class="ro-chip" title="Custom-Fonts &amp; Poster-Schriften der Autoren zulassen"><input type="checkbox" data-ro="allowFonts" checked /><span>Fremde Schriften</span></label>
-        </div>
-      </div>
-
-      <div class="rd-section">
-        <div class="rd-row-between">
-          <span class="rd-lbl">Raum-Atmosphäre (Hintergrund &amp; Muster)</span>
-          <button type="button" class="btn ghost sm" id="btn-rd-room-reset" title="Auf System-Basis zurücksetzen">Reset</button>
-        </div>
-        <div class="room-style-row">
-          <label class="color-dot-picker" id="rd-room-bg-wrap" title="Raum-Hintergrundfarbe (frei wählbar)">
-            <input type="color" id="rd-room-bg" value="#f2eee4" />
-          </label>
-          <div class="seg-switch" id="rd-room-pat-switch" role="group" style="flex:1;overflow-x:auto;">
-            <button type="button" class="seg-btn" data-room-pat="none">Glatt</button>
-            <button type="button" class="seg-btn" data-room-pat="grain">Korn</button>
-            <button type="button" class="seg-btn" data-room-pat="halftone">Halftone</button>
-            <button type="button" class="seg-btn" data-room-pat="grid">Grid</button>
-            <button type="button" class="seg-btn" data-room-pat="stripes">Streifen</button>
-            <button type="button" class="seg-btn" data-room-pat="crt">CRT</button>
-          </div>
-        </div>
-        <div class="room-style-row" style="margin-top:6px;">
-          <label class="cm-file-label" style="padding:3px 8px;font-size:11px;">+ Raum-Hintergrundbild<input type="file" accept="image/*" id="rd-room-img-inp" /></label>
-          <div class="seg-switch" id="rd-room-imgfit-switch" role="group">
-            <button type="button" class="seg-btn active" data-room-fit="cover">Füllen</button>
-            <button type="button" class="seg-btn" data-room-fit="repeat">Kacheln</button>
-          </div>
-          <button type="button" class="ts-del hidden" id="btn-rd-room-img-clear" title="Raum-Hintergrundbild entfernen">×</button>
-        </div>
-      </div>
-
-      <div class="rd-section">
-        <div class="rd-row-between">
-          <span class="rd-lbl">Feed-Modus</span>
-          <div class="seg-switch" id="rd-mode-switch" role="group">
-            <button type="button" class="seg-btn" data-mode="fixed">Fix (geteilt)</button>
-            <button type="button" class="seg-btn" data-mode="adaptive">Adaptiv</button>
-          </div>
-        </div>
-        <div class="muted sm" id="rd-mode-hint"></div>
+        <div class="muted sm" style="margin-bottom:6px;font-size:11px;">Direkt auf jeder Karte auch über die Rückseite (<kbd>R</kbd>) feinjustierbar.</div>
+        <div id="rd-tag-groups" class="tag-groups"></div>
+        <form id="rd-add-tag-form" class="add-tag-form">
+          <input type="text" id="rd-new-tag" placeholder="#hashtag (z. B. #bts, #blackpink, #drama)…" list="known-tags-list" />
+          <datalist id="known-tags-list"></datalist>
+          <select id="rd-new-tag-group"></select>
+          <button type="submit" class="btn sm">+</button>
+        </form>
+        <div id="rd-quick-tags" class="quick-tags"></div>
       </div>
 
       <div class="rd-section">
@@ -484,27 +423,104 @@
       </div>
 
       <div class="rd-section">
-        <div class="rd-row-between" style="margin-bottom:5px;">
-          <span class="rd-lbl">#Hashtag-Weights &amp; Gruppen</span>
-          <button type="button" class="btn ghost sm" id="btn-add-group">+ Gruppe</button>
+        <div class="rd-row-between">
+          <span class="rd-lbl">Feed-Modus</span>
+          <div class="seg-switch" id="rd-mode-switch" role="group">
+            <button type="button" class="seg-btn" data-mode="fixed">Fix (geteilt)</button>
+            <button type="button" class="seg-btn" data-mode="adaptive">Adaptiv</button>
+          </div>
         </div>
-        <div id="rd-tag-groups" class="tag-groups"></div>
-        <form id="rd-add-tag-form" class="add-tag-form">
-          <input type="text" id="rd-new-tag" placeholder="#hashtag (z. B. #bts, #blackpink, #drama)…" list="known-tags-list" />
-          <datalist id="known-tags-list"></datalist>
-          <select id="rd-new-tag-group"></select>
-          <button type="submit" class="btn sm">+</button>
-        </form>
-        <div id="rd-quick-tags" class="quick-tags"></div>
+        <div class="muted sm" id="rd-mode-hint"></div>
       </div>
 
-      <div class="rd-section">
-        <div class="rd-row-between" style="margin-bottom:5px;">
-          <span class="rd-lbl">Cultural Curators (Stimmen &amp; Reaktionen)</span>
-          <span class="mono sm muted">im Reader folgen</span>
+      <details class="rd-advanced-details" id="rd-advanced-details">
+        <summary class="rd-advanced-sum">Erweitert · Raum-Optik, Lese-Linse &amp; Stimmen</summary>
+
+        <div class="rd-section">
+          <div class="rd-row-between" style="margin-bottom:5px;">
+            <span class="rd-lbl">Ausgabe-Stil (Lese-Linse · nur bei dir)</span>
+            <button type="button" class="btn ghost sm" id="btn-rd-dlens-edit" title="Farben, Medien-Tönung, Typo &amp; Effekt frei schrauben">Anpassen ▸</button>
+          </div>
+          <div id="rd-lens-chips" class="preset-bar"></div>
+          <div id="rd-dlens-workbench" class="dlens-workbench hidden">
+            <div class="fss-row">
+              <label class="fss-color-chip"><input type="color" id="dl-bg" value="#f3efe6" />Bg</label>
+              <label class="fss-color-chip"><input type="color" id="dl-surface" value="#fbf8f1" />Karte</label>
+              <label class="fss-color-chip"><input type="color" id="dl-text" value="#1c2421" />Text</label>
+              <label class="fss-color-chip"><input type="color" id="dl-accent" value="#368470" />Akz</label>
+              <button type="button" class="cm-fmt-btn" id="btn-dl-random" title="Harmonischen Zufalls-Look würfeln">Zufall</button>
+            </div>
+            <div class="fss-row">
+              <span class="mono sm muted" style="min-width:46px;">Medien</span>
+              <div class="seg-switch" id="dl-media-switch" role="group" style="flex:1;">
+                <button type="button" class="seg-btn active" data-dl-media="full">Voll</button>
+                <button type="button" class="seg-btn" data-dl-media="soft">Sanft</button>
+                <button type="button" class="seg-btn" data-dl-media="mono">S/W</button>
+                <button type="button" class="seg-btn" data-dl-media="tint">Getönt</button>
+              </div>
+            </div>
+            <div class="fss-row">
+              <span class="mono sm muted" style="min-width:46px;">Typo</span>
+              <div class="seg-switch" id="dl-font-switch" role="group">
+                <button type="button" class="seg-btn active" data-dl-font="auto">Auto</button>
+                <button type="button" class="seg-btn" data-dl-font="mono">Mono</button>
+                <button type="button" class="seg-btn" data-dl-font="serif">Serif</button>
+              </div>
+              <div class="seg-switch" id="dl-fx-switch" role="group" style="margin-left:auto;">
+                <button type="button" class="seg-btn active" data-dl-fx="none">Glatt</button>
+                <button type="button" class="seg-btn" data-dl-fx="scanlines">Lines</button>
+                <button type="button" class="seg-btn" data-dl-fx="grain">Korn</button>
+              </div>
+            </div>
+            <div class="delta-pour-row" style="margin-top:2px;">
+              <input type="text" id="dl-save-name" class="cm-input" style="font-size:11.5px;padding:4px 7px;" placeholder="Name deiner Ausgabe-Linse…" />
+              <button type="button" class="btn primary sm" id="btn-dl-save">+ Linse merken</button>
+              <button type="button" class="btn ghost sm" id="btn-dl-to-room" title="Bg &amp; Oberfläche als teilbaren Raum-Stil in diesen Feed übernehmen">→ Raum</button>
+            </div>
+          </div>
+          <div class="ro-toggles" id="rd-override-toggles">
+            <label class="ro-chip" title="Farben der Autoren-Karten &amp; Raum-Atmosphäre zulassen"><input type="checkbox" data-ro="allowColors" checked /><span>Fremde Farben</span></label>
+            <label class="ro-chip" title="CRT, Korn, Halftone &amp; Hintergrundbilder hinter Karten zulassen"><input type="checkbox" data-ro="allowTextures" checked /><span>Muster &amp; HG</span></label>
+            <label class="ro-chip" title="Custom-Fonts &amp; Poster-Schriften der Autoren zulassen"><input type="checkbox" data-ro="allowFonts" checked /><span>Fremde Schriften</span></label>
+          </div>
         </div>
-        <div id="rd-curators" class="rd-formats"></div>
-      </div>
+
+        <div class="rd-section">
+          <div class="rd-row-between">
+            <span class="rd-lbl">Raum-Atmosphäre (Hintergrund &amp; Muster)</span>
+            <button type="button" class="btn ghost sm" id="btn-rd-room-reset" title="Auf System-Basis zurücksetzen">Reset</button>
+          </div>
+          <div class="room-style-row">
+            <label class="color-dot-picker" id="rd-room-bg-wrap" title="Raum-Hintergrundfarbe (frei wählbar)">
+              <input type="color" id="rd-room-bg" value="#f2eee4" />
+            </label>
+            <div class="seg-switch" id="rd-room-pat-switch" role="group" style="flex:1;overflow-x:auto;">
+              <button type="button" class="seg-btn" data-room-pat="none">Glatt</button>
+              <button type="button" class="seg-btn" data-room-pat="grain">Korn</button>
+              <button type="button" class="seg-btn" data-room-pat="halftone">Halftone</button>
+              <button type="button" class="seg-btn" data-room-pat="grid">Grid</button>
+              <button type="button" class="seg-btn" data-room-pat="stripes">Streifen</button>
+              <button type="button" class="seg-btn" data-room-pat="crt">CRT</button>
+            </div>
+          </div>
+          <div class="room-style-row" style="margin-top:6px;">
+            <label class="cm-file-label" style="padding:3px 8px;font-size:11px;">+ Raum-Hintergrundbild<input type="file" accept="image/*" id="rd-room-img-inp" /></label>
+            <div class="seg-switch" id="rd-room-imgfit-switch" role="group">
+              <button type="button" class="seg-btn active" data-room-fit="cover">Füllen</button>
+              <button type="button" class="seg-btn" data-room-fit="repeat">Kacheln</button>
+            </div>
+            <button type="button" class="ts-del hidden" id="btn-rd-room-img-clear" title="Raum-Hintergrundbild entfernen">×</button>
+          </div>
+        </div>
+
+        <div class="rd-section" style="border-bottom:none;">
+          <div class="rd-row-between" style="margin-bottom:5px;">
+            <span class="rd-lbl">Cultural Curators (Stimmen &amp; Reaktionen)</span>
+            <span class="mono sm muted">im Reader folgen</span>
+          </div>
+          <div id="rd-curators" class="rd-formats"></div>
+        </div>
+      </details>
     </div>
 
     <!-- TAB 2: EXTRAKTE, ALBEN & DELTA-VERGLEICH -->
