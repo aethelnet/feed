@@ -5,6 +5,7 @@ from feed_server import (
     ADAPTER_CATALOG,
     clean_source_title,
     distill_html_to_card,
+    extract_content_tags,
     parse_rss_or_atom,
     query_source_adapters,
     refresh_adapter_audio_url,
@@ -210,6 +211,35 @@ class TestFeedServer(unittest.TestCase):
         self.assertTrue(ref["ok"])
         self.assertIn("/api/proxy/audio?url=", ref["audioUrl"])
         self.assertIn("fresh-991.mp3", ref["audioUrl"])
+
+    def test_local_content_tagging_and_drama_signals(self):
+        # 1. Category-less K-Pop live session gets kpop + live-vocals + bts without drama
+        kpop_live_rss = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Music Desk</title><item>
+          <title>BTS Jungkook Unplugged Live Vocals Session in Seoul</title>
+          <link>https://example.org/bts-live</link>
+          <description>Acoustic live band encore with raw mic vocal harmonies.</description>
+        </item><item>
+          <title>Netizens slam idol over unconfirmed dating rumors and backlash</title>
+          <link>https://example.org/gossip</link>
+          <description>Alleged leaked controversy sparks feud online.</description>
+        </item><item>
+          <title>Ölförderung vor Falklandinseln: Seegerichtshof weist Antrag Argentiniens ab</title>
+          <link>https://www.tagesschau.de/ausland/falkland</link>
+          <description>Seit Jahrzehnten beanspruchen Briten und Argentinier die Inseln.</description>
+        </item></channel></rss>"""
+        parsed = parse_rss_or_atom(kpop_live_rss, "https://example.org/feed.xml")
+        live_c, drama_c, news_c = parsed["cards"]
+        self.assertIn("kpop", live_c["tags"])
+        self.assertIn("live-vocals", live_c["tags"])
+        self.assertIn("bts", live_c["tags"])
+        self.assertNotIn("drama", live_c["tags"])
+        self.assertIn("drama", drama_c["tags"])
+        self.assertIn("gerüchte", drama_c["tags"])
+        # Category-less news gets actual topic tokens, not just ["rss", "tagesschau"]
+        self.assertTrue(any(t in news_c["tags"] for t in ("falklandinseln", "ölförderung", "seegerichtshof")))
+        self.assertNotIn("kpop", news_c["tags"])
+        self.assertTrue(live_c.get("signals", {}).get("text", {}).get("terms"))
 
 
 if __name__ == "__main__":

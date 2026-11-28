@@ -1565,6 +1565,162 @@
     return { tier: 1, substanceScore: -0.35, summary: `Schnipsel · ~${sec}s`, isRawNoise: false };
   }
 
+  // ==================== V52: DETERMINISTIC LOCAL CONTENT-TAGGING, TEXT+TAG RECIPE MATCHING & SPACE SCOPING ====================
+  const RECIPE_TAG_SYNONYMS = {
+    drama: /\b(?:slams?|blasts?|feud|backlash|outrage|controversy|under\s+fire|fires?\s+back|clapback|scandal|skandal|shitstorm|eklat|drama|netizens?\s+(?:slam|outraged|furious))\b/i,
+    "gerüchte": /\b(?:rumors?|rumours?|allegedly|unconfirmed|dating\s+rumor|leaked|gerüchte?|spekulation(?:en)?|angeblich)\b/i,
+    hype: /\b(?:goes?\s+viral|breaks?\s+the\s+internet|you\s+won['’]t\s+believe|jaw-?dropping|mind-?blowing|shocks?\s+fans|clickbait|hot\s+take|hype)\b/i,
+    "hot-take": /\b(?:hot\s+take|unpopular\s+opinion|slams?|blasts?|outrage|clickbait)\b/i,
+    "live-vocals": /\b(?:live\s+vocals?|unplugged|tiny\s+desk|acoustic|live\s+session|live\s+band|encore|a\s+cappella|raw\s+mic)\b/i,
+    choreo: /\b(?:choreo(?:graphy)?|dance\s+practice|practice\s+room|stage\s+mix|performance\s+video)\b/i,
+    backstage: /\b(?:backstage|behind\s+the\s+scenes|studio\s+diary|making\s+of|rehearsal)\b/i,
+    kpop: /\b(?:k-?pop|bts|blackpink|newjeans|stray\s+kids|seventeen|aespa|le\s+sserafim|ateez|enhypen|twice|itzy|jungkook|jimin|suga|taehyung|jennie|jisoo|hybe)\b/i,
+    "local-first": /\b(?:local-?first|offline-?first|crdt|sqlite|self-?hosted|peer-?to-?peer)\b/i,
+    privacy: /\b(?:privacy|datenschutz|e2ee|end-to-end\s+encrypt|encryption|verschlüsselung)\b/i,
+  };
+  const recipePhraseReCache = new Map();
+  const cardHaystackCache = new WeakMap();
+
+  function getRecipePhraseRegex(tagLower) {
+    let re = recipePhraseReCache.get(tagLower);
+    if (re) return re;
+    const escaped = tagLower
+      .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/-/g, "[\\s-]+");
+    re = new RegExp(`(?<![a-z0-9äöüß])${escaped}(?![a-z0-9äöüß])`, "i");
+    recipePhraseReCache.set(tagLower, re);
+    return re;
+  }
+
+  function getCardSearchHaystack(card) {
+    if (!card || typeof card !== "object") return "";
+    let cached = cardHaystackCache.get(card);
+    if (cached !== undefined) return cached;
+    const raw = `${card.title || ""}\n${card.body || ""}\n${card.cluster || ""}`;
+    cached = raw.replace(/https?:\/\/\S+/gi, " ").toLowerCase();
+    cardHaystackCache.set(card, cached);
+    return cached;
+  }
+
+  function extractLocalContentTagsJs(title, body, fallbackHost = "web") {
+    const tags = [];
+    const add = (t) => {
+      const s = String(t || "").toLowerCase().replace(/[^a-z0-9äöüß-]+/g, "-").replace(/^-+|-+$/g, "");
+      if (s.length >= 2 && s.length <= 22 && !tags.includes(s)) tags.push(s);
+    };
+    const hay = `${title || ""}\n${body || ""}`.replace(/https?:\/\/\S+/gi, " ");
+    for (const [slug, rx] of Object.entries(RECIPE_TAG_SYNONYMS)) {
+      if (rx.test(hay)) add(slug);
+    }
+    const stop = new Set(["the", "and", "for", "with", "from", "that", "this", "der", "die", "das", "und", "mit", "von", "für", "über", "nach", "auch", "nicht", "rss", "web", "news", "feed", "article", "url"]);
+    const words = (title || "").toLowerCase().match(/[a-zäöüß][a-z0-9äöüß-]{2,19}/g) || [];
+    for (const w of words) {
+      if (tags.length >= 6) break;
+      const clean = w.replace(/^-+|-+$/g, "");
+      if (clean.length >= 3 && !stop.has(clean)) add(clean);
+    }
+    if (!tags.length) {
+      add(fallbackHost);
+      add("rss");
+    }
+    return tags.slice(0, 6);
+  }
+
+  function evaluateCardRecipeMatch(card, tw) {
+    const cardTagSet = new Set((card.tags || []).map((t) => String(t || "").toLowerCase().trim()).filter(Boolean));
+    const signalTermSet = new Set(((card.signals && card.signals.text && card.signals.text.terms) || []).map((t) => String(t || "").toLowerCase()));
+    const learnedTags = (state.spatialTagsByCard && state.spatialTagsByCard[card.id]) || null;
+    const hay = getCardSearchHaystack(card);
+    let posTagSum = 0;
+    let negTagSum = 0;
+    const matchedTags = [];
+    const matchedKeys = new Set();
+
+    for (const [rawTag, rawW] of Object.entries(tw || {})) {
+      const w = Number(rawW || 0);
+      if (Math.abs(w) <= 0.01) continue;
+      const tg = String(rawTag || "").toLowerCase().trim();
+      if (!tg) continue;
+      let hitVia = null;
+      let effW = 0;
+      if (cardTagSet.has(tg)) {
+        hitVia = "tag";
+        effW = w;
+      } else if (signalTermSet.has(tg)) {
+        hitVia = "text";
+        effW = w * 0.9;
+      } else {
+        const synRe = RECIPE_TAG_SYNONYMS[tg];
+        if ((synRe && synRe.test(hay)) || (tg.length >= 3 && getRecipePhraseRegex(tg).test(hay))) {
+          hitVia = "text";
+          effW = w * 0.85;
+        }
+      }
+      if (hitVia) {
+        matchedKeys.add(tg);
+        if (effW > 0) posTagSum += effW;
+        else negTagSum += effW;
+        matchedTags.push({ tag: rawTag, w: Math.round(effW * 100) / 100, via: hitVia });
+      }
+    }
+
+    if (learnedTags) {
+      for (const [tg, strength] of Object.entries(learnedTags)) {
+        const w = Number((tw || {})[tg] || 0);
+        if (Math.abs(w) > 0.01) {
+          const eff = w * Number(strength || 0.35) * (matchedKeys.has(tg.toLowerCase()) ? 0.45 : 0.85);
+          if (eff > 0) posTagSum += eff;
+          else negTagSum += eff;
+        }
+      }
+    }
+
+    matchedTags.sort((a, b) => Math.abs(b.w) - Math.abs(a.w));
+    return {
+      tagSum: posTagSum + negTagSum,
+      posTagSum,
+      negTagSum,
+      matchedTags: matchedTags.slice(0, 5),
+    };
+  }
+
+  function findSubForRssCard(card) {
+    if (!card || !card.isRssItem) return null;
+    return (state.rssSubs || []).find(
+      (s) => s && ((card.rssFeedUrl && s.url === card.rssFeedUrl) || (s.title && card.cluster === s.title))
+    ) || null;
+  }
+
+  function isLiveWebCardInSpace(card, sp, tw, pinnedIds, isWeitwinkel, precomputedMatch = null) {
+    if (!card || !sp) return false;
+    if (pinnedIds && pinnedIds.has(card.id)) return true;
+    if (isWeitwinkel) return true;
+    if (card.dugForSpaceId && card.dugForSpaceId === sp.id) return true;
+    const spaceAllowsOpen = (sp.sources || []).includes("offen") || !!sp.liveOnly;
+    if (card.isRssItem) {
+      const sub = findSubForRssCard(card);
+      const bound = Array.isArray(sub?.spaceIds) ? sub.spaceIds.filter(Boolean) : [];
+      if (bound.length > 0) {
+        if (bound.includes(sp.id)) return true;
+        const m = precomputedMatch || evaluateCardRecipeMatch(card, tw);
+        return m.posTagSum >= 0.8;
+      }
+      if (spaceAllowsOpen) return true;
+      const m = precomputedMatch || evaluateCardRecipeMatch(card, tw);
+      return m.posTagSum >= 0.45;
+    }
+    if (card.isWebDistilled || card.isWebLinkStub) {
+      if (card.dugForSpaceId && card.dugForSpaceId !== sp.id) {
+        const m = precomputedMatch || evaluateCardRecipeMatch(card, tw);
+        return spaceAllowsOpen || m.posTagSum >= 0.45;
+      }
+      if (spaceAllowsOpen) return true;
+      const m = precomputedMatch || evaluateCardRecipeMatch(card, tw);
+      return m.posTagSum >= 0.45;
+    }
+    return false;
+  }
+
   function scoreBaseCard(card, sp, isWeitwinkel) {
     const tw = flattenedTags(sp);
     const radPct = activeSocialRadiusPct(sp);
@@ -1579,20 +1735,8 @@
     // Smooth continuous weight softening between 72% (full curated recipe) and 100% (broad open world)
     const worldBlend = radPct > 72 ? (radPct - 72) / 28 : 0;
     const weightScale = isWeitwinkel ? 0.35 : 1.0 - worldBlend * 0.58;
-    let tagSum = 0;
-    const learnedTags = (state.spatialTagsByCard && state.spatialTagsByCard[card.id]) || null;
-    const seenTagSet = new Set();
-    for (const tg of card.tags || []) {
-      seenTagSet.add(tg);
-      const w = Number(tw[tg] || 0);
-      if (Math.abs(w) > 0.01) tagSum += w;
-    }
-    if (learnedTags) {
-      for (const [tg, strength] of Object.entries(learnedTags)) {
-        const w = Number(tw[tg] || 0);
-        if (Math.abs(w) > 0.01) tagSum += w * Number(strength || 0.35) * (seenTagSet.has(tg) ? 0.45 : 0.85);
-      }
-    }
+    const recipeMatch = evaluateCardRecipeMatch(card, tw);
+    const tagSum = recipeMatch.tagSum;
     // Count per-pin vector hits for Intersection ("Schnittmenge") synergy & live pin badge!
     let ramMatchCount = 0;
     let ramPositiveWeight = 0;
@@ -1612,7 +1756,8 @@
       }
     }
     const isLiveWeb = !!(card.isRssItem || card.isWebDistilled || card.isWebLinkStub);
-    const inPool = (sp.sources || []).includes(card.pool) || inRamSource || directPin || isLiveWeb || (comp && ramMatchCount >= 1);
+    const liveInSpace = isLiveWeb && isLiveWebCardInSpace(card, sp, tw, null, isWeitwinkel, recipeMatch);
+    const inPool = (sp.sources || []).includes(card.pool) || inRamSource || directPin || liveInSpace || (comp && ramMatchCount >= 1);
     const recency = Math.exp(-Math.max(0, Number(card.minutesAgo || 60)) / 90);
     const sub = computeCardSubstance(card);
     const baseSubPref = Number(sp.substancePref ?? 0);
@@ -1631,12 +1776,16 @@
         curatorBoost += Number(cWeight || 0) * (card.replyTo || card.isCuratorReaction ? 1.45 : 1.05);
       }
     }
+    const hasStrongNeg = recipeMatch.negTagSum <= -0.8;
+    const liveBoost = liveInSpace && !hasStrongNeg ? 0.85 + 0.9 * recency : 0;
+    const negRepulsion = hasStrongNeg ? recipeMatch.negTagSum * 0.35 : 0;
     let score =
       tagSum * weightScale +
+      negRepulsion +
       curatorBoost +
       Number(sp.freshness || 0.4) * recency * 0.9 +
       subPref * sub.substanceScore * 0.95 +
-      (isLiveWeb ? 0.85 + 0.9 * recency : 0) +
+      liveBoost +
       (inPool ? 0.4 : -0.35);
     if (isIntersect && !directPin) {
       // Strongly reward cards sitting at the intersection of 2+ pinned RAM vectors!
@@ -1673,6 +1822,7 @@
       ramMatchCount,
       ramTotalPins: pins.length,
       reasons: matchReasons,
+      matchedTags: recipeMatch.matchedTags,
     };
   }
 
@@ -2357,8 +2507,10 @@
         if (!cardMatchesFormatFilter(c, sp)) return false;
         if (!cardMatchesSocialRadius(c, sp, tw, pinnedIds)) return false;
         const sm = cardSocialMeta(c);
+        if (c.isRssItem || c.isWebDistilled || c.isWebLinkStub) {
+          return isLiveWebCardInSpace(c, sp, tw, pinnedIds, isWeitwinkel);
+        }
         if (c.isUserLocal || c.isForgeDoc) return true;
-        if (c.isRssItem || c.isWebDistilled || c.isWebLinkStub || (c.isUserLocal && c.outgoingLinks && c.outgoingLinks.length)) return true;
         // When pulling toward Freunde/Bekannte (1..62%), bring friends & 2nd-degree acquaintances into the candidate pool so they glide inward!
         if (radPct <= 62 && sm.degree <= 2) return true;
         if (radPct > 87) return true;
@@ -2737,7 +2889,8 @@
         visibility: base.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
         channel: base.channel || "",
         socialDistance: typeof base._dist === "number" ? base._dist : 65,
-        isRadiusEdge: radPct > 0 && radPct < 100 && typeof base._dist === "number" && base._dist > 0 && base._dist > radPct - 7,
+        isRadiusEdge: radPct > 0 && radPct < 100 && typeof base._dist === "number" && base._dist > 0 && base._dist > distCeiling - 5,
+        matchedTags: base._eval.matchedTags || [],
         provenance: base.provenance || null,
         isMuted: !base._eval.directPin && base._eval.score < -0.15,
         isHorizon: isWeitwinkel && base._eval.isHorizonGuest,
@@ -4740,17 +4893,28 @@
     const srcLbl = shortLabel(cleanCardSourceName(srcRaw), 22);
     const srcW = getSpaceCuratorWeight(sp, srcKey);
     const rawTags = Array.isArray(t.tags) ? t.tags : [];
+    const matchedInfo = new Map((Array.isArray(t.matchedTags) ? t.matchedTags : []).map((m) => [String(m.tag || "").toLowerCase(), m]));
     const filteredTags = rawTags.filter((tg) => {
       const k = String(tg || "").toLowerCase();
       return k && !["rss", "web", "feed", "news"].includes(k);
     });
-    const backTags = (filteredTags.length ? filteredTags : rawTags.length ? rawTags : t.cluster ? [t.cluster] : []).slice(0, 3);
+    const combinedTags = [];
+    for (const m of Array.isArray(t.matchedTags) ? t.matchedTags : []) {
+      const mk = String(m.tag || "");
+      if (mk && !combinedTags.some((x) => x.toLowerCase() === mk.toLowerCase())) combinedTags.push(mk);
+    }
+    for (const tg of filteredTags.length ? filteredTags : rawTags) {
+      if (tg && !combinedTags.some((x) => x.toLowerCase() === String(tg).toLowerCase())) combinedTags.push(tg);
+    }
+    const backTags = (combinedTags.length ? combinedTags : t.cluster ? [t.cluster] : []).slice(0, 4);
     const tagRowsHtml = backTags
       .map((tg) => {
         const w = getSpaceTagWeight(sp, tg);
+        const mi = matchedInfo.get(String(tg).toLowerCase());
+        const viaNote = mi && mi.via === "text" ? " (aus Text erkannt)" : "";
         return `
           <div class="cb-row">
-            <span class="cb-lbl" title="#${esc(tg)} im Raum „${esc(sp.name)}“ direkt gewichten">#${esc(shortLabel(tg, 20))}</span>
+            <span class="cb-lbl" title="#${esc(tg)}${viaNote} im Raum „${esc(sp.name)}“ direkt gewichten">#${esc(shortLabel(tg, 20))}</span>
             <div class="cb-seg" role="group" aria-label="#${esc(tg)} gewichten">
               <button type="button" class="cb-btn ${w <= -0.25 ? "is-neg" : ""}" data-back-tag="${esc(tg)}" data-back-val="-1.0" title="Weniger #${esc(tg)}">−</button>
               <button type="button" class="cb-btn ${Math.abs(w) < 0.25 ? "is-zero" : ""}" data-back-tag="${esc(tg)}" data-back-val="0" title="Neutral">0</button>
@@ -14950,7 +15114,7 @@
           (async () => {
             let total = 0;
             const results = await Promise.allSettled(
-              DEFAULT_LIVE_STARTER_FEEDS.map((u) => fetchAndStoreRssFeed(u, true, 8))
+              DEFAULT_LIVE_STARTER_FEEDS.map((u) => fetchAndStoreRssFeed(u, true, 8, { spaceIds: [] }))
             );
             for (const res of results) {
               if (res.status === "fulfilled") total += Number(res.value || 0);
@@ -15052,6 +15216,7 @@
       listEl.innerHTML = `<div class="cd-empty" style="padding:10px;">Noch keine eigenen Feeds abonniert — füge oben eine URL ein oder importiere eine OPML-Datei.</div>`;
       return;
     }
+    const curSp = activeSpace();
     listEl.innerHTML = state.rssSubs
       .map((sub, idx) => {
         const liveCnt = (DATA.cards || []).filter(
@@ -15060,13 +15225,24 @@
         const shownCnt = liveCnt || Number(sub.count || 0);
         let host = sub.url;
         try { host = new URL(sub.url).hostname.replace(/^www\./, ""); } catch {}
+        const bound = Array.isArray(sub.spaceIds) ? sub.spaceIds.filter(Boolean) : [];
+        const boundNames = bound
+          .map((sid) => (state.spaces || []).find((s) => s.id === sid)?.name || sid)
+          .filter(Boolean);
+        const scopeLbl = bound.length
+          ? `Nur ${shortLabel(boundNames[0] || curSp.name, 14)}`
+          : "Alle offenen";
+        const scopeTitle = bound.length
+          ? `Dieser Feed landet gezielt in: ${boundNames.join(", ")}. Klicken zum Wechseln auf alle offenen Räume.`
+          : `Dieser Feed läuft in allen offenen Räumen. Klicken, um ihn nur an „${curSp.name}“ zu binden.`;
         return `
       <div class="src-sub-row ${sub.muted ? "is-muted" : ""}">
         <div style="min-width:0;">
           <div style="font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sub.title || host)}${sub.muted ? ` <span class="mono sm muted">(pausiert)</span>` : ""}</div>
           <div class="mono sm muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(host)}${shownCnt ? ` · ${shownCnt} Karten` : ""}</div>
         </div>
-        <div style="display:flex;gap:4px;flex-shrink:0;">
+        <div style="display:flex;gap:4px;flex-shrink:0;align-items:center;">
+          <button type="button" class="btn ghost sm" data-src-scope-idx="${idx}" title="${esc(scopeTitle)}">${esc(scopeLbl)}</button>
           <button type="button" class="btn ghost sm" data-src-mute-idx="${idx}" title="${sub.muted ? "Feed wieder einblenden" : "Feed vorübergehend pausieren / stummschalten"}">${sub.muted ? "Aktiv" : "Pause"}</button>
           <button type="button" class="btn ghost sm" data-src-refresh-idx="${idx}" title="Diesen Feed aktualisieren">↻</button>
           <button type="button" class="btn ghost sm danger-txt" data-src-del-idx="${idx}" title="Abo &amp; ungespeicherte Feed-Karten entfernen">×</button>
@@ -15156,6 +15332,7 @@
       if (!r.ok || !data.ok || !data.card) {
         throw new Error(data.error || `HTTP ${r.status}`);
       }
+      data.card.dugForSpaceId = activeSpace().id;
       await upsertPersistedCard(data.card, true);
       const discEl = $("#src-discovered-rss");
       if (discEl) {
@@ -15177,7 +15354,7 @@
     }
   }
 
-  async function fetchAndStoreRssFeed(rawUrl, addSub = true, maxItems = 10) {
+  async function fetchAndStoreRssFeed(rawUrl, addSub = true, maxItems = 10, opts = {}) {
     const url = String(rawUrl || "").trim();
     if (!url) return 0;
     const r = await fetch("/api/rss/fetch", {
@@ -15200,12 +15377,20 @@
         existing.title = feedTitle;
         existing.count = data.cards.length;
         existing.lastFetchedAt = Date.now();
+        if (Array.isArray(opts.spaceIds)) existing.spaceIds = opts.spaceIds;
       } else {
+        const curSp = activeSpace();
+        const defaultScope = Array.isArray(opts.spaceIds)
+          ? opts.spaceIds
+          : curSp && !(curSp.sources || []).includes("offen") && !curSp.liveOnly
+            ? [curSp.id]
+            : [];
         state.rssSubs.unshift({
           url: feedUrl,
           title: feedTitle,
           count: data.cards.length,
           lastFetchedAt: Date.now(),
+          spaceIds: defaultScope,
         });
       }
       persistRssSubs();
@@ -15242,10 +15427,13 @@
       const rawDesc = (it.querySelector(isAtom ? "content, summary" : "description")?.textContent || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
       const cid = makeCid((link || title) + title);
       const cardId = `rss-${cid.split(":")[1]}`;
+      const curSp = activeSpace();
+      const autoTags = extractLocalContentTagsJs(title, rawDesc, feedTitle);
       await upsertPersistedCard({
         id: cardId,
         cid,
         pool: "offen",
+        dugForSpaceId: curSp && !(curSp.sources || []).includes("offen") && !curSp.liveOnly ? curSp.id : undefined,
         cluster: feedTitle,
         minutesAgo: 5 + count * 10,
         author: feedTitle,
@@ -15260,7 +15448,7 @@
         body: (rawDesc || title).slice(0, 240),
         blocks: [{ type: "text", text: (rawDesc || title).slice(0, 900) }],
         artifact: `RSS-XML · ${cid}`,
-        tags: ["rss", "web"],
+        tags: autoTags,
         calmFriendly: true,
         outgoingLinks: link ? [{ id: `lnk-${cardId}`, label: `${feedTitle} · Original`, url: link, status: "ok", archiveFallback: `https://web.archive.org/web/*/${link}` }] : [],
         depthFloors: {},
@@ -15751,6 +15939,25 @@
         toast(`Feed abonniert (${n} Karten)!`);
       } catch (err) {
         toast(`Feed-Abruf fehlgeschlagen: ${err.message || err}`);
+      }
+      return;
+    }
+    const scopeBtn = e.target.closest("[data-src-scope-idx]");
+    if (scopeBtn) {
+      const sub = state.rssSubs[Number(scopeBtn.dataset.srcScopeIdx)];
+      if (sub) {
+        const curSp = activeSpace();
+        const bound = Array.isArray(sub.spaceIds) ? sub.spaceIds.filter(Boolean) : [];
+        if (bound.length && bound.includes(curSp.id)) {
+          sub.spaceIds = [];
+          toast(`„${shortLabel(sub.title, 24)}“ läuft jetzt in allen offenen Räumen`);
+        } else {
+          sub.spaceIds = [curSp.id];
+          toast(`„${shortLabel(sub.title, 24)}“ fest an „${curSp.name}“ gebunden`);
+        }
+        persistRssSubs();
+        renderSourcesDrawer();
+        renderGrid();
       }
       return;
     }

@@ -183,6 +183,142 @@ def clean_source_title(raw: str, fallback: str = "") -> str:
     return (s or clean_ws(fallback) or "Quelle")[:36]
 
 
+TAG_STOPWORDS = {
+    # German
+    "aber", "alle", "allem", "allen", "aller", "alles", "also", "andere", "anderen", "anderer", "auch", "auf",
+    "aus", "bei", "beim", "bereits", "bis", "dabei", "dadurch", "dafür", "dagegen", "daher", "damit", "danach",
+    "dann", "darauf", "daraus", "darin", "darüber", "darum", "das", "dass", "dazu", "dein", "deine", "dem",
+    "den", "denn", "der", "deren", "des", "dessen", "dich", "die", "dies", "diese", "diesem", "diesen", "dieser",
+    "dieses", "doch", "dort", "durch", "ein", "eine", "einem", "einen", "einer", "eines", "einige", "ersten",
+    "etwa", "etwas", "euch", "euer", "für", "ganz", "gegen", "geht", "gibt", "haben", "hatte", "hatten", "heute",
+    "hier", "hinter", "ihnen", "ihre", "ihrem", "ihren", "ihrer", "immer", "indem", "ins", "ist", "jahr", "jahre",
+    "jahren", "jede", "jedem", "jeden", "jeder", "jedes", "jedoch", "jetzt", "kann", "kein", "keine", "keinen",
+    "können", "könnte", "machen", "macht", "manche", "mehr", "mein", "meine", "mit", "muss", "müssen", "nach",
+    "neue", "neuem", "neuen", "neuer", "neues", "nicht", "nichts", "noch", "nun", "nur", "oder", "ohne", "sagt",
+    "sagte", "schon", "sehr", "sein", "seine", "seinem", "seinen", "seiner", "seit", "selbst", "sich", "sie",
+    "sind", "sofort", "sogar", "solche", "soll", "sollen", "sollte", "sondern", "sonst", "sowie", "stand",
+    "statt", "über", "uhr", "und", "uns", "unser", "unsere", "unter", "viel", "viele", "vielleicht", "vom",
+    "von", "vor", "während", "wann", "war", "waren", "warum", "was", "wegen", "weil", "weit", "weiter", "weitere",
+    "welche", "welchem", "welchen", "welcher", "wenn", "wer", "werden", "werde", "wie", "wieder", "will", "wir",
+    "wird", "wirst", "wirklich", "wo", "wohl", "wollen", "wollte", "wurde", "wurden", "würde", "zeit", "zum",
+    "zur", "zwar", "zwischen",
+    # English
+    "about", "above", "after", "again", "against", "all", "also", "always", "among", "and", "another", "any",
+    "are", "around", "article", "back", "based", "because", "been", "before", "being", "below", "between", "both",
+    "but", "can", "cant", "could", "did", "does", "doing", "done", "dont", "down", "during", "each", "even",
+    "ever", "every", "few", "first", "for", "from", "full", "further", "general", "get", "gets", "getting",
+    "give", "going", "good", "got", "great", "had", "has", "have", "having", "her", "here", "hers", "him", "his",
+    "home", "how", "into", "its", "just", "keep", "know", "last", "latest", "less", "like", "little", "long",
+    "look", "made", "make", "making", "many", "may", "might", "more", "most", "much", "must", "need", "never",
+    "new", "news", "next", "not", "now", "off", "often", "official", "once", "one", "only", "other", "our", "out",
+    "over", "own", "part", "people", "per", "post", "posts", "put", "really", "report", "right", "said", "same",
+    "say", "says", "see", "she", "should", "show", "since", "some", "something", "still", "story", "such", "take",
+    "than", "that", "the", "their", "them", "then", "there", "these", "they", "thing", "things", "think", "this",
+    "those", "though", "three", "through", "time", "today", "too", "two", "under", "until", "update", "use",
+    "used", "using", "very", "via", "want", "was", "watch", "way", "well", "were", "what", "when", "where",
+    "which", "while", "who", "why", "will", "with", "without", "work", "world", "would", "year", "years", "yet",
+    "you", "your",
+    # Web / feed boilerplate
+    "http", "https", "www", "com", "org", "net", "html", "htm", "php", "url", "comments", "points", "feed",
+    "rss", "atom", "blog", "uncategorized", "none", "null", "true", "false",
+}
+
+EDITORIAL_TAG_RULES: list[tuple[str, re.Pattern[str]]] = [
+    # Transparent negative / noise markers (so 0% Drama / Rausfiltern works on live feeds!)
+    ("drama", re.compile(r"\b(?:slams?|blasts?|feud|backlash|outrage|controversy|under\s+fire|fires?\s+back|clapback|scandal|skandal|shitstorm|eklat|drama|netizens?\s+(?:slam|outraged|furious))\b", re.I)),
+    ("gerüchte", re.compile(r"\b(?:rumors?|rumours?|allegedly|unconfirmed|dating\s+rumor|leaked|gerüchte?|spekulation(?:en)?|angeblich)\b", re.I)),
+    ("hype", re.compile(r"\b(?:goes?\s+viral|breaks?\s+the\s+internet|you\s+won['’]t\s+believe|jaw-?dropping|mind-?blowing|shocks?\s+fans|clickbait|hot\s+take)\b", re.I)),
+    # Transparent craft / genre / subject signals
+    ("kpop", re.compile(r"\b(?:k-?pop|bts|blackpink|newjeans|stray\s+kids|seventeen|aespa|le\s+sserafim|ateez|enhypen|twice|itzy|jungkook|jimin|suga|taehyung|jennie|jisoo|hybe|sm\s+entertainment|jyp|yg\s+entertainment)\b", re.I)),
+    ("live-vocals", re.compile(r"\b(?:live\s+vocals?|unplugged|tiny\s+desk|acoustic|live\s+session|live\s+band|encore|a\s+cappella|raw\s+mic)\b", re.I)),
+    ("choreo", re.compile(r"\b(?:choreo(?:graphy)?|dance\s+practice|practice\s+room|stage\s+mix|performance\s+video)\b", re.I)),
+    ("backstage", re.compile(r"\b(?:backstage|behind\s+the\s+scenes|studio\s+diary|making\s+of|rehearsal)\b", re.I)),
+    ("dsp", re.compile(r"\b(?:dsp|zero-delay|biquad|oscillator|synthesizer|eurorack|reverb|compressor|wavetable|fft)\b", re.I)),
+    ("audio", re.compile(r"\b(?:audio|synth(?:esizer)?|podcast|soundboard|mastering|mixdown|vinyl|turntable|tape\s+saturation)\b", re.I)),
+    ("local-first", re.compile(r"\b(?:local-?first|offline-?first|crdt|sqlite|self-?hosted|peer-?to-?peer)\b", re.I)),
+    ("privacy", re.compile(r"\b(?:privacy|datenschutz|e2ee|end-to-end\s+encrypt|encryption|verschlüsselung)\b", re.I)),
+    ("design", re.compile(r"\b(?:typography|typografie|swiss\s+grid|design\s+system|bauhaus|dieter\s+rams|editorial\s+design)\b", re.I)),
+    ("rust", re.compile(r"\b(?:rust|rustlang|cargo|wasm|webassembly)\b", re.I)),
+    ("linux", re.compile(r"\b(?:linux|kernel|fedora|debian|arch\s+linux|wayland|gnome|kde)\b", re.I)),
+    ("archiv", re.compile(r"\b(?:archive\.org|internet\s+archive|archiv|retro|vintage)\b", re.I)),
+]
+
+
+def extract_content_tags(
+    title: str,
+    body: str,
+    domain: str,
+    existing_tags: list[str] | None = None,
+    *,
+    has_audio: bool = False,
+    is_youtube: bool = False,
+    max_tags: int = 6,
+) -> tuple[list[str], list[str]]:
+    """Deterministic, 100% local content tagging from explicit categories + title/body signals & keywords.
+    Returns (tags[:max_tags], text_terms[:10]).
+    """
+    tags: list[str] = []
+    generic_skip = {"rss", "atom", "web", "feed", "news", "general", "uncategorized", "home", "blog", "post"}
+
+    def add_tag(raw: str) -> None:
+        slug = re.sub(r"[^a-z0-9äöüß-]+", "-", (raw or "").lower().strip()).strip("-")
+        if 2 <= len(slug) <= 22 and slug not in tags:
+            tags.append(slug)
+
+    # 1. Explicit feed/meta categories first (skip empty/generic boilerplate)
+    for raw in existing_tags or []:
+        slug = re.sub(r"[^a-z0-9äöüß-]+", "-", (raw or "").lower().strip()).strip("-")
+        if 2 <= len(slug) <= 22 and slug not in generic_skip and slug not in tags:
+            tags.append(slug)
+
+    # 2. Honest media format signals
+    if is_youtube:
+        add_tag("youtube")
+    if has_audio:
+        add_tag("audio")
+
+    # 3. Transparent editorial & negative-filter signal rules (checked on title + lead text)
+    clean_title = re.sub(r"https?://\S+", " ", title or "")
+    clean_body = re.sub(r"https?://\S+", " ", (body or "")[:500])
+    haystack = f"{clean_title}\n{clean_body}"
+    for tag_slug, pattern in EDITORIAL_TAG_RULES:
+        if pattern.search(haystack):
+            add_tag(tag_slug)
+
+    # 4. Frequency-weighted distinctive content terms from title (2.5x) & body (1x)
+    scores: dict[str, float] = {}
+    first_pos: dict[str, int] = {}
+    token_re = re.compile(r"[A-Za-zÄÖÜäöüß][A-Za-z0-9ÄÖÜäöüß-]{2,19}")
+    host_root = re.sub(r"[^a-z0-9]+", "", (domain or "").split(".")[0].lower())
+
+    def scan_text(txt: str, weight: float, base_pos: int) -> None:
+        for idx, m in enumerate(token_re.finditer(txt)):
+            tok = m.group(0).lower().strip("-")
+            if len(tok) < 3 or tok in TAG_STOPWORDS or tok in generic_skip or tok.isdigit():
+                continue
+            if tok == host_root and len(tok) <= 6:
+                continue
+            scores[tok] = scores.get(tok, 0.0) + weight
+            if tok not in first_pos:
+                first_pos[tok] = base_pos + idx
+
+    scan_text(clean_title, 2.5, 0)
+    scan_text(clean_body, 1.0, 100)
+
+    ranked_terms = sorted(scores.keys(), key=lambda t: (-scores[t], first_pos.get(t, 999), t))
+    for term in ranked_terms:
+        if len(tags) >= max_tags:
+            break
+        add_tag(term)
+
+    if not tags:
+        add_tag(host_root or "web")
+        add_tag("rss")
+
+    text_terms = list(dict.fromkeys([*tags, *ranked_terms]))[:10]
+    return tags[:max_tags], text_terms
+
+
 def strip_html_tags(raw: str) -> str:
     if not raw:
         return ""
@@ -415,14 +551,15 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     lead_text = next((b["text"] for b in blocks if b["type"] == "text" and not b["text"].startswith("**")), desc)
     body = clean_ws(re.sub(r"\*\*", "", lead_text or desc or title))[:260]
     tags_raw = [t.strip().lower() for t in re.split(r"[,;/#]+", parser.meta.get("keywords", "")) if t.strip()]
-    tags = []
-    for tg in tags_raw:
-        slug = re.sub(r"[^a-z0-9äöüß-]+", "-", tg).strip("-")
-        if 2 <= len(slug) <= 22 and slug not in tags:
-            tags.append(slug)
-    if not tags:
-        host_tag = re.sub(r"[^a-z0-9]+", "", domain.split(".")[0])
-        tags = [t for t in [host_tag, "web", "essay"] if t][:3]
+    tags, text_terms = extract_content_tags(
+        title,
+        body,
+        domain,
+        existing_tags=tags_raw,
+        has_audio=bool(parser.audio_urls),
+    )
+    if not tags_raw and "essay" not in tags and len(tags) < 6:
+        tags.append("essay")
 
     cid = make_cid(url + title)
     card_id = f"web-{cid.split(':')[1]}"
@@ -472,7 +609,8 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "body": body,
             "blocks": blocks,
             "artifact": f"{domain} · {len(blocks)} Bausteine · {cid}",
-            "tags": tags[:5],
+            "tags": tags[:6],
+            "signals": {"text": {"terms": text_terms, "era": None}},
             "calmFriendly": True,
             "outgoingLinks": outgoing_links,
             "depthFloors": {},
@@ -540,13 +678,6 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
             pub = _child_text(it, "pubdate", "date", "updated")
             mins = _parse_minutes_ago(pub)
             cats = [clean_ws("".join(ch.itertext())).lower() for ch in it if _strip_ns(ch.tag) == "category"]
-            tags = []
-            for c in cats:
-                slug = re.sub(r"[^a-z0-9äöüß-]+", "-", c).strip("-")
-                if 2 <= len(slug) <= 22 and slug not in tags:
-                    tags.append(slug)
-            if not tags:
-                tags = ["rss", re.sub(r"[^a-z0-9]+", "", domain.split(".")[0]) or "web"]
             # Check for audio & multiple image enclosures / media:thumbnail / media:content / inline <img> + outgoing links
             audio_url = ""
             raw_imgs: list[str] = []
@@ -574,6 +705,14 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
             media_images = [p for p in (proxy_image_url(u) for u in raw_imgs[:3]) if p]
             cover_proxied = media_images[0] if media_images else ""
             paragraphs = [p.strip() for p in desc_plain.split("\n") if len(p.strip()) >= 16][:6]
+            body_preview = (paragraphs[0] if paragraphs else title)[:240]
+            tags, text_terms = extract_content_tags(
+                title,
+                body_preview,
+                domain,
+                existing_tags=cats,
+                has_audio=bool(audio_url),
+            )
             blocks = [{"type": "text", "text": p[:900]} for p in paragraphs] or [{"type": "text", "text": title}]
             if cover_proxied:
                 blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": feed_title})
@@ -601,10 +740,11 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 "mediaImages": media_images,
                 "format": "audio" if audio_url else ("image" if cover_proxied else "text"),
                 "title": title,
-                "body": (paragraphs[0] if paragraphs else title)[:240],
+                "body": body_preview,
                 "blocks": blocks,
                 "artifact": f"RSS · {domain} · {cid}",
-                "tags": tags[:5],
+                "tags": tags[:6],
+                "signals": {"text": {"terms": text_terms, "era": None}},
                 "calmFriendly": True,
                 "outgoingLinks": [
                     {
@@ -642,15 +782,12 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                         break
             pub = _child_text(en, "published", "updated")
             mins = _parse_minutes_ago(pub)
-            tags = []
+            atom_cats = []
             for ch in en:
                 if _strip_ns(ch.tag) == "category":
                     term = (ch.attrib.get("term") or ch.attrib.get("label") or "").lower().strip()
-                    slug = re.sub(r"[^a-z0-9äöüß-]+", "-", term).strip("-")
-                    if 2 <= len(slug) <= 22 and slug not in tags:
-                        tags.append(slug)
-            if not tags:
-                tags = ["rss", re.sub(r"[^a-z0-9]+", "", domain.split(".")[0]) or "web"]
+                    if term:
+                        atom_cats.append(term)
             # Support multiple media:thumbnail, YouTube Atom <yt:videoId>, and inline <img> + outgoing links!
             raw_imgs: list[str] = []
             yt_vid = ""
@@ -664,8 +801,6 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                     yt_vid = (ch.text or "").strip()
             if not raw_imgs and yt_vid:
                 raw_imgs.append(f"https://i.ytimg.com/vi/{yt_vid}/hqdefault.jpg")
-                if "youtube" not in tags:
-                    tags.insert(0, "youtube")
             ref_links, desc_imgs = extract_html_links_and_images(desc_raw, link, max_images=3)
             for di in desc_imgs:
                 if di not in raw_imgs:
@@ -673,6 +808,14 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
             media_images = [p for p in (proxy_image_url(u) for u in raw_imgs[:3]) if p]
             cover_proxied = media_images[0] if media_images else ""
             paragraphs = [p.strip() for p in desc_plain.split("\n") if len(p.strip()) >= 16][:6]
+            body_preview = (paragraphs[0] if paragraphs else title)[:240]
+            tags, text_terms = extract_content_tags(
+                title,
+                body_preview,
+                domain,
+                existing_tags=atom_cats,
+                is_youtube=bool(yt_vid or "youtube.com" in domain),
+            )
             blocks = [{"type": "text", "text": p[:900]} for p in paragraphs] or [{"type": "text", "text": title}]
             if cover_proxied:
                 blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": feed_title})
@@ -698,10 +841,11 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 "mediaImages": media_images,
                 "format": "image" if cover_proxied else "text",
                 "title": title,
-                "body": (paragraphs[0] if paragraphs else title)[:240],
+                "body": body_preview,
                 "blocks": blocks,
                 "artifact": f"Atom · {domain} · {cid}",
-                "tags": tags[:5],
+                "tags": tags[:6],
+                "signals": {"text": {"terms": text_terms, "era": None}},
                 "calmFriendly": True,
                 "outgoingLinks": [
                     {

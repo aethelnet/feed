@@ -7052,8 +7052,8 @@ body.table-contact-sheet .tile.is-in-place-edit {
 
 /* ==================== V24: CONCENTRIC DU->WELT PROXIMITY + VISIBILITY CHANNELS/ROLES ==================== */
 .tile.is-radius-edge {
-  opacity: 0.48;
-  transition: opacity 0.22s ease, border-color 0.16s ease;
+  opacity: 0.84;
+  transition: opacity 0.2s ease, border-color 0.16s ease;
 }
 .tile.is-radius-edge:hover {
   opacity: 1;
