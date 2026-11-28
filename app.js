@@ -12882,7 +12882,8 @@
           ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="Diese Karte aus der Tiefe dauerhaft nach oben auf deinen Haupttisch (1×) holen">↑ Hochholen</button>` : ""}
           <button type="button" class="btn ghost sm ${isCardSaved(c) ? "is-on" : ""}" id="btn-cm-save-gal" title="Dauerhaft merken">${isCardSaved(c) ? "Gemerkt" : "Merken"}</button>
           <button type="button" class="btn ghost sm ${isTilePinned(c, sp) ? "is-on" : ""}" id="btn-cm-pin" title="Auf dem Tisch anpinnen">${isTilePinned(c, sp) ? "Gepinnt" : "Pinnen"}</button>
-          ${!c.isUserLocal ? `<button type="button" class="btn sm" id="btn-cm-to-table" title="Als Zitat-Kachel direkt auf deinen 2D-Tisch legen">→ Tisch</button>` : ""}
+          ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-to-table" title="Kurzes Zitat auf deinen 2D-Tisch legen">→ Tisch</button>` : ""}
+          ${!c.isUserLocal ? `<button type="button" class="btn primary sm" id="btn-cm-remix" title="Ganze Karte als eigene bearbeitbare Kachel auf den Tisch forken — Original bleibt unberührt">⑂ Remix</button>` : ""}
           <details class="cm-more-details">
             <summary class="btn ghost sm" title="Weitere Aktionen">⋯</summary>
             <div class="cm-more-pop">
@@ -12891,7 +12892,7 @@
               <button type="button" class="btn ghost sm" id="btn-cm-extract-feed">Rezept extrahieren</button>
               ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? "Curator aktiv" : "Curator folgen"}</button>` : ""}
               <button type="button" class="btn ghost sm" id="btn-cm-playlist">${isCardInActivePlaylist(c.baseId || c.id) ? "In Playlist" : "+ Playlist"}</button>
-              <button type="button" class="btn ghost sm" id="btn-cm-edit">${c.isUserLocal ? "Bearbeiten" : "Fork / Remix"}</button>
+              ${c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-edit">Bearbeiten</button>` : ""}
               ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-dismiss">Ausblenden</button>` : ""}
             </div>
           </details>
@@ -14027,6 +14028,123 @@
     toast(`Zitat aus „${shortLabel(author || card.title, 24)}“ auf den Tisch gelegt`);
   }
 
+  function remixCardOntoTable(card) {
+    if (!card) return;
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const author = cleanCardSourceName(base.author || base.cluster || "Original");
+    const origCid = base.cid || makeCid((base.id || "") + (base.title || ""));
+    const origVis = base.visibility || (base.pool === "freunde" ? "e2ee" : "public");
+    const blks = buildBlocksFallback(base);
+    const imgBlk = blks.find((b) => (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid));
+    const coreTxt = shortLabel(
+      String(base.body || (blks.find((b) => b.type === "text" || b.type === "quote") || {}).text || base.title || "").replace(/[*`>]/g, "").trim(),
+      130
+    );
+
+    closeCardModal();
+    closeUnfoldedCard(false);
+    const newCard = spawnInPlaceTiledCardNearCamera();
+    if (!newCard || !newCard.layout) return;
+
+    newCard.title = base.title || "Remix";
+    newCard.tags = [...(base.tags || [])].slice(0, 6);
+    newCard.forkedFrom = {
+      baseId: base.id,
+      cid: origCid,
+      author,
+      title: base.title || "",
+      color: base.color || "#368470",
+      cluster: base.cluster || "Original",
+    };
+    newCard.provenance = [
+      {
+        originBaseId: base.id,
+        originCid: origCid,
+        originAuthor: author,
+        originCluster: base.cluster || "",
+        originColor: base.color || "#368470",
+        originTitle: base.title || "",
+        originVisibility: origVis,
+        sliceMode: "fork",
+        sliceText: `Remix von „${shortLabel(base.title || author, 48)}“ (${author})`,
+      },
+    ];
+    newCard.isCollage = true;
+    // Always keep fresh Remixes on clean white paper (never blindly inherit dark foreign cardStyle!)
+    newCard.cardStyle = { bg: "", ink: "", accent: activeSpace().color || "#368470", font: "modern" };
+
+    const srcLeafId = `p-${Date.now().toString(36)}-src`;
+    const remixLeafId = `p-${Date.now().toString(36)}-rmx`;
+    const imgLeafId = `p-${Date.now().toString(36)}-img`;
+
+    const quoteLeaf = {
+      id: srcLeafId,
+      kind: "quote",
+      text: base.title && coreTxt && !coreTxt.startsWith(base.title.slice(0, 24)) ? `${base.title} — ${coreTxt}` : coreTxt || base.title || "",
+      originBaseId: base.id,
+      originAuthor: author,
+      originTitle: base.title || "",
+      originCid: origCid,
+      align: "left",
+      valign: "top",
+    };
+    const remixLeaf = {
+      id: remixLeafId,
+      kind: "text",
+      text: "",
+      align: "left",
+      valign: "top",
+    };
+
+    if (imgBlk) {
+      const imgLeaf = {
+        id: imgLeafId,
+        kind: "image",
+        imageUrl: imgBlk.imageUrl || null,
+        blobCid: imgBlk.blobCid || null,
+        fit: "cover",
+        text: imgBlk.caption || base.title || "",
+        align: "left",
+        valign: "top",
+      };
+      newCard.layout.root = {
+        id: `sp-${Date.now().toString(36)}-a`,
+        dir: "v",
+        ratio: 0.5,
+        a: {
+          id: `sp-${Date.now().toString(36)}-b`,
+          dir: "h",
+          ratio: 0.44,
+          a: imgLeaf,
+          b: quoteLeaf,
+        },
+        b: remixLeaf,
+      };
+    } else {
+      newCard.layout.root = {
+        id: `sp-${Date.now().toString(36)}-a`,
+        dir: "v",
+        ratio: 0.55,
+        a: quoteLeaf,
+        b: remixLeaf,
+      };
+    }
+
+    state.editingTileId = newCard.id;
+    state.editingPaneId = remixLeafId;
+    state.inPlaceStyleOpen = false;
+    syncBspCardSummary(newCard, true);
+    renderGrid();
+    setTimeout(() => {
+      const ta = document.querySelector(`[data-ip-ta="${remixLeafId}"]`);
+      if (ta) {
+        ta.placeholder = "Dein Remix, Einwand oder Weiterdenken…";
+        ta.focus();
+      }
+    }, 35);
+    toast(`Remix von „${shortLabel(author, 20)}“ auf dem Tisch — Original bleibt unberührt`);
+  }
+
   const selPopoverEl = $("#sel-popover");
   if (selPopoverEl) {
     selPopoverEl.addEventListener("mousedown", (e) => {
@@ -14190,7 +14308,15 @@
       forkCardToForge(c);
       return true;
     }
+    if (e.target.closest("#btn-cm-remix")) {
+      remixCardOntoTable(c);
+      return true;
+    }
     if (e.target.closest("#btn-cm-edit")) {
+      if (!c.isUserLocal) {
+        remixCardOntoTable(c);
+        return true;
+      }
       closeQuiet();
       openCardEditor(c);
       return true;
@@ -17771,10 +17897,18 @@
     const bgVar = st.bg ? `--fe-bg:${esc(st.bg)};` : "";
     const inkVar = st.ink ? `--fe-ink:${esc(st.ink)};` : "";
     const accVar = `--fe-accent:${esc(st.accent || sp.color || "#368470")};`;
+    const forkInfo = base.forkedFrom || t.forkedFrom || null;
+    const remixBarHtml = forkInfo
+      ? `<div class="ip-remix-bar">
+           <span class="ip-remix-lbl" title="Bearbeitbarer Remix — Original bleibt unverändert">⑂ Remix · ${esc(shortLabel(forkInfo.author || "Original", 24))}</span>
+           ${forkInfo.baseId ? `<button type="button" class="ip-remix-origin" data-ip-open-origin="${esc(forkInfo.baseId)}" title="Unverändertes Original öffnen">Original ↗</button>` : ""}
+         </div>`
+      : "";
     return `
-      <article class="tile is-bsp-tile is-user-card typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${fontCls}" style="${bgVar}${inkVar}${accVar}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}">
+      <article class="tile is-bsp-tile is-user-card${forkInfo ? " is-remix-tile" : ""} typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${fontCls}" style="${bgVar}${inkVar}${accVar}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}">
         ${microBarHtml}
         ${stylePopHtml}
+        ${remixBarHtml}
         <div class="ip-stage" data-ip-stage="${esc(t.baseId)}">
           ${panesHtml}
           ${seamsHtml}
@@ -18419,6 +18553,27 @@
   }
 
   function handleInPlaceGridClick(e) {
+    const origBtn = e.target.closest("[data-ip-open-origin]");
+    if (origBtn) {
+      const origId = origBtn.dataset.ipOpenOrigin;
+      if (state.editingTileId) exitInPlaceEdit();
+      const origTile = state.currentTiles.find((x) => x.baseId === origId);
+      if (origTile) {
+        openCardReader(origTile);
+      } else {
+        const origCard = DATA.cards.find((x) => x.id === origId);
+        if (origCard) {
+          promoteCardToSurface(origCard.id);
+          const promotedTile = state.currentTiles.find((x) => x.baseId === origId);
+          if (promotedTile) openCardReader(promotedTile);
+          else flyToSavedOrTrailItem(origId, activeSpace().id);
+        } else {
+          flyToSavedOrTrailItem(origId, activeSpace().id);
+        }
+      }
+      return true;
+    }
+
     const artBtn = e.target.closest("[data-ip-artifact]");
     if (artBtn) {
       const card = DATA.cards.find((c) => c.id === artBtn.dataset.ipArtifact);

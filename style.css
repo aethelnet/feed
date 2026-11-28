@@ -8845,8 +8845,8 @@ body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-vhead
 }
 
 /* ==================== V28: FULL-APP VANILLA PURITY SWEEP (ZERO PILLS, ZERO FOREIGN NEON CARDS, SHARP PAPER SHEETS) ==================== */
-/* 1. Neutralize foreign custom-styled cards (neon terminal, dark purple, thick zine stamps) in Vanilla & Foto so every card sits on calm paper! */
-body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded) {
+/* 1. Neutralize foreign custom-styled cards (neon terminal, dark purple, thick zine stamps) in Vanilla & Foto — BOTH collapsed AND unfolded! */
+body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) {
   --text: #111111;
   --text-2: #2c2c2c;
   --muted: #767676;
@@ -8865,7 +8865,11 @@ body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded)
   box-shadow: none !important;
   font-family: var(--grotesk) !important;
 }
-body.dark:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded) {
+body:not(.mode-light) .tile.has-custom-style.is-unfolded:not(.is-bsp-tile) {
+  border-color: var(--border-strong) !important;
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.1) !important;
+}
+body.dark:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) {
   --text: #f0f0f0;
   --text-2: #d0d0d0;
   --muted: #8a8a8a;
@@ -8885,16 +8889,16 @@ body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded)
   border-style: solid !important;
   border-color: var(--text) !important;
 }
-body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded) .tile-stamp-wrap {
+body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) .tile-stamp-wrap {
   display: none !important;
 }
-body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded) .t-vhead {
+body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) .t-vhead {
   padding-right: 0 !important;
 }
-body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded)::before {
+body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile)::before {
   display: none !important;
 }
-body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+body:not(.mode-light) .tile.has-custom-style:not(.is-bsp-tile) .t-title {
   text-transform: none !important;
   letter-spacing: -0.015em !important;
   font-family: var(--grotesk) !important;
@@ -9261,4 +9265,88 @@ body.mode-light .src-key-field input:focus {
   background: transparent !important;
   color: var(--text) !important;
   padding: 0 4px !important;
+}
+
+/* ==================== V29: UNMISTAKABLE IN-PLACE REMIX HEADER + CLEAN READER BLOCKS ==================== */
+.tile.is-bsp-tile.is-remix-tile {
+  display: flex;
+  flex-direction: column;
+}
+.tile.is-bsp-tile.is-remix-tile .ip-stage {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+.ip-remix-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.2;
+  flex-shrink: 0;
+  z-index: 6;
+}
+body.mode-light .ip-remix-bar {
+  background: var(--paper-hover, #f3f0e8);
+}
+.ip-remix-lbl {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ip-remix-origin {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--border-strong);
+}
+.ip-remix-origin:hover {
+  text-decoration-color: var(--text);
+}
+body.mode-light .ip-remix-origin {
+  text-decoration: none;
+  padding: 2px 6px;
+}
+body.mode-light .ip-remix-origin:hover {
+  background: var(--paper-focus, #ebe6da);
+}
+.cm-code,
+.cm-formula,
+.cm-audio-box,
+.cm-ed-block,
+.cm-outlink-card,
+.cm-repair-item,
+.cm-fmt-btn,
+.cm-file-label,
+.rq {
+  border-radius: 0 !important;
+}
+.rq {
+  background: transparent !important;
+  border-left: 1.5px solid var(--text) !important;
+  padding: 4px 0 4px 12px !important;
+}
+.cm-fmt-btn {
+  border: none !important;
+  border-bottom: 1px solid var(--border) !important;
+  background: transparent !important;
+  padding: 2px 4px !important;
+}
+.cm-fmt-btn:hover {
+  border-bottom-color: var(--text) !important;
 }
