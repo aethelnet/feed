@@ -4276,7 +4276,8 @@
       return;
     }
     vp.classList.add("has-room-style");
-    if (rs.bg) {
+    const isDarkTheme = document.body.classList.contains("dark");
+    if (rs.bg && !(isDarkTheme && !isDarkHex(rs.bg))) {
       vp.style.setProperty("--room-bg", rs.bg);
       vp.style.setProperty("--cs-ink", isDarkHex(rs.bg) ? "#f2f0eb" : "#1a1f1d");
     } else {
@@ -11451,8 +11452,12 @@
   $("#btn-theme").addEventListener("click", () => {
     document.body.classList.toggle("dark");
     localStorage.setItem("feed_theme", document.body.classList.contains("dark") ? "dark" : "light");
+    applyRoomStyle(activeSpace());
   });
-  if (localStorage.getItem("feed_theme") === "dark") document.body.classList.add("dark");
+  if (localStorage.getItem("feed_theme") === "dark") {
+    document.body.classList.add("dark");
+    applyRoomStyle(activeSpace());
+  }
 
   // ==================== CALM CARD READER & COMPOSABLE BLOCK EDITOR ====================
   function hideSelectionPopover() {
