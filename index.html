@@ -717,6 +717,17 @@
           <button type="button" class="seg-btn" data-fe-font="editorial">Serif</button>
           <button type="button" class="seg-btn" data-fe-font="mono">Mono</button>
         </div>
+        <div class="seg-switch" id="fe-aspect-switch" role="group" aria-label="Kachel-Format">
+          <button type="button" class="seg-btn active" data-fe-aspect="1:1" title="Quadratische Grundkachel">1:1</button>
+          <button type="button" class="seg-btn" data-fe-aspect="4:3" title="Breite Grundkachel (4:3)">4:3</button>
+          <button type="button" class="seg-btn" data-fe-aspect="3:4" title="Hohe Grundkachel (3:4)">3:4</button>
+          <button type="button" class="seg-btn" data-fe-aspect="16:10" title="Kino-Grundkachel (16:10)">16:10</button>
+        </div>
+        <div class="seg-switch" id="fe-gap-switch" role="group" aria-label="Raster-Abstand">
+          <button type="button" class="seg-btn" data-fe-gap="0" title="Nahtloses Poster (0 px)">0</button>
+          <button type="button" class="seg-btn active" data-fe-gap="6" title="Feines Raster (6 px)">6</button>
+          <button type="button" class="seg-btn" data-fe-gap="12" title="Luftiges Raster (12 px)">12</button>
+        </div>
         <label class="fe-accent-pick" title="Akzentfarbe">
           <span class="mono sm muted">Akzent</span>
           <input type="color" id="fe-accent" value="#368470" />
@@ -724,35 +735,43 @@
       </div>
 
       <div class="focus-canvas-scroll">
-        <div id="fe-paper" class="focus-paper">
-          <input type="text" id="fe-title" class="fe-title" placeholder="Titel (optional)…" autocomplete="off" />
-          <textarea id="fe-body" class="fe-body" rows="6" placeholder="Schreib einfach los — oder markiere Stellen in echten Artikeln, um sie hier zusammenzufügen…"></textarea>
+        <div class="fe-workspace">
+          <div id="fe-pane-dock" class="fe-pane-dock" role="toolbar" aria-label="Aktive Kachel"></div>
 
-          <div class="fe-snippets-section">
-            <div class="fe-snippets-head">
-              <span class="mono sm muted" id="fe-snippets-label">Eingebettete Schnipsel (0)</span>
-              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-                <label class="cf-link" style="cursor:pointer;" title="Eigene Aufnahme / Audio-Datei lokal einbetten &amp; analysieren (BPM, Wärme, Energie)">+ Audio<input type="file" accept="audio/*" id="fe-add-audio-inp" style="display:none;" /></label>
-                <label class="cf-link" style="cursor:pointer;" title="Eigenes Bild lokal einbetten &amp; Farbstimmung analysieren">+ Bild<input type="file" accept="image/*" id="fe-add-image-inp" style="display:none;" /></label>
-                <button type="button" class="cf-link" id="btn-fe-toggle-link" title="Optionalen Web-Link / Quelle an diese Karte hängen">+ Link</button>
-                <button type="button" class="cf-link" id="btn-fe-pick-card">+ Karte einbetten</button>
+          <div class="fe-board-shell">
+            <div class="fe-stage-wrap">
+              <div id="fe-paper" class="focus-paper fe-stage-paper">
+                <div id="fe-stage" class="fe-stage" aria-label="Harmonic Tiling Canvas"></div>
+                <div id="fe-drag-badge" class="fe-drag-badge hidden" aria-hidden="true"></div>
               </div>
             </div>
-            <div id="fe-link-row" class="fe-link-row hidden">
-              <input type="url" id="fe-link-url" class="cm-input" placeholder="https://… (optionaler Quellen-Link)" autocomplete="off" />
+            <div class="fe-col-rail" aria-label="Spalten erweitern">
+              <button type="button" class="fe-rail-btn" id="btn-fe-add-col" title="Rechts eine neue Kachel-Spalte anfügen">+ Spalte</button>
+              <button type="button" class="fe-rail-btn is-minus hidden" id="btn-fe-rem-col" title="Rechte Spalte entfernen">−</button>
             </div>
-            <div id="fe-card-picker" class="fe-card-picker hidden">
-              <input type="search" id="fe-picker-inp" class="cm-input" placeholder="Artikel oder Karte zum Einbetten filtern…" autocomplete="off" />
-              <div id="fe-picker-list" class="fe-picker-list"></div>
+            <div class="fe-row-rail" aria-label="Zeilen erweitern">
+              <button type="button" class="fe-rail-btn" id="btn-fe-add-row" title="Unten eine neue Kachel-Zeile anfügen">+ Zeile</button>
+              <button type="button" class="fe-rail-btn is-minus hidden" id="btn-fe-rem-row" title="Unterste Zeile entfernen">−</button>
             </div>
-            <div id="fe-snippets-list" class="fe-snippets-list"></div>
           </div>
 
-          <div class="fe-foot">
-            <input type="text" id="fe-tags" class="fe-tags-inp" placeholder="#tags (optional, kommagetrennt)…" autocomplete="off" />
-            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+          <input type="file" accept="image/*" id="fe-pane-img-inp" class="hidden" />
+          <input type="file" accept="audio/*" id="fe-pane-audio-inp" class="hidden" />
+
+          <div id="fe-link-row" class="fe-link-row hidden">
+            <input type="url" id="fe-link-url" class="cm-input" placeholder="https://… (optionaler Quellen-Link)" autocomplete="off" />
+          </div>
+          <div id="fe-card-picker" class="fe-card-picker hidden">
+            <input type="search" id="fe-picker-inp" class="cm-input" placeholder="Artikel oder Karte zum Einbetten in aktive Zelle filtern…" autocomplete="off" />
+            <div id="fe-picker-list" class="fe-picker-list"></div>
+          </div>
+
+          <div class="fe-foot fe-workspace-foot">
+            <input type="text" id="fe-tags" class="fe-tags-inp" placeholder="#tags (optional)…" autocomplete="off" />
+            <div class="fe-foot-right">
+              <button type="button" class="cf-link" id="btn-fe-toggle-link" title="Optionalen Web-Link / Quelle an diese Karte hängen">+ Link</button>
+              <button type="button" class="cf-link" id="btn-fe-pick-card" title="Eine Karte vom Brett in die gewählte Kachel einbetten">+ Karte</button>
               <button type="button" class="fe-vis-pill" id="btn-fe-vis" title="Sichtbarkeit: Privat (bleibt lokal) oder Teilbar (darf in Raum-Pakete exportiert werden)">Privat</button>
-              <span class="mono sm muted fe-draft-hint">Entwurf bleibt lokal</span>
             </div>
           </div>
         </div>

@@ -1,5 +1,5 @@
 /* Feed Offline-First Service Worker (caches app shell; API calls bypass cache) */
-const CACHE_NAME = "feed-shell-v17";
+const CACHE_NAME = "feed-shell-v18";
 const SHELL_ASSETS = [
   "./",
   "./index.html",

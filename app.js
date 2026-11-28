@@ -2278,6 +2278,7 @@
         artifact: base.artifact,
         format: base.format || null,
         blocks: base.blocks || null,
+        layout: base.layout || null,
         isUserLocal: !!base.isUserLocal,
         isRssItem: !!base.isRssItem,
         isWebDistilled: !!base.isWebDistilled,
@@ -5895,6 +5896,7 @@
       title: doc.title || "Unbenannter Forge-Beitrag",
       body: doc.subtitle || "In der Forge komponierter Beitrag.",
       blocks,
+      layout: doc.layout ? JSON.parse(JSON.stringify(doc.layout)) : null,
       artifact: `${cid} · ${doc.seedCount ?? 1} Seed · ${prov.length} Quellen`,
       tags: doc.tags && doc.tags.length ? doc.tags : ["design"],
       calmFriendly: true,
@@ -5936,7 +5938,15 @@
     state.cam.x = state.target.x = landed ? landed.wx : 0;
     state.cam.y = state.target.y = landed ? landed.wy : 0;
     updateHudNow();
-    toast(targetSlot ? `Karte direkt in den freien Platz eingesetzt!` : `Beitrag ins Grid gepostet — Reinzoomen entfaltet alle ${prov.length} Quellen!`);
+    toast(
+      targetSlot
+        ? `Karte direkt in den freien Platz eingesetzt!`
+        : prov.length
+        ? `Beitrag ins Grid gepostet — Reinzoomen entfaltet alle ${prov.length} Quellen!`
+        : card.layout
+        ? `Komposition ins Grid gelegt`
+        : `Beitrag ins Grid gelegt`
+    );
   }
 
   function renderArchiveDrawer() {
@@ -7905,6 +7915,7 @@
             ...t,
             id: base.id || t.baseId,
             blocks: prevCard.id === (base.id || t.baseId) && Array.isArray(prevCard.blocks) ? prevCard.blocks : buildBlocksFallback(t.blocks ? t : base),
+            layout: t.layout || base.layout || null,
             isUserLocal: !!(base.isUserLocal || t.isUserLocal),
             visibility: base.visibility || t.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
             provenance: t.provenance || base.provenance || null,
@@ -8196,9 +8207,12 @@
           : "";
         const visMeta = detectTileDefaultVisual(t);
         const hMeta = buildCardHeadlineMeta(t);
-        const isHeroImage = visMeta.kind === "image" && visMeta.blk;
+        const compLayout = t.layout && Array.isArray(t.layout.panes) && (t.layout.panes.length > 1 || (t.layout.cols || 1) > 1 || (t.layout.rows || 1) > 1) ? t.layout : null;
+        const isHeroImage = !compLayout && visMeta.kind === "image" && visMeta.blk;
         let heroMediaHtml = "";
-        if (isHeroImage) {
+        if (compLayout) {
+          heroMediaHtml = `<div class="t-comp-stage-wrap" data-open-uid="${esc(t.uid)}">${renderCompositionStageHtml(compLayout, cs || t.cardStyle, { mode: "mini", cardUid: t.uid })}</div>`;
+        } else if (isHeroImage) {
           const imgUrl = visMeta.blk.imageUrl || (visMeta.blk.blobCid ? state.blobUrls[visMeta.blk.blobCid] : null);
           const visEl = imgUrl
             ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" onerror="this.closest('.t-hero-media')?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />`
@@ -8227,8 +8241,10 @@
               ${pinned ? `<span class="t-vpill is-pin">Gepinnt</span>` : seen ? `<span class="t-vpill">Gesehen</span>` : t.visibility === "e2ee" ? `<span class="t-vpill is-e2ee">E2EE</span>` : ""}
             </span>
           </div>`;
-        const cleanMidHtml = isHeroImage ? "" : renderTileMidHtml(t, hMeta.label);
-        const mainBodyHtml = isHeroImage
+        const cleanMidHtml = compLayout || isHeroImage ? "" : renderTileMidHtml(t, hMeta.label);
+        const mainBodyHtml = compLayout
+          ? ""
+          : isHeroImage
           ? `<p class="t-body short is-hero-lead">${esc(t.body)}</p>`
           : cleanMidHtml;
         const isLinkOnly =
@@ -11750,6 +11766,7 @@
       ...tile,
       id: base.id || tile.baseId,
       blocks: buildBlocksFallback(tile.blocks ? tile : base),
+      layout: tile.layout || base.layout || null,
       isUserLocal: !!(base.isUserLocal || tile.isUserLocal),
       visibility: base.visibility || tile.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
       provenance: tile.provenance || base.provenance || null,
@@ -11774,7 +11791,7 @@
         state.vel.x = state.vel.y = 0;
       }
     }
-    hydrateBlobsForBlocks(merged.blocks).then((ch) => { if (ch && state.unfoldedCard) renderGrid(); });
+    hydrateBlobsForBlocks([...(merged.blocks || []), ...((merged.layout && merged.layout.panes) || [])]).then((ch) => { if (ch && state.unfoldedCard) renderGrid(); });
   }
 
   function forkCardToForge(card) {
@@ -12172,8 +12189,13 @@
       : "";
 
     const stagedCnt = activeForgeStagedCount();
+    const hasCompLayout = c.layout && Array.isArray(c.layout.panes) && (c.layout.panes.length > 1 || (c.layout.cols || 1) > 1 || (c.layout.rows || 1) > 1);
+    const compStageHtml = hasCompLayout
+      ? renderCompositionStageHtml(c.layout, effectiveCardStyle(c) || c.cardStyle, { mode: "read", cardUid: c.id || c.baseId })
+      : "";
+    const hasCompHeading = !!(hasCompLayout && c.layout.panes.some((p) => p.kind === "heading" && (p.text || "").trim()));
     const bodyContent = `
-      <h2 class="cm-title">${esc(c.title)}</h2>
+      ${hasCompHeading ? "" : `<h2 class="cm-title">${esc(c.title)}</h2>`}
       <div class="cm-reader-bar">
         <span class="cm-reader-bar-hint">Text markieren → <strong>Antworten</strong> oder <strong>+ Clip</strong></span>
         <div class="cm-reader-bar-acts">
@@ -12181,7 +12203,8 @@
           <button type="button" class="btn sm" id="btn-cm-quick-comment" title="Direkt einen Kommentar / Antwort-Post schreiben">+ Kommentar${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
         </div>
       </div>
-      <div class="cm-blocks">${blocksHtml}</div>
+      ${compStageHtml}
+      ${hasCompLayout ? "" : `<div class="cm-blocks">${blocksHtml}</div>`}
       ${outLinksHtml}
       ${provHtml}
       ${visBarHtml}`;
@@ -13442,8 +13465,28 @@
       const fId = c.forgeDocId;
       closeQuiet();
       state.activeForgeId = fId;
-      state.forgeView = "preview";
-      setGalleryDrawerOpen(true);
+      if (c.layout && Array.isArray(c.layout.panes)) {
+        openFocusEditor(false, { editExisting: true });
+      } else {
+        state.forgeView = "preview";
+        setGalleryDrawerOpen(true);
+      }
+      return true;
+    }
+    const compPlayBtn = e.target.closest("[data-comp-play]");
+    if (compPlayBtn) {
+      const key = compPlayBtn.dataset.compPlay;
+      const paneId = compPlayBtn.dataset.compPaneId;
+      const pane = (c.layout && Array.isArray(c.layout.panes) ? c.layout.panes : []).find((p) => p.id === paneId);
+      if (pane) {
+        const audioUrl = pane.blobCid ? state.blobUrls[pane.blobCid] : null;
+        if (ENG.isAudioPlaying(key)) {
+          ENG.stopAudio(true);
+        } else {
+          ENG.playAudioSlice({ key, audioUrl, startSec: 0, endSec: pane.durationSec || 30, synthPreset: "tape" }, () => refreshActiveReader());
+        }
+        refreshActiveReader();
+      }
       return true;
     }
     if (e.target.closest("#btn-cm-clone-style") && c.cardStyle) {
@@ -14951,7 +14994,106 @@
     if (e.target === $("#quick-search-overlay")) closeQuickSearch();
   });
 
-  // ==================== BLANK-PAGE FOCUS MODE EDITOR & SNIPPET ASSEMBLER ====================
+  // ==================== HARMONIC TILING FOCUS CANVAS (SWISS GRID × TILING WM) ====================
+  const FE_EPS = 1e-4;
+  const feR6 = (v) => Math.round(Number(v || 0) * 1e6) / 1e6;
+  const FE_HARMONIC_STOPS = [
+    [1 / 8, "1/8", "7/8"],
+    [1 / 7, "1/7", "6/7"],
+    [1 / 6, "1/6", "5/6"],
+    [1 / 5, "1/5", "4/5"],
+    [1 / 4, "1/4", "3/4"],
+    [1 / 3, "1/3", "2/3"],
+    [1 / 2, "1/2", "1/2"],
+    [2 / 3, "2/3", "1/3"],
+    [3 / 4, "3/4", "1/4"],
+    [4 / 5, "4/5", "1/5"],
+    [5 / 6, "5/6", "1/6"],
+    [6 / 7, "6/7", "1/7"],
+    [7 / 8, "7/8", "1/8"],
+  ];
+  const FE_ASPECT_MAP = { "1:1": [1, 1], "4:3": [4, 3], "3:4": [3, 4], "16:10": [16, 10] };
+  const FE_PANE_TINTS = [
+    { bg: "", ink: "", label: "Papier" },
+    { bg: "#f3ead8", ink: "#241c15", label: "Warm" },
+    { bg: "#e4ede7", ink: "#162921", label: "Salbei" },
+    { bg: "#1c2220", ink: "#eef2f0", label: "Nacht" },
+    { bg: "#202b36", ink: "#edf3f8", label: "Schiefer" },
+    { bg: "#3d221c", ink: "#f7ece8", label: "Ton" },
+  ];
+
+  function feNextPaneId(layout) {
+    let n = (layout && layout.panes ? layout.panes.length : 0) + 1;
+    const used = new Set((layout && layout.panes ? layout.panes : []).map((p) => p.id));
+    while (used.has(`p${n}`)) n += 1;
+    return `p${n}`;
+  }
+
+  function formatSquareFrac(v) {
+    const clean = feR6(v);
+    if (Math.abs(clean - Math.round(clean)) < 0.01) return String(Math.round(clean));
+    const whole = Math.floor(clean + FE_EPS);
+    const rem = clean - whole;
+    let best = null;
+    let bestD = 0.03;
+    for (const [f, lbl] of FE_HARMONIC_STOPS) {
+      const d = Math.abs(rem - f);
+      if (d < bestD) { bestD = d; best = lbl; }
+    }
+    if (best) return whole > 0 ? `${whole} + ${best}` : best;
+    return clean.toFixed(2).replace(/\.?0+$/, "");
+  }
+
+  function snapHarmonicSplit(rawPos, minPos, maxPos, minCell = 0.12) {
+    const span = maxPos - minPos;
+    if (span <= minCell * 2) return { pos: feR6((minPos + maxPos) / 2), label: "1/2 · 1/2" };
+    const candidates = [];
+    for (const [f, aLbl, bLbl] of FE_HARMONIC_STOPS) {
+      const p = minPos + f * span;
+      if (p >= minPos + minCell - FE_EPS && p <= maxPos - minCell + FE_EPS) {
+        candidates.push({ pos: feR6(p), label: `${aLbl} · ${bLbl}`, bonus: f === 0.5 ? 0.012 : 0 });
+      }
+    }
+    // Also include clean integer square gridlines inside (minPos, maxPos) when spanning > 1 square!
+    for (let g = Math.ceil(minPos + minCell); g <= Math.floor(maxPos - minCell); g++) {
+      if (g > minPos + minCell - FE_EPS && g < maxPos - minCell + FE_EPS) {
+        candidates.push({ pos: g, label: `${formatSquareFrac(g - minPos)} · ${formatSquareFrac(maxPos - g)}`, bonus: 0.015 });
+      }
+    }
+    if (!candidates.length) return { pos: feR6(Math.max(minPos + minCell, Math.min(maxPos - minCell, rawPos))), label: "" };
+    let best = candidates[0];
+    let bestScore = Infinity;
+    for (const c of candidates) {
+      const d = Math.abs(c.pos - rawPos) / span - c.bonus;
+      if (d < bestScore) { bestScore = d; best = c; }
+    }
+    return best;
+  }
+
+  function snapFreeEdgePos(rawPos, minPos, maxPos) {
+    const candidates = [];
+    for (let g = Math.floor(minPos); g <= Math.ceil(maxPos); g++) {
+      if (g >= minPos - FE_EPS && g <= maxPos + FE_EPS) {
+        candidates.push({ pos: g, bonus: 0.04 });
+      }
+      for (const [f] of FE_HARMONIC_STOPS) {
+        const p = feR6(g + f);
+        if (p >= minPos - FE_EPS && p <= maxPos + FE_EPS) {
+          candidates.push({ pos: p, bonus: f === 0.5 ? 0.015 : 0 });
+        }
+      }
+    }
+    candidates.push({ pos: feR6(maxPos), bonus: 0.03 });
+    candidates.push({ pos: feR6(minPos), bonus: 0.03 });
+    let best = candidates[0];
+    let bestScore = Infinity;
+    for (const c of candidates) {
+      const d = Math.abs(c.pos - rawPos) - c.bonus;
+      if (d < bestScore) { bestScore = d; best = c; }
+    }
+    return feR6(Math.max(minPos, Math.min(maxPos, best.pos)));
+  }
+
   function ensureFocusPrimaryTextBrick(doc) {
     doc.bricks ||= [];
     let tb = doc.bricks.find((b) => b && b.type === "text");
@@ -14962,18 +15104,488 @@
     return tb;
   }
 
+  function ensureDocLayout(doc) {
+    if (doc.layout && Array.isArray(doc.layout.panes) && doc.layout.panes.length) {
+      doc.layout.cols = Math.max(1, Math.min(6, Math.round(Number(doc.layout.cols || 1))));
+      doc.layout.rows = Math.max(1, Math.min(6, Math.round(Number(doc.layout.rows || 1))));
+      if (!FE_ASPECT_MAP[doc.layout.tileAspect]) doc.layout.tileAspect = "1:1";
+      if (![0, 6, 12].includes(Number(doc.layout.gap))) doc.layout.gap = 6;
+      return doc.layout;
+    }
+    // Build clean 1x1 starting layout (migrating any legacy title/text/image/audio/quote bricks gracefully!)
+    const tb = (doc.bricks || []).find((b) => b && b.type === "text");
+    const imgB = (doc.bricks || []).find((b) => b && (b.type === "image" || b.type === "linked-photo"));
+    const audB = (doc.bricks || []).find((b) => b && b.type === "audio");
+    const qB = (doc.bricks || []).find((b) => b && b.type === "quote");
+    const panes = [];
+    if (imgB && (doc.title || (tb && tb.text))) {
+      panes.push({
+        id: "p1", x: 0, y: 0, w: 1, h: 1 / 3,
+        kind: "heading", text: doc.title || (tb && tb.text) || "",
+        align: "left", valign: "center", fit: "cover", bg: "", ink: "",
+      });
+      panes.push({
+        id: "p2", x: 0, y: 1 / 3, w: 1, h: 2 / 3,
+        kind: "image", text: imgB.caption || "", blobCid: imgB.blobCid || null, imageUrl: imgB.imageUrl || null,
+        visualSignals: imgB.visualSignals || null,
+        align: "left", valign: "top", fit: "cover", bg: "", ink: "",
+      });
+    } else if (audB) {
+      panes.push({
+        id: "p1", x: 0, y: 0, w: 1, h: 1,
+        kind: "audio", text: "", audioLabel: audB.label || doc.title || "Audio",
+        blobCid: audB.blobCid || null, durationSec: audB.durationSec || 30, peaks: audB.peaks || null,
+        audioSignals: audB.audioSignals || null,
+        align: "left", valign: "center", fit: "cover", bg: "", ink: "",
+      });
+    } else if (qB) {
+      panes.push({
+        id: "p1", x: 0, y: 0, w: 1, h: 1,
+        kind: "quote", text: qB.text || "",
+        originBaseId: qB.originBaseId || null, originAuthor: qB.originAuthor || "", originTitle: qB.originTitle || "",
+        align: "left", valign: "center", fit: "cover", bg: "", ink: "",
+      });
+    } else {
+      const seedText = [doc.title || "", (tb && tb.text) || ""].filter((s) => s.trim()).join("\n\n");
+      panes.push({
+        id: "p1", x: 0, y: 0, w: 1, h: 1,
+        kind: "text", text: seedText,
+        align: "left", valign: "top", fit: "cover", bg: "", ink: "",
+      });
+    }
+    doc.layout = { cols: 1, rows: 1, tileAspect: "1:1", gap: 6, panes };
+    return doc.layout;
+  }
+
+  function panesOverlap(a, b) {
+    return a.x < b.x + b.w - FE_EPS && a.x + a.w > b.x + FE_EPS && a.y < b.y + b.h - FE_EPS && a.y + a.h > b.y + FE_EPS;
+  }
+
+  function paneFreeBounds(layout, pane) {
+    let minLeft = 0;
+    let maxRight = layout.cols;
+    let minTop = 0;
+    let maxBottom = layout.rows;
+    for (const o of layout.panes || []) {
+      if (o.id === pane.id) continue;
+      // Horizontal neighbors overlapping pane's vertical interval
+      if (o.y < pane.y + pane.h - FE_EPS && o.y + o.h > pane.y + FE_EPS) {
+        if (o.x >= pane.x + pane.w - FE_EPS) maxRight = Math.min(maxRight, o.x);
+        if (o.x + o.w <= pane.x + FE_EPS) minLeft = Math.max(minLeft, o.x + o.w);
+      }
+      // Vertical neighbors overlapping pane's horizontal interval
+      if (o.x < pane.x + pane.w - FE_EPS && o.x + o.w > pane.x + FE_EPS) {
+        if (o.y >= pane.y + pane.h - FE_EPS) maxBottom = Math.min(maxBottom, o.y);
+        if (o.y + o.h <= pane.y + FE_EPS) minTop = Math.max(minTop, o.y + o.h);
+      }
+    }
+    return { minLeft: feR6(minLeft), maxRight: feR6(maxRight), minTop: feR6(minTop), maxBottom: feR6(maxBottom) };
+  }
+
+  function computeLayoutSeams(layout) {
+    const panes = layout.panes || [];
+    const seams = [];
+    // Vertical interior seams (x coordinate shared by leftPanes & rightPanes)
+    const vCoords = [];
+    for (const p of panes) {
+      const xr = feR6(p.x + p.w);
+      if (xr > FE_EPS && xr < layout.cols - FE_EPS && !vCoords.some((c) => Math.abs(c - xr) < FE_EPS)) {
+        vCoords.push(xr);
+      }
+    }
+    for (const sx of vCoords) {
+      const leftP = panes.filter((p) => Math.abs((p.x + p.w) - sx) < FE_EPS);
+      const rightP = panes.filter((p) => Math.abs(p.x - sx) < FE_EPS);
+      if (!leftP.length || !rightP.length) continue;
+      // Build touching components along Y so disjoint seams at the same x move independently
+      const touchingLeft = leftP.filter((l) => rightP.some((r) => l.y < r.y + r.h - FE_EPS && l.y + l.h > r.y + FE_EPS));
+      const touchingRight = rightP.filter((r) => touchingLeft.some((l) => l.y < r.y + r.h - FE_EPS && l.y + l.h > r.y + FE_EPS));
+      if (!touchingLeft.length || !touchingRight.length) continue;
+      const yMin = Math.min(...touchingLeft.map((p) => p.y), ...touchingRight.map((p) => p.y));
+      const yMax = Math.max(...touchingLeft.map((p) => p.y + p.h), ...touchingRight.map((p) => p.y + p.h));
+      const minBound = Math.max(...touchingLeft.map((p) => p.x));
+      const maxBound = Math.min(...touchingRight.map((p) => p.x + p.w));
+      if (maxBound - minBound < 0.24) continue;
+      seams.push({
+        id: `v:${sx}:${feR6(yMin)}`,
+        axis: "v",
+        pos: sx,
+        spanStart: feR6(yMin),
+        spanEnd: feR6(yMax),
+        minBound: feR6(minBound),
+        maxBound: feR6(maxBound),
+        beforeIds: touchingLeft.map((p) => p.id),
+        afterIds: touchingRight.map((p) => p.id),
+      });
+    }
+    // Horizontal interior seams (y coordinate shared by topPanes & bottomPanes)
+    const hCoords = [];
+    for (const p of panes) {
+      const yb = feR6(p.y + p.h);
+      if (yb > FE_EPS && yb < layout.rows - FE_EPS && !hCoords.some((c) => Math.abs(c - yb) < FE_EPS)) {
+        hCoords.push(yb);
+      }
+    }
+    for (const sy of hCoords) {
+      const topP = panes.filter((p) => Math.abs((p.y + p.h) - sy) < FE_EPS);
+      const botP = panes.filter((p) => Math.abs(p.y - sy) < FE_EPS);
+      if (!topP.length || !botP.length) continue;
+      const touchingTop = topP.filter((t) => botP.some((b) => t.x < b.x + b.w - FE_EPS && t.x + t.w > b.x + FE_EPS));
+      const touchingBot = botP.filter((b) => touchingTop.some((t) => t.x < b.x + b.w - FE_EPS && t.x + t.w > b.x + FE_EPS));
+      if (!touchingTop.length || !touchingBot.length) continue;
+      const xMin = Math.min(...touchingTop.map((p) => p.x), ...touchingBot.map((p) => p.x));
+      const xMax = Math.max(...touchingTop.map((p) => p.x + p.w), ...touchingBot.map((p) => p.x + p.w));
+      const minBound = Math.max(...touchingTop.map((p) => p.y));
+      const maxBound = Math.min(...touchingBot.map((p) => p.y + p.h));
+      if (maxBound - minBound < 0.24) continue;
+      seams.push({
+        id: `h:${sy}:${feR6(xMin)}`,
+        axis: "h",
+        pos: sy,
+        spanStart: feR6(xMin),
+        spanEnd: feR6(xMax),
+        minBound: feR6(minBound),
+        maxBound: feR6(maxBound),
+        beforeIds: touchingTop.map((p) => p.id),
+        afterIds: touchingBot.map((p) => p.id),
+      });
+    }
+    return seams;
+  }
+
+  function splitOrClonePane(doc, paneId, dir, cloneMode = false) {
+    const layout = ensureDocLayout(doc);
+    const pane = layout.panes.find((p) => p.id === paneId) || layout.panes[0];
+    if (!pane) return null;
+    const isH = dir === "h";
+    const newId = feNextPaneId(layout);
+    const makeCopy = (x, y, w, h) => {
+      if (cloneMode) {
+        return {
+          ...JSON.parse(JSON.stringify(pane)),
+          id: newId,
+          x: feR6(x),
+          y: feR6(y),
+          w: feR6(w),
+          h: feR6(h),
+        };
+      }
+      let nextKind = "text";
+      if (!isH && pane.kind === "heading") nextKind = "image";
+      else if (!isH && pane.kind === "image") nextKind = "caption";
+      return {
+        id: newId,
+        x: feR6(x),
+        y: feR6(y),
+        w: feR6(w),
+        h: feR6(h),
+        kind: nextKind,
+        text: "",
+        align: "left",
+        valign: nextKind === "caption" ? "bottom" : "top",
+        fit: "cover",
+        bg: "",
+        ink: "",
+        blobCid: null,
+        imageUrl: null,
+      };
+    };
+
+    // Harmonic denominator increment when cloning inside a flush row/column strip (1/2 | 1/2 -> 1/3 | 1/3 | 1/3 -> 1/4)!
+    if (cloneMode) {
+      const strip = layout.panes
+        .filter((p) =>
+          isH
+            ? Math.abs(p.y - pane.y) < FE_EPS && Math.abs(p.h - pane.h) < FE_EPS
+            : Math.abs(p.x - pane.x) < FE_EPS && Math.abs(p.w - pane.w) < FE_EPS
+        )
+        .sort((a, b) => (isH ? a.x - b.x : a.y - b.y));
+      // Check if strip is contiguous
+      let contig = strip.length >= 1 && strip.length < 8;
+      for (let i = 1; i < strip.length; i++) {
+        const prevEnd = isH ? strip[i - 1].x + strip[i - 1].w : strip[i - 1].y + strip[i - 1].h;
+        const curStart = isH ? strip[i].x : strip[i].y;
+        if (Math.abs(prevEnd - curStart) > FE_EPS) { contig = false; break; }
+      }
+      if (contig) {
+        const totalStart = isH ? strip[0].x : strip[0].y;
+        const totalEnd = isH ? strip[strip.length - 1].x + strip[strip.length - 1].w : strip[strip.length - 1].y + strip[strip.length - 1].h;
+        const totalSpan = totalEnd - totalStart;
+        const nNext = strip.length + 1;
+        const unit = feR6(totalSpan / nNext);
+        if (unit >= 0.12) {
+          const insertIdx = strip.findIndex((p) => p.id === pane.id) + 1;
+          const created = makeCopy(pane.x, pane.y, pane.w, pane.h);
+          const ordered = [...strip.slice(0, insertIdx), created, ...strip.slice(insertIdx)];
+          ordered.forEach((p, idx) => {
+            const s = feR6(totalStart + idx * unit);
+            const e = idx === ordered.length - 1 ? feR6(totalEnd) : feR6(totalStart + (idx + 1) * unit);
+            if (isH) { p.x = s; p.w = feR6(e - s); }
+            else { p.y = s; p.h = feR6(e - s); }
+          });
+          layout.panes.push(created);
+          state.activeFocusPaneId = created.id;
+          syncLayoutToDocSummary(doc);
+          return created;
+        }
+      }
+    }
+
+    // Standard 50/50 split of the selected pane
+    const dim = isH ? pane.w : pane.h;
+    if (dim < 0.24) {
+      toast("Zelle ist bereits auf kleinster Stufe (1/8)");
+      return null;
+    }
+    const half = feR6(dim / 2);
+    const rem = feR6(dim - half);
+    const created = isH
+      ? makeCopy(pane.x + half, pane.y, rem, pane.h)
+      : makeCopy(pane.x, pane.y + half, pane.w, rem);
+    if (isH) pane.w = half;
+    else pane.h = half;
+    layout.panes.push(created);
+    state.activeFocusPaneId = created.id;
+    syncLayoutToDocSummary(doc);
+    return created;
+  }
+
+  function deleteFocusPane(doc, paneId) {
+    const layout = ensureDocLayout(doc);
+    if (layout.panes.length <= 1) {
+      toast("Mindestens eine Kachel bleibt bestehen");
+      return;
+    }
+    const idx = layout.panes.findIndex((p) => p.id === paneId);
+    if (idx < 0) return;
+    const [rem] = layout.panes.splice(idx, 1);
+    // If single square (1x1) or exact flush sibling exists, let sibling smoothly reclaim space
+    const flushLeft = layout.panes.find((p) => Math.abs((p.x + p.w) - rem.x) < FE_EPS && Math.abs(p.y - rem.y) < FE_EPS && Math.abs(p.h - rem.h) < FE_EPS);
+    const flushRight = layout.panes.find((p) => Math.abs(p.x - (rem.x + rem.w)) < FE_EPS && Math.abs(p.y - rem.y) < FE_EPS && Math.abs(p.h - rem.h) < FE_EPS);
+    const flushTop = layout.panes.find((p) => Math.abs((p.y + p.h) - rem.y) < FE_EPS && Math.abs(p.x - rem.x) < FE_EPS && Math.abs(p.w - rem.w) < FE_EPS);
+    const flushBot = layout.panes.find((p) => Math.abs(p.y - (rem.y + rem.h)) < FE_EPS && Math.abs(p.x - rem.x) < FE_EPS && Math.abs(p.w - rem.w) < FE_EPS);
+    if (layout.cols === 1 && layout.rows === 1) {
+      if (flushLeft) flushLeft.w = feR6(flushLeft.w + rem.w);
+      else if (flushRight) { flushRight.x = rem.x; flushRight.w = feR6(flushRight.w + rem.w); }
+      else if (flushTop) flushTop.h = feR6(flushTop.h + rem.h);
+      else if (flushBot) { flushBot.y = rem.y; flushBot.h = feR6(flushBot.h + rem.h); }
+    }
+    state.activeFocusPaneId = (layout.panes[Math.max(0, idx - 1)] || layout.panes[0]).id;
+    syncLayoutToDocSummary(doc);
+  }
+
+  function addPaneAtEmptySlot(doc, col, row) {
+    const layout = ensureDocLayout(doc);
+    const probe = { id: "__probe__", x: col, y: row, w: 1, h: 1 };
+    if (layout.panes.some((p) => panesOverlap(p, probe))) return null;
+    const isCornerCaption = (col >= layout.cols - 1 && row >= layout.rows - 1) && layout.panes.some((p) => p.kind === "image");
+    const created = {
+      id: feNextPaneId(layout),
+      x: col,
+      y: row,
+      w: 1,
+      h: 1,
+      kind: isCornerCaption ? "caption" : "text",
+      text: "",
+      align: "left",
+      valign: isCornerCaption ? "bottom" : "top",
+      fit: "cover",
+      bg: "",
+      ink: "",
+      blobCid: null,
+      imageUrl: null,
+    };
+    layout.panes.push(created);
+    state.activeFocusPaneId = created.id;
+    syncLayoutToDocSummary(doc);
+    return created;
+  }
+
+  function adjustFocusGridSize(doc, dCol, dRow) {
+    const layout = ensureDocLayout(doc);
+    const nextCols = Math.max(1, Math.min(6, layout.cols + dCol));
+    const nextRows = Math.max(1, Math.min(6, layout.rows + dRow));
+    if (nextCols === layout.cols && nextRows === layout.rows) return;
+    if (nextCols < layout.cols) {
+      const kept = [];
+      for (const p of layout.panes) {
+        if (p.x >= nextCols - FE_EPS) continue;
+        if (p.x + p.w > nextCols + FE_EPS) p.w = feR6(Math.max(0.125, nextCols - p.x));
+        kept.push(p);
+      }
+      if (!kept.length) return;
+      layout.panes = kept;
+    }
+    if (nextRows < layout.rows) {
+      const kept = [];
+      for (const p of layout.panes) {
+        if (p.y >= nextRows - FE_EPS) continue;
+        if (p.y + p.h > nextRows + FE_EPS) p.h = feR6(Math.max(0.125, nextRows - p.y));
+        kept.push(p);
+      }
+      if (!kept.length) return;
+      layout.panes = kept;
+    }
+    layout.cols = nextCols;
+    layout.rows = nextRows;
+    if (!layout.panes.some((p) => p.id === state.activeFocusPaneId)) {
+      state.activeFocusPaneId = layout.panes[0].id;
+    }
+    syncLayoutToDocSummary(doc);
+  }
+
+  function syncLayoutToDocSummary(doc) {
+    const layout = ensureDocLayout(doc);
+    const panes = [...(layout.panes || [])].sort((a, b) => (a.y - b.y) || (a.x - b.x));
+    const headP = panes.find((p) => p.kind === "heading" && (p.text || "").trim());
+    const textP = panes.find((p) => (p.kind === "text" || p.kind === "caption" || p.kind === "quote") && (p.text || "").trim());
+    const audP = panes.find((p) => p.kind === "audio" && (p.audioLabel || p.blobCid));
+    const rawTitle = (headP && headP.text.trim()) || (textP && textP.text.trim().split(/[\n.!?]/)[0].trim()) || (audP && audP.audioLabel) || "";
+    doc.title = rawTitle ? shortLabel(rawTitle, 76) : "";
+    const proseParts = panes
+      .filter((p) => (p.kind === "text" || p.kind === "caption" || p.kind === "quote") && (p.text || "").trim())
+      .map((p) => p.text.trim());
+    doc.subtitle = (proseParts[0] || doc.title || "").slice(0, 220);
+
+    // Mirror panes into doc.bricks so Search, Signals (Audio DSP + Vision), Backup v2 & Space Sharing stay 100% lossless!
+    const nextBricks = [];
+    for (const p of panes) {
+      if (p.kind === "image" && (p.blobCid || p.imageUrl)) {
+        nextBricks.push({
+          type: "image",
+          blobCid: p.blobCid || null,
+          imageUrl: p.imageUrl || null,
+          caption: p.text || "",
+          visualSignals: p.visualSignals || null,
+        });
+      } else if (p.kind === "audio" && (p.blobCid || p.audioLabel)) {
+        nextBricks.push({
+          type: "audio",
+          blobCid: p.blobCid || null,
+          label: p.audioLabel || "Audio",
+          durationSec: p.durationSec || 30,
+          peaks: p.peaks || null,
+          startSec: 0,
+          endSec: p.durationSec || 30,
+          audioSignals: p.audioSignals || null,
+        });
+      } else if (p.kind === "quote" && (p.text || "").trim()) {
+        nextBricks.push({
+          type: "quote",
+          text: p.text.trim(),
+          originBaseId: p.originBaseId || null,
+          originAuthor: p.originAuthor || "",
+          originTitle: p.originTitle || "",
+        });
+      } else if ((p.text || "").trim()) {
+        nextBricks.push({
+          type: "text",
+          heading: p.kind === "heading" ? p.text.trim() : "",
+          text: p.kind === "heading" ? "" : p.text.trim(),
+        });
+      }
+    }
+    doc.bricks = nextBricks.length ? nextBricks : [{ type: "text", heading: "", text: "" }];
+    persistActiveForgeDoc();
+    return doc;
+  }
+
+  function renderCompositionStageHtml(layout, style, opts = {}) {
+    if (!layout || !Array.isArray(layout.panes) || !layout.panes.length) return "";
+    const st = normalizeCardStyle(style);
+    const cols = Math.max(1, Number(layout.cols || 1));
+    const rows = Math.max(1, Number(layout.rows || 1));
+    const [aw, ah] = FE_ASPECT_MAP[layout.tileAspect] || [1, 1];
+    const ratioStr = `${cols * aw} / ${rows * ah}`;
+    const arNum = ((cols * aw) / (rows * ah)).toFixed(4);
+    const isMini = opts.mode === "mini";
+    const gapPx = isMini ? Math.round((Number(layout.gap ?? 6) / 2)) : Number(layout.gap ?? 6);
+    const halfGap = gapPx / 2;
+    const fontCls = st.font === "editorial" ? " font-editorial" : st.font === "mono" ? " font-mono" : "";
+    const stageCls = isMini ? `t-comp-stage${fontCls}` : `cm-comp-stage${fontCls}`;
+    const panesHtml = layout.panes
+      .map((p) => {
+        const lPct = (p.x / cols) * 100;
+        const tPct = (p.y / rows) * 100;
+        const wPct = (p.w / cols) * 100;
+        const hPct = (p.h / rows) * 100;
+        const posStyle = gapPx > 0
+          ? `left:calc(${lPct.toFixed(4)}% + ${halfGap}px);top:calc(${tPct.toFixed(4)}% + ${halfGap}px);width:calc(${wPct.toFixed(4)}% - ${gapPx}px);height:calc(${hPct.toFixed(4)}% - ${gapPx}px);--comp-pane-r:${isMini ? 4 : 7}px;`
+          : `left:${lPct.toFixed(4)}%;top:${tPct.toFixed(4)}%;width:${wPct.toFixed(4)}%;height:${hPct.toFixed(4)}%;--comp-pane-r:0px;`;
+        const colStyle = `${p.bg ? `--pane-bg:${esc(p.bg)};` : ""}${p.ink ? `--pane-ink:${esc(p.ink)};` : ""}`;
+        let inner = "";
+        if (p.kind === "image") {
+          const url = p.imageUrl || (p.blobCid ? state.blobUrls[p.blobCid] : null);
+          inner = url
+            ? `<img class="comp-img" src="${esc(url)}" alt="${esc(p.text || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />`
+            : `<div class="muted sm" style="margin:auto;opacity:0.45;">Bild</div>`;
+        } else if (p.kind === "audio") {
+          const playKey = `comp::${opts.cardUid || "c"}::${p.id}`;
+          const playing = ENG.isAudioPlaying(playKey);
+          const peaks = p.peaks || ENG.syntheticPeaks((opts.cardUid || "") + (p.audioLabel || p.id), isMini ? 18 : 34);
+          inner = isMini
+            ? `<div class="t-wave-strip" style="padding:3px 5px;"><div class="wf-bars">${ENG.renderWaveformBars(peaks, p.durationSec || 30, 0, p.durationSec || 30)}</div></div>`
+            : `<div class="fe-pane-audio-box">
+                 <div class="t-wave-strip">
+                   <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-comp-play="${esc(playKey)}" data-comp-pane-id="${esc(p.id)}">${playing ? "Stop" : "Play"}</button>
+                   <div class="wf-bars">${ENG.renderWaveformBars(peaks, p.durationSec || 30, 0, p.durationSec || 30)}</div>
+                   <span class="wf-slice-lbl">${ENG.fmtTime(p.durationSec || 30)}</span>
+                 </div>
+                 <div class="fe-pane-audio-meta">${esc(p.audioLabel || "Audio")}</div>
+               </div>`;
+        } else if (p.kind === "heading") {
+          inner = `<h3 class="comp-h">${esc(p.text || "")}</h3>`;
+        } else if (p.kind === "caption") {
+          inner = `<p class="comp-cap">${esc(p.text || "")}</p>`;
+        } else if (p.kind === "quote") {
+          inner = `<blockquote class="comp-quote">„${esc(p.text || "")}“${p.originAuthor ? `<div class="fe-pane-quote-meta">— ${esc(p.originAuthor)}</div>` : ""}</blockquote>`;
+        } else {
+          inner = `<p class="comp-txt">${esc(p.text || "")}</p>`;
+        }
+        return `<div class="comp-pane kind-${esc(p.kind || "text")} align-${esc(p.align || "left")} valign-${esc(p.valign || "top")}" style="${posStyle}${colStyle}"><div class="comp-pane-in">${inner}</div></div>`;
+      })
+      .join("");
+    return `<div class="${stageCls}" style="aspect-ratio:${ratioStr};--comp-ar:${arNum};--comp-bg:${esc(st.bg || "var(--surface)")};--comp-ink:${esc(st.ink || "var(--text)")};--comp-accent:${esc(st.accent || "var(--accent)")};">${panesHtml}</div>`;
+  }
+
   function applyFocusPaperStyle(doc) {
     const paper = $("#fe-paper");
     if (!paper) return;
     const st = normalizeCardStyle(doc && doc.style);
+    const layout = ensureDocLayout(doc);
     paper.style.setProperty("--fe-bg", st.bg || "");
     paper.style.setProperty("--fe-ink", st.ink || "");
     paper.style.setProperty("--fe-accent", st.accent || "#368470");
     paper.classList.toggle("font-editorial", st.font === "editorial");
     paper.classList.toggle("font-mono", st.font === "mono");
+
+    // Compute serene responsive canvas dimensions preserving exact (cols * aw) : (rows * ah) proportions!
+    const [aw, ah] = FE_ASPECT_MAP[layout.tileAspect] || [1, 1];
+    const vw = Math.max(320, (window.innerWidth || 1280) - 96);
+    const vh = Math.max(320, (window.innerHeight || 820) - 245);
+    const targetUnit = layout.cols === 1 && layout.rows === 1 ? Math.min(460, vw, vh) : Math.min(250, vw / layout.cols, vh / layout.rows);
+    const unitW = Math.max(92, targetUnit * (aw >= ah ? 1 : aw / ah));
+    const unitH = Math.max(92, unitW * (ah / aw));
+    let stageW = Math.round(unitW * layout.cols);
+    let stageH = Math.round(unitH * layout.rows);
+    if (stageW > vw) {
+      const k = vw / stageW;
+      stageW = Math.round(stageW * k);
+      stageH = Math.round(stageH * k);
+    }
+    if (stageH > Math.max(vh, 520)) {
+      const k = Math.max(vh, 520) / stageH;
+      stageW = Math.round(stageW * k);
+      stageH = Math.round(stageH * k);
+    }
+    paper.style.setProperty("--fe-stage-w", `${Math.max(220, stageW)}px`);
+    paper.style.setProperty("--fe-stage-h", `${Math.max(200, stageH)}px`);
+
     const accInp = $("#fe-accent");
     if (accInp && /^#[0-9a-f]{6}$/i.test(st.accent || "")) accInp.value = st.accent;
     $$("#fe-font-switch [data-fe-font]").forEach((b) => b.classList.toggle("active", b.dataset.feFont === (st.font || "modern")));
+    $$("#fe-aspect-switch [data-fe-aspect]").forEach((b) => b.classList.toggle("active", b.dataset.feAspect === layout.tileAspect));
+    $$("#fe-gap-switch [data-fe-gap]").forEach((b) => b.classList.toggle("active", Number(b.dataset.feGap) === Number(layout.gap ?? 6)));
     $$("#fe-paper-swatches [data-fe-paper]").forEach((b) => b.classList.toggle("is-active", b.dataset.fePaper.toLowerCase() === String(st.bg || "").toLowerCase()));
   }
 
@@ -15000,14 +15612,70 @@
       .join("");
   }
 
-  function renderFocusEditor() {
-    const doc = ensureWorkingForgeDraft();
-    const tb = ensureFocusPrimaryTextBrick(doc);
+  function renderFocusPaneDock(doc, layout, activePane) {
+    const dock = $("#fe-pane-dock");
+    if (!dock || !activePane) return;
+    const kinds = [
+      ["heading", "Titel"],
+      ["text", "Text"],
+      ["image", "Bild"],
+      ["audio", "Audio"],
+      ["caption", "Caption"],
+      ["quote", "Zitat"],
+    ];
+    const kindBtns = kinds
+      .map(([k, lbl]) => `<button type="button" class="fe-dock-btn ${activePane.kind === k ? "is-on" : ""}" data-fe-pane-kind="${k}">${lbl}</button>`)
+      .join("");
+    const dimTxt = `${formatSquareFrac(activePane.w)}×${formatSquareFrac(activePane.h)}`;
+    const tintBtns = FE_PANE_TINTS.map((tt) => {
+      const isOn = String(activePane.bg || "").toLowerCase() === tt.bg.toLowerCase();
+      const swatchBg = tt.bg || "var(--fe-bg, var(--surface))";
+      return `<button type="button" class="fe-pane-tint ${isOn ? "is-on" : ""}" data-fe-pane-tint="${esc(tt.bg)}" data-fe-pane-tink="${esc(tt.ink)}" title="Zellen-Ton: ${esc(tt.label)}" style="background:${swatchBg};"></button>`;
+    }).join("");
+    const extraMediaBtns =
+      activePane.kind === "image"
+        ? `<button type="button" class="fe-dock-btn" data-fe-pick-img="${esc(activePane.id)}" title="Bild von Platte laden">Bild…</button>
+           <button type="button" class="fe-dock-btn ${activePane.fit === "contain" ? "is-on" : ""}" data-fe-toggle-fit="${esc(activePane.id)}" title="Einpassen statt Zuschneiden">${activePane.fit === "contain" ? "Ganz" : "Füllen"}</button>`
+        : activePane.kind === "audio"
+        ? `<button type="button" class="fe-dock-btn" data-fe-pick-audio="${esc(activePane.id)}" title="Audio-Datei laden & analysieren">Audio…</button>`
+        : `<button type="button" class="fe-dock-btn ${activePane.align === "left" ? "is-on" : ""}" data-fe-align="left" title="Links">⇤</button>
+           <button type="button" class="fe-dock-btn ${activePane.align === "center" ? "is-on" : ""}" data-fe-align="center" title="Zentriert">⇔</button>
+           <button type="button" class="fe-dock-btn ${activePane.align === "right" ? "is-on" : ""}" data-fe-align="right" title="Rechts">⇥</button>
+           <button type="button" class="fe-dock-btn ${activePane.valign === "top" ? "is-on" : ""}" data-fe-valign="top" title="Oben">⤒</button>
+           <button type="button" class="fe-dock-btn ${activePane.valign === "center" ? "is-on" : ""}" data-fe-valign="center" title="Mitte">⇕</button>
+           <button type="button" class="fe-dock-btn ${activePane.valign === "bottom" ? "is-on" : ""}" data-fe-valign="bottom" title="Unten">⤓</button>`;
 
-    const titleInp = $("#fe-title");
-    if (titleInp && document.activeElement !== titleInp) titleInp.value = doc.title || "";
-    const bodyInp = $("#fe-body");
-    if (bodyInp && document.activeElement !== bodyInp) bodyInp.value = tb.text || "";
+    dock.innerHTML = `
+      <span class="fe-dock-meta">${layout.cols}×${layout.rows} · ${esc(dimTxt)}</span>
+      <span class="fe-dock-sep"></span>
+      <div class="fe-dock-group">${kindBtns}</div>
+      <span class="fe-dock-sep"></span>
+      <div class="fe-dock-group">
+        <button type="button" class="fe-dock-btn" data-fe-split="h" title="Zelle horizontal teilen (50/50)">◫ →</button>
+        <button type="button" class="fe-dock-btn" data-fe-split="v" title="Zelle vertikal teilen (z. B. oben Titel, unten Bild)">⬓ ↓</button>
+        <button type="button" class="fe-dock-btn" data-fe-clone="h" title="Horizontal klonen (1/2 → 1/3 → 1/4)">⧉ →</button>
+        <button type="button" class="fe-dock-btn" data-fe-clone="v" title="Vertikal klonen (1/2 → 1/3 → 1/4)">⧉ ↓</button>
+      </div>
+      <span class="fe-dock-sep"></span>
+      <div class="fe-dock-group">${extraMediaBtns}</div>
+      <span class="fe-dock-sep"></span>
+      <div class="fe-dock-group">${tintBtns}</div>
+      ${layout.panes.length > 1 ? `<button type="button" class="fe-dock-btn is-del" data-fe-del-pane="${esc(activePane.id)}" title="Diese Kachel schließen">×</button>` : ""}`;
+  }
+
+  function activeFocusForgeDoc() {
+    if (state.focusEditingExisting) return ensureForgeDocs();
+    return ensureWorkingForgeDraft();
+  }
+
+  function renderFocusEditor() {
+    const doc = activeFocusForgeDoc();
+    const layout = ensureDocLayout(doc);
+    if (!state.activeFocusPaneId || !layout.panes.some((p) => p.id === state.activeFocusPaneId)) {
+      state.activeFocusPaneId = layout.panes[0].id;
+    }
+    const activePane = layout.panes.find((p) => p.id === state.activeFocusPaneId) || layout.panes[0];
+
     const tagsInp = $("#fe-tags");
     if (tagsInp && document.activeElement !== tagsInp) {
       tagsInp.value = (doc.tags || []).map((t) => `#${String(t).replace(/^#/, "")}`).join(", ");
@@ -15024,24 +15692,18 @@
       visBtn.classList.toggle("is-public", isPub);
     }
 
-    const snippets = (doc.bricks || [])
-      .map((b, idx) => ({ b, idx }))
-      .filter(({ b }) => b && b.type !== "text");
-    const hasContent = Boolean((doc.title || "").trim() || (tb.text || "").trim() || snippets.length);
-
+    const hasContent = layout.panes.some((p) => (p.text || "").trim() || p.blobCid || p.imageUrl) || layout.panes.length > 1 || layout.cols > 1 || layout.rows > 1;
     const statusEl = $("#fe-status");
     if (statusEl) {
-      statusEl.textContent = snippets.length
-        ? `Entwurf · ${snippets.length} Schnipsel`
-        : hasContent
-        ? "Entwurf gespeichert"
-        : "Leeres Blatt";
+      statusEl.textContent = `${layout.cols}×${layout.rows} · ${layout.panes.length} ${layout.panes.length === 1 ? "Zelle" : "Zellen"}`;
     }
     $("#btn-fe-new")?.classList.toggle("hidden", !hasContent);
     $("#fe-style-strip")?.classList.toggle("hidden", !state.focusStyleOpen);
     $("#btn-fe-style")?.classList.toggle("is-active", state.focusStyleOpen);
     $("#fe-card-picker")?.classList.toggle("hidden", !state.focusPickerOpen);
     if (state.focusPickerOpen) renderFocusPickerList();
+    $("#btn-fe-rem-col")?.classList.toggle("hidden", layout.cols <= 1);
+    $("#btn-fe-rem-row")?.classList.toggle("hidden", layout.rows <= 1);
 
     const spSel = $("#fe-target-space");
     if (spSel) {
@@ -15054,62 +15716,144 @@
         .join("");
     }
 
-    const snLbl = $("#fe-snippets-label");
-    if (snLbl) snLbl.textContent = `Eingebettete Schnipsel (${snippets.length})`;
-    const snList = $("#fe-snippets-list");
-    if (snList) {
-      if (!snippets.length) {
-        snList.innerHTML = `<div class="muted sm" style="font-size:12px;opacity:0.7;">Noch keine Schnipsel — markiere eine Stelle in einem echten Artikel oder wähle oben „+ Karte vom Brett einbetten“.</div>`;
-      } else {
-        snList.innerHTML = snippets
-          .map(({ b, idx }) => {
-            if (b.type === "audio") {
-              const sigTxt = b.audioSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ audio: b.audioSignals }) : "";
-              return `
-              <div class="fe-snippet-card" style="--sn-col:#368470">
-                <div class="fe-snippet-top">
-                  <span class="mono">Audio · ${esc(shortLabel(b.label || "Aufnahme", 36))}${b.durationSec ? ` (${ENG.fmtTime(b.durationSec)})` : ""}</span>
-                  <button type="button" class="cf-link danger-txt" data-fe-del-brick="${idx}" title="Audio entfernen">×</button>
-                </div>
-                ${sigTxt ? `<div class="mono sm muted" style="font-size:10.5px;">Analyse: ${esc(sigTxt)}</div>` : ""}
-              </div>`;
-            }
-            if (b.type === "image" || b.type === "linked-photo") {
-              const imgUrl = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
-              const visTxt = b.visualSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ visual: b.visualSignals }) : "";
-              return `
-              <div class="fe-snippet-card" style="--sn-col:${esc((b.visualSignals && b.visualSignals.hex) || "#3d6b7d")}">
-                <div class="fe-snippet-top">
-                  <span class="mono">Bild · ${esc(shortLabel(b.caption || "Foto", 34))}</span>
-                  <button type="button" class="cf-link danger-txt" data-fe-del-brick="${idx}" title="Bild entfernen">×</button>
-                </div>
-                <div style="display:flex;align-items:center;gap:10px;margin-top:4px;">
-                  ${imgUrl ? `<img src="${esc(imgUrl)}" alt="" style="width:48px;height:36px;object-fit:cover;border-radius:6px;flex-shrink:0;" />` : ""}
-                  ${visTxt ? `<span class="mono sm muted" style="font-size:10.5px;">Optik: ${esc(visTxt)}</span>` : ""}
-                </div>
-              </div>`;
-            }
-            return `
-            <div class="fe-snippet-card" style="--sn-col:${esc(b.originColor || "#368470")}">
-              <div class="fe-snippet-top">
-                <span class="mono">${esc(shortLabel(b.originAuthor || "Quelle", 24))}${b.originTitle ? ` · ${esc(shortLabel(b.originTitle, 34))}` : ""}</span>
-                <div style="display:flex;gap:6px;align-items:center;">
-                  ${b.originBaseId ? `<button type="button" class="cf-link" data-fe-jump-src="${esc(b.originBaseId)}" data-fe-jump-passage="${esc(b.originPassage || "")}">Quelle</button>` : ""}
-                  <button type="button" class="cf-link danger-txt" data-fe-del-brick="${idx}" title="Schnipsel entfernen">×</button>
-                </div>
-              </div>
-              <div class="fe-snippet-quote">„${esc(b.text || b.linkLabel || b.originTitle || "")}“</div>
-            </div>`;
-          })
-          .join("");
+    applyFocusPaperStyle(doc);
+    renderFocusPaneDock(doc, layout, activePane);
+
+    const stage = $("#fe-stage");
+    if (!stage) return;
+    const cols = layout.cols;
+    const rows = layout.rows;
+    const gapPx = Number(layout.gap ?? 6);
+    const halfGap = gapPx / 2;
+
+    // 1. Empty 1x1 architectural grid slots underneath uncovered squares
+    let slotsHtml = "";
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const probe = { id: "__slot__", x: c, y: r, w: 1, h: 1 };
+        if (layout.panes.some((p) => panesOverlap(p, probe))) continue;
+        const lPct = (c / cols) * 100;
+        const tPct = (r / rows) * 100;
+        const wPct = (1 / cols) * 100;
+        const hPct = (1 / rows) * 100;
+        const pad = Math.max(3, halfGap);
+        slotsHtml += `<button type="button" class="fe-grid-slot" data-fe-add-slot="${c}:${r}" style="left:calc(${lPct.toFixed(4)}% + ${pad}px);top:calc(${tPct.toFixed(4)}% + ${pad}px);width:calc(${wPct.toFixed(4)}% - ${pad * 2}px);height:calc(${hPct.toFixed(4)}% - ${pad * 2}px);" title="Neue Kachel in Zeile ${r + 1}, Spalte ${c + 1} anlegen">
+          <span class="fe-grid-slot-plus">+</span>
+          <span class="fe-grid-slot-coord">Z${r + 1} · S${c + 1}</span>
+        </button>`;
       }
     }
 
-    applyFocusPaperStyle(doc);
+    // 2. Positioned panes + free-edge stretch handles on the selected pane
+    const panesHtml = layout.panes
+      .map((p) => {
+        const isSel = p.id === activePane.id;
+        const lPct = (p.x / cols) * 100;
+        const tPct = (p.y / rows) * 100;
+        const wPct = (p.w / cols) * 100;
+        const hPct = (p.h / rows) * 100;
+        const posStyle = gapPx > 0
+          ? `left:calc(${lPct.toFixed(4)}% + ${halfGap}px);top:calc(${tPct.toFixed(4)}% + ${halfGap}px);width:calc(${wPct.toFixed(4)}% - ${gapPx}px);height:calc(${hPct.toFixed(4)}% - ${gapPx}px);`
+          : `left:${lPct.toFixed(4)}%;top:${tPct.toFixed(4)}%;width:${wPct.toFixed(4)}%;height:${hPct.toFixed(4)}%;`;
+        const colStyle = `${p.bg ? `--pane-bg:${esc(p.bg)};` : ""}${p.ink ? `--pane-ink:${esc(p.ink)};` : ""}`;
+
+        let bodyHtml = "";
+        if (p.kind === "image") {
+          const url = p.imageUrl || (p.blobCid ? state.blobUrls[p.blobCid] : null);
+          const visSummary = p.visualSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ visual: p.visualSignals }) : "";
+          bodyHtml = url
+            ? `<div class="fe-pane-img-wrap">
+                 <img src="${esc(url)}" alt="${esc(p.text || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />
+                 <button type="button" class="fe-pane-img-chip" data-fe-pick-img="${esc(p.id)}" title="${esc(visSummary || "Bild tauschen")}">${visSummary ? esc(shortLabel(visSummary, 22)) : "Tauschen"}</button>
+               </div>`
+            : `<button type="button" class="fe-pane-media-empty" data-fe-pick-img="${esc(p.id)}">
+                 <span style="font-size:20px;line-height:1;">+</span>
+                 <span>Bild wählen oder reinziehen</span>
+               </button>`;
+        } else if (p.kind === "audio") {
+          const hasAud = Boolean(p.blobCid || p.audioLabel);
+          const playKey = `fe::${doc.id}::${p.id}`;
+          const playing = ENG.isAudioPlaying(playKey);
+          const peaks = p.peaks || ENG.syntheticPeaks(doc.id + p.id, 30);
+          const sigSummary = p.audioSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ audio: p.audioSignals }) : "";
+          bodyHtml = hasAud
+            ? `<div class="fe-pane-audio-box">
+                 <div class="t-wave-strip">
+                   <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-fe-play-pane="${esc(p.id)}">${playing ? "Stop" : "Play"}</button>
+                   <div class="wf-bars">${ENG.renderWaveformBars(peaks, p.durationSec || 30, 0, p.durationSec || 30)}</div>
+                   <span class="wf-slice-lbl">${ENG.fmtTime(p.durationSec || 30)}</span>
+                 </div>
+                 <div class="fe-pane-audio-meta">${esc(p.audioLabel || "Audio")}${sigSummary ? ` · ${esc(sigSummary)}` : ""}</div>
+               </div>`
+            : `<button type="button" class="fe-pane-media-empty" data-fe-pick-audio="${esc(p.id)}">
+                 <span style="font-size:20px;line-height:1;">♪</span>
+                 <span>Audio laden oder reinziehen</span>
+               </button>`;
+        } else if (p.kind === "quote") {
+          bodyHtml = `<div class="fe-pane-quote-bar">
+            <textarea class="fe-pane-ta" data-fe-pane-ta="${esc(p.id)}" placeholder="Zitat schreiben oder über „+ Karte“ einbetten…">${esc(p.text || "")}</textarea>
+            ${p.originAuthor ? `<div class="fe-pane-quote-meta">— ${esc(p.originAuthor)}</div>` : ""}
+          </div>`;
+        } else {
+          const ph =
+            p.kind === "heading"
+              ? "Überschrift…"
+              : p.kind === "caption"
+              ? "Bildunterschrift / Notiz…"
+              : "Schreib los — oder zieh ein Bild / Audio direkt in dieses Feld…";
+          bodyHtml = `<textarea class="fe-pane-ta" data-fe-pane-ta="${esc(p.id)}" placeholder="${esc(ph)}">${esc(p.text || "")}</textarea>`;
+        }
+
+        // Free-edge span handles on the selected pane (for stretching across empty columns/rows or trimming back!)
+        let edgeHandlesHtml = "";
+        if (isSel && (cols > 1 || rows > 1)) {
+          const fb = paneFreeBounds(layout, p);
+          if (fb.maxRight > p.x + p.w + FE_EPS || (p.w > 0.26 && fb.maxRight >= p.x + p.w - FE_EPS && !layout.panes.some((o) => o.id !== p.id && Math.abs(o.x - (p.x + p.w)) < FE_EPS && o.y < p.y + p.h - FE_EPS && o.y + o.h > p.y + FE_EPS))) {
+            edgeHandlesHtml += `<div class="fe-edge-handle side-right" data-fe-edge="${esc(p.id)}:right" title="Ziehen zum Ausdehnen nach rechts (Doppelklick = voll)"></div>`;
+          }
+          if (fb.maxBottom > p.y + p.h + FE_EPS || (p.h > 0.26 && fb.maxBottom >= p.y + p.h - FE_EPS && !layout.panes.some((o) => o.id !== p.id && Math.abs(o.y - (p.y + p.h)) < FE_EPS && o.x < p.x + p.w - FE_EPS && o.x + o.w > p.x + FE_EPS))) {
+            edgeHandlesHtml += `<div class="fe-edge-handle side-bottom" data-fe-edge="${esc(p.id)}:bottom" title="Ziehen zum Ausdehnen nach unten (Doppelklick = voll)"></div>`;
+          }
+          if (fb.minLeft < p.x - FE_EPS) {
+            edgeHandlesHtml += `<div class="fe-edge-handle side-left" data-fe-edge="${esc(p.id)}:left" title="Nach links ausdehnen"></div>`;
+          }
+          if (fb.minTop < p.y - FE_EPS) {
+            edgeHandlesHtml += `<div class="fe-edge-handle side-top" data-fe-edge="${esc(p.id)}:top" title="Nach oben ausdehnen"></div>`;
+          }
+        }
+
+        return `<div class="fe-pane kind-${esc(p.kind || "text")} align-${esc(p.align || "left")} valign-${esc(p.valign || "top")}${isSel ? " is-selected" : ""}${gapPx === 0 ? " is-gapless" : ""}" data-fe-pane="${esc(p.id)}" style="${posStyle}${colStyle}">
+          <div class="fe-pane-inner">${bodyHtml}</div>
+          ${edgeHandlesHtml}
+        </div>`;
+      })
+      .join("");
+
+    // 3. Shared interior tiling seam handles (stepped denominators 1/8 .. 7/8!)
+    const seams = computeLayoutSeams(layout);
+    state._feSeams = seams;
+    const seamsHtml = seams
+      .map((sm, idx) => {
+        if (sm.axis === "v") {
+          const lPct = (sm.pos / cols) * 100;
+          const tPct = (sm.spanStart / rows) * 100;
+          const hPct = ((sm.spanEnd - sm.spanStart) / rows) * 100;
+          return `<div class="fe-seam-handle is-v" data-fe-seam="${idx}" style="left:${lPct.toFixed(4)}%;top:${tPct.toFixed(4)}%;height:${hPct.toFixed(4)}%;" title="Ziehen — rastet sauber auf 1/2, 1/3, 1/4 … 1/8 ein"></div>`;
+        }
+        const tPct = (sm.pos / rows) * 100;
+        const lPct = (sm.spanStart / cols) * 100;
+        const wPct = ((sm.spanEnd - sm.spanStart) / cols) * 100;
+        return `<div class="fe-seam-handle is-h" data-fe-seam="${idx}" style="top:${tPct.toFixed(4)}%;left:${lPct.toFixed(4)}%;width:${wPct.toFixed(4)}%;" title="Ziehen — rastet sauber auf 1/2, 1/3, 1/4 … 1/8 ein"></div>`;
+      })
+      .join("");
+
+    stage.innerHTML = slotsHtml + panesHtml + seamsHtml;
   }
 
   function openFocusEditor(focusTitle = false, opts = {}) {
-    ensureWorkingForgeDraft();
+    state.focusEditingExisting = !!opts.editExisting;
+    const doc = activeFocusForgeDoc();
+    const layout = ensureDocLayout(doc);
     closeAllSideDrawers();
     if (state.modal) closeCardModal();
     if (!opts.keepUnfolded) state.unfoldedCard = null;
@@ -15117,31 +15861,32 @@
     state.focusEditorOpen = true;
     state.focusPickerOpen = false;
     state.focusTargetSpaceId = activeSpace().id;
+    state.activeFocusPaneId = (layout.panes[0] && layout.panes[0].id) || null;
     $("#focus-editor-overlay")?.classList.remove("hidden");
     renderFocusEditor();
-    setTimeout(() => {
-      if (focusTitle) {
-        const bodyEl = $("#fe-body");
-        const titleEl = $("#fe-title");
-        if (titleEl && !titleEl.value.trim()) titleEl.focus();
-        else if (bodyEl) bodyEl.focus();
-      }
-    }, 30);
+    hydrateBlobsForBlocks(layout.panes).then((ch) => {
+      if (ch && state.focusEditorOpen) renderFocusEditor();
+    });
+    if (focusTitle) {
+      setTimeout(() => {
+        const ta = $("#fe-stage .fe-pane.is-selected .fe-pane-ta");
+        if (ta) ta.focus();
+      }, 30);
+    }
   }
 
   function closeFocusEditor() {
     if (!state.focusEditorOpen) return;
     state.focusEditorOpen = false;
+    state.focusEditingExisting = false;
     state.focusPickerOpen = false;
+    ENG.stopAudio(true);
     $("#focus-editor-overlay")?.classList.add("hidden");
     renderGrid();
   }
 
   function syncFocusFieldsToDoc() {
-    const doc = ensureWorkingForgeDraft();
-    const tb = ensureFocusPrimaryTextBrick(doc);
-    if ($("#fe-title")) doc.title = $("#fe-title").value.trim();
-    if ($("#fe-body")) tb.text = $("#fe-body").value;
+    const doc = activeFocusForgeDoc();
     if ($("#fe-tags")) {
       const rawTags = $("#fe-tags").value
         .split(/[,;\s]+/)
@@ -15166,26 +15911,21 @@
         doc.outgoingLinks = [];
       }
     }
-    const firstProse = String(tb.text || "").trim().split(/\n+/)[0] || "";
-    const firstQuote = ((doc.bricks || []).find((b) => b && b.type === "quote") || {}).text || "";
-    doc.subtitle = (firstProse || (firstQuote ? `„${firstQuote}“` : "") || doc.title || "Eigene Karte").slice(0, 220);
-    persistActiveForgeDoc();
-    return doc;
+    return syncLayoutToDocSummary(doc);
   }
 
   async function publishFocusEditorCard() {
     const doc = syncFocusFieldsToDoc();
-    const tb = ensureFocusPrimaryTextBrick(doc);
-    const hasQuote = (doc.bricks || []).some((b) => b && b.type !== "text");
-    if (!doc.title && !String(tb.text || "").trim() && !hasQuote) {
-      toast("Schreib erst einen Gedanken oder bette einen Schnipsel ein");
-      $("#fe-body")?.focus();
+    const layout = ensureDocLayout(doc);
+    const hasAnyContent = layout.panes.some((p) => (p.text || "").trim() || p.blobCid || p.imageUrl);
+    if (!hasAnyContent) {
+      toast("Füll erst mindestens eine Kachel mit Text, Bild oder Audio");
+      $("#fe-stage .fe-pane.is-selected .fe-pane-ta")?.focus();
       return;
     }
     if (!doc.title) {
-      const autoTitle = String(tb.text || "").trim().split(/[\n.!?]/)[0].trim();
-      const qBrick = (doc.bricks || []).find((b) => b && b.originTitle);
-      doc.title = shortLabel(autoTitle || (qBrick ? `Notiz zu ${qBrick.originTitle}` : "Notiz"), 72);
+      const qP = layout.panes.find((p) => p.originTitle);
+      doc.title = shortLabel(qP ? `Notiz zu ${qP.originTitle}` : "Komposition", 72);
     }
     const targetSpId = state.focusTargetSpaceId || activeSpace().id;
     const targetSp = state.spaces.find((s) => s.id === targetSpId) || activeSpace();
@@ -15196,13 +15936,59 @@
     closeFocusEditor();
     await publishForgeDocToGrid(false);
     const publishedId = doc.publishedCardId;
-    if (publishedId && (targetSp.collectionOnly || targetSp.id !== activeSpace().id)) {
+    if (publishedId) {
       targetSp.curatedCardIds = Array.from(new Set([publishedId, ...(targetSp.curatedCardIds || [])]));
       persistSpacesLocal();
       renderGrid();
+      const landed = state.currentTiles.find((t) => t.baseId === publishedId);
+      if (landed) {
+        state.cam.x = state.target.x = landed.wx;
+        state.cam.y = state.target.y = landed.wy;
+        updateHudNow();
+      }
     }
   }
 
+  async function attachFileToFocusPane(paneId, file) {
+    if (!file) return;
+    const doc = activeFocusForgeDoc();
+    const layout = ensureDocLayout(doc);
+    const pane = layout.panes.find((p) => p.id === paneId) || layout.panes[0];
+    if (!pane) return;
+    const isAudio = String(file.type || "").startsWith("audio/") || /\.(mp3|wav|ogg|flac|m4a|opus)$/i.test(file.name || "");
+    const cid = makeCid(file.name + file.size + Date.now());
+    if (isAudio) {
+      toast(`Analysiere Audio „${shortLabel(file.name, 26)}“…`);
+      const meta = await ENG.decodeAudioFileMeta(file);
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      pane.kind = "audio";
+      pane.blobCid = cid;
+      pane.audioLabel = file.name.replace(/\.[^.]+$/, "");
+      pane.durationSec = meta.durationSec;
+      pane.peaks = meta.peaks;
+      pane.audioSignals = meta.audioSignals || null;
+      syncLayoutToDocSummary(doc);
+      renderFocusEditor();
+      const s = meta.audioSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ audio: meta.audioSignals }) : "";
+      toast(`Audio in Kachel geladen${s ? ` (${s})` : ""}`);
+    } else {
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      const vis = ENG.analyzeImageVisual ? await ENG.analyzeImageVisual(url) : null;
+      pane.kind = "image";
+      pane.blobCid = cid;
+      pane.imageUrl = null;
+      pane.text = pane.text || file.name.replace(/\.[^.]+$/, "");
+      pane.visualSignals = vis || null;
+      syncLayoutToDocSummary(doc);
+      renderFocusEditor();
+      const s = vis && ENG.formatSignalSummary ? ENG.formatSignalSummary({ visual: vis }) : "";
+      toast(`Bild in Kachel geladen${s ? ` (${s})` : ""}`);
+    }
+  }
+
+  // ---- Focus Mode Event Bindings ----
   $("#btn-fe-close")?.addEventListener("click", closeFocusEditor);
   $("#btn-fe-publish")?.addEventListener("click", publishFocusEditorCard);
   $("#btn-fe-style")?.addEventListener("click", () => {
@@ -15219,64 +16005,34 @@
     renderFocusEditor();
     if (state.focusLinkOpen) $("#fe-link-url")?.focus();
   });
+  $("#btn-fe-add-col")?.addEventListener("click", () => { adjustFocusGridSize(activeFocusForgeDoc(), 1, 0); renderFocusEditor(); });
+  $("#btn-fe-rem-col")?.addEventListener("click", () => { adjustFocusGridSize(activeFocusForgeDoc(), -1, 0); renderFocusEditor(); });
+  $("#btn-fe-add-row")?.addEventListener("click", () => { adjustFocusGridSize(activeFocusForgeDoc(), 0, 1); renderFocusEditor(); });
+  $("#btn-fe-rem-row")?.addEventListener("click", () => { adjustFocusGridSize(activeFocusForgeDoc(), 0, -1); renderFocusEditor(); });
   $("#fe-link-url")?.addEventListener("input", () => syncFocusFieldsToDoc());
+  $("#fe-tags")?.addEventListener("input", () => syncFocusFieldsToDoc());
   $("#btn-fe-vis")?.addEventListener("click", () => {
-    const doc = ensureWorkingForgeDraft();
+    const doc = activeFocusForgeDoc();
     doc.visibility = doc.visibility === "public" ? "local" : "public";
     persistActiveForgeDoc();
     renderFocusEditor();
-  });
-  $("#fe-add-audio-inp")?.addEventListener("change", async (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (!file) return;
-    e.target.value = "";
-    const doc = syncFocusFieldsToDoc();
-    toast(`Analysiere Audio „${shortLabel(file.name, 26)}“…`);
-    const meta = await ENG.decodeAudioFileMeta(file);
-    const cid = makeCid(file.name + file.size + Date.now());
-    const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
-    state.blobUrls[cid] = url;
-    doc.bricks.push({
-      type: "audio",
-      blobCid: cid,
-      label: file.name.replace(/\.[^.]+$/, ""),
-      durationSec: meta.durationSec,
-      peaks: meta.peaks,
-      startSec: 0,
-      endSec: meta.durationSec,
-      audioSignals: meta.audioSignals || null,
-    });
-    if (!doc.title) doc.title = file.name.replace(/\.[^.]+$/, "");
-    persistActiveForgeDoc();
-    renderFocusEditor();
-    const s = meta.audioSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ audio: meta.audioSignals }) : "";
-    toast(`Audio angehängt${s ? ` (${s})` : ""}`);
-  });
-  $("#fe-add-image-inp")?.addEventListener("change", async (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (!file) return;
-    e.target.value = "";
-    const doc = syncFocusFieldsToDoc();
-    const cid = makeCid(file.name + file.size + Date.now());
-    const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
-    state.blobUrls[cid] = url;
-    const vis = ENG.analyzeImageVisual ? await ENG.analyzeImageVisual(url) : null;
-    doc.bricks.push({
-      type: "image",
-      blobCid: cid,
-      caption: file.name.replace(/\.[^.]+$/, ""),
-      visualSignals: vis || null,
-    });
-    persistActiveForgeDoc();
-    renderFocusEditor();
-    const s = vis && ENG.formatSignalSummary ? ENG.formatSignalSummary({ visual: vis }) : "";
-    toast(`Bild angehängt${s ? ` (${s})` : ""}`);
   });
   $("#fe-picker-inp")?.addEventListener("input", renderFocusPickerList);
   $("#fe-target-space")?.addEventListener("change", (e) => {
     state.focusTargetSpaceId = e.target.value;
   });
+  $("#fe-pane-img-inp")?.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (file) await attachFileToFocusPane(state._fePendingMediaPaneId || state.activeFocusPaneId, file);
+  });
+  $("#fe-pane-audio-inp")?.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (file) await attachFileToFocusPane(state._fePendingMediaPaneId || state.activeFocusPaneId, file);
+  });
   $("#btn-fe-new")?.addEventListener("click", () => {
+    state.focusEditingExisting = false;
     const sp = activeSpace();
     const fresh = normalizeForgeDoc({
       id: `forge-${Date.now().toString(36)}`,
@@ -15288,24 +16044,222 @@
       seeding: true,
       seedCount: 1,
       bricks: [{ type: "text", heading: "", text: "" }],
+      layout: {
+        cols: 1,
+        rows: 1,
+        tileAspect: "1:1",
+        gap: 6,
+        panes: [{ id: "p1", x: 0, y: 0, w: 1, h: 1, kind: "text", text: "", align: "left", valign: "top", fit: "cover", bg: "", ink: "" }],
+      },
       citations: [],
       updatedAt: Date.now(),
     });
     state.forgeDocs.unshift(fresh);
     state.activeForgeId = fresh.id;
+    state.activeFocusPaneId = "p1";
     ENG.saveForgeDoc(fresh);
     renderFocusEditor();
-    $("#fe-title")?.focus();
-    toast("Frisches leeres Blatt angelegt");
+    $("#fe-stage .fe-pane-ta")?.focus();
+    toast("Frisches 1×1-Blatt angelegt");
   });
-  ["#fe-title", "#fe-body", "#fe-tags"].forEach((sel) => {
-    $(sel)?.addEventListener("input", () => {
-      syncFocusFieldsToDoc();
-      const statusEl = $("#fe-status");
-      if (statusEl) statusEl.textContent = "Entwurf gespeichert";
-      $("#btn-fe-new")?.classList.remove("hidden");
-    });
+
+  // Live typing inside any tiled pane (zero re-render, zero cursor jump!)
+  $("#fe-stage")?.addEventListener("input", (e) => {
+    const ta = e.target.closest("[data-fe-pane-ta]");
+    if (!ta) return;
+    const doc = activeFocusForgeDoc();
+    const layout = ensureDocLayout(doc);
+    const pane = layout.panes.find((p) => p.id === ta.dataset.fePaneTa);
+    if (!pane) return;
+    pane.text = ta.value;
+    syncLayoutToDocSummary(doc);
+    $("#btn-fe-new")?.classList.remove("hidden");
   });
+
+  // Drag-and-drop image or audio straight onto any pane!
+  $("#fe-stage")?.addEventListener("dragover", (e) => {
+    const pEl = e.target.closest("[data-fe-pane]");
+    if (!pEl) return;
+    e.preventDefault();
+    $$("#fe-stage .fe-pane.is-drop-over").forEach((el) => { if (el !== pEl) el.classList.remove("is-drop-over"); });
+    pEl.classList.add("is-drop-over");
+  });
+  $("#fe-stage")?.addEventListener("dragleave", (e) => {
+    const pEl = e.target.closest("[data-fe-pane]");
+    if (pEl) pEl.classList.remove("is-drop-over");
+  });
+  $("#fe-stage")?.addEventListener("drop", async (e) => {
+    const pEl = e.target.closest("[data-fe-pane]");
+    if (!pEl) return;
+    e.preventDefault();
+    pEl.classList.remove("is-drop-over");
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) await attachFileToFocusPane(pEl.dataset.fePane, file);
+  });
+
+  // Double-click free-edge handle -> expand cleanly all the way to next pane or canvas edge!
+  $("#fe-stage")?.addEventListener("dblclick", (e) => {
+    const eh = e.target.closest("[data-fe-edge]");
+    if (!eh) return;
+    const [paneId, side] = eh.dataset.feEdge.split(":");
+    const doc = activeFocusForgeDoc();
+    const layout = ensureDocLayout(doc);
+    const pane = layout.panes.find((p) => p.id === paneId);
+    if (!pane) return;
+    const fb = paneFreeBounds(layout, pane);
+    if (side === "right") pane.w = feR6(Math.max(0.125, fb.maxRight - pane.x));
+    else if (side === "bottom") pane.h = feR6(Math.max(0.125, fb.maxBottom - pane.y));
+    else if (side === "left") { const r = pane.x + pane.w; pane.x = fb.minLeft; pane.w = feR6(r - fb.minLeft); }
+    else if (side === "top") { const b = pane.y + pane.h; pane.y = fb.minTop; pane.h = feR6(b - fb.minTop); }
+    syncLayoutToDocSummary(doc);
+    renderFocusEditor();
+  });
+
+  // Pointer-capture drag for BOTH stepped-denominator tiling seams AND free-edge span handles!
+  let feDrag = null;
+  $("#fe-stage")?.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const stage = $("#fe-stage");
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const doc = activeFocusForgeDoc();
+    const layout = ensureDocLayout(doc);
+
+    const seamEl = e.target.closest("[data-fe-seam]");
+    if (seamEl) {
+      e.preventDefault();
+      const sm = (state._feSeams || [])[Number(seamEl.dataset.feSeam)];
+      if (!sm) return;
+      seamEl.classList.add("is-active");
+      feDrag = { mode: "seam", pointerId: e.pointerId, seam: sm, rect, doc, layout, el: seamEl };
+      try { stage.setPointerCapture(e.pointerId); } catch {}
+      return;
+    }
+
+    const edgeEl = e.target.closest("[data-fe-edge]");
+    if (edgeEl) {
+      e.preventDefault();
+      const [paneId, side] = edgeEl.dataset.feEdge.split(":");
+      const pane = layout.panes.find((p) => p.id === paneId);
+      if (!pane) return;
+      const bounds = paneFreeBounds(layout, pane);
+      feDrag = { mode: "edge", pointerId: e.pointerId, pane, side, bounds, rect, doc, layout };
+      try { stage.setPointerCapture(e.pointerId); } catch {}
+    }
+  });
+  $("#fe-stage")?.addEventListener("pointermove", (e) => {
+    if (!feDrag || e.pointerId !== feDrag.pointerId) return;
+    const { rect, layout } = feDrag;
+    const badge = $("#fe-drag-badge");
+    const cols = layout.cols;
+    const rows = layout.rows;
+    const gapPx = Number(layout.gap ?? 6);
+    const halfGap = gapPx / 2;
+
+    const applyPaneStyleDom = (p) => {
+      const el = $(`#fe-stage [data-fe-pane="${CSS.escape(p.id)}"]`);
+      if (!el) return;
+      const lPct = (p.x / cols) * 100;
+      const tPct = (p.y / rows) * 100;
+      const wPct = (p.w / cols) * 100;
+      const hPct = (p.h / rows) * 100;
+      if (gapPx > 0) {
+        el.style.left = `calc(${lPct.toFixed(4)}% + ${halfGap}px)`;
+        el.style.top = `calc(${tPct.toFixed(4)}% + ${halfGap}px)`;
+        el.style.width = `calc(${wPct.toFixed(4)}% - ${gapPx}px)`;
+        el.style.height = `calc(${hPct.toFixed(4)}% - ${gapPx}px)`;
+      } else {
+        el.style.left = `${lPct.toFixed(4)}%`;
+        el.style.top = `${tPct.toFixed(4)}%`;
+        el.style.width = `${wPct.toFixed(4)}%`;
+        el.style.height = `${hPct.toFixed(4)}%`;
+      }
+    };
+
+    if (feDrag.mode === "seam") {
+      const sm = feDrag.seam;
+      const isV = sm.axis === "v";
+      const rawCoord = isV
+        ? ((e.clientX - rect.left) / rect.width) * cols
+        : ((e.clientY - rect.top) / rect.height) * rows;
+      const snapped = snapHarmonicSplit(rawCoord, sm.minBound, sm.maxBound, 0.12);
+      const nextPos = snapped.pos;
+      if (Math.abs(nextPos - sm.pos) > FE_EPS) {
+        for (const id of sm.beforeIds) {
+          const p = layout.panes.find((x) => x.id === id);
+          if (!p) continue;
+          if (isV) p.w = feR6(nextPos - p.x);
+          else p.h = feR6(nextPos - p.y);
+          applyPaneStyleDom(p);
+        }
+        for (const id of sm.afterIds) {
+          const p = layout.panes.find((x) => x.id === id);
+          if (!p) continue;
+          if (isV) { const end = p.x + p.w; p.x = nextPos; p.w = feR6(end - nextPos); }
+          else { const end = p.y + p.h; p.y = nextPos; p.h = feR6(end - nextPos); }
+          applyPaneStyleDom(p);
+        }
+        sm.pos = nextPos;
+        if (feDrag.el) {
+          if (isV) feDrag.el.style.left = `${((nextPos / cols) * 100).toFixed(4)}%`;
+          else feDrag.el.style.top = `${((nextPos / rows) * 100).toFixed(4)}%`;
+        }
+      }
+      if (badge) {
+        badge.textContent = snapped.label || `${formatSquareFrac(nextPos - sm.minBound)} · ${formatSquareFrac(sm.maxBound - nextPos)}`;
+        badge.classList.remove("hidden");
+        const bx = isV ? (nextPos / cols) * rect.width : ((sm.spanStart + sm.spanEnd) / 2 / cols) * rect.width;
+        const by = isV ? ((sm.spanStart + sm.spanEnd) / 2 / rows) * rect.height : (nextPos / rows) * rect.height;
+        badge.style.left = `${Math.round(bx)}px`;
+        badge.style.top = `${Math.round(by)}px`;
+      }
+      return;
+    }
+
+    if (feDrag.mode === "edge") {
+      const { pane, side, bounds } = feDrag;
+      if (side === "right") {
+        const raw = ((e.clientX - rect.left) / rect.width) * cols;
+        const nextR = snapFreeEdgePos(raw, pane.x + 0.125, bounds.maxRight);
+        pane.w = feR6(nextR - pane.x);
+      } else if (side === "bottom") {
+        const raw = ((e.clientY - rect.top) / rect.height) * rows;
+        const nextB = snapFreeEdgePos(raw, pane.y + 0.125, bounds.maxBottom);
+        pane.h = feR6(nextB - pane.y);
+      } else if (side === "left") {
+        const raw = ((e.clientX - rect.left) / rect.width) * cols;
+        const right = pane.x + pane.w;
+        const nextL = snapFreeEdgePos(raw, bounds.minLeft, right - 0.125);
+        pane.x = nextL;
+        pane.w = feR6(right - nextL);
+      } else if (side === "top") {
+        const raw = ((e.clientY - rect.top) / rect.height) * rows;
+        const bot = pane.y + pane.h;
+        const nextT = snapFreeEdgePos(raw, bounds.minTop, bot - 0.125);
+        pane.y = nextT;
+        pane.h = feR6(bot - nextT);
+      }
+      applyPaneStyleDom(pane);
+      if (badge) {
+        badge.textContent = `${formatSquareFrac(pane.w)} × ${formatSquareFrac(pane.h)}`;
+        badge.classList.remove("hidden");
+        badge.style.left = `${Math.round(((pane.x + pane.w / 2) / cols) * rect.width)}px`;
+        badge.style.top = `${Math.round(((pane.y + pane.h / 2) / rows) * rect.height)}px`;
+      }
+    }
+  });
+  const endFeDrag = (e) => {
+    if (!feDrag || e.pointerId !== feDrag.pointerId) return;
+    const finished = feDrag;
+    feDrag = null;
+    try { $("#fe-stage")?.releasePointerCapture(e.pointerId); } catch {}
+    $("#fe-drag-badge")?.classList.add("hidden");
+    syncLayoutToDocSummary(finished.doc);
+    renderFocusEditor();
+  };
+  $("#fe-stage")?.addEventListener("pointerup", endFeDrag);
+  $("#fe-stage")?.addEventListener("pointercancel", endFeDrag);
+
   $("#focus-editor-overlay")?.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
@@ -15315,7 +16269,7 @@
   $("#focus-editor-overlay")?.addEventListener("click", (e) => {
     const sw = e.target.closest("[data-fe-paper]");
     if (sw) {
-      const doc = ensureWorkingForgeDraft();
+      const doc = activeFocusForgeDoc();
       doc.style = { ...normalizeCardStyle(doc.style), bg: sw.dataset.fePaper, ink: sw.dataset.feInk };
       persistActiveForgeDoc();
       applyFocusPaperStyle(doc);
@@ -15323,46 +16277,178 @@
     }
     const fBtn = e.target.closest("[data-fe-font]");
     if (fBtn) {
-      const doc = ensureWorkingForgeDraft();
+      const doc = activeFocusForgeDoc();
       doc.style = { ...normalizeCardStyle(doc.style), font: fBtn.dataset.feFont };
       persistActiveForgeDoc();
       applyFocusPaperStyle(doc);
+      return;
+    }
+    const aspBtn = e.target.closest("[data-fe-aspect]");
+    if (aspBtn) {
+      const doc = activeFocusForgeDoc();
+      const layout = ensureDocLayout(doc);
+      layout.tileAspect = aspBtn.dataset.feAspect;
+      persistActiveForgeDoc();
+      renderFocusEditor();
+      return;
+    }
+    const gapBtn = e.target.closest("[data-fe-gap]");
+    if (gapBtn) {
+      const doc = activeFocusForgeDoc();
+      const layout = ensureDocLayout(doc);
+      layout.gap = Number(gapBtn.dataset.feGap);
+      persistActiveForgeDoc();
+      renderFocusEditor();
+      return;
+    }
+    const kindBtn = e.target.closest("[data-fe-pane-kind]");
+    if (kindBtn) {
+      const doc = activeFocusForgeDoc();
+      const layout = ensureDocLayout(doc);
+      const pane = layout.panes.find((p) => p.id === state.activeFocusPaneId);
+      if (pane) {
+        pane.kind = kindBtn.dataset.fePaneKind;
+        if (pane.kind === "heading") pane.valign = "center";
+        if (pane.kind === "caption") pane.valign = "bottom";
+        syncLayoutToDocSummary(doc);
+        renderFocusEditor();
+        if (pane.kind === "image" && !pane.blobCid && !pane.imageUrl) {
+          state._fePendingMediaPaneId = pane.id;
+        } else if (pane.kind === "audio" && !pane.blobCid) {
+          state._fePendingMediaPaneId = pane.id;
+        } else {
+          $(`#fe-stage [data-fe-pane-ta="${CSS.escape(pane.id)}"]`)?.focus();
+        }
+      }
+      return;
+    }
+    const splitBtn = e.target.closest("[data-fe-split]");
+    if (splitBtn) {
+      const doc = activeFocusForgeDoc();
+      splitOrClonePane(doc, state.activeFocusPaneId, splitBtn.dataset.feSplit, false);
+      renderFocusEditor();
+      return;
+    }
+    const cloneBtn = e.target.closest("[data-fe-clone]");
+    if (cloneBtn) {
+      const doc = activeFocusForgeDoc();
+      splitOrClonePane(doc, state.activeFocusPaneId, cloneBtn.dataset.feClone, true);
+      renderFocusEditor();
+      return;
+    }
+    const delPaneBtn = e.target.closest("[data-fe-del-pane]");
+    if (delPaneBtn) {
+      const doc = activeFocusForgeDoc();
+      deleteFocusPane(doc, delPaneBtn.dataset.feDelPane);
+      renderFocusEditor();
+      return;
+    }
+    const alignBtn = e.target.closest("[data-fe-align]");
+    if (alignBtn) {
+      const doc = activeFocusForgeDoc();
+      const pane = ensureDocLayout(doc).panes.find((p) => p.id === state.activeFocusPaneId);
+      if (pane) { pane.align = alignBtn.dataset.feAlign; persistActiveForgeDoc(); renderFocusEditor(); }
+      return;
+    }
+    const valignBtn = e.target.closest("[data-fe-valign]");
+    if (valignBtn) {
+      const doc = activeFocusForgeDoc();
+      const pane = ensureDocLayout(doc).panes.find((p) => p.id === state.activeFocusPaneId);
+      if (pane) { pane.valign = valignBtn.dataset.feValign; persistActiveForgeDoc(); renderFocusEditor(); }
+      return;
+    }
+    const tintBtn = e.target.closest("[data-fe-pane-tint]");
+    if (tintBtn) {
+      const doc = activeFocusForgeDoc();
+      const pane = ensureDocLayout(doc).panes.find((p) => p.id === state.activeFocusPaneId);
+      if (pane) { pane.bg = tintBtn.dataset.fePaneTint || ""; pane.ink = tintBtn.dataset.fePaneTink || ""; persistActiveForgeDoc(); renderFocusEditor(); }
+      return;
+    }
+    const fitBtn = e.target.closest("[data-fe-toggle-fit]");
+    if (fitBtn) {
+      const doc = activeFocusForgeDoc();
+      const pane = ensureDocLayout(doc).panes.find((p) => p.id === fitBtn.dataset.feToggleFit);
+      if (pane) { pane.fit = pane.fit === "contain" ? "cover" : "contain"; persistActiveForgeDoc(); renderFocusEditor(); }
+      return;
+    }
+    const pickImg = e.target.closest("[data-fe-pick-img]");
+    if (pickImg) {
+      state._fePendingMediaPaneId = pickImg.dataset.fePickImg;
+      $("#fe-pane-img-inp")?.click();
+      return;
+    }
+    const pickAud = e.target.closest("[data-fe-pick-audio]");
+    if (pickAud) {
+      state._fePendingMediaPaneId = pickAud.dataset.fePickAudio;
+      $("#fe-pane-audio-inp")?.click();
+      return;
+    }
+    const playPane = e.target.closest("[data-fe-play-pane]");
+    if (playPane) {
+      const doc = activeFocusForgeDoc();
+      const pane = ensureDocLayout(doc).panes.find((p) => p.id === playPane.dataset.fePlayPane);
+      if (pane) {
+        const key = `fe::${doc.id}::${pane.id}`;
+        if (ENG.isAudioPlaying(key)) ENG.stopAudio(true);
+        else ENG.playAudioSlice({ key, audioUrl: pane.blobCid ? state.blobUrls[pane.blobCid] : null, startSec: 0, endSec: pane.durationSec || 30, synthPreset: "tape" }, () => renderFocusEditor());
+        renderFocusEditor();
+      }
+      return;
+    }
+    const slotBtn = e.target.closest("[data-fe-add-slot]");
+    if (slotBtn) {
+      const [c, r] = slotBtn.dataset.feAddSlot.split(":").map(Number);
+      const doc = activeFocusForgeDoc();
+      const created = addPaneAtEmptySlot(doc, c, r);
+      if (created) {
+        renderFocusEditor();
+        $(`#fe-stage [data-fe-pane-ta="${CSS.escape(created.id)}"]`)?.focus();
+      }
       return;
     }
     const embBtn = e.target.closest("[data-fe-embed-card]");
     if (embBtn) {
       const card = DATA.cards.find((c) => c.id === embBtn.dataset.feEmbedCard);
       if (card) {
+        const doc = activeFocusForgeDoc();
+        const layout = ensureDocLayout(doc);
+        const pane = layout.panes.find((p) => p.id === state.activeFocusPaneId) || layout.panes[0];
+        if (pane) {
+          pane.kind = "quote";
+          pane.text = shortLabel(card.body || card.title, 180);
+          pane.originBaseId = card.id;
+          pane.originAuthor = card.author || card.cluster || "";
+          pane.originTitle = card.title || "";
+        }
         addBacklinkToForgeDoc({ card, passage: shortLabel(card.body || card.title, 180), scope: "post", preferredMode: "quote" });
+        syncLayoutToDocSummary(doc);
         state.focusPickerOpen = false;
         renderFocusEditor();
         toast(`Eingebettet: „${shortLabel(card.title, 28)}“`);
       }
       return;
     }
-    const delBr = e.target.closest("[data-fe-del-brick]");
-    if (delBr) {
-      const doc = ensureWorkingForgeDraft();
-      const idx = Number(delBr.dataset.feDelBrick);
-      const removed = (doc.bricks || []).splice(idx, 1)[0];
-      if (removed && removed.originBaseId && !(doc.bricks || []).some((b) => b.originBaseId === removed.originBaseId)) {
-        doc.citations = (doc.citations || []).filter((c) => c.baseId !== removed.originBaseId);
+    const paneEl = e.target.closest("[data-fe-pane]");
+    if (paneEl) {
+      const pid = paneEl.dataset.fePane;
+      const changed = pid !== state.activeFocusPaneId;
+      if (changed) {
+        state.activeFocusPaneId = pid;
+        renderFocusEditor();
       }
-      persistActiveForgeDoc();
-      renderFocusEditor();
-      return;
-    }
-    const jmp = e.target.closest("[data-fe-jump-src]");
-    if (jmp) {
-      closeFocusEditor();
-      jumpToLinkedPassage(jmp.dataset.feJumpSrc, jmp.dataset.feJumpPassage || "", "passage");
+      if (!e.target.closest("button") && !e.target.closest("[data-fe-edge]")) {
+        $(`#fe-stage [data-fe-pane-ta="${CSS.escape(pid)}"]`)?.focus();
+      }
     }
   });
   $("#fe-accent")?.addEventListener("input", (e) => {
-    const doc = ensureWorkingForgeDraft();
+    const doc = activeFocusForgeDoc();
     doc.style = { ...normalizeCardStyle(doc.style), accent: e.target.value };
     persistActiveForgeDoc();
     applyFocusPaperStyle(doc);
+  });
+  window.addEventListener("resize", () => {
+    if (state.focusEditorOpen) applyFocusPaperStyle(activeFocusForgeDoc());
   });
 
   // Register Offline-First Service Worker (PWA) & probe local companion server
@@ -15469,6 +16555,7 @@
         state.activeForgeId = state.forgeDocs[0].id;
         for (const d of state.forgeDocs) {
           await hydrateBlobsForBlocks(d.bricks);
+          if (d.layout && Array.isArray(d.layout.panes)) await hydrateBlobsForBlocks(d.layout.panes);
           if (d.style && d.style.bgImageBlobCid) await hydrateBlobCid(d.style.bgImageBlobCid);
           if (d.style && d.style.customFontCid && d.style.customFontFamily) {
             await hydrateCustomFontEntry({ cid: d.style.customFontCid, family: d.style.customFontFamily });
@@ -15487,6 +16574,7 @@
         if (idx >= 0) DATA.cards[idx] = c;
         else DATA.cards.unshift(c);
         await hydrateBlobsForBlocks(c.blocks);
+        if (c.layout && Array.isArray(c.layout.panes)) await hydrateBlobsForBlocks(c.layout.panes);
         if (c.cardStyle && c.cardStyle.bgImageBlobCid) await hydrateBlobCid(c.cardStyle.bgImageBlobCid);
         if (c.cardStyle && c.cardStyle.customFontCid && c.cardStyle.customFontFamily) {
           await hydrateCustomFontEntry({ cid: c.cardStyle.customFontCid, family: c.cardStyle.customFontFamily });
