@@ -11457,9 +11457,6 @@
     document.body.classList.remove("view-vanilla-light", "calm-styles", "noise-dimmed");
     document.body.classList.toggle("mode-light", next === "light");
     $$("#pres-mode-switch [data-pres]").forEach((b) => b.classList.toggle("active", b.dataset.pres === next));
-    if (!silent) {
-      toast(next === "light" ? "Light — Überschriften sanft, Inhalt klar, bewusste Freiräume" : "Vanilla — komplett roh & unstilisiert");
-    }
   }
   $("#pres-mode-switch")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-pres]");
@@ -14257,9 +14254,6 @@
             state.liveBootLoading = false;
             renderSourcesDrawer();
             renderGrid();
-            if (total > 0) {
-              toast(`Live-Netz aktiv: ${total} echte Web-Beiträge geladen`);
-            }
           })();
         } else if (state.localCompanionOnline && !state._rssAutoRefreshedOnBoot && state.rssSubs.length) {
           // Quietly auto-refresh stale subscribed RSS feeds (> 15 min old) on boot!
@@ -17121,11 +17115,7 @@
     }
 
     const idleHoverActions = !isEditing
-      ? `<div class="ip-idle-bar">
-           <button type="button" class="ip-idle-btn" data-ip-move-card="${esc(t.baseId)}" title="Kasten frei verschieben">⋮⋮</button>
-           <button type="button" class="ip-idle-btn" data-ip-enter="${esc(t.baseId)}" title="Direkt auf dem Tisch bearbeiten">Teilen</button>
-           <button type="button" class="ip-idle-btn ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}" title="Am Tisch festpinnen">${pinned ? "Gepinnt" : "Pin"}</button>
-         </div>`
+      ? `<button type="button" class="ip-idle-move" data-ip-move-card="${esc(t.baseId)}" title="Kasten frei verschieben">⋮⋮</button>`
       : "";
 
     const bgVar = st.bg ? `--fe-bg:${esc(st.bg)};` : "";
