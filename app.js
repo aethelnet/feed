@@ -7629,7 +7629,7 @@
       const prevLen = edges.length;
       addEdge(fromTile, toTile, "link");
       if (edges.length > prevLen) {
-        linkLines += `<line class="trail-link-path" x1="${fromTile.wx + 3000}" y1="${fromTile.wy + 3000}" x2="${toTile.wx + 3000}" y2="${toTile.wy + 3000}"></line>`;
+        linkLines += `<line class="trail-link-path" data-edge-a="${esc(fromTile.uid)}" data-edge-b="${esc(toTile.uid)}" x1="${fromTile.wx + 3000}" y1="${fromTile.wy + 3000}" x2="${toTile.wx + 3000}" y2="${toTile.wy + 3000}"></line>`;
       }
     };
     for (const t of state.currentTiles) {
@@ -7648,8 +7648,10 @@
         return { tile: t, wx: t.wx + 3000, wy: t.wy + 3000, ts: rec ? rec.seenAt : 0 };
       })
       .sort((a, b) => a.ts - b.ts);
+    let trailSegs = "";
     for (let i = 0; i + 1 < walked.length; i++) {
       addEdge(walked[i].tile, walked[i + 1].tile, "trail");
+      trailSegs += `<line class="trail-path" data-edge-a="${esc(walked[i].tile.uid)}" data-edge-b="${esc(walked[i + 1].tile.uid)}" x1="${walked[i].wx}" y1="${walked[i].wy}" x2="${walked[i + 1].wx}" y2="${walked[i + 1].wy}"></line>`;
     }
     state.visibleThreadEdges = edges;
 
@@ -7660,9 +7662,8 @@
       svg.innerHTML = depthSpokes + linkLines + singleDot;
       return;
     }
-    const d = walked.map((p, i) => `${i === 0 ? "M" : "L"}${p.wx} ${p.wy}`).join(" ");
     const dots = walked.map((p) => `<circle class="trail-pebble" cx="${p.wx}" cy="${p.wy}" r="4.5"></circle>`).join("");
-    svg.innerHTML = `${depthSpokes}${linkLines}<path class="trail-path" d="${d}"></path>${dots}`;
+    svg.innerHTML = `${depthSpokes}${linkLines}${trailSegs}${dots}`;
   }
 
   // ==================== PER-SPACE RAM-MIXER / FEED COMPOSITES (2.2x CRAFTED VS 1.0x RAW) ====================
@@ -10082,11 +10083,7 @@
         const islandAttrs = isIslandStack
           ? ` data-island-key="${esc(t.islandKey)}" data-island-idx="${t.islandIdx || 0}" data-island-len="${t.islandLen}"`
           : "";
-        const islandPillHtml = isIslandStack
-          ? `<button type="button" class="island-pill${t.islandKind === "duel" ? " is-duel" : ""}" data-island-step="${esc(t.islandKey)}" title="Links/Rechts swipen blättert diese Insel — weiter swipen springt zur Nachbar-Insel${t.islandExtraDepth ? ` · +${t.islandExtraDepth} tiefer beim Reinzoomen` : ""}">
-               <span class="mono">${(t.islandIdx || 0) + 1}/${t.islandLen}</span>${t.islandKind === "duel" ? " · Wahl" : t.islandExtraDepth > 0 ? ` · +${t.islandExtraDepth}` : " ⇄"}
-             </button>`
-          : "";
+        const islandPillHtml = isIslandStack ? renderIslandControlsHtml(t) : "";
         const stackRot = t.isStackCard && t.stackRot ? ` rotate(${t.stackRot.toFixed(1)}deg)` : "";
         const stackScale = t.isStackCard && t.stackScale && t.stackScale !== 1 ? ` scale(${t.stackScale.toFixed(3)})` : "";
         const stackZ = t.isStackCard && Number.isFinite(t.stackZ) ? `z-index:${t.stackZ};` : "";
@@ -10270,13 +10267,43 @@
     return true;
   }
 
-  function stepIslandStack(islandKey, delta = 1, wrapAround = false) {
+  function renderIslandControlsHtml(t) {
+    if (!t || !t.islandKey || Number(t.islandLen || 0) < 2) return "";
+    const idx = Number(t.islandIdx || 0);
+    const len = Number(t.islandLen || 2);
+    const keyEsc = esc(t.islandKey);
+    const dotsHtml = Array.from({ length: len }, (_, i) => {
+      const meta = Array.isArray(t.islandCards) && t.islandCards[i] ? t.islandCards[i] : null;
+      const tip = meta ? `${i + 1}/${len} · ${shortLabel(meta.title || meta.author || "", 36)}` : `Blatt ${i + 1}/${len}`;
+      return `<button type="button" class="island-dot${i === idx ? " is-on" : ""}" data-island-jump="${keyEsc}" data-island-to="${i}" title="${esc(tip)}" aria-label="${esc(tip)}"></button>`;
+    }).join("");
+    return `
+      <button type="button" class="island-pill${t.islandKind === "duel" ? " is-duel" : ""}" data-island-step="${keyEsc}" title="Blättern: Klicken, ‹ ›, Zwei-Finger-Swipe oder Shift+Mausrad${t.islandExtraDepth ? ` · +${t.islandExtraDepth} tiefer beim Reinzoomen` : ""}">
+        <span class="mono">${idx + 1}/${len}</span>${t.islandKind === "duel" ? " · Wahl" : t.islandExtraDepth > 0 ? ` · +${t.islandExtraDepth}` : " ⇄"}
+      </button>
+      <button type="button" class="island-nav-btn is-prev" data-island-nav="${keyEsc}" data-island-dir="-1" title="Vorheriges Blatt in dieser Insel (‹)" aria-label="Vorheriges Blatt">‹</button>
+      <button type="button" class="island-nav-btn is-next" data-island-nav="${keyEsc}" data-island-dir="1" title="Nächstes Blatt in dieser Insel (›)" aria-label="Nächstes Blatt">›</button>
+      <div class="island-dots" role="tablist" aria-label="Blätter in dieser Insel">${dotsHtml}</div>`;
+  }
+
+  function jumpIslandStackTo(islandKey, targetIdx) {
+    if (!islandKey) return false;
+    const tile = state.currentTiles.find((t) => t.islandKey === islandKey && Number(t.islandLen || 0) >= 2);
+    if (!tile) return false;
+    const len = Number(tile.islandLen || 1);
+    const curIdx = Number(tile.islandIdx || 0);
+    const nextIdx = clamp(Number(targetIdx || 0), 0, len - 1);
+    if (nextIdx === curIdx) return false;
+    return stepIslandStack(islandKey, nextIdx > curIdx ? nextIdx - curIdx : nextIdx - curIdx, false, nextIdx);
+  }
+
+  function stepIslandStack(islandKey, delta = 1, wrapAround = false, explicitIdx = null) {
     if (!islandKey) return { wrappedOut: true };
     const tile = state.currentTiles.find((t) => t.islandKey === islandKey && Number(t.islandLen || 0) >= 2);
     if (!tile) return { wrappedOut: true };
     const len = Number(tile.islandLen || 1);
     const curIdx = Number(tile.islandIdx || 0);
-    let nextIdx = curIdx + (delta >= 0 ? 1 : -1);
+    let nextIdx = explicitIdx !== null ? clamp(Number(explicitIdx), 0, len - 1) : curIdx + (delta >= 0 ? 1 : -1);
     if (nextIdx < 0 || nextIdx >= len) {
       if (wrapAround) {
         nextIdx = ((nextIdx % len) + len) % len;
@@ -11234,6 +11261,108 @@
     return next;
   }
 
+  function previewSwipeTarget(dirX, dirY, originX, originY) {
+    if (!state.currentTiles.length) return null;
+    const len = Math.hypot(dirX, dirY);
+    if (len < 0.001) return null;
+    const ux = dirX / len;
+    const uy = dirY / len;
+    const cur = nearestTileToWorld(originX, originY) || state.currentTiles[0];
+    if (!cur) return null;
+    const cx = cur.wx;
+    const cy = cur.wy;
+
+    if (Array.isArray(state.visibleThreadEdges) && state.visibleThreadEdges.length) {
+      let best = null;
+      let bestScore = Infinity;
+      for (const edge of state.visibleThreadEdges) {
+        const target =
+          edge.a && edge.a.uid === cur.uid ? edge.b : edge.b && edge.b.uid === cur.uid ? edge.a : null;
+        if (!target || target.uid === cur.uid) continue;
+        const dx = target.wx - cx;
+        const dy = target.wy - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 24) continue;
+        const along = dx * ux + dy * uy;
+        if (along <= 24) continue;
+        const cosAngle = along / dist;
+        if (cosAngle < 0.50) continue;
+        const tScore = (1 - cosAngle) * 1000 + dist * 0.04 + (edge.kind === "link" ? -28 : 0);
+        if (tScore < bestScore) {
+          bestScore = tScore;
+          best = { cur, target, isThread: true };
+        }
+      }
+      if (best) return best;
+    }
+
+    const cw = cellW();
+    const ch = cellH();
+    let bestGrid = null;
+    let bestSc = Infinity;
+    for (const t of state.currentTiles) {
+      if (t.uid === cur.uid) continue;
+      const dx = t.wx - cx;
+      const dy = t.wy - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 24) continue;
+      const along = dx * ux + dy * uy;
+      if (along <= Math.min(cw, ch) * 0.25) continue;
+      const cosAngle = along / dist;
+      if (cosAngle < 0.52) continue;
+      const perp = Math.abs(dx * uy - dy * ux);
+      const sc = (along + perp * 1.55) * (tilesAreConnected(cur, t) ? 0.72 : 1.0);
+      if (sc < bestSc) {
+        bestSc = sc;
+        bestGrid = { cur, target: t, isThread: false };
+      }
+    }
+    return bestGrid;
+  }
+
+  function clearDragArmPreview() {
+    $$("#trail-svg .is-armed").forEach((el) => el.classList.remove("is-armed"));
+    $$("#grid-tiles .tile.is-swipe-target-armed, #grid-tiles .tile.is-island-pull-armed").forEach((el) =>
+      el.classList.remove("is-swipe-target-armed", "is-island-pull-armed")
+    );
+  }
+
+  function updateDragArmPreview(totalDx, totalDy) {
+    clearDragArmPreview();
+    if (!state.snapEnabled || state.unfoldedCard || state.inlineForgeOpen || state.inPlaceFocusZoom) return;
+    const dist = Math.hypot(totalDx, totalDy);
+    const commitDist = Math.round(tileW() * 0.34);
+    if (dist < 32) return;
+
+    if (downIslandInfo && downIslandInfo.len >= 2 && Math.abs(totalDx) >= Math.abs(totalDy) * 1.12) {
+      const step = totalDx < 0 ? 1 : -1;
+      const nextIdx = downIslandInfo.idx + step;
+      if (nextIdx >= 0 && nextIdx < downIslandInfo.len && dist >= 44) {
+        $(`#grid-tiles .tile[data-island-key="${CSS.escape(downIslandInfo.key)}"]`)?.classList.add("is-island-pull-armed");
+        return;
+      }
+    }
+
+    if (dist < Math.round(commitDist * 0.72)) return;
+    const origCamX = state.target.x + totalDx / state.zoom;
+    const origCamY = state.target.y + totalDy / state.zoom;
+    const prev = previewSwipeTarget(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
+    if (!prev || !prev.target) return;
+    $(`#grid-tiles .tile[data-uid="${CSS.escape(prev.target.uid)}"]`)?.classList.add("is-swipe-target-armed");
+    if (prev.isThread && prev.cur) {
+      const a = prev.cur.uid;
+      const b = prev.target.uid;
+      $$("#trail-svg [data-edge-a]").forEach((line) => {
+        if (
+          (line.dataset.edgeA === a && line.dataset.edgeB === b) ||
+          (line.dataset.edgeA === b && line.dataset.edgeB === a)
+        ) {
+          line.classList.add("is-armed");
+        }
+      });
+    }
+  }
+
   // ==================== 60FPS CAMERA + OPTICAL ZOOM LOOP ====================
   const activePointers = new Map();
   let isPanning = false;
@@ -11247,6 +11376,9 @@
   let holdLiftTimer = null;
   let holdLiftCandidate = null;
   let downIslandInfo = null;
+  let islandWheelAcc = 0;
+  let islandWheelKey = null;
+  let islandWheelLockUntil = 0;
   let pinchPrevDist = 0;
   let pinchPrevMid = null;
   let wheelPanSnapTimer = null;
@@ -11548,6 +11680,7 @@
             const pId = e.pointerId;
             tileEl.classList.add("is-lift-arming");
             holdLiftCandidate = { pointerId: pId, tileEl, tileObj, x: e.clientX, y: e.clientY };
+            const holdDelay = tileEl.classList.contains("is-island-stack") ? 380 : 260;
             holdLiftTimer = setTimeout(() => {
               if (!moved && isPanning && holdLiftCandidate && holdLiftCandidate.pointerId === pId && activePointers.size === 1) {
                 const c = holdLiftCandidate;
@@ -11556,7 +11689,7 @@
                 moved = true;
                 startCardSlideDrag(c.pointerId, c.tileEl, c.tileObj, c.x, c.y);
               }
-            }, 220);
+            }, holdDelay);
           }
         }
       }
@@ -11637,6 +11770,7 @@
     state.vel.y = (-dy / state.zoom) * 0.45;
     lastX = e.clientX;
     lastY = e.clientY;
+    updateDragArmPreview(e.clientX - downX, e.clientY - downY);
   });
 
   const endPointer = (e) => {
@@ -11717,10 +11851,16 @@
       }
       const capturedIsland = downIslandInfo;
       downIslandInfo = null;
+      clearDragArmPreview();
       if (wasMovedPan && !state.unfoldedCard && !state.inlineForgeOpen && !state.inPlaceFocusZoom) {
         const dist = Math.hypot(totalDx, totalDy);
         const speed = dist / Math.max(16, elapsed); // px/ms
-        const isSnappyFlick = (speed >= 0.36 && dist >= 22) || (dist >= 46 && dist < cellW() * 0.85);
+        // Real tactile spring-back detent (v36):
+        // Fast decisive flick commits immediately; slow hesitant pull (< 34% card width, ~105px) springs cleanly back so you can cancel!
+        const commitDist = Math.round(tileW() * 0.34);
+        const isFastFlick = speed >= 0.44 && dist >= 28;
+        const isDeepPull = dist >= commitDist && dist < cellW() * 0.92;
+        const isSnappyFlick = isFastFlick || isDeepPull;
         if (isSnappyFlick) {
           const origCamX = state.target.x + totalDx / state.zoom;
           const origCamY = state.target.y + totalDy / state.zoom;
@@ -11749,8 +11889,24 @@
             stepCameraInDirection(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
           }
         } else if (state.snapEnabled) {
-          // Tiny nudge (< 22px) returns cleanly; long multi-card drag glides and snaps onto nearest card!
-          state.pendingSnap = true;
+          // Gentle slow pull (< 34% card width) cancels cleanly and springs right back to the card you started on!
+          if (dist < commitDist) {
+            const origCamX = state.target.x + totalDx / state.zoom;
+            const origCamY = state.target.y + totalDy / state.zoom;
+            const homeTile = nearestTileToWorld(origCamX, origCamY);
+            if (homeTile) {
+              state.target.x = homeTile.wx;
+              state.target.y = homeTile.wy;
+              state.vel.x = 0;
+              state.vel.y = 0;
+              state.pendingSnap = false;
+              state.snappySnapUntil = Date.now() + 200;
+            } else {
+              state.pendingSnap = true;
+            }
+          } else {
+            state.pendingSnap = true;
+          }
         }
       }
     } else if (activePointers.size === 1) {
@@ -11775,9 +11931,57 @@
       e.preventDefault();
       state.autoZoom = null;
 
-      if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaX) > 4 && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.2) {
-        state.target.x += (e.deltaX * 1.05) / state.zoom;
-        state.target.y += (e.deltaY * 1.05) / state.zoom;
+      const isHorizWheel =
+        !e.ctrlKey &&
+        !e.metaKey &&
+        ((Math.abs(e.deltaX) > 4 && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15) ||
+          (e.shiftKey && Math.abs(e.deltaY) > 4));
+      if (isHorizWheel) {
+        const rawDelta = Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        // Desktop-grade Two-Finger Trackpad Swipe / Shift+Scroll directly over any Island-Stack or ¼× Stapel!
+        if (state.dilationLevel === -2 && state.stackSpread === "deck") {
+          islandWheelAcc += rawDelta;
+          if (Date.now() >= islandWheelLockUntil && Math.abs(islandWheelAcc) >= 32) {
+            const stackTiles = state.currentTiles.filter((t) => t.isStackCard);
+            const n = stackTiles.length;
+            if (n > 1) {
+              const curCard = stackTiles.find((t) => t.stackIdx === state.stackIndex);
+              if (curCard) recordVisit(curCard);
+              state.stackIndex = (state.stackIndex + (islandWheelAcc > 0 ? 1 : -1) + n) % n;
+              renderGrid(null, { animateLabyrinth: true });
+            }
+            islandWheelAcc = 0;
+            islandWheelLockUntil = Date.now() + 210;
+          }
+          return;
+        }
+        const hoverIsl = e.target.closest("#grid-tiles .tile.is-island-stack[data-island-key]");
+        if (hoverIsl) {
+          const key = hoverIsl.dataset.islandKey;
+          if (islandWheelKey !== key) {
+            islandWheelKey = key;
+            islandWheelAcc = 0;
+          }
+          islandWheelAcc += rawDelta;
+          if (Date.now() >= islandWheelLockUntil && Math.abs(islandWheelAcc) >= 34) {
+            const dir = islandWheelAcc > 0 ? 1 : -1;
+            islandWheelAcc = 0;
+            islandWheelLockUntil = Date.now() + 220;
+            const res = stepIslandStack(key, dir, false);
+            if (!res || res.wrappedOut) {
+              state.target.x += (dir * cellW() * 0.45) / state.zoom;
+              clearTimeout(wheelPanSnapTimer);
+              wheelPanSnapTimer = setTimeout(() => {
+                if (!isPanning && activePointers.size === 0) snapCameraToNearestCard();
+              }, 140);
+            }
+          }
+          return;
+        }
+        islandWheelKey = null;
+        islandWheelAcc = 0;
+        state.target.x += (rawDelta * 1.05) / state.zoom;
+        state.target.y += (e.shiftKey ? 0 : e.deltaY * 1.05) / state.zoom;
         clearTimeout(wheelPanSnapTimer);
         wheelPanSnapTimer = setTimeout(() => {
           if (!isPanning && activePointers.size === 0) snapCameraToNearestCard();
@@ -12768,6 +12972,18 @@
       if (Number.isFinite(gx) && Number.isFinite(gy)) {
         spawnInPlaceTiledCard(gx, gy);
       }
+      return;
+    }
+    const islandNavBtn = e.target.closest("[data-island-nav]");
+    if (islandNavBtn) {
+      e.stopPropagation();
+      stepIslandStack(islandNavBtn.dataset.islandNav, Number(islandNavBtn.dataset.islandDir || 1), true);
+      return;
+    }
+    const islandJumpBtn = e.target.closest("[data-island-jump]");
+    if (islandJumpBtn) {
+      e.stopPropagation();
+      jumpIslandStackTo(islandJumpBtn.dataset.islandJump, Number(islandJumpBtn.dataset.islandTo || 0));
       return;
     }
     const islandStepBtn = e.target.closest("[data-island-step]");
@@ -19799,11 +20015,7 @@
     const islandAttrs = isIslandStack
       ? ` data-island-key="${esc(t.islandKey)}" data-island-idx="${t.islandIdx || 0}" data-island-len="${t.islandLen}"`
       : "";
-    const islandPillHtml = isIslandStack
-      ? `<button type="button" class="island-pill${t.islandKind === "duel" ? " is-duel" : ""}" data-island-step="${esc(t.islandKey)}" title="Links/Rechts swipen blättert diese Insel — weiter swipen springt zur Nachbar-Insel${t.islandExtraDepth ? ` · +${t.islandExtraDepth} tiefer beim Reinzoomen` : ""}">
-           <span class="mono">${(t.islandIdx || 0) + 1}/${t.islandLen}</span>${t.islandKind === "duel" ? " · Wahl" : t.islandExtraDepth > 0 ? ` · +${t.islandExtraDepth}` : " ⇄"}
-         </button>`
-      : "";
+    const islandPillHtml = isIslandStack ? renderIslandControlsHtml(t) : "";
     const stackRot = t.isStackCard && t.stackRot ? ` rotate(${t.stackRot.toFixed(1)}deg)` : "";
     const stackScale = t.isStackCard && t.stackScale && t.stackScale !== 1 ? ` scale(${t.stackScale.toFixed(3)})` : "";
     const stackZ = t.isStackCard && Number.isFinite(t.stackZ) ? `z-index:${t.stackZ};` : "";
