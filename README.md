@@ -1,15 +1,22 @@
-# Feed — Local-First 2D Grid × Infinite Zoom × Open Web
+# Feed — Local-First 2D-Tisch × Infinite Zoom × Open Web
 
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-334155?style=flat-square)](LICENSE)
 
-Ein ruhiger, lokaler 2D-Browser für echte RSS/Atom-Feeds, entschlackte Web-Links, Internet-Archive-Funde, eigene gestaltbare HTML5-Karten (*Forge*) und kleine Freundeskreise — ohne Paywalls, ohne Werbe-Algorithmus und ohne Plattform-Käfig.
+Ein ruhiger, lokaler 2D-Tisch für echte RSS/Atom-Feeds, entschlackte Web-Artikel, Internet-Archive-Funde, eigene Tiling-Kacheln (*In-Place BSP*) und kuratierte Karten-Decks — ohne Paywalls, ohne Werbe-Algorithmus und ohne Plattform-Käfig.
 
 ## Kernideen
-- **Geordnetes 2D-Grid × Infinite Zoom (`Z`)**: Nachbarschaften frei in 4 Richtungen erkunden, beliebig tief in Quellen/Provenienz reinzoomen, mit ehrlichem räumlichem Ausdünnen (**Zahnlücken & Ausfransen**) statt künstlicher Füllkarten.
-- **Orthogonaler Sozialer Radius (`0–3`)**: Ein Zug blendet die ganze Außenwelt aus — von **`Nur Freunde`** *(1. Grad · E2EE)* über **`2. Grad`** *(Über Freunde × gemeinsame Interessen)* und **`Themen-Netz`** bis **`Offene Welt`**.
-- **Aktive Pins (`2.2×` gestaltet vs. `1.0×` roh) → Forge**: Der Feed baut sich jederzeit live um gepinnte Karten auf; **`→ Forge`** übernimmt Quellen samt komprimiertem `2.2×`-Mix-Vektor in eine normale, wiederverwendbare Forge-Karte (inkl. eigenständigem **`HTML5 ↓`**-Export).
-- **Self-Healing Links & Pflege**: Externe Quellen tragen Original-URL + Wayback-Fallback + nicht-destruktive Community-Link-Reparaturen mit ruhigem Pull-Eingang unter **`Deine Spur → Pflege`**.
-- **Echte Quellen ohne CORS-Frust**: `feed_server.py` (100 % Python-Stdlib, 0 Dependencies) entschlackt Web-Artikel und liest echte RSS/Atom-Feeds direkt auf `127.0.0.1`, während die App auch komplett offline als installierbare PWA (IndexedDB + Service Worker + JSON-Backup) läuft.
+- **2D-Tisch × Leporello-Zoom & Ariadnefaden**: Nachbarschaften in 4 Richtungen erkunden, per Mausrad / Pinch / `+` stufenlos in Quellen und Provenienz reinzoomen (`2×`, `4×`, Tiefe `↓N`) und über den vertikalen **Ariadnefaden** (oder Taste `H`) mit 1 Klick samt Fund zurück nach Hause tauchen.
+- **In-Place BSP-Tiling & Verrücktes Labyrinth**: Per `+` oder `N` entsteht direkt auf dem Tisch eine teilbare Kachel (Text, Zitat, Bild, Audio, Link; asymmetrische Splits, harmonische Nähte, 1×1 bis 4×4). Fremde Karten lassen sich per 5-Zonen-Drag direkt an eine Kante tilen, in eine Zelle einbetten oder aufeinander stapeln; Schieben verschiebt ganze Reihen wie beim Verrückten Labyrinth.
+- **Abheben & fertige Decks (`¼×` Frontpage)**: Auf `1×`, `½×` und `¼×` lässt sich aus jedem Stapel das oberste Blatt sauber abheben (`↗` oder Halten & Ziehen), einzeln vertiefen oder zu eigenständigen fertigen Decks (`Deck 1`, `Deck 2`, …) bündeln — jederzeit mit `Strg+Z` rückgängig machbar und serverlos als `#deck=`-Link teilbar.
+- **Artifact-Export & offenes Web**: Jede eigene Kachel exportiert als HiDPI-PNG, **Markdown inkl. Quellen**, eigenständige **1-Datei-HTML5-Webseite** (0 Framework, 0 Tracking) oder serverloser `#artifact=`-Link. Jede externe Quelle bleibt auf Vorderseite, Rückseite (`R`) und im Reader direkt klickbar (`↗`).
+- **Papier & Foto-Leuchttisch**: `Papier` (`Vanilla`, `Warm`, `Nacht`, `Zeitung` + eigener Mischer, Taste `V`) und der unabhängige `Foto`-Leuchttisch trennen Inhalt und Erscheinung sauber.
+- **100 % lokal & portabel**: `feed_server.py` (100 % Python-Stdlib, 0 Dependencies) entschlackt Web-Links und lädt echte RSS/Atom-Feeds lokal auf `127.0.0.1`. Die App läuft offline als PWA (IndexedDB + Service Worker) inkl. vollständigem JSON-Backup (`Backup ↓ / ↑` für Karten, Räume, Stapel, Decks, Papiere, Feeds & Medien — ohne API-Keys).
+
+## Tastenkürzel
+- `WASD` / Pfeile: über den Tisch gleiten · `C`: auf Mitte zentrieren
+- `+` / `−` (`E` / `Q`): rein- und rauszoomen · `H`: mit Fund zurück auf `1×`
+- `N`: neue Tiling-Kachel · `F`: Fokus-Zoom im Editor · `R`: Karte umdrehen (Rückseite)
+- `/`: Schnellsuche · `V`: Papier wechseln · `Strg+Z` / `Strg+Shift+Z`: Rückgängig / Wiederherstellen
 
 ## Starten
 

@@ -932,14 +932,12 @@
     loadedFontFamilies: new Set(),
     playlists: initialPlaylists,
     activePlaylistId: initialPlaylists[0].id,
-    kioskDrawerOpen: false,
     traceDrawerOpen: false,
     sourcesDrawerOpen: false,
     spacesDrawerOpen: false,
     quickSearchOpen: false,
     quickSearchQuery: "",
     quickSearchIdx: 0,
-    focusEditorOpen: false,
     focusStyleOpen: false,
     focusPickerOpen: false,
     focusTargetSpaceId: null,
@@ -974,18 +972,6 @@
     undoStack: [],
     redoStack: [],
     traceTab: "discussions", // "discussions" | "care" | "interacted" | "seen"
-    kiosk: {
-      active: false,
-      paused: false,
-      mode: "space", // "space" | "playlist"
-      stops: [], // [{ baseId, spaceId }]
-      idx: 0,
-      secPerStop: 7,
-      autoAudio: true,
-      stopStartedAt: 0,
-      timerId: null,
-      activeBaseId: null,
-    },
     tagColors: { ...(DATA.defaultTagColors || {}) },
     activeSpaceId: "live-netz",
     floorZ: 0, // +1 = Weitwinkel, 0 = Tisch, -1..-N = deep dive
@@ -1081,7 +1067,6 @@
     inPlaceStyleOpen: false, // quiet per-tile style/gap/align mini popover (collapsed by default)
     inPlaceBoxDrag: null, // live free-move drag for moving a whole BSP box anywhere on the 2D table
     drawerOpen: false,
-    galleryDrawerOpen: false,
     galleryTab: "saved", // "saved" | "trail" | "shelf"
     forgeView: "edit", // "edit" | "preview"
     inlineForgeOpen: false, // Live Inline-Forge directly inside Kompass-Lichtung (0, 0)!
@@ -3916,54 +3901,7 @@
   }
 
   function openPassageReplyInForge(anchorCard, passage, blockIndex = 0) {
-    const base = DATA.cards.find((c) => c.id === (anchorCard.baseId || anchorCard.id)) || anchorCard;
-    const origVis = base.visibility || (base.pool === "freunde" ? "e2ee" : "public");
-    const origCid = base.cid || makeCid(base.id + base.title);
-    const nd = {
-      id: `forge-reply-${Date.now().toString(36)}`,
-      title: `Antwort an ${shortLabel(base.author, 20)}`,
-      subtitle: `Zur Passage in „${shortLabel(base.title, 44)}“`,
-      tags: [...(base.tags || [])].slice(0, 4),
-      visibility: "local",
-      style: { ...BASE_CLEAN_STYLE, accent: base.color || "#368470" },
-      seeding: true,
-      seedCount: 1,
-      bricks: [
-        {
-          type: "quote",
-          text: shortLabel(passage, 180),
-          originBaseId: base.id,
-          originAuthor: base.author,
-          originCid: origCid,
-          originColor: base.color || "#368470",
-          note: `Passage (Block #${blockIndex + 1})`,
-        },
-        { type: "text", heading: "", text: "" },
-      ],
-      citations: [
-        {
-          baseId: base.id,
-          cid: origCid,
-          author: base.author,
-          title: base.title,
-          cluster: base.cluster || "Original",
-          color: base.color || "#368470",
-          url: base.archiveUrl || "",
-          note: `Beantwortete Passage (Block #${blockIndex + 1})`,
-          visibility: origVis,
-        },
-      ],
-      updatedAt: Date.now(),
-    };
-    state.forgeDocs.unshift(nd);
-    state.activeForgeId = nd.id;
-    state.forgeCadOpen = false;
-    state.openBlockCadIdx = null;
-    state.activeToothGapKey = null;
-    persistActiveForgeDoc();
-    closeCardModal();
-    setGalleryDrawerOpen(true);
-    toast(`Antwort-Post zur Passage von „${shortLabel(base.author, 18)}“ in Forge geöffnet!`);
+    dropQuoteOntoTable(anchorCard, passage);
   }
 
   // ==================== FRACTAL CLUSTER SPAWNER (INCLUDING COLLAGE PROVENANCE UNFOLD!) ====================
@@ -4543,7 +4481,6 @@
     };
     state.seenByCid[cid] = entry;
     ENG.saveTrailEntry(entry);
-    if (state.galleryDrawerOpen) renderGalleryDrawer();
   }
 
   function isCardSaved(tile) {
@@ -4581,7 +4518,6 @@
     }
     updateGalleryBadge();
     renderGrid();
-    if (state.galleryDrawerOpen) renderGalleryDrawer();
     if (state.drawerOpen) renderRecipeDrawer();
   }
 
@@ -4605,9 +4541,7 @@
 
   function closeAllSideDrawers(except = null) {
     if (except !== "recipe" && state.drawerOpen) { state.drawerOpen = false; $("#recipe-drawer").classList.add("hidden"); }
-    if (except !== "gallery" && state.galleryDrawerOpen) { state.galleryDrawerOpen = false; $("#forge-overlay").classList.add("hidden"); }
     if (except !== "archive" && state.archiveDrawerOpen) { state.archiveDrawerOpen = false; $("#archive-drawer").classList.add("hidden"); }
-    if (except !== "kiosk" && state.kioskDrawerOpen) { state.kioskDrawerOpen = false; $("#kiosk-drawer").classList.add("hidden"); }
     if (except !== "sources" && state.sourcesDrawerOpen) { state.sourcesDrawerOpen = false; $("#sources-drawer")?.classList.add("hidden"); }
     if (except !== "spaces" && state.spacesDrawerOpen) { state.spacesDrawerOpen = false; $("#spaces-drawer")?.classList.add("hidden"); }
     if (except !== "paper" && state.paperOpen) togglePaperPopover(false);
@@ -5561,227 +5495,6 @@
     spawnSpaceFromConfig(findExtractById(snapId));
   }
 
-  function activePlaylist() {
-    if (!state.playlists.length) state.playlists = defaultStarterPlaylists();
-    return state.playlists.find((p) => p.id === state.activePlaylistId) || state.playlists[0];
-  }
-
-  function isCardInActivePlaylist(baseId) {
-    const pl = activePlaylist();
-    return !!(pl && (pl.items || []).includes(baseId));
-  }
-
-  function toggleCardInActivePlaylist(baseId) {
-    if (!baseId) return;
-    const pl = activePlaylist();
-    pl.items ||= [];
-    const idx = pl.items.indexOf(baseId);
-    const card = DATA.cards.find((c) => c.id === baseId);
-    if (idx >= 0) {
-      pl.items.splice(idx, 1);
-      toast(`Aus Playlist „${pl.name}“ entfernt`);
-    } else {
-      pl.items.push(baseId);
-      toast(`„${shortLabel((card && card.title) || baseId, 26)}“ zu „${pl.name}“ hinzugefügt`);
-    }
-    persistPlaylists();
-    if (state.kioskDrawerOpen) renderKioskDrawer();
-  }
-
-  function setKioskDrawerOpen(open) {
-    state.kioskDrawerOpen = open;
-    if (open) closeAllSideDrawers("kiosk");
-    $("#kiosk-drawer").classList.toggle("hidden", !open);
-    if (open) renderKioskDrawer();
-  }
-
-  function renderKioskDrawer() {
-    const sp = activeSpace();
-    const visibleCnt = state.currentTiles.filter((t) => !t.isClearing && !t.isToothGap).length;
-    const fmt = formatFilterSummary(sp);
-    $("#kd-space-summary").textContent = `${sp.name} · ${visibleCnt} Karten${fmt ? ` (${fmt})` : ""}`;
-
-    const pl = activePlaylist();
-    state.activePlaylistId = pl.id;
-    $("#pl-select").innerHTML = state.playlists
-      .map((p) => `<option value="${esc(p.id)}" ${p.id === pl.id ? "selected" : ""}>${esc(shortLabel(p.name, 26))} (${(p.items || []).length})</option>`)
-      .join("");
-    $("#pl-name-inp").value = pl.name || "";
-    $("#pl-item-count").textContent = String((pl.items || []).length);
-    $("#btn-pl-delete").disabled = state.playlists.length <= 1;
-
-    const host = $("#pl-items");
-    if (!(pl.items || []).length) {
-      host.innerHTML = `<div class="cd-empty">Noch keine Stationen — klicke oben auf <strong>+ Karte aus Mitte</strong> oder im Karten-Reader auf <strong>+ Playlist</strong>.</div>`;
-      return;
-    }
-    host.innerHTML = pl.items
-      .map((bid, i) => {
-        const c = DATA.cards.find((x) => x.id === bid);
-        const title = c ? c.title : bid;
-        const sub = c ? `${c.author} · ${c.cluster}` : "Lokal";
-        const col = c ? c.color : sp.color;
-        const isNow = state.kiosk.active && state.kiosk.activeBaseId === bid;
-        return `
-        <div class="pl-stop-row ${isNow ? "is-now" : ""}" style="--sc:${esc(col)}">
-          <span class="mono sm muted">${i + 1}.</span>
-          <div class="pl-stop-meta">
-            <div class="pl-stop-title">${esc(shortLabel(title, 42))}</div>
-            <div class="mono sm muted">${esc(sub)}</div>
-          </div>
-          <div style="display:flex;gap:3px;flex-shrink:0;">
-            <button type="button" class="cm-fmt-btn" data-pl-go="${esc(bid)}" title="Zu dieser Station fliegen">Hin</button>
-            <button type="button" class="cm-fmt-btn" data-pl-mv="${i}:-1" ${i === 0 ? "disabled" : ""}>↑</button>
-            <button type="button" class="cm-fmt-btn" data-pl-mv="${i}:1" ${i === pl.items.length - 1 ? "disabled" : ""}>↓</button>
-            <button type="button" class="ts-del" data-pl-rm="${i}" title="Entfernen">×</button>
-          </div>
-        </div>`;
-      })
-      .join("");
-  }
-
-  function updateKioskDockUi() {
-    const k = state.kiosk;
-    const dock = $("#kiosk-dock");
-    if (!dock) return;
-    dock.classList.toggle("hidden", !k.active);
-    if (!k.active) return;
-
-    const cur = k.stops[k.idx];
-    const card = cur ? DATA.cards.find((c) => c.id === cur.baseId) : null;
-    const lbl = card ? shortLabel(card.author || card.title, 20) : "Station";
-    $("#kd-dot").classList.toggle("paused", k.paused);
-    $("#kd-status").textContent = k.paused
-      ? `Pausiert (du steuerst) · ${k.idx + 1}/${k.stops.length} · ${lbl}`
-      : `Kiosk · ${k.idx + 1}/${k.stops.length} · ${lbl}`;
-    $("#btn-kd-playpause").textContent = k.paused ? "Weiter" : "Pause";
-    $("#btn-kd-audio").classList.toggle("is-active", k.autoAudio);
-    $$("#kd-speed-switch .seg-btn").forEach((b) => b.classList.toggle("active", Number(b.dataset.kdSec) === k.secPerStop));
-    if (k.paused) $("#kd-prog-fill").style.width = "0%";
-  }
-
-  function highlightKioskActiveTile() {
-    const bid = state.kiosk.active ? state.kiosk.activeBaseId : null;
-    $$("#grid-tiles .tile").forEach((el) => {
-      el.classList.toggle("is-kiosk-active", !!(bid && el.dataset.baseId === bid));
-    });
-  }
-
-  function gotoKioskStop(index) {
-    const k = state.kiosk;
-    if (!k.active || !k.stops.length) return;
-    k.idx = ((index % k.stops.length) + k.stops.length) % k.stops.length;
-    const stop = k.stops[k.idx];
-    k.activeBaseId = stop.baseId;
-    k.stopStartedAt = Date.now();
-    ENG.stopAudio();
-
-    const card = DATA.cards.find((c) => c.id === stop.baseId);
-    const spNow = activeSpace();
-    if (stop.spaceId && stop.spaceId !== spNow.id && state.spaces.some((s) => s.id === stop.spaceId)) {
-      state.activeSpaceId = stop.spaceId;
-    } else if (card && !(spNow.sources || []).includes(card.pool)) {
-      const targetSp = findNativeSpaceForCard(card, spNow);
-      if (targetSp && targetSp.id !== spNow.id) state.activeSpaceId = targetSp.id;
-    }
-    state.diveStack = [];
-    state.floorZ = 0;
-    state.inlineForgeOpen = false;
-    renderGrid();
-
-    const landed = state.currentTiles.find((t) => t.baseId === stop.baseId);
-    if (landed) {
-      state.target.x = landed.wx;
-      state.target.y = landed.wy;
-      state.targetZoom = 1.0;
-      state.vel.x = state.vel.y = 0;
-      if (k.autoAudio && !k.paused && Array.isArray(landed.blocks)) {
-        const audioBlk = landed.blocks.find((b) => b.type === "audio");
-        if (audioBlk) ENG.togglePlayAudio(`kiosk::${landed.uid}`, audioBlk);
-      }
-    }
-    highlightKioskActiveTile();
-    updateKioskDockUi();
-    if (state.kioskDrawerOpen) renderKioskDrawer();
-  }
-
-  function scheduleKioskTicker() {
-    clearInterval(state.kiosk.timerId);
-    state.kiosk.timerId = setInterval(() => {
-      const k = state.kiosk;
-      if (!k.active || k.paused) return;
-      const elapsed = Date.now() - k.stopStartedAt;
-      const dur = k.secPerStop * 1000;
-      const pct = clamp((elapsed / dur) * 100, 0, 100);
-      const fill = $("#kd-prog-fill");
-      if (fill) fill.style.width = `${pct.toFixed(1)}%`;
-      if (elapsed >= dur) {
-        gotoKioskStop(k.idx + 1);
-      }
-    }, 120);
-  }
-
-  function startKiosk(mode = "space") {
-    const sp = activeSpace();
-    let stops = [];
-    if (mode === "playlist") {
-      const pl = activePlaylist();
-      stops = (pl.items || [])
-        .map((bid) => {
-          const c = DATA.cards.find((x) => x.id === bid);
-          if (!c) return null;
-          const nativeSp = findNativeSpaceForCard(c, sp);
-          return { baseId: c.id, spaceId: nativeSp.id };
-        })
-        .filter(Boolean);
-    } else {
-      stops = state.currentTiles
-        .filter((t) => !t.isClearing && !t.isToothGap)
-        .map((t) => ({ baseId: t.baseId, spaceId: sp.id }));
-    }
-    if (!stops.length) {
-      toast(mode === "playlist" ? "Diese Playlist hat noch keine Stationen" : "Keine sichtbaren Karten für den Kiosk (Filter prüfen)");
-      return;
-    }
-    setKioskDrawerOpen(false);
-    state.kiosk.active = true;
-    state.kiosk.paused = false;
-    state.kiosk.mode = mode;
-    state.kiosk.stops = stops;
-    state.kiosk.idx = 0;
-    gotoKioskStop(0);
-    scheduleKioskTicker();
-    toast(mode === "playlist" ? `Playlist „${activePlaylist().name}“ im Kiosk gestartet` : `Kiosk-Modus für „${sp.name}“ gestartet`);
-  }
-
-  function pauseKiosk(byUser = false) {
-    if (!state.kiosk.active || state.kiosk.paused) return;
-    state.kiosk.paused = true;
-    ENG.stopAudio();
-    updateKioskDockUi();
-    if (byUser) toast("Kiosk pausiert — du steuerst das Brett");
-  }
-
-  function resumeKiosk() {
-    if (!state.kiosk.active) return;
-    state.kiosk.paused = false;
-    state.kiosk.stopStartedAt = Date.now();
-    gotoKioskStop(state.kiosk.idx);
-    scheduleKioskTicker();
-  }
-
-  function stopKiosk() {
-    clearInterval(state.kiosk.timerId);
-    state.kiosk.timerId = null;
-    state.kiosk.active = false;
-    state.kiosk.paused = false;
-    state.kiosk.activeBaseId = null;
-    ENG.stopAudio();
-    highlightKioskActiveTile();
-    updateKioskDockUi();
-    if (state.kioskDrawerOpen) renderKioskDrawer();
-  }
-
   const BASE_CLEAN_STYLE = {
     bg: "#fbf8f1",
     ink: "#1c2421",
@@ -6450,18 +6163,6 @@
     ENG.saveForgeDoc(doc);
   }
 
-  function setGalleryDrawerOpen(open, tab = null) {
-    state.galleryDrawerOpen = open;
-    if (tab) state.galleryTab = tab;
-    if (open) closeAllSideDrawers("gallery");
-    $("#forge-overlay").classList.toggle("hidden", !open);
-    if (open) {
-      ensureForgeDocs();
-      renderGalleryDrawer();
-      renderForgeCanvas();
-    }
-  }
-
   function setArchiveDrawerOpen(open) {
     state.archiveDrawerOpen = open;
     if (open) closeAllSideDrawers("archive");
@@ -6488,809 +6189,6 @@
     state.vel.x = state.vel.y = 0;
     updateHudNow();
     if (landed) toast(`Wiedergefunden: „${shortLabel(landed.title, 30)}“`);
-  }
-
-  function forgeShelfItems() {
-    const q = (state.forgeSearch || "").trim().toLowerCase();
-    let list = [];
-    if (state.galleryTab === "clips") {
-      list = (state.collageTray || []).map((sn, idx) => ({
-        baseId: sn.originBaseId,
-        cid: sn.originCid || makeCid(sn.originBaseId + sn.sliceText),
-        title: sn.sliceText || sn.originTitle,
-        author: sn.originAuthor,
-        cluster: sn.originCluster,
-        color: sn.originColor || "#368470",
-        spaceId: "",
-        body: sn.originTitle || "",
-        tags: sn.tags || [],
-        url: "",
-        visibility: sn.originVisibility || "public",
-        canUnsave: false,
-        clipIdx: idx,
-        clipSnippet: sn,
-        sub: `Clip · ${sn.originAuthor} · ${sn.originCluster}`,
-      }));
-    } else if (state.galleryTab === "saved") {
-      list = Object.values(state.savedByBaseId)
-        .sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0))
-        .map((s) => {
-          const full = DATA.cards.find((c) => c.id === s.baseId);
-          return {
-            baseId: s.baseId,
-            cid: s.cid,
-            title: s.title,
-            author: s.author,
-            cluster: s.cluster,
-            color: s.color,
-            spaceId: s.spaceId || "",
-            body: full ? full.body : s.artifact || "",
-            tags: s.tags || (full && full.tags) || [],
-            url: s.archiveUrl || (full && full.archiveUrl) || "",
-            visibility: (full && full.visibility) || (full && full.pool === "freunde" ? "e2ee" : "public"),
-            canUnsave: true,
-            sub: `${s.author} · ${s.cluster}`,
-          };
-        });
-    } else if (state.galleryTab === "trail") {
-      list = Object.values(state.seenByCid)
-        .sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0))
-        .map((t) => {
-          const full = DATA.cards.find((c) => c.id === t.baseId);
-          return {
-            baseId: t.baseId,
-            cid: t.cid,
-            title: t.title,
-            author: t.author,
-            cluster: t.cluster,
-            color: t.color,
-            spaceId: t.spaceId || "",
-            body: full ? full.body : t.path || "",
-            tags: t.tags || (full && full.tags) || [],
-            url: t.archiveUrl || (full && full.archiveUrl) || "",
-            visibility: (full && full.visibility) || (full && full.pool === "freunde" ? "e2ee" : "public"),
-            canUnsave: false,
-            sub: `${t.path || t.cluster} · ${t.count}×`,
-          };
-        });
-    } else {
-      list = DATA.cards.map((c) => ({
-        baseId: c.id,
-        cid: c.cid || makeCid(c.id + c.title),
-        title: c.title,
-        author: c.author,
-        cluster: c.cluster,
-        color: c.color,
-        spaceId: "",
-        body: c.body || "",
-        tags: c.tags || [],
-        url: c.archiveUrl || "",
-        visibility: c.visibility || (c.pool === "freunde" ? "e2ee" : "public"),
-        canUnsave: false,
-        sub: `${c.source || c.cluster} · ${ENG.visibilityShort(c.visibility || (c.pool === "freunde" ? "e2ee" : "public"))}`,
-      }));
-    }
-    if (!q) return list;
-    return list.filter((it) =>
-      `${it.title} ${it.author} ${it.cluster} ${(it.tags || []).join(" ")}`.toLowerCase().includes(q)
-    );
-  }
-
-  function renderGalleryDrawer() {
-    $$("#gd-tabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.gdTab === state.galleryTab));
-    const clipsTabBtn = $("#gd-tab-clips");
-    if (clipsTabBtn) {
-      const cn = (state.collageTray || []).length;
-      clipsTabBtn.textContent = cn ? `Clips (${cn})` : "Clips";
-    }
-    const listEl = $("#gd-list");
-    const tw = flattenedTags(activeSpace());
-    const doc = ensureForgeDocs();
-    const items = forgeShelfItems();
-    const nextRef = (doc.citations || []).length + 1;
-
-    $("#gd-sub").textContent =
-      state.galleryTab === "clips"
-        ? `${items.length} Clips bereit zum Einbauen`
-        : state.galleryTab === "saved"
-        ? `${items.length} dauerhaft gemerkt (Bibliothek + Feed-Alben)`
-        : state.galleryTab === "trail"
-        ? `${items.length} Kieselsteine`
-        : `${items.length} Funde im Lager`;
-
-    if (!items.length) {
-      const msg =
-        state.galleryTab === "clips"
-          ? "Noch keine Clips auf dem Arbeits-Tablett — klicke auf beliebigen Karten unten auf <strong>+ Clip</strong> oder markiere Text im Reader."
-          : state.galleryTab === "saved"
-          ? "Noch nichts gemerkt — klicke auf Karten oben rechts auf <strong>Merken</strong> (dauerhafte Bibliothek + Feed-Album) oder wechsle auf <strong>Alle</strong>."
-          : state.galleryTab === "trail"
-          ? "Deine Kieselstein-Spur füllt sich automatisch beim Lesen &amp; Reinzoomen."
-          : "Keine passenden Funde für diesen Filter.";
-      listEl.innerHTML = `<div class="cd-empty">${msg}</div>`;
-      return;
-    }
-
-    const importAllClipsBar =
-      state.galleryTab === "clips" && items.length > 0
-        ? `<div style="margin-bottom:8px;">
-            <button type="button" class="btn primary sm" data-forge-import-all-clips="1" style="width:100%;">${
-              items.length === 1 ? "+ Clip in Artikel übernehmen" : `+ Alle ${items.length} Clips in Artikel übernehmen`
-            }</button>
-          </div>`
-        : "";
-
-    listEl.innerHTML =
-      importAllClipsBar +
-      items
-      .map((it) => {
-        const ring = buildTileRing(it, tw);
-        const existingIdx = (doc.citations || []).findIndex((c) => c.baseId === it.baseId);
-        const refNum = existingIdx >= 0 ? existingIdx + 1 : nextRef;
-        const isClip = typeof it.clipIdx === "number";
-        return `
-        <div class="fs-card" draggable="true" data-drag-shelf-id="${esc(it.baseId)}" style="--sc:${esc(it.color)}" title="In den Artikel ziehen oder unten per Klick einfügen">
-          <div class="fs-card-top">
-            <span class="tdot is-ring" style="--c:${esc(it.color)};--ring:${esc(ring.css)}"></span>
-            <div style="min-width:0;flex:1;">
-              <div class="fs-card-title">${esc(shortLabel(it.title, 62))}</div>
-              <div class="gd-item-meta">${esc(it.sub)} · ${esc(it.cid)}</div>
-            </div>
-            ${
-              isClip
-                ? `<button type="button" class="ts-del" data-forge-rm-clip="${it.clipIdx}" title="Clip vom Tablett entfernen">×</button>`
-                : it.canUnsave
-                ? `<button type="button" class="ts-del" data-gd-unsave="${esc(it.baseId)}" title="Aus Gemerkt entfernen">×</button>`
-                : ""
-            }
-          </div>
-          ${it.body ? `<div class="fs-card-snippet">${esc(it.body)}</div>` : ""}
-          <div class="fs-card-acts">
-            ${
-              isClip
-                ? `<button type="button" class="cm-fmt-btn" data-forge-drop-clip="${it.clipIdx}" title="Genau diesen Clip inkl. Provenienz-Zitat in den Artikel einfügen">+ In Artikel</button>`
-                : `<button type="button" class="cm-fmt-btn" data-forge-drop="${esc(it.baseId)}" title="Als Baustein (Audio / Bild / klickbares Live-Zitat) in den Artikel einfügen">+ Brick</button>`
-            }
-            <button type="button" class="cm-fmt-btn" data-forge-cite="${esc(it.baseId)}" title="Fußnote [${refNum}] einfügen &amp; unten bei Quellen eintragen">+ [${refNum}]</button>
-            ${it.canUnsave ? `<button type="button" class="cm-fmt-btn" data-gd-compare="${esc(it.baseId)}" title="Mitgespeicherte Feed-Gewichte dieses Albums gegen deine Basis vergleichen">Feed Δ</button>` : ""}
-            <button type="button" class="cm-fmt-btn" data-gd-fly="${esc(it.baseId)}" data-gd-sp="${esc(it.spaceId)}">Hin</button>
-          </div>
-        </div>`;
-      })
-      .join("");
-  }
-
-  function resolveShelfOrCardItem(baseId) {
-    const all = forgeShelfItems();
-    const hit = all.find((x) => x.baseId === baseId);
-    const full = DATA.cards.find((x) => x.id === baseId);
-    if (!hit && !full) return null;
-    const base = hit || {};
-    return {
-      baseId: (full && full.id) || base.baseId,
-      cid: (full && full.cid) || base.cid || makeCid(baseId),
-      title: (full && full.title) || base.title || "Quelle",
-      author: (full && full.author) || base.author || "Autor",
-      cluster: (full && full.cluster) || base.cluster || "Archiv",
-      color: (full && full.color) || base.color || "#368470",
-      body: (full && full.body) || base.body || "",
-      tags: (full && full.tags) || base.tags || [],
-      url: (full && full.archiveUrl) || base.url || "",
-      coverUrl: (full && full.coverUrl) || null,
-      blocks: (full && full.blocks) || null,
-      visibility: (full && full.visibility) || base.visibility || (full && full.pool === "freunde" ? "e2ee" : "public"),
-    };
-  }
-
-  function ensureCitationOnDoc(doc, item, note = "") {
-    doc.citations ||= [];
-    let idx = doc.citations.findIndex((c) => c.baseId === item.baseId);
-    if (idx < 0) {
-      doc.citations.push({
-        baseId: item.baseId,
-        cid: item.cid,
-        author: item.author,
-        title: item.title,
-        cluster: item.cluster,
-        color: item.color,
-        url: item.url || "",
-        note,
-        visibility: item.visibility || "public",
-      });
-      idx = doc.citations.length - 1;
-    }
-    doc.tags = Array.from(new Set([...(doc.tags || []), ...(item.tags || []).slice(0, 2)])).slice(0, 6);
-    return idx + 1;
-  }
-
-  function dropCardAsBrickIntoForge(baseId, insertIdx = null) {
-    const doc = ensureForgeDocs();
-    const item = resolveShelfOrCardItem(baseId);
-    if (!item) return;
-
-    const audioBlk = Array.isArray(item.blocks) && item.blocks.find((b) => b.type === "audio");
-    const imgBlk = Array.isArray(item.blocks) && item.blocks.find((b) => b.type === "image");
-    let newBrick;
-    if (audioBlk) {
-      newBrick = {
-        type: "audio",
-        label: audioBlk.label || item.title,
-        durationSec: audioBlk.durationSec || 60,
-        startSec: audioBlk.startSec || 0,
-        endSec: audioBlk.endSec || 30,
-        synthPreset: audioBlk.synthPreset || "tape",
-        audioUrl: audioBlk.audioUrl || null,
-        blobCid: audioBlk.blobCid || null,
-        originBaseId: item.baseId,
-        originAuthor: item.author,
-        originCid: item.cid,
-      };
-      ensureCitationOnDoc(doc, item, "Eingebettetes Audio");
-    } else if (imgBlk || item.coverUrl) {
-      newBrick = {
-        type: "gallery",
-        layout: "strip",
-        items: [
-          {
-            imageUrl: (imgBlk && imgBlk.imageUrl) || item.coverUrl || null,
-            blobCid: (imgBlk && imgBlk.blobCid) || null,
-            svgScene: (imgBlk && imgBlk.svgScene) || "canal",
-            caption: (imgBlk && imgBlk.caption) || item.title,
-            originBaseId: item.baseId,
-          },
-        ],
-      };
-      ensureCitationOnDoc(doc, item, "Eingebettetes Bild / Cover");
-    } else {
-      newBrick = {
-        type: "quote",
-        text: shortLabel(item.body || item.title, 220),
-        originBaseId: item.baseId,
-        originAuthor: item.author,
-        originCid: item.cid,
-        originColor: item.color,
-        note: `Markiert aus „${shortLabel(item.title, 42)}“`,
-      };
-      ensureCitationOnDoc(doc, item, "Klickbares Live-Zitat");
-    }
-
-    if (insertIdx !== null && insertIdx >= 0 && insertIdx <= doc.bricks.length) {
-      doc.bricks.splice(insertIdx, 0, newBrick);
-    } else {
-      doc.bricks.push(newBrick);
-    }
-    persistActiveForgeDoc();
-    renderGalleryDrawer();
-    renderForgeCanvas();
-    toast(`Baustein von ${item.author} reingezogen & automatisch als Quelle vermerkt`);
-  }
-
-  function citeItemInForge(baseId) {
-    const doc = ensureForgeDocs();
-    const item = resolveShelfOrCardItem(baseId);
-    if (!item) return;
-    const refNum = ensureCitationOnDoc(doc, item, "");
-    let textBrick = doc.bricks[state.activeForgeSecIdx];
-    if (!textBrick || textBrick.type !== "text") {
-      textBrick = doc.bricks.find((b) => b.type === "text");
-    }
-    if (!textBrick) {
-      textBrick = { type: "text", heading: "Notizen", text: "" };
-      doc.bricks.push(textBrick);
-    }
-    const sep = textBrick.text && !/\s$/.test(textBrick.text) ? " " : "";
-    textBrick.text = `${textBrick.text || ""}${sep}[${refNum}]`;
-    persistActiveForgeDoc();
-    renderGalleryDrawer();
-    renderForgeCanvas();
-    toast(`Quelle [${refNum}] (${item.author}) zitiert & unten vermerkt`);
-  }
-
-  function renderBrickPreviewHtml(b, bi, doc) {
-    if (b.type === "text") {
-      return `
-        <section id="wiki-sec-${bi}">
-          ${b.heading ? `<h2 class="wiki-h2">${esc(b.heading)}</h2>` : ""}
-          <div>${ENG.renderRichText(b.text || "")}</div>
-        </section>`;
-    }
-    if (b.type === "audio") {
-      const playKey = `forge::${doc.id}::${bi}`;
-      const playing = ENG.isAudioPlaying(playKey);
-      const dur = Math.max(1, Number(b.durationSec || 60));
-      const sSec = clamp(Number(b.startSec || 0), 0, dur - 1);
-      const eSec = clamp(Number(b.endSec || dur), sSec + 1, dur);
-      const peaks = b.peaks || ENG.syntheticPeaks(doc.id + b.label, 42);
-      return `
-        <div class="cm-audio-box">
-          <div class="cm-audio-top">
-            <div>
-              <strong style="font-size:13.5px;">${esc(b.label || "Song / Audio")}</strong>
-              <div class="mono sm muted">${ENG.fmtTime(sSec)}–${ENG.fmtTime(eSec)}${b.originAuthor ? ` · von ${esc(b.originAuthor)}` : ""}</div>
-            </div>
-            <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-forge-play="${bi}">${playing ? "Stop" : "Play"}</button>
-              ${b.originBaseId ? `<button type="button" class="live-quote-jump" data-gd-fly="${esc(b.originBaseId)}" data-gd-sp="">→ Zum Release-Post</button>` : ""}
-            </div>
-          </div>
-          <div class="cm-audio-bars">${ENG.renderWaveformBars(peaks, dur, sSec, eSec)}</div>
-        </div>`;
-    }
-    if (b.type === "gallery") {
-      const cls = b.layout === "grid" ? "brick-gallery-grid" : b.layout === "large" ? "brick-gallery-large" : "brick-gallery-strip";
-      const frames = (b.items || [])
-        .map((im) => {
-          const url = im.imageUrl || (im.blobCid ? state.blobUrls[im.blobCid] : null);
-          const vis = url
-            ? `<img src="${esc(url)}" alt="${esc(im.caption || "")}" loading="lazy" onerror="this.style.display='none'" />`
-            : ENG.renderBuiltInScene(im.svgScene || "sketch");
-          return `<figure class="bg-frame" style="margin:0;">${vis}${im.caption ? `<figcaption class="bg-frame-foot"><span>${esc(im.caption)}</span></figcaption>` : ""}</figure>`;
-        })
-        .join("");
-      return `<div class="${cls}">${frames}</div>`;
-    }
-    if (b.type === "quote") {
-      return `
-        <blockquote class="live-quote-box" style="--fq-col:${esc(b.originColor || doc.style.accent)}">
-          <div style="font-size:14.5px;line-height:1.5;">„${esc(b.text || "")}“</div>
-          <div class="mono sm muted">— ${esc(b.originAuthor || "Quelle")}${b.note ? ` · ${esc(b.note)}` : ""}${b.originCid ? ` · ${esc(b.originCid)}` : ""}</div>
-          ${b.originBaseId ? `<button type="button" class="live-quote-jump" data-gd-fly="${esc(b.originBaseId)}" data-gd-sp="">→ Zur markierten Stelle im Original-Post</button>` : ""}
-        </blockquote>`;
-    }
-    if (b.type === "steps") {
-      return `
-        <section id="wiki-sec-${bi}">
-          ${b.heading ? `<h2 class="wiki-h2">${esc(b.heading)}</h2>` : ""}
-          <ol class="workflow-ol">${(b.steps || []).filter(Boolean).map((st) => `<li>${ENG.renderRichText(st)}</li>`).join("")}</ol>
-          ${(b.tools || []).length ? `<div class="tool-chips">${b.tools.map((t) => `<span class="tool-chip">${esc(t)}</span>`).join("")}</div>` : ""}
-        </section>`;
-    }
-    if (b.type === "code") {
-      return `<pre class="cm-code"><code>${esc(b.code || "")}</code></pre>`;
-    }
-    return "";
-  }
-
-  function renderForgeCanvas() {
-    const doc = ensureForgeDocs();
-    const tw = flattenedTags(activeSpace());
-    const st = doc.style;
-
-    $("#forge-doc-select").innerHTML = state.forgeDocs
-      .map((d) => `<option value="${esc(d.id)}" ${d.id === doc.id ? "selected" : ""}>${esc(shortLabel(d.title || "Unbenannt", 32))}</option>`)
-      .join("");
-    $$("#forge-view-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.forgeView === state.forgeView));
-
-    const provProxy = (doc.citations || []).map((c) => ({
-      originBaseId: c.baseId,
-      originAuthor: c.author,
-      originVisibility: c.visibility,
-    }));
-    const guard = ENG.checkPublicAllowed(provProxy, DATA.cards);
-    if (!guard.allowed && doc.visibility === "public") doc.visibility = "e2ee";
-
-    const ring = buildTileRing({ tags: doc.tags || [], color: st.accent }, tw);
-    const host = $("#forge-canvas");
-    const sheetInlineStyle = buildSheetInlineStyle(st);
-    const miniInlineStyle = buildTileCustomCssVars(st);
-    const bgCls = bgImageCls(st);
-    const hasBgImg = !!resolveBgImageUrl(st);
-    const sheetCls = `opus-sheet has-custom-style pat-${st.pattern} bdr-${st.border} f-${st.font} w-${st.width} ${bgCls} ${state.forgeView === "preview" && state.forgeReaderCalm ? "reader-calm" : ""}`;
-    const miniCls = `forge-tile-mini has-custom-style pat-${st.pattern} bdr-${st.border} f-${st.font} tm-${st.tileMode} ${bgCls}`;
-
-    const savedChipsHtml = state.savedStyles.length
-      ? state.savedStyles
-          .map(
-            (s) => `
-          <span class="saved-style-chip" data-apply-saved-style="${esc(s.id)}" title="Deinen gespeicherten Stil anwenden">
-            <span class="saved-style-swatch" style="--sw-bg:${esc(s.style.bg)};--sw-acc:${esc(s.style.accent)}"></span>
-            <span>${esc(s.label)}</span>
-            <button type="button" class="ts-del" data-del-saved-style="${esc(s.id)}" title="Aus Schublade entfernen">×</button>
-          </span>`
-          )
-          .join("")
-      : `<span class="mono sm muted">Noch leer — bau frei &amp; klicke <strong>+ Stil merken</strong> oder übernimm einen vom Grid</span>`;
-
-    const docFrames = (doc.bricks || []).reduce((acc, b) => acc + (b.type === "gallery" ? (b.items || []).length : 0), 0);
-    const docAudio = (doc.bricks || []).some((b) => b.type === "audio");
-    const miniSubSummary = [
-      docFrames > 0 ? `${docFrames} Bilder` : null,
-      docAudio ? "Audio" : null,
-      (doc.citations || []).length ? `${doc.citations.length} Quellen` : `${(doc.bricks || []).length} Baustein${(doc.bricks || []).length === 1 ? "" : "e"}`,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-
-    const cadActiveSummary = [
-      st.stamp ? st.stamp : null,
-      st.pattern !== "none" ? st.pattern : null,
-      st.tileMode !== "card" ? st.tileMode : null,
-      st.customCss ? "CSS" : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-
-    const quietBarHtml = `
-      <div class="forge-quiet-bar">
-        <div class="fqb-left">
-          <button type="button" class="cad-toggle-btn ${state.forgeCadOpen ? "open" : ""}" id="btn-toggle-doc-cad" title="Design &amp; Profi-CAD für Blatt, Schrift, Hintergrundbild &amp; CSS aufklappen">
-            <span class="cad-swatch-dot" style="--sw-bg:${esc(st.bg)};--sw-acc:${esc(st.accent)}"></span>
-            <span>Design &amp; CAD ${state.forgeCadOpen ? "▾" : "▸"}</span>
-          </button>
-          <span class="mono sm muted">${cadActiveSummary ? esc(cadActiveSummary) : "Ruhiger Standard — einfache Edits ohne Werkzeug-Überladung"}</span>
-        </div>
-        ${
-          state.forgeView === "preview"
-            ? `<button type="button" class="btn sm ${state.forgeReaderCalm ? "primary" : "ghost"}" id="btn-reader-calm">${state.forgeReaderCalm ? "Mein Ruhe-Stil aktiv" : "Original-Stil"}</button>`
-            : ""
-        }
-      </div>`;
-
-    const cadStudioHtml = state.forgeCadOpen
-      ? `
-      <div class="forge-style-studio" id="forge-cad-panel">
-        <div class="fss-controls">
-          <div class="fss-row">
-            <span class="fsb-lbl">Farben</span>
-            <label class="fss-color-chip" title="Hintergrundfarbe frei wählen"><input type="color" id="opus-bg-inp" value="${esc(st.bg)}" />Bg</label>
-            <label class="fss-color-chip" title="Textfarbe frei wählen"><input type="color" id="opus-ink-inp" value="${esc(st.ink)}" />Text</label>
-            <label class="fss-color-chip" title="Akzent-, Rahmen- &amp; Stempelfarbe"><input type="color" id="opus-accent-inp" value="${esc(st.accent)}" />Akzent</label>
-            <span class="fsb-lbl" style="margin-left:4px;">Stempel</span>
-            <input type="text" id="opus-stamp-inp" class="fss-stamp-inp" maxlength="24" value="${esc(st.stamp || "")}" placeholder="z. B. RISO #04…" />
-            <label class="fss-color-chip" title="Stempel-Winkel"><span>${st.stampAngle}°</span><input type="range" id="opus-cad-stampAngle" min="-18" max="18" step="1" value="${st.stampAngle}" style="width:54px;height:12px;" /></label>
-          </div>
-          <div class="fss-row">
-            <span class="fsb-lbl">Textur</span>
-            <div class="seg-switch" role="group">
-              ${[["none", "Glatt"], ["grain", "Korn"], ["halftone", "Halftone"], ["grid", "Grid"], ["stripes", "Streifen"], ["crt", "CRT"]]
-                .map(([k, lbl]) => `<button type="button" class="seg-btn ${st.pattern === k ? "active" : ""}" data-opus-pattern="${k}">${lbl}</button>`)
-                .join("")}
-            </div>
-            <span class="fsb-lbl">Rahmen</span>
-            <div class="seg-switch" role="group">
-              ${[["clean", "Klar"], ["zine", "Zine"], ["double", "Doppel"], ["dashed", "Strich"], ["bleed", "Randlos"]]
-                .map(([k, lbl]) => `<button type="button" class="seg-btn ${st.border === k ? "active" : ""}" data-opus-border="${k}">${lbl}</button>`)
-                .join("")}
-            </div>
-          </div>
-          <div class="fss-row">
-            <span class="fsb-lbl">Schrift</span>
-            <div class="seg-switch" role="group">
-              ${[["editorial", "Editorial"], ["modern", "Modern"], ["mono", "Mono"], ["poster", "Poster"]]
-                .map(([k, lbl]) => `<button type="button" class="seg-btn ${!st.customFontFamily && st.font === k ? "active" : ""}" data-opus-font="${k}">${lbl}</button>`)
-                .join("")}
-            </div>
-            <label class="cm-file-label" style="padding:2px 7px;font-size:10.5px;" title="Eigene lokale Schriftart (.woff2 / .ttf / .otf) in IndexedDB laden">+ Font<input type="file" accept=".woff2,.woff,.ttf,.otf,font/*" id="opus-font-upload" /></label>
-            ${state.customFonts
-              .map(
-                (cf) => `<button type="button" class="custom-font-chip ${st.customFontFamily === cf.family ? "active" : ""}" data-opus-cfont="${esc(cf.cid)}" style="font-family:'${esc(cf.family)}',var(--sans)">${esc(cf.label)}</button>`
-              )
-              .join("")}
-            <span class="fsb-lbl">Breite</span>
-            <div class="seg-switch" role="group">
-              ${[["focus", "Fokus"], ["magazine", "Magazin"], ["wide", "Breit"]]
-                .map(([k, lbl]) => `<button type="button" class="seg-btn ${st.width === k ? "active" : ""}" data-opus-width="${k}">${lbl}</button>`)
-                .join("")}
-            </div>
-            <span class="fsb-lbl">Kachel</span>
-            <div class="seg-switch" role="group">
-              ${[["card", "Karte"], ["poster", "Poster"], ["mosaic", "Mosaik"]]
-                .map(([k, lbl]) => `<button type="button" class="seg-btn ${st.tileMode === k ? "active" : ""}" data-opus-tmode="${k}">${lbl}</button>`)
-                .join("")}
-            </div>
-          </div>
-          <div class="fss-row">
-            <span class="fsb-lbl">Bild-HG</span>
-            <label class="cm-file-label" style="padding:2px 8px;font-size:11px;">${hasBgImg ? "Bild ersetzen" : "+ Hintergrundbild (Platte)"}<input type="file" accept="image/*" id="opus-bgimg-upload" /></label>
-            <div class="seg-switch" role="group">
-              ${[["cover", "Füllen"], ["repeat", "Kacheln"], ["contain", "Einpassen"]]
-                .map(([k, lbl]) => `<button type="button" class="seg-btn ${st.bgImageFit === k ? "active" : ""}" data-opus-bgfit="${k}">${lbl}</button>`)
-                .join("")}
-            </div>
-            <label class="fss-color-chip" title="Abdunkeln (0 % = grelles rohes Poster/Zeichen)"><span>Dim ${st.bgImageDim}%</span><input type="range" id="opus-cad-bgdim" min="0" max="85" step="5" value="${st.bgImageDim}" style="width:54px;height:12px;" /></label>
-            ${hasBgImg ? `<button type="button" class="cm-fmt-btn danger-txt" id="btn-opus-bgimg-clear" title="Hintergrundbild entfernen">× Bild</button>` : ""}
-          </div>
-          <div class="cad-slider-grid">
-            <label class="cad-metric"><span class="cad-metric-top"><span>Größe</span><span id="cad-val-fontSize">${st.fontSize}px</span></span><input type="range" data-cad-num="fontSize" min="12" max="22" step="1" value="${st.fontSize}" /></label>
-            <label class="cad-metric"><span class="cad-metric-top"><span>Zeile</span><span id="cad-val-lineHeight">${st.lineHeight}</span></span><input type="range" data-cad-num="lineHeight" min="1.15" max="2.0" step="0.05" value="${st.lineHeight}" /></label>
-            <label class="cad-metric"><span class="cad-metric-top"><span>Tracking</span><span id="cad-val-tracking">${st.tracking}em</span></span><input type="range" data-cad-num="tracking" min="-0.04" max="0.16" step="0.01" value="${st.tracking}" /></label>
-            <label class="cad-metric"><span class="cad-metric-top"><span>Padding</span><span id="cad-val-pad">${st.pad}px</span></span><input type="range" data-cad-num="pad" min="10" max="44" step="2" value="${st.pad}" /></label>
-            <label class="cad-metric"><span class="cad-metric-top"><span>Radius</span><span id="cad-val-radius">${st.radius}px</span></span><input type="range" data-cad-num="radius" min="0" max="28" step="2" value="${st.radius}" /></label>
-            <label class="cad-metric"><span class="cad-metric-top"><span>Rahmen</span><span id="cad-val-borderWidth">${st.borderWidth ?? "auto"}</span></span><input type="range" data-cad-num="borderWidth" min="0" max="6" step="1" value="${st.borderWidth ?? 1}" /></label>
-            <label class="cad-metric"><span class="cad-metric-top"><span>Schatten X</span><span id="cad-val-shadowX">${st.shadowX ?? 0}px</span></span><input type="range" data-cad-num="shadowX" min="-12" max="14" step="1" value="${st.shadowX ?? 0}" /></label>
-            <label class="cad-metric"><span class="cad-metric-top"><span>Schatten Y</span><span id="cad-val-shadowY">${st.shadowY ?? 0}px</span></span><input type="range" data-cad-num="shadowY" min="-12" max="14" step="1" value="${st.shadowY ?? 0}" /></label>
-          </div>
-          <div>
-            <div class="rd-row-between" style="margin-bottom:3px;">
-              <span class="fsb-lbl">Eigenes CSS (Sandbox · Blatt &amp; Kachel)</span>
-              <span class="mono sm muted">clip-path, gradient, writing-mode, text-shadow … (null url/script)</span>
-            </div>
-            <textarea id="opus-custom-css" class="cad-css-inp" rows="2" placeholder="z. B. clip-path: polygon(0 0, 96% 0, 100% 8%, 100% 100%, 0 100%); text-shadow: 0 0 6px currentColor;">${esc(st.customCss || "")}</textarea>
-          </div>
-          <div class="fss-row saved-styles-bar">
-            <span class="fsb-lbl">Deine Stile</span>
-            <button type="button" class="cm-fmt-btn" id="btn-save-style" title="Diesen selbst gestalteten Look lokal in deiner Stil-Schublade ablegen">+ Stil merken</button>
-            <button type="button" class="cm-fmt-btn" id="btn-random-style" title="Freie Zufalls-Kombination würfeln">Zufall</button>
-            <button type="button" class="cm-fmt-btn" id="btn-reset-style" title="Zurück auf schlichtes ungestyltes Blatt">Basis</button>
-            ${savedChipsHtml}
-          </div>
-        </div>
-        <div class="fss-preview-col">
-          <span class="fsb-lbl">Eingeklappte Grid-Kachel (Live)</span>
-          <div id="forge-tile-mini" class="${miniCls}" style="${esc(miniInlineStyle)}">
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
-              <span class="ftm-meta">Du · ${esc(st.tileMode)}</span>
-              ${st.stamp ? `<span class="card-stamp" id="ftm-stamp" style="transform:rotate(${st.stampAngle}deg)">${esc(st.stamp)}</span>` : `<span class="card-stamp hidden" id="ftm-stamp"></span>`}
-            </div>
-            <div class="ftm-title" id="ftm-title">${esc(doc.title || "Unbenannter Beitrag")}</div>
-            <div class="ftm-meta">${esc(miniSubSummary)}</div>
-          </div>
-        </div>
-      </div>`
-      : "";
-
-    const styleBarHtml = quietBarHtml + cadStudioHtml;
-
-    const sc = typeof doc.seedCount === "number" ? doc.seedCount : 1;
-    const seedLbl = sc === 0 ? "0 Seeds (pausiert)" : sc === 1 ? "1 Seed (deine Platte)" : `${sc} Seeds (aktiv)`;
-    const swarmBarHtml = `
-      <div class="swarm-bar">
-        <span>P2P-Swarm: <strong>${seedLbl}</strong> · blake3-Chunks · ${doc.visibility === "public" ? "öffentlich seedbar" : "nur lokal / E2EE"}</span>
-        <button type="button" class="cm-fmt-btn ${doc.seeding ? "saved" : ""}" id="btn-forge-seed" title="Mit-Seeden = das neue Like: hält Bilder &amp; Audio im Schwarm blitzschnell">${doc.seeding ? "Seede mit" : "Mit-Seeden"}</button>
-      </div>`;
-
-    const bibHtml = `
-      <section class="forge-bib" id="forge-bib">
-        <div class="rd-row-between">
-          <span class="rd-lbl">Quellen &amp; Credits (${(doc.citations || []).length})</span>
-          <span class="mono sm muted">automatisch aus Songs, Bildern &amp; Zitaten</span>
-        </div>
-        ${
-          !(doc.citations || []).length
-            ? `<div class="cd-empty">Ziehe links eine beliebige Karte per Drag &amp; Drop herüber — Credits &amp; Quellen sammeln sich hier automatisch.</div>`
-            : `<ol class="forge-bib-list">${doc.citations
-                .map(
-                  (c, idx) => `
-              <li class="forge-bib-item" id="forge-ref-${idx + 1}">
-                <div style="display:flex;gap:8px;min-width:0;flex:1;">
-                  <span class="forge-bib-num">[${idx + 1}]</span>
-                  <div style="min-width:0;flex:1;">
-                    <div><strong>${esc(c.author)}</strong> — <em>${esc(c.title)}</em></div>
-                    <div class="mono sm muted">${esc(c.cid)} · ${esc(c.cluster)}${c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:var(--accent);">Original öffnen</a>` : ""}</div>
-                    ${
-                      state.forgeView === "edit"
-                        ? `<input type="text" class="forge-bib-note" data-bib-note="${idx}" value="${esc(c.note || "")}" placeholder="Rolle / Stelle (z. B. Release-Song, Grafik, S. 19)…" />`
-                        : c.note
-                        ? `<div class="mono sm" style="margin-top:2px;">${esc(c.note)}</div>`
-                        : ""
-                    }
-                  </div>
-                </div>
-                <div style="display:flex;gap:4px;flex-shrink:0;">
-                  <button type="button" class="cm-fmt-btn" data-gd-fly="${esc(c.baseId)}" data-gd-sp="">Zum Post</button>
-                  ${state.forgeView === "edit" ? `<button type="button" class="ts-del" data-rm-bib="${idx}" title="Quelle entfernen">×</button>` : ""}
-                </div>
-              </li>`
-                )
-                .join("")}</ol>`
-        }
-      </section>`;
-
-    if (state.forgeView === "preview") {
-      const tocEntries = (doc.bricks || [])
-        .map((b, bi) => ({ bi, heading: b.heading }))
-        .filter((x) => x.heading);
-      const bodyHtml = (doc.bricks || [])
-        .map((b, bi) => {
-          const bc = buildBlockCadRender(b);
-          return `<div class="wiki-brick ${b.span === "half" ? "is-half" : ""} ${bc.cls}" style="${esc(bc.style)}">${renderBrickPreviewHtml(b, bi, doc)}</div>`;
-        })
-        .join("");
-
-      host.innerHTML = `
-        ${styleBarHtml}
-        <article class="${sheetCls}" style="${esc(sheetInlineStyle)}">
-          <div class="wiki-article" style="max-width:none;">
-            <div class="forge-article-head">
-              <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">FG</span></span>
-              <div class="mono sm muted" style="flex:1;">${esc(ENG.visibilityLabel(doc.visibility))} · ${(doc.bricks || []).length} Bausteine · ${(doc.citations || []).length} Quellen</div>
-              ${st.stamp ? `<span class="card-stamp" style="transform:rotate(${st.stampAngle}deg)">${esc(st.stamp)}</span>` : ""}
-            </div>
-            <h1 class="wiki-h1">${esc(doc.title || "Unbenannter Beitrag")}</h1>
-            ${doc.subtitle ? `<p class="wiki-lead">${esc(doc.subtitle)}</p>` : ""}
-            <div class="t-tags">${(doc.tags || []).map((tg) => `<span class="t-tag"><span class="tag-dot" style="--tc:${esc(tagColor(tg))}"></span>#${esc(tg)}</span>`).join("")}</div>
-            ${tocEntries.length ? `<nav class="wiki-toc"><span class="wiki-toc-title">Inhalt</span>${tocEntries.map((x, i) => `<a href="#wiki-sec-${x.bi}">${i + 1}. ${esc(x.heading)}</a>`).join("")}<a href="#forge-bib">${tocEntries.length + 1}. Quellen &amp; Credits</a></nav>` : ""}
-            <div class="wiki-body-grid">${bodyHtml}</div>
-            ${swarmBarHtml}
-            ${bibHtml}
-          </div>
-        </article>`;
-      return;
-    }
-
-    // WRITE / 7-BRICK DRAG & DROP BUILDER MODE
-    const bricksEdHtml = (doc.bricks || [])
-      .map((b, bi) => {
-        let inner = "";
-        if (b.type === "text") {
-          inner = `
-            <input type="text" class="forge-sec-head-inp" data-brick-field="heading" data-bi="${bi}" value="${esc(b.heading || "")}" placeholder="Abschnitts-Überschrift (optional)…" />
-            <textarea class="cm-textarea" rows="3" data-brick-field="text" data-bi="${bi}" placeholder="Text schreiben (**fett**, *kursiv*, \`code\`, [1] für Quelle)…">${esc(b.text || "")}</textarea>`;
-        } else if (b.type === "gallery") {
-          const lay = b.layout || "strip";
-          const cls = lay === "grid" ? "brick-gallery-grid" : lay === "large" ? "brick-gallery-large" : "brick-gallery-strip";
-          const frames = (b.items || [])
-            .map((im, ii, arr) => {
-              const url = im.imageUrl || (im.blobCid ? state.blobUrls[im.blobCid] : null);
-              const vis = url
-                ? `<img src="${esc(url)}" alt="${esc(im.caption || "")}" onerror="this.style.display='none'" />`
-                : ENG.renderBuiltInScene(im.svgScene || "sketch");
-              return `
-              <div class="bg-frame" draggable="true" data-gal-frame="${bi}:${ii}" title="Ziehen oder ← / → zum Umsortieren">
-                ${vis}
-                <div class="bg-frame-foot">
-                  <input type="text" class="bg-cap-inp" data-gal-cap="${bi}:${ii}" value="${esc(im.caption || "")}" placeholder="Bild-Notiz…" />
-                  <span class="bg-frame-acts">
-                    <button type="button" class="bg-mv-btn" data-gal-mv="${bi}:${ii}:-1" ${ii === 0 ? "disabled" : ""} title="Nach links">←</button>
-                    <button type="button" class="bg-mv-btn" data-gal-mv="${bi}:${ii}:1" ${ii === arr.length - 1 ? "disabled" : ""} title="Nach rechts">→</button>
-                    <button type="button" class="ts-del" data-gal-rm="${bi}:${ii}" title="Bild entfernen">×</button>
-                  </span>
-                </div>
-              </div>`;
-            })
-            .join("");
-          inner = `
-            <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
-              <div class="seg-switch" role="group">
-                ${[["strip", "Filmstreifen"], ["grid", "Raster"], ["large", "Groß"]]
-                  .map(([k, lbl]) => `<button type="button" class="seg-btn ${lay === k ? "active" : ""}" data-gal-lay="${bi}:${k}">${lbl}</button>`)
-                  .join("")}
-              </div>
-              <label class="cm-file-label">+ Bilder von Platte (1–10)<input type="file" accept="image/*" multiple data-gal-upload="${bi}" /></label>
-            </div>
-            <div class="${cls}">${frames}</div>`;
-        } else if (b.type === "audio") {
-          const playKey = `forge::${doc.id}::${bi}`;
-          const playing = ENG.isAudioPlaying(playKey);
-          const peaks = b.peaks || ENG.syntheticPeaks(doc.id + b.label, 36);
-          inner = `
-            <div class="t-wave-strip">
-              <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-forge-play="${bi}">${playing ? "Stop" : "Play"}</button>
-              <div class="wf-bars">${ENG.renderWaveformBars(peaks, b.durationSec || 60, b.startSec || 0, b.endSec || 30)}</div>
-              <span class="wf-slice-lbl">${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)}</span>
-            </div>
-            <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
-              <input type="text" class="cm-input" style="flex:1;min-width:160px;" data-brick-field="label" data-bi="${bi}" value="${esc(b.label || "")}" placeholder="Song-Titel / Credits…" />
-              <label class="cm-file-label">Lokale Audio-Datei<input type="file" accept="audio/*" data-forge-audio="${bi}" /></label>
-              ${b.originBaseId ? `<button type="button" class="live-quote-jump" data-gd-fly="${esc(b.originBaseId)}" data-gd-sp="">→ Release-Post</button>` : ""}
-            </div>`;
-        } else if (b.type === "quote") {
-          inner = `
-            <div class="live-quote-box" style="--fq-col:${esc(b.originColor || st.accent)}">
-              <textarea class="cm-textarea" rows="2" data-brick-field="text" data-bi="${bi}" placeholder="Markierter Zitat-Ausschnitt…">${esc(b.text || "")}</textarea>
-              <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
-                <span class="mono sm muted">${esc(b.originAuthor || "Eigenes Zitat")}${b.originCid ? ` · ${esc(b.originCid)}` : ""}</span>
-                ${b.originBaseId ? `<button type="button" class="live-quote-jump" data-gd-fly="${esc(b.originBaseId)}" data-gd-sp="">→ Zum Original-Post</button>` : ""}
-              </div>
-            </div>`;
-        } else if (b.type === "steps") {
-          inner = `
-            <input type="text" class="forge-sec-head-inp" data-brick-field="heading" data-bi="${bi}" value="${esc(b.heading || "")}" placeholder="Überschrift (z. B. Prozess &amp; Tools)…" />
-            <textarea class="cm-textarea" rows="3" data-brick-steps="${bi}" placeholder="Pro Zeile ein Workflow-Schritt…">${esc((b.steps || []).join("\n"))}</textarea>
-            <input type="text" class="cm-input mono" data-brick-tools="${bi}" value="${esc((b.tools || []).join(", "))}" placeholder="Tools (kommagetrennt, z. B. Blender, darktable, Scribus)…" />`;
-        } else if (b.type === "code") {
-          inner = `
-            <textarea class="cm-textarea mono" rows="3" data-brick-field="code" data-bi="${bi}" placeholder="Code oder Formel…">${esc(b.code || "")}</textarea>`;
-        }
-
-        const kindLabels = { text: "TEXT", gallery: "BILD-REIHE", audio: "SONG / AUDIO", quote: "LIVE-ZITAT", steps: "PROZESS & TOOLS", code: "CODE / FORMEL" };
-        const isHalf = b.span === "half";
-        const bc = buildBlockCadRender(b);
-        const cadOpen = state.openBlockCadIdx === bi;
-        const isMinimal = doc.bricks.length === 1 && !bc.hasCad && !cadOpen && b.type === "text";
-        const cad = b.cad || {};
-        const blockCadHtml = cadOpen
-          ? `
-          <div class="brick-cad-panel" data-bcad-panel="${bi}">
-            <div class="fss-row">
-              <span class="fsb-lbl">Block-CAD</span>
-              <label class="fss-color-chip"><input type="color" data-bcad-color="bg" data-bi="${bi}" value="${esc(cad.bg || st.bg)}" />Bg</label>
-              <label class="fss-color-chip"><input type="color" data-bcad-color="ink" data-bi="${bi}" value="${esc(cad.ink || st.ink)}" />Text</label>
-              <label class="fss-color-chip"><input type="color" data-bcad-color="accent" data-bi="${bi}" value="${esc(cad.accent || st.accent)}" />Akzent</label>
-              <div class="seg-switch" role="group">
-                ${[["left", "Links"], ["center", "Mitte"], ["right", "Rechts"]]
-                  .map(([k, lbl]) => `<button type="button" class="seg-btn ${(cad.align || "left") === k ? "active" : ""}" data-bcad-align="${bi}:${k}">${lbl}</button>`)
-                  .join("")}
-              </div>
-              <button type="button" class="cm-fmt-btn danger-txt" data-bcad-reset="${bi}" style="margin-left:auto;">Reset</button>
-            </div>
-            <div class="fss-row">
-              <span class="fsb-lbl">Textur</span>
-              <div class="seg-switch" role="group">
-                ${[["none", "Keine"], ["grain", "Korn"], ["halftone", "Halftone"], ["grid", "Grid"], ["stripes", "Streifen"], ["crt", "CRT"]]
-                  .map(([k, lbl]) => `<button type="button" class="seg-btn ${(cad.pattern || "none") === k ? "active" : ""}" data-bcad-pat="${bi}:${k}">${lbl}</button>`)
-                  .join("")}
-              </div>
-            </div>
-            <div class="cad-slider-grid">
-              <label class="cad-metric"><span class="cad-metric-top"><span>Padding</span><span>${cad.pad ?? 10}px</span></span><input type="range" data-bcad-num="pad" data-bi="${bi}" min="0" max="36" step="2" value="${cad.pad ?? 10}" /></label>
-              <label class="cad-metric"><span class="cad-metric-top"><span>Radius</span><span>${cad.radius ?? 11}px</span></span><input type="range" data-bcad-num="radius" data-bi="${bi}" min="0" max="28" step="2" value="${cad.radius ?? 11}" /></label>
-              <label class="cad-metric"><span class="cad-metric-top"><span>Rahmen</span><span>${cad.borderW ?? 1}px</span></span><input type="range" data-bcad-num="borderW" data-bi="${bi}" min="0" max="6" step="1" value="${cad.borderW ?? 1}" /></label>
-              <label class="cad-metric"><span class="cad-metric-top"><span>Neigung</span><span>${cad.rotate ?? 0}°</span></span><input type="range" data-bcad-num="rotate" data-bi="${bi}" min="-4.5" max="4.5" step="0.5" value="${cad.rotate ?? 0}" /></label>
-              <label class="cad-metric"><span class="cad-metric-top"><span>Deckkraft</span><span>${cad.opacity ?? 100}%</span></span><input type="range" data-bcad-num="opacity" data-bi="${bi}" min="30" max="100" step="5" value="${cad.opacity ?? 100}" /></label>
-            </div>
-            <textarea class="cad-css-inp" rows="2" data-bcad-css="${bi}" placeholder="Eigenes Block-CSS (Sandbox, z. B. clip-path: polygon(...); text-transform: uppercase;)">${esc(cad.customCss || "")}</textarea>
-          </div>`
-          : "";
-
-        return `
-          <div class="brick-card ${isHalf ? "is-half" : ""} ${isMinimal ? "is-minimal" : ""}" data-brick-idx="${bi}">
-            <div class="cm-ed-head">
-              <div style="display:flex;align-items:center;gap:6px;">
-                <span class="brick-handle" title="Nur hier greifen zum Umsortieren">⋮⋮</span>
-                <span class="mono sm muted">${kindLabels[b.type] || b.type.toUpperCase()}</span>
-              </div>
-              <div style="display:flex;gap:3px;">
-                <button type="button" class="cm-fmt-btn ${cadOpen || bc.hasCad ? "is-active" : ""}" data-brick-cad="${bi}" title="Profi-CAD-Werkzeuge nur für diesen Block aufklappen">CAD</button>
-                <button type="button" class="cm-fmt-btn ${isHalf ? "is-active" : ""}" data-brick-span="${bi}" title="Volle Breite (1/1) oder nebeneinander (1/2)">${isHalf ? "1/2" : "1/1"}</button>
-                <button type="button" class="cm-fmt-btn" data-brick-mv="-1" data-bi="${bi}" ${bi === 0 ? "disabled" : ""}>↑</button>
-                <button type="button" class="cm-fmt-btn" data-brick-mv="1" data-bi="${bi}" ${bi === doc.bricks.length - 1 ? "disabled" : ""}>↓</button>
-                ${doc.bricks.length > 1 ? `<button type="button" class="cm-fmt-btn danger-txt" data-brick-del="${bi}">×</button>` : ""}
-              </div>
-            </div>
-            ${blockCadHtml}
-            <div class="brick-preview-body ${bc.cls}" style="${esc(bc.style)}">
-              ${inner}
-            </div>
-          </div>`;
-      })
-      .join("");
-
-    host.innerHTML = `
-      ${styleBarHtml}
-      <div class="${sheetCls}" style="${esc(sheetInlineStyle)}">
-        <div style="display:flex;flex-direction:column;gap:12px;">
-          <div class="forge-article-head">
-            <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">FG</span></span>
-            <div style="flex:1;min-width:0;">
-              <input type="text" id="forge-title-inp" class="forge-title-inp" value="${esc(doc.title || "")}" placeholder="Titel deines Artikels / Fan-Blogs…" />
-              <input type="text" id="forge-sub-inp" class="forge-sub-inp" value="${esc(doc.subtitle || "")}" placeholder="Kurze Einleitung / Kontext…" />
-            </div>
-          </div>
-
-          <div class="cm-grid-2">
-            <div class="cm-field">
-              <label for="forge-tags-inp">#Tags (Farbzirkel &amp; Space-Zuordnung)</label>
-              <input type="text" id="forge-tags-inp" class="cm-input mono" value="${esc((doc.tags || []).map((t) => `#${t}`).join(" "))}" placeholder="#design #audio #handwerk" />
-            </div>
-            <div class="cm-field">
-              <label>Sichtbarkeit</label>
-              <div class="seg-switch" id="forge-vis-switch" role="group">
-                <button type="button" class="seg-btn ${doc.visibility === "local" ? "active" : ""}" data-forge-vis="local">Lokal</button>
-                <button type="button" class="seg-btn ${doc.visibility === "e2ee" ? "active" : ""}" data-forge-vis="e2ee">E2EE</button>
-                <button type="button" class="seg-btn ${doc.visibility === "public" ? "active" : ""}" data-forge-vis="public" ${guard.allowed ? "" : "disabled"}>Öffentlich</button>
-              </div>
-            </div>
-          </div>
-          ${!guard.allowed ? `<div class="vis-guard-note">Öffentlich gesperrt: Beitrag zitiert private Quelle (${esc(guard.blockedBy.join(", "))}). Erst entfernen, um öffentlich freizugeben.</div>` : ""}
-
-          <div class="brick-list" id="forge-brick-list">${bricksEdHtml}</div>
-
-          <div class="brick-add-bar">
-            <span class="mono sm muted" style="margin-right:4px;">+ Baustein (oder links reinziehen):</span>
-            <button type="button" class="cm-fmt-btn" data-add-fbrick="gallery">+ Bild-Reihe</button>
-            <button type="button" class="cm-fmt-btn" data-add-fbrick="audio">+ Song / Audio</button>
-            <button type="button" class="cm-fmt-btn" data-add-fbrick="quote">+ Live-Zitat</button>
-            <button type="button" class="cm-fmt-btn" data-add-fbrick="steps">+ Prozess &amp; Tools</button>
-            <button type="button" class="cm-fmt-btn" data-add-fbrick="text">+ Text</button>
-            <button type="button" class="cm-fmt-btn" data-add-fbrick="code">+ Code / Formel</button>
-            ${state.forgeDocs.length > 1 ? `<button type="button" class="cm-fmt-btn danger-txt" id="btn-forge-del-doc" style="margin-left:auto;">Dokument löschen</button>` : ""}
-          </div>
-
-          ${swarmBarHtml}
-          ${bibHtml}
-        </div>
-      </div>`;
   }
 
   function setPlacingCardMode(cardOrNull) {
@@ -7331,30 +6229,6 @@
     const nbTxt = res.neighbors && res.neighbors.length ? ` · neben ${res.neighbors.join(" & ")}` : "";
     const pushTxt = res.pushedCount ? ` (${res.pushedCount} Karte${res.pushedCount > 1 ? "n" : ""} weitergeschoben)` : "";
     toast(`Karte platziert${nbTxt}${pushTxt}!`);
-  }
-
-  function openInBoardForge(focusTitle = false, opts = {}) {
-    openFocusEditor(focusTitle, opts);
-  }
-
-  function closeInBoardForge(animate = true) {
-    if (!state.inlineForgeOpen) return;
-    state.inlineForgeOpen = false;
-    state.inlineForgeCadOpen = false;
-    state.pendingForgeSlotCoord = null;
-    if (state.unfoldedCard) {
-      state.unfoldedCard.dockSide = null;
-    }
-    renderGrid(null, { animateLabyrinth: animate });
-    if (state.unfoldedCard) {
-      const landed = state.currentTiles.find((t) => t.isUnfolded);
-      if (landed) {
-        state.target.x = landed.wx;
-        state.target.y = landed.wy;
-        state.targetZoom = 1.0;
-        state.vel.x = state.vel.y = 0;
-      }
-    }
   }
 
   function addBacklinkToForgeDoc({ card, passage = "", scope = "passage", preferredMode = null, photoBlobCid = null, svgScene = "canvas" }) {
@@ -7499,226 +6373,6 @@
     if (!rawStyle) return null;
     if (vis === "public" && stripped) return null;
     return normalizeCardStyle(rawStyle);
-  }
-
-  async function publishForgeDocToGrid(enterPlaceMode = false) {
-    const doc = ensureForgeDocs();
-    const sp = activeSpace();
-    const provProxy = (doc.citations || []).map((c) => ({
-      originBaseId: c.baseId,
-      originAuthor: c.author,
-      originVisibility: c.visibility,
-    }));
-    const guard = ENG.checkPublicAllowed(provProxy, DATA.cards);
-    const vis = doc.visibility === "public" && !guard.allowed ? "e2ee" : doc.visibility;
-
-    const cardId = doc.publishedCardId || `art-${doc.id}`;
-    doc.publishedCardId = cardId;
-    doc.publishedAt = Date.now();
-    doc.isStarter = false;
-    persistActiveForgeDoc();
-    updateGalleryBadge();
-
-    const prov = (doc.citations || []).map((c, idx) => ({
-      originBaseId: c.baseId,
-      originCid: c.cid,
-      originAuthor: c.author,
-      originCluster: c.cluster,
-      originColor: c.color,
-      originTitle: c.title,
-      originVisibility: c.visibility || "public",
-      originPassage: c.passage || "",
-      linkScope: c.scope || (c.passage ? "passage" : "post"),
-      sliceMode: "quote",
-      sliceText: `[${idx + 1}] ${c.note ? `${c.note} — ` : ""}${c.title}`,
-    }));
-
-    const blocks = [];
-    let galleryFrameCount = 0;
-    const galleryPreviewItems = [];
-    for (const b of doc.bricks || []) {
-      const disp = b.displayAs || (b.type === "linked-photo" ? "photo" : null);
-      if (disp === "source-only") continue; // Stays cleanly in collapsible Quellen & Verweise!
-      if (disp === "photo" || b.type === "linked-photo") {
-        if (galleryPreviewItems.length < 4) {
-          galleryPreviewItems.push({ blobCid: b.blobCid || null, imageUrl: b.imageUrl || null, svgScene: b.svgScene || "canvas", caption: b.caption || b.linkLabel || "" });
-        }
-        galleryFrameCount += 1;
-        blocks.push({
-          type: "linked-photo",
-          blobCid: b.blobCid || null,
-          imageUrl: b.imageUrl || null,
-          svgScene: b.svgScene || "canvas",
-          caption: b.caption || "",
-          originBaseId: b.originBaseId || null,
-          originAuthor: b.originAuthor || "",
-          originTitle: b.originTitle || "",
-          originCid: b.originCid || "",
-          originPassage: b.originPassage || "",
-          linkScope: b.linkScope || (b.originPassage ? "passage" : "post"),
-        });
-      } else if (disp === "word") {
-        blocks.push({
-          type: "word-link",
-          linkLabel: b.linkLabel || shortLabel(b.text || b.originTitle || "Verweis", 42),
-          originBaseId: b.originBaseId || null,
-          originAuthor: b.originAuthor || "",
-          originTitle: b.originTitle || "",
-          originCid: b.originCid || "",
-          originPassage: b.originPassage || b.text || "",
-          linkScope: b.linkScope || (b.originPassage ? "passage" : "post"),
-        });
-      } else if (b.type === "audio") blocks.push({ ...b });
-      else if (b.type === "image") {
-        galleryFrameCount += 1;
-        if (galleryPreviewItems.length < 4) {
-          galleryPreviewItems.push({ blobCid: b.blobCid || null, imageUrl: b.imageUrl || null, caption: b.caption || "" });
-        }
-        blocks.push({ ...b });
-      } else if (b.type === "gallery" && b.items && b.items[0]) {
-        galleryFrameCount += b.items.length;
-        for (const im of b.items) {
-          if (galleryPreviewItems.length < 4) galleryPreviewItems.push({ ...im });
-        }
-        blocks.push({
-          type: b.originBaseId ? "linked-photo" : "image",
-          ...b.items[0],
-          originBaseId: b.originBaseId || null,
-          originAuthor: b.originAuthor || "",
-          originTitle: b.originTitle || "",
-          originPassage: b.originPassage || "",
-          linkScope: b.linkScope || "post",
-        });
-      } else if (b.type === "quote") {
-        blocks.push({
-          type: "quote",
-          text: b.text,
-          cite: b.originAuthor,
-          originBaseId: b.originBaseId || null,
-          originTitle: b.originTitle || "",
-          originPassage: b.originPassage || b.text || "",
-          linkScope: b.linkScope || (b.originPassage ? "passage" : "post"),
-        });
-      } else if (b.type === "text") blocks.push({ type: "text", text: b.heading ? `**${b.heading}**\n${b.text || ""}` : b.text || "" });
-      else if (b.type === "steps") blocks.push({ type: "text", text: `**${b.heading || "Workflow"}**\n${(b.steps || []).map((s, i) => `${i + 1}. ${s}`).join("\n")}` });
-      else if (b.type === "code") blocks.push({ type: "code", code: b.code || "" });
-    }
-    const cid = makeCid(cardId + doc.title + prov.map((p) => p.originCid).join("|"));
-    const targetPool = (sp.sources && sp.sources[0]) || "archive";
-    const spCfgForCard = spaceToConfig(sp);
-    const inheritedVec = doc.feedVector && doc.feedVector.tags && Object.keys(doc.feedVector.tags).length ? doc.feedVector : null;
-    const forgeVecTags = inheritedVec ? { ...inheritedVec.tags } : { ...(spCfgForCard.tags || {}) };
-    for (const tg of doc.tags || []) {
-      const k = String(tg || "").toLowerCase().replace(/^#/, "").trim();
-      if (k) forgeVecTags[k] = round2(Math.max(Number(forgeVecTags[k] || 0), 1.05));
-    }
-    const finalFeedVector = {
-      tags: forgeVecTags,
-      curators: inheritedVec ? { ...(inheritedVec.curators || {}) } : { ...(spCfgForCard.curators || {}) },
-      sources: inheritedVec && Array.isArray(inheritedVec.sources) && inheritedVec.sources.length
-        ? [...inheritedVec.sources]
-        : [...(spCfgForCard.sources || [targetPool])],
-      substancePref: inheritedVec ? Number(inheritedVec.substancePref ?? 0) : (spCfgForCard.substancePref ?? 0),
-      precision: CRAFTED_VECTOR_PRECISION,
-      mode: inheritedVec ? inheritedVec.mode || "blend" : "blend",
-      sharpnessPct: inheritedVec ? Number(inheritedVec.sharpnessPct || 0) : 0,
-      fromPins: !!inheritedVec,
-      pinCount: inheritedVec ? Number(inheritedVec.pinCount || 0) : 0,
-      hasGuest: !!(inheritedVec && inheritedVec.hasGuest),
-      label: inheritedVec ? inheritedVec.label || "Forge-Mix (2.2×)" : "Gestaltete Forge-Karte",
-    };
-    const outgoingLinks = Array.isArray(doc.outgoingLinks) ? doc.outgoingLinks.filter((l) => l && l.url) : [];
-    const docAudSig = (blocks.find((b) => b.type === "audio" && b.audioSignals) || {}).audioSignals || null;
-    const docVisSig = (doc.bricks || []).find((b) => b && b.visualSignals)?.visualSignals || null;
-    const docCardSignals = {
-      text: ENG.extractTextSignals ? ENG.extractTextSignals({ title: doc.title, body: doc.subtitle, tags: doc.tags }) : { terms: [], era: null },
-      ...(docAudSig ? { audio: docAudSig } : {}),
-      ...(docVisSig ? { visual: docVisSig } : {}),
-    };
-    const card = {
-      id: cardId,
-      cid,
-      pool: targetPool,
-      signals: docCardSignals,
-      outgoingLinks: outgoingLinks.length ? outgoingLinks : undefined,
-      cluster: "Forge-Blog",
-      minutesAgo: 0,
-      author: inheritedVec && inheritedVec.hasGuest ? `Gemeinsam · ${ENG.visibilityShort(vis)}` : `Du · ${ENG.visibilityShort(vis)}`,
-      initials: "FG",
-      meta: inheritedVec
-        ? `Forge · 2.2× Mix (${inheritedVec.pinCount || prov.length} Pins · ${prov.length} Quellen)`
-        : `Forge · ${doc.seedCount ?? 1} Seed · ${prov.length} Quellen`,
-      source: inheritedVec ? `Forge · 2.2×` : `Blog · ${prov.length} Quellen`,
-      color: vis === "public" && doc.stripStyleForPublic ? "#368470" : doc.style.accent || "#368470",
-      cardStyle: { ...normalizeCardStyle(doc.style) },
-      stripStyleForPublic: !!doc.stripStyleForPublic,
-      publicCardStyle: doc.stripStyleForPublic ? null : { ...normalizeCardStyle(doc.style) },
-      forkedFrom: doc.forkedFrom || null,
-      isCollage: prov.length > 0,
-      isForgeDoc: true,
-      forgeDocId: doc.id,
-      feedVector: finalFeedVector,
-      vectorOwner: inheritedVec && inheritedVec.hasGuest ? "Gemeinsam" : "Du",
-      galleryFrameCount,
-      galleryPreviewItems,
-      brickCount: (doc.bricks || []).length,
-      isUserLocal: true,
-      visibility: vis,
-      provenance: prov.length ? prov : null,
-      title: doc.title || "Unbenannter Forge-Beitrag",
-      body: doc.subtitle || "In der Forge komponierter Beitrag.",
-      blocks,
-      layout: doc.layout ? JSON.parse(JSON.stringify(doc.layout)) : null,
-      artifact: `${cid} · ${doc.seedCount ?? 1} Seed · ${prov.length} Quellen`,
-      tags: doc.tags && doc.tags.length ? doc.tags : ["design"],
-      calmFriendly: true,
-      _pinnedTop: true,
-      depthFloors: {},
-    };
-
-    if (enterPlaceMode) {
-      setGalleryDrawerOpen(false);
-      state.diveStack = [];
-      state.floorZ = 0;
-      setPlacingCardMode(card);
-      renderGrid("up");
-      toast("Wähle auf dem Brett eine freie Lücke (+) oder schiebe deine Karte direkt in eine Reihe!");
-      return;
-    }
-
-    DATA.cards.forEach((c) => { delete c._pinnedTop; });
-    const idx = DATA.cards.findIndex((c) => c.id === cardId);
-    if (idx >= 0) DATA.cards[idx] = card;
-    else DATA.cards.unshift(card);
-    await ENG.saveLocalCard(card);
-
-    setPlacingCardMode(null);
-    setGalleryDrawerOpen(false);
-    state.diveStack = [];
-    state.floorZ = 0;
-    const targetSlot = state.pendingForgeSlotCoord && state.pendingForgeSlotCoord.spaceId === sp.id ? state.pendingForgeSlotCoord : null;
-    state.pendingForgeSlotCoord = null;
-    if (targetSlot) {
-      pushBoardUndo("Karte in freien Platz eingesetzt");
-      renderGrid();
-      applyLabyrinthMove(sp, cardId, targetSlot.gx, targetSlot.gy, null, null);
-      renderGrid(null, { animateLabyrinth: true });
-    } else {
-      renderGrid("up");
-    }
-    const landed = state.currentTiles.find((t) => t.baseId === cardId);
-    state.cam.x = state.target.x = landed ? landed.wx : 0;
-    state.cam.y = state.target.y = landed ? landed.wy : 0;
-    updateHudNow();
-    toast(
-      targetSlot
-        ? `Karte direkt in den freien Platz eingesetzt!`
-        : prov.length
-        ? `Beitrag ins Grid gepostet — Reinzoomen entfaltet alle ${prov.length} Quellen!`
-        : card.layout
-        ? `Komposition ins Grid gelegt`
-        : `Beitrag ins Grid gelegt`
-    );
   }
 
   function renderArchiveDrawer() {
@@ -8464,151 +7118,6 @@
     state.cam.y = state.target.y = landed ? landed.wy : 0;
     state.vel.x = state.vel.y = 0;
     updateHudNow();
-  }
-
-  function pinsToCollage() {
-    const sp = activeSpace();
-    const pins = activePins(sp);
-    if (!pins.length) return;
-    const comp = computeRamComposite(sp);
-    const mode = activeCompositeMode(sp);
-    const doc = ensureWorkingForgeDraft();
-    let added = 0;
-    for (const p of pins) {
-      const already = (doc.citations || []).some((c) => c.baseId === p.baseId);
-      if (already) continue;
-      addBacklinkToForgeDoc({ card: p, scope: "post", preferredMode: "quote" });
-      added++;
-    }
-    // Directly inherit the compressed 2.2x Mix Vector from the active pins — every Forge card IS a reusable composite!
-    doc.feedVector = {
-      tags: { ...comp.blendedTags },
-      curators: { ...comp.blendedCurators },
-      sources: comp.blendedSources.length ? [...comp.blendedSources] : [...(sp.sources || [])],
-      substancePref: comp.blendedSubstancePref,
-      precision: CRAFTED_VECTOR_PRECISION,
-      mode,
-      sharpnessPct: comp.sharpnessPct,
-      pinCount: pins.length,
-      hasGuest: comp.guestCount > 0,
-      pinNames: pins.map((p) => shortLabel(p.title, 20)),
-      label: comp.guestCount > 0 ? "Gemeinsamer Forge-Mix" : "Forge-Mix (2.2×)",
-    };
-    const topPosTags = Object.entries(comp.blendedTags)
-      .filter(([, w]) => w > 0.1)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([k]) => k);
-    if (topPosTags.length) {
-      doc.tags = Array.from(new Set([...(doc.tags || []), ...topPosTags])).slice(0, 7);
-    }
-    if (!doc.title || !doc.title.trim()) {
-      const names = pins.map((p) => shortLabel(p.title, 20)).slice(0, 3);
-      doc.title = names.length > 1 ? `Mix: ${names.join(" × ")}` : `Forge: ${names[0]}`;
-    }
-    persistActiveForgeDoc();
-    updateGalleryBadge();
-    openInBoardForge(false);
-    toast(
-      added
-        ? `${added} Pin(s) + komprimierter 2.2× Mix-Vektor (${comp.sharpnessPct} %) in deine Forge übernommen!`
-        : `2.2× Mix-Vektor (${comp.sharpnessPct} %) in deinen Forge-Entwurf aktualisiert!`
-    );
-  }
-
-  // ==================== UNIFIED CLIP STAGING (DIRECT INTO WORKING FORGE DRAFT!) ====================
-  function getActiveWorkingForgeDraft() {
-    if (!state.forgeDocs || !state.forgeDocs.length) return null;
-    const doc = state.forgeDocs.find((d) => d.id === state.activeForgeId) || state.forgeDocs[0];
-    if (!doc || doc.publishedAt || doc.isStarter) return null;
-    return doc;
-  }
-
-  function isTileCollected(tile) {
-    const bid = tile && (tile.baseId || tile.id);
-    if (!bid) return false;
-    const doc = getActiveWorkingForgeDraft();
-    if (!doc) return false;
-    return (
-      (doc.citations || []).some((c) => c.baseId === bid) ||
-      (doc.bricks || []).some((b) => b.originBaseId === bid)
-    );
-  }
-
-  function toggleCollectTile(tile) {
-    const bid = tile && (tile.baseId || tile.id);
-    if (!bid) return;
-    const existingDraft = getActiveWorkingForgeDraft();
-    const alreadyStaged =
-      existingDraft &&
-      ((existingDraft.citations || []).some((c) => c.baseId === bid) ||
-        (existingDraft.bricks || []).some((b) => b.originBaseId === bid));
-
-    if (alreadyStaged && existingDraft) {
-      existingDraft.bricks = (existingDraft.bricks || []).filter((b) => b.originBaseId !== bid);
-      if (!existingDraft.bricks.some((b) => b.type === "text")) {
-        existingDraft.bricks.unshift({ type: "text", heading: "", text: "" });
-      }
-      existingDraft.citations = (existingDraft.citations || []).filter((c) => c.baseId !== bid);
-      persistActiveForgeDoc();
-      updateGalleryBadge();
-      renderGrid();
-      if (state.galleryDrawerOpen) {
-        renderGalleryDrawer();
-        renderForgeCanvas();
-      }
-      toast(`Clip entfernt (${activeForgeStagedCount()} im Forge-Entwurf)`);
-      return;
-    }
-
-    addBacklinkToForgeDoc({ card: tile, scope: "post", preferredMode: "quote" });
-    updateGalleryBadge();
-    renderGrid();
-    if (state.galleryDrawerOpen) {
-      renderGalleryDrawer();
-      renderForgeCanvas();
-    }
-    const n = activeForgeStagedCount();
-    toast(
-      state.inlineForgeOpen || state.galleryDrawerOpen
-        ? `Direkt in offene Forge geclippt (${n})!`
-        : `Als Clip in Forge-Entwurf gelegt (${n}) — oben auf „Forge“ oder im Brett öffnen`
-    );
-  }
-
-  async function downloadActiveForgeHtml5() {
-    const doc = ensureForgeDocs();
-    const cids = new Set();
-    if (doc.style && doc.style.bgImageBlobCid) cids.add(doc.style.bgImageBlobCid);
-    for (const b of doc.bricks || []) {
-      if (b.blobCid) cids.add(b.blobCid);
-      for (const im of b.items || []) {
-        if (im.blobCid) cids.add(im.blobCid);
-      }
-    }
-    const blobDataUrls = {};
-    for (const cid of cids) {
-      const dataUrl = await ENG.blobCidToDataUrl(cid);
-      if (dataUrl) blobDataUrls[cid] = dataUrl;
-    }
-    const html = ENG.exportForgeHtml5(doc, blobDataUrls);
-    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const slug = String(doc.title || "feed-dokument")
-      .toLowerCase()
-      .replace(/[^a-z0-9äöüß]+/gi, "-")
-      .replace(/^-|-$/g, "")
-      .slice(0, 48) || "feed-dokument";
-    const filename = `Feed_${slug}.html`;
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-    toast(`Vanilla-HTML5 exportiert: ${filename} (0 Framework · 0 Tracking)`);
-    return { filename, html };
   }
 
   // ==================== RENDERING ====================
@@ -9736,7 +8245,6 @@
         }
 
         const vote = state.votes[`${sp.id}::${t.baseId}`] || 0;
-        const collected = isTileCollected(t);
         const pinned = isTilePinned(t, sp);
         const saved = isCardSaved(t);
         const seen = isCardSeen(t);
@@ -10277,7 +8785,6 @@
     document.body.dataset.floorDepth = state.floorZ < 0 ? String(Math.min(3, Math.abs(state.floorZ))) : "0";
     document.body.dataset.dilation = String(state.dilationLevel || 0);
     renderTrailSvg();
-    highlightKioskActiveTile();
     renderStackControlBar(allTiles);
     updateHudNow();
   }
@@ -11755,7 +10262,6 @@
 
   function stepCameraInDirection(dirX, dirY, originX = null, originY = null) {
     if (!state.currentTiles.length) return null;
-    if (state.kiosk.active && !state.kiosk.paused) pauseKiosk(true);
     const len = Math.hypot(dirX, dirY);
     if (len < 0.001) return null;
     const ux = dirX / len;
@@ -12377,7 +10883,6 @@
       moved = false;
       return;
     }
-    if (state.kiosk.active && !state.kiosk.paused) pauseKiosk(true);
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     state.autoZoom = null;
 
@@ -12692,8 +11197,7 @@
     "wheel",
     (e) => {
       if (e.target.closest(".inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging")) return;
-      if (state.kiosk.active && !state.kiosk.paused) pauseKiosk(true);
-      e.preventDefault();
+        e.preventDefault();
       state.autoZoom = null;
 
       const isHorizWheel =
@@ -13452,8 +11956,6 @@
     if (moved || Date.now() < (state.suppressClickUntil || 0)) return;
     if (state.unfoldedCard && !e.target.closest(".tile")) {
       closeUnfoldedCard(true);
-    } else if (state.inlineForgeOpen && !e.target.closest(".tile")) {
-      closeInBoardForge(true);
     }
   });
 
@@ -13668,234 +12170,6 @@
       }
       return;
     }
-    const ifMorph = e.target.closest("[data-if-morph]");
-    if (ifMorph) {
-      const [biStr, mode] = ifMorph.dataset.ifMorph.split(":");
-      const doc = ensureForgeDocs();
-      const b = doc.bricks[Number(biStr)];
-      if (b) {
-        b.displayAs = mode;
-        b.type = mode === "photo" ? "linked-photo" : "quote";
-        if (mode === "word" && !b.linkLabel) b.linkLabel = shortLabel(b.originPassage || b.text || b.originTitle || "Begriff", 36);
-        persistActiveForgeDoc();
-        renderGrid();
-      }
-      return;
-    }
-    const ifScope = e.target.closest("[data-if-scope]");
-    if (ifScope && !ifScope.disabled) {
-      const [biStr, sc] = ifScope.dataset.ifScope.split(":");
-      const doc = ensureForgeDocs();
-      const b = doc.bricks[Number(biStr)];
-      if (b) {
-        b.linkScope = sc === "post" ? "post" : "passage";
-        const cite = (doc.citations || []).find((x) => x.baseId === b.originBaseId);
-        if (cite) cite.scope = b.linkScope;
-        persistActiveForgeDoc();
-        renderGrid();
-      }
-      return;
-    }
-    const ifScene = e.target.closest("[data-if-scene]");
-    if (ifScene) {
-      const [biStr, sc] = ifScene.dataset.ifScene.split(":");
-      const doc = ensureForgeDocs();
-      const b = doc.bricks[Number(biStr)];
-      if (b) {
-        b.svgScene = sc;
-        persistActiveForgeDoc();
-        renderGrid();
-      }
-      return;
-    }
-    const ifDelBrick = e.target.closest("[data-if-del-brick]");
-    if (ifDelBrick) {
-      const bi = Number(ifDelBrick.dataset.ifDelBrick);
-      const doc = ensureForgeDocs();
-      if (bi >= 0 && bi < (doc.bricks || []).length) {
-        doc.bricks.splice(bi, 1);
-        persistActiveForgeDoc();
-        renderGrid();
-      }
-      return;
-    }
-    const ifVis = e.target.closest("[data-if-vis]");
-    if (ifVis) {
-      const doc = ensureForgeDocs();
-      const nextVis = ifVis.dataset.ifVis;
-      const provProxy = (doc.citations || []).map((c) => ({ originBaseId: c.baseId, originAuthor: c.author, originVisibility: c.visibility }));
-      const guard = ENG.checkPublicAllowed(provProxy, DATA.cards);
-      if (nextVis === "public" && !guard.allowed) {
-        toast(`Öffentlich gesperrt: enthält privaten Verweis (${guard.blockedBy.join(", ")})`);
-        return;
-      }
-      doc.visibility = nextVis;
-      persistActiveForgeDoc();
-      renderGrid();
-      return;
-    }
-    const ifAct = e.target.closest("[data-if-act]");
-    if (ifAct) {
-      const act = ifAct.dataset.ifAct;
-      if (act === "toggle-strip-style") {
-        const doc = ensureForgeDocs();
-        doc.stripStyleForPublic = !doc.stripStyleForPublic;
-        persistActiveForgeDoc();
-        renderGrid();
-        toast(
-          doc.stripStyleForPublic
-            ? "Public-Stil gestrippt: Öffentlichkeit sieht neutralen Inhalt, dein Design bleibt lokal/E2EE"
-            : "Public-Stil aktiv: dein Karten-Design wird mitveröffentlicht"
-        );
-      } else if (act === "cad") {
-        state.inlineForgeCadOpen = !state.inlineForgeCadOpen;
-        renderGrid();
-      } else if (act === "fullscreen") {
-        state.inlineForgeOpen = false;
-        renderGrid();
-        setGalleryDrawerOpen(true);
-      } else if (act === "clear-vec") {
-        const doc = ensureForgeDocs();
-        delete doc.feedVector;
-        persistActiveForgeDoc();
-        renderGrid();
-        toast("Geerbter 2.2× Mix-Vektor aus diesem Entwurf entfernt");
-      } else if (act === "close") {
-        closeInBoardForge(true);
-      } else if (act === "import-clips") {
-        const n = importAllClipsIntoForge(true);
-        if (n > 0) toast(`${n} Clips direkt in die offene Forge übernommen!`);
-      } else if (act === "export-html") {
-        downloadActiveForgeHtml5();
-      } else if (act === "add-photo-scene") {
-        const doc = ensureForgeDocs();
-        doc.bricks ||= [];
-        doc.bricks.push({
-          type: "linked-photo",
-          displayAs: "photo",
-          svgScene: "canvas",
-          blobCid: null,
-          imageUrl: null,
-          caption: "",
-          originBaseId: null,
-          originPassage: "",
-          linkScope: "passage",
-        });
-        persistActiveForgeDoc();
-        renderGrid();
-        toast("Kunstfoto-Baustein hinzugefügt — wähle unten eine Stelle oder Karte zum Verknüpfen!");
-      } else if (act === "place") {
-        state.inlineForgeOpen = false;
-        state.inlineForgeCadOpen = false;
-        publishForgeDocToGrid(true);
-      } else if (act === "publish") {
-        state.inlineForgeOpen = false;
-        state.inlineForgeCadOpen = false;
-        publishForgeDocToGrid(false);
-      } else if (act === "sync-lens") {
-        const doc = ensureForgeDocs();
-        doc.style = { ...doc.style, ...forgeStyleFromActiveDisplayLens(activeSpace().color) };
-        persistActiveForgeDoc();
-        renderGrid();
-        toast("Aktiven Ausgabe-Stil als Karten-Grundlage übernommen — jetzt frei weiter schärfen!");
-      } else if (act === "clear-bg") {
-        const doc = ensureForgeDocs();
-        doc.style.bgImageBlobCid = null;
-        doc.style.bgImageUrl = "";
-        persistActiveForgeDoc();
-        renderGrid();
-      }
-      return;
-    }
-    const ifPat = e.target.closest("[data-if-pat]");
-    if (ifPat) {
-      const doc = ensureForgeDocs();
-      doc.style.pattern = ifPat.dataset.ifPat;
-      persistActiveForgeDoc();
-      renderGrid();
-      return;
-    }
-    const ifTm = e.target.closest("[data-if-tmode]");
-    if (ifTm) {
-      const doc = ensureForgeDocs();
-      doc.style.tileMode = ifTm.dataset.ifTmode;
-      persistActiveForgeDoc();
-      renderGrid();
-      return;
-    }
-    const ifFit = e.target.closest("[data-if-bgfit]");
-    if (ifFit) {
-      const doc = ensureForgeDocs();
-      doc.style.bgImageFit = ifFit.dataset.ifBgfit;
-      persistActiveForgeDoc();
-      renderGrid();
-      return;
-    }
-    const clearUnpin = e.target.closest("[data-clearing-unpin]");
-    if (clearUnpin) {
-      const sp = activeSpace();
-      const targetId = clearUnpin.dataset.clearingUnpin;
-      state.pinsBySpace[sp.id] = activePins(sp).filter((p) => (p.ramId || p.baseId) !== targetId && p.baseId !== targetId);
-      renderPinRail();
-      renderGrid();
-      return;
-    }
-    const clearFly = e.target.closest("[data-clearing-fly]");
-    if (clearFly) {
-      flyToSavedOrTrailItem(clearFly.dataset.clearingFly, activeSpace().id);
-      return;
-    }
-    const clearForgeDoc = e.target.closest("[data-clearing-open-forge]");
-    if (clearForgeDoc) {
-      state.activeForgeId = clearForgeDoc.dataset.clearingOpenForge;
-      openInBoardForge(true);
-      return;
-    }
-    const clearPinMode = e.target.closest("[data-clearing-pin-mode]");
-    if (clearPinMode) {
-      state.compositeModeBySpace[activeSpace().id] = clearPinMode.dataset.clearingPinMode === "intersect" ? "intersect" : "blend";
-      renderPinRail();
-      renderGrid();
-      return;
-    }
-    const clearAct = e.target.closest("[data-clearing-act]");
-    if (clearAct) {
-      const act = clearAct.dataset.clearingAct;
-      if (act === "inline-forge") {
-        openInBoardForge(true);
-      } else if (act === "dig-seed") {
-        digWithAdapters();
-      } else if (act === "pins-to-forge") {
-        pinsToCollage();
-      } else if (act === "clear-pins") {
-        state.pinsBySpace[activeSpace().id] = [];
-        renderPinRail();
-        renderGrid();
-        toast("Pins gelöst");
-      } else if (act === "sources") setSourcesDrawerOpen(true);
-      else if (act === "search") openQuickSearch();
-      else if (act === "gallery") setGalleryDrawerOpen(true, "saved");
-      else if (act === "archive") setArchiveDrawerOpen(true);
-      else if (act === "kiosk") startKiosk("space");
-      else if (act === "clear-fmt") {
-        activeSpace().formatFilter = { include: [], exclude: [] };
-        renderGrid();
-        if (state.drawerOpen) renderRecipeDrawer();
-        toast("Alle Formate wieder sichtbar");
-      } else if (act === "reset-board") {
-        pushBoardUndo("Brett zurückgesetzt");
-        const sp = activeSpace();
-        delete state.placementsBySpace[sp.id];
-        delete state.openedGapsBySpace[sp.id];
-        ENG.deleteSpacePlacements(sp.id);
-        renderGrid(null, { animateLabyrinth: true });
-        toast("Brett auf Space-Rezept zurückgesetzt (Strg+Z macht’s rückgängig)");
-      } else if (act === "last") {
-        const last = Object.values(state.seenByCid).sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0))[0];
-        if (last) flyToSavedOrTrailItem(last.baseId, last.spaceId);
-      }
-      return;
-    }
     const exitAnc = e.target.closest("[data-exit-anchor]");
     if (exitAnc) {
       animateZoomOut();
@@ -13945,12 +12219,6 @@
     if (pinBtn) {
       const tile = state.currentTiles.find((t) => t.uid === pinBtn.dataset.pinUid);
       if (tile) togglePinTile(tile);
-      return;
-    }
-    const colBtn = e.target.closest("[data-collect-uid]");
-    if (colBtn) {
-      const tile = state.currentTiles.find((t) => t.uid === colBtn.dataset.collectUid);
-      if (tile) toggleCollectTile(tile);
       return;
     }
     const diveBtn = e.target.closest("[data-dive-uid]");
@@ -14999,14 +13267,8 @@
     if (!card || !selText) return;
     const clean = String(selText).replace(/\s+/g, " ").trim().slice(0, 260);
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
-    addBacklinkToForgeDoc({ card: base, passage: clean, scope: "passage" });
     recordCardHighlight(base, clean, "clip", blockIndex);
-    updateGalleryBadge();
-    updateTraceBadge();
-    refreshActiveReader();
-    if (state.traceDrawerOpen) renderTraceDrawer();
-    const n = activeForgeStagedCount();
-    toast(`Stelle in Fokus-Entwurf übernommen (${n})`);
+    dropQuoteOntoTable(base, clean);
   }
 
   function closeUnfoldedCard(animate = true) {
@@ -15110,65 +13372,6 @@
       }
     }
     hydrateBlobsForBlocks([...(merged.blocks || []), ...((merged.layout && merged.layout.panes) || [])]).then((ch) => { if (ch && state.unfoldedCard) renderGrid(); });
-  }
-
-  function forkCardToForge(card) {
-    if (!card) return;
-    const base = DATA.cards.find((c) => c.id === (card.baseId || card.id)) || card;
-    const origVis = base.visibility || (base.pool === "freunde" ? "e2ee" : "public");
-    const origCid = base.cid || makeCid(base.id + base.title);
-    const srcBlocks = buildBlocksFallback(base);
-    const bricks = srcBlocks.map((b) => {
-      if (b.type === "audio") return { ...b, originBaseId: base.id, originAuthor: base.author, originCid: origCid };
-      if (b.type === "image") return { type: "gallery", layout: "strip", items: [{ imageUrl: b.imageUrl || null, blobCid: b.blobCid || null, svgScene: b.svgScene || "sketch", caption: b.caption || base.title }] };
-      if (b.type === "quote") return { type: "quote", text: b.text, originBaseId: base.id, originAuthor: b.cite || base.author, originCid: origCid, originColor: base.color };
-      if (b.type === "code") return { type: "code", lang: b.lang || "text", code: b.code || "" };
-      if (b.type === "formula") return { type: "code", lang: "tex", code: `${b.tex}${b.note ? `\n// ${b.note}` : ""}` };
-      return { type: "text", heading: "", text: b.text || "" };
-    });
-    if (!bricks.length) bricks.push({ type: "text", heading: "", text: base.body || "" });
-
-    const nd = {
-      id: `forge-fork-${Date.now().toString(36)}`,
-      title: base.title || "Fork",
-      subtitle: `Fork von ${base.author} — eigene Ergänzungen, Tags & Perspektive.`,
-      tags: [...(base.tags || [])],
-      visibility: "local",
-      style: base.cardStyle ? normalizeCardStyle(base.cardStyle) : { ...BASE_CLEAN_STYLE, accent: base.color || "#368470" },
-      seeding: true,
-      seedCount: 1,
-      forkedFrom: {
-        baseId: base.id,
-        cid: origCid,
-        author: base.author,
-        title: base.title,
-        color: base.color || "#368470",
-        cluster: base.cluster || "Original",
-      },
-      bricks,
-      citations: [
-        {
-          baseId: base.id,
-          cid: origCid,
-          author: base.author,
-          title: base.title,
-          cluster: base.cluster || "Original",
-          color: base.color || "#368470",
-          url: base.archiveUrl || "",
-          note: "Original-Karte (unveränderte Quelle dieses Forks)",
-          visibility: origVis,
-        },
-      ],
-      updatedAt: Date.now(),
-    };
-    state.forgeDocs.unshift(nd);
-    state.activeForgeId = nd.id;
-    state.forgeCadOpen = false;
-    state.openBlockCadIdx = null;
-    persistActiveForgeDoc();
-    closeCardModal();
-    setGalleryDrawerOpen(true);
-    toast(`Fork von „${shortLabel(base.author, 20)}“ in Forge angelegt — Original bleibt unberührt!`);
   }
 
   function openCardEditor(existingCard = null) {
@@ -15554,7 +13757,6 @@
               <button type="button" class="btn ghost sm" id="btn-cm-dive">Reinzoomen</button>
               <button type="button" class="btn ghost sm" id="btn-cm-extract-feed">Rezept extrahieren</button>
               ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? "Curator aktiv" : "Curator folgen"}</button>` : ""}
-              <button type="button" class="btn ghost sm" id="btn-cm-playlist">${isCardInActivePlaylist(c.baseId || c.id) ? "In Playlist" : "+ Playlist"}</button>
               ${c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-edit">Bearbeiten</button>` : ""}
               ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-dismiss">Ausblenden</button>` : ""}
             </div>
@@ -15819,804 +14021,6 @@
     renderGrid("up");
     toast(`Karte lokal gespeichert (${ENG.visibilityLabel(vis)})`);
   }
-
-  $("#btn-gd-close").addEventListener("click", () => setGalleryDrawerOpen(false));
-  $("#forge-overlay").addEventListener("click", (e) => {
-    if (e.target === $("#forge-overlay")) setGalleryDrawerOpen(false);
-  });
-  $("#forge-search").addEventListener("input", (e) => {
-    state.forgeSearch = e.target.value;
-    renderGalleryDrawer();
-  });
-  $("#forge-doc-select").addEventListener("change", (e) => {
-    state.activeForgeId = e.target.value;
-    state.activeForgeSecIdx = 0;
-    renderGalleryDrawer();
-    renderForgeCanvas();
-  });
-  $("#btn-forge-new").addEventListener("click", () => {
-    const nd = {
-      id: `forge-${Date.now().toString(36)}`,
-      title: "",
-      subtitle: "",
-      tags: [],
-      visibility: "local",
-      style: forgeStyleFromActiveDisplayLens(activeSpace().color),
-      seeding: true,
-      seedCount: 1,
-      bricks: [{ type: "text", heading: "", text: "" }],
-      citations: [],
-      updatedAt: Date.now(),
-    };
-    state.forgeDocs.unshift(nd);
-    state.activeForgeId = nd.id;
-    state.forgeCadOpen = false;
-    state.openBlockCadIdx = null;
-    state.activeForgeSecIdx = 0;
-    state.forgeView = "edit";
-    ENG.saveForgeDoc(nd);
-    renderGalleryDrawer();
-    renderForgeCanvas();
-    toast("Neues Forge-Dokument lokal angelegt");
-  });
-  $("#forge-view-switch").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-forge-view]");
-    if (!btn) return;
-    state.forgeView = btn.dataset.forgeView;
-    renderForgeCanvas();
-  });
-  $("#btn-forge-export").addEventListener("click", async () => {
-    const md = ENG.exportForgeMarkdown(ensureForgeDocs());
-    let copied = false;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(md);
-        copied = true;
-      }
-    } catch {}
-    if (!copied) {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = md;
-        ta.style.cssText = "position:fixed;opacity:0";
-        document.body.appendChild(ta);
-        ta.select();
-        copied = document.execCommand("copy");
-        ta.remove();
-      } catch {}
-    }
-    toast(copied ? "Markdown inkl. Quellenverzeichnis kopiert!" : "Markdown generiert");
-  });
-  if ($("#btn-forge-export-html")) {
-    $("#btn-forge-export-html").addEventListener("click", () => {
-      downloadActiveForgeHtml5();
-    });
-  }
-  $("#btn-forge-place").addEventListener("click", () => publishForgeDocToGrid(true));
-  $("#btn-forge-publish").addEventListener("click", () => publishForgeDocToGrid(false));
-  $("#btn-pb-auto").addEventListener("click", () => publishForgeDocToGrid(false));
-  $("#btn-pb-cancel").addEventListener("click", () => {
-    setPlacingCardMode(null);
-    renderGrid();
-    toast("Platziermodus beendet");
-  });
-
-  $("#gd-tabs").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-gd-tab]");
-    if (!btn) return;
-    state.galleryTab = btn.dataset.gdTab;
-    renderGalleryDrawer();
-  });
-  $("#gd-list").addEventListener("click", (e) => {
-    if (e.target.closest("[data-forge-import-all-clips]")) {
-      const n = importAllClipsIntoForge(true);
-      if (n > 0) toast(`${n} Clips in den Artikel übernommen!`);
-      return;
-    }
-    const dropClipBtn = e.target.closest("[data-forge-drop-clip]");
-    if (dropClipBtn) {
-      const idx = Number(dropClipBtn.dataset.forgeDropClip);
-      const sn = (state.collageTray || [])[idx];
-      if (sn && importClipSnippetIntoForge(sn)) {
-        state.collageTray.splice(idx, 1);
-        updateGalleryBadge();
-        renderGalleryDrawer();
-        renderForgeCanvas();
-        renderGrid();
-        toast("Clip inkl. Provenienz in Artikel eingefügt!");
-      }
-      return;
-    }
-    const rmClipBtn = e.target.closest("[data-forge-rm-clip]");
-    if (rmClipBtn) {
-      state.collageTray.splice(Number(rmClipBtn.dataset.forgeRmClip), 1);
-      updateGalleryBadge();
-      renderGalleryDrawer();
-      renderGrid();
-      return;
-    }
-    const dropBtn = e.target.closest("[data-forge-drop]");
-    if (dropBtn) {
-      dropCardAsBrickIntoForge(dropBtn.dataset.forgeDrop);
-      return;
-    }
-    const cite = e.target.closest("[data-forge-cite]");
-    if (cite) {
-      citeItemInForge(cite.dataset.forgeCite);
-      return;
-    }
-    const cmpBtn = e.target.closest("[data-gd-compare]");
-    if (cmpBtn) {
-      const bid = cmpBtn.dataset.gdCompare;
-      setGalleryDrawerOpen(false);
-      openDeltaCompare(`album::${bid}`, true);
-      return;
-    }
-    const fly = e.target.closest("[data-gd-fly]");
-    if (fly) {
-      flyToSavedOrTrailItem(fly.dataset.gdFly, fly.dataset.gdSp);
-      return;
-    }
-    const uns = e.target.closest("[data-gd-unsave]");
-    if (uns) {
-      const bid = uns.dataset.gdUnsave;
-      delete state.savedByBaseId[bid];
-      ENG.deleteGalleryItem(bid);
-      updateGalleryBadge();
-      renderGalleryDrawer();
-      renderGrid();
-    }
-  });
-
-  // HTML5 Drag & Drop: drag ANY Fund-Lager card from left OR reorder Bricks on right!
-  $("#gd-list").addEventListener("dragstart", (e) => {
-    const card = e.target.closest("[data-drag-shelf-id]");
-    if (!card) return;
-    state.dragForgeState = { kind: "shelf", baseId: card.dataset.dragShelfId };
-    try { e.dataTransfer.setData("text/plain", card.dataset.dragShelfId); } catch {}
-  });
-  $("#gd-list").addEventListener("dragend", () => {
-    state.dragForgeState = null;
-    $("#forge-canvas").classList.remove("drag-over-canvas");
-    $$("#forge-canvas .brick-card").forEach((el) => el.classList.remove("drop-target"));
-  });
-  // Arm brick drag EXCLUSIVELY when grabbing the ⋮⋮ handle so sliders, inputs & CAD panels NEVER hijack into block drag!
-  $("#forge-canvas").addEventListener("pointerdown", (e) => {
-    const handle = e.target.closest(".brick-handle");
-    $$("#forge-canvas .brick-card").forEach((el) => el.removeAttribute("draggable"));
-    if (handle) {
-      const bc = handle.closest("[data-brick-idx]");
-      if (bc) bc.setAttribute("draggable", "true");
-    }
-  });
-  window.addEventListener("pointerup", () => {
-    $$("#forge-canvas .brick-card[draggable]").forEach((el) => el.removeAttribute("draggable"));
-  });
-  $("#forge-canvas").addEventListener("dragstart", (e) => {
-    if (e.target.closest("input, textarea, select, button, label, .brick-cad-panel")) {
-      e.preventDefault();
-      return;
-    }
-    const gf = e.target.closest("[data-gal-frame]");
-    if (gf) {
-      e.stopPropagation();
-      const [bi, ii] = gf.dataset.galFrame.split(":").map(Number);
-      state.dragForgeState = { kind: "frame", bi, ii };
-      gf.classList.add("is-dragging");
-      try { e.dataTransfer.setData("text/plain", gf.dataset.galFrame); } catch {}
-      return;
-    }
-    const bc = e.target.closest("[data-brick-idx]");
-    if (!bc || bc.getAttribute("draggable") !== "true") {
-      e.preventDefault();
-      return;
-    }
-    state.dragForgeState = { kind: "brick", idx: Number(bc.dataset.brickIdx) };
-    bc.classList.add("is-dragging");
-    try { e.dataTransfer.setData("text/plain", String(bc.dataset.brickIdx)); } catch {}
-  });
-  $("#forge-canvas").addEventListener("dragend", () => {
-    state.dragForgeState = null;
-    $("#forge-canvas").classList.remove("drag-over-canvas");
-    $$("#forge-canvas .brick-card").forEach((el) => {
-      el.classList.remove("is-dragging", "drop-target");
-      el.removeAttribute("draggable");
-    });
-    $$("#forge-canvas .bg-frame").forEach((el) => el.classList.remove("is-dragging", "frame-drop-target"));
-  });
-  $("#forge-canvas").addEventListener("dragover", (e) => {
-    if (!state.dragForgeState) return;
-    e.preventDefault();
-    if (state.dragForgeState.kind === "frame") {
-      const gf = e.target.closest("[data-gal-frame]");
-      $$("#forge-canvas .bg-frame").forEach((el) => el.classList.toggle("frame-drop-target", el === gf));
-      return;
-    }
-    $("#forge-canvas").classList.add("drag-over-canvas");
-    const bc = e.target.closest("[data-brick-idx]");
-    $$("#forge-canvas .brick-card").forEach((el) => el.classList.toggle("drop-target", el === bc));
-  });
-  $("#forge-canvas").addEventListener("dragleave", (e) => {
-    if (e.target === $("#forge-canvas")) $("#forge-canvas").classList.remove("drag-over-canvas");
-  });
-  $("#forge-canvas").addEventListener("drop", (e) => {
-    if (!state.dragForgeState) return;
-    e.preventDefault();
-    const drag = state.dragForgeState;
-    state.dragForgeState = null;
-    $("#forge-canvas").classList.remove("drag-over-canvas");
-    $$("#forge-canvas .bg-frame").forEach((el) => el.classList.remove("is-dragging", "frame-drop-target"));
-
-    if (drag.kind === "frame") {
-      const gf = e.target.closest("[data-gal-frame]");
-      if (gf) {
-        const [tbi, tii] = gf.dataset.galFrame.split(":").map(Number);
-        const doc = ensureForgeDocs();
-        if (tbi === drag.bi && tii !== drag.ii && doc.bricks[tbi] && Array.isArray(doc.bricks[tbi].items)) {
-          const [moved] = doc.bricks[tbi].items.splice(drag.ii, 1);
-          doc.bricks[tbi].items.splice(tii, 0, moved);
-          persistActiveForgeDoc();
-          renderForgeCanvas();
-        }
-      }
-      return;
-    }
-
-    const targetBrick = e.target.closest("[data-brick-idx]");
-    const targetIdx = targetBrick ? Number(targetBrick.dataset.brickIdx) : null;
-
-    if (drag.kind === "shelf") {
-      dropCardAsBrickIntoForge(drag.baseId, targetIdx);
-      return;
-    }
-    if (drag.kind === "brick" && targetIdx !== null && targetIdx !== drag.idx) {
-      const doc = ensureForgeDocs();
-      const [movedBrick] = doc.bricks.splice(drag.idx, 1);
-      doc.bricks.splice(targetIdx, 0, movedBrick);
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-    }
-  });
-
-  $("#forge-canvas").addEventListener("click", async (e) => {
-    const doc = ensureForgeDocs();
-    const cmpBtn = e.target.closest("[data-gd-compare]");
-    if (cmpBtn) {
-      const bid = cmpBtn.dataset.gdCompare;
-      setGalleryDrawerOpen(false);
-      openDeltaCompare(`album::${bid}`, true);
-      return;
-    }
-    const fly = e.target.closest("[data-gd-fly]");
-    if (fly) {
-      flyToSavedOrTrailItem(fly.dataset.gdFly, fly.dataset.gdSp);
-      return;
-    }
-    const fPlay = e.target.closest("[data-forge-play]");
-    if (fPlay) {
-      const bi = Number(fPlay.dataset.forgePlay);
-      const b = doc.bricks[bi];
-      if (b) ENG.togglePlayAudio(`forge::${doc.id}::${bi}`, b);
-      return;
-    }
-    if (e.target.closest("#btn-reader-calm")) {
-      state.forgeReaderCalm = !state.forgeReaderCalm;
-      renderForgeCanvas();
-      return;
-    }
-    if (e.target.closest("#btn-forge-seed")) {
-      doc.seeding = !doc.seeding;
-      doc.seedCount = doc.seeding ? Math.max(1, (doc.seedCount || 0) + 1) : Math.max(0, (doc.seedCount || 1) - 1);
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      toast(doc.seeding ? "Mit-Seeden aktiv — dein Gerät stärkt diesen Schwarm" : "Mit-Seeden pausiert");
-      return;
-    }
-    if (e.target.closest("#btn-toggle-doc-cad")) {
-      state.forgeCadOpen = !state.forgeCadOpen;
-      renderForgeCanvas();
-      return;
-    }
-    const bCad = e.target.closest("[data-brick-cad]");
-    if (bCad) {
-      const bi = Number(bCad.dataset.brickCad);
-      state.openBlockCadIdx = state.openBlockCadIdx === bi ? null : bi;
-      renderForgeCanvas();
-      return;
-    }
-    const bcAlign = e.target.closest("[data-bcad-align]");
-    if (bcAlign) {
-      const [bi, align] = bcAlign.dataset.bcadAlign.split(":");
-      const b = doc.bricks[Number(bi)];
-      if (b) {
-        b.cad = { ...(b.cad || {}), align };
-        persistActiveForgeDoc();
-        renderForgeCanvas();
-      }
-      return;
-    }
-    const bcPat = e.target.closest("[data-bcad-pat]");
-    if (bcPat) {
-      const [bi, pattern] = bcPat.dataset.bcadPat.split(":");
-      const b = doc.bricks[Number(bi)];
-      if (b) {
-        b.cad = { ...(b.cad || {}), pattern };
-        persistActiveForgeDoc();
-        renderForgeCanvas();
-      }
-      return;
-    }
-    const bcReset = e.target.closest("[data-bcad-reset]");
-    if (bcReset) {
-      const b = doc.bricks[Number(bcReset.dataset.bcadReset)];
-      if (b) {
-        delete b.cad;
-        persistActiveForgeDoc();
-        renderForgeCanvas();
-      }
-      return;
-    }
-    if (e.target.closest("#btn-save-style")) {
-      const lbl = doc.style.stamp || shortLabel(doc.title || "Mein Stil", 18);
-      saveStyleToDrawer(lbl, doc.style);
-      renderForgeCanvas();
-      toast(`Stil „${lbl}“ in deiner persönlichen Stil-Schublade gemerkt!`);
-      return;
-    }
-    if (e.target.closest("#btn-random-style")) {
-      doc.style = { ...doc.style, ...generateRandomFreeStyle() };
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      return;
-    }
-    if (e.target.closest("#btn-reset-style")) {
-      doc.style = { ...BASE_CLEAN_STYLE, width: doc.style.width || "magazine" };
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      return;
-    }
-    const delSaved = e.target.closest("[data-del-saved-style]");
-    if (delSaved) {
-      e.stopPropagation();
-      state.savedStyles = state.savedStyles.filter((s) => s.id !== delSaved.dataset.delSavedStyle);
-      persistSavedStyles();
-      renderForgeCanvas();
-      return;
-    }
-    const applySaved = e.target.closest("[data-apply-saved-style]");
-    if (applySaved) {
-      const hit = state.savedStyles.find((s) => s.id === applySaved.dataset.applySavedStyle);
-      if (hit) {
-        doc.style = { ...doc.style, ...normalizeCardStyle(hit.style) };
-        persistActiveForgeDoc();
-        renderForgeCanvas();
-      }
-      return;
-    }
-    const oPat = e.target.closest("[data-opus-pattern]");
-    if (oPat) { doc.style.pattern = oPat.dataset.opusPattern; persistActiveForgeDoc(); renderForgeCanvas(); return; }
-    const oBdr = e.target.closest("[data-opus-border]");
-    if (oBdr) { doc.style.border = oBdr.dataset.opusBorder; persistActiveForgeDoc(); renderForgeCanvas(); return; }
-    const oFn = e.target.closest("[data-opus-font]");
-    if (oFn) {
-      doc.style.font = oFn.dataset.opusFont;
-      doc.style.customFontCid = null;
-      doc.style.customFontFamily = "";
-      doc.style.customFontLabel = "";
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      return;
-    }
-    const oCf = e.target.closest("[data-opus-cfont]");
-    if (oCf) {
-      const hit = state.customFonts.find((f) => f.cid === oCf.dataset.opusCfont);
-      if (hit) {
-        await hydrateCustomFontEntry(hit);
-        doc.style.customFontCid = hit.cid;
-        doc.style.customFontFamily = hit.family;
-        doc.style.customFontLabel = hit.label;
-        persistActiveForgeDoc();
-        renderForgeCanvas();
-      }
-      return;
-    }
-    const oWd = e.target.closest("[data-opus-width]");
-    if (oWd) { doc.style.width = oWd.dataset.opusWidth; persistActiveForgeDoc(); renderForgeCanvas(); return; }
-    const oTm = e.target.closest("[data-opus-tmode]");
-    if (oTm) { doc.style.tileMode = oTm.dataset.opusTmode; persistActiveForgeDoc(); renderForgeCanvas(); return; }
-    const oBgFit = e.target.closest("[data-opus-bgfit]");
-    if (oBgFit) { doc.style.bgImageFit = oBgFit.dataset.opusBgfit; persistActiveForgeDoc(); renderForgeCanvas(); return; }
-    if (e.target.closest("#btn-opus-bgimg-clear")) {
-      doc.style.bgImageBlobCid = null;
-      doc.style.bgImageUrl = "";
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      toast("Hintergrundbild entfernt");
-      return;
-    }
-    if (e.target.closest("#btn-stamp-tilt")) {
-      doc.style.stampTilt = doc.style.stampTilt === "tilt" ? "flat" : "tilt";
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      return;
-    }
-
-    const fVis = e.target.closest("[data-forge-vis]");
-    if (fVis && !fVis.disabled) {
-      doc.visibility = fVis.dataset.forgeVis;
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      return;
-    }
-    const addB = e.target.closest("[data-add-fbrick]");
-    if (addB) {
-      const kind = addB.dataset.addFbrick;
-      const defaults = {
-        text: { type: "text", heading: "", text: "" },
-        gallery: { type: "gallery", layout: "strip", items: [{ svgScene: "sketch", caption: "Neues Bild" }] },
-        audio: { type: "audio", label: "Eigener Track / Release", durationSec: 90, startSec: 0, endSec: 30, synthPreset: "tape" },
-        quote: { type: "quote", text: "", originAuthor: "Eigenes Zitat" },
-        steps: { type: "steps", heading: "Workflow-Schritte", steps: ["Schritt 1"], tools: ["Blender", "Scribus"] },
-        code: { type: "code", lang: "rust", code: "" },
-      };
-      doc.bricks.push(defaults[kind] || defaults.text);
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      return;
-    }
-    const bSpan = e.target.closest("[data-brick-span]");
-    if (bSpan) {
-      const bi = Number(bSpan.dataset.brickSpan);
-      if (doc.bricks[bi]) {
-        doc.bricks[bi].span = doc.bricks[bi].span === "half" ? "full" : "half";
-        persistActiveForgeDoc();
-        renderForgeCanvas();
-      }
-      return;
-    }
-    const bMv = e.target.closest("[data-brick-mv]");
-    if (bMv) {
-      const bi = Number(bMv.dataset.bi);
-      const t = bi + Number(bMv.dataset.brickMv);
-      if (t >= 0 && t < doc.bricks.length) {
-        [doc.bricks[bi], doc.bricks[t]] = [doc.bricks[t], doc.bricks[bi]];
-        persistActiveForgeDoc();
-        renderForgeCanvas();
-      }
-      return;
-    }
-    const bDel = e.target.closest("[data-brick-del]");
-    if (bDel && doc.bricks.length > 1) {
-      doc.bricks.splice(Number(bDel.dataset.brickDel), 1);
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      return;
-    }
-    const gLay = e.target.closest("[data-gal-lay]");
-    if (gLay) {
-      const [bi, lay] = gLay.dataset.galLay.split(":");
-      if (doc.bricks[Number(bi)]) {
-        doc.bricks[Number(bi)].layout = lay;
-        persistActiveForgeDoc();
-        renderForgeCanvas();
-      }
-      return;
-    }
-    const gMv = e.target.closest("[data-gal-mv]");
-    if (gMv) {
-      const [bi, ii, delta] = gMv.dataset.galMv.split(":").map(Number);
-      const arr = doc.bricks[bi] && doc.bricks[bi].items;
-      const target = ii + delta;
-      if (arr && target >= 0 && target < arr.length) {
-        [arr[ii], arr[target]] = [arr[target], arr[ii]];
-        persistActiveForgeDoc();
-        renderForgeCanvas();
-      }
-      return;
-    }
-    const gRm = e.target.closest("[data-gal-rm]");
-    if (gRm) {
-      const [bi, ii] = gRm.dataset.galRm.split(":").map(Number);
-      if (doc.bricks[bi] && doc.bricks[bi].items && doc.bricks[bi].items.length > 1) {
-        doc.bricks[bi].items.splice(ii, 1);
-        persistActiveForgeDoc();
-        renderForgeCanvas();
-      }
-      return;
-    }
-    if (e.target.closest("#btn-forge-del-doc") && state.forgeDocs.length > 1) {
-      const id = doc.id;
-      state.forgeDocs = state.forgeDocs.filter((d) => d.id !== id);
-      state.activeForgeId = state.forgeDocs[0].id;
-      await ENG.deleteForgeDoc(id);
-      renderGalleryDrawer();
-      renderForgeCanvas();
-      toast("Forge-Dokument gelöscht");
-      return;
-    }
-    const rmBib = e.target.closest("[data-rm-bib]");
-    if (rmBib) {
-      doc.citations.splice(Number(rmBib.dataset.rmBib), 1);
-      persistActiveForgeDoc();
-      renderGalleryDrawer();
-      renderForgeCanvas();
-    }
-  });
-
-  $("#forge-canvas").addEventListener("input", (e) => {
-    const doc = ensureForgeDocs();
-    if (e.target.id === "forge-title-inp") {
-      doc.title = e.target.value;
-      const opt = $(`#forge-doc-select option[value="${CSS.escape(doc.id)}"]`);
-      if (opt) opt.textContent = shortLabel(doc.title || "Unbenannt", 32);
-      const miniTitle = $("#ftm-title");
-      if (miniTitle) miniTitle.textContent = doc.title || "Unbenannter Beitrag";
-    } else if (e.target.id === "forge-sub-inp") {
-      doc.subtitle = e.target.value;
-    } else if (e.target.id === "opus-bg-inp" || e.target.id === "opus-ink-inp" || e.target.id === "opus-accent-inp") {
-      const prop = e.target.id === "opus-bg-inp" ? "bg" : e.target.id === "opus-ink-inp" ? "ink" : "accent";
-      doc.style[prop] = e.target.value;
-      const cssVar = `--cs-${prop}`;
-      const sheet = $("#forge-canvas .opus-sheet");
-      const mini = $("#forge-tile-mini");
-      if (sheet) sheet.style.setProperty(cssVar, e.target.value);
-      if (mini) mini.style.setProperty(cssVar, e.target.value);
-    } else if (e.target.id === "opus-stamp-inp") {
-      doc.style.stamp = e.target.value.slice(0, 24);
-      const stEl = $("#ftm-stamp");
-      if (stEl) {
-        stEl.textContent = doc.style.stamp;
-        stEl.classList.toggle("hidden", !doc.style.stamp);
-      }
-    } else if (e.target.id === "opus-cad-stampAngle") {
-      doc.style.stampAngle = clamp(Number(e.target.value || 0), -18, 18);
-      doc.style.stampTilt = Math.abs(doc.style.stampAngle) > 0.5 ? "tilt" : "flat";
-      const lbl = e.target.previousElementSibling;
-      if (lbl) lbl.textContent = `${doc.style.stampAngle}°`;
-      const stEl = $("#ftm-stamp");
-      if (stEl) stEl.style.transform = `rotate(${doc.style.stampAngle}deg)`;
-    } else if (e.target.id === "opus-cad-bgdim") {
-      doc.style.bgImageDim = clamp(Number(e.target.value || 0), 0, 85);
-      const lbl = e.target.previousElementSibling;
-      if (lbl) lbl.textContent = `Dim ${doc.style.bgImageDim}%`;
-      const sheet = $("#forge-canvas .opus-sheet");
-      const mini = $("#forge-tile-mini");
-      if (sheet) sheet.style.setProperty("--cs-bg-dim", `${doc.style.bgImageDim}%`);
-      if (mini) mini.style.setProperty("--cs-bg-dim", `${doc.style.bgImageDim}%`);
-    } else if (e.target.dataset.cadNum) {
-      const key = e.target.dataset.cadNum;
-      doc.style[key] = Number(e.target.value);
-      const valEl = $(`#cad-val-${key}`);
-      if (valEl) {
-        valEl.textContent =
-          key === "lineHeight" ? String(doc.style[key]) : key === "tracking" ? `${doc.style[key]}em` : `${doc.style[key]}px`;
-      }
-      const sheet = $("#forge-canvas .opus-sheet");
-      if (sheet) sheet.setAttribute("style", buildSheetInlineStyle(doc.style));
-      const mini = $("#forge-tile-mini");
-      if (mini) mini.setAttribute("style", buildTileCustomCssVars(doc.style));
-    } else if (e.target.id === "opus-custom-css") {
-      doc.style.customCss = e.target.value.slice(0, 600);
-      const sheet = $("#forge-canvas .opus-sheet");
-      if (sheet) sheet.setAttribute("style", buildSheetInlineStyle(doc.style));
-      const mini = $("#forge-tile-mini");
-      if (mini) mini.setAttribute("style", buildTileCustomCssVars(doc.style));
-    } else if (e.target.dataset.bcadColor) {
-      const bi = Number(e.target.dataset.bi);
-      const b = doc.bricks[bi];
-      if (b) {
-        b.cad = { ...(b.cad || {}), [e.target.dataset.bcadColor]: e.target.value };
-        const bodyEl = $(`#forge-canvas .brick-card[data-brick-idx="${bi}"] .brick-preview-body`);
-        if (bodyEl) {
-          const bc = buildBlockCadRender(b);
-          bodyEl.className = `brick-preview-body ${bc.cls}`;
-          bodyEl.setAttribute("style", bc.style);
-        }
-      }
-    } else if (e.target.dataset.bcadNum) {
-      const bi = Number(e.target.dataset.bi);
-      const b = doc.bricks[bi];
-      if (b) {
-        b.cad = { ...(b.cad || {}), [e.target.dataset.bcadNum]: Number(e.target.value) };
-        const lbl = e.target.previousElementSibling && e.target.previousElementSibling.lastElementChild;
-        if (lbl) {
-          const k = e.target.dataset.bcadNum;
-          lbl.textContent = k === "rotate" ? `${b.cad[k]}°` : k === "opacity" ? `${b.cad[k]}%` : `${b.cad[k]}px`;
-        }
-        const bodyEl = $(`#forge-canvas .brick-card[data-brick-idx="${bi}"] .brick-preview-body`);
-        if (bodyEl) bodyEl.setAttribute("style", buildBlockCadRender(b).style);
-      }
-    } else if (e.target.dataset.bcadCss !== undefined) {
-      const bi = Number(e.target.dataset.bcadCss);
-      const b = doc.bricks[bi];
-      if (b) {
-        b.cad = { ...(b.cad || {}), customCss: e.target.value.slice(0, 600) };
-        const bodyEl = $(`#forge-canvas .brick-card[data-brick-idx="${bi}"] .brick-preview-body`);
-        if (bodyEl) bodyEl.setAttribute("style", buildBlockCadRender(b).style);
-      }
-    } else if (e.target.id === "forge-tags-inp") {
-      doc.tags = parseTagInput(e.target.value);
-      const ring = buildTileRing({ tags: doc.tags, color: doc.style.accent }, flattenedTags(activeSpace()));
-      const av = $("#forge-canvas .forge-article-head .t-av");
-      if (av) { av.style.setProperty("--ring", ring.css); av.title = ring.tooltip; }
-    } else if (e.target.dataset.brickField) {
-      const bi = Number(e.target.dataset.bi);
-      state.activeForgeSecIdx = bi;
-      if (doc.bricks[bi]) doc.bricks[bi][e.target.dataset.brickField] = e.target.value;
-    } else if (e.target.dataset.brickSteps !== undefined) {
-      const bi = Number(e.target.dataset.brickSteps);
-      if (doc.bricks[bi]) doc.bricks[bi].steps = e.target.value.split(/\r?\n/);
-    } else if (e.target.dataset.brickTools !== undefined) {
-      const bi = Number(e.target.dataset.brickTools);
-      if (doc.bricks[bi]) doc.bricks[bi].tools = e.target.value.split(",").map((x) => x.trim()).filter(Boolean);
-    } else if (e.target.dataset.galCap) {
-      const [bi, ii] = e.target.dataset.galCap.split(":").map(Number);
-      if (doc.bricks[bi] && doc.bricks[bi].items && doc.bricks[bi].items[ii]) {
-        doc.bricks[bi].items[ii].caption = e.target.value;
-      }
-    } else if (e.target.dataset.bibNote !== undefined) {
-      const bi = Number(e.target.dataset.bibNote);
-      if (doc.citations[bi]) doc.citations[bi].note = e.target.value;
-    }
-    persistActiveForgeDoc();
-  });
-
-  $("#forge-canvas").addEventListener("change", async (e) => {
-    const doc = ensureForgeDocs();
-    if (e.target.id === "opus-font-upload" && e.target.files && e.target.files[0]) {
-      const entry = await uploadCustomFontFile(e.target.files[0]);
-      if (!entry) return;
-      doc.style.customFontCid = entry.cid;
-      doc.style.customFontFamily = entry.family;
-      doc.style.customFontLabel = entry.label;
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      toast(`Eigene Schrift „${entry.label}“ lokal in IndexedDB geladen!`);
-      return;
-    }
-    if (e.target.id === "opus-bgimg-upload" && e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      const cid = makeCid("bg:" + file.name + file.size + Date.now() + Math.random());
-      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
-      state.blobUrls[cid] = url;
-      doc.style.bgImageBlobCid = cid;
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      toast(`Hintergrundbild „${shortLabel(file.name, 22)}“ lokal in IndexedDB hinterlegt!`);
-      return;
-    }
-    const gUp = e.target.closest("[data-gal-upload]");
-    if (gUp && gUp.files && gUp.files.length) {
-      const bi = Number(gUp.dataset.galUpload);
-      const b = doc.bricks[bi];
-      if (!b) return;
-      b.items ||= [];
-      const files = Array.from(gUp.files).slice(0, 10);
-      for (const file of files) {
-        const cid = makeCid(file.name + file.size + Date.now() + Math.random());
-        const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
-        state.blobUrls[cid] = url;
-        b.items.push({ blobCid: cid, caption: file.name.replace(/\.[^.]+$/, "") });
-      }
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      toast(`${files.length} Bild(er) lokal in IndexedDB zur Reihe hinzugefügt`);
-      return;
-    }
-    const aUp = e.target.closest("[data-forge-audio]");
-    if (aUp && aUp.files && aUp.files[0]) {
-      const file = aUp.files[0];
-      const bi = Number(aUp.dataset.forgeAudio);
-      const meta = await ENG.decodeAudioFileMeta(file);
-      const cid = makeCid(file.name + file.size + Date.now());
-      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
-      state.blobUrls[cid] = url;
-      const b = doc.bricks[bi];
-      if (b) {
-        b.blobCid = cid;
-        b.label = file.name.replace(/\.[^.]+$/, "");
-        b.durationSec = meta.durationSec;
-        b.peaks = meta.peaks;
-        b.startSec = 0;
-        b.endSec = Math.min(meta.durationSec, 45);
-      }
-      persistActiveForgeDoc();
-      renderForgeCanvas();
-      toast(`Audio „${file.name}“ lokal in IndexedDB hinterlegt`);
-    }
-  });
-
-  // ==================== KIOSK & PLAYLISTS EVENT WIRING ====================
-  $("#btn-kd-drawer-close").addEventListener("click", () => setKioskDrawerOpen(false));
-  $("#btn-kd-run-space").addEventListener("click", () => startKiosk("space"));
-  $("#btn-pl-play").addEventListener("click", () => startKiosk("playlist"));
-  $("#pl-select").addEventListener("change", (e) => {
-    state.activePlaylistId = e.target.value;
-    renderKioskDrawer();
-  });
-  $("#pl-name-inp").addEventListener("input", (e) => {
-    const pl = activePlaylist();
-    pl.name = e.target.value.slice(0, 40) || "Playlist";
-    persistPlaylists();
-    const opt = $(`#pl-select option[value="${CSS.escape(pl.id)}"]`);
-    if (opt) opt.textContent = `${shortLabel(pl.name, 26)} (${(pl.items || []).length})`;
-  });
-  $("#btn-pl-new").addEventListener("click", () => {
-    const np = { id: `pl-${Date.now().toString(36)}`, name: `Tour ${state.playlists.length + 1}`, items: [] };
-    state.playlists.unshift(np);
-    state.activePlaylistId = np.id;
-    persistPlaylists();
-    renderKioskDrawer();
-    $("#pl-name-inp").focus();
-    $("#pl-name-inp").select();
-  });
-  $("#btn-pl-delete").addEventListener("click", () => {
-    if (state.playlists.length <= 1) return;
-    const id = activePlaylist().id;
-    state.playlists = state.playlists.filter((p) => p.id !== id);
-    state.activePlaylistId = state.playlists[0].id;
-    persistPlaylists();
-    renderKioskDrawer();
-    toast("Playlist gelöscht");
-  });
-  $("#btn-pl-add-center").addEventListener("click", () => {
-    const near = nearestTileToWorld(state.cam.x, state.cam.y);
-    const candidate = near && !near.isClearing ? near : state.currentTiles.find((t) => !t.isClearing);
-    if (!candidate) {
-      toast("Keine Karte in der Mitte gefunden");
-      return;
-    }
-    const pl = activePlaylist();
-    if (!(pl.items || []).includes(candidate.baseId)) {
-      pl.items.push(candidate.baseId);
-      persistPlaylists();
-      renderKioskDrawer();
-      toast(`„${shortLabel(candidate.title, 24)}“ zu „${pl.name}“ hinzugefügt`);
-    } else {
-      toast("Diese Karte ist schon in der Playlist");
-    }
-  });
-  $("#pl-items").addEventListener("click", (e) => {
-    const pl = activePlaylist();
-    const go = e.target.closest("[data-pl-go]");
-    if (go) {
-      flyToSavedOrTrailItem(go.dataset.plGo, "");
-      return;
-    }
-    const mv = e.target.closest("[data-pl-mv]");
-    if (mv) {
-      const [i, d] = mv.dataset.plMv.split(":").map(Number);
-      const t = i + d;
-      if (t >= 0 && t < pl.items.length) {
-        [pl.items[i], pl.items[t]] = [pl.items[t], pl.items[i]];
-        persistPlaylists();
-        renderKioskDrawer();
-      }
-      return;
-    }
-    const rm = e.target.closest("[data-pl-rm]");
-    if (rm) {
-      pl.items.splice(Number(rm.dataset.plRm), 1);
-      persistPlaylists();
-      renderKioskDrawer();
-    }
-  });
-  $("#btn-kd-prev").addEventListener("click", () => gotoKioskStop(state.kiosk.idx - 1));
-  $("#btn-kd-next").addEventListener("click", () => gotoKioskStop(state.kiosk.idx + 1));
-  $("#btn-kd-playpause").addEventListener("click", () => (state.kiosk.paused ? resumeKiosk() : pauseKiosk(false)));
-  $("#btn-kd-stop").addEventListener("click", stopKiosk);
-  $("#btn-kd-audio").addEventListener("click", () => {
-    state.kiosk.autoAudio = !state.kiosk.autoAudio;
-    if (!state.kiosk.autoAudio) ENG.stopAudio();
-    updateKioskDockUi();
-  });
-  $("#kd-speed-switch").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-kd-sec]");
-    if (!b) return;
-    state.kiosk.secPerStop = Number(b.dataset.kdSec || 7);
-    state.kiosk.stopStartedAt = Date.now();
-    updateKioskDockUi();
-  });
 
   $("#btn-ad-close").addEventListener("click", () => setArchiveDrawerOpen(false));
   $("#ad-presets").addEventListener("click", (e) => {
@@ -16913,18 +14317,9 @@
       closeSelf();
       return true;
     }
-    if (e.target.closest("#btn-cm-open-forge") && (c.forgeDocId || (c.layout && c.layout.root))) {
+    if (e.target.closest("#btn-cm-open-forge") && c.layout && c.layout.root) {
       closeQuiet();
-      if (c.layout && c.layout.root) {
-        enterInPlaceEdit(c.baseId || c.id, null, { focusZoom: true });
-      } else if (c.layout && Array.isArray(c.layout.panes)) {
-        state.activeForgeId = c.forgeDocId;
-        openFocusEditor(false, { editExisting: true });
-      } else {
-        state.activeForgeId = c.forgeDocId;
-        state.forgeView = "preview";
-        setGalleryDrawerOpen(true);
-      }
+      enterInPlaceEdit(c.baseId || c.id, null, { focusZoom: true });
       return true;
     }
     const compPlayBtn = e.target.closest("[data-comp-play]");
@@ -17110,11 +14505,6 @@
       captureRecipeSnapshot(null, cardRef, true);
       return true;
     }
-    if (e.target.closest("#btn-cm-playlist")) {
-      toggleCardInActivePlaylist(c.baseId || c.id);
-      rerenderSelf();
-      return true;
-    }
     if (e.target.closest("#btn-cm-follow-curator")) {
       toggleFollowCurator(c.author, activeSpace());
       if (hostKind === "modal") renderCardModal();
@@ -17127,11 +14517,6 @@
     }
     if (e.target.closest("#btn-cm-dismiss")) {
       dismissCardAndLearn(c, activeSpace());
-      return true;
-    }
-    if (e.target.closest("#btn-cm-collect")) {
-      toggleCollectTile(c);
-      if (hostKind === "modal") renderCardModal();
       return true;
     }
     if (e.target.closest("#btn-cm-dive")) {
@@ -17406,7 +14791,6 @@
   window.addEventListener("feed-audio-state", () => {
     renderGrid();
     if (state.modal && state.modal.mode === "read") renderCardModal();
-    if (state.galleryDrawerOpen) renderForgeCanvas();
   });
 
   document.addEventListener("keydown", (e) => {
@@ -17448,10 +14832,6 @@
       exitInPlaceEdit();
       return;
     }
-    if (e.key === "Escape" && state.focusEditorOpen) {
-      closeFocusEditor();
-      return;
-    }
     if (e.key === "Escape" && state.placingCard) {
       setPlacingCardMode(null);
       renderGrid();
@@ -17464,10 +14844,6 @@
     }
     if (e.key === "Escape" && state.unfoldedCard) {
       closeUnfoldedCard(true);
-      return;
-    }
-    if (e.key === "Escape" && state.inlineForgeOpen) {
-      closeInBoardForge(true);
       return;
     }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
@@ -17540,7 +14916,6 @@
     }
     else if (e.key === "q" || e.key === "-" || e.key === "Escape") {
       if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen || state.sourcesDrawerOpen) closeAllSideDrawers();
-      else if (e.key === "Escape" && state.kiosk.active) stopKiosk();
       else animateZoomOut();
     } else if (e.key.toLowerCase() === "c") {
       state.target.x = 0;
@@ -18741,392 +16116,6 @@
     return feR6(Math.max(minPos, Math.min(maxPos, best.pos)));
   }
 
-  function ensureDocLayout(doc) {
-    if (doc.layout && Array.isArray(doc.layout.panes) && doc.layout.panes.length) {
-      doc.layout.cols = Math.max(1, Math.min(6, Math.round(Number(doc.layout.cols || 1))));
-      doc.layout.rows = Math.max(1, Math.min(6, Math.round(Number(doc.layout.rows || 1))));
-      if (!FE_ASPECT_MAP[doc.layout.tileAspect]) doc.layout.tileAspect = "1:1";
-      if (![0, 6, 12].includes(Number(doc.layout.gap))) doc.layout.gap = 6;
-      return doc.layout;
-    }
-    // Build clean 1x1 starting layout (migrating any legacy title/text/image/audio/quote bricks gracefully!)
-    const tb = (doc.bricks || []).find((b) => b && b.type === "text");
-    const imgB = (doc.bricks || []).find((b) => b && (b.type === "image" || b.type === "linked-photo"));
-    const audB = (doc.bricks || []).find((b) => b && b.type === "audio");
-    const qB = (doc.bricks || []).find((b) => b && b.type === "quote");
-    const panes = [];
-    if (imgB && (doc.title || (tb && tb.text))) {
-      panes.push({
-        id: "p1", x: 0, y: 0, w: 1, h: 1 / 3,
-        kind: "heading", text: doc.title || (tb && tb.text) || "",
-        align: "left", valign: "center", fit: "cover", bg: "", ink: "",
-      });
-      panes.push({
-        id: "p2", x: 0, y: 1 / 3, w: 1, h: 2 / 3,
-        kind: "image", text: imgB.caption || "", blobCid: imgB.blobCid || null, imageUrl: imgB.imageUrl || null,
-        visualSignals: imgB.visualSignals || null,
-        align: "left", valign: "top", fit: "cover", bg: "", ink: "",
-      });
-    } else if (audB) {
-      panes.push({
-        id: "p1", x: 0, y: 0, w: 1, h: 1,
-        kind: "audio", text: "", audioLabel: audB.label || doc.title || "Audio",
-        blobCid: audB.blobCid || null, durationSec: audB.durationSec || 30, peaks: audB.peaks || null,
-        audioSignals: audB.audioSignals || null,
-        align: "left", valign: "center", fit: "cover", bg: "", ink: "",
-      });
-    } else if (qB) {
-      panes.push({
-        id: "p1", x: 0, y: 0, w: 1, h: 1,
-        kind: "quote", text: qB.text || "",
-        originBaseId: qB.originBaseId || null, originAuthor: qB.originAuthor || "", originTitle: qB.originTitle || "",
-        align: "left", valign: "center", fit: "cover", bg: "", ink: "",
-      });
-    } else {
-      const seedText = [doc.title || "", (tb && tb.text) || ""].filter((s) => s.trim()).join("\n\n");
-      panes.push({
-        id: "p1", x: 0, y: 0, w: 1, h: 1,
-        kind: "text", text: seedText,
-        align: "left", valign: "top", fit: "cover", bg: "", ink: "",
-      });
-    }
-    doc.layout = { cols: 1, rows: 1, tileAspect: "1:1", gap: 6, panes };
-    return doc.layout;
-  }
-
-  function panesOverlap(a, b) {
-    return a.x < b.x + b.w - FE_EPS && a.x + a.w > b.x + FE_EPS && a.y < b.y + b.h - FE_EPS && a.y + a.h > b.y + FE_EPS;
-  }
-
-  function paneFreeBounds(layout, pane) {
-    let minLeft = 0;
-    let maxRight = layout.cols;
-    let minTop = 0;
-    let maxBottom = layout.rows;
-    for (const o of layout.panes || []) {
-      if (o.id === pane.id) continue;
-      // Horizontal neighbors overlapping pane's vertical interval
-      if (o.y < pane.y + pane.h - FE_EPS && o.y + o.h > pane.y + FE_EPS) {
-        if (o.x >= pane.x + pane.w - FE_EPS) maxRight = Math.min(maxRight, o.x);
-        if (o.x + o.w <= pane.x + FE_EPS) minLeft = Math.max(minLeft, o.x + o.w);
-      }
-      // Vertical neighbors overlapping pane's horizontal interval
-      if (o.x < pane.x + pane.w - FE_EPS && o.x + o.w > pane.x + FE_EPS) {
-        if (o.y >= pane.y + pane.h - FE_EPS) maxBottom = Math.min(maxBottom, o.y);
-        if (o.y + o.h <= pane.y + FE_EPS) minTop = Math.max(minTop, o.y + o.h);
-      }
-    }
-    return { minLeft: feR6(minLeft), maxRight: feR6(maxRight), minTop: feR6(minTop), maxBottom: feR6(maxBottom) };
-  }
-
-  function computeLayoutSeams(layout) {
-    const panes = layout.panes || [];
-    const seams = [];
-    // Vertical interior seams (x coordinate shared by leftPanes & rightPanes)
-    const vCoords = [];
-    for (const p of panes) {
-      const xr = feR6(p.x + p.w);
-      if (xr > FE_EPS && xr < layout.cols - FE_EPS && !vCoords.some((c) => Math.abs(c - xr) < FE_EPS)) {
-        vCoords.push(xr);
-      }
-    }
-    for (const sx of vCoords) {
-      const leftP = panes.filter((p) => Math.abs((p.x + p.w) - sx) < FE_EPS);
-      const rightP = panes.filter((p) => Math.abs(p.x - sx) < FE_EPS);
-      if (!leftP.length || !rightP.length) continue;
-      // Build touching components along Y so disjoint seams at the same x move independently
-      const touchingLeft = leftP.filter((l) => rightP.some((r) => l.y < r.y + r.h - FE_EPS && l.y + l.h > r.y + FE_EPS));
-      const touchingRight = rightP.filter((r) => touchingLeft.some((l) => l.y < r.y + r.h - FE_EPS && l.y + l.h > r.y + FE_EPS));
-      if (!touchingLeft.length || !touchingRight.length) continue;
-      const yMin = Math.min(...touchingLeft.map((p) => p.y), ...touchingRight.map((p) => p.y));
-      const yMax = Math.max(...touchingLeft.map((p) => p.y + p.h), ...touchingRight.map((p) => p.y + p.h));
-      const minBound = Math.max(...touchingLeft.map((p) => p.x));
-      const maxBound = Math.min(...touchingRight.map((p) => p.x + p.w));
-      if (maxBound - minBound < 0.24) continue;
-      seams.push({
-        id: `v:${sx}:${feR6(yMin)}`,
-        axis: "v",
-        pos: sx,
-        spanStart: feR6(yMin),
-        spanEnd: feR6(yMax),
-        minBound: feR6(minBound),
-        maxBound: feR6(maxBound),
-        beforeIds: touchingLeft.map((p) => p.id),
-        afterIds: touchingRight.map((p) => p.id),
-      });
-    }
-    // Horizontal interior seams (y coordinate shared by topPanes & bottomPanes)
-    const hCoords = [];
-    for (const p of panes) {
-      const yb = feR6(p.y + p.h);
-      if (yb > FE_EPS && yb < layout.rows - FE_EPS && !hCoords.some((c) => Math.abs(c - yb) < FE_EPS)) {
-        hCoords.push(yb);
-      }
-    }
-    for (const sy of hCoords) {
-      const topP = panes.filter((p) => Math.abs((p.y + p.h) - sy) < FE_EPS);
-      const botP = panes.filter((p) => Math.abs(p.y - sy) < FE_EPS);
-      if (!topP.length || !botP.length) continue;
-      const touchingTop = topP.filter((t) => botP.some((b) => t.x < b.x + b.w - FE_EPS && t.x + t.w > b.x + FE_EPS));
-      const touchingBot = botP.filter((b) => touchingTop.some((t) => t.x < b.x + b.w - FE_EPS && t.x + t.w > b.x + FE_EPS));
-      if (!touchingTop.length || !touchingBot.length) continue;
-      const xMin = Math.min(...touchingTop.map((p) => p.x), ...touchingBot.map((p) => p.x));
-      const xMax = Math.max(...touchingTop.map((p) => p.x + p.w), ...touchingBot.map((p) => p.x + p.w));
-      const minBound = Math.max(...touchingTop.map((p) => p.y));
-      const maxBound = Math.min(...touchingBot.map((p) => p.y + p.h));
-      if (maxBound - minBound < 0.24) continue;
-      seams.push({
-        id: `h:${sy}:${feR6(xMin)}`,
-        axis: "h",
-        pos: sy,
-        spanStart: feR6(xMin),
-        spanEnd: feR6(xMax),
-        minBound: feR6(minBound),
-        maxBound: feR6(maxBound),
-        beforeIds: touchingTop.map((p) => p.id),
-        afterIds: touchingBot.map((p) => p.id),
-      });
-    }
-    return seams;
-  }
-
-  function splitOrClonePane(doc, paneId, dir, cloneMode = false) {
-    const layout = ensureDocLayout(doc);
-    const pane = layout.panes.find((p) => p.id === paneId) || layout.panes[0];
-    if (!pane) return null;
-    const isH = dir === "h";
-    const newId = feNextPaneId(layout);
-    const makeCopy = (x, y, w, h) => {
-      if (cloneMode) {
-        return {
-          ...JSON.parse(JSON.stringify(pane)),
-          id: newId,
-          x: feR6(x),
-          y: feR6(y),
-          w: feR6(w),
-          h: feR6(h),
-        };
-      }
-      let nextKind = "text";
-      if (!isH && pane.kind === "heading") nextKind = "image";
-      else if (!isH && pane.kind === "image") nextKind = "caption";
-      return {
-        id: newId,
-        x: feR6(x),
-        y: feR6(y),
-        w: feR6(w),
-        h: feR6(h),
-        kind: nextKind,
-        text: "",
-        align: "left",
-        valign: nextKind === "caption" ? "bottom" : "top",
-        fit: "cover",
-        bg: "",
-        ink: "",
-        blobCid: null,
-        imageUrl: null,
-      };
-    };
-
-    // Harmonic denominator increment when cloning inside a flush row/column strip (1/2 | 1/2 -> 1/3 | 1/3 | 1/3 -> 1/4)!
-    if (cloneMode) {
-      const strip = layout.panes
-        .filter((p) =>
-          isH
-            ? Math.abs(p.y - pane.y) < FE_EPS && Math.abs(p.h - pane.h) < FE_EPS
-            : Math.abs(p.x - pane.x) < FE_EPS && Math.abs(p.w - pane.w) < FE_EPS
-        )
-        .sort((a, b) => (isH ? a.x - b.x : a.y - b.y));
-      // Check if strip is contiguous
-      let contig = strip.length >= 1 && strip.length < 8;
-      for (let i = 1; i < strip.length; i++) {
-        const prevEnd = isH ? strip[i - 1].x + strip[i - 1].w : strip[i - 1].y + strip[i - 1].h;
-        const curStart = isH ? strip[i].x : strip[i].y;
-        if (Math.abs(prevEnd - curStart) > FE_EPS) { contig = false; break; }
-      }
-      if (contig) {
-        const totalStart = isH ? strip[0].x : strip[0].y;
-        const totalEnd = isH ? strip[strip.length - 1].x + strip[strip.length - 1].w : strip[strip.length - 1].y + strip[strip.length - 1].h;
-        const totalSpan = totalEnd - totalStart;
-        const nNext = strip.length + 1;
-        const unit = feR6(totalSpan / nNext);
-        if (unit >= 0.12) {
-          const insertIdx = strip.findIndex((p) => p.id === pane.id) + 1;
-          const created = makeCopy(pane.x, pane.y, pane.w, pane.h);
-          const ordered = [...strip.slice(0, insertIdx), created, ...strip.slice(insertIdx)];
-          ordered.forEach((p, idx) => {
-            const s = feR6(totalStart + idx * unit);
-            const e = idx === ordered.length - 1 ? feR6(totalEnd) : feR6(totalStart + (idx + 1) * unit);
-            if (isH) { p.x = s; p.w = feR6(e - s); }
-            else { p.y = s; p.h = feR6(e - s); }
-          });
-          layout.panes.push(created);
-          state.activeFocusPaneId = created.id;
-          syncLayoutToDocSummary(doc);
-          return created;
-        }
-      }
-    }
-
-    // Standard 50/50 split of the selected pane
-    const dim = isH ? pane.w : pane.h;
-    if (dim < 0.24) {
-      toast("Zelle ist bereits auf kleinster Stufe (1/8)");
-      return null;
-    }
-    const half = feR6(dim / 2);
-    const rem = feR6(dim - half);
-    const created = isH
-      ? makeCopy(pane.x + half, pane.y, rem, pane.h)
-      : makeCopy(pane.x, pane.y + half, pane.w, rem);
-    if (isH) pane.w = half;
-    else pane.h = half;
-    layout.panes.push(created);
-    state.activeFocusPaneId = created.id;
-    syncLayoutToDocSummary(doc);
-    return created;
-  }
-
-  function deleteFocusPane(doc, paneId) {
-    const layout = ensureDocLayout(doc);
-    if (layout.panes.length <= 1) {
-      toast("Mindestens eine Kachel bleibt bestehen");
-      return;
-    }
-    const idx = layout.panes.findIndex((p) => p.id === paneId);
-    if (idx < 0) return;
-    const [rem] = layout.panes.splice(idx, 1);
-    // If single square (1x1) or exact flush sibling exists, let sibling smoothly reclaim space
-    const flushLeft = layout.panes.find((p) => Math.abs((p.x + p.w) - rem.x) < FE_EPS && Math.abs(p.y - rem.y) < FE_EPS && Math.abs(p.h - rem.h) < FE_EPS);
-    const flushRight = layout.panes.find((p) => Math.abs(p.x - (rem.x + rem.w)) < FE_EPS && Math.abs(p.y - rem.y) < FE_EPS && Math.abs(p.h - rem.h) < FE_EPS);
-    const flushTop = layout.panes.find((p) => Math.abs((p.y + p.h) - rem.y) < FE_EPS && Math.abs(p.x - rem.x) < FE_EPS && Math.abs(p.w - rem.w) < FE_EPS);
-    const flushBot = layout.panes.find((p) => Math.abs(p.y - (rem.y + rem.h)) < FE_EPS && Math.abs(p.x - rem.x) < FE_EPS && Math.abs(p.w - rem.w) < FE_EPS);
-    if (layout.cols === 1 && layout.rows === 1) {
-      if (flushLeft) flushLeft.w = feR6(flushLeft.w + rem.w);
-      else if (flushRight) { flushRight.x = rem.x; flushRight.w = feR6(flushRight.w + rem.w); }
-      else if (flushTop) flushTop.h = feR6(flushTop.h + rem.h);
-      else if (flushBot) { flushBot.y = rem.y; flushBot.h = feR6(flushBot.h + rem.h); }
-    }
-    state.activeFocusPaneId = (layout.panes[Math.max(0, idx - 1)] || layout.panes[0]).id;
-    syncLayoutToDocSummary(doc);
-  }
-
-  function addPaneAtEmptySlot(doc, col, row) {
-    const layout = ensureDocLayout(doc);
-    const probe = { id: "__probe__", x: col, y: row, w: 1, h: 1 };
-    if (layout.panes.some((p) => panesOverlap(p, probe))) return null;
-    const isCornerCaption = (col >= layout.cols - 1 && row >= layout.rows - 1) && layout.panes.some((p) => p.kind === "image");
-    const created = {
-      id: feNextPaneId(layout),
-      x: col,
-      y: row,
-      w: 1,
-      h: 1,
-      kind: isCornerCaption ? "caption" : "text",
-      text: "",
-      align: "left",
-      valign: isCornerCaption ? "bottom" : "top",
-      fit: "cover",
-      bg: "",
-      ink: "",
-      blobCid: null,
-      imageUrl: null,
-    };
-    layout.panes.push(created);
-    state.activeFocusPaneId = created.id;
-    syncLayoutToDocSummary(doc);
-    return created;
-  }
-
-  function adjustFocusGridSize(doc, dCol, dRow) {
-    const layout = ensureDocLayout(doc);
-    const nextCols = Math.max(1, Math.min(6, layout.cols + dCol));
-    const nextRows = Math.max(1, Math.min(6, layout.rows + dRow));
-    if (nextCols === layout.cols && nextRows === layout.rows) return;
-    if (nextCols < layout.cols) {
-      const kept = [];
-      for (const p of layout.panes) {
-        if (p.x >= nextCols - FE_EPS) continue;
-        if (p.x + p.w > nextCols + FE_EPS) p.w = feR6(Math.max(0.125, nextCols - p.x));
-        kept.push(p);
-      }
-      if (!kept.length) return;
-      layout.panes = kept;
-    }
-    if (nextRows < layout.rows) {
-      const kept = [];
-      for (const p of layout.panes) {
-        if (p.y >= nextRows - FE_EPS) continue;
-        if (p.y + p.h > nextRows + FE_EPS) p.h = feR6(Math.max(0.125, nextRows - p.y));
-        kept.push(p);
-      }
-      if (!kept.length) return;
-      layout.panes = kept;
-    }
-    layout.cols = nextCols;
-    layout.rows = nextRows;
-    if (!layout.panes.some((p) => p.id === state.activeFocusPaneId)) {
-      state.activeFocusPaneId = layout.panes[0].id;
-    }
-    syncLayoutToDocSummary(doc);
-  }
-
-  function syncLayoutToDocSummary(doc) {
-    const layout = ensureDocLayout(doc);
-    const panes = [...(layout.panes || [])].sort((a, b) => (a.y - b.y) || (a.x - b.x));
-    const headP = panes.find((p) => p.kind === "heading" && (p.text || "").trim());
-    const textP = panes.find((p) => (p.kind === "text" || p.kind === "caption" || p.kind === "quote") && (p.text || "").trim());
-    const audP = panes.find((p) => p.kind === "audio" && (p.audioLabel || p.blobCid));
-    const rawTitle = (headP && headP.text.trim()) || (textP && textP.text.trim().split(/[\n.!?]/)[0].trim()) || (audP && audP.audioLabel) || "";
-    doc.title = rawTitle ? shortLabel(rawTitle, 76) : "";
-    const proseParts = panes
-      .filter((p) => (p.kind === "text" || p.kind === "caption" || p.kind === "quote") && (p.text || "").trim())
-      .map((p) => p.text.trim());
-    doc.subtitle = (proseParts[0] || doc.title || "").slice(0, 220);
-
-    // Mirror panes into doc.bricks so Search, Signals (Audio DSP + Vision), Backup v2 & Space Sharing stay 100% lossless!
-    const nextBricks = [];
-    for (const p of panes) {
-      if (p.kind === "image" && (p.blobCid || p.imageUrl)) {
-        nextBricks.push({
-          type: "image",
-          blobCid: p.blobCid || null,
-          imageUrl: p.imageUrl || null,
-          caption: p.text || "",
-          visualSignals: p.visualSignals || null,
-        });
-      } else if (p.kind === "audio" && (p.blobCid || p.audioLabel)) {
-        nextBricks.push({
-          type: "audio",
-          blobCid: p.blobCid || null,
-          label: p.audioLabel || "Audio",
-          durationSec: p.durationSec || 30,
-          peaks: p.peaks || null,
-          startSec: 0,
-          endSec: p.durationSec || 30,
-          audioSignals: p.audioSignals || null,
-        });
-      } else if (p.kind === "quote" && (p.text || "").trim()) {
-        nextBricks.push({
-          type: "quote",
-          text: p.text.trim(),
-          originBaseId: p.originBaseId || null,
-          originAuthor: p.originAuthor || "",
-          originTitle: p.originTitle || "",
-        });
-      } else if ((p.text || "").trim()) {
-        nextBricks.push({
-          type: "text",
-          heading: p.kind === "heading" ? p.text.trim() : "",
-          text: p.kind === "heading" ? "" : p.text.trim(),
-        });
-      }
-    }
-    doc.bricks = nextBricks.length ? nextBricks : [{ type: "text", heading: "", text: "" }];
-    persistActiveForgeDoc();
-    return doc;
-  }
-
   function renderCompositionStageHtml(layout, style, opts = {}) {
     if (!layout) return "";
     if (layout.root) {
@@ -19214,907 +16203,6 @@
     return `<div class="${stageCls}" style="aspect-ratio:${ratioStr};--comp-ar:${arNum};--comp-bg:${esc(st.bg || "var(--surface)")};--comp-ink:${esc(st.ink || "var(--text)")};--comp-accent:${esc(st.accent || "var(--accent)")};">${panesHtml}</div>`;
   }
 
-  function applyFocusPaperStyle(doc) {
-    const paper = $("#fe-paper");
-    if (!paper) return;
-    const st = normalizeCardStyle(doc && doc.style);
-    const layout = ensureDocLayout(doc);
-    paper.style.setProperty("--fe-bg", st.bg || "");
-    paper.style.setProperty("--fe-ink", st.ink || "");
-    paper.style.setProperty("--fe-accent", st.accent || "#368470");
-    paper.classList.toggle("font-editorial", st.font === "editorial");
-    paper.classList.toggle("font-mono", st.font === "mono");
-
-    // Compute serene responsive canvas dimensions preserving exact (cols * aw) : (rows * ah) proportions!
-    const [aw, ah] = FE_ASPECT_MAP[layout.tileAspect] || [1, 1];
-    const vw = Math.max(320, (window.innerWidth || 1280) - 96);
-    const vh = Math.max(320, (window.innerHeight || 820) - 245);
-    const targetUnit = layout.cols === 1 && layout.rows === 1 ? Math.min(460, vw, vh) : Math.min(250, vw / layout.cols, vh / layout.rows);
-    const unitW = Math.max(92, targetUnit * (aw >= ah ? 1 : aw / ah));
-    const unitH = Math.max(92, unitW * (ah / aw));
-    let stageW = Math.round(unitW * layout.cols);
-    let stageH = Math.round(unitH * layout.rows);
-    if (stageW > vw) {
-      const k = vw / stageW;
-      stageW = Math.round(stageW * k);
-      stageH = Math.round(stageH * k);
-    }
-    if (stageH > Math.max(vh, 520)) {
-      const k = Math.max(vh, 520) / stageH;
-      stageW = Math.round(stageW * k);
-      stageH = Math.round(stageH * k);
-    }
-    paper.style.setProperty("--fe-stage-w", `${Math.max(220, stageW)}px`);
-    paper.style.setProperty("--fe-stage-h", `${Math.max(200, stageH)}px`);
-
-    const accInp = $("#fe-accent");
-    if (accInp && /^#[0-9a-f]{6}$/i.test(st.accent || "")) accInp.value = st.accent;
-    $$("#fe-font-switch [data-fe-font]").forEach((b) => b.classList.toggle("active", b.dataset.feFont === (st.font || "modern")));
-    $$("#fe-aspect-switch [data-fe-aspect]").forEach((b) => b.classList.toggle("active", b.dataset.feAspect === layout.tileAspect));
-    $$("#fe-gap-switch [data-fe-gap]").forEach((b) => b.classList.toggle("active", Number(b.dataset.feGap) === Number(layout.gap ?? 6)));
-    $$("#fe-paper-swatches [data-fe-paper]").forEach((b) => b.classList.toggle("is-active", b.dataset.fePaper.toLowerCase() === String(st.bg || "").toLowerCase()));
-  }
-
-  function renderFocusPickerList() {
-    const listEl = $("#fe-picker-list");
-    if (!listEl) return;
-    const q = String($("#fe-picker-inp")?.value || "").trim().toLowerCase();
-    const candidates = (DATA.cards || [])
-      .filter((c) => (!state.hideDemoCards || !isBuiltInDemoCard(c)) && !isCardFromMutedFeed(c))
-      .filter((c) => !q || `${c.title || ""} ${c.author || ""} ${c.cluster || ""}`.toLowerCase().includes(q))
-      .slice(0, 12);
-    if (!candidates.length) {
-      listEl.innerHTML = `<div class="muted sm" style="padding:6px;">Keine passenden Karten gefunden.</div>`;
-      return;
-    }
-    listEl.innerHTML = candidates
-      .map(
-        (c) => `
-      <button type="button" class="fe-picker-item" data-fe-embed-card="${esc(c.id)}">
-        <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>${esc(shortLabel(c.title, 46))}</strong></span>
-        <span class="mono sm muted" style="flex-shrink:0;">${esc(shortLabel(c.author || c.cluster || "", 18))}</span>
-      </button>`
-      )
-      .join("");
-  }
-
-  function renderFocusPaneDock(doc, layout, activePane) {
-    const dock = $("#fe-pane-dock");
-    if (!dock || !activePane) return;
-    const kinds = [
-      ["heading", "Titel"],
-      ["text", "Text"],
-      ["image", "Bild"],
-      ["audio", "Audio"],
-      ["caption", "Caption"],
-      ["quote", "Zitat"],
-    ];
-    const kindBtns = kinds
-      .map(([k, lbl]) => `<button type="button" class="fe-dock-btn ${activePane.kind === k ? "is-on" : ""}" data-fe-pane-kind="${k}">${lbl}</button>`)
-      .join("");
-    const dimTxt = `${formatSquareFrac(activePane.w)}×${formatSquareFrac(activePane.h)}`;
-    const tintBtns = FE_PANE_TINTS.map((tt) => {
-      const isOn = String(activePane.bg || "").toLowerCase() === tt.bg.toLowerCase();
-      const swatchBg = tt.bg || "var(--fe-bg, var(--surface))";
-      return `<button type="button" class="fe-pane-tint ${isOn ? "is-on" : ""}" data-fe-pane-tint="${esc(tt.bg)}" data-fe-pane-tink="${esc(tt.ink)}" title="Zellen-Ton: ${esc(tt.label)}" style="background:${swatchBg};"></button>`;
-    }).join("");
-    const extraMediaBtns =
-      activePane.kind === "image"
-        ? `<button type="button" class="fe-dock-btn" data-fe-pick-img="${esc(activePane.id)}" title="Bild von Platte laden">Bild…</button>
-           <button type="button" class="fe-dock-btn ${activePane.fit === "contain" ? "is-on" : ""}" data-fe-toggle-fit="${esc(activePane.id)}" title="Einpassen statt Zuschneiden">${activePane.fit === "contain" ? "Ganz" : "Füllen"}</button>`
-        : activePane.kind === "audio"
-        ? `<button type="button" class="fe-dock-btn" data-fe-pick-audio="${esc(activePane.id)}" title="Audio-Datei laden & analysieren">Audio…</button>`
-        : `<button type="button" class="fe-dock-btn ${activePane.align === "left" ? "is-on" : ""}" data-fe-align="left" title="Links">⇤</button>
-           <button type="button" class="fe-dock-btn ${activePane.align === "center" ? "is-on" : ""}" data-fe-align="center" title="Zentriert">⇔</button>
-           <button type="button" class="fe-dock-btn ${activePane.align === "right" ? "is-on" : ""}" data-fe-align="right" title="Rechts">⇥</button>
-           <button type="button" class="fe-dock-btn ${activePane.valign === "top" ? "is-on" : ""}" data-fe-valign="top" title="Oben">⤒</button>
-           <button type="button" class="fe-dock-btn ${activePane.valign === "center" ? "is-on" : ""}" data-fe-valign="center" title="Mitte">⇕</button>
-           <button type="button" class="fe-dock-btn ${activePane.valign === "bottom" ? "is-on" : ""}" data-fe-valign="bottom" title="Unten">⤓</button>`;
-
-    dock.innerHTML = `
-      <span class="fe-dock-meta">${layout.cols}×${layout.rows} · ${esc(dimTxt)}</span>
-      <span class="fe-dock-sep"></span>
-      <div class="fe-dock-group">${kindBtns}</div>
-      <span class="fe-dock-sep"></span>
-      <div class="fe-dock-group">
-        <button type="button" class="fe-dock-btn" data-fe-split="h" title="Zelle horizontal teilen (50/50)">◫ →</button>
-        <button type="button" class="fe-dock-btn" data-fe-split="v" title="Zelle vertikal teilen (z. B. oben Titel, unten Bild)">⬓ ↓</button>
-        <button type="button" class="fe-dock-btn" data-fe-clone="h" title="Horizontal klonen (1/2 → 1/3 → 1/4)">⧉ →</button>
-        <button type="button" class="fe-dock-btn" data-fe-clone="v" title="Vertikal klonen (1/2 → 1/3 → 1/4)">⧉ ↓</button>
-      </div>
-      <span class="fe-dock-sep"></span>
-      <div class="fe-dock-group">${extraMediaBtns}</div>
-      <span class="fe-dock-sep"></span>
-      <div class="fe-dock-group">${tintBtns}</div>
-      ${layout.panes.length > 1 ? `<button type="button" class="fe-dock-btn is-del" data-fe-del-pane="${esc(activePane.id)}" title="Diese Kachel schließen">×</button>` : ""}`;
-  }
-
-  function activeFocusForgeDoc() {
-    if (state.focusEditingExisting) return ensureForgeDocs();
-    return ensureWorkingForgeDraft();
-  }
-
-  function renderFocusEditor() {
-    const doc = activeFocusForgeDoc();
-    const layout = ensureDocLayout(doc);
-    if (!state.activeFocusPaneId || !layout.panes.some((p) => p.id === state.activeFocusPaneId)) {
-      state.activeFocusPaneId = layout.panes[0].id;
-    }
-    const activePane = layout.panes.find((p) => p.id === state.activeFocusPaneId) || layout.panes[0];
-
-    const tagsInp = $("#fe-tags");
-    if (tagsInp && document.activeElement !== tagsInp) {
-      tagsInp.value = (doc.tags || []).map((t) => `#${String(t).replace(/^#/, "")}`).join(", ");
-    }
-    const existingLink = (doc.outgoingLinks && doc.outgoingLinks[0] && doc.outgoingLinks[0].url) || "";
-    const linkRow = $("#fe-link-row");
-    if (linkRow) linkRow.classList.toggle("hidden", !(state.focusLinkOpen || existingLink));
-    const linkInp = $("#fe-link-url");
-    if (linkInp && document.activeElement !== linkInp) linkInp.value = existingLink;
-    const visBtn = $("#btn-fe-vis");
-    if (visBtn) {
-      const v = doc.visibility || "local";
-      visBtn.textContent = ENG.visibilityShort(v, doc.channel);
-      visBtn.classList.toggle("is-public", v === "public" || v === "anon");
-    }
-
-    const hasContent = layout.panes.some((p) => (p.text || "").trim() || p.blobCid || p.imageUrl) || layout.panes.length > 1 || layout.cols > 1 || layout.rows > 1;
-    const statusEl = $("#fe-status");
-    if (statusEl) {
-      statusEl.textContent = `${layout.cols}×${layout.rows} · ${layout.panes.length} ${layout.panes.length === 1 ? "Zelle" : "Zellen"}`;
-    }
-    $("#btn-fe-new")?.classList.toggle("hidden", !hasContent);
-    $("#fe-style-strip")?.classList.toggle("hidden", !state.focusStyleOpen);
-    $("#btn-fe-style")?.classList.toggle("is-active", state.focusStyleOpen);
-    $("#fe-card-picker")?.classList.toggle("hidden", !state.focusPickerOpen);
-    if (state.focusPickerOpen) renderFocusPickerList();
-    $("#btn-fe-rem-col")?.classList.toggle("hidden", layout.cols <= 1);
-    $("#btn-fe-rem-row")?.classList.toggle("hidden", layout.rows <= 1);
-
-    const spSel = $("#fe-target-space");
-    if (spSel) {
-      const targetId = state.focusTargetSpaceId && state.spaces.some((s) => s.id === state.focusTargetSpaceId)
-        ? state.focusTargetSpaceId
-        : activeSpace().id;
-      state.focusTargetSpaceId = targetId;
-      spSel.innerHTML = (state.spaces || [])
-        .map((s) => `<option value="${esc(s.id)}" ${s.id === targetId ? "selected" : ""}>${esc(s.collectionOnly ? `★ ${s.name}` : s.name)}</option>`)
-        .join("");
-    }
-
-    applyFocusPaperStyle(doc);
-    renderFocusPaneDock(doc, layout, activePane);
-
-    const stage = $("#fe-stage");
-    if (!stage) return;
-    const cols = layout.cols;
-    const rows = layout.rows;
-    const gapPx = Number(layout.gap ?? 6);
-    const halfGap = gapPx / 2;
-
-    // 1. Empty 1x1 architectural grid slots underneath uncovered squares
-    let slotsHtml = "";
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const probe = { id: "__slot__", x: c, y: r, w: 1, h: 1 };
-        if (layout.panes.some((p) => panesOverlap(p, probe))) continue;
-        const lPct = (c / cols) * 100;
-        const tPct = (r / rows) * 100;
-        const wPct = (1 / cols) * 100;
-        const hPct = (1 / rows) * 100;
-        const pad = Math.max(3, halfGap);
-        slotsHtml += `<button type="button" class="fe-grid-slot" data-fe-add-slot="${c}:${r}" style="left:calc(${lPct.toFixed(4)}% + ${pad}px);top:calc(${tPct.toFixed(4)}% + ${pad}px);width:calc(${wPct.toFixed(4)}% - ${pad * 2}px);height:calc(${hPct.toFixed(4)}% - ${pad * 2}px);" title="Neue Kachel in Zeile ${r + 1}, Spalte ${c + 1} anlegen">
-          <span class="fe-grid-slot-plus">+</span>
-          <span class="fe-grid-slot-coord">Z${r + 1} · S${c + 1}</span>
-        </button>`;
-      }
-    }
-
-    // 2. Positioned panes + free-edge stretch handles on the selected pane
-    const panesHtml = layout.panes
-      .map((p) => {
-        const isSel = p.id === activePane.id;
-        const lPct = (p.x / cols) * 100;
-        const tPct = (p.y / rows) * 100;
-        const wPct = (p.w / cols) * 100;
-        const hPct = (p.h / rows) * 100;
-        const posStyle = gapPx > 0
-          ? `left:calc(${lPct.toFixed(4)}% + ${halfGap}px);top:calc(${tPct.toFixed(4)}% + ${halfGap}px);width:calc(${wPct.toFixed(4)}% - ${gapPx}px);height:calc(${hPct.toFixed(4)}% - ${gapPx}px);`
-          : `left:${lPct.toFixed(4)}%;top:${tPct.toFixed(4)}%;width:${wPct.toFixed(4)}%;height:${hPct.toFixed(4)}%;`;
-        const colStyle = `${p.bg ? `--pane-bg:${esc(p.bg)};` : ""}${p.ink ? `--pane-ink:${esc(p.ink)};` : ""}`;
-
-        let bodyHtml = "";
-        if (p.kind === "image") {
-          const url = p.imageUrl || (p.blobCid ? state.blobUrls[p.blobCid] : null);
-          const visSummary = p.visualSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ visual: p.visualSignals }) : "";
-          bodyHtml = url
-            ? `<div class="fe-pane-img-wrap">
-                 <img src="${esc(url)}" alt="${esc(p.text || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />
-                 <button type="button" class="fe-pane-img-chip" data-fe-pick-img="${esc(p.id)}" title="${esc(visSummary || "Bild tauschen")}">${visSummary ? esc(shortLabel(visSummary, 22)) : "Tauschen"}</button>
-               </div>`
-            : `<button type="button" class="fe-pane-media-empty" data-fe-pick-img="${esc(p.id)}">
-                 <span style="font-size:20px;line-height:1;">+</span>
-                 <span>Bild wählen oder reinziehen</span>
-               </button>`;
-        } else if (p.kind === "audio") {
-          const hasAud = Boolean(p.blobCid || p.audioLabel);
-          const playKey = `fe::${doc.id}::${p.id}`;
-          const playing = ENG.isAudioPlaying(playKey);
-          const peaks = p.peaks || ENG.syntheticPeaks(doc.id + p.id, 30);
-          const sigSummary = p.audioSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ audio: p.audioSignals }) : "";
-          bodyHtml = hasAud
-            ? `<div class="fe-pane-audio-box">
-                 <div class="t-wave-strip">
-                   <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-fe-play-pane="${esc(p.id)}">${playing ? "Stop" : "Play"}</button>
-                   <div class="wf-bars">${ENG.renderWaveformBars(peaks, p.durationSec || 30, 0, p.durationSec || 30)}</div>
-                   <span class="wf-slice-lbl">${ENG.fmtTime(p.durationSec || 30)}</span>
-                 </div>
-                 <div class="fe-pane-audio-meta">${esc(p.audioLabel || "Audio")}${sigSummary ? ` · ${esc(sigSummary)}` : ""}</div>
-               </div>`
-            : `<button type="button" class="fe-pane-media-empty" data-fe-pick-audio="${esc(p.id)}">
-                 <span style="font-size:20px;line-height:1;">♪</span>
-                 <span>Audio laden oder reinziehen</span>
-               </button>`;
-        } else if (p.kind === "quote") {
-          bodyHtml = `<div class="fe-pane-quote-bar">
-            <textarea class="fe-pane-ta" data-fe-pane-ta="${esc(p.id)}" placeholder="Zitat schreiben oder über „+ Karte“ einbetten…">${esc(p.text || "")}</textarea>
-            ${p.originAuthor ? `<div class="fe-pane-quote-meta">— ${esc(p.originAuthor)}</div>` : ""}
-          </div>`;
-        } else {
-          const ph =
-            p.kind === "heading"
-              ? "Überschrift…"
-              : p.kind === "caption"
-              ? "Bildunterschrift / Notiz…"
-              : "Schreib los — oder zieh ein Bild / Audio direkt in dieses Feld…";
-          bodyHtml = `<textarea class="fe-pane-ta" data-fe-pane-ta="${esc(p.id)}" placeholder="${esc(ph)}">${esc(p.text || "")}</textarea>`;
-        }
-
-        // Free-edge span handles on the selected pane (for stretching across empty columns/rows or trimming back!)
-        let edgeHandlesHtml = "";
-        if (isSel && (cols > 1 || rows > 1)) {
-          const fb = paneFreeBounds(layout, p);
-          if (fb.maxRight > p.x + p.w + FE_EPS || (p.w > 0.26 && fb.maxRight >= p.x + p.w - FE_EPS && !layout.panes.some((o) => o.id !== p.id && Math.abs(o.x - (p.x + p.w)) < FE_EPS && o.y < p.y + p.h - FE_EPS && o.y + o.h > p.y + FE_EPS))) {
-            edgeHandlesHtml += `<div class="fe-edge-handle side-right" data-fe-edge="${esc(p.id)}:right" title="Ziehen zum Ausdehnen nach rechts (Doppelklick = voll)"></div>`;
-          }
-          if (fb.maxBottom > p.y + p.h + FE_EPS || (p.h > 0.26 && fb.maxBottom >= p.y + p.h - FE_EPS && !layout.panes.some((o) => o.id !== p.id && Math.abs(o.y - (p.y + p.h)) < FE_EPS && o.x < p.x + p.w - FE_EPS && o.x + o.w > p.x + FE_EPS))) {
-            edgeHandlesHtml += `<div class="fe-edge-handle side-bottom" data-fe-edge="${esc(p.id)}:bottom" title="Ziehen zum Ausdehnen nach unten (Doppelklick = voll)"></div>`;
-          }
-          if (fb.minLeft < p.x - FE_EPS) {
-            edgeHandlesHtml += `<div class="fe-edge-handle side-left" data-fe-edge="${esc(p.id)}:left" title="Nach links ausdehnen"></div>`;
-          }
-          if (fb.minTop < p.y - FE_EPS) {
-            edgeHandlesHtml += `<div class="fe-edge-handle side-top" data-fe-edge="${esc(p.id)}:top" title="Nach oben ausdehnen"></div>`;
-          }
-        }
-
-        return `<div class="fe-pane kind-${esc(p.kind || "text")} align-${esc(p.align || "left")} valign-${esc(p.valign || "top")}${isSel ? " is-selected" : ""}${gapPx === 0 ? " is-gapless" : ""}" data-fe-pane="${esc(p.id)}" style="${posStyle}${colStyle}">
-          <div class="fe-pane-inner">${bodyHtml}</div>
-          ${edgeHandlesHtml}
-        </div>`;
-      })
-      .join("");
-
-    // 3. Shared interior tiling seam handles (stepped denominators 1/8 .. 7/8!)
-    const seams = computeLayoutSeams(layout);
-    state._feSeams = seams;
-    const seamsHtml = seams
-      .map((sm, idx) => {
-        if (sm.axis === "v") {
-          const lPct = (sm.pos / cols) * 100;
-          const tPct = (sm.spanStart / rows) * 100;
-          const hPct = ((sm.spanEnd - sm.spanStart) / rows) * 100;
-          return `<div class="fe-seam-handle is-v" data-fe-seam="${idx}" style="left:${lPct.toFixed(4)}%;top:${tPct.toFixed(4)}%;height:${hPct.toFixed(4)}%;" title="Ziehen — rastet sauber auf 1/2, 1/3, 1/4 … 1/8 ein"></div>`;
-        }
-        const tPct = (sm.pos / rows) * 100;
-        const lPct = (sm.spanStart / cols) * 100;
-        const wPct = ((sm.spanEnd - sm.spanStart) / cols) * 100;
-        return `<div class="fe-seam-handle is-h" data-fe-seam="${idx}" style="top:${tPct.toFixed(4)}%;left:${lPct.toFixed(4)}%;width:${wPct.toFixed(4)}%;" title="Ziehen — rastet sauber auf 1/2, 1/3, 1/4 … 1/8 ein"></div>`;
-      })
-      .join("");
-
-    stage.innerHTML = slotsHtml + panesHtml + seamsHtml;
-  }
-
-  function openFocusEditor(focusTitle = false, opts = {}) {
-    state.focusEditingExisting = !!opts.editExisting;
-    const doc = activeFocusForgeDoc();
-    const layout = ensureDocLayout(doc);
-    closeAllSideDrawers();
-    if (state.modal) closeCardModal();
-    if (!opts.keepUnfolded) state.unfoldedCard = null;
-    hideSelectionPopover();
-    state.focusEditorOpen = true;
-    state.focusPickerOpen = false;
-    state.focusTargetSpaceId = activeSpace().id;
-    state.activeFocusPaneId = (layout.panes[0] && layout.panes[0].id) || null;
-    $("#focus-editor-overlay")?.classList.remove("hidden");
-    renderFocusEditor();
-    hydrateBlobsForBlocks(layout.panes).then((ch) => {
-      if (ch && state.focusEditorOpen) renderFocusEditor();
-    });
-    if (focusTitle) {
-      setTimeout(() => {
-        const ta = $("#fe-stage .fe-pane.is-selected .fe-pane-ta");
-        if (ta) ta.focus();
-      }, 30);
-    }
-  }
-
-  function closeFocusEditor() {
-    if (!state.focusEditorOpen) return;
-    state.focusEditorOpen = false;
-    state.focusEditingExisting = false;
-    state.focusPickerOpen = false;
-    ENG.stopAudio(true);
-    $("#focus-editor-overlay")?.classList.add("hidden");
-    renderGrid();
-  }
-
-  function syncFocusFieldsToDoc() {
-    const doc = activeFocusForgeDoc();
-    if ($("#fe-tags")) {
-      const rawTags = $("#fe-tags").value
-        .split(/[,;\s]+/)
-        .map((s) => s.trim().toLowerCase().replace(/^#/, ""))
-        .filter((s) => s.length >= 2 && s.length <= 24);
-      doc.tags = Array.from(new Set(rawTags)).slice(0, 8);
-    }
-    if ($("#fe-link-url")) {
-      const rawUrl = $("#fe-link-url").value.trim();
-      if (rawUrl) {
-        const full = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
-        let host = full;
-        try { host = new URL(full).hostname.replace(/^www\./, ""); } catch {}
-        doc.outgoingLinks = [{
-          id: `lnk-${makeCid(full).split(":")[1]}`,
-          label: host,
-          url: full,
-          status: "ok",
-          archiveFallback: `https://web.archive.org/web/*/${full}`,
-        }];
-      } else {
-        doc.outgoingLinks = [];
-      }
-    }
-    return syncLayoutToDocSummary(doc);
-  }
-
-  async function publishFocusEditorCard() {
-    const doc = syncFocusFieldsToDoc();
-    const layout = ensureDocLayout(doc);
-    const hasAnyContent = layout.panes.some((p) => (p.text || "").trim() || p.blobCid || p.imageUrl);
-    if (!hasAnyContent) {
-      toast("Füll erst mindestens eine Kachel mit Text, Bild oder Audio");
-      $("#fe-stage .fe-pane.is-selected .fe-pane-ta")?.focus();
-      return;
-    }
-    if (!doc.title) {
-      const qP = layout.panes.find((p) => p.originTitle);
-      doc.title = shortLabel(qP ? `Notiz zu ${qP.originTitle}` : "Komposition", 72);
-    }
-    const targetSpId = state.focusTargetSpaceId || activeSpace().id;
-    const targetSp = state.spaces.find((s) => s.id === targetSpId) || activeSpace();
-    if (targetSp.id !== activeSpace().id) {
-      state.activeSpaceId = targetSp.id;
-      renderSpacePills();
-    }
-    closeFocusEditor();
-    await publishForgeDocToGrid(false);
-    const publishedId = doc.publishedCardId;
-    if (publishedId) {
-      targetSp.curatedCardIds = Array.from(new Set([publishedId, ...(targetSp.curatedCardIds || [])]));
-      persistSpacesLocal();
-      renderGrid();
-      const landed = state.currentTiles.find((t) => t.baseId === publishedId);
-      if (landed) {
-        state.cam.x = state.target.x = landed.wx;
-        state.cam.y = state.target.y = landed.wy;
-        updateHudNow();
-      }
-    }
-  }
-
-  async function attachFileToFocusPane(paneId, file) {
-    if (!file) return;
-    const doc = activeFocusForgeDoc();
-    const layout = ensureDocLayout(doc);
-    const pane = layout.panes.find((p) => p.id === paneId) || layout.panes[0];
-    if (!pane) return;
-    const isAudio = String(file.type || "").startsWith("audio/") || /\.(mp3|wav|ogg|flac|m4a|opus)$/i.test(file.name || "");
-    const cid = makeCid(file.name + file.size + Date.now());
-    if (isAudio) {
-      toast(`Analysiere Audio „${shortLabel(file.name, 26)}“…`);
-      const meta = await ENG.decodeAudioFileMeta(file);
-      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
-      state.blobUrls[cid] = url;
-      pane.kind = "audio";
-      pane.blobCid = cid;
-      pane.audioLabel = file.name.replace(/\.[^.]+$/, "");
-      pane.durationSec = meta.durationSec;
-      pane.peaks = meta.peaks;
-      pane.audioSignals = meta.audioSignals || null;
-      syncLayoutToDocSummary(doc);
-      renderFocusEditor();
-      const s = meta.audioSignals && ENG.formatSignalSummary ? ENG.formatSignalSummary({ audio: meta.audioSignals }) : "";
-      toast(`Audio in Kachel geladen${s ? ` (${s})` : ""}`);
-    } else {
-      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
-      state.blobUrls[cid] = url;
-      const vis = ENG.analyzeImageVisual ? await ENG.analyzeImageVisual(url) : null;
-      pane.kind = "image";
-      pane.blobCid = cid;
-      pane.imageUrl = null;
-      pane.text = pane.text || file.name.replace(/\.[^.]+$/, "");
-      pane.visualSignals = vis || null;
-      syncLayoutToDocSummary(doc);
-      renderFocusEditor();
-      const s = vis && ENG.formatSignalSummary ? ENG.formatSignalSummary({ visual: vis }) : "";
-      toast(`Bild in Kachel geladen${s ? ` (${s})` : ""}`);
-    }
-  }
-
-  // ---- Focus Mode Event Bindings ----
-  $("#btn-fe-close")?.addEventListener("click", closeFocusEditor);
-  $("#btn-fe-publish")?.addEventListener("click", publishFocusEditorCard);
-  $("#btn-fe-style")?.addEventListener("click", () => {
-    state.focusStyleOpen = !state.focusStyleOpen;
-    renderFocusEditor();
-  });
-  $("#btn-fe-pick-card")?.addEventListener("click", () => {
-    state.focusPickerOpen = !state.focusPickerOpen;
-    renderFocusEditor();
-    if (state.focusPickerOpen) $("#fe-picker-inp")?.focus();
-  });
-  $("#btn-fe-toggle-link")?.addEventListener("click", () => {
-    state.focusLinkOpen = !state.focusLinkOpen;
-    renderFocusEditor();
-    if (state.focusLinkOpen) $("#fe-link-url")?.focus();
-  });
-  $("#btn-fe-add-col")?.addEventListener("click", () => { adjustFocusGridSize(activeFocusForgeDoc(), 1, 0); renderFocusEditor(); });
-  $("#btn-fe-rem-col")?.addEventListener("click", () => { adjustFocusGridSize(activeFocusForgeDoc(), -1, 0); renderFocusEditor(); });
-  $("#btn-fe-add-row")?.addEventListener("click", () => { adjustFocusGridSize(activeFocusForgeDoc(), 0, 1); renderFocusEditor(); });
-  $("#btn-fe-rem-row")?.addEventListener("click", () => { adjustFocusGridSize(activeFocusForgeDoc(), 0, -1); renderFocusEditor(); });
-  $("#fe-link-url")?.addEventListener("input", () => syncFocusFieldsToDoc());
-  $("#fe-tags")?.addEventListener("input", () => syncFocusFieldsToDoc());
-  $("#btn-fe-vis")?.addEventListener("click", () => {
-    const doc = activeFocusForgeDoc();
-    const order = ["local", "e2ee", "anon", "public"];
-    const idx = order.indexOf(doc.visibility || "local");
-    doc.visibility = order[(idx + 1) % order.length];
-    persistActiveForgeDoc();
-    renderFocusEditor();
-  });
-  $("#fe-picker-inp")?.addEventListener("input", renderFocusPickerList);
-  $("#fe-target-space")?.addEventListener("change", (e) => {
-    state.focusTargetSpaceId = e.target.value;
-  });
-  $("#fe-pane-img-inp")?.addEventListener("change", async (e) => {
-    const file = e.target.files && e.target.files[0];
-    e.target.value = "";
-    if (file) await attachFileToFocusPane(state._fePendingMediaPaneId || state.activeFocusPaneId, file);
-  });
-  $("#fe-pane-audio-inp")?.addEventListener("change", async (e) => {
-    const file = e.target.files && e.target.files[0];
-    e.target.value = "";
-    if (file) await attachFileToFocusPane(state._fePendingMediaPaneId || state.activeFocusPaneId, file);
-  });
-  $("#btn-fe-new")?.addEventListener("click", () => {
-    state.focusEditingExisting = false;
-    const sp = activeSpace();
-    const fresh = normalizeForgeDoc({
-      id: `forge-${Date.now().toString(36)}`,
-      title: "",
-      subtitle: "",
-      tags: [],
-      visibility: "local",
-      style: forgeStyleFromActiveDisplayLens(sp.color),
-      seeding: true,
-      seedCount: 1,
-      bricks: [{ type: "text", heading: "", text: "" }],
-      layout: {
-        cols: 1,
-        rows: 1,
-        tileAspect: "1:1",
-        gap: 6,
-        panes: [{ id: "p1", x: 0, y: 0, w: 1, h: 1, kind: "text", text: "", align: "left", valign: "top", fit: "cover", bg: "", ink: "" }],
-      },
-      citations: [],
-      updatedAt: Date.now(),
-    });
-    state.forgeDocs.unshift(fresh);
-    state.activeForgeId = fresh.id;
-    state.activeFocusPaneId = "p1";
-    ENG.saveForgeDoc(fresh);
-    renderFocusEditor();
-    $("#fe-stage .fe-pane-ta")?.focus();
-    toast("Frisches 1×1-Blatt angelegt");
-  });
-
-  // Live typing inside any tiled pane (zero re-render, zero cursor jump!)
-  $("#fe-stage")?.addEventListener("input", (e) => {
-    const ta = e.target.closest("[data-fe-pane-ta]");
-    if (!ta) return;
-    const doc = activeFocusForgeDoc();
-    const layout = ensureDocLayout(doc);
-    const pane = layout.panes.find((p) => p.id === ta.dataset.fePaneTa);
-    if (!pane) return;
-    pane.text = ta.value;
-    syncLayoutToDocSummary(doc);
-    $("#btn-fe-new")?.classList.remove("hidden");
-  });
-
-  // Drag-and-drop image or audio straight onto any pane!
-  $("#fe-stage")?.addEventListener("dragover", (e) => {
-    const pEl = e.target.closest("[data-fe-pane]");
-    if (!pEl) return;
-    e.preventDefault();
-    $$("#fe-stage .fe-pane.is-drop-over").forEach((el) => { if (el !== pEl) el.classList.remove("is-drop-over"); });
-    pEl.classList.add("is-drop-over");
-  });
-  $("#fe-stage")?.addEventListener("dragleave", (e) => {
-    const pEl = e.target.closest("[data-fe-pane]");
-    if (pEl) pEl.classList.remove("is-drop-over");
-  });
-  $("#fe-stage")?.addEventListener("drop", async (e) => {
-    const pEl = e.target.closest("[data-fe-pane]");
-    if (!pEl) return;
-    e.preventDefault();
-    pEl.classList.remove("is-drop-over");
-    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (file) await attachFileToFocusPane(pEl.dataset.fePane, file);
-  });
-
-  // Double-click free-edge handle -> expand cleanly all the way to next pane or canvas edge!
-  $("#fe-stage")?.addEventListener("dblclick", (e) => {
-    const eh = e.target.closest("[data-fe-edge]");
-    if (!eh) return;
-    const [paneId, side] = eh.dataset.feEdge.split(":");
-    const doc = activeFocusForgeDoc();
-    const layout = ensureDocLayout(doc);
-    const pane = layout.panes.find((p) => p.id === paneId);
-    if (!pane) return;
-    const fb = paneFreeBounds(layout, pane);
-    if (side === "right") pane.w = feR6(Math.max(0.125, fb.maxRight - pane.x));
-    else if (side === "bottom") pane.h = feR6(Math.max(0.125, fb.maxBottom - pane.y));
-    else if (side === "left") { const r = pane.x + pane.w; pane.x = fb.minLeft; pane.w = feR6(r - fb.minLeft); }
-    else if (side === "top") { const b = pane.y + pane.h; pane.y = fb.minTop; pane.h = feR6(b - fb.minTop); }
-    syncLayoutToDocSummary(doc);
-    renderFocusEditor();
-  });
-
-  // Pointer-capture drag for BOTH stepped-denominator tiling seams AND free-edge span handles!
-  let feDrag = null;
-  $("#fe-stage")?.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    const stage = $("#fe-stage");
-    if (!stage) return;
-    const rect = stage.getBoundingClientRect();
-    const doc = activeFocusForgeDoc();
-    const layout = ensureDocLayout(doc);
-
-    const seamEl = e.target.closest("[data-fe-seam]");
-    if (seamEl) {
-      e.preventDefault();
-      const sm = (state._feSeams || [])[Number(seamEl.dataset.feSeam)];
-      if (!sm) return;
-      seamEl.classList.add("is-active");
-      feDrag = { mode: "seam", pointerId: e.pointerId, seam: sm, rect, doc, layout, el: seamEl };
-      try { stage.setPointerCapture(e.pointerId); } catch {}
-      return;
-    }
-
-    const edgeEl = e.target.closest("[data-fe-edge]");
-    if (edgeEl) {
-      e.preventDefault();
-      const [paneId, side] = edgeEl.dataset.feEdge.split(":");
-      const pane = layout.panes.find((p) => p.id === paneId);
-      if (!pane) return;
-      const bounds = paneFreeBounds(layout, pane);
-      feDrag = { mode: "edge", pointerId: e.pointerId, pane, side, bounds, rect, doc, layout };
-      try { stage.setPointerCapture(e.pointerId); } catch {}
-    }
-  });
-  $("#fe-stage")?.addEventListener("pointermove", (e) => {
-    if (!feDrag || e.pointerId !== feDrag.pointerId) return;
-    const { rect, layout } = feDrag;
-    const badge = $("#fe-drag-badge");
-    const cols = layout.cols;
-    const rows = layout.rows;
-    const gapPx = Number(layout.gap ?? 6);
-    const halfGap = gapPx / 2;
-
-    const applyPaneStyleDom = (p) => {
-      const el = $(`#fe-stage [data-fe-pane="${CSS.escape(p.id)}"]`);
-      if (!el) return;
-      const lPct = (p.x / cols) * 100;
-      const tPct = (p.y / rows) * 100;
-      const wPct = (p.w / cols) * 100;
-      const hPct = (p.h / rows) * 100;
-      if (gapPx > 0) {
-        el.style.left = `calc(${lPct.toFixed(4)}% + ${halfGap}px)`;
-        el.style.top = `calc(${tPct.toFixed(4)}% + ${halfGap}px)`;
-        el.style.width = `calc(${wPct.toFixed(4)}% - ${gapPx}px)`;
-        el.style.height = `calc(${hPct.toFixed(4)}% - ${gapPx}px)`;
-      } else {
-        el.style.left = `${lPct.toFixed(4)}%`;
-        el.style.top = `${tPct.toFixed(4)}%`;
-        el.style.width = `${wPct.toFixed(4)}%`;
-        el.style.height = `${hPct.toFixed(4)}%`;
-      }
-    };
-
-    if (feDrag.mode === "seam") {
-      const sm = feDrag.seam;
-      const isV = sm.axis === "v";
-      const rawCoord = isV
-        ? ((e.clientX - rect.left) / rect.width) * cols
-        : ((e.clientY - rect.top) / rect.height) * rows;
-      const snapped = snapHarmonicSplit(rawCoord, sm.minBound, sm.maxBound, 0.12);
-      const nextPos = snapped.pos;
-      if (Math.abs(nextPos - sm.pos) > FE_EPS) {
-        for (const id of sm.beforeIds) {
-          const p = layout.panes.find((x) => x.id === id);
-          if (!p) continue;
-          if (isV) p.w = feR6(nextPos - p.x);
-          else p.h = feR6(nextPos - p.y);
-          applyPaneStyleDom(p);
-        }
-        for (const id of sm.afterIds) {
-          const p = layout.panes.find((x) => x.id === id);
-          if (!p) continue;
-          if (isV) { const end = p.x + p.w; p.x = nextPos; p.w = feR6(end - nextPos); }
-          else { const end = p.y + p.h; p.y = nextPos; p.h = feR6(end - nextPos); }
-          applyPaneStyleDom(p);
-        }
-        sm.pos = nextPos;
-        if (feDrag.el) {
-          if (isV) feDrag.el.style.left = `${((nextPos / cols) * 100).toFixed(4)}%`;
-          else feDrag.el.style.top = `${((nextPos / rows) * 100).toFixed(4)}%`;
-        }
-      }
-      if (badge) {
-        badge.textContent = snapped.label || `${formatSquareFrac(nextPos - sm.minBound)} · ${formatSquareFrac(sm.maxBound - nextPos)}`;
-        badge.classList.remove("hidden");
-        const bx = isV ? (nextPos / cols) * rect.width : ((sm.spanStart + sm.spanEnd) / 2 / cols) * rect.width;
-        const by = isV ? ((sm.spanStart + sm.spanEnd) / 2 / rows) * rect.height : (nextPos / rows) * rect.height;
-        badge.style.left = `${Math.round(bx)}px`;
-        badge.style.top = `${Math.round(by)}px`;
-      }
-      return;
-    }
-
-    if (feDrag.mode === "edge") {
-      const { pane, side, bounds } = feDrag;
-      if (side === "right") {
-        const raw = ((e.clientX - rect.left) / rect.width) * cols;
-        const nextR = snapFreeEdgePos(raw, pane.x + 0.125, bounds.maxRight);
-        pane.w = feR6(nextR - pane.x);
-      } else if (side === "bottom") {
-        const raw = ((e.clientY - rect.top) / rect.height) * rows;
-        const nextB = snapFreeEdgePos(raw, pane.y + 0.125, bounds.maxBottom);
-        pane.h = feR6(nextB - pane.y);
-      } else if (side === "left") {
-        const raw = ((e.clientX - rect.left) / rect.width) * cols;
-        const right = pane.x + pane.w;
-        const nextL = snapFreeEdgePos(raw, bounds.minLeft, right - 0.125);
-        pane.x = nextL;
-        pane.w = feR6(right - nextL);
-      } else if (side === "top") {
-        const raw = ((e.clientY - rect.top) / rect.height) * rows;
-        const bot = pane.y + pane.h;
-        const nextT = snapFreeEdgePos(raw, bounds.minTop, bot - 0.125);
-        pane.y = nextT;
-        pane.h = feR6(bot - nextT);
-      }
-      applyPaneStyleDom(pane);
-      if (badge) {
-        badge.textContent = `${formatSquareFrac(pane.w)} × ${formatSquareFrac(pane.h)}`;
-        badge.classList.remove("hidden");
-        badge.style.left = `${Math.round(((pane.x + pane.w / 2) / cols) * rect.width)}px`;
-        badge.style.top = `${Math.round(((pane.y + pane.h / 2) / rows) * rect.height)}px`;
-      }
-    }
-  });
-  const endFeDrag = (e) => {
-    if (!feDrag || e.pointerId !== feDrag.pointerId) return;
-    const finished = feDrag;
-    feDrag = null;
-    try { $("#fe-stage")?.releasePointerCapture(e.pointerId); } catch {}
-    $("#fe-drag-badge")?.classList.add("hidden");
-    syncLayoutToDocSummary(finished.doc);
-    renderFocusEditor();
-  };
-  $("#fe-stage")?.addEventListener("pointerup", endFeDrag);
-  $("#fe-stage")?.addEventListener("pointercancel", endFeDrag);
-
-  $("#focus-editor-overlay")?.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      e.preventDefault();
-      publishFocusEditorCard();
-    }
-  });
-  $("#focus-editor-overlay")?.addEventListener("click", (e) => {
-    const sw = e.target.closest("[data-fe-paper]");
-    if (sw) {
-      const doc = activeFocusForgeDoc();
-      doc.style = { ...normalizeCardStyle(doc.style), bg: sw.dataset.fePaper, ink: sw.dataset.feInk };
-      persistActiveForgeDoc();
-      applyFocusPaperStyle(doc);
-      return;
-    }
-    const fBtn = e.target.closest("[data-fe-font]");
-    if (fBtn) {
-      const doc = activeFocusForgeDoc();
-      doc.style = { ...normalizeCardStyle(doc.style), font: fBtn.dataset.feFont };
-      persistActiveForgeDoc();
-      applyFocusPaperStyle(doc);
-      return;
-    }
-    const aspBtn = e.target.closest("[data-fe-aspect]");
-    if (aspBtn) {
-      const doc = activeFocusForgeDoc();
-      const layout = ensureDocLayout(doc);
-      layout.tileAspect = aspBtn.dataset.feAspect;
-      persistActiveForgeDoc();
-      renderFocusEditor();
-      return;
-    }
-    const gapBtn = e.target.closest("[data-fe-gap]");
-    if (gapBtn) {
-      const doc = activeFocusForgeDoc();
-      const layout = ensureDocLayout(doc);
-      layout.gap = Number(gapBtn.dataset.feGap);
-      persistActiveForgeDoc();
-      renderFocusEditor();
-      return;
-    }
-    const kindBtn = e.target.closest("[data-fe-pane-kind]");
-    if (kindBtn) {
-      const doc = activeFocusForgeDoc();
-      const layout = ensureDocLayout(doc);
-      const pane = layout.panes.find((p) => p.id === state.activeFocusPaneId);
-      if (pane) {
-        pane.kind = kindBtn.dataset.fePaneKind;
-        if (pane.kind === "heading") pane.valign = "center";
-        if (pane.kind === "caption") pane.valign = "bottom";
-        syncLayoutToDocSummary(doc);
-        renderFocusEditor();
-        if (pane.kind === "image" && !pane.blobCid && !pane.imageUrl) {
-          state._fePendingMediaPaneId = pane.id;
-        } else if (pane.kind === "audio" && !pane.blobCid) {
-          state._fePendingMediaPaneId = pane.id;
-        } else {
-          $(`#fe-stage [data-fe-pane-ta="${CSS.escape(pane.id)}"]`)?.focus();
-        }
-      }
-      return;
-    }
-    const splitBtn = e.target.closest("[data-fe-split]");
-    if (splitBtn) {
-      const doc = activeFocusForgeDoc();
-      splitOrClonePane(doc, state.activeFocusPaneId, splitBtn.dataset.feSplit, false);
-      renderFocusEditor();
-      return;
-    }
-    const cloneBtn = e.target.closest("[data-fe-clone]");
-    if (cloneBtn) {
-      const doc = activeFocusForgeDoc();
-      splitOrClonePane(doc, state.activeFocusPaneId, cloneBtn.dataset.feClone, true);
-      renderFocusEditor();
-      return;
-    }
-    const delPaneBtn = e.target.closest("[data-fe-del-pane]");
-    if (delPaneBtn) {
-      const doc = activeFocusForgeDoc();
-      deleteFocusPane(doc, delPaneBtn.dataset.feDelPane);
-      renderFocusEditor();
-      return;
-    }
-    const alignBtn = e.target.closest("[data-fe-align]");
-    if (alignBtn) {
-      const doc = activeFocusForgeDoc();
-      const pane = ensureDocLayout(doc).panes.find((p) => p.id === state.activeFocusPaneId);
-      if (pane) { pane.align = alignBtn.dataset.feAlign; persistActiveForgeDoc(); renderFocusEditor(); }
-      return;
-    }
-    const valignBtn = e.target.closest("[data-fe-valign]");
-    if (valignBtn) {
-      const doc = activeFocusForgeDoc();
-      const pane = ensureDocLayout(doc).panes.find((p) => p.id === state.activeFocusPaneId);
-      if (pane) { pane.valign = valignBtn.dataset.feValign; persistActiveForgeDoc(); renderFocusEditor(); }
-      return;
-    }
-    const tintBtn = e.target.closest("[data-fe-pane-tint]");
-    if (tintBtn) {
-      const doc = activeFocusForgeDoc();
-      const pane = ensureDocLayout(doc).panes.find((p) => p.id === state.activeFocusPaneId);
-      if (pane) { pane.bg = tintBtn.dataset.fePaneTint || ""; pane.ink = tintBtn.dataset.fePaneTink || ""; persistActiveForgeDoc(); renderFocusEditor(); }
-      return;
-    }
-    const fitBtn = e.target.closest("[data-fe-toggle-fit]");
-    if (fitBtn) {
-      const doc = activeFocusForgeDoc();
-      const pane = ensureDocLayout(doc).panes.find((p) => p.id === fitBtn.dataset.feToggleFit);
-      if (pane) { pane.fit = pane.fit === "contain" ? "cover" : "contain"; persistActiveForgeDoc(); renderFocusEditor(); }
-      return;
-    }
-    const pickImg = e.target.closest("[data-fe-pick-img]");
-    if (pickImg) {
-      state._fePendingMediaPaneId = pickImg.dataset.fePickImg;
-      $("#fe-pane-img-inp")?.click();
-      return;
-    }
-    const pickAud = e.target.closest("[data-fe-pick-audio]");
-    if (pickAud) {
-      state._fePendingMediaPaneId = pickAud.dataset.fePickAudio;
-      $("#fe-pane-audio-inp")?.click();
-      return;
-    }
-    const playPane = e.target.closest("[data-fe-play-pane]");
-    if (playPane) {
-      const doc = activeFocusForgeDoc();
-      const pane = ensureDocLayout(doc).panes.find((p) => p.id === playPane.dataset.fePlayPane);
-      if (pane) {
-        const key = `fe::${doc.id}::${pane.id}`;
-        if (ENG.isAudioPlaying(key)) ENG.stopAudio(true);
-        else ENG.playAudioSlice({ key, audioUrl: pane.blobCid ? state.blobUrls[pane.blobCid] : null, startSec: 0, endSec: pane.durationSec || 30, synthPreset: "tape" }, () => renderFocusEditor());
-        renderFocusEditor();
-      }
-      return;
-    }
-    const slotBtn = e.target.closest("[data-fe-add-slot]");
-    if (slotBtn) {
-      const [c, r] = slotBtn.dataset.feAddSlot.split(":").map(Number);
-      const doc = activeFocusForgeDoc();
-      const created = addPaneAtEmptySlot(doc, c, r);
-      if (created) {
-        renderFocusEditor();
-        $(`#fe-stage [data-fe-pane-ta="${CSS.escape(created.id)}"]`)?.focus();
-      }
-      return;
-    }
-    const embBtn = e.target.closest("[data-fe-embed-card]");
-    if (embBtn) {
-      const card = DATA.cards.find((c) => c.id === embBtn.dataset.feEmbedCard);
-      if (card) {
-        const doc = activeFocusForgeDoc();
-        const layout = ensureDocLayout(doc);
-        const pane = layout.panes.find((p) => p.id === state.activeFocusPaneId) || layout.panes[0];
-        if (pane) {
-          pane.kind = "quote";
-          pane.text = shortLabel(card.body || card.title, 180);
-          pane.originBaseId = card.id;
-          pane.originAuthor = card.author || card.cluster || "";
-          pane.originTitle = card.title || "";
-        }
-        addBacklinkToForgeDoc({ card, passage: shortLabel(card.body || card.title, 180), scope: "post", preferredMode: "quote" });
-        syncLayoutToDocSummary(doc);
-        state.focusPickerOpen = false;
-        renderFocusEditor();
-        toast(`Eingebettet: „${shortLabel(card.title, 28)}“`);
-      }
-      return;
-    }
-    const paneEl = e.target.closest("[data-fe-pane]");
-    if (paneEl) {
-      const pid = paneEl.dataset.fePane;
-      const changed = pid !== state.activeFocusPaneId;
-      if (changed) {
-        state.activeFocusPaneId = pid;
-        renderFocusEditor();
-      }
-      if (!e.target.closest("button") && !e.target.closest("[data-fe-edge]")) {
-        $(`#fe-stage [data-fe-pane-ta="${CSS.escape(pid)}"]`)?.focus();
-      }
-    }
-  });
-  $("#fe-accent")?.addEventListener("input", (e) => {
-    const doc = activeFocusForgeDoc();
-    doc.style = { ...normalizeCardStyle(doc.style), accent: e.target.value };
-    persistActiveForgeDoc();
-    applyFocusPaperStyle(doc);
-  });
   let _lastGeoMobile = isMobile();
   window.addEventListener("resize", () => {
     const nowMob = isMobile();
@@ -20123,7 +16211,6 @@
       applyTableGeometry();
       renderGrid();
     }
-    if (state.focusEditorOpen) applyFocusPaperStyle(activeFocusForgeDoc());
   });
 
   // Register Offline-First Service Worker (PWA) & probe local companion server
@@ -22408,7 +18495,6 @@
         }
       }
     }
-    else if (act === "pins-to-forge") { toggleShelfPopover(false); pinsToCollage(); }
     else if (act === "clear-pins") {
       state.pinsBySpace[activeSpace().id] = [];
       renderPinRail();
@@ -23107,6 +19193,166 @@
       toast("Kopieren blockiert — nutze PNG laden");
     }
   });
+  function buildArtifactMarkdown(card) {
+    if (!card) return "";
+    const lines = [];
+    const title = String(card.title || "Karte").trim();
+    const sources = [];
+    const seenSrc = new Set();
+    const pushSrc = (author, srcTitle, url) => {
+      const cleanUrl = url && /^https?:\/\//i.test(url) ? url : "";
+      const key = cleanUrl || `${author || ""}|${srcTitle || ""}`;
+      if (!key || seenSrc.has(key)) return;
+      seenSrc.add(key);
+      const label = [author, srcTitle].filter(Boolean).join(" — ") || cleanUrl;
+      sources.push(cleanUrl ? `- [${label}](${cleanUrl})` : `- ${label}`);
+    };
+
+    const leaves = card.layout && card.layout.root ? bspCollectLeaves(card.layout.root) : [];
+    const hasHeadingLeaf = leaves.some((lf) => lf.kind === "heading" && (lf.text || "").trim());
+    if (!hasHeadingLeaf && title) lines.push(`# ${title}`, "");
+
+    if (leaves.length) {
+      for (const lf of leaves) {
+        const txt = String(lf.text || "").trim();
+        const url = lf.linkUrl || lf.originUrl || "";
+        if (lf.originAuthor || lf.originTitle || url) pushSrc(lf.originAuthor, lf.originTitle || lf.linkTitle, url);
+        if (lf.kind === "heading" && txt) {
+          lines.push(`# ${txt}`, "");
+        } else if (lf.kind === "quote" && txt) {
+          lines.push(`> ${txt.replace(/\n/g, "\n> ")}`);
+          if (lf.originAuthor || url) {
+            const cite = lf.originAuthor || lf.originTitle || "Quelle";
+            lines.push(`> — ${url ? `[${cite}](${url})` : cite}`);
+          }
+          lines.push("");
+        } else if (lf.kind === "link" && (url || txt)) {
+          const lbl = lf.linkTitle || txt || url;
+          lines.push(url ? `- [${lbl}](${url})` : `- ${lbl}`, "");
+        } else if (lf.kind === "image") {
+          const cap = txt || lf.originTitle || "Bild";
+          lines.push(lf.imageUrl ? `![${cap}](${lf.imageUrl})` : `*[Bild: ${cap}]*`, "");
+        } else if (lf.kind === "audio") {
+          lines.push(`*[Audio: ${lf.audioLabel || txt || "Aufnahme"}]*`, "");
+        } else if (txt) {
+          lines.push(txt, "");
+        }
+      }
+    } else if (card.body) {
+      lines.push(String(card.body).trim(), "");
+    }
+
+    if (Array.isArray(card.outgoingLinks)) {
+      for (const l of card.outgoingLinks) if (l && l.url) pushSrc("", l.label || l.url, l.url);
+    }
+    if (sources.length) {
+      lines.push("## Quellen", "", ...sources, "");
+    }
+    return lines.join("\n").trim() + "\n";
+  }
+
+  async function downloadArtifactHtml5(card, tone = "paper", shareVis = "anon") {
+    if (!card) return;
+    const leaves = card.layout && card.layout.root ? bspCollectLeaves(card.layout.root) : [];
+    const blobDataMap = {};
+    for (const lf of leaves) {
+      if (lf.blobCid && !blobDataMap[lf.blobCid]) {
+        try {
+          const rec = await ENG.getBlob(lf.blobCid);
+          if (rec && rec.blob) blobDataMap[lf.blobCid] = await blobToDataUrl(rec.blob);
+        } catch {}
+      }
+    }
+    const palette =
+      tone === "night"
+        ? { bg: "#141414", card: "#1a1a1a", ink: "#f2f1ed", muted: "#9a9890", border: "#2e2e2c" }
+        : tone === "warm"
+        ? { bg: "#f4f1ea", card: "#fbf9f4", ink: "#1b1a17", muted: "#6b665d", border: "#ddd7c9" }
+        : { bg: "#ffffff", card: "#ffffff", ink: "#111111", muted: "#666666", border: "#e2e2e2" };
+    const title = String(card.title || "Feed Karte").trim();
+    const byline = shareVis === "anon" ? "Feed · Anonym" : `Feed · ${ENG.visibilityShort(shareVis, card.channel)}`;
+    const sources = [];
+    const seenSrc = new Set();
+    const parts = [];
+    for (const lf of leaves) {
+      const txt = String(lf.text || "").trim();
+      const url = lf.linkUrl || lf.originUrl || "";
+      if ((lf.originAuthor || lf.originTitle || url) && !seenSrc.has(url || `${lf.originAuthor}|${lf.originTitle}`)) {
+        seenSrc.add(url || `${lf.originAuthor}|${lf.originTitle}`);
+        const lbl = [lf.originAuthor, lf.originTitle || lf.linkTitle].filter(Boolean).join(" — ") || url;
+        sources.push(url && /^https?:\/\//i.test(url) ? `<li><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(lbl)} ↗</a></li>` : `<li>${esc(lbl)}</li>`);
+      }
+      if (lf.kind === "heading" && txt) {
+        parts.push(`<h1>${esc(txt)}</h1>`);
+      } else if (lf.kind === "quote" && txt) {
+        const cite = lf.originAuthor || lf.originTitle || "";
+        const citeHtml = cite
+          ? `<cite>— ${url && /^https?:\/\//i.test(url) ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(cite)} ↗</a>` : esc(cite)}</cite>`
+          : "";
+        parts.push(`<blockquote><p>${esc(txt).replace(/\n/g, "<br>")}</p>${citeHtml}</blockquote>`);
+      } else if (lf.kind === "link" && url && /^https?:\/\//i.test(url)) {
+        parts.push(`<p class="ext-link"><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(lf.linkTitle || txt || url)} ↗</a></p>`);
+      } else if (lf.kind === "image") {
+        const src = (lf.blobCid && blobDataMap[lf.blobCid]) || lf.imageUrl || "";
+        if (src) parts.push(`<figure><img src="${esc(src)}" alt="${esc(txt || title)}" />${txt ? `<figcaption>${esc(txt)}</figcaption>` : ""}</figure>`);
+      } else if (txt) {
+        parts.push(`<p>${esc(txt).replace(/\n/g, "<br>")}</p>`);
+      }
+    }
+    if (!parts.length && card.body) parts.push(`<p>${esc(card.body).replace(/\n/g, "<br>")}</p>`);
+    const srcSection = sources.length ? `<section class="sources"><h2>Quellen</h2><ul>${sources.join("")}</ul></section>` : "";
+    const html = `<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${esc(title)}</title>
+<style>
+  :root{--bg:${palette.bg};--card:${palette.card};--ink:${palette.ink};--muted:${palette.muted};--border:${palette.border}}
+  *{box-sizing:border-box}
+  body{margin:0;padding:40px 20px;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,Helvetica,Arial,sans-serif}
+  main{max-width:680px;margin:0 auto;background:var(--card);border:1px solid var(--border);padding:34px 36px}
+  .meta{font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;margin-bottom:20px;padding-bottom:12px;border-bottom:1px solid var(--border)}
+  h1{font-size:26px;line-height:1.2;margin:0 0 18px;letter-spacing:-.02em}
+  p{margin:0 0 16px}
+  blockquote{margin:18px 0;padding:4px 0 4px 16px;border-left:2px solid var(--ink);font-family:Georgia,serif;font-style:italic}
+  blockquote cite{display:block;margin-top:6px;font-style:normal;font:12px/1.4 ui-monospace,monospace;color:var(--muted)}
+  figure{margin:20px 0}
+  img{display:block;max-width:100%;height:auto;border:1px solid var(--border)}
+  figcaption{margin-top:6px;font-size:12px;color:var(--muted)}
+  a{color:var(--ink);text-underline-offset:3px}
+  .sources{margin-top:28px;padding-top:16px;border-top:1px solid var(--border)}
+  .sources h2{font:11px/1.4 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 10px}
+  .sources ul{margin:0;padding-left:18px;font-size:13.5px}
+</style></head>
+<body><main><div class="meta">${esc(byline)}</div>${parts.join("\n")}${srcSection}</main></body></html>`;
+    const slug = title.toLowerCase().replace(/[^a-z0-9äöüß]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "artifact";
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `feed-${slug}.html`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast(`HTML5 gespeichert: feed-${slug}.html (0 Framework · 0 Tracking)`);
+  }
+
+  $("#btn-art-copy-md")?.addEventListener("click", async () => {
+    if (!state.artifactSheet || !state.artifactSheet.card) return;
+    const md = buildArtifactMarkdown(state.artifactSheet.card);
+    try {
+      await navigator.clipboard.writeText(md);
+      toast("Markdown inkl. Quellen kopiert");
+    } catch {
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "feed-karte.md";
+      a.click();
+      toast("Markdown als .md gespeichert");
+    }
+  });
+  $("#btn-art-download-html")?.addEventListener("click", () => {
+    if (!state.artifactSheet || !state.artifactSheet.card) return;
+    downloadArtifactHtml5(state.artifactSheet.card, state.artifactSheet.tone, state.artifactSheet.shareVis);
+  });
   $("#btn-art-share-link")?.addEventListener("click", async () => {
     if (!state.artifactSheet || !state.artifactSheet.card) return;
     const hash = encodeArtifactHash(state.artifactSheet.card, state.artifactSheet.shareVis);
@@ -23234,10 +19480,6 @@
         }
       }
       renderGrid();
-      if (state.galleryDrawerOpen) {
-        renderGalleryDrawer();
-        renderForgeCanvas();
-      }
     }
   );
 })();

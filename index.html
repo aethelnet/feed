@@ -146,29 +146,6 @@
     <span class="zp-track"><span class="zp-fill" id="zp-fill"></span></span>
   </div>
 
-  <!-- Floating Auto-Kiosk Tour Dock (only visible while Kiosk mode is active!) -->
-  <div id="kiosk-dock" class="kiosk-dock hidden" role="region" aria-label="Auto-Kiosk Steuerung">
-    <div class="kd-prog-track"><div class="kd-prog-fill" id="kd-prog-fill"></div></div>
-    <div class="kd-row">
-      <div class="kd-info">
-        <span class="kd-dot" id="kd-dot"></span>
-        <span class="mono sm" id="kd-status">Kiosk · 1 / 4</span>
-      </div>
-      <div class="kd-controls">
-        <button type="button" class="cm-fmt-btn" id="btn-kd-prev" title="Vorherige Station">⏮</button>
-        <button type="button" class="btn primary sm" id="btn-kd-playpause" title="Pause / Weiter">Pause</button>
-        <button type="button" class="cm-fmt-btn" id="btn-kd-next" title="Nächste Station">⏭</button>
-        <div class="seg-switch" id="kd-speed-switch" role="group" title="Verweildauer pro Karte">
-          <button type="button" class="seg-btn" data-kd-sec="4">4s</button>
-          <button type="button" class="seg-btn active" data-kd-sec="7">7s</button>
-          <button type="button" class="seg-btn" data-kd-sec="12">12s</button>
-        </div>
-        <button type="button" class="cm-fmt-btn is-active" id="btn-kd-audio" title="Audio-Karten automatisch anspielen">Auto-Audio</button>
-        <button type="button" class="cm-fmt-btn danger-txt" id="btn-kd-stop" title="Kiosk beenden">×</button>
-      </div>
-    </div>
-  </div>
-
   <!-- Minimal optical zoom controls (Google-Maps calm: no numeric floor scaffolding!) -->
   <aside class="zoom-dock" id="floor-elevator" aria-label="Zoom-Steuerung">
     <button type="button" class="zd-btn zd-in" id="btn-floor-down" title="Näher reinzoomen (Mausrad hoch / Pinch-Out / E)">+</button>
@@ -580,92 +557,6 @@
     </div>
   </aside>
 
-  <!-- 2-Pane Forge Workspace: Fund-Lager (left) + Wikipedia-style Article & Auto-Bibliography (right) -->
-  <div id="forge-overlay" class="forge-overlay hidden" role="dialog" aria-modal="true" aria-label="Forge-Werkbank">
-    <div class="forge-shell">
-      <header class="forge-topbar">
-        <div class="forge-title-wrap">
-          <span class="brand-name">Forge</span>
-          <span class="brand-tag">Werkbank &amp; Artikel</span>
-          <select id="forge-doc-select" class="cm-select forge-doc-select" aria-label="Dokument wählen"></select>
-          <button type="button" class="btn sm" id="btn-forge-new">+ Neues Dokument</button>
-        </div>
-        <div class="forge-top-actions">
-          <div class="seg-switch" id="forge-view-switch" role="group">
-            <button type="button" class="seg-btn active" data-forge-view="edit">Schreiben</button>
-            <button type="button" class="seg-btn" data-forge-view="preview">Artikel-Vorschau</button>
-          </div>
-          <button type="button" class="btn sm" id="btn-forge-export" title="Als Markdown (.md) inkl. Quellenverzeichnis kopieren">Markdown</button>
-          <button type="button" class="btn sm" id="btn-forge-export-html" title="Eigenständige Vanilla-HTML5-Webseite (.html) mit eingebettetem Stil &amp; Bildern herunterladen — 0 Framework, 0 Tracking">HTML5 ↓</button>
-          <button type="button" class="btn sm" id="btn-forge-place" title="Gezielt auf dem 2D-Brett in eine freie Lücke oder zwischen zwei Karten schieben">Auf Brett platzieren</button>
-          <button type="button" class="btn primary sm" id="btn-forge-publish" title="Artikel als Karte mit allen zitierten Quellen ins 2D-Grid hängen">Ins Grid posten</button>
-          <button type="button" class="btn ghost icon" id="btn-gd-close" title="Forge schließen">×</button>
-        </div>
-      </header>
-
-      <div class="forge-body">
-        <!-- Left Pane: Personal Vault / Fund-Lager (zero buried menus!) -->
-        <section class="forge-shelf" aria-label="Fund-Lager">
-          <div class="forge-shelf-head">
-            <input type="text" id="forge-search" class="cm-input" placeholder="Funde filtern (Titel, Autor, #tag)…" />
-            <div class="seg-switch" id="gd-tabs" role="tablist" style="width:100%;">
-              <button type="button" class="seg-btn active" data-gd-tab="saved" style="flex:1;">Gemerkt</button>
-              <button type="button" class="seg-btn" data-gd-tab="trail" style="flex:1;">Spur</button>
-              <button type="button" class="seg-btn" data-gd-tab="shelf" style="flex:1;">Alle</button>
-            </div>
-            <div class="mono sm muted" id="gd-sub">100 % lokal</div>
-          </div>
-          <div id="gd-list" class="forge-shelf-list"></div>
-        </section>
-
-        <!-- Right Pane: Wikipedia-style Document Canvas + Auto-Bibliography -->
-        <section class="forge-canvas" id="forge-canvas" aria-label="Artikel-Editor"></section>
-      </div>
-    </div>
-  </div>
-
-  <!-- Playlists & Auto-Kiosk Drawer -->
-  <aside id="kiosk-drawer" class="recipe-drawer hidden" aria-label="Kiosk &amp; Playlisten">
-    <div class="rd-head">
-      <div class="rd-head-title">
-        <span class="rd-lbl" style="font-size:14px;">Kiosk &amp; Playlisten</span>
-        <span class="mono sm muted">Auto-Tour</span>
-      </div>
-      <button type="button" class="btn ghost icon" id="btn-kd-drawer-close">×</button>
-    </div>
-
-    <div class="rd-section">
-      <div class="rd-lbl" style="margin-bottom:5px;">Schnellstart · Aktueller Space</div>
-      <div class="rd-row-between" style="gap:6px;flex-wrap:wrap;">
-        <span class="muted sm" id="kd-space-summary" style="flex:1;">Gleitet ruhig über alle sichtbaren Karten dieses Spaces.</span>
-        <button type="button" class="btn primary sm" id="btn-kd-run-space">Space als Kiosk starten</button>
-      </div>
-    </div>
-
-    <div class="rd-section">
-      <div class="rd-row-between" style="margin-bottom:5px;">
-        <span class="rd-lbl">Deine Playlisten / Touren</span>
-        <button type="button" class="btn ghost sm" id="btn-pl-new">+ Neue Playlist</button>
-      </div>
-      <div style="display:flex;gap:6px;align-items:center;">
-        <select id="pl-select" class="cm-select" style="flex:1;"></select>
-        <button type="button" class="btn primary sm" id="btn-pl-play">Abspielen</button>
-      </div>
-      <input type="text" id="pl-name-inp" class="cm-input" style="margin-top:6px;" placeholder="Playlist-Name…" />
-    </div>
-
-    <div class="rd-section">
-      <div class="rd-row-between" style="margin-bottom:5px;">
-        <span class="rd-lbl">Stationen (<span id="pl-item-count">0</span>)</span>
-        <div style="display:flex;gap:4px;">
-          <button type="button" class="cm-fmt-btn" id="btn-pl-add-center" title="Die aktuell fokussierte Karte aus dem Grid hinzufügen">+ Karte aus Mitte</button>
-          <button type="button" class="cm-fmt-btn danger-txt" id="btn-pl-delete" title="Diese Playlist löschen">Löschen</button>
-        </div>
-      </div>
-      <div id="pl-items" class="cd-snippets"></div>
-    </div>
-  </aside>
-
   <!-- Live Internet Archive (archive.org) Harvester Drawer -->
   <aside id="archive-drawer" class="recipe-drawer hidden" aria-label="Internet Archive ernten">
     <div class="rd-head">
@@ -762,99 +653,7 @@
     </div>
   </div>
 
-  <!-- Serene Blank-Page Focus Mode Editor & Snippet Assembler -->
-  <div id="focus-editor-overlay" class="focus-overlay hidden" role="dialog" aria-modal="true" aria-label="Fokus-Modus — Neue Karte">
-    <div class="focus-shell">
-      <header class="focus-bar">
-        <div class="focus-bar-left">
-          <span class="mono sm focus-kicker">Fokus-Modus</span>
-          <span class="mono sm muted" id="fe-status">Entwurf</span>
-          <button type="button" class="btn ghost sm hidden" id="btn-fe-new" title="Aktuellen Entwurf leeren und mit frischem Blatt starten">Frisches Blatt</button>
-        </div>
-        <div class="focus-bar-right">
-          <button type="button" class="btn ghost sm" id="btn-fe-style" title="Karten-Stil (Papier, Schrift, Akzent) ein-/ausblenden">Stil</button>
-          <select id="fe-target-space" class="fe-space-select" aria-label="Ziel-Raum oder Sammlung" title="In welchen Raum / welche Sammlung ablegen?"></select>
-          <button type="button" class="btn primary sm" id="btn-fe-publish" title="Fertige Karte ins Brett legen (Strg+Enter)">Ablegen</button>
-          <button type="button" class="btn ghost icon" id="btn-fe-close" title="Schließen (Entwurf bleibt zum Weitersammeln erhalten)">×</button>
-        </div>
-      </header>
-
-      <div id="fe-style-strip" class="focus-style-strip hidden">
-        <div class="fe-swatches" id="fe-paper-swatches" role="group" aria-label="Papierfarbe">
-          <button type="button" class="fe-swatch" data-fe-paper="#fbf8f1" data-fe-ink="#1b221f" title="Papier" style="background:#fbf8f1;color:#1b221f;">Aa</button>
-          <button type="button" class="fe-swatch" data-fe-paper="#f3ead8" data-fe-ink="#241c15" title="Warm" style="background:#f3ead8;color:#241c15;">Aa</button>
-          <button type="button" class="fe-swatch" data-fe-paper="#1a1f1d" data-fe-ink="#f2efe8" title="Nacht" style="background:#1a1f1d;color:#f2efe8;">Aa</button>
-          <button type="button" class="fe-swatch" data-fe-paper="#18212b" data-fe-ink="#ebf2f7" title="Schiefer" style="background:#18212b;color:#ebf2f7;">Aa</button>
-          <button type="button" class="fe-swatch" data-fe-paper="#eaf1ec" data-fe-ink="#162921" title="Salbei" style="background:#eaf1ec;color:#162921;">Aa</button>
-        </div>
-        <div class="seg-switch" id="fe-font-switch" role="group" aria-label="Schrift">
-          <button type="button" class="seg-btn active" data-fe-font="modern">Sans</button>
-          <button type="button" class="seg-btn" data-fe-font="editorial">Serif</button>
-          <button type="button" class="seg-btn" data-fe-font="mono">Mono</button>
-        </div>
-        <div class="seg-switch" id="fe-aspect-switch" role="group" aria-label="Kachel-Format">
-          <button type="button" class="seg-btn active" data-fe-aspect="1:1" title="Quadratische Grundkachel">1:1</button>
-          <button type="button" class="seg-btn" data-fe-aspect="4:3" title="Breite Grundkachel (4:3)">4:3</button>
-          <button type="button" class="seg-btn" data-fe-aspect="3:4" title="Hohe Grundkachel (3:4)">3:4</button>
-          <button type="button" class="seg-btn" data-fe-aspect="16:10" title="Kino-Grundkachel (16:10)">16:10</button>
-        </div>
-        <div class="seg-switch" id="fe-gap-switch" role="group" aria-label="Raster-Abstand">
-          <button type="button" class="seg-btn" data-fe-gap="0" title="Nahtloses Poster (0 px)">0</button>
-          <button type="button" class="seg-btn active" data-fe-gap="6" title="Feines Raster (6 px)">6</button>
-          <button type="button" class="seg-btn" data-fe-gap="12" title="Luftiges Raster (12 px)">12</button>
-        </div>
-        <label class="fe-accent-pick" title="Akzentfarbe">
-          <span class="mono sm muted">Akzent</span>
-          <input type="color" id="fe-accent" value="#368470" />
-        </label>
-      </div>
-
-      <div class="focus-canvas-scroll">
-        <div class="fe-workspace">
-          <div id="fe-pane-dock" class="fe-pane-dock" role="toolbar" aria-label="Aktive Kachel"></div>
-
-          <div class="fe-board-shell">
-            <div class="fe-stage-wrap">
-              <div id="fe-paper" class="focus-paper fe-stage-paper">
-                <div id="fe-stage" class="fe-stage" aria-label="Harmonic Tiling Canvas"></div>
-                <div id="fe-drag-badge" class="fe-drag-badge hidden" aria-hidden="true"></div>
-              </div>
-            </div>
-            <div class="fe-col-rail" aria-label="Spalten erweitern">
-              <button type="button" class="fe-rail-btn" id="btn-fe-add-col" title="Rechts eine neue Kachel-Spalte anfügen">+ Spalte</button>
-              <button type="button" class="fe-rail-btn is-minus hidden" id="btn-fe-rem-col" title="Rechte Spalte entfernen">−</button>
-            </div>
-            <div class="fe-row-rail" aria-label="Zeilen erweitern">
-              <button type="button" class="fe-rail-btn" id="btn-fe-add-row" title="Unten eine neue Kachel-Zeile anfügen">+ Zeile</button>
-              <button type="button" class="fe-rail-btn is-minus hidden" id="btn-fe-rem-row" title="Unterste Zeile entfernen">−</button>
-            </div>
-          </div>
-
-          <input type="file" accept="image/*" id="fe-pane-img-inp" class="hidden" />
-          <input type="file" accept="audio/*" id="fe-pane-audio-inp" class="hidden" />
-
-          <div id="fe-link-row" class="fe-link-row hidden">
-            <input type="url" id="fe-link-url" class="cm-input" placeholder="https://… (optionaler Quellen-Link)" autocomplete="off" />
-          </div>
-          <div id="fe-card-picker" class="fe-card-picker hidden">
-            <input type="search" id="fe-picker-inp" class="cm-input" placeholder="Artikel oder Karte zum Einbetten in aktive Zelle filtern…" autocomplete="off" />
-            <div id="fe-picker-list" class="fe-picker-list"></div>
-          </div>
-
-          <div class="fe-foot fe-workspace-foot">
-            <input type="text" id="fe-tags" class="fe-tags-inp" placeholder="#tags (optional)…" autocomplete="off" />
-            <div class="fe-foot-right">
-              <button type="button" class="cf-link" id="btn-fe-toggle-link" title="Optionalen Web-Link / Quelle an diese Karte hängen">+ Link</button>
-              <button type="button" class="cf-link" id="btn-fe-pick-card" title="Eine Karte vom Brett in die gewählte Kachel einbetten">+ Karte</button>
-              <button type="button" class="fe-vis-pill" id="btn-fe-vis" title="Sichtbarkeit: Privat (bleibt lokal) oder Teilbar (darf in Raum-Pakete exportiert werden)">Privat</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Quiet Studio Artifact Sheet (HiDPI Print PNG, Clipboard Copy & Serverless #artifact= Share Link) -->
+  <!-- Quiet Studio Artifact Sheet (HiDPI Print PNG, Clipboard Copy, Markdown, HTML5 & Serverless #artifact= Share Link) -->
   <div id="artifact-overlay" class="artifact-overlay hidden" role="dialog" aria-modal="true" aria-label="Artifact — Vorschau &amp; Export">
     <div class="artifact-shell">
       <div class="artifact-head">
@@ -887,6 +686,8 @@
           <button type="button" class="art-btn is-primary hidden" id="btn-art-import" title="Dieses geteilte Artifact direkt auf deinen 2D-Tisch legen">Auf meinen Tisch legen</button>
           <button type="button" class="art-btn is-primary" id="btn-art-download" title="Als hochauflösendes Druck-PNG speichern">PNG laden</button>
           <button type="button" class="art-btn" id="btn-art-copy-png" title="PNG direkt in die Zwischenablage kopieren (Strg+V)">Kopieren</button>
+          <button type="button" class="art-btn" id="btn-art-copy-md" title="Als Markdown (.md) inkl. Quellenverzeichnis kopieren">Markdown</button>
+          <button type="button" class="art-btn" id="btn-art-download-html" title="Eigenständige 1-Datei-Webseite (.html) ohne Framework &amp; Tracking herunterladen">HTML5 ↓</button>
           <button type="button" class="art-btn" id="btn-art-share-link" title="Teilbaren #artifact= Link kopieren">Link teilen</button>
         </div>
       </div>
