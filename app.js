@@ -38,6 +38,167 @@
     return `${r >= 0 ? "+" : ""}${r.toFixed(2).replace(/\.?0+$/, (m) => (m === ".00" ? "" : m))}`;
   };
 
+  const URL_PARAMS = (() => {
+    try { return new URLSearchParams(location.search); } catch { return new URLSearchParams(); }
+  })();
+  const IS_DEMO_BOOT = URL_PARAMS.get("demo") === "1";
+  const IS_FRESH_RESET = URL_PARAMS.get("fresh") === "1";
+  if (IS_FRESH_RESET) {
+    try {
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith("feed_spaces_") || k === "feed_rss_subs_v1" || k === "feed_hide_demos_v2" || k === "feed_hide_demos_v1" || k === "feed_pins_v1" || k === "feed_live_bootstrapped_v1" || k === "feed_core_loop_v1") {
+          localStorage.removeItem(k);
+        }
+      }
+      URL_PARAMS.delete("fresh");
+      const cleanUrl = `${location.pathname}${URL_PARAMS.toString() ? `?${URL_PARAMS.toString()}` : ""}${location.hash || ""}`;
+      history.replaceState(null, "", cleanUrl);
+    } catch {}
+  }
+
+  function buildFreshStarterCards() {
+    return [
+      {
+        id: "starter-welcome",
+        isStarterGuide: true,
+        pool: "starter",
+        cluster: T("Start", "Start"),
+        author: T("Feed · Leitfaden", "Feed · Guide"),
+        initials: "FD",
+        color: "#222222",
+        meta: T("Leerer Tisch · Schritt für Schritt", "Empty Desk · Step by Step"),
+        badge: T("Start", "Start"),
+        badgeCls: "deep",
+        title: T("Dein leerer Tisch — baue deinen Feed selbst", "Your Empty Desk — Build Your Own Feed"),
+        body: T(
+          "Klick auf + daneben für eigene Notizen, oder öffne Quellen oben rechts (RSS, YouTube, Bandcamp, Deezer, Archive Audio, MusicBrainz, Discogs). Enter klappt auf/zu · Pfeiltasten blättern · F öffnet Faden-Fokus.",
+          "Click + beside this card for your own notes, or open Sources top-right (RSS, YouTube, Bandcamp, Deezer, Archive Audio, MusicBrainz, Discogs). Enter toggles · Arrows browse · F opens Thread Focus."
+        ),
+        tags: ["start", "notiz", "audio", "musik"],
+        aspect: "4:3",
+        blocks: [
+          {
+            type: "text",
+            text: T(
+              "1. Selbst befüllen statt Einheitsplörre: Klick auf das + in der Mitte für eine eigene Kachel, oder öffne oben rechts „Quellen“ — dort kannst du RSS/Atom-Feeds, YouTube-Kanäle, Bandcamp-/Web-Links oder direkt Musik-Kataloge (Deezer 30s, Archive Audio, MusicBrainz, Discogs, Freesound) anzapfen.",
+              "1. Build instead of scrolling slop: click + at center for your own tile, or open Sources top-right to add RSS/Atom feeds, YouTube channels, Bandcamp/web links, or search music catalogs (Deezer 30s, Archive Audio, MusicBrainz, Discogs, Freesound)."
+            ),
+          },
+          {
+            type: "text",
+            text: T(
+              "2. Merken vs. Pin vs. Tiefe: „Merken (✓)“ legt still ins Archiv fürs Blatt (verändert deinen Feed nicht). „Pin“ wirkt als Magnet genau für diesen Raum und schärft die Gewichte. Reinzoomen (+ / Scroll) taucht in Quellen & Unter-Ebenen ab.",
+              "2. Save vs. Pin vs. Depth: Save (✓) archives quietly for Sheet without steering your feed. Pin acts as a live magnet for this space. Zoom in (+ / Scroll) dives into sources and sub-clusters."
+            ),
+          },
+          {
+            type: "text",
+            text: T(
+              "3. Tastatur & Reißbrett: Pfeiltasten navigieren über den Tisch · Enter klappt Karten im Lesefluss auf und zu · F folgt gestrichelten Linien im Fokus-Modus · „Blatt“ oben links öffnet das 4-Richtungs-Reißbrett.",
+              "3. Keyboard & Drafting Board: Arrow keys navigate · Enter toggles cards open/closed · F follows dashed lines in Focus mode · Sheet top-left opens the 4-direction drafting board."
+            ),
+          },
+          {
+            type: "quote",
+            text: T(
+              "Dein Tisch klappt sich schrittweise weiter aus, je mehr Karten du öffnest, pinnst oder gewichtest. Diese Startkarte kannst du jederzeit über × wegräumen.",
+              "Your desk gradually unfolds as you open, pin, and weight cards. Dismiss this guide card anytime via ×."
+            ),
+            cite: "Feed v66",
+          },
+        ],
+      },
+      {
+        id: "starter-niklas-update",
+        isStarterGuide: true,
+        pool: "niklas-updates",
+        cluster: "Niklas · Updates",
+        author: "Niklas",
+        initials: "NH",
+        color: "#2b7a68",
+        meta: T("v66 · Update-Kanal & Web-of-Trust", "v66 · Update Channel & Web of Trust"),
+        badge: T("Kanal", "Channel"),
+        badgeCls: "deep",
+        title: T("Willkommen im Update-Kanal (Sprachrohr & Einstieg)", "Welcome to the Update Channel (Updates & Trust Seed)"),
+        body: T(
+          "Beispiel-Raum mit einem abonnierten Urheber-Feed: Hier landen App-Updates direkt per signiertem Atom-/Relay-Feed — und über deine Bürgschaften in „Kreis“ wächst von hier aus dein eigenes Web of Trust.",
+          "Example space subscribed to one creator feed: app updates arrive directly via signed Atom/Relay feed — and through your vouches in Circle your own Web of Trust grows outward from here."
+        ),
+        tags: ["updates", "feed", "web-of-trust", "audio"],
+        aspect: "4:3",
+        blocks: [
+          {
+            type: "text",
+            text: T(
+              "Dieser zweite Start-Raum zeigt, wie ein ruhiger Abo-Raum funktioniert: kein Algorithmus von außen, nur ein klar abonnierter Kanal für Release-Notizen, neue Audio-Adapter und Verbesserungen.",
+              "This second starter space shows how a calm subscribed room works: zero outside engagement algo, just one explicit channel for release notes, adapters, and improvements."
+            ),
+          },
+          {
+            type: "text",
+            text: T(
+              "Öffne oben rechts „Kreis“, um deinen eigenen kryptografischen Schlüssel (P-256) anzulegen, deinen persönlichen #follow=-Link zu teilen oder Freunde gegenseitig zu bestätigen (↔ Freunde, 1.–3. Grad).",
+              "Open Circle top-right to create your own cryptographic P-256 key, share your #follow= link, or mutually confirm friends (↔ Mutual, 1st–3rd degree)."
+            ),
+          },
+        ],
+      },
+    ];
+  }
+
+  function ensureFreshStarterCards() {
+    const existing = new Set((DATA.cards || []).map((c) => c.id));
+    for (const sc of buildFreshStarterCards()) {
+      if (!existing.has(sc.id)) DATA.cards.unshift(sc);
+    }
+  }
+  ensureFreshStarterCards();
+
+  function buildFreshStarterSpaces() {
+    const now = Date.now();
+    return [
+      {
+        id: "mein-tisch",
+        name: T("Mein Tisch", "My Desk"),
+        color: "#222222",
+        roomStyle: { bg: "#ffffff", pattern: "none" },
+        mode: "adaptive",
+        socialRadius: 75,
+        freshness: 0.75,
+        substancePref: 0.4,
+        sources: ["offen"],
+        liveOnly: true,
+        gradualUnfold: true,
+        unfoldAll: false,
+        pinnedHome: true,
+        lastUsedAt: now,
+        curatedCardIds: ["starter-welcome"],
+        collectionOnly: false,
+        tagGroups: [],
+      },
+      {
+        id: "niklas-updates",
+        name: "Niklas · Updates",
+        color: "#2b7a68",
+        roomStyle: { bg: "#ffffff", pattern: "none" },
+        mode: "adaptive",
+        socialRadius: 75,
+        freshness: 0.9,
+        substancePref: 0.4,
+        sources: [],
+        liveOnly: false,
+        gradualUnfold: false,
+        unfoldAll: true,
+        isCreatorChannel: true,
+        pinnedHome: true,
+        lastUsedAt: now - 60000,
+        curatedCardIds: ["starter-niklas-update"],
+        collectionOnly: false,
+        tagGroups: [{ name: "Updates", tags: { updates: 1.0, feed: 0.6 } }],
+      },
+    ];
+  }
+
   // Deterministic lightweight blake3-style content identifier for provenance tracking
   function makeCid(input) {
     let h1 = 0x811c9dc5;
@@ -443,9 +604,9 @@
   }
 
   const allKnownTags = Array.from(new Set(DATA.cards.flatMap((c) => c.tags || []))).sort();
-  const DEMO_CARD_IDS = new Set((DATA.cards || []).map((c) => c.id));
+  const DEMO_CARD_IDS = new Set((DATA.cards || []).filter((c) => !c.isStarterGuide).map((c) => c.id));
   function isBuiltInDemoCard(card) {
-    if (!card) return false;
+    if (!card || card.isStarterGuide) return false;
     return DEMO_CARD_IDS.has(card.id) && !card.isUserLocal && !card.isRssItem && !card.isForgeDoc;
   }
   function loadRssSubsLocal() {
@@ -463,15 +624,18 @@
     } catch {}
   }
   function loadHideDemosLocal() {
+    if (IS_DEMO_BOOT) return false;
     try {
-      return localStorage.getItem("feed_hide_demos_v1") === "1";
+      const v = localStorage.getItem("feed_hide_demos_v2");
+      if (v === "0") return false;
+      return true;
     } catch {
-      return false;
+      return true;
     }
   }
   function persistHideDemos() {
     try {
-      localStorage.setItem("feed_hide_demos_v1", state.hideDemoCards ? "1" : "0");
+      localStorage.setItem("feed_hide_demos_v2", state.hideDemoCards ? "1" : "0");
     } catch {}
   }
   function loadSpatialTagsLocal() {
@@ -873,8 +1037,10 @@
     };
   }
 
+  const SPACES_STORAGE_KEY = IS_DEMO_BOOT ? "feed_spaces_v1" : "feed_spaces_v2";
+
   function loadSpacesLocal(savedRoomStyles) {
-    const defaults = DATA.defaultSpaces.map((sp, idx) => {
+    const demoDefaults = DATA.defaultSpaces.map((sp, idx) => {
       const cl = cloneSpace(sp);
       if (savedRoomStyles && savedRoomStyles[cl.id]) cl.roomStyle = { ...savedRoomStyles[cl.id] };
       cl.pinnedHome = idx < 5;
@@ -884,8 +1050,9 @@
       cl.liveOnly = !!cl.liveOnly;
       return cl;
     });
+    const defaults = IS_DEMO_BOOT ? demoDefaults : buildFreshStarterSpaces();
     try {
-      const raw = JSON.parse(localStorage.getItem("feed_spaces_v1") || "null");
+      const raw = JSON.parse(localStorage.getItem(SPACES_STORAGE_KEY) || "null");
       if (!Array.isArray(raw) || !raw.length) return defaults;
       const merged = raw.map((sp, idx) => {
         const cl = cloneSpace(sp);
@@ -895,13 +1062,16 @@
         cl.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
         cl.collectionOnly = !!sp.collectionOnly;
         cl.liveOnly = !!sp.liveOnly;
+        cl.gradualUnfold = !!sp.gradualUnfold;
+        cl.unfoldAll = !!sp.unfoldAll;
         return cl;
       });
-      // Automatically surface core starter spaces for existing users once
-      for (const reqId of ["live-netz", "fashion-editorial", "anime-cyber"]) {
-        if (!merged.some((s) => s.id === reqId)) {
-          const def = defaults.find((d) => d.id === reqId);
-          if (def) merged.splice(reqId === "live-netz" ? 0 : 1, 0, { ...cloneSpace(def), pinnedHome: true, lastUsedAt: Date.now() + 500 });
+      if (IS_DEMO_BOOT) {
+        for (const reqId of ["live-netz", "fashion-editorial", "anime-cyber"]) {
+          if (!merged.some((s) => s.id === reqId)) {
+            const def = demoDefaults.find((d) => d.id === reqId);
+            if (def) merged.splice(reqId === "live-netz" ? 0 : 1, 0, { ...cloneSpace(def), pinnedHome: true, lastUsedAt: Date.now() + 500 });
+          }
         }
       }
       return merged;
@@ -911,14 +1081,15 @@
   }
   function persistSpacesLocal() {
     try {
-      localStorage.setItem("feed_spaces_v1", JSON.stringify(state.spaces));
+      localStorage.setItem(SPACES_STORAGE_KEY, JSON.stringify(state.spaces));
     } catch {}
   }
 
   const savedRoomStylesInit = loadRoomStylesLocal();
+  const initialSpaces = loadSpacesLocal(savedRoomStylesInit);
   const initialPlaylists = loadPlaylistsLocal();
   const state = {
-    spaces: loadSpacesLocal(savedRoomStylesInit),
+    spaces: initialSpaces,
     savedStyles: loadSavedStylesLocal(), // User-owned & cloned styles — ZERO pre-baked app presets!
     recipeSnapshots: loadRecipeSnapshotsLocal(), // Explicitly extracted Feeds / Albums
     feedPresets: loadFeedPresetsLocal(), // User-poured 1-click Feed Presets from Delta comparisons!
@@ -985,7 +1156,7 @@
     redoStack: [],
     traceTab: "discussions", // "discussions" | "care" | "interacted" | "seen"
     tagColors: { ...(DATA.defaultTagColors || {}) },
-    activeSpaceId: "live-netz",
+    activeSpaceId: (initialSpaces[0] && initialSpaces[0].id) || "mein-tisch",
     floorZ: 0, // +1 = Weitwinkel, 0 = Tisch, -1..-N = deep dive
     dilationLevel: 0, // -2 = ¼× Stapel, -1 = ½× Kern (Eigene & Gepinnt), 0 = 1× Tisch, +1 = 2× Aufgeklappt, +2 = 4× Tief
     dilationFocus: { gx: 0, gy: 0, baseId: null, label: "" }, // Level-0 grid focal point & anchor card
@@ -1722,12 +1893,15 @@
     const spaceAllowsOpen = (sp.sources || []).includes("offen") || !!sp.liveOnly;
     if (card.isRssItem) {
       const sub = findSubForRssCard(card);
+      if (!sub && !state.rssSubs.length) return false;
       const bound = Array.isArray(sub?.spaceIds) ? sub.spaceIds.filter(Boolean) : [];
       if (bound.length > 0) {
         if (bound.includes(sp.id)) return true;
+        if (sp.isCreatorChannel) return false;
         const m = precomputedMatch || evaluateCardRecipeMatch(card, tw);
         return m.posTagSum >= 0.8;
       }
+      if (sp.isCreatorChannel) return false;
       if (spaceAllowsOpen) return true;
       const m = precomputedMatch || evaluateCardRecipeMatch(card, tw);
       return m.posTagSum >= 0.45;
@@ -2522,6 +2696,13 @@
         if (isCollectionOnly) {
           return curatedSet.has(c.id) || pinnedIds.has(c.id);
         }
+        if (c.isStarterGuide) return curatedSet.has(c.id) || pinnedIds.has(c.id);
+        if (sp.isCreatorChannel) {
+          if (curatedSet.has(c.id) || pinnedIds.has(c.id)) return true;
+          if (c.isRssItem) return isLiveWebCardInSpace(c, sp, tw, pinnedIds, isWeitwinkel);
+          if (c.isSocialPost && c.tags && c.tags.some((tg) => String(tg).toLowerCase() === "updates")) return true;
+          return false;
+        }
         if (curatedSet.has(c.id)) return true;
         if (c.isLiveAdapter && c.dugForSpaceId === sp.id) return cardMatchesFormatFilter(c, sp);
         if (sp.liveOnly && !isWeitwinkel && isBuiltInDemoCard(c) && !pinnedIds.has(c.id)) return false;
@@ -2564,7 +2745,7 @@
           }
         }
         const sm = cardSocialMeta(c);
-        const dist = cardSocialDistance(c, sp, ev.score, interMap);
+        const dist = c.isStarterGuide ? 0 : cardSocialDistance(c, sp, ev.score, interMap);
         const aff = interMap.cardAffinity(c);
         return { ...c, _eval: ev, _sm: sm, _dist: dist, _aff: aff, _isCuratedInSpace: curatedSet.has(c.id) };
       });
@@ -2619,6 +2800,57 @@
         .sort((a, b) => b.topScore - a.topScore);
 
       for (const cl of orderedClusters) for (const card of cl.list) ordered.push(card);
+    }
+
+    // Gradual Unfolding (v66 New-User Experience): on fresh spaces, incoming RSS stream items bloom step-by-step
+    // as you interact, pin, write notes, or tune tag weights — while your own notes, pins & searches ALWAYS show immediately!
+    let gradualHeldBack = 0;
+    let gradualTotalStream = 0;
+    let gradualShownStream = 0;
+    if (sp.gradualUnfold && !sp.unfoldAll && !isWeitwinkel) {
+      const ownCount = ordered.filter((c) => c.isUserLocal || c.isForgeDoc).length;
+      const savedCnt = Object.keys(state.savedByBaseId || {}).length;
+      const visitedCnt = Object.keys(state.visitedByBaseId || {}).length;
+      const weightedTagCnt = Object.keys(tw || {}).length;
+      const sigCount = pins.length * 2 + ownCount + savedCnt + Math.min(3, visitedCnt) + weightedTagCnt;
+      const streamLimit = sigCount < 2 ? 4 : sigCount < 5 ? 10 : Infinity;
+      if (Number.isFinite(streamLimit)) {
+        const nextOrdered = [];
+        for (const c of ordered) {
+          const isAlwaysVisible =
+            c.isUserLocal ||
+            c.isForgeDoc ||
+            c.isStarterGuide ||
+            c._isCuratedInSpace ||
+            c.isLiveAdapter ||
+            c.isWebDistilled ||
+            pinnedIds.has(c.id);
+          if (isAlwaysVisible) {
+            nextOrdered.push(c);
+          } else {
+            gradualTotalStream += 1;
+            if (gradualShownStream < streamLimit) {
+              gradualShownStream += 1;
+              nextOrdered.push(c);
+            } else {
+              gradualHeldBack += 1;
+            }
+          }
+        }
+        ordered = nextOrdered;
+      }
+    }
+    const unfoldPill = $("#hud-unfold-pill");
+    if (unfoldPill) {
+      if (gradualHeldBack > 0) {
+        unfoldPill.textContent = T(
+          `${gradualShownStream}/${gradualTotalStream} · +${gradualHeldBack}`,
+          `${gradualShownStream}/${gradualTotalStream} · +${gradualHeldBack}`
+        );
+        unfoldPill.classList.remove("hidden");
+      } else {
+        unfoldPill.classList.add("hidden");
+      }
     }
 
     // Free center (0, 0) — NO fixed Regal card blocking the table!
@@ -15641,9 +15873,10 @@
       }
       return;
     }
-    if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.quickSearchOpen) {
+    if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
       e.preventDefault();
-      openThreadFocus();
+      if (state.editingTileId) toggleInPlaceFocusZoom();
+      else openThreadFocus();
       return;
     }
     if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -15660,11 +15893,6 @@
       e.preventDefault();
       const c = DATA.cards.find((x) => x.id === state.editingTileId);
       if (c) openArtifactSheet(c);
-      return;
-    }
-    if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && state.editingTileId) {
-      e.preventDefault();
-      toggleInPlaceFocusZoom();
       return;
     }
     if (e.key.toLowerCase() === "r" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && !state.editingTileId) {
@@ -15701,17 +15929,38 @@
       performBoardRedo();
       return;
     }
-    if (e.key === "ArrowRight" || e.key === "d") { e.preventDefault(); stepCameraInDirection(1, 0); }
-    else if (e.key === "ArrowLeft" || e.key === "a") { e.preventDefault(); stepCameraInDirection(-1, 0); }
-    else if (e.key === "ArrowDown" || e.key === "s") { e.preventDefault(); stepCameraInDirection(0, 1); }
-    else if (e.key === "ArrowUp" || e.key === "w") { e.preventDefault(); stepCameraInDirection(0, -1); }
-    else if (e.key === "e" || e.key === "Enter" || e.key === "+" || e.key === "=") {
+    const stepDeskDirection = (dx, dy) => {
+      if (state.unfoldedCard) {
+        const ufTile =
+          state.currentTiles.find((t) => t.isUnfolded || t.baseId === state.unfoldedCard.baseId) ||
+          nearestTileToWorld(state.cam.x, state.cam.y);
+        const next = stepCameraInDirection(dx, dy, ufTile ? ufTile.wx : state.cam.x, ufTile ? ufTile.wy : state.cam.y);
+        if (next && !next.isClearing && !next.isToothGap && !next.isAnchorTile && next.baseId !== state.unfoldedCard.baseId) {
+          openCardReader(next);
+        }
+        return;
+      }
+      stepCameraInDirection(dx, dy);
+    };
+    if (e.key === "ArrowRight" || e.key === "d") { e.preventDefault(); stepDeskDirection(1, 0); }
+    else if (e.key === "ArrowLeft" || e.key === "a") { e.preventDefault(); stepDeskDirection(-1, 0); }
+    else if (e.key === "ArrowDown" || e.key === "s") { e.preventDefault(); stepDeskDirection(0, 1); }
+    else if (e.key === "ArrowUp" || e.key === "w") { e.preventDefault(); stepDeskDirection(0, -1); }
+    else if (e.key === "Enter") {
+      e.preventDefault();
       const cur = nearestTileToWorld(state.cam.x, state.cam.y);
-      if (e.key === "Enter" && cur && !cur.isClearing && !cur.isToothGap && !cur.isAnchorTile && !state.unfoldedCard) {
+      if (state.unfoldedCard) {
+        const sameCard = !cur || cur.isUnfolded || cur.baseId === state.unfoldedCard.baseId;
+        if (sameCard) closeUnfoldedCard(true);
+        else if (!cur.isClearing && !cur.isToothGap && !cur.isAnchorTile) openCardReader(cur);
+        else closeUnfoldedCard(true);
+      } else if (cur && !cur.isClearing && !cur.isToothGap && !cur.isAnchorTile) {
         openCardReader(cur);
       } else {
         animateDiveInto(nearestDiveableTile(state.cam.x, state.cam.y));
       }
+    } else if (e.key === "e" || e.key === "+" || e.key === "=") {
+      animateDiveInto(nearestDiveableTile(state.cam.x, state.cam.y));
     }
     else if (e.key === "q" || e.key === "-" || e.key === "Escape") {
       if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen || state.sourcesDrawerOpen) closeAllSideDrawers();
@@ -15748,8 +15997,9 @@
         const alreadyBootstrapped = (() => {
           try { return localStorage.getItem("feed_live_bootstrapped_v1") === "1"; } catch { return false; }
         })();
-        // First live boot: automatically subscribe & pull open-web starter feeds so real posts appear immediately!
-        if (state.localCompanionOnline && !state._rssAutoRefreshedOnBoot && !state.rssSubs.length && !alreadyBootstrapped) {
+        // Only auto-pull demo news feeds when explicitly running in Demo Sandbox (?demo=1)!
+        // Real fresh starts stay 100% calm and empty until the user adds their own sources.
+        if (IS_DEMO_BOOT && state.localCompanionOnline && !state._rssAutoRefreshedOnBoot && !state.rssSubs.length && !alreadyBootstrapped) {
           state._rssAutoRefreshedOnBoot = true;
           state.liveBootLoading = true;
           try { localStorage.setItem("feed_live_bootstrapped_v1", "1"); } catch {}
@@ -17181,6 +17431,76 @@
     persistHideDemos();
     renderGrid();
     toast(state.hideDemoCards ? "Demo-Karten ausgeblendet — nur deine echten Quellen & Karten!" : "Demo-Karten wieder eingeblendet");
+  });
+  $("#hud-unfold-pill")?.addEventListener("click", () => {
+    const sp = activeSpace();
+    if (!sp) return;
+    sp.unfoldAll = true;
+    persistSpacesLocal();
+    renderGrid();
+    toast(T("Alle Karten in diesem Raum aufgeklappt", "All cards unfolded in this space"));
+  });
+  $("#btn-src-fresh-start")?.addEventListener("click", () => {
+    ensureFreshStarterCards();
+    state.spaces = buildFreshStarterSpaces();
+    state.activeSpaceId = state.spaces[0].id;
+    state.hideDemoCards = true;
+    state.rssSubs = [];
+    state.pinsBySpace = {};
+    state.placementsBySpace = {};
+    state.unfoldedCard = null;
+    state.floorZ = 0;
+    state.dilationLevel = 0;
+    state.diveStack = [];
+    if (state.coreLoop?.dismissedBySpace) state.coreLoop.dismissedBySpace = {};
+    // Prune non-starter local/RSS/web cards from memory & IndexedDB so the desk starts truly clean
+    const toDrop = (DATA.cards || []).filter((c) => c.isRssItem || c.isWebDistilled || c.isWebLinkStub || c.isLiveAdapter || c.isUserLocal || c.isForgeDoc);
+    const dropSet = new Set(toDrop.map((c) => c.id));
+    DATA.cards = (DATA.cards || []).filter((c) => !dropSet.has(c.id));
+    for (const rc of toDrop) {
+      try { ENG.deleteLocalCard(rc.id); } catch {}
+    }
+    ensureFreshStarterCards();
+    persistHideDemos();
+    persistSpacesLocal();
+    persistRssSubs();
+    persistPinsLocal();
+    persistCoreLoopState();
+    state.target.x = 0;
+    state.target.y = 0;
+    state.cam.x = 0;
+    state.cam.y = 0;
+    renderSpacePills();
+    renderPinRail();
+    renderSourcesDrawer();
+    renderGrid();
+    setSourcesDrawerOpen(false);
+    toast(T("Alles auf Anfang — 2 ruhige Start-Räume bereit", "Fresh start — 2 calm starter spaces ready"));
+  });
+  $("#btn-src-load-demos")?.addEventListener("click", () => {
+    const demoSpaces = DATA.defaultSpaces.map((sp, idx) => {
+      const cl = cloneSpace(sp);
+      cl.pinnedHome = idx < 5;
+      cl.lastUsedAt = Date.now() - idx * 60000;
+      cl.curatedCardIds = Array.isArray(cl.curatedCardIds) ? cl.curatedCardIds : [];
+      cl.collectionOnly = !!cl.collectionOnly;
+      cl.liveOnly = !!cl.liveOnly;
+      return cl;
+    });
+    state.spaces = demoSpaces;
+    state.activeSpaceId = demoSpaces[0].id;
+    state.hideDemoCards = false;
+    state.unfoldedCard = null;
+    state.floorZ = 0;
+    state.dilationLevel = 0;
+    persistHideDemos();
+    persistSpacesLocal();
+    renderSpacePills();
+    renderPinRail();
+    renderSourcesDrawer();
+    renderGrid();
+    setSourcesDrawerOpen(false);
+    toast(T("Demo-Räume zum Ausprobieren geladen", "Demo spaces loaded"));
   });
   $("#toggle-share-spatial-tags")?.addEventListener("change", (e) => {
     state.shareSpatialTagsGlobal = !!e.target.checked;
@@ -21789,6 +22109,13 @@
 
   Promise.all([ENG.loadLocalCards(), ENG.loadTrailEntries(), ENG.loadGalleryItems(), ENG.loadForgeDocs(), ENG.loadSpacePlacements()]).then(
     async ([savedCards, trailList, savedList, docsList, placementsList]) => {
+      if (IS_FRESH_RESET) {
+        for (const c of savedCards || []) {
+          try { await ENG.deleteLocalCard(c.id); } catch {}
+        }
+        renderGrid();
+        return;
+      }
       for (const t of trailList || []) state.seenByCid[t.cid] = t;
       for (const s of savedList || []) state.savedByBaseId[s.baseId] = s;
       for (const pl of placementsList || []) {

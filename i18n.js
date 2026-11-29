@@ -35,6 +35,8 @@
     "#btn-src-open-kreis": "Circle →",
     "#src-kreis-hint": "Friends, requests & identity",
     "#btn-hud-focus": "Focus",
+    "#btn-src-fresh-start": "Fresh Start",
+    "#btn-src-load-demos": "Load Demo Spaces",
     "#btn-edit-active": "Sources",
     "#btn-foto-toggle": "Photo",
     "#paper-toggle-lbl": "Paper",

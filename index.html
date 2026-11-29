@@ -230,6 +230,7 @@
         <span class="shelf-caret" aria-hidden="true">▴</span>
       </button>
       <span class="hud-pill-sep" aria-hidden="true"></span>
+      <button type="button" class="hud-search-btn hidden" id="hud-unfold-pill" title="Dein Tisch wächst schrittweise mit deinen Pins &amp; Interaktionen — Klick zeigt sofort alle Karten"></button>
       <button type="button" class="hud-search-btn" id="btn-hud-focus" title="Faden-Fokus-Modus — eine Karte groß, gestrichelten Linien folgen (Taste F)">Fokus</button>
       <span class="hud-pill-sep" aria-hidden="true"></span>
       <button type="button" class="hud-search-btn" id="btn-hud-search" title="Suchen (/)">/</button>
@@ -363,6 +364,10 @@
           <input type="checkbox" id="toggle-share-spatial-tags" />
           <span>Tag-Schärfen teilen <span class="muted sm" id="src-spatial-sig-lbl">(Opt-in · öffentlich)</span></span>
         </label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
+          <button type="button" class="btn sm" id="btn-src-fresh-start" title="Zurück zum ruhigen Erststart: nur 2 Räume (Mein Tisch + Niklas · Updates), ohne Demo-Karten oder vorab abonnierte News-Feeds">Alles auf Anfang</button>
+          <button type="button" class="btn ghost sm" id="btn-src-load-demos" title="Beispiel-Räume (Live-Netz, Fashion, Anime, K-Pop, Werkstatt) zum Ausprobieren laden">Demo-Räume laden</button>
+        </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
           <label class="btn sm" style="cursor:pointer;" title="OPML-Abo-Liste (.opml / .xml) importieren">OPML ↑<input type="file" accept=".opml,.xml,text/xml,application/xml" id="src-opml-file" style="display:none;" /></label>
           <button type="button" class="btn sm" id="btn-src-backup" title="Komplettes Tisch-Backup als JSON (Karten, Räume, Stapel, fertige Decks, Papiere, Feeds &amp; Medien — ohne API-Keys)">Backup ↓</button>
