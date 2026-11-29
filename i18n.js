@@ -84,6 +84,8 @@
     "#btn-src-wipe-local": "Wipe data",
     "#btn-src-xml-import": "Import XML",
     "#btn-src-privacy": "Privacy & Imprint",
+    "#csp-title": "Add to Space / Collection",
+    ".csp-opt-row span": "Absorb topics into recipe",
     "#spaces-drawer .rd-head .rd-lbl": "Spaces",
     '#sp-new-kind option[value="collection"]': "Collection",
     '#sp-new-kind option[value="feed"]': "Live Feed",
@@ -92,6 +94,10 @@
     "#btn-export-space-bundle": "Bundle ↓",
     "#btn-share-recipe": "Share",
     "#btn-add-group": "+ Group",
+    "#btn-rd-fmt-all": "All",
+    '#rd-mode-switch [data-mode="fixed"]': "Fixed (shared)",
+    '#rd-mode-switch [data-mode="adaptive"]': "Adaptive",
+    "#rd-advanced-details > summary": "Advanced · Space Atmosphere & Voices",
     "#btn-fork-space": "Duplicate / Remix",
     "#btn-delete-space": "Delete Space",
     "#archive-drawer .rd-head .rd-lbl": "Harvest Internet Archive",
@@ -183,11 +189,49 @@
     const qsFootSpan = document.querySelector(".qs-foot span:first-child");
     if (qsFootSpan) qsFootSpan.textContent = en ? "↑↓ select · Enter jump" : "↑↓ wählen · Enter springen";
 
-    // Sources sub-headings
+    // Sources sub-headings & toggles
     const srcHeads = document.querySelectorAll("#sources-drawer .rd-section .rd-lbl");
     if (srcHeads[0]) srcHeads[0].textContent = en ? "RSS / Atom Feeds" : "RSS / Atom-Feeds";
     if (srcHeads[1]) srcHeads[1].textContent = en ? "Distill Web Link" : "Web-Link entschlacken";
     if (srcHeads[2]) srcHeads[2].textContent = en ? "Source Adapters" : "Quellen-Adapter";
+    const hideDemoSpan = document.querySelector("#toggle-hide-demos + span");
+    if (hideDemoSpan) hideDemoSpan.innerHTML = en ? 'Hide starter cards <span class="muted sm">(your sources only)</span>' : 'Demo-Karten ausblenden <span class="muted sm">(nur eigene Quellen)</span>';
+    const shareTagSpan = document.querySelector("#toggle-share-spatial-tags + span");
+    if (shareTagSpan) {
+      const subEl = shareTagSpan.querySelector("#src-spatial-sig-lbl");
+      if (shareTagSpan.firstChild && shareTagSpan.firstChild.nodeType === 3) {
+        shareTagSpan.firstChild.textContent = en ? "Share tag sharpening " : "Tag-Schärfen teilen ";
+      }
+      if (subEl && !subEl.textContent.includes("aktiv") && !subEl.textContent.includes("active")) {
+        subEl.textContent = en ? "(Opt-in · public)" : "(Opt-in · öffentlich)";
+      }
+    }
+    const xmlSum = document.querySelector("#src-backup-details details > summary");
+    if (xmlSum) xmlSum.textContent = en ? "Paste offline XML directly" : "Offline-XML direkt einfügen";
+
+    // Recipe Drawer static headings
+    const rdHeads = document.querySelectorAll("#rd-pane-tuning > .rd-section .rd-lbl");
+    const enRd = ["#Hashtag Weights & Groups", "Freshness", "Substance", "Formats", "Source Pools", "Feed Mode"];
+    const deRd = ["#Hashtag-Weights & Gruppen", "Aktualität", "Substanz", "Formate", "Quellen-Pools", "Feed-Modus"];
+    rdHeads.forEach((el, i) => {
+      if (enRd[i]) el.textContent = en ? enRd[i] : deRd[i];
+    });
+    const subLabels = document.querySelectorAll("#rd-substance + .rd-row-between span");
+    const enSub = ["Light", "Balanced", "Deep"];
+    const deSub = ["Leicht", "Ausgewogen", "Tief"];
+    subLabels.forEach((el, i) => {
+      if (enSub[i]) el.textContent = en ? enSub[i] : deSub[i];
+    });
+    const rdBackHint = document.querySelector("#rd-pane-tuning > .rd-section:first-child > .muted.sm");
+    if (rdBackHint) {
+      rdBackHint.innerHTML = en
+        ? 'Also adjustable directly on any card via back-face (<kbd>R</kbd>).'
+        : 'Direkt auf jeder Karte auch über die Rückseite (<kbd>R</kbd>) feinjustierbar.';
+    }
+    const spBundleLbl = document.querySelector('#spaces-drawer label[title*="Paket"], #spaces-drawer label:has(#sp-import-bundle-file)');
+    if (spBundleLbl && spBundleLbl.firstChild && spBundleLbl.firstChild.nodeType === 3) {
+      spBundleLbl.firstChild.textContent = en ? "Bundle ↑" : "Paket ↑";
+    }
 
     // Paper builder dial labels
     const dialLabels = document.querySelectorAll("#rd-dlens-workbench .shelf-dial-row > .mono");

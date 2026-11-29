@@ -10266,6 +10266,69 @@ body.dlens-custom .trail-popover {
   text-underline-offset: 2px;
 }
 
+/* ==================== v55: 0PX CLICKABLE PROVENANCE FRAMES + KNOWN-SOURCE LIFT & CRISP PIN/SAVE ==================== */
+.t-snip-row {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: 1px solid var(--border) !important;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.t-snip-row:hover {
+  border-color: var(--text) !important;
+  background: var(--surface-2) !important;
+}
+.t-snip-row.is-known {
+  border-left: 2px solid var(--text) !important;
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent) !important;
+}
+.t-snip-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.t-snip-known {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 550;
+  color: var(--text);
+  white-space: nowrap;
+}
+.t-snip-open {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--muted);
+  opacity: 0.7;
+}
+.t-snip-row:hover .t-snip-open {
+  opacity: 1;
+  color: var(--text);
+}
+.t-quoted-bar {
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--text-2) !important;
+  border: 1px solid var(--border) !important;
+  border-left: 2px solid var(--text) !important;
+}
+.cm-reply-post-card,
+.cm-passage-composer {
+  border-radius: 0 !important;
+  background: transparent !important;
+  border: 1px solid var(--border) !important;
+  border-left: 2px solid var(--text) !important;
+}
+
 /* ==================== v54: QUIET 0PX DE/EN LANGUAGE TOGGLE ==================== */
 .lang-switch {
   display: inline-flex;

@@ -1496,9 +1496,9 @@
   // ==================== SUBSTANCE TRANSPARENCY (FACTUAL VOLUME + QUALITY WITHOUT CORPORATE JURY) ====================
   function fmtSubstancePref(val) {
     const v = Number(val || 0);
-    if (v >= 0.2) return `Tief & Belegt (+${Math.round(v * 100)} %)`;
-    if (v <= -0.2) return `Leicht & Roh (${Math.round(v * 100)} %)`;
-    return "Ausgewogen";
+    if (v >= 0.2) return T(`Tief & Belegt (+${Math.round(v * 100)} %)`, `Deep & Sourced (+${Math.round(v * 100)}%)`);
+    if (v <= -0.2) return T(`Leicht & Roh (${Math.round(v * 100)} %)`, `Light & Raw (${Math.round(v * 100)}%)`);
+    return T("Ausgewogen", "Balanced");
   }
 
   function computeCardSubstance(card) {
@@ -4669,7 +4669,7 @@
     if (state.savedByBaseId[bid]) {
       delete state.savedByBaseId[bid];
       ENG.deleteGalleryItem(bid);
-      toast("Aus Galerie entfernt");
+      toast(T("Nicht mehr gemerkt", "Removed from saved"));
     } else {
       const sp = activeSpace();
       const albumExtract = buildFeedExtract(sp, tile);
@@ -4689,7 +4689,7 @@
       };
       state.savedByBaseId[bid] = rec;
       ENG.saveGalleryItem(rec);
-      toast(`Gemerkt inkl. Feed-Gewichten (Album): „${shortLabel(tile.title, 26)}“`);
+      toast(T(`Gemerkt: „${shortLabel(tile.title, 28)}“`, `Saved: "${shortLabel(tile.title, 28)}"`));
     }
     updateGalleryBadge();
     renderGrid();
@@ -5096,10 +5096,10 @@
           </div>
         </div>
         <div class="cb-foot">
-          <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}" title="Als 2.2× Blueprint-Anker festpinnen">${pinned ? "Gepinnt · 2.2×" : "Pinnen · 2.2×"}</button>
+          <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}" title="${T("Genau hier auf dem Tisch anpinnen (2.2× Blueprint-Anker)", "Pin right here on your desk (2.2× blueprint anchor)")}">${pinned ? T("Gepinnt ✓ · 2.2×", "Pinned ✓ · 2.2×") : T("Pinnen · 2.2×", "Pin · 2.2×")}</button>
           <div style="display:flex;gap:6px;align-items:center;">
-            <button type="button" class="cb-link is-del" data-ip-del-card="${esc(t.baseId)}">Löschen</button>
-            <button type="button" class="cb-link" data-flip-card="${esc(t.baseId)}">Vorderseite ↻</button>
+            <button type="button" class="cb-link is-del" data-ip-del-card="${esc(t.baseId)}">${T("Löschen", "Delete")}</button>
+            <button type="button" class="cb-link" data-flip-card="${esc(t.baseId)}">${T("Vorderseite ↻", "Front ↻")}</button>
           </div>
         </div>
       </div>`;
@@ -6209,7 +6209,7 @@
 
     if (state.traceTab === "care") {
       if (!careList.length) {
-        listEl.innerHTML = `<div class="cd-empty">Noch keine Link-Pflege — öffne eine Karte mit defektem Quellen-Link und reiche eine <strong>Link-Reparatur</strong> ein.</div>`;
+        listEl.innerHTML = `<div class="cd-empty">${T("Noch keine Link-Pflege — öffne eine Karte mit defektem Quellen-Link und reiche eine <strong>Link-Reparatur</strong> ein.", "No link repairs yet — open a card with a broken source link and submit a <strong>link repair</strong>.")}</div>`;
         return;
       }
       listEl.innerHTML = careList
@@ -6219,9 +6219,9 @@
           <div class="trace-card is-care-card" style="--tc:${esc(card.color || "#368470")}">
             <div class="trace-card-head">
               <span class="trace-card-title">${esc(shortLabel(card.title, 40))}</span>
-              <span class="t-trace-chip ${rep.accepted ? "is-friend-deg" : "is-comment"}">${rep.accepted ? "Übernommen ✓" : rep.incoming ? "Neue Pflege" : "Eingereicht"}</span>
+              <span class="t-trace-chip ${rep.accepted ? "is-friend-deg" : "is-comment"}">${rep.accepted ? T("Übernommen ✓", "Applied ✓") : rep.incoming ? T("Neue Pflege", "New repair") : T("Eingereicht", "Submitted")}</span>
             </div>
-            <div class="trace-card-meta">${esc(rep.by)} hat einen Link repariert${linkObj ? ` · ${esc(shortLabel(linkObj.label, 30))}` : ""}</div>
+            <div class="trace-card-meta">${esc(rep.by)} ${T("hat einen Link repariert", "repaired a link")}${linkObj ? ` · ${esc(shortLabel(linkObj.label, 30))}` : ""}</div>
             ${rep.note ? `<div class="trace-reply-snip"><strong>${esc(rep.by)}:</strong> ${esc(rep.note)}</div>` : ""}
             <div class="care-url-line">
               <a href="${esc(rep.newUrl)}" target="_blank" rel="noopener noreferrer" class="mono sm" style="color:var(--accent);word-break:break-all;">↗ ${esc(rep.newUrl)}</a>
@@ -6229,11 +6229,11 @@
             <div class="trace-card-foot" style="flex-wrap:wrap;gap:5px;">
               ${
                 !rep.accepted
-                  ? `<button type="button" class="btn primary sm" data-care-accept="${esc(baseId)}::${esc(rep.id)}">Reparatur übernehmen</button>`
-                  : `<span class="mono sm" style="color:#2f7d65;">Aktiv als Mirror</span>`
+                  ? `<button type="button" class="btn primary sm" data-care-accept="${esc(baseId)}::${esc(rep.id)}">${T("Reparatur übernehmen", "Apply repair")}</button>`
+                  : `<span class="mono sm" style="color:#2f7d65;">${T("Aktiv als Mirror", "Active as mirror")}</span>`
               }
-              <button type="button" class="btn sm ${rep.connected ? "ghost" : ""}" data-care-connect="${esc(baseId)}::${esc(rep.id)}">${rep.connected ? `Mit ${esc(rep.by)} verknüpft ✓` : `Bedanken & Austauschen`}</button>
-              <button type="button" class="btn ghost sm" data-td-open="${esc(baseId)}">Karte öffnen</button>
+              <button type="button" class="btn sm ${rep.connected ? "ghost" : ""}" data-care-connect="${esc(baseId)}::${esc(rep.id)}">${rep.connected ? T(`Mit ${esc(rep.by)} verknüpft ✓`, `Connected with ${esc(rep.by)} ✓`) : T("Bedanken & Austauschen", "Thank & Connect")}</button>
+              <button type="button" class="btn ghost sm" data-td-open="${esc(baseId)}">${T("Karte öffnen", "Open card")}</button>
             </div>
           </div>`;
         })
@@ -6244,7 +6244,7 @@
     if (state.traceTab === "discussions") {
       const threads = collectTraceThreads();
       if (!threads.length) {
-        listEl.innerHTML = `<div class="cd-empty">Noch keine Diskussionen — öffne eine Karte, markiere eine Stelle und klicke <strong>Antworten</strong>.</div>`;
+        listEl.innerHTML = `<div class="cd-empty">${T("Noch keine Diskussionen — öffne eine Karte, markiere eine Stelle und klicke <strong>Antworten</strong>.", "No discussions yet — open a card, select a passage, and click <strong>Reply</strong>.")}</div>`;
         return;
       }
       listEl.innerHTML = threads
@@ -6255,14 +6255,14 @@
           <div class="trace-card" style="--tc:${esc(th.anchor.color || "#368470")}">
             <div class="trace-card-head">
               <span class="trace-card-title">${esc(shortLabel(th.anchor.title, 40))}</span>
-              <span class="t-trace-chip ${th.hasUserReply ? "is-comment" : ""}">${th.hasUserReply ? "Du dabei" : "Thread"} · ${th.replies.length}</span>
+              <span class="t-trace-chip ${th.hasUserReply ? "is-comment" : ""}">${th.hasUserReply ? T("Du dabei", "Participating") : "Thread"} · ${th.replies.length}</span>
             </div>
             <div class="trace-card-meta">${esc(th.anchor.author)} · ${esc(th.anchor.cluster)}</div>
-            ${mine ? `<div class="trace-reply-snip"><strong>Du:</strong> ${esc(shortLabel(mine.body, 110))}</div>` : ""}
+            ${mine ? `<div class="trace-reply-snip"><strong>${T("Du", "You")}:</strong> ${esc(shortLabel(mine.body, 110))}</div>` : ""}
             ${latestOther ? `<div class="trace-reply-snip"><strong>${esc(shortLabel(latestOther.author, 18))}:</strong> ${esc(shortLabel(latestOther.body, 110))}</div>` : ""}
             <div class="trace-card-foot">
-              <span class="mono sm muted">${th.replies.length} Antwort${th.replies.length === 1 ? "" : "en"} im Thread</span>
-              <button type="button" class="btn sm" data-td-open="${esc(th.anchor.id)}">Auf Brett zeigen</button>
+              <span class="mono sm muted">${T(`${th.replies.length} Antwort${th.replies.length === 1 ? "" : "en"} im Thread`, `${th.replies.length} ${th.replies.length === 1 ? "reply" : "replies"} in thread`)}</span>
+              <button type="button" class="btn sm" data-td-open="${esc(th.anchor.id)}">${T("Auf Brett zeigen", "Show on desk")}</button>
             </div>
           </div>`;
         })
@@ -6286,16 +6286,16 @@
       };
       const curDoc = state.forgeDocs.find((d) => d.id === state.activeForgeId);
       if (curDoc && !curDoc.publishedAt && !curDoc.isStarter) {
-        for (const ct of curDoc.citations || []) addCard(ct.baseId, "In Forge", "is-forge");
-        for (const br of curDoc.bricks || []) if (br.originBaseId) addCard(br.originBaseId, "In Forge", "is-forge");
+        for (const ct of curDoc.citations || []) addCard(ct.baseId, T("In Forge", "In Forge"), "is-forge");
+        for (const br of curDoc.bricks || []) if (br.originBaseId) addCard(br.originBaseId, T("In Forge", "In Forge"), "is-forge");
       }
       for (const arr of Object.values(state.pinsBySpace)) {
-        for (const p of arr || []) addCard(p.baseId, "Gepinnt", "is-comment");
+        for (const p of arr || []) addCard(p.baseId, T("Gepinnt", "Pinned"), "is-comment");
       }
-      for (const rec of Object.values(state.savedByBaseId)) addCard(rec.baseId, "Gemerkt", "");
+      for (const rec of Object.values(state.savedByBaseId)) addCard(rec.baseId, T("Gemerkt", "Saved"), "");
 
       if (!entries.length) {
-        listEl.innerHTML = `<div class="cd-empty">Noch keine Interaktionen — markiere Text für <strong>In Forge</strong>, pinne Karten oder klicke <strong>Merken</strong>.</div>`;
+        listEl.innerHTML = `<div class="cd-empty">${T("Noch keine Interaktionen — pinne Karten oder klicke <strong>Merken</strong>.", "No interactions yet — pin cards or click <strong>Save</strong>.")}</div>`;
         return;
       }
       listEl.innerHTML = entries
@@ -6311,7 +6311,7 @@
           </div>
           <div class="trace-card-foot">
             <span class="mono sm muted">${esc(en.card.cluster)}</span>
-            <button type="button" class="btn sm" data-td-open="${esc(en.card.id)}">Auf Brett zeigen</button>
+            <button type="button" class="btn sm" data-td-open="${esc(en.card.id)}">${T("Auf Brett zeigen", "Show on desk")}</button>
           </div>
         </div>`
         )
@@ -6322,7 +6322,7 @@
     // "seen" reading trail
     const trail = Object.values(state.seenByCid).sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0));
     if (!trail.length) {
-      listEl.innerHTML = `<div class="cd-empty">Noch keine gelesenen Karten — klicke eine Karte auf dem Brett auf, dann wächst deine Spur hier automatisch mit.</div>`;
+      listEl.innerHTML = `<div class="cd-empty">${T("Noch keine gelesenen Karten — klicke eine Karte auf dem Brett auf, dann wächst deine Spur hier automatisch mit.", "No read cards yet — open any card on the desk and your trail grows here automatically.")}</div>`;
       return;
     }
     listEl.innerHTML = trail
@@ -6331,12 +6331,12 @@
       <div class="trace-card" style="--tc:${esc(t.color || "#368470")}">
         <div class="trace-card-head">
           <span class="trace-card-title">${esc(shortLabel(t.title, 42))}</span>
-          <span class="t-trace-chip">${t.count || 1}× gelesen</span>
+          <span class="t-trace-chip">${t.count || 1}× ${T("gelesen", "read")}</span>
         </div>
         <div class="trace-card-meta">${esc(t.author || "")} · ${esc(t.path || t.cluster || "")}</div>
         <div class="trace-card-foot">
           <span class="mono sm muted">${esc(t.cid || "")}</span>
-          <button type="button" class="btn sm" data-td-open="${esc(t.baseId)}">Auf Brett zeigen</button>
+          <button type="button" class="btn sm" data-td-open="${esc(t.baseId)}">${T("Auf Brett zeigen", "Show on desk")}</button>
         </div>
       </div>`
       )
@@ -7241,20 +7241,30 @@
   function togglePinTile(tile) {
     const sp = activeSpace();
     const pins = activePins(sp);
-    const idx = pins.findIndex((p) => p.uid === tile.uid || p.baseId === tile.baseId);
+    const bid = tile.baseId || tile.id;
+    const idx = pins.findIndex((p) => p.uid === tile.uid || p.baseId === bid);
+    const liveTile = state.currentTiles.find((x) => x.baseId === bid) || tile;
     if (idx >= 0) {
       const removed = pins.splice(idx, 1)[0];
-      toast(`Abgepinnt: „${shortLabel(removed.title, 28)}“ — Space entspannt zurück aufs Rezept`);
+      toast(T(`Abgepinnt: „${shortLabel(removed.title, 28)}“`, `Unpinned: "${shortLabel(removed.title, 28)}"`));
     } else {
-      if (tile.isInterstitial || state.dilationLevel > 0) promoteCardToSurface(tile.baseId);
-      const fullBase = DATA.cards.find((c) => c.id === tile.baseId);
+      if (tile.isInterstitial || state.dilationLevel > 0) promoteCardToSurface(bid);
+      // Pinning literally anchors the card RIGHT AT ITS CURRENT (gx, gy) slot so it NEVER teleports away from your cursor!
+      const gx = Number(liveTile.gx);
+      const gy = Number(liveTile.gy);
+      if (Number.isFinite(gx) && Number.isFinite(gy) && state.floorZ === 0 && state.dilationLevel === 0) {
+        const sm = spacePlacements(sp);
+        sm[bid] = { gx, gy, nudged: false, updatedAt: Date.now() };
+        ENG.saveSpacePlacements({ spaceId: sp.id, positions: sm, updatedAt: Date.now() });
+      }
+      const fullBase = DATA.cards.find((c) => c.id === bid);
       const craftedVec = (tile.feedVector || (fullBase && fullBase.feedVector)) || null;
       const isCrafted = !!(craftedVec && craftedVec.tags && Object.keys(craftedVec.tags).length);
       const precision = isCrafted ? CRAFTED_VECTOR_PRECISION : RAW_PIN_PRECISION;
       pins.push({
-        uid: tile.uid,
-        baseId: tile.baseId,
-        cid: tile.cid || makeCid(tile.baseId + tile.title),
+        uid: tile.uid || `surf::${bid}`,
+        baseId: bid,
+        cid: tile.cid || makeCid(bid + tile.title),
         author: tile.author,
         cluster: tile.cluster,
         color: tile.color,
@@ -7267,17 +7277,21 @@
         precision,
         mixWeight: 1.0,
         isGuest: false,
-        owner: isCrafted ? "Du" : "RSS/Web",
+        owner: isCrafted ? T("Du", "You") : "RSS/Web",
         vector: craftedVec,
       });
-      toast(
-        isCrafted
-          ? `Gestaltete Karte angepinnt (2.2× Vektor-Präzision) — Moodboard schärft sich!`
-          : `Roh-Kachel angepinnt (1.0× Signal) — Algo in „${sp.name}“ zieht Richtung ${tile.cluster}`
-      );
+      toast(T(`Angepinnt — bleibt genau hier liegen`, `Pinned — anchored right here`));
     }
     renderPinRail();
-    renderGrid();
+    renderGrid(null, { animateLabyrinth: true });
+    // Keep camera smoothly centered on the pinned card if it was unfolded on the desk
+    if (state.unfoldedCard && state.unfoldedCard.baseId === bid) {
+      const landed = state.currentTiles.find((x) => x.baseId === bid);
+      if (landed) {
+        state.target.x = landed.wx;
+        state.target.y = landed.wy;
+      }
+    }
   }
 
   function renderPinRail() {
@@ -7379,34 +7393,36 @@
       const ring = buildSpaceRing(sp);
       const curCnt = (sp.curatedCardIds || []).length;
       const isAct = sp.id === state.activeSpaceId;
-      const kindTxt = sp.collectionOnly ? `Sammlung · ${curCnt}` : `${sp.mode === "fixed" ? "Fix" : "Adaptiv"}${curCnt ? ` · ${curCnt}` : ""}`;
+      const kindTxt = sp.collectionOnly
+        ? T(`Sammlung · ${curCnt}`, `Collection · ${curCnt}`)
+        : `${sp.mode === "fixed" ? T("Fix", "Fixed") : T("Adaptiv", "Adaptive")}${curCnt ? ` · ${curCnt}` : ""}`;
       const isDefault = DATA.defaultSpaces.some((d) => d.id === sp.id);
       return `
         <div class="sp-item ${isAct ? "is-active" : ""}" data-sp-row="${esc(sp.id)}">
           <div class="sp-item-top">
             <span class="tdot is-ring" style="--c:${esc(sp.color)};--ring:${esc(ring.css)}"></span>
-            <button type="button" class="sp-item-name" data-sp-open="${esc(sp.id)}" title="Raum öffnen">${esc(sp.name)}</button>
+            <button type="button" class="sp-item-name" data-sp-open="${esc(sp.id)}" title="${T("Raum öffnen", "Open space")}">${esc(sp.name)}</button>
             <span class="sp-item-meta">${esc(kindTxt)}</span>
           </div>
           <div class="sp-item-actions">
-            <button type="button" class="sp-mini-btn ${sp.pinnedHome ? "is-pinned" : ""}" data-sp-pin-home="${esc(sp.id)}" title="${sp.pinnedHome ? "Aus Home-Leiste lösen" : "In Home-Leiste anpinnen"}">${sp.pinnedHome ? "Home ✓" : "+ Home"}</button>
-            <button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten">${sp.collectionOnly ? "Live-Feed" : "Sammlung"}</button>
-            <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="Als Sammlung / Rezept-Link teilen">Teilen</button>
-            ${!isAct ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="Karten &amp; Themen (+35 %) in „${esc(curSp.name)}“ aufnehmen">→ ${esc(shortLabel(curSp.name, 12))}</button>` : ""}
-            ${!isDefault && state.spaces.length > 1 ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="Raum entfernen">×</button>` : ""}
+            <button type="button" class="sp-mini-btn ${sp.pinnedHome ? "is-pinned" : ""}" data-sp-pin-home="${esc(sp.id)}" title="${sp.pinnedHome ? T("Aus Home-Leiste lösen", "Unpin from top bar") : T("In Home-Leiste anpinnen", "Pin to top bar")}">${sp.pinnedHome ? "Home ✓" : "+ Home"}</button>
+            <button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="${T("Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten", "Switch between fixed collection (0% incoming feed) and live feed")}">${sp.collectionOnly ? T("Live-Feed", "Live Feed") : T("Sammlung", "Collection")}</button>
+            <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Als Sammlung / Rezept-Link teilen", "Share as collection / recipe link")}">${T("Teilen", "Share")}</button>
+            ${!isAct ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="${T(`Karten &amp; Themen (+35 %) in „${esc(curSp.name)}“ aufnehmen`, `Blend cards &amp; topics (+35%) into "${esc(curSp.name)}"`)}">→ ${esc(shortLabel(curSp.name, 12))}</button>` : ""}
+            ${!isDefault && state.spaces.length > 1 ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="${T("Raum entfernen", "Remove space")}">×</button>` : ""}
           </div>
         </div>`;
     };
 
     const parts = [];
     if (pinnedHome.length) {
-      parts.push(`<div><div class="sp-group-lbl">Home-Leiste (${pinnedHome.length} angepinnt)</div><div class="sp-list">${pinnedHome.map(renderRow).join("")}</div></div>`);
+      parts.push(`<div><div class="sp-group-lbl">${T(`Home-Leiste (${pinnedHome.length} angepinnt)`, `Top bar (${pinnedHome.length} pinned)`)}</div><div class="sp-list">${pinnedHome.map(renderRow).join("")}</div></div>`);
     }
     if (others.length) {
-      parts.push(`<div><div class="sp-group-lbl">Weitere Räume &amp; Sammlungen (${others.length} · nach Nutzung)</div><div class="sp-list">${others.map(renderRow).join("")}</div></div>`);
+      parts.push(`<div><div class="sp-group-lbl">${T(`Weitere Räume &amp; Sammlungen (${others.length} · nach Nutzung)`, `More spaces &amp; collections (${others.length} · by use)`)}</div><div class="sp-list">${others.map(renderRow).join("")}</div></div>`);
     }
     if (!parts.length) {
-      parts.push(`<div class="muted sm">Keine Räume für „${esc(q)}“ gefunden.</div>`);
+      parts.push(`<div class="muted sm">${T(`Keine Räume für „${esc(q)}“ gefunden.`, `No spaces matching "${esc(q)}".`)}</div>`);
     }
     body.innerHTML = parts.join("");
   }
@@ -7620,21 +7636,45 @@
   }
 
   function renderTileMidHtml(t, sourceLabel = "") {
-    // 1. Collage card: clean provenance snippet stack
+    // 1. Collage card: 0px clickable provenance frames with quiet known-source recognition (Option 2 × Option 3)
     if (t.isCollage && t.provenance && t.provenance.length) {
+      const spNow = activeSpace();
+      const pinIdSet = new Set(activePins(spNow).map((x) => x.baseId));
       const rows = t.provenance
         .slice(0, 2)
-        .map(
-          (p) => `
-        <div class="t-snip-row" style="--sc:${esc(p.originColor || t.color)}">
+        .map((p) => {
+          const oid = String(p.originBaseId || "");
+          const ocid = String(p.originCid || "");
+          const isSavedSrc = !!(oid && state.savedByBaseId[oid]);
+          const isPinnedSrc = !!(oid && pinIdSet.has(oid));
+          const isSeenSrc = !!(
+            (ocid && state.seenByCid[ocid]) ||
+            (oid && Object.values(state.seenByCid || {}).some((v) => v && v.baseId === oid))
+          );
+          const isKnown = isSavedSrc || isPinnedSrc || isSeenSrc;
+          const knownBadge = isSavedSrc
+            ? T("✓ gemerkt", "✓ saved")
+            : isPinnedSrc
+              ? T("✓ gepinnt", "✓ pinned")
+              : isSeenSrc
+                ? T("✓ bekannt", "✓ seen")
+                : "↗";
+          const tip = isKnown
+            ? T(`Bekannte Quelle „${p.originAuthor || ""}“ öffnen`, `Open known source "${p.originAuthor || ""}"`)
+            : T(`Zitierte Quelle „${p.originAuthor || ""}“ öffnen`, `Open cited source "${p.originAuthor || ""}"`);
+          return `
+        <button type="button" class="t-snip-row ${isKnown ? "is-known" : ""}" data-jump-origin-id="${esc(oid)}" data-jump-origin-url="${esc(p.originUrl || "")}" title="${esc(tip)}">
           <span class="t-snip-text">${esc(shortLabel(p.sliceText, 92))}</span>
-          <span class="t-snip-src">← ${esc(shortLabel(p.originAuthor, 24))}</span>
-        </div>`
-        )
+          <span class="t-snip-meta">
+            <span class="t-snip-src">← ${esc(shortLabel(p.originAuthor, 24))}</span>
+            <span class="${isKnown ? "t-snip-known" : "t-snip-open"}">${esc(knownBadge)}</span>
+          </span>
+        </button>`;
+        })
         .join("");
       const more =
         t.provenance.length > 2
-          ? `<div class="t-snip-src">+ ${t.provenance.length - 2} weitere Quellen</div>`
+          ? `<div class="t-snip-src">+ ${t.provenance.length - 2} ${T("weitere Quellen", "more sources")}</div>`
           : "";
       return `<div class="t-collage-stack">${rows}${more}</div>`;
     }
@@ -8461,26 +8501,26 @@
 
         const midHtml = renderTileMidHtml(t);
         const repostHtml = repostAuthor
-          ? `<div class="t-repost-bar">Quelle schon gesehen (${esc(repostAuthor)})</div>`
+          ? `<div class="t-repost-bar">${T(`Quelle schon gesehen (${esc(repostAuthor)})`, `Source already seen (${esc(repostAuthor)})`)}</div>`
           : "";
         const learnedTagKeys = Object.keys((state.spatialTagsByCard && state.spatialTagsByCard[t.baseId]) || {}).slice(0, 3);
         const labyrinthHtml =
           (t.spatialNeighbors && t.spatialNeighbors.length) || learnedTagKeys.length
             ? `<div class="t-labyrinth-bar">${
                 learnedTagKeys.length
-                  ? `Geschärft: ${learnedTagKeys.map((k) => `#${esc(k)}`).join(" · ")}`
-                  : `Neben: ${esc(t.spatialNeighbors.join(" · "))}`
+                  ? `${T("Geschärft", "Refined")}: ${learnedTagKeys.map((k) => `#${esc(k)}`).join(" · ")}`
+                  : `${T("Neben", "Near")}: ${esc(t.spatialNeighbors.join(" · "))}`
               }</div>`
             : "";
         const forkHtml = t.forkedFrom
-          ? `<div class="t-fork-bar" title="Original bleibt unverändert — Reinzoomen öffnet das Original">Fork von: ${esc(shortLabel(t.forkedFrom.author, 22))} · Original beim Reinzoomen</div>`
+          ? `<div class="t-fork-bar" title="${T("Original bleibt unverändert — Reinzoomen öffnet das Original", "Original stays intact — zoom in to view original")}">${T("Fork von", "Fork of")}: ${esc(shortLabel(t.forkedFrom.author, 22))} · ${T("Original beim Reinzoomen", "Original on zoom")}</div>`
           : "";
         const replyHtml = t.replyTo
-          ? `<div class="t-reply-bar" title="Antwort-Post verankert an Passage von ${esc(t.replyTo.author)}">Antwort auf ${esc(shortLabel(t.replyTo.author, 16))}: „${esc(shortLabel(t.replyTo.passage, 40))}“</div>`
+          ? `<div class="t-reply-bar" title="${T(`Antwort-Post verankert an Passage von ${esc(t.replyTo.author)}`, `Reply anchored to passage by ${esc(t.replyTo.author)}`)}">${T("Antwort auf", "Reply to")} ${esc(shortLabel(t.replyTo.author, 16))}: „${esc(shortLabel(t.replyTo.passage, 40))}“</div>`
           : "";
         const gripHtml =
           !t.isDeep && !t.isAnchorTile && state.floorZ === 0 && pinned
-            ? `<span class="t-drag-grip is-locked" title="Gepinnt — bleibt beim Schieben fest">FEST</span>`
+            ? `<span class="t-drag-grip is-locked" title="${T("Gepinnt — bleibt beim Schieben fest", "Pinned — stays anchored here")}">${T("FEST", "PIN")}</span>`
             : "";
         const stampHtml =
           cs && cs.stamp
@@ -8529,8 +8569,8 @@
             <div class="t-foot">
               <span class="t-coord" style="max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.title)}</span>
               <div class="t-actions">
-                <button type="button" class="t-act ${saved ? "collected" : ""}" data-save-uid="${esc(t.uid)}">${saved ? "Gemerkt" : "Merken"}</button>
-                <button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}">Rein</button>
+                <button type="button" class="t-act ${saved ? "collected" : ""}" data-save-uid="${esc(t.uid)}">${saved ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
+                <button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}">${T("Rein", "Zoom")}</button>
               </div>
             </div>
           </article>`;
@@ -8639,8 +8679,8 @@
             <div class="t-foot">
               <span class="t-coord">${esc(t.cluster)}</span>
               <div class="t-actions">
-                <button type="button" class="t-act ${saved ? "collected" : ""}" data-save-uid="${esc(t.uid)}">${saved ? "Gemerkt" : "Merken"}</button>
-                <button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}">Rein</button>
+                <button type="button" class="t-act ${saved ? "collected" : ""}" data-save-uid="${esc(t.uid)}">${saved ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
+                <button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}">${T("Rein", "Zoom")}</button>
               </div>
             </div>
           </article>`;
@@ -8656,10 +8696,10 @@
         const traceChips = [];
         if (trace.myReplies.length) {
           traceChips.push(
-            `<span class="t-trace-chip is-comment">Dein Kommentar${trace.totalReplies > 1 ? ` · ${trace.totalReplies} im Thread` : ""}</span>`
+            `<span class="t-trace-chip is-comment">${T("Dein Kommentar", "Your note")}${trace.totalReplies > 1 ? ` · ${trace.totalReplies} ${T("im Thread", "in thread")}` : ""}</span>`
           );
         } else if (trace.totalReplies > 0) {
-          traceChips.push(`<span class="t-trace-chip">Diskussion · ${trace.totalReplies}</span>`);
+          traceChips.push(`<span class="t-trace-chip">${T("Diskussion", "Discussion")} · ${trace.totalReplies}</span>`);
         }
         if (trace.inForgeDraft) {
           traceChips.push(`<span class="t-trace-chip is-forge">In Forge</span>`);
@@ -8755,7 +8795,7 @@
               ${hMeta.timePart ? `<span class="t-vtime">· ${esc(hMeta.timePart)}</span>` : ""}
             </span>
             <span class="t-vstate">
-              ${pinned ? `<span class="t-vpill is-pin">Gepinnt</span>` : seen ? `<span class="t-vpill">Gesehen</span>` : t.visibility === "e2ee" ? `<span class="t-vpill is-e2ee">E2EE</span>` : ""}
+              ${pinned ? `<span class="t-vpill is-pin">${T("Gepinnt", "Pinned")}</span>` : seen ? `<span class="t-vpill">${T("Gesehen", "Seen")}</span>` : t.visibility === "e2ee" ? `<span class="t-vpill is-e2ee">E2EE</span>` : ""}
             </span>
           </div>`;
         const cleanMidHtml = compLayout || isHeroImage ? "" : renderTileMidHtml(t, hMeta.label);
@@ -8867,11 +8907,11 @@
             <div class="t-foot">
               <div class="t-vtags">${quietTagsHtml}</div>
               <div class="t-actions">
-                ${t.isInterstitial ? `<button type="button" class="t-act is-absorb" data-absorb-uid="${esc(t.uid)}" title="Direkt als Zelle in deine Fokus-Karte einbauen (Platz wird geteilt)">↑ Auf Karte</button>` : ""}
-                <button type="button" class="t-act t-flip-btn" data-flip-card="${esc(t.baseId)}" title="Karte wenden — Quelle &amp; Themen direkt auf der Rückseite feintunen (Taste R)">↻</button>
-                <button type="button" class="t-act ${pinned ? "pinned" : ""}" data-pin-uid="${esc(t.uid)}" title="Anpinnen: fester Anker &amp; Blueprint">${pinned ? "Gepinnt" : "Pinnen"}</button>
-                <button type="button" class="t-act ${spacesContainingCount ? "collected" : ""}" data-space-pick-uid="${esc(t.uid)}" title="In einen Raum oder eine Sammlung legen">${spacesContainingCount ? `Raum (${spacesContainingCount})` : "+ Raum"}</button>
-                ${t.isAnchorTile ? `<button type="button" class="t-act dive" data-exit-anchor="1" title="Wieder rauszoomen">↑ Raus</button>` : ""}
+                ${t.isInterstitial ? `<button type="button" class="t-act is-absorb" data-absorb-uid="${esc(t.uid)}" title="${T("Direkt als Zelle in deine Fokus-Karte einbauen (Platz wird geteilt)", "Embed directly as pane in your focus card")}">${T("↑ Auf Karte", "↑ Embed")}</button>` : ""}
+                <button type="button" class="t-act t-flip-btn" data-flip-card="${esc(t.baseId)}" title="${T("Karte wenden — Quelle &amp; Themen direkt auf der Rückseite feintunen (Taste R)", "Flip card — tune source &amp; topics on the back (key R)")}">↻</button>
+                <button type="button" class="t-act ${pinned ? "pinned" : ""}" data-pin-uid="${esc(t.uid)}" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${pinned ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
+                <button type="button" class="t-act ${spacesContainingCount ? "collected" : ""}" data-space-pick-uid="${esc(t.uid)}" title="${T("In einen Raum oder eine Sammlung legen", "Add to a space or collection")}">${spacesContainingCount ? T(`Raum (${spacesContainingCount})`, `Space (${spacesContainingCount})`) : T("+ Raum", "+ Space")}</button>
+                ${t.isAnchorTile ? `<button type="button" class="t-act dive" data-exit-anchor="1" title="${T("Wieder rauszoomen", "Zoom back out")}">${T("↑ Raus", "↑ Out")}</button>` : ""}
               </div>
             </div>
           </div>
@@ -11522,8 +11562,8 @@
     $$("#rd-mode-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === sp.mode));
     $("#rd-mode-hint").textContent =
       sp.mode === "fixed"
-        ? "Alle mit diesem Link sehen exakt dasselbe Grid & dieselbe Mitte (ideal für Freunde & Fan-Spaces)."
-        : "Dein Feed lernt lokal durch Pins & Klicks weiter — deine Basis bleibt unberührt.";
+        ? T("Alle mit diesem Link sehen exakt dasselbe Grid & dieselbe Mitte (ideal für Freunde & Fan-Spaces).", "Everyone with this link sees the exact same grid & center (ideal for shared spaces).")
+        : T("Dein Feed lernt lokal durch Pins & Klicks weiter — deine Basis bleibt unberührt.", "Your feed adapts locally from pins & reads — your baseline stays untouched.");
     $("#rd-freshness").value = String(sp.freshness);
     $("#rd-fresh-val").textContent = `${Math.round(sp.freshness * 100)} %`;
     const subVal = Number(sp.substancePref ?? 0);
@@ -12139,18 +12179,42 @@
     if (state.cardSpacePickerUid && !e.target.closest("#card-space-popover") && !e.target.closest("[data-space-pick-uid]")) {
       closeCardSpacePopover();
     }
-    if (moved || Date.now() < (state.suppressClickUntil || 0)) return;
+    const isDirectActionBtn = !!e.target.closest(
+      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor]"
+    );
+    if (moved || (!isDirectActionBtn && Date.now() < (state.suppressClickUntil || 0))) return;
     if (state.unfoldedCard && !e.target.closest(".tile")) {
       closeUnfoldedCard(true);
     }
   });
 
   plane.addEventListener("click", async (e) => {
-    if (moved || Date.now() < (state.suppressClickUntil || 0)) return;
     // Never trap real external outgoing links — let the browser open them natively in a new tab!
     if (e.target.closest("a[href]")) return;
+    // Always let clicks inside an unfolded Reader card execute immediately (never swallowed by prior board pan!)
     if (e.target.closest(".tile.is-unfolded") && state.unfoldedCard) {
       await handleReaderClick(e, state.unfoldedCard.card, "board");
+      return;
+    }
+    const isDirectActionBtn = !!e.target.closest(
+      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor]"
+    );
+    if (moved || (!isDirectActionBtn && Date.now() < (state.suppressClickUntil || 0))) return;
+    const jumpOrigin = e.target.closest("[data-jump-origin-id]");
+    if (jumpOrigin) {
+      e.stopPropagation();
+      const oid = (jumpOrigin.dataset.jumpOriginId || "").trim();
+      const ourl = (jumpOrigin.dataset.jumpOriginUrl || "").trim();
+      const targetCard = oid ? DATA.cards.find((c) => c.id === oid) : null;
+      if (targetCard) {
+        const onDesk = state.currentTiles.find((x) => x.baseId === oid);
+        if (onDesk) openCardReader(onDesk);
+        else openCardReader(targetCard);
+        return;
+      }
+      if (/^https?:\/\//i.test(ourl)) {
+        window.open(ourl, "_blank", "noopener,noreferrer");
+      }
       return;
     }
     const gapBtn = e.target.closest("[data-place-gap]");
@@ -13697,19 +13761,19 @@
             <div class="cm-audio-box" data-audio-bi="${bi}">
               <div class="cm-audio-top">
                 <div>
-                  <strong style="font-size:13px;">${esc(b.label || "Audio-Spur")}</strong>
-                  <div class="mono sm muted">${ENG.fmtTime(sSec)} – ${ENG.fmtTime(eSec)} (Gesamt ${ENG.fmtTime(dur)})</div>
+                  <strong style="font-size:13px;">${esc(b.label || T("Audio-Spur", "Audio track"))}</strong>
+                  <div class="mono sm muted">${ENG.fmtTime(sSec)} – ${ENG.fmtTime(eSec)} (${T("Gesamt", "Total")} ${ENG.fmtTime(dur)})</div>
                 </div>
                 <div style="display:flex;gap:5px;">
-                  <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-modal-play="${bi}">${playing ? "Stop" : "Play Ausschnitt"}</button>
-                  <button type="button" class="btn sm" data-clip-audio="${bi}" title="Exakt diesen Zeit-Ausschnitt als Provenienz-Clip fürs Arbeits-Tablett (Forge &amp; Collage) mitnehmen">+ Audio-Clip</button>
+                  <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-modal-play="${bi}">${playing ? "Stop" : T("Play Ausschnitt", "Play clip")}</button>
+                  <button type="button" class="btn sm" data-clip-audio="${bi}" title="${T("Exakt diesen Zeit-Ausschnitt als Provenienz-Clip mitnehmen", "Take this exact audio slice as a provenance clip")}">${T("+ Audio-Clip", "+ Audio clip")}</button>
                 </div>
               </div>
               <div class="cm-audio-bars" id="cm-wf-${bi}">${ENG.renderWaveformBars(peaks, dur, sSec, eSec)}</div>
               <div class="cm-slice-row">
                 <span>Start ${ENG.fmtTime(sSec)}</span>
                 <input type="range" min="0" max="${dur - 1}" step="1" value="${sSec}" data-slice-start="${bi}" />
-                <span>Ende ${ENG.fmtTime(eSec)}</span>
+                <span>${T("Ende", "End")} ${ENG.fmtTime(eSec)}</span>
                 <input type="range" min="1" max="${dur}" step="1" value="${eSec}" data-slice-end="${bi}" />
               </div>
             </div>`;
@@ -13728,10 +13792,10 @@
             (r) => `
           <div class="cm-reply-post-card" data-reply-card-id="${esc(r.id)}">
             <div class="cm-reply-post-head">
-              <span><strong>${esc(r.author)}</strong> · Antwort-Post (${esc(ENG.visibilityShort(r.visibility))})</span>
-              <button type="button" class="cm-fmt-btn" data-cm-fly-reply="${esc(r.id)}">Auf Brett zeigen</button>
+              <span><strong>${esc(r.author)}</strong> · ${T("Antwort-Post", "Reply")} (${esc(ENG.visibilityShort(r.visibility))})</span>
+              <button type="button" class="cm-fmt-btn" data-cm-fly-reply="${esc(r.id)}">${T("Auf Brett zeigen", "Show on desk")}</button>
             </div>
-            ${r.replyTo && r.replyTo.passage ? `<div class="cm-reply-quote">zu „${esc(shortLabel(r.replyTo.passage, 110))}“</div>` : ""}
+            ${r.replyTo && r.replyTo.passage ? `<div class="cm-reply-quote">${T("zu", "on")} „${esc(shortLabel(r.replyTo.passage, 110))}“</div>` : ""}
             <div class="cm-reply-post-body">${esc(r.body)}</div>
           </div>`
           )
@@ -13740,26 +13804,25 @@
         const isReplyingHere = state.modalReplyBlockIdx === bi;
         const customQuoteHtml =
           isReplyingHere && state.modalReplyCustomPassage
-            ? `<div class="cm-sel-quote-preview"><span>Markierte Stelle: „${esc(shortLabel(state.modalReplyCustomPassage, 150))}“</span><button type="button" class="ts-del" data-reply-clear-passage="1" title="Auf ganzen Block zurücksetzen">×</button></div>`
+            ? `<div class="cm-sel-quote-preview"><span>${T("Markierte Stelle", "Selected passage")}: „${esc(shortLabel(state.modalReplyCustomPassage, 150))}“</span><button type="button" class="ts-del" data-reply-clear-passage="1" title="${T("Auf ganzen Block zurücksetzen", "Reset to full block")}">×</button></div>`
             : "";
         const composerHtml = isReplyingHere
           ? `
           <div class="cm-passage-composer">
             <div class="rd-row-between">
-              <span class="mono sm muted">${state.modalReplyCustomPassage ? "Antwort-Post direkt auf deine markierte Textstelle" : "Antwort-Post genau auf diese Passage (erscheint hier &amp; als Post auf dem Brett)"}</span>
+              <span class="mono sm muted">${state.modalReplyCustomPassage ? T("Antwort-Post direkt auf deine markierte Textstelle", "Reply anchored directly to your selected passage") : T("Antwort-Post genau auf diese Passage (erscheint hier &amp; als Post auf dem Brett)", "Reply anchored to this passage (appears here &amp; on desk)")}</span>
               <button type="button" class="ts-del" data-reply-cancel="1">×</button>
             </div>
             ${customQuoteHtml}
-            <textarea id="cm-reply-text" class="cm-textarea" rows="2" placeholder="Deine Perspektive, Gegen-Argument oder Ergänzung zu dieser Stelle…"></textarea>
+            <textarea id="cm-reply-text" class="cm-textarea" rows="2" placeholder="${T("Deine Perspektive, Gegen-Argument oder Ergänzung zu dieser Stelle…", "Your perspective, counterpoint, or note on this passage…")}"></textarea>
             <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
               <div class="seg-switch" role="group">
-                <button type="button" class="seg-btn ${curModalVis === "local" ? "active" : ""}" data-mrep-vis="local">Lokal</button>
+                <button type="button" class="seg-btn ${curModalVis === "local" ? "active" : ""}" data-mrep-vis="local">${T("Lokal", "Local")}</button>
                 <button type="button" class="seg-btn ${curModalVis === "e2ee" ? "active" : ""}" data-mrep-vis="e2ee">E2EE</button>
-                <button type="button" class="seg-btn ${curModalVis === "public" ? "active" : ""}" data-mrep-vis="public" ${replyPubAllowed ? "" : "disabled"}>Öffentlich</button>
+                <button type="button" class="seg-btn ${curModalVis === "public" ? "active" : ""}" data-mrep-vis="public" ${replyPubAllowed ? "" : "disabled"}>${T("Öffentlich", "Public")}</button>
               </div>
               <div style="display:flex;gap:5px;">
-                <button type="button" class="btn sm" data-reply-forge="${bi}">In Forge ausbauen</button>
-                <button type="button" class="btn primary sm" data-reply-submit="${bi}">Als Antwort-Post senden</button>
+                <button type="button" class="btn primary sm" data-reply-submit="${bi}">${T("Antwort senden", "Post reply")}</button>
               </div>
             </div>
           </div>`
@@ -13770,8 +13833,8 @@
           ${blkInner}
           ${repliesHtml}
           <div class="cm-passage-act-row">
-            <button type="button" class="cm-reply-trigger ${isReplyingHere ? "active" : ""}" data-reply-block="${bi}">Notiz${hereReplies.length ? ` (${hereReplies.length})` : ""}</button>
-            <button type="button" class="cm-reply-trigger" data-table-block="${bi}" title="Diese Stelle als Zitat direkt auf deinen 2D-Tisch legen">→ Tisch</button>
+            <button type="button" class="cm-reply-trigger ${isReplyingHere ? "active" : ""}" data-reply-block="${bi}">${T("Notiz", "Note")}${hereReplies.length ? ` (${hereReplies.length})` : ""}</button>
+            <button type="button" class="cm-reply-trigger" data-table-block="${bi}" title="${T("Diese Stelle als Zitat direkt auf deinen 2D-Tisch legen", "Drop this passage as a quote onto your 2D desk")}">${T("→ Tisch", "→ Desk")}</button>
           </div>
           ${composerHtml}
         </div>`;
@@ -13915,11 +13978,13 @@
       const cardMatchEval = computeSpaceSeedProfile(sp) && ENG.scoreCandidateAgainstSeed ? ENG.scoreCandidateAgainstSeed(c, computeSpaceSeedProfile(sp)) : null;
       const matchTxt = cardMatchEval && cardMatchEval.reasons && cardMatchEval.reasons.length ? cardMatchEval.reasons.join(" · ") : "";
       const signalBarHtml = sigSummaryTxt || matchTxt
-        ? `<div class="cm-signal-bar mono sm">${sigSummaryTxt ? `<span>Signale: ${esc(sigSummaryTxt)}</span>` : ""}${sigSummaryTxt && matchTxt ? `<span>·</span>` : ""}${matchTxt ? `<span>Match: ${esc(matchTxt)}</span>` : ""}</div>`
+        ? `<div class="cm-signal-bar mono sm">${sigSummaryTxt ? `<span>${T("Signale", "Signals")}: ${esc(sigSummaryTxt)}</span>` : ""}${sigSummaryTxt && matchTxt ? `<span>·</span>` : ""}${matchTxt ? `<span>Match: ${esc(matchTxt)}</span>` : ""}</div>`
         : "";
       const shortCid = String(c.cid || makeCid(c.title)).slice(0, 15);
       const effVis = c.visibility || (c.pool === "freunde" ? "e2ee" : c.isUserLocal ? "local" : "public");
       const readerExtUrl = getCardPrimaryExternalUrl(c);
+      const isSavedNow = isCardSaved(c);
+      const isPinnedNow = isTilePinned(c, sp);
 
       return `
       <div class="cm-head">
@@ -13930,24 +13995,24 @@
           </div>
         </div>
         <div class="cm-head-acts">
-          ${readerExtUrl ? `<a class="btn ghost sm cm-ext-origin-btn" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer" title="Originalartikel direkt im offenen Web öffnen">Original ↗</a>` : ""}
-          ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="Direkt als Zelle in deine Fokus-Karte einbauen (Platz wird im Baukasten geteilt)">↑ Auf Karte</button>` : ""}
-          <button type="button" class="btn ghost sm ${isCardSaved(c) ? "is-on" : ""}" id="btn-cm-save-gal" title="Dauerhaft merken">${isCardSaved(c) ? "Gemerkt" : "Merken"}</button>
-          <button type="button" class="btn ghost sm ${isTilePinned(c, sp) ? "is-on" : ""}" id="btn-cm-pin" title="Auf dem Tisch anpinnen">${isTilePinned(c, sp) ? "Gepinnt" : "Pinnen"}</button>
-          ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-to-table" title="Kurzes Zitat auf deinen 2D-Tisch legen">→ Tisch</button>` : ""}
-          ${!c.isUserLocal ? `<button type="button" class="btn primary sm" id="btn-cm-remix" title="Ganze Karte als eigene bearbeitbare Kachel auf den Tisch forken — Original bleibt unberührt">⑂ Remix</button>` : ""}
+          ${readerExtUrl ? `<a class="btn ghost sm cm-ext-origin-btn" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Originalartikel direkt im offenen Web öffnen", "Open original article on the open web")}">Original ↗</a>` : ""}
+          ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="${T("Direkt als Zelle in deine Fokus-Karte einbauen", "Absorb directly into your focus card")}">${T("↑ Auf Karte", "↑ Absorb")}</button>` : ""}
+          <button type="button" class="btn ghost sm ${isSavedNow ? "is-on" : ""}" id="btn-cm-save-gal" title="${T("Dauerhaft merken", "Save permanently")}">${isSavedNow ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
+          <button type="button" class="btn ghost sm ${isPinnedNow ? "is-on" : ""}" id="btn-cm-pin" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${isPinnedNow ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
+          ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-to-table" title="${T("Kurzes Zitat auf deinen 2D-Tisch legen", "Drop quote onto your 2D desk")}">${T("→ Tisch", "→ Desk")}</button>` : ""}
+          ${!c.isUserLocal ? `<button type="button" class="btn primary sm" id="btn-cm-remix" title="${T("Ganze Karte als eigene bearbeitbare Kachel auf den Tisch forken", "Remix as editable tile on your desk")}">⑂ Remix</button>` : ""}
           <details class="cm-more-details">
-            <summary class="btn ghost sm" title="Weitere Aktionen">⋯</summary>
+            <summary class="btn ghost sm" title="${T("Weitere Aktionen", "More actions")}">⋯</summary>
             <div class="cm-more-pop">
-              <button type="button" class="btn ghost sm" id="btn-cm-quick-comment">+ Notiz${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
-              <button type="button" class="btn ghost sm" id="btn-cm-dive">Reinzoomen</button>
-              <button type="button" class="btn ghost sm" id="btn-cm-extract-feed">Rezept extrahieren</button>
-              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? "Curator aktiv" : "Curator folgen"}</button>` : ""}
-              ${c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-edit">Bearbeiten</button>` : ""}
-              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-dismiss">Ausblenden</button>` : ""}
+              <button type="button" class="btn ghost sm" id="btn-cm-quick-comment">${T("+ Notiz", "+ Note")}${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
+              <button type="button" class="btn ghost sm" id="btn-cm-dive">${T("Reinzoomen", "Zoom In")}</button>
+              <button type="button" class="btn ghost sm" id="btn-cm-extract-feed">${T("Rezept extrahieren", "Extract Recipe")}</button>
+              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? T("Curator aktiv", "Curator active") : T("Curator folgen", "Follow curator")}</button>` : ""}
+              ${c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-edit">${T("Bearbeiten", "Edit")}</button>` : ""}
+              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-dismiss">${T("Ausblenden", "Hide")}</button>` : ""}
             </div>
           </details>
-          <button type="button" class="btn ghost icon" id="btn-cm-close" title="${isUnfolded ? "Einklappen (Esc)" : "Schließen (Esc)"}">×</button>
+          <button type="button" class="btn ghost icon" id="btn-cm-close" title="${isUnfolded ? T("Einklappen (Esc)", "Collapse (Esc)") : T("Schließen (Esc)", "Close (Esc)")}">×</button>
         </div>
       </div>
       ${signalBarHtml}
@@ -13956,7 +14021,7 @@
         <div class="t-tags">${(c.tags || []).map((tg) => `<span class="t-tag">#${esc(tg)}</span>`).join("")}</div>
         <div class="cm-foot-acts">
           ${readerExtUrl ? `<a class="btn ghost sm" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>` : ""}
-          <button type="button" class="btn ghost sm" id="btn-cm-quick-comment-foot">+ Notiz${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
+          <button type="button" class="btn ghost sm" id="btn-cm-quick-comment-foot">${T("+ Notiz", "+ Note")}${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
         </div>
       </div>`;
   }
@@ -15199,7 +15264,10 @@
     const archSum = $("#src-archive-summary");
     if (archSum) {
       const archCount = (DATA.cards || []).filter((c) => c.isArchiveHarvest).length;
-      archSum.textContent = `${archCount} Werk${archCount === 1 ? "" : "e"} im Archiv-Regal · archive.org`;
+      archSum.textContent = T(
+        `${archCount} Werk${archCount === 1 ? "" : "e"} im Archiv-Regal · archive.org`,
+        `${archCount} ${archCount === 1 ? "work" : "works"} on archive shelf · archive.org`
+      );
     }
     const seedProf = computeSpaceSeedProfile(activeSpace());
     const builtQ = ENG.buildAdapterQueryFromSeed ? ENG.buildAdapterQueryFromSeed(seedProf, []) : { query: "" };
@@ -15208,16 +15276,25 @@
       const sigTxt = seedProf && ENG.formatSignalSummary ? ENG.formatSignalSummary(seedProf) : "";
       const negCnt = seedProf ? Object.keys(seedProf.negTerms || {}).length : 0;
       if (seedProf && seedProf.seedCount > 0) {
-        seedSumEl.textContent = `Seed (${seedProf.seedCount} Pins): ${builtQ.query || "—"}${sigTxt ? ` · ${sigTxt}` : ""}${negCnt ? ` · ${negCnt} Negativ-Signale` : ""}`;
+        seedSumEl.textContent = T(
+          `Seed (${seedProf.seedCount} Pins): ${builtQ.query || "—"}${sigTxt ? ` · ${sigTxt}` : ""}${negCnt ? ` · ${negCnt} Negativ-Signale` : ""}`,
+          `Seed (${seedProf.seedCount} pins): ${builtQ.query || "—"}${sigTxt ? ` · ${sigTxt}` : ""}${negCnt ? ` · ${negCnt} muted signals` : ""}`
+        );
       } else {
         seedSumEl.textContent = builtQ.query
-          ? `Space-Rezept: ${builtQ.query} · Pinne Karten (Bilder, Audio, Texte) zum multimodalen Schärfen.`
-          : "Pinne Karten (Bilder, Audio, Texte) oder gib Begriffe ein — alle Adapter liefern normale Feed-Karten.";
+          ? T(
+              `Space-Rezept: ${builtQ.query} · Pinne Karten (Bilder, Audio, Texte) zum multimodalen Schärfen.`,
+              `Space recipe: ${builtQ.query} · Pin cards (images, audio, text) to sharpen matches.`
+            )
+          : T(
+              "Pinne Karten (Bilder, Audio, Texte) oder gib Begriffe ein — alle Adapter liefern normale Feed-Karten.",
+              "Pin cards (images, audio, text) or enter keywords — all adapters deliver regular Feed cards."
+            );
       }
     }
     const qInp = $("#src-adapter-query");
     if (qInp && !qInp.value && document.activeElement !== qInp && builtQ.query) {
-      qInp.placeholder = `Auto aus Seed: „${builtQ.query}“`;
+      qInp.placeholder = T(`Auto aus Seed: „${builtQ.query}“`, `Auto from seed: "${builtQ.query}"`);
     }
     const chipsEl = $("#src-adapter-chips");
     if (chipsEl) {
@@ -15225,7 +15302,7 @@
       chipsEl.innerHTML = CORE_ADAPTER_DEFS.map((ad) => {
         const on = activeSet.has(ad.id);
         const hasKey = !ad.needsKey || !!(state.coreLoop.keys && state.coreLoop.keys[ad.keyName]);
-        return `<button type="button" class="src-ad-chip ${on ? "is-active" : ""} ${!hasKey ? "needs-key" : ""}" data-src-adapter="${esc(ad.id)}" title="${esc(ad.label)} (${esc(ad.kind)})${ad.needsKey ? (hasKey ? " · Key gesetzt" : " · optionaler API-Key nötig") : " · ohne Key"}">${esc(ad.label)} <span class="mono">${esc(ad.kind)}</span></button>`;
+        return `<button type="button" class="src-ad-chip ${on ? "is-active" : ""} ${!hasKey ? "needs-key" : ""}" data-src-adapter="${esc(ad.id)}" title="${esc(ad.label)} (${esc(ad.kind)})${ad.needsKey ? (hasKey ? T(" · Key gesetzt", " · Key set") : T(" · optionaler API-Key nötig", " · optional API key needed")) : T(" · ohne Key", " · no key needed")}">${esc(ad.label)} <span class="mono">${esc(ad.kind)}</span></button>`;
       }).join("");
     }
     const dgInp = $("#src-key-discogs");
@@ -15240,14 +15317,14 @@
     if (spSigLbl) {
       const cnt = (state.globalTagSignals || []).length;
       spSigLbl.textContent = state.shareSpatialTagsGlobal
-        ? `(aktiv · ${cnt} anonyme Signale)`
-        : "(Opt-in · nur öffentlich)";
+        ? T(`(aktiv · ${cnt} anonyme Signale)`, `(active · ${cnt} anonymous signals)`)
+        : T("(Opt-in · nur öffentlich)", "(Opt-in · public only)");
     }
 
     const listEl = $("#src-rss-list");
     if (!listEl) return;
     if (!state.rssSubs.length) {
-      listEl.innerHTML = `<div class="cd-empty" style="padding:10px;">Noch keine eigenen Feeds abonniert — füge oben eine URL ein oder importiere eine OPML-Datei.</div>`;
+      listEl.innerHTML = `<div class="cd-empty" style="padding:10px;">${T("Noch keine eigenen Feeds abonniert — füge oben eine URL ein oder importiere eine OPML-Datei.", "No feeds subscribed yet — paste a URL above or import an OPML file.")}</div>`;
       return;
     }
     const curSp = activeSpace();
@@ -16146,7 +16223,7 @@
         title: c.title || "Ohne Titel",
         sub: `${c.author || c.cluster || ""}${tagsTxt ? ` · ${tagsTxt}` : ""}`,
         color: c.color || "#368470",
-        badge: c.isRssItem ? "Live" : c.isWebDistilled ? "Web" : c.isArchiveHarvest ? "Archiv" : c.isUserLocal ? "Eigene" : "Karte",
+        badge: c.isRssItem ? "Live" : c.isWebDistilled ? "Web" : c.isArchiveHarvest ? T("Archiv", "Archive") : c.isUserLocal ? T("Eigene", "Mine") : T("Karte", "Card"),
         score,
       });
     }
@@ -16161,9 +16238,9 @@
     const items = buildQuickSearchItems(state.quickSearchQuery);
     state._qsItems = items;
     if (state.quickSearchIdx >= items.length) state.quickSearchIdx = Math.max(0, items.length - 1);
-    if (cntEl) cntEl.textContent = `${items.length} Treffer`;
+    if (cntEl) cntEl.textContent = `${items.length} ${T("Treffer", "matches")}`;
     if (!items.length) {
-      listEl.innerHTML = `<div class="cd-empty" style="padding:18px;text-align:center;">Keine passenden Karten oder Räume gefunden.</div>`;
+      listEl.innerHTML = `<div class="cd-empty" style="padding:18px;text-align:center;">${T("Keine passenden Karten oder Räume gefunden.", "No matching cards or spaces found.")}</div>`;
       return;
     }
     listEl.innerHTML = items
@@ -16937,7 +17014,7 @@
     let outerRailsHtml = "";
     let stylePopHtml = "";
     if (isEditing && activeLeaf) {
-      const kinds = [["heading", "Titel"], ["text", "Text"], ["image", "Bild"], ["quote", "Zitat"], ["link", "Link"], ["audio", "Audio"]];
+      const kinds = [["heading", T("Titel", "Title")], ["text", "Text"], ["image", T("Bild", "Image")], ["quote", T("Zitat", "Quote")], ["link", "Link"], ["audio", "Audio"]];
       const kindBtns = kinds
         .map(([k, lbl]) => `<button type="button" class="ip-mb-btn ${activeLeaf.kind === k ? "is-on" : ""}" data-ip-kind="${k}" data-ip-card="${esc(t.baseId)}">${lbl}</button>`)
         .join("");
@@ -16974,89 +17051,89 @@
         if (dl) dl.innerHTML = allKnownChannels().map((ch) => `<option value="${esc(ch)}"></option>`).join("");
         stylePopHtml = `
           <div class="ip-style-pop">
-            <div class="ip-sp-section-lbl mono">ZELLE</div>
+            <div class="ip-sp-section-lbl mono">${T("ZELLE", "PANE")}</div>
             <div class="ip-sp-row">
               ${
                 !isMediaPane
-                  ? `<span class="ip-sp-lbl">Größe</span>
+                  ? `<span class="ip-sp-lbl">${T("Größe", "Size")}</span>
                      <div class="ip-mb-group">
-                       <button type="button" class="ip-mb-btn" data-ip-scale="-1" data-ip-card="${esc(t.baseId)}" title="Eine harmonische Stufe kleiner">A−</button>
-                       <button type="button" class="ip-mb-btn mono ${activeStep !== 0 ? "is-on" : ""}" data-ip-scale="0" data-ip-card="${esc(t.baseId)}" title="Auf Standardgröße zurücksetzen">${stepLbl}</button>
-                       <button type="button" class="ip-mb-btn" data-ip-scale="1" data-ip-card="${esc(t.baseId)}" title="Eine harmonische Stufe größer">A+</button>
+                       <button type="button" class="ip-mb-btn" data-ip-scale="-1" data-ip-card="${esc(t.baseId)}" title="${T("Eine harmonische Stufe kleiner", "One step smaller")}">A−</button>
+                       <button type="button" class="ip-mb-btn mono ${activeStep !== 0 ? "is-on" : ""}" data-ip-scale="0" data-ip-card="${esc(t.baseId)}" title="${T("Auf Standardgröße zurücksetzen", "Reset to default size")}">${stepLbl}</button>
+                       <button type="button" class="ip-mb-btn" data-ip-scale="1" data-ip-card="${esc(t.baseId)}" title="${T("Eine harmonische Stufe größer", "One step larger")}">A+</button>
                      </div>`
                   : activeLeaf.kind === "image"
-                  ? `<span class="ip-sp-lbl">Bild</span>
-                     <button type="button" class="ip-mb-btn" data-ip-fit="${esc(t.baseId)}">${activeLeaf.fit === "contain" ? "Ganz" : "Füllen"}</button>`
-                  : `<span class="ip-sp-lbl">Zelle</span>`
+                  ? `<span class="ip-sp-lbl">${T("Bild", "Image")}</span>
+                     <button type="button" class="ip-mb-btn" data-ip-fit="${esc(t.baseId)}">${activeLeaf.fit === "contain" ? T("Ganz", "Fit") : T("Füllen", "Fill")}</button>`
+                  : `<span class="ip-sp-lbl">${T("Zelle", "Pane")}</span>`
               }
               <span class="ip-mb-sep"></span>
               <div class="ip-mb-group">
-                <button type="button" class="ip-mb-btn ${activeLeaf.align === "left" ? "is-on" : ""}" data-ip-align="left" data-ip-card="${esc(t.baseId)}" title="Links">⇤</button>
-                <button type="button" class="ip-mb-btn ${activeLeaf.align === "center" ? "is-on" : ""}" data-ip-align="center" data-ip-card="${esc(t.baseId)}" title="Mitte">⇔</button>
-                <button type="button" class="ip-mb-btn ${activeLeaf.align === "right" ? "is-on" : ""}" data-ip-align="right" data-ip-card="${esc(t.baseId)}" title="Rechts">⇥</button>
-                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "top" ? "is-on" : ""}" data-ip-valign="top" data-ip-card="${esc(t.baseId)}" title="Oben">⤒</button>
-                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "center" ? "is-on" : ""}" data-ip-valign="center" data-ip-card="${esc(t.baseId)}" title="Mitte">⇕</button>
-                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "bottom" ? "is-on" : ""}" data-ip-valign="bottom" data-ip-card="${esc(t.baseId)}" title="Unten">⤓</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.align === "left" ? "is-on" : ""}" data-ip-align="left" data-ip-card="${esc(t.baseId)}" title="${T("Links", "Left")}">⇤</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.align === "center" ? "is-on" : ""}" data-ip-align="center" data-ip-card="${esc(t.baseId)}" title="${T("Mitte", "Center")}">⇔</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.align === "right" ? "is-on" : ""}" data-ip-align="right" data-ip-card="${esc(t.baseId)}" title="${T("Rechts", "Right")}">⇥</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "top" ? "is-on" : ""}" data-ip-valign="top" data-ip-card="${esc(t.baseId)}" title="${T("Oben", "Top")}">⤒</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "center" ? "is-on" : ""}" data-ip-valign="center" data-ip-card="${esc(t.baseId)}" title="${T("Mitte", "Middle")}">⇕</button>
+                <button type="button" class="ip-mb-btn ${activeLeaf.valign === "bottom" ? "is-on" : ""}" data-ip-valign="bottom" data-ip-card="${esc(t.baseId)}" title="${T("Unten", "Bottom")}">⤓</button>
               </div>
             </div>
             <div class="ip-sp-row">
-              <span class="ip-sp-lbl">Ton</span>
+              <span class="ip-sp-lbl">${T("Ton", "Tone")}</span>
               <div class="ip-mb-group" style="gap:4px;">${tints}</div>
-              <button type="button" class="ip-mb-btn ${activeLeaf.kind === "caption" ? "is-on" : ""}" style="margin-left:auto;" data-ip-kind="caption" data-ip-card="${esc(t.baseId)}" title="Als leise Bild-/Text-Unterschrift setzen">Cap</button>
+              <button type="button" class="ip-mb-btn ${activeLeaf.kind === "caption" ? "is-on" : ""}" style="margin-left:auto;" data-ip-kind="caption" data-ip-card="${esc(t.baseId)}" title="${T("Als leise Bild-/Text-Unterschrift setzen", "Set as quiet caption")}">Cap</button>
             </div>
-            <div class="ip-sp-section-lbl mono is-card-sec">KARTE · AUCH AUF RÜCKSEITE ↻</div>
+            <div class="ip-sp-section-lbl mono is-card-sec">${T("KARTE · AUCH AUF RÜCKSEITE ↻", "CARD · ALSO ON BACK ↻")}</div>
             <div class="ip-sp-row">
-              <span class="ip-sp-lbl">Schrift</span>
+              <span class="ip-sp-lbl">${T("Schrift", "Type")}</span>
               <div class="ip-mb-group">
-                <button type="button" class="ip-mb-btn ${fontKey === "modern" ? "is-on" : ""}" data-ip-font="modern" data-ip-card="${esc(t.baseId)}">Grotesk</button>
+                <button type="button" class="ip-mb-btn ${fontKey === "modern" ? "is-on" : ""}" data-ip-font="modern" data-ip-card="${esc(t.baseId)}">${T("Grotesk", "Sans")}</button>
                 <button type="button" class="ip-mb-btn ${fontKey === "editorial" ? "is-on" : ""}" data-ip-font="editorial" data-ip-card="${esc(t.baseId)}">Serif</button>
                 <button type="button" class="ip-mb-btn ${fontKey === "mono" ? "is-on" : ""}" data-ip-font="mono" data-ip-card="${esc(t.baseId)}">Mono</button>
               </div>
               <span class="ip-mb-sep"></span>
-              <span class="ip-sp-lbl">Satz</span>
+              <span class="ip-sp-lbl">${T("Satz", "Scale")}</span>
               <div class="ip-mb-group">
-                <button type="button" class="ip-mb-btn ${typoKey === "quiet" ? "is-on" : ""}" data-ip-typo="quiet" data-ip-card="${esc(t.baseId)}" title="Leiser, luftiger editorialer Satz">Leise</button>
-                <button type="button" class="ip-mb-btn ${typoKey === "standard" ? "is-on" : ""}" data-ip-typo="standard" data-ip-card="${esc(t.baseId)}" title="Ausgewogenes Schweizer Raster">Normal</button>
-                <button type="button" class="ip-mb-btn ${typoKey === "poster" ? "is-on" : ""}" data-ip-typo="poster" data-ip-card="${esc(t.baseId)}" title="Kontraststarker Plakatsatz">Plakat</button>
+                <button type="button" class="ip-mb-btn ${typoKey === "quiet" ? "is-on" : ""}" data-ip-typo="quiet" data-ip-card="${esc(t.baseId)}" title="${T("Leiser, luftiger editorialer Satz", "Quiet editorial typesetting")}">${T("Leise", "Quiet")}</button>
+                <button type="button" class="ip-mb-btn ${typoKey === "standard" ? "is-on" : ""}" data-ip-typo="standard" data-ip-card="${esc(t.baseId)}" title="${T("Ausgewogenes Schweizer Raster", "Balanced Swiss grid")}">Normal</button>
+                <button type="button" class="ip-mb-btn ${typoKey === "poster" ? "is-on" : ""}" data-ip-typo="poster" data-ip-card="${esc(t.baseId)}" title="${T("Kontraststarker Plakatsatz", "High-contrast poster type")}">${T("Plakat", "Poster")}</button>
               </div>
             </div>
             <div class="ip-sp-row">
-              <span class="ip-sp-lbl">Fuge</span>
+              <span class="ip-sp-lbl">${T("Fuge", "Gap")}</span>
               <div class="ip-mb-group">
                 ${[0, 6, 12].map((g) => `<button type="button" class="ip-mb-btn ${gapPx === g ? "is-on" : ""}" data-ip-gap="${g}" data-ip-card="${esc(t.baseId)}">${g}</button>`).join("")}
               </div>
               <span class="ip-mb-sep"></span>
-              <span class="ip-sp-lbl">Linien</span>
+              <span class="ip-sp-lbl">${T("Linien", "Rules")}</span>
               <div class="ip-mb-group">
-                <button type="button" class="ip-mb-btn ${rulesKey === "none" ? "is-on" : ""}" data-ip-rules="none" data-ip-card="${esc(t.baseId)}" title="Keine Rahmen — reines unsichtbares Raster">Keine</button>
-                <button type="button" class="ip-mb-btn ${rulesKey === "fine" ? "is-on" : ""}" data-ip-rules="fine" data-ip-card="${esc(t.baseId)}" title="Feine Haarlinien">Fein</button>
-                <button type="button" class="ip-mb-btn ${rulesKey === "strong" ? "is-on" : ""}" data-ip-rules="strong" data-ip-card="${esc(t.baseId)}" title="Klare Architektur-Linien">Stark</button>
+                <button type="button" class="ip-mb-btn ${rulesKey === "none" ? "is-on" : ""}" data-ip-rules="none" data-ip-card="${esc(t.baseId)}" title="${T("Keine Rahmen — reines unsichtbares Raster", "No rules — pure invisible grid")}">${T("Keine", "None")}</button>
+                <button type="button" class="ip-mb-btn ${rulesKey === "fine" ? "is-on" : ""}" data-ip-rules="fine" data-ip-card="${esc(t.baseId)}" title="${T("Feine Haarlinien", "Fine hairlines")}">${T("Fein", "Fine")}</button>
+                <button type="button" class="ip-mb-btn ${rulesKey === "strong" ? "is-on" : ""}" data-ip-rules="strong" data-ip-card="${esc(t.baseId)}" title="${T("Klare Architektur-Linien", "Crisp architectural lines")}">${T("Stark", "Strong")}</button>
               </div>
             </div>
             ${
               sx === 1 && sy === 1
                 ? `<div class="ip-sp-row">
-                     <span class="ip-sp-lbl">Format</span>
+                     <span class="ip-sp-lbl">${T("Format", "Ratio")}</span>
                      <div class="ip-mb-group">
-                       ${["1:1", "4:3", "16:9", "3:4", "9:16"].map((ar) => `<button type="button" class="ip-mb-btn mono ${cardAr === ar ? "is-on" : ""}" data-ip-ar="${ar}" data-ip-card="${esc(t.baseId)}" title="Seitenverhältnis dieser Kachel (${ar})">${ar}</button>`).join("")}
+                       ${["1:1", "4:3", "16:9", "3:4", "9:16"].map((ar) => `<button type="button" class="ip-mb-btn mono ${cardAr === ar ? "is-on" : ""}" data-ip-ar="${ar}" data-ip-card="${esc(t.baseId)}" title="${T(`Seitenverhältnis dieser Kachel (${ar})`, `Card aspect ratio (${ar})`)}">${ar}</button>`).join("")}
                      </div>
                    </div>`
                 : ""
             }
             <div class="ip-sp-row">
-              <span class="ip-sp-lbl">Kreis</span>
+              <span class="ip-sp-lbl">${T("Kreis", "Scope")}</span>
               <div class="ip-mb-group">
-                <button type="button" class="ip-mb-btn ${cardVis === "local" ? "is-on" : ""}" data-ip-vis="local" data-ip-card="${esc(t.baseId)}" title="Nur lokal für dich">Privat</button>
-                <button type="button" class="ip-mb-btn ${cardVis === "e2ee" ? "is-on" : ""}" data-ip-vis="e2ee" data-ip-card="${esc(t.baseId)}" title="Standard für Freunde (E2EE, optional Kanal/Rolle)">Freunde</button>
-                <button type="button" class="ip-mb-btn ${cardVis === "anon" ? "is-on" : ""}" data-ip-vis="anon" data-ip-card="${esc(t.baseId)}" title="Standard öffentlich: anonym ohne persönlichen Namen">Anonym</button>
-                <button type="button" class="ip-mb-btn ${cardVis === "public" ? "is-on" : ""}" data-ip-vis="public" data-ip-card="${esc(t.baseId)}" title="Öffentlich mit Name / Rolle">Öffentlich</button>
+                <button type="button" class="ip-mb-btn ${cardVis === "local" ? "is-on" : ""}" data-ip-vis="local" data-ip-card="${esc(t.baseId)}" title="${T("Nur lokal für dich", "Local to you only")}">${T("Privat", "Private")}</button>
+                <button type="button" class="ip-mb-btn ${cardVis === "e2ee" ? "is-on" : ""}" data-ip-vis="e2ee" data-ip-card="${esc(t.baseId)}" title="${T("Standard für Freunde (E2EE, optional Kanal/Rolle)", "Friends default (E2EE, optional channel/role)")}">${T("Freunde", "Friends")}</button>
+                <button type="button" class="ip-mb-btn ${cardVis === "anon" ? "is-on" : ""}" data-ip-vis="anon" data-ip-card="${esc(t.baseId)}" title="${T("Standard öffentlich: anonym ohne persönlichen Namen", "Public anonymous without personal name")}">${T("Anonym", "Anon")}</button>
+                <button type="button" class="ip-mb-btn ${cardVis === "public" ? "is-on" : ""}" data-ip-vis="public" data-ip-card="${esc(t.baseId)}" title="${T("Öffentlich mit Name / Rolle", "Public with name / role")}">${T("Öffentlich", "Public")}</button>
               </div>
               ${
                 cardVis !== "local"
-                  ? `<input type="text" class="ip-chan-inp" data-ip-channel="${esc(t.baseId)}" list="ip-channel-list" value="${esc(cardChan)}" placeholder="${cardVis === "e2ee" ? "Alle Freunde" : "Kanal / Rolle…"}" aria-label="Kanal oder Rolle" />`
+                  ? `<input type="text" class="ip-chan-inp" data-ip-channel="${esc(t.baseId)}" list="ip-channel-list" value="${esc(cardChan)}" placeholder="${cardVis === "e2ee" ? T("Alle Freunde", "All friends") : T("Kanal / Rolle…", "Channel / role…")}" aria-label="${T("Kanal oder Rolle", "Channel or role")}" />`
                   : ""
               }
-              <button type="button" class="ip-mb-btn is-del" style="margin-left:auto;" data-ip-del-card="${esc(t.baseId)}" title="Ganze Kachel vom Tisch entfernen">Löschen</button>
+              <button type="button" class="ip-mb-btn is-del" style="margin-left:auto;" data-ip-del-card="${esc(t.baseId)}" title="${T("Ganze Kachel vom Tisch entfernen", "Delete entire card from desk")}">${T("Löschen", "Delete")}</button>
             </div>
           </div>`;
       }
@@ -19718,6 +19795,9 @@
         renderShelfPopover();
         if (state.sourcesDrawerOpen) renderSourcesDrawer();
         if (state.spacesDrawerOpen) renderSpacesOverview();
+        if (state.drawerOpen) renderRecipeDrawer();
+        if (state.traceDrawerOpen) renderTraceDrawer();
+        if (state.quickSearchOpen) renderQuickSearch();
         renderGrid();
         toast(T("Sprache: Deutsch", "Language: English"));
       });
