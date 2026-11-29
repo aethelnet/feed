@@ -2193,7 +2193,17 @@
       renderGrid();
       if (state.sourcesDrawerOpen) renderSourcesDrawer();
       if (added > 0) {
-        toast(`${added} neue Karten gegraben (${okReps.join(" · ")})`);
+        if (state.floorZ !== 0) {
+          state.floorZ = 0;
+          state.diveStack = [];
+        }
+        state.target.x = 0;
+        state.target.y = 0;
+        state.vel.x = 0;
+        state.vel.y = 0;
+        setSourcesDrawerOpen(false);
+        renderGrid();
+        toast(T(`${added} neue Karten auf deinen Tisch geholt (${okReps.join(" · ")})`, `${added} new cards added to your desk (${okReps.join(" · ")})`));
       } else if (errReps.length) {
         toast(`Keine neuen Treffer — ${errReps[0]}`);
       } else {
@@ -2757,8 +2767,12 @@
     const distCeiling = Math.round(26 + radPct * 0.74);
     if (!isCollectionOnly && radPct < 100) {
       poolCards = rawCandidates.filter((c) => {
-        if (c._dist === 0) return true; // Your own anchor cards always stay anchored
+        if (c._dist === 0) return true; // Your own anchor cards & starter cards always stay anchored
         if (pinnedIds.has(c.id)) return true;
+        if (c._isCuratedInSpace) return true;
+        if (c.isLiveAdapter && c.dugForSpaceId === sp.id) return true;
+        if (radPct >= 50 && (c.isWebDistilled || c.isWebLinkStub)) return true;
+        if (radPct >= 50 && c.isRssItem && findSubForRssCard(c)) return true;
         return c._dist <= distCeiling;
       });
     }

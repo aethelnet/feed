@@ -84,7 +84,8 @@
     "#btn-src-rss-refresh-all": "Refresh all ↻",
     "#btn-src-rss-add": "Subscribe",
     "#btn-src-distill": "Fetch",
-    "#src-adapters-details > summary": "Dig · Adapters & Internet Archive",
+    "#src-adapters-details > summary": "Search & Fetch · Music, Audio & Catalogs",
+    "#btn-src-adapter-dig": "Search",
     "#btn-src-adapter-dig": "Dig",
     "#btn-src-open-archive": "Harvest",
     "#src-backup-details > summary": "Import, Backup & Options",
@@ -196,11 +197,12 @@
     const qsFootSpan = document.querySelector(".qs-foot span:first-child");
     if (qsFootSpan) qsFootSpan.textContent = en ? "↑↓ select · Enter jump" : "↑↓ wählen · Enter springen";
 
-    // Sources sub-headings & toggles
+    // Sources sub-headings & toggles (matches v66b top-down order: Catalogs -> Archive -> RSS -> Web Link)
     const srcHeads = document.querySelectorAll("#sources-drawer .rd-section .rd-lbl");
-    if (srcHeads[0]) srcHeads[0].textContent = en ? "RSS / Atom Feeds" : "RSS / Atom-Feeds";
-    if (srcHeads[1]) srcHeads[1].textContent = en ? "Distill Web Link" : "Web-Link entschlacken";
-    if (srcHeads[2]) srcHeads[2].textContent = en ? "Source Adapters" : "Quellen-Adapter";
+    if (srcHeads[0]) srcHeads[0].textContent = en ? "Catalogs & Audio" : "Kataloge & Audio";
+    if (srcHeads[1]) srcHeads[1].textContent = en ? "Internet Archive" : "Internet Archive";
+    if (srcHeads[2]) srcHeads[2].textContent = en ? "RSS / Atom / YouTube" : "RSS / Atom / YouTube abonnieren";
+    if (srcHeads[3]) srcHeads[3].textContent = en ? "Fetch Web / Bandcamp Link" : "Einzelnen Web- / Bandcamp-Link holen";
     const hideDemoSpan = document.querySelector("#toggle-hide-demos + span");
     if (hideDemoSpan) hideDemoSpan.innerHTML = en ? 'Hide starter cards <span class="muted sm">(your sources only)</span>' : 'Demo-Karten ausblenden <span class="muted sm">(nur eigene Quellen)</span>';
     const shareTagSpan = document.querySelector("#toggle-share-spatial-tags + span");

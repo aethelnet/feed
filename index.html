@@ -280,52 +280,18 @@
       </div>
     </div>
 
-    <div class="rd-section">
-      <div class="rd-row-between" style="margin-bottom:6px;gap:6px;">
-        <span class="rd-lbl">RSS / Atom-Feeds</span>
-        <button type="button" class="btn ghost sm" id="btn-src-rss-refresh-all" title="Alle aktiven Feeds neu laden">Alle laden ↻</button>
-      </div>
-      <div class="rmp-collab-row" style="margin-bottom:8px;">
-        <input type="url" id="src-rss-url" placeholder="Blog-, RSS-, Atom- oder YouTube-URL…" />
-        <button type="button" class="btn primary sm" id="btn-src-rss-add">Abonnieren</button>
-      </div>
-      <div class="src-starter-row" id="src-starter-feeds" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.dw.com/xml/rss-en-top" title="DW News — public international news in English">+ DW News</button>
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.tagesschau.de/infoservices/alle-meldungen-100~rss2.xml" title="Tagesschau — offener Nachrichten-RSS (DE)">+ Tagesschau</button>
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.dazeddigital.com/rss" data-src-quick-space="fashion-editorial" title="Dazed — Fashion &amp; Visual Culture (→ Fashion · 032c)">+ Dazed</button>
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.anothermag.com/rss" data-src-quick-space="fashion-editorial" title="AnOther Magazine — High Fashion &amp; Photography (→ Fashion · 032c)">+ AnOther</button>
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w" data-src-quick-space="anime-cyber" title="Anime News Network — Manga &amp; Anime (→ Anime · 90s Cyber)">+ Anime News</button>
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.soompi.com/feed" data-src-quick-space="kpop-live" title="Soompi — K-Pop Live (→ K-Pop Live · 0% Drama)">+ Soompi</button>
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://lobste.rs/rss" title="Lobste.rs — calm computing &amp; tech links">+ Lobste.rs</button>
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://hnrss.org/best?count=10" title="Hacker News Best — curated top links">+ HN Best</button>
-        <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.arxiv.org/rss/cs.SD" title="arXiv Sound &amp; Audio-DSP papers">+ arXiv Audio</button>
-      </div>
-      <div id="src-rss-list" class="cd-snippets"></div>
-    </div>
-
-    <div class="rd-section">
-      <div class="rd-row-between" style="margin-bottom:6px;">
-        <span class="rd-lbl">Web-Link entschlacken</span>
-      </div>
-      <div class="rmp-collab-row">
-        <input type="url" id="src-web-url" placeholder="https://blog.example/artikel…" />
-        <button type="button" class="btn sm" id="btn-src-distill">Laden</button>
-      </div>
-      <div id="src-discovered-rss" class="hidden" style="margin-top:6px;"></div>
-    </div>
-
-    <details class="rd-advanced-details" id="src-adapters-details">
-      <summary class="rd-advanced-sum">Graben · Adapter &amp; Internet Archive</summary>
+    <details class="rd-advanced-details" id="src-adapters-details" open>
+      <summary class="rd-advanced-sum">Suchen &amp; Holen · Musik, Audio &amp; Kataloge</summary>
       <div class="rd-section">
         <div class="rd-row-between" style="margin-bottom:6px;gap:8px;">
-          <span class="rd-lbl">Quellen-Adapter</span>
-          <span class="mono sm muted" id="src-adapter-mode-lbl">Seed → Karten</span>
+          <span class="rd-lbl">Kataloge &amp; Audio</span>
+          <span class="mono sm muted" id="src-adapter-mode-lbl">Direkt auf den Tisch</span>
         </div>
-        <div class="mono sm muted" id="src-seed-summary" style="margin-bottom:7px;line-height:1.45;">Pinne Karten oder gib Begriffe ein — Adapter liefern normale Feed-Karten.</div>
+        <div class="mono sm muted" id="src-seed-summary" style="margin-bottom:7px;line-height:1.45;">Gib Begriffe, Artists oder Genres ein — Ergebnisse landen direkt als Karten auf deinem Tisch.</div>
         <div id="src-adapter-chips" class="src-adapter-chips"></div>
         <div class="rmp-collab-row" style="margin-top:8px;">
-          <input type="text" id="src-adapter-query" placeholder="Suchbegriffe (leer = aus Pins &amp; Tags)…" autocomplete="off" />
-          <button type="button" class="btn primary sm" id="btn-src-adapter-dig">Graben</button>
+          <input type="text" id="src-adapter-query" placeholder="z. B. dub techno, ambient, aphex twin…" autocomplete="off" />
+          <button type="button" class="btn primary sm" id="btn-src-adapter-dig">Suchen</button>
         </div>
         <details style="margin-top:8px;">
           <summary class="mono sm muted" style="cursor:pointer;">API-Keys (Discogs, Freesound · lokal)</summary>
@@ -352,6 +318,43 @@
         </div>
       </div>
     </details>
+
+    <div class="rd-section">
+      <div class="rd-row-between" style="margin-bottom:6px;gap:6px;">
+        <span class="rd-lbl">RSS / Atom / YouTube abonnieren</span>
+        <button type="button" class="btn ghost sm" id="btn-src-rss-refresh-all" title="Alle aktiven Feeds neu laden">Alle laden ↻</button>
+      </div>
+      <div class="rmp-collab-row" style="margin-bottom:8px;">
+        <input type="url" id="src-rss-url" placeholder="Blog-, RSS-, Atom- oder YouTube-URL…" />
+        <button type="button" class="btn primary sm" id="btn-src-rss-add">Abonnieren</button>
+      </div>
+      <details style="margin-bottom:8px;">
+        <summary class="mono sm muted" style="cursor:pointer;">Beispiele · offene Feeds</summary>
+        <div class="src-starter-row" id="src-starter-feeds" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.dw.com/xml/rss-en-top" title="DW News — public international news in English">+ DW News</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.tagesschau.de/infoservices/alle-meldungen-100~rss2.xml" title="Tagesschau — offener Nachrichten-RSS (DE)">+ Tagesschau</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.dazeddigital.com/rss" data-src-quick-space="fashion-editorial" title="Dazed — Fashion &amp; Visual Culture (→ Fashion · 032c)">+ Dazed</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.anothermag.com/rss" data-src-quick-space="fashion-editorial" title="AnOther Magazine — High Fashion &amp; Photography (→ Fashion · 032c)">+ AnOther</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w" data-src-quick-space="anime-cyber" title="Anime News Network — Manga &amp; Anime (→ Anime · 90s Cyber)">+ Anime News</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.soompi.com/feed" data-src-quick-space="kpop-live" title="Soompi — K-Pop Live (→ K-Pop Live · 0% Drama)">+ Soompi</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://lobste.rs/rss" title="Lobste.rs — calm computing &amp; tech links">+ Lobste.rs</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://hnrss.org/best?count=10" title="Hacker News Best — curated top links">+ HN Best</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.arxiv.org/rss/cs.SD" title="arXiv Sound &amp; Audio-DSP papers">+ arXiv Audio</button>
+        </div>
+      </details>
+      <div id="src-rss-list" class="cd-snippets"></div>
+    </div>
+
+    <div class="rd-section">
+      <div class="rd-row-between" style="margin-bottom:6px;">
+        <span class="rd-lbl">Einzelnen Web- / Bandcamp-Link holen</span>
+      </div>
+      <div class="rmp-collab-row">
+        <input type="url" id="src-web-url" placeholder="https://artist.bandcamp.com/album/… oder Artikel" />
+        <button type="button" class="btn sm" id="btn-src-distill">Laden</button>
+      </div>
+      <div id="src-discovered-rss" class="hidden" style="margin-top:6px;"></div>
+    </div>
 
     <details class="rd-advanced-details" id="src-backup-details">
       <summary class="rd-advanced-sum">Import, Backup &amp; Optionen</summary>
