@@ -590,9 +590,11 @@
     }
 
     const canonTarget = canonicalizeTargetUrl(targetUrl);
-    const cleanHtml = bodyHtml ? sanitizeSocialHtml(bodyHtml) : "";
+    const stripLocalMediaUrls = (s) =>
+      String(s || "").replace(/\/api\/local-media\/stream\?id=[a-f0-9]+/gi, "#local-media-omitted");
+    const cleanHtml = bodyHtml ? stripLocalMediaUrls(sanitizeSocialHtml(bodyHtml)) : "";
     const cleanHtmlText = cleanHtml ? stripMediaFromSocialHtml(cleanHtml) : "";
-    const cleanText = String(bodyText || "").trim().slice(0, 8000);
+    const cleanText = stripLocalMediaUrls(String(bodyText || "").trim().slice(0, 8000));
     const cleanTitle = String(title || "").trim().slice(0, 180);
     const createdAt = Math.floor(Date.now() / 1000);
     const nameVis = signer.burner ? "all" : normalizeVis(nameVisibility || prefs.defaultNameVis);

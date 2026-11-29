@@ -293,16 +293,24 @@
       <div id="src-discovered-rss" class="hidden" style="margin-top:6px;"></div>
 
       <div class="src-mod-presets" id="src-mod-presets" role="group" aria-label="Medien-Kategorien">
-        <button type="button" class="src-mod-btn" data-src-mod-preset="audio" title="Freie Audio- &amp; Musik-Quellen (Deezer, Archive Audio, Bandcamp, Nina)">Musik</button>
-        <button type="button" class="src-mod-btn" data-src-mod-preset="visual" title="Freie Foto- &amp; Kunst-Quellen (Are.na, Wikimedia, Art Institute, Openverse)">Foto</button>
+        <button type="button" class="src-mod-btn" data-src-mod-preset="audio" title="Volle Audio- &amp; Musik-Quellen (Audius, Bandcamp, Nina, Archive Audio, Live Radio, Mixcloud, Lokal)">Musik</button>
+        <button type="button" class="src-mod-btn" data-src-mod-preset="visual" title="Freie Foto-, Kunst- &amp; Public-Domain-Quellen (Are.na, Wikimedia, Art Institute, Cleveland CC0, NASA, Openverse)">Foto</button>
         <button type="button" class="src-mod-btn" data-src-mod-preset="video" title="Freie Film- &amp; Video-Quellen (Archive Film, PeerTube, Dailymotion)">Video</button>
         <button type="button" class="src-mod-btn" data-src-mod-preset="read" title="Freie Bücher &amp; Paper (OpenLibrary, arXiv)">Lesen</button>
       </div>
 
       <details class="src-sub-details" id="src-adapters-details">
-        <summary class="mono sm muted" id="src-adapters-summary" style="cursor:pointer;">Einzelne Quellen (17) &amp; API-Keys</summary>
+        <summary class="mono sm muted" id="src-adapters-summary" style="cursor:pointer;">Einzelne Quellen (22) &amp; Lokale Mediathek</summary>
         <div style="margin-top:8px;">
           <div id="src-adapter-chips" class="src-adapter-chips"></div>
+          <div class="src-local-media-box" id="src-local-media-box">
+            <div class="mono sm muted" id="src-local-media-lbl">Lokale Mediathek (FLAC / MP3 / WAV / MP4 · rein lokal)</div>
+            <div class="src-local-media-row">
+              <input type="text" id="src-local-media-dir" class="src-omni-inp" placeholder="~/Music oder lokaler Ordnerpfad…" autocomplete="off" />
+              <button type="button" class="btn sm" id="btn-src-local-media-save">Verknüpfen</button>
+            </div>
+            <div class="mono sm muted" id="src-local-media-status">Kein lokaler Ordner verknüpft · Dateien verlassen deinen Rechner nie</div>
+          </div>
           <details style="margin-top:8px;">
             <summary class="mono sm muted" style="cursor:pointer;">API-Keys (Discogs, YouTube, Freesound · lokal)</summary>
             <div class="src-keys-grid">
@@ -342,6 +350,8 @@
           <button type="button" class="sp-mini-btn" data-src-quick-sub="https://lobste.rs/rss" title="Lobste.rs — calm computing &amp; tech links">+ Lobste.rs</button>
           <button type="button" class="sp-mini-btn" data-src-quick-sub="https://hnrss.org/best?count=10" title="Hacker News Best — curated top links">+ HN Best</button>
           <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.arxiv.org/rss/cs.SD" title="arXiv Sound &amp; Audio-DSP papers">+ arXiv Audio</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://publicdomainreview.org/rss.xml" title="The Public Domain Review — zeitlose Kunst-, Literatur- &amp; Archiv-Essays">+ Public Domain Review</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://standardebooks.org/feeds/atom/new-releases" title="Standard Ebooks — gemeinfreie Weltliteratur (Public Domain)">+ Standard Ebooks</button>
         </div>
       </details>
     </div>

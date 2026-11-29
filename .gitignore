@@ -4,3 +4,4 @@ __pycache__/
 .venv/
 *.tmp
 .feed_social.sqlite3*
+.feed_local_media.json

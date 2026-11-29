@@ -178,19 +178,21 @@ class TestFeedServer(unittest.TestCase):
                 validate_public_http_url(bad)
 
     def test_adapters_dispatch_format_agnostic_cards_and_key_guards(self):
-        self.assertGreaterEqual(len(ADAPTER_CATALOG), 7)
+        self.assertGreaterEqual(len(ADAPTER_CATALOG), 20)
+        self.assertNotIn("deezer", [a["id"] for a in ADAPTER_CATALOG])
         with self.assertRaises(ValueError):
-            query_source_adapters(["deezer"], "")
+            query_source_adapters(["audius"], "")
 
-        fake_deezer = json.dumps({
+        fake_audius = json.dumps({
             "data": [{
-                "id": 991,
+                "id": "track991",
                 "title": "Rainy Dub Session",
                 "duration": 214,
-                "preview": "https://cdns-preview.dzcdn.net/stream/rainy.mp3",
-                "link": "https://www.deezer.com/track/991",
-                "artist": {"name": "Basic Channel"},
-                "album": {"title": "BCD", "cover_big": "https://e-cdns-images.dzcdn.net/images/cover/abc/500x500.jpg"},
+                "is_streamable": True,
+                "genre": "Electronic",
+                "permalink": "/basicchannel/rainy-dub-session",
+                "user": {"name": "Basic Channel", "handle": "basicchannel"},
+                "artwork": {"480x480": "https://cdn.example.org/images/cover/abc/480x480.jpg"},
             }]
         }).encode("utf-8")
         fake_ol = json.dumps({
@@ -205,21 +207,21 @@ class TestFeedServer(unittest.TestCase):
         }).encode("utf-8")
 
         def fake_fetch(url, **kwargs):
-            if "api.deezer.com" in url:
-                return fake_deezer, "application/json", url
+            if "api.audius.co" in url:
+                return fake_audius, "application/json", url
             if "openlibrary.org" in url:
                 return fake_ol, "application/json", url
             raise AssertionError(f"Unexpected URL: {url}")
 
         with patch("feed_server.fetch_url_bytes", side_effect=fake_fetch):
-            res = query_source_adapters(["deezer", "openlibrary", "discogs"], "dub ambient", limit_per_adapter=4)
+            res = query_source_adapters(["audius", "openlibrary", "discogs"], "dub ambient", limit_per_adapter=4)
 
         self.assertEqual(res["query"], "dub ambient")
         self.assertEqual(len(res["cards"]), 2)
-        dz = next(c for c in res["cards"] if c["adapterId"] == "deezer")
+        au = next(c for c in res["cards"] if c["adapterId"] == "audius")
         ol = next(c for c in res["cards"] if c["adapterId"] == "openlibrary")
-        self.assertTrue(any(b["type"] == "audio" and "/api/proxy/audio?url=" in b["audioUrl"] for b in dz["blocks"]))
-        self.assertTrue(any(b["type"] == "image" and "/api/proxy/image?url=" in b["imageUrl"] for b in dz["blocks"]))
+        self.assertTrue(any(b["type"] == "audio" and "/api/proxy/audio?url=" in b["audioUrl"] and b["durationSec"] == 214 for b in au["blocks"]))
+        self.assertTrue(any(b["type"] == "image" and "/api/proxy/image?url=" in b["imageUrl"] for b in au["blocks"]))
         self.assertEqual(ol["signals"]["text"]["era"], 1995)
         self.assertTrue(any(b["type"] == "image" for b in ol["blocks"]))
         # Discogs without token reports a graceful error without breaking other adapters
@@ -232,14 +234,14 @@ class TestFeedServer(unittest.TestCase):
         self.assertEqual(clean_source_title("Lobste.rs | RSS Feed", "lobste.rs"), "Lobste.rs")
 
         fake_track = json.dumps({
-            "id": 991,
-            "preview": "https://cdns-preview.dzcdn.net/stream/fresh-991.mp3?hdnea=exp=999999",
+            "data": {"id": "tr991", "duration": 248}
         }).encode("utf-8")
-        with patch("feed_server.fetch_url_bytes", return_value=(fake_track, "application/json", "https://api.deezer.com/track/991")):
-            ref = refresh_adapter_audio_url("deezer", "991")
+        with patch("feed_server.fetch_url_bytes", return_value=(fake_track, "application/json", "https://api.audius.co/v1/tracks/tr991")):
+            ref = refresh_adapter_audio_url("audius", "tr991")
         self.assertTrue(ref["ok"])
+        self.assertEqual(ref["durationSec"], 248)
         self.assertIn("/api/proxy/audio?url=", ref["audioUrl"])
-        self.assertIn("fresh-991.mp3", ref["audioUrl"])
+        self.assertIn("tr991", ref["audioUrl"])
 
     def test_local_content_tagging_and_drama_signals(self):
         # 1. Category-less K-Pop live session gets kpop + live-vocals + bts without drama
@@ -968,6 +970,185 @@ class TestFeedServer(unittest.TestCase):
         self.assertIn("Pink Siifu", c1)
         c2 = _build_audio_match_queries("Pink Siifu - Ensley (2018)")
         self.assertEqual(c2[0], "Pink Siifu Ensley")
+
+    def test_v73_dedupe_local_media_copyright_and_new_sources(self):
+        import threading
+        import time
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from feed_server import (
+            FeedRequestHandler,
+            LocalMediaLibrary,
+            SocialStore,
+            check_copyright_reference,
+            extract_mixcloud_key,
+            extract_twitch_target,
+            is_soundcloud_url,
+        )
+
+        # 1. Cross-source deduplication merges Discogs/MusicBrainz metadata + Audius full track into 1 enriched playable card
+        fake_mb = json.dumps({
+            "releases": [{
+                "id": "mb-1",
+                "title": "GUMBO'! (2021, Vinyl, LP)",
+                "date": "2021-08-03",
+                "artist-credit": [{"name": "Pink Siifu"}],
+                "label-info": [{"label": {"name": "Dynamite Hill"}}],
+            }]
+        }).encode("utf-8")
+        fake_au = json.dumps({
+            "data": [{
+                "id": "au-gumbo",
+                "title": "GUMBO'!",
+                "duration": 195,
+                "is_streamable": True,
+                "genre": "Hip-Hop",
+                "permalink": "/pinksiifu/gumbo",
+                "user": {"name": "Pink Siifu"},
+                "artwork": {"480x480": "https://cdn.example.org/gumbo.jpg"},
+            }]
+        }).encode("utf-8")
+        fake_rb = json.dumps([{
+            "stationuuid": "rb-nts-1",
+            "name": "NTS Radio 1",
+            "url_resolved": "http://stream-relay-geo.ntslive.net/stream",
+            "codec": "MP3",
+            "bitrate": 128,
+            "country": "UK",
+            "homepage": "https://www.nts.live/",
+            "tags": "electronic,ambient",
+        }]).encode("utf-8")
+        fake_cma = json.dumps({
+            "data": [{
+                "id": 135382,
+                "title": "The Red Kerchief",
+                "creators": [{"description": "Claude Monet (French, 1840–1926)"}],
+                "creation_date": "c. 1868–73",
+                "technique": "oil on fabric",
+                "type": "Painting",
+                "url": "https://clevelandart.org/art/1958.39",
+                "images": {"web": {"url": "https://openaccess-cdn.clevelandart.org/1958.39/1958.39_web.jpg", "width": 723, "height": 900}},
+            }]
+        }).encode("utf-8")
+        fake_nasa = json.dumps({
+            "collection": {"items": [{
+                "data": [{"nasa_id": "as11-42-6179", "title": "Apollo 11 Moon", "center": "JSC", "date_created": "1969-07-19", "description": "Solar corona."}],
+                "links": [{"href": "https://images-assets.nasa.gov/image/as11-42-6179/as11-42-6179~medium.jpg"}],
+            }]}
+        }).encode("utf-8")
+        fake_mc = json.dumps({
+            "data": [{
+                "key": "/NTSRadio/test-mix/",
+                "name": "NTS Ambient Show",
+                "url": "https://www.mixcloud.com/NTSRadio/test-mix/",
+                "audio_length": 7200,
+                "user": {"name": "NTS Radio"},
+                "pictures": {"large": "https://thumbnailer.mixcloud.com/test.jpg"},
+                "tags": [{"name": "Ambient"}],
+            }]
+        }).encode("utf-8")
+
+        def fake_fetch(url, **kwargs):
+            if "musicbrainz.org/ws/2/release" in url:
+                return fake_mb, "application/json", url
+            if "api.audius.co" in url:
+                return fake_au, "application/json", url
+            if "radio-browser.info" in url:
+                return fake_rb, "application/json", url
+            if "clevelandart.org" in url:
+                return fake_cma, "application/json", url
+            if "images-api.nasa.gov" in url:
+                return fake_nasa, "application/json", url
+            if "api.mixcloud.com" in url:
+                return fake_mc, "application/json", url
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch("feed_server.fetch_url_bytes", side_effect=fake_fetch):
+            res_dedupe = query_source_adapters(["musicbrainz", "audius"], "Pink Siifu GUMBO", limit_per_adapter=2)
+            self.assertEqual(len(res_dedupe["cards"]), 1)
+            self.assertEqual(res_dedupe["deduped"], 1)
+            merged = res_dedupe["cards"][0]
+            self.assertTrue(any(b["type"] == "audio" and b.get("adapterId") == "audius" for b in merged["blocks"]))
+            self.assertEqual(len(merged["outgoingLinks"]), 2)
+            self.assertEqual(merged["mergedSources"], ["MusicBrainz", "Audius"])
+
+            res_new = query_source_adapters(["radio_browser", "mixcloud", "cleveland_art", "nasa"], "ambient", limit_per_adapter=2)
+            aids = {c["adapterId"] for c in res_new["cards"]}
+            self.assertEqual(aids, {"radio_browser", "mixcloud", "cleveland_art", "nasa"})
+            rb_c = next(c for c in res_new["cards"] if c["adapterId"] == "radio_browser")
+            self.assertTrue(rb_c["isLiveStream"])
+            self.assertIn("&live=1", rb_c["blocks"][0]["audioUrl"])
+
+        # 2. Twitch / Mixcloud / SoundCloud URL extractors
+        self.assertEqual(extract_twitch_target("https://www.twitch.tv/ntsradio"), ("channel", "ntsradio"))
+        self.assertEqual(extract_twitch_target("https://twitch.tv/videos/123456789"), ("video", "123456789"))
+        self.assertEqual(extract_mixcloud_key("https://www.mixcloud.com/NTSRadio/bonobo-show/"), "/NTSRadio/bonobo-show/")
+        self.assertTrue(is_soundcloud_url("https://soundcloud.com/nts-latest/set-1"))
+
+        # 3. Safe Loopback-Only LocalMediaLibrary + Range streaming + X-Forwarded-For 403 block
+        with tempfile.TemporaryDirectory() as td:
+            mp3_path = Path(td) / "01 - Pink Siifu - Ensley.mp3"
+            def _frame(fid, text):
+                p = b"\x03" + text.encode("utf-8")
+                return fid.encode("latin-1") + len(p).to_bytes(4, "big") + b"\x00\x00" + p
+            id3_body = _frame("TPE1", "Pink Siifu") + _frame("TIT2", "Ensley")
+            sz = len(id3_body)
+            sync = bytes([(sz >> 21) & 0x7F, (sz >> 14) & 0x7F, (sz >> 7) & 0x7F, sz & 0x7F])
+            mp3_bytes = b"ID3\x03\x00\x00" + sync + id3_body + b"\xff\xfb\x90\x00" + (b"A" * 128)
+            mp3_path.write_bytes(mp3_bytes)
+            lib = LocalMediaLibrary(config_path=Path(td) / "cfg.json", initial_dirs=[td])
+            found = lib.search("Pink Siifu", limit=3)
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]["author"], "Pink Siifu")
+            self.assertEqual(found[0]["title"], "Ensley")
+            self.assertTrue(found[0]["isLocalMediaFile"])
+            self.assertEqual(found[0]["visibility"], "local")
+            token = found[0]["blocks"][0]["trackId"]
+            self.assertIsNone(lib.resolve_item("../../etc/passwd"))
+
+            # Start ephemeral server bound with this local media lib to verify 206 Range + X-Forwarded-For 403 block
+            bound_cls = type("TestLocalMediaHandler", (FeedRequestHandler,), {"allow_local_test": True, "local_media_lib": lib})
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), bound_cls)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                req_ok = urllib.request.Request(f"http://127.0.0.1:{port}/api/local-media/stream?id={token}", headers={"Range": "bytes=0-15"})
+                with urllib.request.urlopen(req_ok, timeout=4) as r:
+                    self.assertEqual(r.status, 206)
+                    self.assertEqual(r.read(), mp3_bytes[:16])
+                req_fwd = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/local-media/stream?id={token}",
+                    headers={"X-Forwarded-For": "203.0.113.5"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                    urllib.request.urlopen(req_fwd, timeout=4)
+                self.assertEqual(ctx_err.exception.code, 403)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+        # 4. Copyright reference helper + Social Relay hard block on local media URLs
+        fake_mb_rec = json.dumps({
+            "recordings": [{"id": "rec-42", "score": 95, "title": "Ensley", "artist-credit": [{"name": "Pink Siifu"}]}]
+        }).encode("utf-8")
+        with patch("feed_server.fetch_url_bytes", return_value=(fake_mb_rec, "application/json", "https://musicbrainz.org/ws/2/recording/")):
+            cp = check_copyright_reference("Pink Siifu - Ensley")
+        self.assertTrue(cp["matched"])
+        self.assertIn("MusicBrainz", cp["suggestedLinks"][0]["label"])
+        with tempfile.TemporaryDirectory() as td:
+            st = SocialStore(Path(td) / "soc.sqlite3")
+            with self.assertRaises(ValueError):
+                st.create_post({
+                    "kind": "comment",
+                    "targetUrl": "https://example.org/post",
+                    "authorName": "Niklas",
+                    "bodyText": "Check /api/local-media/stream?id=0123456789abcdef",
+                    "pubKey": "x",
+                    "sig": "y",
+                    "createdAt": int(time.time()),
+                })
 
 
 if __name__ == "__main__":

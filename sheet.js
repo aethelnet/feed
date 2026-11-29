@@ -2723,6 +2723,19 @@
                   ["all", T("Alle", "All"), T("Name öffentlich", "Name public")],
                 ];
                 const effMedia = mVis === "same" ? cVis : mVis;
+                const cpRisk = !isPrivate && window.FEED_ENGINE?.detectCopyrightPublishRisk ? window.FEED_ENGINE.detectCopyrightPublishRisk(doc) : { risky: false };
+                const cpWarnHtml = cpRisk.risky
+                  ? `<div class="cp-guard-banner" id="sh-cp-guard-banner">
+                       <div class="cp-guard-txt">
+                         <strong>${T("Urheberrechts-Hinweis:", "Copyright notice:")}</strong>
+                         ${T(
+                           `Dieses Blatt enthält lokale Medien (${esc((cpRisk.items || []).join(", ") || "Audio/Video")}). Bitte nicht öffentlich teilen — nutze besser nur einen Verweis mit offiziellem Link (z. B. Bandcamp / Discogs), während die Datei lokal bleibt.`,
+                           `This sheet includes local media (${esc((cpRisk.items || []).join(", ") || "audio/video")}). Avoid uploading copyrighted files publicly — share a clean reference with an official link (e.g. Bandcamp / Discogs) while keeping the file local.`
+                         )}
+                       </div>
+                       <button type="button" class="sh-tb-btn" id="btn-sh-cp-ref-only">${T("Nur als Verweis (Datei lokal lassen)", "Reference only (keep file local)")}</button>
+                     </div>`
+                  : "";
                 const summaryTxt = sheetState.relayBurner
                   ? T("Wegwerfkamera: ein frischer Einweg-Schlüssel ohne Verbindung zu deiner ID — öffentlich am Relay.", "Disposable camera: fresh one-time key with zero link to your ID — public on relay.")
                   : isPrivate
@@ -2756,6 +2769,7 @@
                            }
                          </div>`
                   }
+                  ${cpWarnHtml}
                   <div class="sh-share-foot">
                     <span class="sh-share-summary sm muted">${esc(summaryTxt)}</span>
                     <div class="sh-share-acts">
@@ -3448,6 +3462,25 @@
       }
       if (e.target.closest("#btn-sh-open-kreis")) {
         sheetState.bridge?.openKreisDrawer?.();
+        return;
+      }
+      if (e.target.closest("#btn-sh-cp-ref-only")) {
+        walkLeafBlocks(doc.blocks, (b) => {
+          const isLoc = String(b.audioUrl || "").includes("/api/local-media/stream") || b.adapterId === "local_media" || b.blobCid;
+          if (b.type === "quote" && (b.showAudio || isLoc)) {
+            b.showAudio = false;
+            b.audioUrl = null;
+            b.blobCid = null;
+            if (!b.url && !b.sourceUrl) {
+              const q = [b.author, b.title || b.audioLabel].filter(Boolean).join(" ").trim();
+              if (q) b.url = `https://bandcamp.com/search?q=${encodeURIComponent(q)}`;
+            }
+          }
+        });
+        doc.copyrightRefOnly = true;
+        touchDoc(doc);
+        renderSheet();
+        sheetState.bridge?.toast?.(T("Lokale Medien gelöst — Blatt teilt jetzt nur saubere Verweise & Links.", "Local media detached — sheet now shares clean references & links only."));
         return;
       }
       if (e.target.closest("#btn-sh-relay-send") && window.FEED_SOCIAL) {

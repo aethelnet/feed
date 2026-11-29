@@ -17,13 +17,16 @@ import hashlib
 import html
 import ipaddress
 import json
+import mimetypes
 import os
 import re
 import socket
 import sqlite3
+import struct
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -237,11 +240,12 @@ def fetch_url_bytes(
     return data, ctype, final_url
 
 
-def proxy_audio_url(raw_audio_url: str) -> str:
+def proxy_audio_url(raw_audio_url: str, *, live: bool = False) -> str:
     u = (raw_audio_url or "").strip()
     if not re.match(r"^https?://", u, re.I):
         return ""
-    return f"/api/proxy/audio?url={urllib.parse.quote(u, safe='')}"
+    suffix = "&live=1" if live else ""
+    return f"/api/proxy/audio?url={urllib.parse.quote(u, safe='')}{suffix}"
 
 
 def decode_bytes(raw: bytes, content_type: str = "") -> str:
@@ -652,6 +656,51 @@ def extract_dailymotion_video_id(url: str) -> str:
     except Exception:
         pass
     return ""
+
+
+def extract_twitch_target(url: str) -> tuple[str, str] | None:
+    """Extract ('channel', name) or ('video', id) from twitch.tv URLs."""
+    try:
+        p = urllib.parse.urlparse((url or "").strip())
+        host = (p.hostname or "").lower().replace("www.", "").replace("m.", "")
+        if host != "twitch.tv":
+            return None
+        parts = [x for x in p.path.split("/") if x]
+        if not parts:
+            return None
+        if parts[0].lower() == "videos" and len(parts) >= 2 and re.fullmatch(r"\d{6,14}", parts[1]):
+            return ("video", parts[1])
+        reserved = {"directory", "downloads", "jobs", "p", "search", "settings", "subscriptions", "inventory", "wallet", "drops", "turbo", "prime"}
+        if parts[0].lower() not in reserved and re.fullmatch(r"[A-Za-z0-9_]{2,26}", parts[0]):
+            return ("channel", parts[0].lower())
+    except Exception:
+        pass
+    return None
+
+
+def extract_mixcloud_key(url: str) -> str:
+    """Extract '/user/slug/' key from mixcloud.com URLs."""
+    try:
+        p = urllib.parse.urlparse((url or "").strip())
+        host = (p.hostname or "").lower().replace("www.", "").replace("m.", "")
+        if host != "mixcloud.com":
+            return ""
+        parts = [x for x in p.path.split("/") if x]
+        reserved = {"discover", "live", "upload", "select", "pro", "creators", "about", "search", "categories"}
+        if len(parts) >= 2 and parts[0].lower() not in reserved:
+            return f"/{parts[0]}/{parts[1]}/"
+    except Exception:
+        pass
+    return ""
+
+
+def is_soundcloud_url(url: str) -> bool:
+    try:
+        p = urllib.parse.urlparse((url or "").strip())
+        host = (p.hostname or "").lower().replace("www.", "").replace("m.", "")
+        return host == "soundcloud.com" and len([x for x in p.path.split("/") if x]) >= 1
+    except Exception:
+        return False
 
 
 def _clamp_aspect_ratio(w: float, h: float, default: float = 1.5) -> float:
@@ -1382,21 +1431,26 @@ def fetch_rss_with_autodiscovery(url: str, max_items: int = 12, *, allow_local_t
 
 # ==================== FORMAT-AGNOSTIC SOURCE ADAPTERS (STANDARD FeedCard[] OUTPUT) ====================
 ADAPTER_CATALOG: list[dict] = [
-    {"id": "deezer", "label": "Deezer Previews", "modality": "audio", "requiresKey": False, "desc": "30s-Hörproben + Cover (ohne Key)"},
-    {"id": "archive_audio", "label": "Internet Archive Audio", "modality": "audio", "requiresKey": False, "desc": "Volle freie Audio-Aufnahmen & Sessions"},
+    {"id": "local_media", "label": "Lokale Mediathek", "modality": "audio", "requiresKey": False, "desc": "Eigene lokale FLAC/MP3/WAV/MP4-Ordner (100 % privat, rein lokal)"},
+    {"id": "audius", "label": "Audius", "modality": "audio", "requiresKey": False, "desc": "Volle freie Indie-Tracks & Streams (ohne Key, keine 30s-Previews)"},
     {"id": "bandcamp", "label": "Bandcamp", "modality": "audio", "requiresKey": False, "desc": "Alben, Tracks & echte Bandcamp-Tags (ohne Key)"},
     {"id": "nina", "label": "Nina Protocol", "modality": "audio", "requiresKey": False, "desc": "Unabhängige Releases & Streams (ohne Key)"},
+    {"id": "archive_audio", "label": "Internet Archive Audio", "modality": "audio", "requiresKey": False, "desc": "Volle freie Audio-Aufnahmen, Konzerte & Sessions (Public Domain)"},
+    {"id": "radio_browser", "label": "Live Radio", "modality": "audio", "requiresKey": False, "desc": "Weltweite freie Radio-Livestreams (NTS, FIP, ByteFM, KEXP · ohne Key)"},
+    {"id": "mixcloud", "label": "Mixcloud Sets", "modality": "audio", "requiresKey": False, "desc": "Volle DJ-Sets & Radio-Archive (NTS, Rinse, Dublab · ohne Key)"},
     {"id": "musicbrainz", "label": "MusicBrainz", "modality": "audio", "requiresKey": False, "desc": "Offener Musik-Katalog (Labels, Jahre, Releases)"},
     {"id": "discogs", "label": "Discogs", "modality": "audio", "requiresKey": True, "keyName": "discogs", "desc": "Vinyl/Labels/Sub-Styles (eigener Personal Token)"},
+    {"id": "freesound", "label": "Freesound", "modality": "audio", "requiresKey": True, "keyName": "freesound", "desc": "Samples & Field Recordings (eigener API-Key)"},
     {"id": "arena", "label": "Are.na", "modality": "image", "requiresKey": False, "desc": "Kuratierte Design-, Foto- & Referenz-Kanäle als Galerie (ohne Key)"},
     {"id": "wikimedia", "label": "Wikimedia Commons", "modality": "image", "requiresKey": False, "desc": "Offenes Foto-, Architektur- & Zeitgeschichts-Archiv (ohne Key)"},
     {"id": "artic", "label": "Art Institute Chicago", "modality": "image", "requiresKey": False, "desc": "Public-Domain-Kunst, Druckgrafik & Fotografie (ohne Key)"},
+    {"id": "cleveland_art", "label": "Cleveland Museum CC0", "modality": "image", "requiresKey": False, "desc": "Zeitlose Public-Domain-Malerei, Skulptur & Druckgrafik (CC0 · ohne Key)"},
+    {"id": "nasa", "label": "NASA Archiv", "modality": "image", "requiresKey": False, "desc": "Gemeinfreie Raumfahrt-, Teleskop- & Archiv-Fotografie (ohne Key)"},
     {"id": "openverse", "label": "Openverse Fotos", "modality": "image", "requiresKey": False, "desc": "Freie CC-Fotografie (Flickr, Museen, Archive — ohne Key)"},
     {"id": "archive_video", "label": "Internet Archive Film", "modality": "video", "requiresKey": False, "desc": "Freie Filme, Dokus & 16mm-Archive als natives MP4 (ohne Key)"},
     {"id": "peertube", "label": "PeerTube", "modality": "video", "requiresKey": False, "desc": "Unabhängiges Fediverse-Video & Langform-Vorträge (ohne Key)"},
     {"id": "dailymotion", "label": "Dailymotion", "modality": "video", "requiresKey": False, "desc": "Freie Video- & Doku-Suche (ohne Key)"},
     {"id": "youtube", "label": "YouTube", "modality": "video", "requiresKey": True, "keyName": "youtube", "desc": "Video-Suche als Privacy-Embed (eigener API-Key)"},
-    {"id": "freesound", "label": "Freesound", "modality": "audio", "requiresKey": True, "keyName": "freesound", "desc": "Samples & Field Recordings (eigener API-Key)"},
     {"id": "openlibrary", "label": "OpenLibrary", "modality": "book", "requiresKey": False, "desc": "Bücher, Cover & Themen (ohne Key)"},
     {"id": "arxiv", "label": "arXiv", "modality": "paper", "requiresKey": False, "desc": "Forschungspapiere & Abstracts (ohne Key)"},
 ]
@@ -1420,60 +1474,743 @@ def _adapter_link(url: str, label: str) -> list[dict]:
     }]
 
 
-def _adapter_deezer(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+# ==================== SAFE LOOPBACK-ONLY LOCAL MEDIA LIBRARY (v73) ====================
+DEFAULT_LOCAL_MEDIA_CFG = ROOT_DIR / ".feed_local_media.json"
+LOCAL_AUDIO_EXTS = {".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac"}
+LOCAL_VIDEO_EXTS = {".mp4", ".webm", ".ogv", ".mov"}
+LOCAL_MEDIA_MIMES = {
+    ".mp3": "audio/mpeg",
+    ".flac": "audio/flac",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".ogv": "video/ogg",
+    ".mov": "video/quicktime",
+}
+
+
+def _read_local_audio_tags(path: Path) -> dict[str, str]:
+    """Zero-dependency pure-Python metadata reader for FLAC Vorbis comments & ID3v2 tags."""
+    tags: dict[str, str] = {}
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(65536)
+    except Exception:
+        return tags
+    if len(head) < 12:
+        return tags
+    # 1. FLAC VORBIS_COMMENT (block type 4)
+    if head[:4] == b"fLaC":
+        pos = 4
+        while pos + 4 <= len(head):
+            hdr = head[pos]
+            is_last = bool(hdr & 0x80)
+            btype = hdr & 0x7F
+            blen = int.from_bytes(head[pos + 1:pos + 4], "big")
+            pos += 4
+            if btype == 4 and pos + blen <= len(head):
+                blk = head[pos:pos + blen]
+                try:
+                    cpos = 0
+                    vlen = struct.unpack_from("<I", blk, cpos)[0]
+                    cpos += 4 + vlen
+                    cnt = struct.unpack_from("<I", blk, cpos)[0]
+                    cpos += 4
+                    for _ in range(min(cnt, 48)):
+                        if cpos + 4 > len(blk):
+                            break
+                        clen = struct.unpack_from("<I", blk, cpos)[0]
+                        cpos += 4
+                        if cpos + clen > len(blk):
+                            break
+                        raw_kv = blk[cpos:cpos + clen].decode("utf-8", "replace")
+                        cpos += clen
+                        if "=" in raw_kv:
+                            k, v = raw_kv.split("=", 1)
+                            kl = k.strip().lower()
+                            val = clean_ws(v)[:140]
+                            if val and kl in ("artist", "albumartist", "title", "album", "date", "year", "genre"):
+                                tags.setdefault(kl, val)
+                except Exception:
+                    pass
+                break
+            pos += blen
+            if is_last:
+                break
+        if "artist" not in tags and "albumartist" in tags:
+            tags["artist"] = tags["albumartist"]
+        return tags
+    # 2. ID3v2.3 / ID3v2.4 frames (TPE1, TIT2, TALB, TYER/TDRC, TCON)
+    if head[:3] == b"ID3" and len(head) >= 10:
+        ver_major = head[3]
+        if ver_major in (3, 4):
+            sz_bytes = head[6:10]
+            tag_size = ((sz_bytes[0] & 0x7F) << 21) | ((sz_bytes[1] & 0x7F) << 14) | ((sz_bytes[2] & 0x7F) << 7) | (sz_bytes[3] & 0x7F)
+            end = min(len(head), 10 + tag_size)
+            pos = 10
+            frame_map = {"TPE1": "artist", "TPE2": "albumartist", "TIT2": "title", "TALB": "album", "TYER": "year", "TDRC": "date", "TCON": "genre"}
+            while pos + 10 <= end:
+                fid = head[pos:pos + 4].decode("latin-1", "ignore")
+                if not re.fullmatch(r"[A-Z0-9]{4}", fid):
+                    break
+                fraw = head[pos + 4:pos + 8]
+                if ver_major == 4:
+                    flen = ((fraw[0] & 0x7F) << 21) | ((fraw[1] & 0x7F) << 14) | ((fraw[2] & 0x7F) << 7) | (fraw[3] & 0x7F)
+                else:
+                    flen = int.from_bytes(fraw, "big")
+                pos += 10
+                if flen <= 0 or pos + flen > end:
+                    break
+                if fid in frame_map:
+                    payload = head[pos:pos + flen]
+                    enc = payload[0] if payload else 0
+                    txt_bytes = payload[1:]
+                    try:
+                        if enc == 0:
+                            s = txt_bytes.decode("latin-1", "replace")
+                        elif enc == 1:
+                            s = txt_bytes.decode("utf-16", "replace")
+                        elif enc == 2:
+                            s = txt_bytes.decode("utf-16-be", "replace")
+                        else:
+                            s = txt_bytes.decode("utf-8", "replace")
+                        val = clean_ws(s.replace("\x00", " "))[:140]
+                        if val:
+                            tags.setdefault(frame_map[fid], val)
+                    except Exception:
+                        pass
+                pos += flen
+            if "artist" not in tags and "albumartist" in tags:
+                tags["artist"] = tags["albumartist"]
+    return tags
+
+
+def _parse_local_media_filename(path: Path) -> tuple[str, str, str]:
+    """Derive clean (artist, title, album) fallback from filename & parent folder names."""
+    stem = re.sub(r"^\s*\d{1,3}[\.\-\s_]+", "", path.stem).strip() or path.stem
+    stem_clean = stem.replace("_", " ").strip()
+    artist = ""
+    title = stem_clean
+    album = ""
+    if " - " in stem_clean:
+        p0, p1 = stem_clean.split(" - ", 1)
+        if p0.strip() and p1.strip():
+            artist, title = p0.strip(), p1.strip()
+    parent_name = path.parent.name if path.parent else ""
+    grand_name = path.parent.parent.name if path.parent and path.parent.parent else ""
+    if not artist and parent_name and parent_name.lower() not in ("music", "musik", "downloads", "audio", "videos", "movies", "media", "soulseek", "complete"):
+        if " - " in parent_name:
+            pa, pb = parent_name.split(" - ", 1)
+            artist, album = pa.strip(), pb.strip()
+        else:
+            album = parent_name
+            if grand_name and grand_name.lower() not in ("music", "musik", "downloads", "audio", "videos", "movies", "media", "soulseek", "complete", "home"):
+                artist = grand_name
+    elif parent_name and not album and parent_name.lower() not in ("music", "musik", "downloads", "audio", "videos", "movies", "media"):
+        album = parent_name
+    return clean_ws(artist)[:60], clean_ws(title)[:140], clean_ws(album)[:90]
+
+
+class LocalMediaLibrary:
+    """Strictly local-only media folder scanner & token-indexed streamer (never exposed to remote clients)."""
+
+    def __init__(self, config_path: Path | None = None, initial_dirs: list[str] | None = None):
+        self.config_path = config_path or DEFAULT_LOCAL_MEDIA_CFG
+        self._lock = threading.Lock()
+        self.media_dirs: list[Path] = []
+        self.items: dict[str, dict] = {}
+        self.last_scan_ts: float = 0.0
+        self._load_config()
+        if initial_dirs:
+            self.set_dirs(initial_dirs, persist=False)
+
+    def _load_config(self):
+        if not self.config_path.exists():
+            return
+        try:
+            raw = json.loads(self.config_path.read_text(encoding="utf-8"))
+            dirs = raw.get("dirs") if isinstance(raw, dict) else []
+            if isinstance(dirs, list) and dirs:
+                self.set_dirs([str(d) for d in dirs if str(d).strip()], persist=False)
+        except Exception:
+            pass
+
+    def _save_config(self):
+        try:
+            self.config_path.write_text(
+                json.dumps({"dirs": [str(p) for p in self.media_dirs]}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def set_dirs(self, raw_dirs: list[str], *, persist: bool = True) -> dict:
+        valid: list[Path] = []
+        for raw in raw_dirs:
+            s = str(raw or "").strip()
+            if not s:
+                continue
+            p = Path(s).expanduser().resolve()
+            if not p.exists() or not p.is_dir():
+                raise ValueError(f"Ordner nicht gefunden: {s}")
+            if p not in valid:
+                valid.append(p)
+        with self._lock:
+            self.media_dirs = valid
+        if persist:
+            self._save_config()
+        self.rescan()
+        return self.status()
+
+    def rescan(self, max_files: int = 6000) -> int:
+        with self._lock:
+            roots = list(self.media_dirs)
+        indexed: dict[str, dict] = {}
+        count = 0
+        for root in roots:
+            if not root.exists() or not root.is_dir():
+                continue
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                for fname in filenames:
+                    if fname.startswith("."):
+                        continue
+                    ext = Path(fname).suffix.lower()
+                    if ext not in LOCAL_AUDIO_EXTS and ext not in LOCAL_VIDEO_EXTS:
+                        continue
+                    fpath = (Path(dirpath) / fname).resolve()
+                    try:
+                        if not fpath.is_relative_to(root):
+                            continue
+                        st = fpath.stat()
+                    except Exception:
+                        continue
+                    token = hashlib.sha256(str(fpath).encode("utf-8")).hexdigest()[:16]
+                    kind = "video" if ext in LOCAL_VIDEO_EXTS else "audio"
+                    meta = _read_local_audio_tags(fpath) if kind == "audio" else {}
+                    fb_artist, fb_title, fb_album = _parse_local_media_filename(fpath)
+                    artist = meta.get("artist") or fb_artist or "Lokal"
+                    title = meta.get("title") or fb_title or fpath.stem
+                    album = meta.get("album") or fb_album or ""
+                    yr_raw = meta.get("date") or meta.get("year") or ""
+                    ym = re.search(r"\b(19\d\d|20\d\d)\b", yr_raw)
+                    era = int(ym.group(1)) if ym else None
+                    genre = _slug_tag(meta.get("genre") or "")
+                    search_blob = f"{artist} {title} {album} {fname} {fpath.parent.name} {genre}".lower()
+                    indexed[token] = {
+                        "token": token,
+                        "path": str(fpath),
+                        "root": str(root),
+                        "filename": fname,
+                        "ext": ext,
+                        "mime": LOCAL_MEDIA_MIMES.get(ext) or mimetypes.guess_type(fname)[0] or ("video/mp4" if kind == "video" else "audio/mpeg"),
+                        "kind": kind,
+                        "size": int(st.st_size),
+                        "mtime": int(st.st_mtime),
+                        "artist": artist,
+                        "title": title,
+                        "album": album,
+                        "era": era,
+                        "genre": genre,
+                        "searchBlob": search_blob,
+                    }
+                    count += 1
+                    if count >= max_files:
+                        break
+                if count >= max_files:
+                    break
+        with self._lock:
+            self.items = indexed
+            self.last_scan_ts = time.time()
+        return count
+
+    def status(self) -> dict:
+        with self._lock:
+            audio_cnt = sum(1 for it in self.items.values() if it["kind"] == "audio")
+            video_cnt = sum(1 for it in self.items.values() if it["kind"] == "video")
+            return {
+                "enabled": len(self.media_dirs) > 0,
+                "dirs": [str(p) for p in self.media_dirs],
+                "fileCount": len(self.items),
+                "audioCount": audio_cnt,
+                "videoCount": video_cnt,
+                "lastScan": int(self.last_scan_ts),
+            }
+
+    def resolve_item(self, token: str) -> dict | None:
+        tid = re.sub(r"[^a-f0-9]+", "", (token or "").strip().lower())
+        if len(tid) != 16:
+            return None
+        with self._lock:
+            entry = self.items.get(tid)
+            roots = list(self.media_dirs)
+        if not entry:
+            return None
+        fpath = Path(entry["path"]).resolve()
+        if not fpath.exists() or not fpath.is_file():
+            return None
+        if not any(fpath.is_relative_to(r) for r in roots):
+            return None
+        return entry
+
+    def search(self, query: str, limit: int = 6) -> list[dict]:
+        with self._lock:
+            vals = list(self.items.values())
+        if not vals:
+            return []
+        q_norm = clean_ws(query).lower()
+        q_tokens = [t for t in re.split(r"[\s\-_/,.;:]+", q_norm) if len(t) >= 2]
+        scored: list[tuple[float, dict]] = []
+        for it in vals:
+            if not q_tokens:
+                scored.append((float(it["mtime"]), it))
+                continue
+            blob = it["searchBlob"]
+            hits = 0
+            score = 0.0
+            for tok in q_tokens:
+                if tok in blob:
+                    hits += 1
+                    if tok in it["title"].lower() or tok in it["artist"].lower():
+                        score += 3.0
+                    else:
+                        score += 1.2
+            if q_norm in blob:
+                score += 4.0
+            if hits > 0 and (len(q_tokens) <= 2 and hits == len(q_tokens) or hits >= max(1, (len(q_tokens) + 1) // 2)):
+                scored.append((score, it))
+        scored.sort(key=lambda pair: (-pair[0], -pair[1]["mtime"]))
+        cards: list[dict] = []
+        for _, it in scored[:limit]:
+            stream_url = f"/api/local-media/stream?id={it['token']}"
+            artist = it["artist"]
+            title = it["title"]
+            album = it["album"]
+            era = it["era"]
+            ext_lbl = it["ext"].lstrip(".").upper()
+            size_mb = round(it["size"] / (1024 * 1024), 1)
+            blocks: list[dict] = []
+            if it["kind"] == "video":
+                blocks.append({
+                    "type": "video",
+                    "provider": "local",
+                    "adapterId": "local_media",
+                    "videoUrl": stream_url,
+                    "isLocalMediaFile": True,
+                    "aspectRatio": 1.7778,
+                    "label": f"{artist} — {title}"[:72],
+                })
+            else:
+                blocks.append({
+                    "type": "audio",
+                    "adapterId": "local_media",
+                    "trackId": it["token"],
+                    "isLocalMediaFile": True,
+                    "label": f"{artist} — {title}"[:72],
+                    "audioUrl": stream_url,
+                    "durationSec": 240,
+                    "startSec": 0,
+                    "endSec": 240,
+                })
+            body = f"{artist}{f' · {album}' if album and album.lower() != title.lower() else ''} ({ext_lbl} · {size_mb} MB · nur lokal)"
+            blocks.append({"type": "text", "text": body})
+            cid = make_cid(f"local:{it['token']}")
+            tags = [t for t in ["lokal", it["kind"], it["genre"], _slug_tag(artist.split(" ")[0])] if t]
+            cards.append({
+                "id": f"ad-loc-{it['token'][:10]}",
+                "cid": cid,
+                "pool": "local_media",
+                "adapterId": "local_media",
+                "isLiveAdapter": True,
+                "isLocalMediaFile": True,
+                "isUserLocal": True,
+                "localFileName": it["filename"],
+                "format": it["kind"],
+                "cluster": "Lokale Mediathek",
+                "author": artist,
+                "initials": (artist[:2] or "LO").upper(),
+                "color": "#556b5d",
+                "title": title,
+                "body": body,
+                "meta": f"Lokal · {ext_lbl}{f' · {era}' if era else ''}",
+                "tags": list(dict.fromkeys(tags))[:6],
+                "minutesAgo": 5,
+                "visibility": "local",
+                "blocks": blocks,
+                "outgoingLinks": [],
+                "signals": {"text": {"terms": [t for t in [_slug_tag(artist), _slug_tag(album), it["genre"]] if t], "era": era}},
+            })
+        return cards
+
+
+_DEFAULT_LOCAL_MEDIA: LocalMediaLibrary | None = None
+_DEFAULT_LOCAL_MEDIA_LOCK = threading.Lock()
+
+
+def get_default_local_media_library() -> LocalMediaLibrary:
+    global _DEFAULT_LOCAL_MEDIA
+    with _DEFAULT_LOCAL_MEDIA_LOCK:
+        if _DEFAULT_LOCAL_MEDIA is None:
+            _DEFAULT_LOCAL_MEDIA = LocalMediaLibrary()
+        return _DEFAULT_LOCAL_MEDIA
+
+
+def _adapter_local_media(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    lib = get_default_local_media_library()
+    return lib.search(query, limit=limit)
+
+
+def _adapter_audius(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Full-length independent music tracks via Audius public API (zero key, direct MP3 stream)."""
     q = urllib.parse.quote(query)
-    raw, ctype, _ = fetch_url_bytes(f"https://api.deezer.com/search?q={q}&limit={limit}", allow_local_test=allow_local_test)
+    raw, ctype, _ = fetch_url_bytes(
+        f"https://api.audius.co/v1/tracks/search?query={q}&limit={max(limit, 6)}",
+        allow_local_test=allow_local_test,
+    )
+    payload = json.loads(decode_bytes(raw, ctype))
+    cards: list[dict] = []
+    for item in (payload.get("data") or []):
+        if len(cards) >= limit:
+            break
+        if item.get("is_streamable") is False:
+            continue
+        tid = str(item.get("id") or "").strip()
+        title = clean_ws(str(item.get("title") or ""))[:140]
+        user = item.get("user") if isinstance(item.get("user"), dict) else {}
+        artist = clean_ws(str(user.get("name") or user.get("handle") or "Audius"))[:56]
+        if not tid or not title:
+            continue
+        dur = max(15, int(item.get("duration") or 180))
+        genre = clean_ws(str(item.get("genre") or ""))
+        mood = clean_ws(str(item.get("mood") or ""))
+        art_obj = item.get("artwork") if isinstance(item.get("artwork"), dict) else {}
+        cover_raw = str(art_obj.get("480x480") or art_obj.get("150x150") or "").strip()
+        cover = proxy_image_url(cover_raw) if cover_raw else ""
+        permalink = str(item.get("permalink") or "").strip()
+        link = f"https://audius.co{permalink}" if permalink.startswith("/") else f"https://audius.co/tracks/{tid}"
+        stream_raw = f"https://api.audius.co/v1/tracks/{urllib.parse.quote(tid, safe='')}/stream"
+        blocks: list[dict] = [{
+            "type": "audio",
+            "adapterId": "audius",
+            "trackId": tid,
+            "sourceUrl": link,
+            "label": f"{artist} — {title}"[:72],
+            "audioUrl": proxy_audio_url(stream_raw),
+            "durationSec": dur,
+            "startSec": 0,
+            "endSec": dur,
+        }]
+        if cover:
+            blocks.append({"type": "image", "imageUrl": cover, "caption": f"{artist} — {title}"})
+        desc = clean_ws(str(item.get("description") or ""))[:200]
+        body = desc or f"{artist}{f' · {genre}' if genre else ''} ({dur // 60}:{dur % 60:02d})"
+        blocks.append({"type": "text", "text": body})
+        cid = make_cid(f"audius:{tid}")
+        tags = list(dict.fromkeys(t for t in ["audio", "audius", _slug_tag(genre), _slug_tag(mood), _slug_tag(artist.split(" ")[0])] if t))[:6]
+        cards.append({
+            "id": f"ad-au-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "audius",
+            "isLiveAdapter": True,
+            "format": "audio",
+            "cluster": "Audius",
+            "author": artist,
+            "initials": (artist[:2] or "AU").upper(),
+            "color": "#5d4a8a",
+            "coverImage": cover or None,
+            "title": title,
+            "body": body,
+            "meta": f"Audius · {dur // 60}:{dur % 60:02d}{f' · {genre}' if genre else ''}",
+            "tags": tags,
+            "minutesAgo": 14,
+            "visibility": "public",
+            "blocks": blocks,
+            "outgoingLinks": _adapter_link(link, f"Audius · {artist} — {title}"),
+            "signals": {"text": {"terms": tags, "era": None}},
+        })
+    return cards
+
+
+def _adapter_radio_browser(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Live worldwide independent radio streams via Radio Browser API (NTS, FIP, ByteFM, KEXP, Dublab — zero key)."""
+    q_enc = urllib.parse.quote(query)
+    stations: list[dict] = []
+    # Query by station name first, then supplement by genre/tag if needed
+    for param in (f"name={q_enc}", f"tag={q_enc}"):
+        if len(stations) >= limit:
+            break
+        try:
+            raw, ctype, _ = fetch_url_bytes(
+                f"https://de1.api.radio-browser.info/json/stations/search?{param}&limit={limit}&hidebroken=true&order=votes&reverse=true",
+                allow_local_test=allow_local_test,
+            )
+            arr = json.loads(decode_bytes(raw, ctype))
+            if isinstance(arr, list):
+                stations.extend(arr)
+        except Exception:
+            continue
+    seen_uuids: set[str] = set()
+    cards: list[dict] = []
+    for st in stations:
+        if len(cards) >= limit:
+            break
+        uid = str(st.get("stationuuid") or "").strip()
+        if not uid or uid in seen_uuids:
+            continue
+        stream = str(st.get("url_resolved") or st.get("url") or "").strip()
+        if not re.match(r"^https?://", stream, re.I) or re.search(r"\.(m3u8?|pls)(\?|$)", stream, re.I):
+            continue
+        seen_uuids.add(uid)
+        name = clean_ws(str(st.get("name") or ""))[:120]
+        if not name:
+            continue
+        country = clean_ws(str(st.get("country") or st.get("countrycode") or ""))[:32]
+        codec = clean_ws(str(st.get("codec") or "STREAM")).upper()[:12]
+        bitrate = int(st.get("bitrate") or 0)
+        homepage = str(st.get("homepage") or "").strip()
+        favicon_raw = str(st.get("favicon") or "").strip()
+        cover = proxy_image_url(favicon_raw) if favicon_raw and not favicon_raw.lower().endswith(".svg") else ""
+        raw_tags = [t.strip() for t in str(st.get("tags") or "").split(",") if t.strip()]
+        tags = list(dict.fromkeys(t for t in ["radio", "livestream", "audio", *(_slug_tag(x) for x in raw_tags[:4])] if t))[:6]
+        blocks: list[dict] = [{
+            "type": "audio",
+            "adapterId": "radio_browser",
+            "trackId": uid,
+            "isLiveStream": True,
+            "sourceUrl": homepage or stream,
+            "label": f"LIVE · {name}"[:72],
+            "audioUrl": proxy_audio_url(stream, live=True),
+            "durationSec": 0,
+            "startSec": 0,
+            "endSec": 0,
+        }]
+        if cover:
+            blocks.append({"type": "image", "imageUrl": cover, "caption": name})
+        meta_bits = ["Live Radio"]
+        if country:
+            meta_bits.append(country)
+        if bitrate:
+            meta_bits.append(f"{bitrate}k {codec}")
+        elif codec:
+            meta_bits.append(codec)
+        body = f"Live-Radiostream ({' · '.join(meta_bits[1:]) or 'Webradio'}){f' · Tags: {', '.join(raw_tags[:4])}' if raw_tags else ''}"
+        blocks.append({"type": "text", "text": body})
+        cid = make_cid(f"radio:{uid}")
+        cards.append({
+            "id": f"ad-rb-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "radio_browser",
+            "isLiveAdapter": True,
+            "isLiveStream": True,
+            "format": "audio",
+            "cluster": "Live Radio",
+            "author": country or "Webradio",
+            "initials": "FM",
+            "color": "#a85232",
+            "coverImage": cover or None,
+            "title": name,
+            "body": body,
+            "meta": " · ".join(meta_bits),
+            "tags": tags,
+            "minutesAgo": 1,
+            "visibility": "public",
+            "blocks": blocks,
+            "outgoingLinks": _adapter_link(homepage, f"Radio · {name}") if homepage else [],
+            "signals": {"text": {"terms": tags, "era": None}},
+        })
+    return cards
+
+
+def _adapter_mixcloud(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Full-length DJ mixes & radio archive shows via Mixcloud open search API (zero key)."""
+    q = urllib.parse.quote(query)
+    raw, ctype, _ = fetch_url_bytes(
+        f"https://api.mixcloud.com/search/?q={q}&type=cloudcast&limit={limit}",
+        allow_local_test=allow_local_test,
+    )
     payload = json.loads(decode_bytes(raw, ctype))
     cards: list[dict] = []
     for item in (payload.get("data") or [])[:limit]:
-        tid = str(item.get("id") or "")
-        title = clean_ws(str(item.get("title") or ""))
-        artist = clean_ws(str((item.get("artist") or {}).get("name") or "Unbekannt"))
-        album = clean_ws(str((item.get("album") or {}).get("title") or ""))
-        preview = str(item.get("preview") or "").strip()
-        cover_raw = str((item.get("album") or {}).get("cover_big") or (item.get("album") or {}).get("cover_medium") or "").strip()
-        cover = proxy_image_url(cover_raw)
-        link = str(item.get("link") or "").strip()
-        dur = int(item.get("duration") or 30)
-        if not title:
+        mkey = str(item.get("key") or "").strip()
+        title = clean_ws(str(item.get("name") or ""))[:140]
+        user = item.get("user") if isinstance(item.get("user"), dict) else {}
+        author = clean_ws(str(user.get("name") or user.get("username") or "Mixcloud"))[:56]
+        link = str(item.get("url") or "").strip()
+        if not mkey or not title:
             continue
-        blocks: list[dict] = []
-        if preview:
-            blocks.append({
-                "type": "audio",
-                "adapterId": "deezer",
-                "trackId": tid,
-                "label": f"{artist} — {title}",
-                "audioUrl": proxy_audio_url(preview),
-                "durationSec": 30,
-                "startSec": 0,
-                "endSec": 30,
-            })
+        dur = max(60, int(item.get("audio_length") or 3600))
+        pics = item.get("pictures") if isinstance(item.get("pictures"), dict) else {}
+        cover_raw = str(pics.get("extra_large") or pics.get("large") or pics.get("medium") or "").strip()
+        cover = proxy_image_url(cover_raw) if cover_raw else ""
+        m_tags = [str(tg.get("name") or "") for tg in (item.get("tags") or [])[:5] if isinstance(tg, dict)]
+        tags = list(dict.fromkeys(t for t in ["mixcloud", "dj-set", "audio", *(_slug_tag(x) for x in m_tags)] if t))[:6]
+        embed_url = f"https://player-widget.mixcloud.com/widget/iframe/?hide_cover=1&light=1&feed={urllib.parse.quote(mkey, safe='')}"
+        dur_txt = f"{dur // 3600}h {(dur % 3600) // 60:02d}m" if dur >= 3600 else f"{dur // 60}:{dur % 60:02d}"
+        blocks: list[dict] = [{
+            "type": "video",
+            "provider": "mixcloud",
+            "videoId": mkey,
+            "embedUrl": embed_url,
+            "posterUrl": cover,
+            "durationSec": dur,
+            "aspectRatio": 1.7778,
+            "label": f"Mixcloud · {title}"[:72],
+        }]
         if cover:
-            blocks.append({"type": "image", "imageUrl": cover, "caption": album or title})
-        body = f"{artist} · {album}" if album and album.lower() != title.lower() else artist
-        blocks.append({"type": "text", "text": f"{body} ({dur // 60}:{dur % 60:02d})"})
-        cid = make_cid(f"deezer:{tid}:{artist}:{title}")
-        tags = [t for t in ["audio", _slug_tag(artist.split(" ")[0])] if t]
+            blocks.append({"type": "image", "imageUrl": cover, "caption": f"{author} — {title}"})
+        body = f"{author} · DJ-Set / Radio-Show ({dur_txt}){f' · {', '.join(m_tags[:4])}' if m_tags else ''}"
+        blocks.append({"type": "text", "text": body})
+        cid = make_cid(f"mixcloud:{mkey}")
         cards.append({
-            "id": f"ad-dz-{cid.split(':')[1]}",
+            "id": f"ad-mc-{cid.split(':')[1]}",
             "cid": cid,
             "pool": "adapter",
-            "adapterId": "deezer",
+            "adapterId": "mixcloud",
             "isLiveAdapter": True,
-            "cluster": "Deezer",
-            "author": artist,
-            "initials": (artist[:2] or "DZ").upper(),
-            "color": "#368470",
+            "format": "audio",
+            "cluster": "Mixcloud",
+            "author": author,
+            "initials": "MC",
+            "color": "#445a7c",
+            "coverImage": cover or None,
             "title": title,
             "body": body,
-            "meta": f"Deezer · 30s Hörprobe · {dur // 60}:{dur % 60:02d}",
+            "meta": f"Mixcloud · {dur_txt}",
             "tags": tags,
-            "minutesAgo": 15,
+            "minutesAgo": 30,
             "visibility": "public",
             "blocks": blocks,
-            "outgoingLinks": _adapter_link(link, f"Deezer · {artist} — {title}"),
-            "signals": {"text": {"terms": [t for t in [_slug_tag(artist), _slug_tag(album)] if t], "era": None}},
+            "outgoingLinks": _adapter_link(link or f"https://www.mixcloud.com{mkey}", f"Mixcloud · {title}"),
+            "signals": {"text": {"terms": tags, "era": None}},
+        })
+    return cards
+
+
+def _adapter_cleveland_art(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Timeless Public-Domain (CC0) paintings, sculptures & prints from the Cleveland Museum of Art (zero key)."""
+    q = urllib.parse.quote(query)
+    raw, ctype, _ = fetch_url_bytes(
+        f"https://openaccess-api.clevelandart.org/api/artworks/?q={q}&has_image=1&cc0=1&limit={limit}",
+        allow_local_test=allow_local_test,
+    )
+    payload = json.loads(decode_bytes(raw, ctype))
+    cards: list[dict] = []
+    for item in (payload.get("data") or [])[:limit]:
+        aid = str(item.get("id") or "").strip()
+        title = clean_ws(str(item.get("title") or ""))[:140]
+        web_img = ((item.get("images") or {}).get("web") or {})
+        img_raw = str(web_img.get("url") or "").strip()
+        if not aid or not title or not img_raw:
+            continue
+        img_u = proxy_image_url(img_raw)
+        if not img_u:
+            continue
+        ar = _clamp_aspect_ratio(web_img.get("width"), web_img.get("height"), 1.0)
+        creators = [clean_ws(str(c.get("description") or "")) for c in (item.get("creators") or []) if isinstance(c, dict) and c.get("description")]
+        artist = (creators[0].split("(")[0].strip() if creators else "") or clean_ws(str(item.get("culture") or "Cleveland Museum"))[:52]
+        date_s = clean_ws(str(item.get("creation_date") or ""))[:32]
+        ym = re.search(r"\b(1[4-9]\d\d|20\d\d)\b", date_s)
+        era = int(ym.group(1)) if ym else None
+        tech = clean_ws(str(item.get("technique") or item.get("type") or ""))[:90]
+        desc = clean_ws(str(item.get("wall_description") or item.get("fun_fact") or ""))[:220]
+        body = desc or " · ".join(x for x in (artist, date_s, tech, "CC0 Public Domain") if x)
+        link = str(item.get("url") or f"https://www.clevelandart.org/art/{aid}").strip()
+        cid = make_cid(f"cma:{aid}")
+        tags = list(dict.fromkeys(t for t in ["kunst", "public-domain", "cc0", _slug_tag(str(item.get("type") or "")), _slug_tag(artist.split(" ")[0])] if t))[:6]
+        cards.append({
+            "id": f"ad-cma-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "cleveland_art",
+            "isLiveAdapter": True,
+            "format": "image",
+            "aspectRatio": ar,
+            "coverImage": img_u,
+            "cluster": "Cleveland Museum CC0",
+            "author": artist[:48],
+            "initials": "CM",
+            "color": "#7b5e3b",
+            "title": title,
+            "body": body,
+            "meta": f"Cleveland CC0{f' · {date_s}' if date_s else ''}",
+            "tags": tags,
+            "minutesAgo": 60,
+            "visibility": "public",
+            "blocks": [
+                {"type": "image", "imageUrl": img_u, "aspectRatio": ar, "caption": f"{artist} — {title} ({date_s or 'CC0'})"},
+                {"type": "text", "text": body},
+            ],
+            "outgoingLinks": _adapter_link(link, f"Cleveland Museum · {title}"),
+            "signals": {"text": {"terms": tags, "era": era}},
+        })
+    return cards
+
+
+def _adapter_nasa(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Timeless Public-Domain space, Earth & science photography from NASA Image Library (zero key)."""
+    q = urllib.parse.quote(query)
+    raw, ctype, _ = fetch_url_bytes(
+        f"https://images-api.nasa.gov/search?q={q}&media_type=image&page_size={limit}",
+        allow_local_test=allow_local_test,
+    )
+    payload = json.loads(decode_bytes(raw, ctype))
+    items = ((payload.get("collection") or {}).get("items") or [])[:limit]
+    cards: list[dict] = []
+    for it in items:
+        data_arr = it.get("data") or []
+        links_arr = it.get("links") or []
+        if not data_arr or not links_arr:
+            continue
+        d = data_arr[0] if isinstance(data_arr[0], dict) else {}
+        lnk = links_arr[0] if isinstance(links_arr[0], dict) else {}
+        nid = str(d.get("nasa_id") or "").strip()
+        title = clean_ws(str(d.get("title") or nid))[:140]
+        img_raw = str(lnk.get("href") or "").strip()
+        if not nid or not img_raw:
+            continue
+        img_u = proxy_image_url(img_raw)
+        if not img_u:
+            continue
+        center = clean_ws(str(d.get("center") or "NASA"))[:32]
+        date_c = str(d.get("date_created") or "")[:10]
+        ym = re.search(r"\b(19\d\d|20\d\d)\b", date_c)
+        era = int(ym.group(1)) if ym else None
+        desc = clean_ws(strip_html_tags(str(d.get("description") or "")))[:220] or f"NASA Public-Domain Archiv ({center})"
+        kws = d.get("keywords") if isinstance(d.get("keywords"), list) else []
+        tags = list(dict.fromkeys(t for t in ["nasa", "foto", "public-domain", *(_slug_tag(k) for k in kws[:4])] if t))[:6]
+        page_url = f"https://images.nasa.gov/details/{urllib.parse.quote(nid, safe='')}"
+        cid = make_cid(f"nasa:{nid}")
+        cards.append({
+            "id": f"ad-ns-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "nasa",
+            "isLiveAdapter": True,
+            "format": "image",
+            "aspectRatio": 1.3333,
+            "coverImage": img_u,
+            "cluster": "NASA Archiv",
+            "author": f"NASA · {center}",
+            "initials": "NA",
+            "color": "#2f4a6b",
+            "title": title,
+            "body": desc,
+            "meta": f"NASA Public Domain{f' · {era}' if era else ''}",
+            "tags": tags,
+            "minutesAgo": 45,
+            "visibility": "public",
+            "blocks": [
+                {"type": "image", "imageUrl": img_u, "aspectRatio": 1.3333, "caption": f"{title}{f' ({date_c})' if date_c else ''}"},
+                {"type": "text", "text": desc},
+            ],
+            "outgoingLinks": _adapter_link(page_url, f"NASA · {title}"),
+            "signals": {"text": {"terms": tags, "era": era}},
         })
     return cards
 
@@ -2550,18 +3287,18 @@ def _adapter_dailymotion(query: str, limit: int, keys: dict, *, allow_local_test
 
 
 def refresh_adapter_audio_url(adapter: str, track_id: str = "", source_url: str = "", *, allow_local_test: bool = False) -> dict:
-    """Self-healing audio URL resolver for expiring signed preview URLs (Deezer 30s, Bandcamp mp3-128)."""
+    """Self-healing audio URL resolver for full-length track streams (Audius, Bandcamp)."""
     aid = (adapter or "").strip().lower()
-    if aid == "deezer":
+    if aid == "audius":
         tid = re.sub(r"[^a-zA-Z0-9_-]+", "", (track_id or "").strip())
         if not tid:
-            raise ValueError("Track-ID fehlt")
-        raw, ctype, _ = fetch_url_bytes(f"https://api.deezer.com/track/{tid}", allow_local_test=allow_local_test)
+            raise ValueError("Audius Track-ID fehlt")
+        raw, ctype, _ = fetch_url_bytes(f"https://api.audius.co/v1/tracks/{tid}", allow_local_test=allow_local_test)
         payload = json.loads(decode_bytes(raw, ctype))
-        prev = str(payload.get("preview") or "").strip()
-        if not prev:
-            raise ValueError("Keine frische Hörprobe für diesen Track verfügbar")
-        return {"ok": True, "adapter": "deezer", "trackId": tid, "audioUrl": proxy_audio_url(prev), "durationSec": 30}
+        tr = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
+        dur = max(15, int(tr.get("duration") or 180))
+        stream_raw = f"https://api.audius.co/v1/tracks/{urllib.parse.quote(tid, safe='')}/stream"
+        return {"ok": True, "adapter": "audius", "trackId": tid, "audioUrl": proxy_audio_url(stream_raw), "durationSec": dur}
     if aid == "bandcamp":
         u = (source_url or "").strip()
         if not re.match(r"^https?://", u, re.I):
@@ -2632,32 +3369,49 @@ def _build_audio_match_queries(query: str) -> list[str]:
 
 
 def match_audio_for_query(query: str, *, allow_local_test: bool = False) -> dict:
-    """1-click audio bridge for metadata-only releases (Discogs, MusicBrainz): progressive clean matching across Deezer, Bandcamp & Archive Audio."""
+    """1-click full-length audio bridge: Local Media Library -> Audius -> Bandcamp -> Nina -> Archive Audio (zero 30s previews)."""
     cands = _build_audio_match_queries(query)
     if not cands:
         raise ValueError("Suchbegriff fehlt")
-    # 1. Try Deezer across progressively cleaner queries (fast JSON API)
-    for cq in cands:
+    # 1. Instant local match in user's own local media library (if configured — 100% private, 0ms latency)
+    for cq in cands[:2]:
         try:
-            cards = _adapter_deezer(cq, 2, {}, allow_local_test=allow_local_test)
+            cards = _adapter_local_media(cq, 2, {}, allow_local_test=allow_local_test)
             for c in cards:
                 ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and b.get("audioUrl")), None)
                 if ab:
                     return {
                         "ok": True,
-                        "adapter": "deezer",
+                        "adapter": "local_media",
+                        "isLocalMediaFile": True,
                         "matchedTitle": c.get("title", ""),
                         "matchedAuthor": c.get("author", ""),
                         "audioBlock": ab,
                     }
         except Exception:
             continue
-    # 2. Fallback to Bandcamp (great for underground / independent artists) & Internet Archive Audio
-    for aid, fn in (("bandcamp", _adapter_bandcamp), ("archive_audio", _adapter_archive_audio)):
+    # 2. Try Audius (fast JSON API, full-length MP3 streams, zero key) across progressively cleaner queries
+    for cq in cands[:3]:
+        try:
+            cards = _adapter_audius(cq, 2, {}, allow_local_test=allow_local_test)
+            for c in cards:
+                ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and b.get("audioUrl")), None)
+                if ab:
+                    return {
+                        "ok": True,
+                        "adapter": "audius",
+                        "matchedTitle": c.get("title", ""),
+                        "matchedAuthor": c.get("author", ""),
+                        "audioBlock": ab,
+                    }
+        except Exception:
+            continue
+    # 3. Fallback to Bandcamp, Nina Protocol & Internet Archive Audio (all full-length)
+    for aid, fn in (("bandcamp", _adapter_bandcamp), ("nina", _adapter_nina), ("archive_audio", _adapter_archive_audio)):
         try:
             cards = fn(cands[0], 2, {}, allow_local_test=allow_local_test)
             for c in cards:
-                ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and b.get("audioUrl")), None)
+                ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and (b.get("audioUrl") or b.get("archiveIdentifier"))), None)
                 if ab:
                     return {
                         "ok": True,
@@ -2668,28 +3422,190 @@ def match_audio_for_query(query: str, *, allow_local_test: bool = False) -> dict
                     }
         except Exception:
             continue
-    return {"ok": False, "error": "Keine passende Hörprobe gefunden"}
+    return {"ok": False, "error": "Kein voller Audio-Stream gefunden"}
+
+
+def check_copyright_reference(query: str, *, allow_local_test: bool = False) -> dict:
+    """Pre-publish helper: suggests official Bandcamp/Discogs/MusicBrainz links & checks if a known commercial release matches."""
+    cands = _build_audio_match_queries(query)
+    clean_q = cands[0] if cands else clean_ws(query)[:100]
+    if not clean_q:
+        return {"ok": True, "matched": False, "query": "", "suggestedLinks": []}
+    q_enc = urllib.parse.quote(clean_q)
+    suggested = [
+        {"label": f"Bandcamp · {clean_q[:40]}", "url": f"https://bandcamp.com/search?q={q_enc}", "provider": "bandcamp"},
+        {"label": f"Discogs · {clean_q[:40]}", "url": f"https://www.discogs.com/search/?q={q_enc}", "provider": "discogs"},
+        {"label": f"YouTube · {clean_q[:40]}", "url": f"https://www.youtube.com/results?search_query={q_enc}", "provider": "youtube"},
+    ]
+    matched = False
+    match_label = ""
+    try:
+        raw, ctype, _ = fetch_url_bytes(
+            f"https://musicbrainz.org/ws/2/recording/?query={q_enc}&limit=1&fmt=json",
+            allow_local_test=allow_local_test,
+            extra_headers={"Accept": "application/json"},
+        )
+        payload = json.loads(decode_bytes(raw, ctype))
+        recs = payload.get("recordings") or []
+        if recs and isinstance(recs[0], dict):
+            score = int(recs[0].get("score") or 0)
+            if score >= 82:
+                matched = True
+                rid = str(recs[0].get("id") or "")
+                rtitle = clean_ws(str(recs[0].get("title") or ""))
+                ac = recs[0].get("artist-credit") or []
+                rart = clean_ws(str(ac[0].get("name") or "")) if ac and isinstance(ac[0], dict) else ""
+                match_label = f"{rart} — {rtitle}".strip(" —")
+                if rid:
+                    suggested.insert(0, {
+                        "label": f"MusicBrainz · {match_label[:48]}",
+                        "url": f"https://musicbrainz.org/recording/{urllib.parse.quote(rid, safe='')}",
+                        "provider": "musicbrainz",
+                    })
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "matched": matched,
+        "matchLabel": match_label,
+        "query": clean_q,
+        "suggestedLinks": suggested[:4],
+    }
+
+
+def _normalize_dedupe_str(text: str) -> str:
+    """Normalize title/artist for cross-source deduplication (strips diacritics, years, parens, LP/EP noise & punctuation)."""
+    s = unicodedata.normalize("NFKD", clean_ws(text or ""))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch)).lower()
+    s = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", " ", s)
+    s = re.sub(r"\b(vinyl|lp|ep|cd|cassette|album|single|deluxe|remaster(?:ed)?|edition|reissue|official|video|audio|hd|4k|feat\.?|ft\.?)\b", " ", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _canonical_dedupe_url(url: str) -> str:
+    try:
+        p = urllib.parse.urlparse((url or "").strip())
+        if p.scheme not in ("http", "https") or not p.hostname:
+            return ""
+        host = p.hostname.lower().replace("www.", "").replace("m.", "")
+        path = re.sub(r"/+$", "", p.path or "")
+        return f"{host}{path}"
+    except Exception:
+        return ""
+
+
+def _card_dedupe_keys(card: dict) -> list[str]:
+    """Compute stable cross-adapter fingerprint keys (canonical URL + normalized artist/title release key)."""
+    keys: list[str] = []
+    for lnk in (card.get("outgoingLinks") or [])[:2]:
+        if isinstance(lnk, dict) and lnk.get("url"):
+            cu = _canonical_dedupe_url(str(lnk["url"]))
+            if cu and len(cu) > 10:
+                keys.append(f"url::{cu}")
+    raw_title = str(card.get("title") or "").strip()
+    raw_author = str(card.get("author") or "").strip()
+    generic_auth = bool(re.match(r"^(discogs|musicbrainz|bandcamp|audius|nina|internet archive|unbekannt|lokal|webradio|mixcloud|web)$", raw_author, re.I))
+    # Split "Artist - Title" if artist is embedded in title
+    a_part, t_part = raw_author, raw_title
+    m_split = re.split(r"\s+[-—–]\s+", raw_title, maxsplit=1)
+    if len(m_split) == 2 and (generic_auth or not raw_author or _normalize_dedupe_str(m_split[0]) == _normalize_dedupe_str(raw_author)):
+        a_part, t_part = m_split[0], m_split[1]
+    na = _normalize_dedupe_str(a_part) if not generic_auth else ""
+    nt = _normalize_dedupe_str(t_part)
+    if na and nt and len(nt) >= 3:
+        keys.append(f"rel::{na}::{nt}")
+    elif nt and len(nt) >= 8:
+        fmt = str(card.get("format") or "any").lower()
+        keys.append(f"title::{fmt}::{nt}")
+    return list(dict.fromkeys(keys))
+
+
+def _card_has_playable_media(card: dict) -> bool:
+    for b in (card.get("blocks") or []):
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "audio" and (b.get("audioUrl") or b.get("archiveIdentifier")):
+            return True
+        if b.get("type") == "video" and (b.get("videoUrl") or b.get("embedUrl")):
+            return True
+    return False
+
+
+def _merge_duplicate_cards(primary: dict, incoming: dict) -> dict:
+    """Merge duplicate hits across sources into one enriched card (keeps playable audio/video, cover, tags & links)."""
+    p_play = _card_has_playable_media(primary)
+    i_play = _card_has_playable_media(incoming)
+    # Prefer playable audio/video source as visual/media lead; if primary is metadata-only (Discogs/MB) and incoming plays, promote incoming media!
+    p_blocks = list(primary.get("blocks") or [])
+    i_blocks = list(incoming.get("blocks") or [])
+    if not p_play and i_play:
+        play_blks = [b for b in i_blocks if isinstance(b, dict) and b.get("type") in ("audio", "video")]
+        if play_blks:
+            p_blocks = play_blks + p_blocks
+            primary["blocks"] = p_blocks
+            if incoming.get("format") in ("audio", "video"):
+                primary["format"] = incoming["format"]
+            if incoming.get("isLocalMediaFile"):
+                primary["isLocalMediaFile"] = True
+                primary["visibility"] = "local"
+            primary["canLookupAudio"] = False
+    # Fill missing cover image
+    if not primary.get("coverImage") and incoming.get("coverImage"):
+        primary["coverImage"] = incoming["coverImage"]
+        if not any(isinstance(b, dict) and b.get("type") in ("image", "gallery") for b in p_blocks):
+            p_blocks.insert(0, {"type": "image", "imageUrl": incoming["coverImage"], "caption": primary.get("title") or ""})
+            primary["blocks"] = p_blocks
+    # Union tags (up to 8)
+    merged_tags = list(dict.fromkeys([*(primary.get("tags") or []), *(incoming.get("tags") or [])]))
+    primary["tags"] = merged_tags[:8]
+    # Union outgoing links (deduplicated by canonical URL)
+    links = list(primary.get("outgoingLinks") or [])
+    seen_urls = {_canonical_dedupe_url(str(l.get("url") or "")) for l in links if isinstance(l, dict)}
+    for l in (incoming.get("outgoingLinks") or []):
+        if isinstance(l, dict) and l.get("url"):
+            cu = _canonical_dedupe_url(str(l["url"]))
+            if cu and cu not in seen_urls:
+                seen_urls.add(cu)
+                links.append(l)
+    primary["outgoingLinks"] = links[:6]
+    # Track merged provenance clearly
+    src_a = str(primary.get("cluster") or primary.get("adapterId") or "").strip()
+    src_b = str(incoming.get("cluster") or incoming.get("adapterId") or "").strip()
+    merged_from = list(dict.fromkeys([*(primary.get("mergedSources") or ([src_a] if src_a else [])), *([src_b] if src_b else [])]))
+    if len(merged_from) >= 2:
+        primary["mergedSources"] = merged_from
+        if src_b and src_b.lower() not in str(primary.get("meta") or "").lower():
+            primary["meta"] = f"{primary.get('meta') or src_a} + {src_b}"[:80]
+    return primary
 
 
 ADAPTER_HANDLERS = {
-    "deezer": _adapter_deezer,
-    "archive_audio": _adapter_archive_audio,
+    "local_media": _adapter_local_media,
+    "audius": _adapter_audius,
     "bandcamp": _adapter_bandcamp,
     "nina": _adapter_nina,
+    "archive_audio": _adapter_archive_audio,
+    "radio_browser": _adapter_radio_browser,
+    "mixcloud": _adapter_mixcloud,
     "musicbrainz": _adapter_musicbrainz,
     "discogs": _adapter_discogs,
+    "freesound": _adapter_freesound,
     "arena": _adapter_arena,
     "wikimedia": _adapter_wikimedia,
     "artic": _adapter_artic,
+    "cleveland_art": _adapter_cleveland_art,
+    "nasa": _adapter_nasa,
     "openverse": _adapter_openverse,
     "archive_video": _adapter_archive_video,
     "peertube": _adapter_peertube,
     "dailymotion": _adapter_dailymotion,
     "youtube": _adapter_youtube,
-    "freesound": _adapter_freesound,
     "openlibrary": _adapter_openlibrary,
     "arxiv": _adapter_arxiv,
 }
+
+DEFAULT_ADAPTERS = ["audius", "bandcamp", "archive_audio"]
 
 
 def query_source_adapters(
@@ -2706,27 +3622,45 @@ def query_source_adapters(
         clean_q = " ".join(clean_ws(str(t)).lstrip("#") for t in tags[:3] if str(t).strip())
     if not clean_q:
         raise ValueError("Suchbegriff oder Seed-Tags fehlen zum Graben")
-    selected = [a for a in (adapters or ["deezer", "archive_audio"]) if a in ADAPTER_HANDLERS]
+    selected = [a for a in (adapters or DEFAULT_ADAPTERS) if a in ADAPTER_HANDLERS]
     if not selected:
-        selected = ["deezer", "archive_audio"]
+        selected = list(DEFAULT_ADAPTERS)
     lim = max(1, min(12, int(limit_per_adapter or 6)))
     all_cards: list[dict] = []
     seen_ids: set[str] = set()
+    dedupe_index: dict[str, dict] = {}
+    deduped_count = 0
     reports: list[dict] = []
     for aid in selected:
         fn = ADAPTER_HANDLERS[aid]
         try:
             got = fn(clean_q, lim, keys or {}, allow_local_test=allow_local_test)
             added = 0
+            merged = 0
             for c in got:
-                if c["id"] not in seen_ids:
-                    seen_ids.add(c["id"])
-                    all_cards.append(c)
-                    added += 1
-            reports.append({"adapter": aid, "ok": True, "count": added})
+                if c["id"] in seen_ids:
+                    continue
+                dkeys = _card_dedupe_keys(c)
+                existing = next((dedupe_index[k] for k in dkeys if k in dedupe_index), None)
+                if existing is not None:
+                    _merge_duplicate_cards(existing, c)
+                    for k in dkeys:
+                        dedupe_index.setdefault(k, existing)
+                    merged += 1
+                    deduped_count += 1
+                    continue
+                seen_ids.add(c["id"])
+                all_cards.append(c)
+                for k in dkeys:
+                    dedupe_index[k] = c
+                added += 1
+            rep = {"adapter": aid, "ok": True, "count": added}
+            if merged:
+                rep["merged"] = merged
+            reports.append(rep)
         except Exception as exc:
             reports.append({"adapter": aid, "ok": False, "count": 0, "error": str(exc)})
-    return {"query": clean_q, "cards": all_cards, "reports": reports}
+    return {"query": clean_q, "cards": all_cards, "reports": reports, "deduped": deduped_count}
 
 
 # ==================== SOCIAL RELAY (v60): STDLIB ECDSA P-256 + SQLITE + ATOM 1.0 ====================
@@ -3279,6 +4213,8 @@ class SocialStore:
         body_html = str(payload.get("bodyHtml") or "")
         if not body_text and not body_html.strip():
             raise ValueError("Inhalt darf nicht leer sein")
+        if "/api/local-media/stream" in body_html or "/api/local-media/stream" in body_text:
+            raise ValueError("Lokale Mediendateien dürfen nicht öffentlich ans Relay gesendet werden — bitte nur als Verweis mit offiziellem Link teilen")
         validate_safe_social_html(body_html)
         pub_key = str(payload.get("pubKey") or "").strip()
         sig = str(payload.get("sig") or "").strip()
@@ -3998,9 +4934,20 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
     trust_proxy = False
     verbose_logs = False
     social_store: SocialStore | None = None
+    local_media_lib: LocalMediaLibrary | None = None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT_DIR), **kwargs)
+
+    def _get_local_media_lib(self) -> LocalMediaLibrary:
+        return self.local_media_lib if self.local_media_lib is not None else get_default_local_media_library()
+
+    def _is_strict_local_companion(self) -> bool:
+        """Strictly loopback-only check (blocks forwarded proxy requests so local files can NEVER leak publicly)."""
+        if self.headers.get("X-Forwarded-For") or self.headers.get("X-Real-IP"):
+            return False
+        ip = self.client_address[0] if self.client_address else ""
+        return ip in ("127.0.0.1", "::1")
 
     def _client_rate_key(self) -> str:
         ip = self.client_address[0] if self.client_address else "local"
@@ -4159,7 +5106,84 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             except Exception as exc:
-                self._send_json({"ok": False, "error": f"Hörproben-Suche fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
+                self._send_json({"ok": False, "error": f"Audio-Suche fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
+            return
+        if parsed.path == "/api/copyright/check":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = (qs.get("q") or [""])[0].strip()
+            try:
+                res = check_copyright_reference(q, allow_local_test=self.allow_local_test)
+                self._send_json(res)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_GATEWAY)
+            return
+        if parsed.path == "/api/local-media/config":
+            if not self._is_strict_local_companion():
+                self._send_json({"ok": False, "error": "Lokale Mediathek ist nur auf 127.0.0.1 verfügbar"}, status=HTTPStatus.FORBIDDEN)
+                return
+            self._send_json({"ok": True, **self._get_local_media_lib().status()})
+            return
+        if parsed.path == "/api/local-media/stream":
+            if not self._is_strict_local_companion():
+                self.send_error(HTTPStatus.FORBIDDEN, "Local media is strictly loopback-only")
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            tid = (qs.get("id") or [""])[0].strip()
+            entry = self._get_local_media_lib().resolve_item(tid)
+            if not entry:
+                self.send_error(HTTPStatus.NOT_FOUND, "Local media item not found")
+                return
+            fpath = Path(entry["path"])
+            try:
+                fsize = fpath.stat().st_size
+                rng_hdr = (self.headers.get("Range") or "").strip()
+                start = 0
+                end = fsize - 1
+                partial = False
+                if rng_hdr.startswith("bytes="):
+                    m = re.match(r"bytes=(\d*)-(\d*)", rng_hdr)
+                    if m:
+                        if m.group(1):
+                            start = int(m.group(1))
+                        if m.group(2):
+                            end = int(m.group(2))
+                        elif not m.group(1):
+                            start = 0
+                        if start >= fsize or start > end:
+                            self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                            self.send_header("Content-Range", f"bytes */{fsize}")
+                            self.end_headers()
+                            return
+                        end = min(end, fsize - 1)
+                        partial = True
+                length = max(0, end - start + 1)
+                self.send_response(HTTPStatus.PARTIAL_CONTENT if partial else HTTPStatus.OK)
+                self.send_header("Content-Type", entry["mime"])
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(length))
+                if partial:
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{fsize}")
+                self.send_header("Cache-Control", "private, no-store")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                self.end_headers()
+                with fpath.open("rb") as fh:
+                    fh.seek(start)
+                    rem = length
+                    while rem > 0:
+                        chunk = fh.read(min(65536, rem))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        rem -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception:
+                try:
+                    self.send_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Local stream error")
+                except Exception:
+                    pass
             return
         if parsed.path == "/api/proxy/image":
             if not self._check_rate(PROXY_RATE_LIMITER):
@@ -4189,24 +5213,54 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 return
             qs = urllib.parse.parse_qs(parsed.query)
             raw_u = (qs.get("url") or [""])[0].strip()
+            is_live = (qs.get("live") or ["0"])[0].strip() == "1"
             try:
-                data, ctype, _final = fetch_url_bytes(raw_u, allow_local_test=self.allow_local_test, max_bytes=10_000_000)
-                mime = (ctype.split(";", 1)[0] or "").strip().lower()
-                if not (mime.startswith("audio/") or mime in ("application/ogg", "application/octet-stream")):
-                    self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Not audio")
-                    return
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", mime if mime.startswith("audio/") else "audio/mpeg")
-                self.send_header("Content-Length", str(len(data)))
-                self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Cache-Control", "public, max-age=1800")
-                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
-                self.end_headers()
-                self.wfile.write(data)
+                safe_u = validate_public_http_url(raw_u, allow_local_test=self.allow_local_test)
+                req_hdrs = {"User-Agent": USER_AGENT, "Accept": "audio/*, */*;q=0.5"}
+                rng_in = (self.headers.get("Range") or "").strip()
+                if rng_in and not is_live:
+                    req_hdrs["Range"] = rng_in
+                req = urllib.request.Request(safe_u, headers=req_hdrs)
+                with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+                    validate_public_http_url(resp.geturl(), allow_local_test=self.allow_local_test)
+                    ctype = resp.headers.get("Content-Type", "")
+                    mime = (ctype.split(";", 1)[0] or "").strip().lower()
+                    if not (mime.startswith("audio/") or mime in ("application/ogg", "application/octet-stream", "video/mp4")):
+                        self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Not audio")
+                        return
+                    status_out = resp.status if resp.status in (200, 206) else HTTPStatus.OK
+                    self.send_response(status_out)
+                    self.send_header("Content-Type", mime if mime.startswith("audio/") else "audio/mpeg")
+                    clen = resp.headers.get("Content-Length")
+                    crng = resp.headers.get("Content-Range")
+                    if clen and not is_live:
+                        self.send_header("Content-Length", clen)
+                    if crng and not is_live:
+                        self.send_header("Content-Range", crng)
+                    if not is_live:
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Cache-Control", "public, max-age=1800")
+                    else:
+                        self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                    self.end_headers()
+                    max_stream = 80_000_000 if not is_live else 2_000_000_000
+                    sent = 0
+                    while sent < max_stream:
+                        chunk = resp.read(16384)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        sent += len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
             except ValueError as exc:
                 self.send_error(HTTPStatus.BAD_REQUEST, str(exc))
             except Exception:
-                self.send_error(HTTPStatus.BAD_GATEWAY, "Audio fetch failed")
+                try:
+                    self.send_error(HTTPStatus.BAD_GATEWAY, "Audio fetch failed")
+                except Exception:
+                    pass
             return
         if resolve_allowed_static_path(parsed.path) is None:
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
@@ -4240,6 +5294,18 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 prof = self._get_social_store().upsert_profile(body)
                 self._send_json({"ok": True, "profile": prof}, status=HTTPStatus.CREATED, cors=True)
                 return
+            if parsed.path == "/api/local-media/config":
+                if not self._is_strict_local_companion():
+                    self._send_json({"ok": False, "error": "Lokale Mediathek ist nur auf 127.0.0.1 verfügbar"}, status=HTTPStatus.FORBIDDEN)
+                    return
+                raw_dirs = body.get("dirs")
+                if isinstance(raw_dirs, str):
+                    raw_dirs = [p.strip() for p in re.split(r"[\n,;]+", raw_dirs) if p.strip()]
+                if not isinstance(raw_dirs, list):
+                    raw_dirs = []
+                st = self._get_local_media_lib().set_dirs([str(d) for d in raw_dirs], persist=True)
+                self._send_json({"ok": True, **st})
+                return
             if parsed.path == "/api/rss/fetch":
                 url = str(body.get("url") or "").strip()
                 max_items = max(1, min(20, int(body.get("maxItems") or 10)))
@@ -4248,9 +5314,164 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 return
             if parsed.path == "/api/web/distill":
                 url = str(body.get("url") or "").strip()
-                # Fast-path structured API distill for Are.na channel URLs (multi-image gallery card) & Vimeo oEmbed
+                # Fast-path structured API distill for Are.na, Vimeo, Twitch, Mixcloud & SoundCloud
                 p_in = urllib.parse.urlparse(url)
                 h_in = (p_in.hostname or "").lower().replace("www.", "")
+                tw_target = extract_twitch_target(url)
+                if tw_target:
+                    tw_kind, tw_val = tw_target
+                    host_hdr = (self.headers.get("Host") or "127.0.0.1").split(":")[0].strip() or "127.0.0.1"
+                    tw_parent = host_hdr if re.fullmatch(r"[A-Za-z0-9.-]+", host_hdr) else "127.0.0.1"
+                    if tw_kind == "video":
+                        tw_embed = f"https://player.twitch.tv/?video={tw_val}&parent={tw_parent}&autoplay=false"
+                        tw_title = f"Twitch VOD #{tw_val}"
+                        tw_meta = "Twitch · Video"
+                    else:
+                        tw_embed = f"https://player.twitch.tv/?channel={tw_val}&parent={tw_parent}&autoplay=false"
+                        tw_title = f"Twitch Live · {tw_val}"
+                        tw_meta = "Twitch · Livestream"
+                    tw_cid = make_cid(f"twitch:{tw_kind}:{tw_val}")
+                    tw_desc = f"Twitch {('VOD' if tw_kind == 'video' else 'Livestream')} ({tw_val}) — erst beim Klick laden (Privacy-Embed)."
+                    self._send_json({
+                        "ok": True,
+                        "card": {
+                            "id": f"web-{tw_cid.split(':')[1]}",
+                            "cid": tw_cid,
+                            "pool": "offen",
+                            "cluster": "Twitch",
+                            "minutesAgo": 1,
+                            "author": tw_val if tw_kind == "channel" else "Twitch",
+                            "initials": "TW",
+                            "meta": tw_meta,
+                            "source": "Web · Twitch",
+                            "color": "#6441a5",
+                            "visibility": "local",
+                            "isUserLocal": True,
+                            "isWebDistilled": True,
+                            "aspectRatio": 1.7778,
+                            "format": "video",
+                            "title": tw_title,
+                            "body": tw_desc,
+                            "blocks": [
+                                {"type": "video", "provider": "twitch", "videoId": tw_val, "embedUrl": tw_embed, "posterUrl": "", "aspectRatio": 1.7778, "label": tw_title},
+                                {"type": "text", "text": tw_desc},
+                            ],
+                            "artifact": f"Twitch · {tw_cid}",
+                            "tags": ["twitch", "livestream", "video"],
+                            "signals": {"text": {"terms": ["twitch", _slug_tag(tw_val)], "era": None}},
+                            "calmFriendly": True,
+                            "outgoingLinks": _adapter_link(url, tw_title),
+                            "depthFloors": {},
+                        },
+                        "discoveredFeeds": [],
+                    })
+                    return
+                mc_key = extract_mixcloud_key(url)
+                if mc_key:
+                    try:
+                        mc_raw, mc_type, _ = fetch_url_bytes(f"https://api.mixcloud.com{mc_key}", allow_local_test=self.allow_local_test)
+                        mc_obj = json.loads(decode_bytes(mc_raw, mc_type))
+                        if isinstance(mc_obj, dict) and mc_obj.get("name"):
+                            m_title = clean_ws(str(mc_obj.get("name") or "Mixcloud Set"))[:120]
+                            m_user = mc_obj.get("user") if isinstance(mc_obj.get("user"), dict) else {}
+                            m_auth = clean_ws(str(m_user.get("name") or m_user.get("username") or "Mixcloud"))[:56]
+                            m_pics = mc_obj.get("pictures") if isinstance(mc_obj.get("pictures"), dict) else {}
+                            m_poster = proxy_image_url(str(m_pics.get("extra_large") or m_pics.get("large") or "")) or ""
+                            m_dur = max(60, int(mc_obj.get("audio_length") or 3600))
+                            m_tags = [str(tg.get("name") or "") for tg in (mc_obj.get("tags") or [])[:5] if isinstance(tg, dict)]
+                            m_desc = clean_ws(str(mc_obj.get("description") or ""))[:220] or f"Mixcloud · {m_auth}"
+                            m_embed = f"https://player-widget.mixcloud.com/widget/iframe/?hide_cover=1&light=1&feed={urllib.parse.quote(mc_key, safe='')}"
+                            m_cid = make_cid(f"mixcloud:{mc_key}")
+                            tags_mc, terms_mc = extract_content_tags(m_title, m_desc, "mixcloud.com", existing_tags=["mixcloud", "dj-set", *(_slug_tag(x) for x in m_tags[:3])])
+                            self._send_json({
+                                "ok": True,
+                                "card": {
+                                    "id": f"web-{m_cid.split(':')[1]}",
+                                    "cid": m_cid,
+                                    "pool": "offen",
+                                    "cluster": "Mixcloud",
+                                    "minutesAgo": 1,
+                                    "author": m_auth,
+                                    "initials": "MC",
+                                    "meta": f"Mixcloud · {m_dur // 60} min",
+                                    "source": "Web · Mixcloud",
+                                    "color": "#445a7c",
+                                    "visibility": "local",
+                                    "isUserLocal": True,
+                                    "isWebDistilled": True,
+                                    "coverImage": m_poster or None,
+                                    "format": "audio",
+                                    "title": m_title,
+                                    "body": m_desc,
+                                    "blocks": [
+                                        {"type": "video", "provider": "mixcloud", "videoId": mc_key, "embedUrl": m_embed, "posterUrl": m_poster, "durationSec": m_dur, "aspectRatio": 1.7778, "label": m_title[:64]},
+                                        {"type": "text", "text": m_desc},
+                                    ],
+                                    "artifact": f"Mixcloud · {m_cid}",
+                                    "tags": tags_mc[:6],
+                                    "signals": {"text": {"terms": terms_mc, "era": None}},
+                                    "calmFriendly": True,
+                                    "outgoingLinks": _adapter_link(url, f"Mixcloud · {m_title}"),
+                                    "depthFloors": {},
+                                },
+                                "discoveredFeeds": [],
+                            })
+                            return
+                    except Exception:
+                        pass
+                if is_soundcloud_url(url):
+                    try:
+                        sc_raw, sc_type, _ = fetch_url_bytes(f"https://soundcloud.com/oembed?format=json&url={urllib.parse.quote(url, safe='')}", allow_local_test=self.allow_local_test)
+                        sc = json.loads(decode_bytes(sc_raw, sc_type))
+                        if isinstance(sc, dict) and sc.get("title"):
+                            s_title = clean_ws(str(sc.get("title") or "SoundCloud"))[:120]
+                            s_auth = clean_ws(str(sc.get("author_name") or "SoundCloud"))[:56]
+                            s_poster = proxy_image_url(str(sc.get("thumbnail_url") or "")) or ""
+                            s_desc = clean_ws(str(sc.get("description") or ""))[:220] or f"SoundCloud · {s_auth}"
+                            s_html = str(sc.get("html") or "")
+                            m_src = re.search(r'src=["\'](https://w\.soundcloud\.com/player/\?[^"\']+)["\']', s_html)
+                            s_embed = html.unescape(m_src.group(1)) if m_src else ""
+                            s_cid = make_cid(f"soundcloud:{url}")
+                            s_tags, s_terms = extract_content_tags(s_title, s_desc, "soundcloud.com", existing_tags=["soundcloud", "audio"])
+                            s_blks = []
+                            if s_embed:
+                                s_blks.append({"type": "video", "provider": "soundcloud", "videoId": s_cid, "embedUrl": s_embed, "posterUrl": s_poster, "aspectRatio": 1.7778, "label": s_title[:64]})
+                            elif s_poster:
+                                s_blks.append({"type": "image", "imageUrl": s_poster, "caption": s_title})
+                            s_blks.append({"type": "text", "text": s_desc})
+                            self._send_json({
+                                "ok": True,
+                                "card": {
+                                    "id": f"web-{s_cid.split(':')[1]}",
+                                    "cid": s_cid,
+                                    "pool": "offen",
+                                    "cluster": "SoundCloud",
+                                    "minutesAgo": 1,
+                                    "author": s_auth,
+                                    "initials": "SC",
+                                    "meta": f"SoundCloud · {s_auth}",
+                                    "source": "Web · SoundCloud",
+                                    "color": "#c95a2b",
+                                    "visibility": "local",
+                                    "isUserLocal": True,
+                                    "isWebDistilled": True,
+                                    "coverImage": s_poster or None,
+                                    "format": "audio",
+                                    "title": s_title,
+                                    "body": s_desc,
+                                    "blocks": s_blks,
+                                    "artifact": f"SoundCloud · {s_cid}",
+                                    "tags": s_tags[:6],
+                                    "signals": {"text": {"terms": s_terms, "era": None}},
+                                    "calmFriendly": True,
+                                    "outgoingLinks": _adapter_link(url, f"SoundCloud · {s_title}"),
+                                    "depthFloors": {},
+                                },
+                                "discoveredFeeds": [],
+                            })
+                            return
+                    except Exception:
+                        pass
                 if h_in == "are.na":
                     segs = [s for s in p_in.path.split("/") if s]
                     if len(segs) >= 2 and segs[0] not in ("search", "explore", "about", "block"):
@@ -4365,7 +5586,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": True, **res})
                 return
             if parsed.path == "/api/adapters/query":
-                adapters = body.get("adapters") or ["deezer", "archive_audio"]
+                adapters = body.get("adapters") or DEFAULT_ADAPTERS
                 query = str(body.get("query") or "").strip()
                 tags = body.get("tags") or []
                 lim = max(1, min(12, int(body.get("limit") or 6)))
@@ -4396,12 +5617,19 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8092)
     ap.add_argument("--social-db", default=str(DEFAULT_SOCIAL_DB), help="SQLite file for signed Social Relay posts")
+    ap.add_argument("--media-dir", action="append", default=[], help="Optional local-only music/video directory (strictly 127.0.0.1)")
     ap.add_argument("--allow-local-test", action="store_true", help="Allow loopback URLs (for automated tests only)")
     ap.add_argument("--trust-proxy", action="store_true", help="Trust X-Real-IP / X-Forwarded-For for rate limiting behind Caddy/Nginx")
     ap.add_argument("--verbose-logs", action="store_true", help="Include IP/query details in stderr logs (off by default for GDPR)")
     args = ap.parse_args()
 
     store = SocialStore(Path(args.social_db))
+    media_lib = get_default_local_media_library()
+    if args.media_dir:
+        try:
+            media_lib.set_dirs(args.media_dir, persist=False)
+        except Exception as exc:
+            sys.stderr.write(f"[feed-server] Warnung --media-dir ignoriert: {exc}\n")
     handler_cls = type(
         "BoundFeedHandler",
         (FeedRequestHandler,),
@@ -4410,6 +5638,7 @@ def main():
             "trust_proxy": args.trust_proxy,
             "verbose_logs": args.verbose_logs,
             "social_store": store,
+            "local_media_lib": media_lib,
         },
     )
     srv = ThreadingHTTPServer((args.host, args.port), handler_cls)

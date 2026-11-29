@@ -71,8 +71,8 @@
         badgeCls: "deep",
         title: T("Dein leerer Tisch — baue deinen Feed selbst", "Your Empty Desk — Build Your Own Feed"),
         body: T(
-          "Klick auf + daneben für eigene Notizen, oder öffne Quellen oben rechts (RSS, YouTube, Bandcamp, Deezer, Archive Audio, MusicBrainz, Discogs). Enter klappt auf/zu · Pfeiltasten blättern · F öffnet Faden-Fokus.",
-          "Click + beside this card for your own notes, or open Sources top-right (RSS, YouTube, Bandcamp, Deezer, Archive Audio, MusicBrainz, Discogs). Enter toggles · Arrows browse · F opens Thread Focus."
+          "Klick auf + daneben für eigene Notizen, oder öffne Quellen oben rechts (RSS, YouTube, Audius, Bandcamp, Live Radio, Archive Audio, Museen, lokale Mediathek). Enter klappt auf/zu · Pfeiltasten blättern · F öffnet Faden-Fokus.",
+          "Click + beside this card for your own notes, or open Sources top-right (RSS, YouTube, Audius, Bandcamp, Live Radio, Archive Audio, Museums, local library). Enter toggles · Arrows browse · F opens Thread Focus."
         ),
         tags: ["start", "notiz", "audio", "musik"],
         aspect: "4:3",
@@ -80,8 +80,8 @@
           {
             type: "text",
             text: T(
-              "1. Selbst befüllen statt Einheitsplörre: Klick auf das + in der Mitte für eine eigene Kachel, oder öffne oben rechts „Quellen“ — dort kannst du RSS/Atom-Feeds, YouTube-Kanäle, Bandcamp-/Web-Links oder direkt Musik-Kataloge (Deezer 30s, Archive Audio, MusicBrainz, Discogs, Freesound) anzapfen.",
-              "1. Build instead of scrolling slop: click + at center for your own tile, or open Sources top-right to add RSS/Atom feeds, YouTube channels, Bandcamp/web links, or search music catalogs (Deezer 30s, Archive Audio, MusicBrainz, Discogs, Freesound)."
+              "1. Selbst befüllen statt Einheitsplörre: Klick auf das + in der Mitte für eine eigene Kachel, oder öffne oben rechts „Quellen“ — dort kannst du RSS/Atom-Feeds, YouTube/Twitch/SoundCloud-Links, deine lokale Mediathek oder offene Kataloge (Audius, Bandcamp, Live Radio, Mixcloud, Archive, Museen) anzapfen.",
+              "1. Build instead of scrolling slop: click + at center for your own tile, or open Sources top-right to add RSS/Atom feeds, YouTube/Twitch/SoundCloud links, your local library, or open catalogs (Audius, Bandcamp, Live Radio, Mixcloud, Archive, Museums)."
             ),
           },
           {
@@ -1088,14 +1088,19 @@
     focusTargetSpaceId: null,
     cardSpacePickerUid: null,
     localCompanionOnline: false,
+    localMediaStatus: { enabled: false, dirs: [], fileCount: 0, audioCount: 0, videoCount: 0 },
     liveBootLoading: false,
     adapterDigLoading: false,
     coreLoop: (() => {
+      const DEFAULT_ACTIVE = ["audius", "bandcamp", "archive_audio"];
       try {
         const raw = JSON.parse(localStorage.getItem("feed_core_loop_v1") || "null");
         if (raw && typeof raw === "object") {
+          const cleaned = Array.isArray(raw.activeAdapters)
+            ? raw.activeAdapters.filter((id) => id && id !== "deezer")
+            : [];
           return {
-            activeAdapters: Array.isArray(raw.activeAdapters) && raw.activeAdapters.length ? raw.activeAdapters : ["deezer", "archive_audio"],
+            activeAdapters: cleaned.length ? cleaned : [...DEFAULT_ACTIVE],
             keys: raw.keys && typeof raw.keys === "object" ? { discogs: "", freesound: "", youtube: "", ...raw.keys } : { discogs: "", freesound: "", youtube: "" },
             dismissedBySpace: raw.dismissedBySpace && typeof raw.dismissedBySpace === "object" ? raw.dismissedBySpace : {},
             negSignalsBySpace: raw.negSignalsBySpace && typeof raw.negSignalsBySpace === "object" ? raw.negSignalsBySpace : {},
@@ -1103,7 +1108,7 @@
         }
       } catch {}
       return {
-        activeAdapters: ["deezer", "archive_audio"],
+        activeAdapters: [...DEFAULT_ACTIVE],
         keys: { discogs: "", freesound: "", youtube: "" },
         dismissedBySpace: {},
         negSignalsBySpace: {},
@@ -2007,16 +2012,21 @@
 
   // ==================== FORMAT-AGNOSTIC CORE LOOP (SIGNALS, ADAPTERS & PIN/SKIP LEARNING) ====================
   const CORE_ADAPTER_DEFS = [
-    { id: "deezer", label: "Deezer 30s", kind: "Audio", group: "audio", needsKey: false },
-    { id: "archive_audio", label: "Archive Audio", kind: "Audio", group: "audio", needsKey: false },
+    { id: "local_media", label: "Lokal", kind: "Mediathek", group: "audio", needsKey: false },
+    { id: "audius", label: "Audius", kind: "Full", group: "audio", needsKey: false },
     { id: "bandcamp", label: "Bandcamp", kind: "Audio", group: "audio", needsKey: false },
     { id: "nina", label: "Nina Protocol", kind: "Audio", group: "audio", needsKey: false },
+    { id: "archive_audio", label: "Archive Audio", kind: "PD", group: "audio", needsKey: false },
+    { id: "radio_browser", label: "Live Radio", kind: "Live", group: "audio", needsKey: false },
+    { id: "mixcloud", label: "Mixcloud", kind: "Sets", group: "audio", needsKey: false },
     { id: "musicbrainz", label: "MusicBrainz", kind: "Katalog", group: "audio", needsKey: false },
     { id: "discogs", label: "Discogs", kind: "Vinyl", group: "audio", needsKey: true, keyName: "discogs" },
     { id: "freesound", label: "Freesound", kind: "Samples", group: "audio", needsKey: true, keyName: "freesound" },
     { id: "arena", label: "Are.na", kind: "Galerie", group: "visual", needsKey: false },
     { id: "wikimedia", label: "Wikimedia", kind: "Foto", group: "visual", needsKey: false },
-    { id: "artic", label: "Art Institute", kind: "Museum", group: "visual", needsKey: false },
+    { id: "artic", label: "Art Institute", kind: "CC0", group: "visual", needsKey: false },
+    { id: "cleveland_art", label: "Cleveland Art", kind: "CC0", group: "visual", needsKey: false },
+    { id: "nasa", label: "NASA Archiv", kind: "PD", group: "visual", needsKey: false },
     { id: "openverse", label: "Openverse", kind: "CC-Foto", group: "visual", needsKey: false },
     { id: "archive_video", label: "Archive Film", kind: "MP4", group: "video", needsKey: false },
     { id: "peertube", label: "PeerTube", kind: "Video", group: "video", needsKey: false },
@@ -2025,6 +2035,108 @@
     { id: "openlibrary", label: "OpenLibrary", kind: "Bücher", group: "read", needsKey: false },
     { id: "arxiv", label: "arXiv", kind: "Paper", group: "read", needsKey: false },
   ];
+
+  // v73: Cross-Source Deduplication helpers (merges identical releases/URLs cleanly instead of duplicating tiles!)
+  function normalizeDedupeStr(raw) {
+    return String(raw || "")
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/\s*[\(\[][^\)\]]*[\)\]]/g, " ")
+      .replace(/\b(vinyl|lp|ep|cd|cassette|album|single|deluxe|remaster(?:ed)?|edition|reissue|official|video|audio|hd|4k|feat\.?|ft\.?)\b/g, " ")
+      .replace(/[^a-z0-9]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function canonicalDedupeUrl(url) {
+    try {
+      const u = new URL(String(url || "").trim());
+      if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+      const h = u.hostname.toLowerCase().replace(/^(www|m)\./, "");
+      const p = (u.pathname || "").replace(/\/+$/, "");
+      return `${h}${p}`;
+    } catch {
+      return "";
+    }
+  }
+
+  function cardDedupeKeysClient(card) {
+    if (!card) return [];
+    const keys = [];
+    for (const l of (card.outgoingLinks || []).slice(0, 2)) {
+      if (l && l.url) {
+        const cu = canonicalDedupeUrl(l.url);
+        if (cu && cu.length > 10) keys.push(`url::${cu}`);
+      }
+    }
+    const rawTitle = String(card.title || "").trim();
+    const rawAuthor = String(card.author || "").trim();
+    const genericAuth = /^(discogs|musicbrainz|bandcamp|audius|nina|internet archive|unbekannt|lokal|webradio|mixcloud|web)$/i.test(rawAuthor);
+    let aPart = rawAuthor;
+    let tPart = rawTitle;
+    const parts = rawTitle.split(/\s+[-—–]\s+/);
+    if (parts.length >= 2 && (genericAuth || !rawAuthor || normalizeDedupeStr(parts[0]) === normalizeDedupeStr(rawAuthor))) {
+      aPart = parts[0];
+      tPart = parts.slice(1).join(" ");
+    }
+    const na = genericAuth ? "" : normalizeDedupeStr(aPart);
+    const nt = normalizeDedupeStr(tPart);
+    if (na && nt && nt.length >= 3) keys.push(`rel::${na}::${nt}`);
+    else if (nt && nt.length >= 8) keys.push(`title::${String(card.format || "any").toLowerCase()}::${nt}`);
+    return Array.from(new Set(keys));
+  }
+
+  function cardHasPlayableMediaClient(card) {
+    return Array.isArray(card?.blocks) && card.blocks.some((b) =>
+      b && ((b.type === "audio" && (b.audioUrl || b.archiveIdentifier || b.blobCid)) || (b.type === "video" && (b.videoUrl || b.embedUrl)))
+    );
+  }
+
+  function mergeDuplicateIntoExistingCard(existing, incoming) {
+    if (!existing || !incoming) return existing;
+    const ePlay = cardHasPlayableMediaClient(existing);
+    const iPlay = cardHasPlayableMediaClient(incoming);
+    if (!ePlay && iPlay) {
+      const playBlks = (incoming.blocks || []).filter((b) => b && (b.type === "audio" || b.type === "video"));
+      if (playBlks.length) {
+        existing.blocks = [...playBlks, ...(existing.blocks || [])];
+        if (incoming.format === "audio" || incoming.format === "video") existing.format = incoming.format;
+        if (incoming.isLocalMediaFile) {
+          existing.isLocalMediaFile = true;
+          existing.visibility = "local";
+        }
+        existing.canLookupAudio = false;
+      }
+    }
+    if (!existing.coverImage && incoming.coverImage) {
+      existing.coverImage = incoming.coverImage;
+      if (!(existing.blocks || []).some((b) => b && (b.type === "image" || b.type === "gallery"))) {
+        existing.blocks = [{ type: "image", imageUrl: incoming.coverImage, caption: existing.title || "" }, ...(existing.blocks || [])];
+      }
+    }
+    existing.tags = Array.from(new Set([...(existing.tags || []), ...(incoming.tags || [])])).slice(0, 8);
+    const links = Array.isArray(existing.outgoingLinks) ? [...existing.outgoingLinks] : [];
+    const seenUrls = new Set(links.map((l) => canonicalDedupeUrl(l?.url)));
+    for (const l of incoming.outgoingLinks || []) {
+      const cu = canonicalDedupeUrl(l?.url);
+      if (cu && !seenUrls.has(cu)) {
+        seenUrls.add(cu);
+        links.push(l);
+      }
+    }
+    existing.outgoingLinks = links.slice(0, 6);
+    const srcA = String(existing.cluster || existing.adapterId || "").trim();
+    const srcB = String(incoming.cluster || incoming.adapterId || "").trim();
+    const mergedFrom = Array.from(new Set([...(existing.mergedSources || (srcA ? [srcA] : [])), ...(srcB ? [srcB] : [])]));
+    if (mergedFrom.length >= 2) {
+      existing.mergedSources = mergedFrom;
+      if (srcB && !String(existing.meta || "").toLowerCase().includes(srcB.toLowerCase())) {
+        existing.meta = `${existing.meta || srcA} + ${srcB}`.slice(0, 80);
+      }
+    }
+    return existing;
+  }
 
   function persistCoreLoopState() {
     try {
@@ -2127,7 +2239,7 @@
     }
     const adapters = Array.isArray(adaptersOverride) && adaptersOverride.length
       ? adaptersOverride
-      : (state.coreLoop.activeAdapters && state.coreLoop.activeAdapters.length ? state.coreLoop.activeAdapters : ["deezer", "archive_audio"]);
+      : (state.coreLoop.activeAdapters && state.coreLoop.activeAdapters.length ? state.coreLoop.activeAdapters : ["audius", "bandcamp", "archive_audio"]);
 
     state.adapterDigLoading = true;
     const digBtn = $("#btn-src-omni-go");
@@ -2151,8 +2263,15 @@
       if (!res.ok || !payload.ok) throw new Error(payload.error || `HTTP ${res.status}`);
 
       const existingIds = new Set(DATA.cards.map((c) => c.id));
+      const dedupeIndex = new Map();
+      for (const ec of DATA.cards) {
+        for (const dk of cardDedupeKeysClient(ec)) {
+          if (!dedupeIndex.has(dk)) dedupeIndex.set(dk, ec);
+        }
+      }
       const dismissed = new Set((state.coreLoop.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
       let added = 0;
+      let merged = Number(payload.deduped || 0);
       const newCards = [];
       for (const raw of payload.cards || []) {
         if (!raw || !raw.id || dismissed.has(raw.id)) continue;
@@ -2165,13 +2284,23 @@
             text: (raw.signals && raw.signals.text) || (ENG.extractTextSignals ? ENG.extractTextSignals(raw) : { terms: [], era: null }),
           },
         };
-        if (!existingIds.has(enriched.id)) {
-          DATA.cards.unshift(enriched);
-          existingIds.add(enriched.id);
-          added += 1;
-          newCards.push(enriched);
-          ENG.saveLocalCard(enriched).catch(() => {});
+        const dkeys = cardDedupeKeysClient(enriched);
+        const dupHit = existingIds.has(enriched.id)
+          ? DATA.cards.find((x) => x.id === enriched.id)
+          : dkeys.map((k) => dedupeIndex.get(k)).find(Boolean);
+        if (dupHit) {
+          mergeDuplicateIntoExistingCard(dupHit, enriched);
+          dkeys.forEach((k) => dedupeIndex.set(k, dupHit));
+          ENG.saveLocalCard(dupHit).catch(() => {});
+          merged += 1;
+          continue;
         }
+        DATA.cards.unshift(enriched);
+        existingIds.add(enriched.id);
+        dkeys.forEach((k) => dedupeIndex.set(k, enriched));
+        added += 1;
+        newCards.push(enriched);
+        ENG.saveLocalCard(enriched).catch(() => {});
       }
       if (sp.collectionOnly && newCards.length) {
         sp.curatedCardIds = Array.from(new Set([...newCards.map((c) => c.id), ...(sp.curatedCardIds || [])]));
@@ -2184,18 +2313,25 @@
       const errReps = (payload.reports || []).filter((r) => !r.ok).map((r) => `${r.adapter} (${r.error})`);
       renderGrid();
       if (state.sourcesDrawerOpen) renderSourcesDrawer();
-      if (added > 0) {
-        if (state.floorZ !== 0) {
-          state.floorZ = 0;
-          state.diveStack = [];
+      if (added > 0 || merged > 0) {
+        if (added > 0) {
+          if (state.floorZ !== 0) {
+            state.floorZ = 0;
+            state.diveStack = [];
+          }
+          state.target.x = 0;
+          state.target.y = 0;
+          state.vel.x = 0;
+          state.vel.y = 0;
+          setSourcesDrawerOpen(false);
+          renderGrid();
         }
-        state.target.x = 0;
-        state.target.y = 0;
-        state.vel.x = 0;
-        state.vel.y = 0;
-        setSourcesDrawerOpen(false);
-        renderGrid();
-        toast(T(`${added} neue Karten auf deinen Tisch geholt (${okReps.join(" · ")})`, `${added} new cards added to your desk (${okReps.join(" · ")})`));
+        const mergeTxt = merged > 0 ? T(` · ${merged} Duplikat${merged === 1 ? "" : "e"} zusammengeführt`, ` · ${merged} duplicate${merged === 1 ? "" : "s"} merged`) : "";
+        toast(
+          added > 0
+            ? T(`${added} neue Karten auf deinen Tisch geholt (${okReps.join(" · ")})${mergeTxt}`, `${added} new cards added to your desk (${okReps.join(" · ")})${mergeTxt}`)
+            : T(`Alle Treffer waren bereits vorhanden — ${merged} zusammengeführt & angereichert`, `All matches already on desk — ${merged} merged & enriched`)
+        );
       } else if (errReps.length) {
         toast(`Keine neuen Treffer — ${errReps[0]}`);
       } else {
@@ -14521,6 +14657,22 @@
           </details>`
         : "";
 
+    const cpRiskCard = ENG.detectCopyrightPublishRisk ? ENG.detectCopyrightPublishRisk(c) : { risky: false };
+    const cpGuardHtml =
+      c.visibility === "public" && cpRiskCard.risky
+        ? `<div class="cp-guard-banner" id="cm-cp-guard-banner">
+             <div class="cp-guard-txt">
+               <strong>${T("Urheberrechts-Hinweis:", "Copyright notice:")}</strong>
+               ${T(
+                 `Diese Karte enthält lokale Medien (${esc((cpRiskCard.items || []).join(", ") || "Audio/Video")}). Lade urheberrechtlich geschützte Dateien nicht öffentlich hoch — teile lieber nur als Verweis mit offiziellem Link (z. B. Bandcamp / Discogs).`,
+                 `This card contains local media (${esc((cpRiskCard.items || []).join(", ") || "audio/video")}). Do not upload copyrighted files publicly — share a clean reference with an official link (e.g. Bandcamp / Discogs) instead.`
+               )}
+             </div>
+             <button type="button" class="btn sm" id="btn-cm-cp-ref-only" data-cp-ref-only-card="${esc(c.id)}">${T("Nur als Verweis teilen (Datei lokal lassen)", "Share as reference only (keep file local)")}</button>
+           </div>`
+        : c.copyrightRefOnly
+        ? `<div class="muted sm" style="margin-top:6px;font-size:11px;">${T("Verweis-Modus aktiv: lokale Datei bleibt rein privat auf deinem Gerät, geteilt werden nur Metadaten & offizielle Links.", "Reference-only mode active: local file stays strictly on your device; only metadata & official links are shared.")}</div>`
+        : "";
     const visBarHtml = c.isUserLocal
       ? `<div class="rd-section">
           <div class="rd-row-between">
@@ -14531,6 +14683,7 @@
               <button type="button" class="seg-btn ${c.visibility === "public" ? "active" : ""}" data-read-vis="public" ${guard.allowed ? "" : "disabled"}>${T("Öffentlich erlaubt", "Public allowed")}</button>
             </div>
           </div>
+          ${cpGuardHtml}
           ${c.cardStyle ? `
           <div class="rd-row-between" style="margin-top:6px;">
             <span class="rd-lbl">Karten-Stil bei „Öffentlich“</span>
@@ -14591,7 +14744,7 @@
           </div>
         </div>
         <div class="cm-head-acts">
-          ${canMatchAudio ? `<button type="button" class="btn sm" id="btn-cm-match-audio" data-match-audio-card="${esc(c.id)}" title="${T("Passende Hörprobe (Deezer / Archive Audio) für dieses Release direkt auf die Karte holen", "Find playable audio preview (Deezer / Archive Audio) for this release")}">♪ ${T("Hörprobe", "Find Audio")}</button>` : ""}
+          ${canMatchAudio ? `<button type="button" class="btn sm" id="btn-cm-match-audio" data-match-audio-card="${esc(c.id)}" title="${T("Vollen Audio-Stream (Lokal / Audius / Bandcamp / Archive Audio) für dieses Release direkt auf die Karte holen", "Find full-length playable audio (Local / Audius / Bandcamp / Archive Audio) for this release")}">♪ ${T("Audio finden", "Find Audio")}</button>` : ""}
           ${readerExtUrl ? `<a class="btn ghost sm cm-ext-origin-btn" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Originalartikel direkt im offenen Web öffnen", "Open original article on the open web")}">Original ↗</a>` : ""}
           ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="${T("Direkt als Zelle in deine Fokus-Karte einbauen", "Absorb directly into your focus card")}">${T("↑ Auf Karte", "↑ Absorb")}</button>` : ""}
           <button type="button" class="btn ghost sm ${isSavedNow ? "is-on" : ""}" id="btn-cm-save-gal" title="${T("Dauerhaft merken", "Save permanently")}">${isSavedNow ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
@@ -14776,6 +14929,7 @@
             : "Explizit freigegeben: darf öffentlich im Feed / Aethelnet gefunden und zitiert werden."
         }</div>
         ${!guard.allowed ? `<div class="vis-guard-note">Öffentlich gesperrt: enthält privaten Schnipsel (${esc(guard.blockedBy.join(", "))}).</div>` : ""}
+        ${d.visibility === "public" && ENG.detectCopyrightPublishRisk?.(d)?.risky ? `<div class="cp-guard-banner" style="margin-top:6px;"><div class="cp-guard-txt"><strong>${T("Urheberrechts-Hinweis:", "Copyright notice:")}</strong> ${T("Dieser Entwurf enthält lokale Audio-/Videodateien. Lade urheberrechtlich geschützte Dateien nicht öffentlich hoch — verlinke stattdessen lieber Bandcamp/Discogs oder bleib auf Lokal/E2EE.", "This draft contains local audio/video files. Do not upload copyrighted files publicly — link Bandcamp/Discogs instead or keep it Local/E2EE.")}</div></div>` : ""}
       </div>
 
       <div class="rd-section">
@@ -15785,6 +15939,11 @@
       toast(strip ? "Öffentlich: nur neutraler Inhalt (dein Stil bleibt privat)" : "Öffentlich: Karten-Stil wird mitgezeigt");
       return true;
     }
+    const cpRefBtn = e.target.closest("[data-cp-ref-only-card]");
+    if (cpRefBtn) {
+      await convertCardToCopyrightReferenceOnly(cpRefBtn.dataset.cpRefOnlyCard, cpRefBtn);
+      return true;
+    }
     const rVis = e.target.closest("[data-read-vis]");
     if (rVis && c.isUserLocal) {
       const nextVis = rVis.dataset.readVis;
@@ -15805,7 +15964,11 @@
       }
       if (hostKind === "modal") renderCardModal();
       renderGrid();
-      toast(`Sichtbarkeit geändert: ${ENG.visibilityLabel(nextVis)}`);
+      if (nextVis === "public" && ENG.detectCopyrightPublishRisk?.(c)?.risky) {
+        toast(T("Hinweis: Lokale Medien erkannt — lieber nur als Verweis mit offiziellem Link teilen", "Notice: Local media detected — share as reference with an official link instead"));
+      } else {
+        toast(`Sichtbarkeit geändert: ${ENG.visibilityLabel(nextVis)}`);
+      }
       return true;
     }
     const mPlay = e.target.closest("[data-modal-play]");
@@ -16276,6 +16439,82 @@
     return false;
   }
 
+  async function convertCardToCopyrightReferenceOnly(cardId, btnEl = null) {
+    const card = DATA.cards.find((x) => x.id === cardId);
+    if (!card) return false;
+    if (btnEl) btnEl.disabled = true;
+    const risk = ENG.detectCopyrightPublishRisk ? ENG.detectCopyrightPublishRisk(card) : { query: "" };
+    let suggested = ENG.buildCopyrightSafeRefLinks ? ENG.buildCopyrightSafeRefLinks(card) : [];
+    let matchedMsg = "";
+    if (state.localCompanionOnline && risk.query) {
+      try {
+        const r = await fetch(`/api/copyright/check?q=${encodeURIComponent(risk.query)}`);
+        const j = await r.json();
+        if (r.ok && j && j.ok && Array.isArray(j.suggestedLinks) && j.suggestedLinks.length) {
+          suggested = j.suggestedLinks;
+          if (j.matched && j.matchLabel) matchedMsg = ` (${j.matchLabel})`;
+        }
+      } catch {}
+    }
+    // Strip local media stream URLs & local audio/video blob references from public-safe card blocks
+    card.blocks = (card.blocks || []).filter((b) => {
+      if (!b) return false;
+      const isLoc = String(b.audioUrl || "").includes("/api/local-media/stream") || String(b.videoUrl || "").includes("/api/local-media/stream") || b.adapterId === "local_media" || !!b.isLocalMediaFile;
+      if (isLoc) return false;
+      if ((b.type === "audio" || b.type === "video") && b.blobCid) return false;
+      return true;
+    });
+    if (card.layout && card.layout.root) {
+      const stripNode = (n) => {
+        if (!n) return;
+        if (n.dir && n.a && n.b) { stripNode(n.a); stripNode(n.b); return; }
+        if (String(n.audioUrl || "").includes("/api/local-media/stream") || n.adapterId === "local_media" || (n.kind === "audio" && n.blobCid)) {
+          n.audioUrl = null;
+          n.blobCid = null;
+          if (!n.text) n.text = n.audioLabel || card.title || "Verweis";
+          n.kind = "link";
+          if (!n.linkUrl && suggested[0]?.url) {
+            n.linkUrl = suggested[0].url;
+            n.linkTitle = suggested[0].label || card.title;
+          }
+        }
+      };
+      stripNode(card.layout.root);
+    }
+    const existingUrls = new Set((card.outgoingLinks || []).map((l) => l && l.url));
+    const newLinks = [...(card.outgoingLinks || [])];
+    for (const s of suggested.slice(0, 2)) {
+      if (s && s.url && !existingUrls.has(s.url)) {
+        existingUrls.add(s.url);
+        newLinks.push({ id: `lnk-ref-${Date.now().toString(36)}-${newLinks.length}`, label: s.label || "Offizielle Quelle", url: s.url, status: "ok" });
+      }
+    }
+    card.outgoingLinks = newLinks;
+    card.isLocalMediaFile = false;
+    card.copyrightRefOnly = true;
+    card.canLookupAudio = false;
+    await ENG.saveLocalCard(card).catch(() => {});
+    if (state.unfoldedCard && state.unfoldedCard.baseId === card.id) {
+      state.unfoldedCard.card = {
+        ...state.unfoldedCard.card,
+        blocks: card.blocks,
+        layout: card.layout,
+        outgoingLinks: card.outgoingLinks,
+        isLocalMediaFile: false,
+        copyrightRefOnly: true,
+        canLookupAudio: false,
+      };
+    }
+    if (state.modal && state.modal.mode === "read" && state.modal.card?.id === card.id) {
+      state.modal.card = card;
+      renderCardModal();
+    }
+    if (state.artifactSheet && state.artifactSheet.card?.id === card.id) refreshArtifactPreview();
+    renderGrid();
+    toast(T(`Nur als Verweis umgestellt${matchedMsg} — Datei bleibt lokal, offizieller Link angehängt.`, `Switched to reference-only${matchedMsg} — file stays local, official link attached.`));
+    return true;
+  }
+
   async function matchAudioForCard(cardId, btnEl = null) {
     const card = DATA.cards.find((x) => x.id === cardId);
     if (!card) return false;
@@ -16310,7 +16549,7 @@
       toast(err.message || String(err));
       if (btnEl) {
         btnEl.disabled = false;
-        btnEl.textContent = `♪ ${T("Hörprobe", "Find Audio")}`;
+        btnEl.textContent = `♪ ${T("Audio finden", "Find Audio")}`;
       }
       return false;
     }
@@ -16395,12 +16634,12 @@
     const fill = bar.querySelector("#anb-scrub-fill");
     if (fill) fill.style.width = `${Math.round(clamp(Number(st.progress || 0), 0, 1) * 100)}%`;
     const tm = bar.querySelector("#anb-time");
-    if (tm) tm.textContent = `${ENG.fmtTime(st.currentTime)} / ${ENG.fmtTime(st.endSec || st.duration || 0)}`;
+    if (tm) tm.textContent = st.isLive ? `LIVE · ${ENG.fmtTime(st.currentTime)}` : `${ENG.fmtTime(st.currentTime)} / ${ENG.fmtTime(st.endSec || st.duration || 0)}`;
     const pBtn = bar.querySelector("#btn-anb-pause");
     if (pBtn) pBtn.textContent = st.paused ? "▶" : "❚❚";
     const lBtn = bar.querySelector("#btn-anb-loop");
     if (lBtn) lBtn.classList.toggle("is-on", !!st.loop);
-    if (state.audioNow?.cardId && st.playing) {
+    if (state.audioNow?.cardId && st.playing && !st.isLive) {
       recordMediaProgress(state.audioNow.cardId, st.currentTime, st.endSec || st.duration || 60);
     }
   }
@@ -16436,7 +16675,7 @@
           <button type="button" class="anb-btn is-stop" id="btn-anb-stop" title="${T("Audio stoppen", "Stop audio")}">■</button>
         </div>
         <button type="button" class="anb-cur-btn" id="btn-anb-open" title="${T("Zur Note dieses Tracks springen (Tisch & gepinnte Karten bleiben offen)", "Jump to this track's note context (keeps desk & pinned cards open)")}">${esc(shortLabel(cur.title, 26))}${cur.author ? `<span class="anb-cur-src"> · ${esc(shortLabel(cleanCardSourceName(cur.author), 16))}</span>` : ""}</button>
-        <span class="anb-time mono" id="anb-time">${ENG.fmtTime(st.currentTime)} / ${ENG.fmtTime(st.endSec || st.duration || 0)}</span>
+        <span class="anb-time mono" id="anb-time">${st.isLive ? `LIVE · ${ENG.fmtTime(st.currentTime)}` : `${ENG.fmtTime(st.currentTime)} / ${ENG.fmtTime(st.endSec || st.duration || 0)}`}</span>
         ${nextHtml}
         <button type="button" class="anb-btn mono ${state.audioAutoContinue ? "is-on" : ""}" id="btn-anb-auto" title="${T("Automatisch nächste verbundene/verwandte Audio-Karte abspielen", "Auto-advance to next connected or related audio card")}">${T("Auto", "Auto")}: ${state.audioAutoContinue ? T("An", "On") : T("Aus", "Off")}</button>
       </div>
@@ -16597,6 +16836,9 @@
       if (h === "www.youtube-nocookie.com" || h === "youtube-nocookie.com") return u.pathname.startsWith("/embed/");
       if (h === "player.vimeo.com") return u.pathname.startsWith("/video/");
       if (h === "geo.dailymotion.com" || h === "www.dailymotion.com") return u.pathname.startsWith("/player.html") || u.pathname.startsWith("/embed/video/");
+      if (h === "player.twitch.tv") return true;
+      if (h === "player-widget.mixcloud.com" || h === "www.mixcloud.com") return u.pathname.startsWith("/widget/iframe/");
+      if (h === "w.soundcloud.com") return u.pathname.startsWith("/player/");
       // Fediverse PeerTube instances use standard /videos/embed/<uuid>
       if (u.pathname.startsWith("/videos/embed/")) return true;
       return false;
@@ -17150,12 +17392,32 @@
     return I18N.isEn() ? DEFAULT_LIVE_STARTER_FEEDS_EN : DEFAULT_LIVE_STARTER_FEEDS_DE;
   }
 
+  async function refreshLocalMediaStatus() {
+    if (!state.localCompanionOnline) return;
+    try {
+      const r = await fetch("/api/local-media/config", { cache: "no-store" });
+      if (!r.ok) return;
+      const j = await r.json();
+      if (j && j.ok) {
+        state.localMediaStatus = {
+          enabled: !!j.enabled,
+          dirs: Array.isArray(j.dirs) ? j.dirs : [],
+          fileCount: Number(j.fileCount || 0),
+          audioCount: Number(j.audioCount || 0),
+          videoCount: Number(j.videoCount || 0),
+        };
+        if (state.sourcesDrawerOpen) renderSourcesDrawer();
+      }
+    } catch {}
+  }
+
   async function probeLocalCompanion() {
     try {
       const r = await fetch("/api/health", { cache: "no-store" });
       if (r.ok) {
         const j = await r.json();
         state.localCompanionOnline = !!(j && j.ok);
+        if (state.localCompanionOnline) refreshLocalMediaStatus();
         const alreadyBootstrapped = (() => {
           try { return localStorage.getItem("feed_live_bootstrapped_v1") === "1"; } catch { return false; }
         })();
@@ -17847,7 +18109,10 @@
               .map((ad) => {
                 const on = activeSet.has(ad.id);
                 const hasKey = !ad.needsKey || !!(state.coreLoop.keys && state.coreLoop.keys[ad.keyName]);
-                return `<button type="button" class="src-ad-chip ${on ? "is-active" : ""} ${!hasKey ? "needs-key" : ""}" data-src-adapter="${esc(ad.id)}" title="${esc(ad.label)} (${esc(ad.kind)})${ad.needsKey ? (hasKey ? T(" · Key gesetzt", " · Key set") : T(" · optionaler API-Key nötig", " · optional API key needed")) : T(" · ohne Key", " · no key needed")}">${esc(ad.label)} <span class="mono">${esc(ad.kind)}</span></button>`;
+                const kindLbl = ad.id === "local_media" && state.localMediaStatus?.fileCount > 0
+                  ? `${state.localMediaStatus.fileCount}`
+                  : ad.kind;
+                return `<button type="button" class="src-ad-chip ${on ? "is-active" : ""} ${!hasKey ? "needs-key" : ""}" data-src-adapter="${esc(ad.id)}" title="${esc(ad.label)} (${esc(ad.kind)})${ad.needsKey ? (hasKey ? T(" · Key gesetzt", " · Key set") : T(" · optionaler API-Key nötig", " · optional API key needed")) : T(" · ohne Key", " · no key needed")}">${esc(ad.label)} <span class="mono">${esc(kindLbl)}</span></button>`;
               })
               .join("")}</div>
           </div>`;
@@ -17860,6 +18125,19 @@
     if (ytInp && document.activeElement !== ytInp) ytInp.value = (state.coreLoop.keys && state.coreLoop.keys.youtube) || "";
     const fsInp = $("#src-key-freesound");
     if (fsInp && document.activeElement !== fsInp) fsInp.value = (state.coreLoop.keys && state.coreLoop.keys.freesound) || "";
+    const lmInp = $("#src-local-media-dir");
+    if (lmInp && document.activeElement !== lmInp) lmInp.value = (state.localMediaStatus?.dirs || []).join(", ");
+    const lmStat = $("#src-local-media-status");
+    if (lmStat) {
+      const lm = state.localMediaStatus || {};
+      const fc = Number(lm.fileCount || 0);
+      lmStat.textContent = lm.enabled
+        ? T(
+            `${fc} ${fc === 1 ? "Datei" : "Dateien"} (${lm.audioCount || 0} Audio · ${lm.videoCount || 0} Video) · rein lokal (127.0.0.1)`,
+            `${fc} ${fc === 1 ? "file" : "files"} (${lm.audioCount || 0} audio · ${lm.videoCount || 0} video) · strictly local (127.0.0.1)`
+          )
+        : T("Kein lokaler Ordner verknüpft · Dateien verlassen deinen Rechner nie", "No local folder linked · files never leave your machine");
+    }
     const demoCb = $("#toggle-hide-demos");
     if (demoCb) demoCb.checked = !!state.hideDemoCards;
     const spShareCb = $("#toggle-share-spatial-tags");
@@ -18280,7 +18558,7 @@
     const blobs = await collectBlobsForExport(persistedCards, state.forgeDocs || []);
     // NEVER leak user API keys (discogs/freesound) into backup JSON!
     const safeCoreLoop = {
-      activeAdapters: state.coreLoop?.activeAdapters || ["deezer", "archive_audio"],
+      activeAdapters: state.coreLoop?.activeAdapters || ["audius", "bandcamp", "archive_audio"],
       dismissedBySpace: state.coreLoop?.dismissedBySpace || {},
       negSignalsBySpace: state.coreLoop?.negSignalsBySpace || {},
     };
@@ -18639,6 +18917,43 @@
     e.target.value = "";
   });
   $("#sources-drawer")?.addEventListener("click", async (e) => {
+    if (e.target.closest("#btn-src-local-media-save")) {
+      const inp = $("#src-local-media-dir");
+      const rawDirs = String(inp?.value || "").trim();
+      const saveBtn = $("#btn-src-local-media-save");
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const res = await fetch("/api/local-media/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dirs: rawDirs }),
+        });
+        const j = await res.json();
+        if (!res.ok || !j.ok) throw new Error(j.error || `HTTP ${res.status}`);
+        state.localMediaStatus = {
+          enabled: !!j.enabled,
+          dirs: Array.isArray(j.dirs) ? j.dirs : [],
+          fileCount: Number(j.fileCount || 0),
+          audioCount: Number(j.audioCount || 0),
+          videoCount: Number(j.videoCount || 0),
+        };
+        if (j.enabled && j.fileCount > 0 && !(state.coreLoop.activeAdapters || []).includes("local_media")) {
+          state.coreLoop.activeAdapters = ["local_media", ...(state.coreLoop.activeAdapters || [])];
+          persistCoreLoopState();
+        }
+        renderSourcesDrawer();
+        toast(
+          j.enabled
+            ? T(`Lokale Mediathek verknüpft: ${j.fileCount} ${j.fileCount === 1 ? "Datei" : "Dateien"} (rein lokal, nie öffentlich)`, `Local library linked: ${j.fileCount} ${j.fileCount === 1 ? "file" : "files"} (strictly local, never public)`)
+            : T("Lokale Mediathek getrennt", "Local library disconnected")
+        );
+      } catch (err) {
+        toast(`${T("Ordner-Scan fehlgeschlagen", "Folder scan failed")}: ${err.message || err}`);
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+      return;
+    }
     const modPresetBtn = e.target.closest("[data-src-mod-preset]");
     if (modPresetBtn) {
       const gKey = modPresetBtn.dataset.srcModPreset;
@@ -22295,7 +22610,20 @@
     }
     const noteEl = $("#art-note");
     if (noteEl) {
-      if (res && res.hasLocalBlobs && !sheet.isSharedImport) {
+      const cpRisk = !sheet.isSharedImport && sheet.shareVis !== "e2ee" && ENG.detectCopyrightPublishRisk ? ENG.detectCopyrightPublishRisk(sheet.card) : { risky: false };
+      if (cpRisk.risky) {
+        noteEl.innerHTML = `<div class="cp-guard-banner" style="margin:0;">
+          <div class="cp-guard-txt">
+            <strong>${T("Urheberrechts-Hinweis:", "Copyright notice:")}</strong>
+            ${T(
+              "Diese Karte enthält lokale Medien — Dateien werden nie über den Link übertragen. Nutze besser einen offiziellen Verweis (z. B. Bandcamp / Discogs).",
+              "This card contains local media — files are never sent via share links. Use an official reference link (e.g. Bandcamp / Discogs) instead."
+            )}
+          </div>
+          <button type="button" class="btn sm" data-cp-ref-only-card="${esc(sheet.card.id)}">${T("Nur als Verweis", "Reference only")}</button>
+        </div>`;
+        noteEl.classList.remove("hidden");
+      } else if (res && res.hasLocalBlobs && !sheet.isSharedImport) {
         noteEl.textContent = "PNG enthält alle lokalen Bilder in Druckauflösung · Link teilen überträgt Layout, Texte & Web-Quellen";
         noteEl.classList.remove("hidden");
       } else {
@@ -22341,6 +22669,11 @@
   $("#btn-art-close")?.addEventListener("click", closeArtifactSheet);
   $("#artifact-overlay")?.addEventListener("click", (e) => {
     if (e.target === $("#artifact-overlay")) { closeArtifactSheet(); return; }
+    const cpRefBtn = e.target.closest("[data-cp-ref-only-card]");
+    if (cpRefBtn) {
+      convertCardToCopyrightReferenceOnly(cpRefBtn.dataset.cpRefOnlyCard, cpRefBtn);
+      return;
+    }
     const fBtn = e.target.closest("[data-art-frame]");
     if (fBtn && state.artifactSheet) {
       state.artifactSheet.frame = fBtn.dataset.artFrame;

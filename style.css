@@ -13931,3 +13931,43 @@ body.has-user-space-bar .compass-edge-labels {
   font-weight: 600;
   border-color: var(--text);
 }
+
+/* ==================== v73: LOCAL MEDIA LIBRARY + PRE-PUBLISH COPYRIGHT GUARD ==================== */
+.src-local-media-box {
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.src-local-media-row {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+.cp-guard-banner {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid #9a5b13;
+  background: var(--surface-2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+body.dark .cp-guard-banner {
+  border-left-color: #d29346;
+}
+.cp-guard-txt {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text);
+  flex: 1 1 220px;
+}
+.cp-guard-txt strong {
+  font-weight: 600;
+}

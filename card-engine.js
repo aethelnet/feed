@@ -1642,9 +1642,10 @@
       const el = new Audio(streamUrl);
       liveAudioElements.add(el);
       if (streamUrl.startsWith("/") || streamUrl.startsWith("blob:")) el.crossOrigin = "anonymous";
-      el.preload = "metadata";
-      let dynEnd = endSec;
-      let dynDur = dur;
+      const isLive = !!blk.isLiveStream || streamUrl.includes("live=1");
+      el.preload = isLive ? "none" : "metadata";
+      let dynEnd = isLive ? Number.POSITIVE_INFINITY : endSec;
+      let dynDur = isLive ? Number.POSITIVE_INFINITY : dur;
       let paused = false;
       let stopped = false;
       let retriedRefresh = false;
@@ -1653,11 +1654,11 @@
 
       const onLoadedMeta = () => {
         if (isStale()) return;
-        if (Number.isFinite(el.duration) && el.duration > 1) {
+        if (!isLive && Number.isFinite(el.duration) && el.duration > 1) {
           dynDur = el.duration;
           if (!blk.endSec || Math.abs(blk.endSec - dur) < 1) dynEnd = el.duration;
         }
-        if (initialSec > 0 && initialSec < dynEnd - 0.5) {
+        if (!isLive && initialSec > 0 && initialSec < dynEnd - 0.5) {
           try { el.currentTime = initialSec; } catch {}
         }
         emitAudioProgress();
@@ -1667,9 +1668,9 @@
         if (isStale()) return;
         if (retriedRefresh) { if (!isStale()) stopAudio(true, false); return; }
         retriedRefresh = true;
-        if (blk.adapterId === "deezer" && blk.trackId) {
+        if (blk.adapterId === "audius" && blk.trackId) {
           try {
-            const r = await fetch(`/api/adapters/audio-refresh?adapter=deezer&id=${encodeURIComponent(blk.trackId)}`);
+            const r = await fetch(`/api/adapters/audio-refresh?adapter=audius&id=${encodeURIComponent(blk.trackId)}`);
             if (isStale()) return;
             const j = await r.json();
             if (isStale()) return;
@@ -1701,8 +1702,8 @@
         }
         if (/^https?:\/\//i.test(streamUrl) && !streamUrl.includes("/api/proxy/audio")) {
           if (isStale()) return;
-          el.src = `/api/proxy/audio?url=${encodeURIComponent(streamUrl)}`;
-          el.currentTime = initialSec;
+          el.src = `/api/proxy/audio?url=${encodeURIComponent(streamUrl)}${isLive ? "&live=1" : ""}`;
+          if (!isLive) el.currentTime = initialSec;
           el.play().catch(() => { if (!isStale()) stopAudio(true, false); });
           return;
         }
@@ -1711,7 +1712,7 @@
 
       const onTime = () => {
         if (isStale()) return;
-        if (el.currentTime >= dynEnd) {
+        if (!isLive && Number.isFinite(dynEnd) && el.currentTime >= dynEnd) {
           if (audioLoopEnabled) {
             el.currentTime = startSec;
             el.play().catch(() => {});
@@ -1724,7 +1725,7 @@
       };
       const onEnded = () => {
         if (isStale()) return;
-        if (audioLoopEnabled) {
+        if (!isLive && audioLoopEnabled) {
           el.currentTime = startSec;
           el.play().catch(() => {});
           emitAudioProgress();
@@ -1740,7 +1741,7 @@
       el.addEventListener("timeupdate", onTime);
       el.addEventListener("ended", onEnded);
       el.addEventListener("error", onErr);
-      if (initialSec > 0) {
+      if (!isLive && initialSec > 0) {
         try { el.currentTime = initialSec; } catch {}
       }
       el.play().catch(() => { if (!isStale()) trySelfHealAudio(); });
@@ -1753,13 +1754,14 @@
       activeAudio = {
         key,
         isSynth: false,
+        isLive,
         onStateChange,
         isPaused: () => paused,
-        getTime: () => Math.max(startSec, Math.min(dynEnd, Number(el.currentTime || startSec))),
-        getBounds: () => ({ startSec, endSec: dynEnd, duration: dynDur }),
-        getProgress: () => clamp01((Number(el.currentTime || startSec) - startSec) / Math.max(1, dynEnd - startSec)),
+        getTime: () => (isLive ? Math.max(0, Number(el.currentTime || 0)) : Math.max(startSec, Math.min(dynEnd, Number(el.currentTime || startSec)))),
+        getBounds: () => ({ startSec, endSec: isLive ? 0 : dynEnd, duration: isLive ? 0 : dynDur }),
+        getProgress: () => (isLive ? 1 : clamp01((Number(el.currentTime || startSec) - startSec) / Math.max(1, dynEnd - startSec))),
         seek(sec) {
-          if (isStale()) return;
+          if (isStale() || isLive) return;
           const target = Math.max(startSec, Math.min(dynEnd - 0.1, Number(sec || 0)));
           try { el.currentTime = target; } catch {}
           emitAudioProgress();
@@ -1958,7 +1960,7 @@
 
   function getAudioState() {
     if (!activeAudio) {
-      return { playing: false, paused: false, key: null, currentTime: 0, duration: 0, startSec: 0, endSec: 0, progress: 0, loop: audioLoopEnabled, isSynth: false };
+      return { playing: false, paused: false, key: null, currentTime: 0, duration: 0, startSec: 0, endSec: 0, progress: 0, loop: audioLoopEnabled, isSynth: false, isLive: false };
     }
     const b = activeAudio.getBounds ? activeAudio.getBounds() : { startSec: 0, endSec: 60, duration: 60 };
     return {
@@ -1972,7 +1974,92 @@
       progress: activeAudio.getProgress ? activeAudio.getProgress() : 0,
       loop: audioLoopEnabled,
       isSynth: !!activeAudio.isSynth,
+      isLive: !!activeAudio.isLive,
     };
+  }
+
+  // ==================== v73: PRE-PUBLISH COPYRIGHT GUARD (SHARED CARD + SHEET HELPER) ====================
+  function detectCopyrightPublishRisk(target) {
+    if (!target || typeof target !== "object") return { risky: false, reasons: [], items: [], query: "", hasLocalFile: false };
+    const reasons = [];
+    const items = [];
+    let hasLocalFile = false;
+    let hasLocalBlobMedia = false;
+
+    const inspectBlock = (b) => {
+      if (!b || typeof b !== "object") return;
+      if (Array.isArray(b.columns)) { b.columns.forEach(inspectBlock); return; }
+      if (Array.isArray(b.blocks)) { b.blocks.forEach(inspectBlock); return; }
+      const aUrl = String(b.audioUrl || "");
+      const vUrl = String(b.videoUrl || "");
+      const isLocalPath = aUrl.includes("/api/local-media/stream") || vUrl.includes("/api/local-media/stream") || b.adapterId === "local_media" || !!b.isLocalMediaFile;
+      if (isLocalPath) {
+        hasLocalFile = true;
+        items.push(String(b.label || b.audioLabel || b.title || target.title || "Lokale Datei").slice(0, 72));
+      } else if ((b.type === "audio" || b.type === "video" || (b.type === "quote" && b.showAudio)) && b.blobCid) {
+        hasLocalBlobMedia = true;
+        items.push(String(b.label || b.audioLabel || b.title || target.title || "Lokales Audio/Video").slice(0, 72));
+      }
+    };
+
+    if (target.isLocalMediaFile || target.adapterId === "local_media") {
+      hasLocalFile = true;
+      items.push(String(target.localFileName || `${target.author || ""} — ${target.title || ""}`).replace(/^ — /, "").slice(0, 72));
+    }
+    if (Array.isArray(target.blocks)) target.blocks.forEach(inspectBlock);
+    if (target.layout && target.layout.root) {
+      const walk = (n) => {
+        if (!n) return;
+        if (n.dir && n.a && n.b) { walk(n.a); walk(n.b); return; }
+        inspectBlock({
+          type: n.kind === "audio" ? "audio" : n.kind === "video" ? "video" : "text",
+          audioUrl: n.audioUrl,
+          videoUrl: n.videoUrl,
+          blobCid: n.blobCid,
+          adapterId: n.adapterId,
+          label: n.audioLabel || n.originTitle || n.text,
+        });
+      };
+      walk(target.layout.root);
+    }
+
+    if (hasLocalFile) reasons.push("local_media");
+    if (hasLocalBlobMedia) reasons.push("local_blob_media");
+
+    const rawAuth = String(target.author || "").replace(/^Du · .*$/i, "").trim();
+    const rawTitle = String(target.title || "").trim();
+    const qParts = [rawAuth, rawTitle].filter((s) => s && !/^(lokal|unbekannt|karte|blatt|entwurf|local)$/i.test(s));
+    const query = qParts.join(" - ").replace(/\s+/g, " ").trim().slice(0, 100);
+    return {
+      risky: reasons.length > 0 && !target.copyrightRefOnly,
+      hasLocalFile,
+      hasLocalBlobMedia,
+      reasons,
+      items: Array.from(new Set(items)).slice(0, 4),
+      query,
+    };
+  }
+
+  function buildCopyrightSafeRefLinks(target) {
+    const risk = detectCopyrightPublishRisk(target);
+    const q = risk.query || String(target?.title || "").trim();
+    const links = [];
+    const existing = Array.isArray(target?.outgoingLinks) ? target.outgoingLinks : [];
+    for (const l of existing) {
+      if (l && /^https?:\/\//i.test(String(l.url || ""))) {
+        links.push({ label: l.label || "Offizielle Quelle", url: l.url });
+      }
+    }
+    if (q) {
+      const enc = encodeURIComponent(q);
+      if (!links.some((l) => l.url.includes("bandcamp.com"))) {
+        links.push({ label: `Bandcamp · ${q.slice(0, 38)}`, url: `https://bandcamp.com/search?q=${enc}` });
+      }
+      if (!links.some((l) => l.url.includes("discogs.com"))) {
+        links.push({ label: `Discogs · ${q.slice(0, 38)}`, url: `https://www.discogs.com/search/?q=${enc}` });
+      }
+    }
+    return links.slice(0, 4);
   }
 
   // Unified slice playback helper used by Sheet clips, Reader sheets & BSP audio panes!
@@ -2069,6 +2156,8 @@
     visibilityLabel,
     visibilityShort,
     checkPublicAllowed,
+    detectCopyrightPublishRisk,
+    buildCopyrightSafeRefLinks,
     ARCHIVE_PRESETS,
     harvestInternetArchive,
     fetchArchiveDetails,

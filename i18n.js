@@ -88,6 +88,9 @@
     "#btn-src-wipe-local": "Wipe data",
     "#btn-src-xml-import": "Import XML",
     "#btn-src-privacy": "Privacy & Imprint",
+    "#src-local-media-lbl": "Local Media Library (FLAC / MP3 / WAV / MP4 · strictly local)",
+    "#btn-src-local-media-save": "Link folder",
+    "#src-adapters-details details > summary": "API keys (Discogs, YouTube, Freesound · local)",
     "#csp-title": "Add to Space / Collection",
     ".csp-opt-row span": "Absorb topics into recipe",
     "#spaces-drawer .rd-head .rd-lbl": "Spaces",
@@ -126,6 +129,7 @@
   const STATIC_PLACEHOLDERS = {
     "#dl-save-name": "Name for this paper…",
     "#src-omni-inp": "Keyword, #tag, link, or feed URL…",
+    "#src-local-media-dir": "~/Music or local folder path…",
     "#src-xml-inp": "Paste <rss>… or <feed>… XML",
     "#csp-new-name": "+ New collection…",
     "#sp-search-inp": "Filter spaces…",
