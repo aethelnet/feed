@@ -1327,6 +1327,34 @@ class TestFeedServer(unittest.TestCase):
         snap3 = store.get_room(rid)
         self.assertEqual(snap3["peerCount"], 1)
 
+    def test_v79_smart_feed_url_resolution(self):
+        from feed_server import resolve_smart_feed_url, extract_youtube_channel_feed_from_html
+
+        # 1. Reddit shorthand & full URL -> /.rss
+        self.assertEqual(resolve_smart_feed_url("r/synthesizers")[0], "https://www.reddit.com/r/synthesizers/.rss")
+        self.assertEqual(resolve_smart_feed_url("https://www.reddit.com/r/modular/")[0], "https://www.reddit.com/r/modular/.rss")
+
+        # 2. Mastodon / Fediverse handle & profile URL -> .rss
+        self.assertEqual(resolve_smart_feed_url("@gargron@mastodon.social")[0], "https://mastodon.social/@gargron.rss")
+        self.assertEqual(resolve_smart_feed_url("https://chaos.social/@niklas")[0], "https://chaos.social/@niklas.rss")
+
+        # 3. YouTube channel ID -> official zero-key Atom feed
+        self.assertEqual(
+            resolve_smart_feed_url("https://www.youtube.com/channel/UC1234567890abcdef")[0],
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890abcdef",
+        )
+        # YouTube @handle HTML externalId extraction -> official zero-key Atom feed
+        yt_html = '<html><script>var ytInitialData={"metadata":{"channelMetadataRenderer":{"externalId":"UC_XyZ9876543210"}}};</script></html>'
+        self.assertEqual(
+            extract_youtube_channel_feed_from_html(yt_html),
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC_XyZ9876543210",
+        )
+
+        # 4. GitHub repo -> releases.atom fallback
+        u_gh, fb_gh = resolve_smart_feed_url("https://github.com/aethelnet/aethelnet-node")
+        self.assertEqual(u_gh, "https://github.com/aethelnet/aethelnet-node")
+        self.assertEqual(fb_gh, "https://github.com/aethelnet/aethelnet-node/releases.atom")
+
 
 if __name__ == "__main__":
     unittest.main()

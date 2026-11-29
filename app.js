@@ -5867,10 +5867,10 @@
     sp.curators ||= {};
     if (Object.prototype.hasOwnProperty.call(sp.curators, key)) {
       delete sp.curators[key];
-      toast(`Curator „${key}“ aus „${sp.name}“ entfernt`);
+      toast(`Profil „${key}“ aus „${sp.name}“ entfernt`);
     } else {
       sp.curators[key] = 1.0;
-      toast(`Curator „${key}“ (+1.0) in „${sp.name}“ abonniert — Reaktionen & Posts rücken nach vorn!`);
+      toast(`Profil „${key}“ (+1.0) in „${sp.name}“ abonniert — Reaktionen & Posts rücken nach vorn!`);
     }
     renderGrid();
     if (state.drawerOpen) renderRecipeDrawer();
@@ -6495,7 +6495,7 @@
         key: `cur:${ck}`,
         kind: "curator",
         curator: ck,
-        label: `Curator @${ck}`,
+        label: `Profil @${ck}`,
         baseVal: bv,
         targetVal: tv,
         delta: diff,
@@ -12242,7 +12242,7 @@
     const curSp = activeSpace();
     const myPubId = window.FEED_SOCIAL?.getIdentitySync()?.pubId || "";
     if (curSp && curSp.isUserSpace && curSp.gridLock && curSp.ownerPubId !== myPubId) {
-      toast(T("Grid-Lock aktiv — dieser Tisch gehört dem Kurator", "Grid-Lock active — this layout is locked by its owner"));
+      toast(T("Grid-Lock aktiv — dieser Tisch gehört dem Besitzer", "Grid-Lock active — this layout is locked by its owner"));
       return;
     }
     if (tileObj && tileObj.isLockedCardBack) return;
@@ -13056,15 +13056,18 @@
     $("#rd-sub-val").textContent = fmtSubstancePref(subVal);
 
     const ff = normalizeFormatFilter(sp.formatFilter);
-    $("#rd-formats").innerHTML = FORMAT_DEFS.map((f) => {
-      const isInc = ff.include.includes(f.id);
-      const isExc = ff.exclude.includes(f.id);
-      return `
+    const rdFmtEl = $("#rd-formats");
+    if (rdFmtEl) {
+      rdFmtEl.innerHTML = FORMAT_DEFS.map((f) => {
+        const isInc = ff.include.includes(f.id);
+        const isExc = ff.exclude.includes(f.id);
+        return `
         <span class="rd-fmt-pill ${isInc ? "is-inc" : isExc ? "is-exc" : ""}">
           <button type="button" class="rd-fmt-main" data-rd-fmt-inc="${esc(f.id)}" title="Format ein-/abwählen (kombiniert mehrere)">${esc(f.label)}</button>
           <button type="button" class="rd-fmt-ban" data-rd-fmt-exc="${esc(f.id)}" title="${esc(f.label)} gezielt ausblenden">−</button>
         </span>`;
-    }).join("");
+      }).join("");
+    }
 
     // v76: Single calm Pin-Steer toggle in Recipe Drawer (default: anchor = 0% algo influence)
     const curPinAlgo = activePinAlgoMode(sp);
@@ -13079,14 +13082,17 @@
       if (lbl) lbl.textContent = `${curPins.length} ${curPins.length === 1 ? T("Pin aktiv", "pin active") : T("Pins aktiv", "pins active")}`;
     }
 
-    $("#rd-sources").innerHTML = Object.values(DATA.pools)
-      .map(
-        (p) => `
+    const rdSrcEl = $("#rd-sources");
+    if (rdSrcEl) {
+      rdSrcEl.innerHTML = Object.values(DATA.pools)
+        .map(
+          (p) => `
       <button type="button" class="tpill ${sp.sources.includes(p.id) ? "active" : ""}" data-rd-pool="${esc(p.id)}">
         <span class="tdot" style="--c:${esc(p.color)}"></span><span>${esc(p.label)}</span>
       </button>`
-      )
-      .join("");
+        )
+        .join("");
+    }
 
     $("#rd-tag-groups").innerHTML = (sp.tagGroups || [])
       .map((g, gi) => {
@@ -13127,7 +13133,7 @@
       .map((t) => `<button type="button" class="qtag-btn" data-quick-tag="${esc(t)}">+ #${esc(t)}</button>`)
       .join("");
 
-    // Cultural Curators in this Space
+    // Followed people & profiles in this Space
     const curEntries = Object.entries(sp.curators || {});
     $("#rd-curators").innerHTML = curEntries.length
       ? curEntries
@@ -13135,11 +13141,11 @@
             ([ck, cw]) => `
           <span class="curator-chip">
             <span>@${esc(ck)} ${fmtW(cw)}</span>
-            <button type="button" class="ts-del" data-del-curator="${esc(ck)}" title="Curator entfernen">×</button>
+            <button type="button" class="ts-del" data-del-curator="${esc(ck)}" title="Profil entfernen">×</button>
           </span>`
           )
           .join("")
-      : `<span class="muted sm">Noch keine Curators — öffne eine Karte &amp; klicke <strong>Curator folgen</strong>.</span>`;
+      : `<span class="muted sm">Noch keine abonnierten Profile — öffne eine Karte &amp; klicke <strong>Profil folgen</strong>.</span>`;
 
     // Delta Comparator Box (when an Extract / Album is selected!)
     const deltaBox = $("#rd-delta-box");
@@ -14483,7 +14489,7 @@
     }
   });
 
-  $("#rd-formats").addEventListener("click", (e) => {
+  $("#rd-formats")?.addEventListener("click", (e) => {
     const sp = activeSpace();
     const ff = normalizeFormatFilter(sp.formatFilter);
     const incBtn = e.target.closest("[data-rd-fmt-inc]");
@@ -14506,7 +14512,7 @@
       renderGrid();
     }
   });
-  $("#btn-rd-fmt-all").addEventListener("click", () => {
+  $("#btn-rd-fmt-all")?.addEventListener("click", () => {
     activeSpace().formatFilter = { include: [], exclude: [] };
     renderRecipeDrawer();
     renderGrid();
@@ -14518,7 +14524,7 @@
     $("#rd-sub-val").textContent = fmtSubstancePref(activeSpace().substancePref);
     renderGrid();
   });
-  $("#rd-sources").addEventListener("click", (e) => {
+  $("#rd-sources")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-rd-pool]");
     if (!btn) return;
     const sp = activeSpace();
@@ -15966,7 +15972,7 @@
               <button type="button" class="btn ghost sm" id="btn-cm-share-card-recipe">${T("Als Rezept-Karte teilen ↗", "Share as recipe card ↗")}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-cowatch">${T("Co-Watch starten", "Start Co-Watch")}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-extract-feed">${T("Rezept extrahieren", "Extract Recipe")}</button>
-              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? T("Curator aktiv", "Curator active") : T("Curator folgen", "Follow curator")}</button>` : ""}
+              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? T("Profil aktiv", "Following") : T("Profil folgen", "Follow")}</button>` : ""}
               ${c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-edit">${T("Bearbeiten", "Edit")}</button>` : ""}
               ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-dismiss">${T("Ausblenden", "Hide")}</button>` : ""}
             </div>
@@ -19214,7 +19220,7 @@
                      <button type="button" class="soc-micro-btn" data-soc-open-space="${esc(p.pubId)}" title="${T("Nutzer-Tisch & Portfolio öffnen", "Open user desk & portfolio")}">${T("Tisch ↗", "Desk ↗")}</button>
                      <div class="soc-seg" role="group">
                        <button type="button" class="soc-seg-btn ${p.weight === 0 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="0" title="${T("Privat still folgen (nicht im öffentlichen Graphen)", "Silent local follow only")}">${T("Still", "Silent")}</button>
-                       <button type="button" class="soc-seg-btn ${p.weight === 1 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="1" title="${T("Öffentlich bürgen (1× Bekannt/Kurator)", "Public vouch (1× known/curator)")}">1×</button>
+                       <button type="button" class="soc-seg-btn ${p.weight === 1 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="1" title="${T("Öffentlich bürgen (1× Bekannt)", "Public vouch (1× known)")}">1×</button>
                        <button type="button" class="soc-seg-btn ${p.weight === 2 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="2" title="${T("Eng bürgen (2× Freund / innerer Zirkel)", "Close vouch (2× inner circle)")}">${T("2× Eng", "2× Close")}</button>
                      </div>
                      <button type="button" class="soc-micro-btn is-del" data-soc-unfollow="${esc(p.pubId)}" title="${T("Entfernen & Bürgschaft widerrufen", "Remove & revoke vouch")}">×</button>
@@ -20218,11 +20224,87 @@
     }
   }
 
-  // v72: Unified Smart Omni-Input classifier (Dig keywords | Fetch URL as card | Subscribe RSS/Atom/Channel feed)
+  function buildOpmlXml() {
+    const escXml = (s) =>
+      String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const subs = Array.isArray(state.rssSubs) ? state.rssSubs.filter((s) => s && /^https?:\/\//i.test(s.url || "")) : [];
+    const bySpace = new Map();
+    for (const sub of subs) {
+      const spIds = Array.isArray(sub.spaceIds) && sub.spaceIds.length ? sub.spaceIds : ["__general__"];
+      const spObj = state.spaces.find((x) => x.id === spIds[0]);
+      const grpName = spObj ? spObj.name : "Feed";
+      if (!bySpace.has(grpName)) bySpace.set(grpName, []);
+      bySpace.get(grpName).push(sub);
+    }
+    const groupsXml = Array.from(bySpace.entries())
+      .map(([grpName, list]) => {
+        const items = list
+          .map((sub) => {
+            const title = sub.title || sub.url;
+            return `      <outline type="rss" text="${escXml(title)}" title="${escXml(title)}" xmlUrl="${escXml(sub.url)}" />`;
+          })
+          .join("\n");
+        return `    <outline text="${escXml(grpName)}" title="${escXml(grpName)}">\n${items}\n    </outline>`;
+      })
+      .join("\n");
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head>\n    <title>Feed Subscriptions</title>\n    <dateCreated>${new Date().toUTCString()}</dateCreated>\n  </head>\n  <body>\n${groupsXml}\n  </body>\n</opml>\n`;
+  }
+
+  function exportOpmlFile() {
+    const subs = Array.isArray(state.rssSubs) ? state.rssSubs.filter((s) => s && /^https?:\/\//i.test(s.url || "")) : [];
+    if (!subs.length) {
+      toast(T("Noch keine abonnierten Feeds zum Exportieren", "No subscribed feeds to export yet"));
+      return "";
+    }
+    const xml = buildOpmlXml();
+    const blob = new Blob([xml], { type: "text/x-opml+xml;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `feed-subscriptions-${new Date().toISOString().slice(0, 10)}.opml`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(a.href);
+      a.remove();
+    }, 800);
+    toast(T(`OPML exportiert (${subs.length} ${subs.length === 1 ? "Feed" : "Feeds"})`, `OPML exported (${subs.length} ${subs.length === 1 ? "feed" : "feeds"})`));
+    return xml;
+  }
+
+  // v72/v79: Unified Smart Omni-Input classifier (Dig keywords | Fetch URL | 1-Click Subscribe RSS, r/subreddit, @user@host, YouTube @handle)
   function classifyOmniInput(raw) {
     const s = String(raw || "").trim();
     if (!s) return { mode: "dig", label: T("Graben", "Dig"), showSub: false, value: "" };
     const hasSpaces = /\s/.test(s);
+
+    // 1. Subreddit shorthand: r/synthesizers -> https://www.reddit.com/r/synthesizers/.rss
+    const mSub = !hasSpaces && s.match(/^\/?r\/([A-Za-z0-9_]{2,40})\/?$/i);
+    if (mSub) {
+      return {
+        mode: "subscribe",
+        label: T("Abonnieren", "Subscribe"),
+        showSub: false,
+        value: `https://www.reddit.com/r/${mSub[1]}/.rss`,
+        kind: "reddit",
+      };
+    }
+
+    // 2. Mastodon / Fediverse handle: @user@mastodon.social -> https://mastodon.social/@user.rss
+    const mFedi = !hasSpaces && s.match(/^@([A-Za-z0-9_.-]{1,64})@([A-Za-z0-9.-]+\.[A-Za-z]{2,24})$/);
+    if (mFedi) {
+      return {
+        mode: "subscribe",
+        label: T("Abonnieren", "Subscribe"),
+        showSub: false,
+        value: `https://${mFedi[2].toLowerCase()}/@${mFedi[1]}.rss`,
+        kind: "fediverse",
+      };
+    }
+
     const looksLikeUrl =
       /^https?:\/\//i.test(s) ||
       (!hasSpaces && /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/|$)/i.test(s) && !s.startsWith("#"));
@@ -20231,6 +20313,36 @@
     }
     const url = /^https?:\/\//i.test(s) ? s : `https://${s}`;
     const low = url.toLowerCase();
+
+    // Full Reddit subreddit URL -> RSS subscribe
+    const mRedUrl = url.match(/^https?:\/\/(?:www\.|old\.|np\.)?reddit\.com\/r\/([A-Za-z0-9_]{2,40})(?:\/|$)/i);
+    if (mRedUrl && !/\/comments\//i.test(low)) {
+      return {
+        mode: "subscribe",
+        label: T("Abonnieren", "Subscribe"),
+        showSub: false,
+        value: `https://www.reddit.com/r/${mRedUrl[1]}/.rss`,
+        kind: "reddit",
+      };
+    }
+
+    // Mastodon / ActivityPub profile URL (https://host.tld/@user)
+    try {
+      const pu = new URL(url);
+      const h = pu.hostname.toLowerCase();
+      const nonFedi = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "tiktok.com", "www.tiktok.com", "instagram.com", "www.instagram.com", "medium.com", "www.medium.com", "threads.net", "www.threads.net"]);
+      const mAtPath = !nonFedi.has(h) && pu.pathname.match(/^\/@([A-Za-z0-9_.-]{1,64})\/?$/);
+      if (mAtPath) {
+        return {
+          mode: "subscribe",
+          label: T("Abonnieren", "Subscribe"),
+          showSub: false,
+          value: `https://${h}/@${mAtPath[1]}.rss`,
+          kind: "fediverse",
+        };
+      }
+    } catch {}
+
     const isFeedLike =
       /(\/rss(\/|$|\.)|\/feed(\/|$|\.)|\/atom(\/|$|\.)|\.(rss|xml|atom)(\?|$)|feeds\.|youtube\.com\/(feeds\/videos\.xml|channel\/|@))/i.test(low);
     if (isFeedLike) {
@@ -20322,6 +20434,13 @@
     if (f) importOpmlFile(f);
     e.target.value = "";
   });
+  $("#src-opml-file-inline")?.addEventListener("change", (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (f) importOpmlFile(f);
+    e.target.value = "";
+  });
+  $("#btn-src-opml-export")?.addEventListener("click", () => exportOpmlFile());
+  $("#btn-src-opml-export-inline")?.addEventListener("click", () => exportOpmlFile());
   $("#sources-drawer")?.addEventListener("click", async (e) => {
     if (e.target.closest("#btn-src-local-media-save")) {
       const inp = $("#src-local-media-dir");

@@ -300,7 +300,7 @@
 
     <div class="rd-section src-omni-section">
       <div class="src-omni-row">
-        <input type="text" id="src-omni-inp" class="src-omni-inp" placeholder="Begriff, #Tag, Link oder Feed-URL…" autocomplete="off" />
+        <input type="text" id="src-omni-inp" class="src-omni-inp" placeholder="Begriff, URL, r/subreddit, @user@host oder Feed…" autocomplete="off" />
         <button type="button" class="btn primary sm" id="btn-src-omni-go">Graben</button>
         <button type="button" class="btn sm hidden" id="btn-src-omni-sub" title="Diese URL als laufenden RSS-/Atom-/Kanal-Feed abonnieren">+ Abo</button>
       </div>
@@ -350,7 +350,11 @@
     <div class="rd-section">
       <div class="rd-row-between" style="margin-bottom:6px;gap:6px;">
         <span class="rd-lbl" id="src-subs-lbl">Abos</span>
-        <button type="button" class="btn ghost sm" id="btn-src-rss-refresh-all" title="Alle aktiven Feeds neu laden">Laden ↻</button>
+        <div style="display:flex;gap:4px;align-items:center;">
+          <label class="btn ghost sm" style="cursor:pointer;" title="OPML-Abo-Liste (.opml / .xml) importieren">OPML ↑<input type="file" accept=".opml,.xml,text/xml,application/xml" id="src-opml-file-inline" style="display:none;" /></label>
+          <button type="button" class="btn ghost sm" id="btn-src-opml-export-inline" title="Abonnierte Feeds als OPML-Datei (.opml) exportieren">OPML ↓</button>
+          <button type="button" class="btn ghost sm" id="btn-src-rss-refresh-all" title="Alle aktiven Feeds neu laden">Laden ↻</button>
+        </div>
       </div>
       <div id="src-rss-list" class="cd-snippets"></div>
       <details style="margin-top:6px;">
@@ -388,6 +392,7 @@
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
           <label class="btn sm" style="cursor:pointer;" title="OPML-Abo-Liste (.opml / .xml) importieren">OPML ↑<input type="file" accept=".opml,.xml,text/xml,application/xml" id="src-opml-file" style="display:none;" /></label>
+          <button type="button" class="btn sm" id="btn-src-opml-export" title="Alle abonnierten RSS/Atom-Feeds als Standard-OPML (.opml) exportieren">OPML ↓</button>
           <button type="button" class="btn sm" id="btn-src-backup" title="Komplettes Tisch-Backup als JSON (Karten, Räume, Stapel, fertige Decks, Papiere, Feeds &amp; Medien — ohne API-Keys)">Backup ↓</button>
           <label class="btn sm" style="cursor:pointer;" title="Komplettes Tisch-Backup (.json) wiederherstellen">Backup ↑<input type="file" accept="application/json,.json" id="src-restore-file" style="display:none;" /></label>
           <button type="button" class="btn ghost sm danger-txt" id="btn-src-wipe-local" title="Alle lokal gespeicherten Karten, Räume, Feeds &amp; Einstellungen in diesem Browser löschen (DSGVO Art. 17)">Daten löschen</button>
@@ -520,17 +525,8 @@
       <div id="rd-presets-bar" class="preset-bar"></div>
     </div>
 
-    <!-- TAB 1: TUNING (3 klare Hauptregler oben: Formate, #Themen, Zeitgefühl — alles Tiefere unter Feinjustierung!) -->
+    <!-- TAB 1: TUNING (v79 entmistet: Formate leben zentral in Format ▾ oben; alte Demo-Pools entfernt!) -->
     <div id="rd-pane-tuning">
-      <div class="rd-section">
-        <div class="rd-row-between" style="margin-bottom:6px;">
-          <span class="rd-lbl">Formate</span>
-          <button type="button" class="btn ghost sm" id="btn-rd-fmt-all">Alle</button>
-        </div>
-        <div id="rd-formats" class="rd-formats"></div>
-        <div class="muted sm" style="margin-top:4px;font-size:10.5px;">Klick = filtern · <strong>−</strong> = ausblenden</div>
-      </div>
-
       <div class="rd-section" id="rd-pin-steer-sec">
         <div class="rd-row-between" style="margin-bottom:5px;">
           <span class="rd-lbl">Pins beeinflussen Feed</span>
@@ -574,7 +570,7 @@
       </div>
 
       <details class="rd-advanced-details" id="rd-advanced-details">
-        <summary class="rd-advanced-sum">Feinjustierung · Substanz, Pools, Modus &amp; Optik</summary>
+        <summary class="rd-advanced-sum">Feinjustierung · Substanz, Modus &amp; Optik</summary>
 
         <div class="rd-section">
           <div class="rd-row-between">
@@ -587,11 +583,6 @@
             <span>Ausgewogen</span>
             <span>Tief</span>
           </div>
-        </div>
-
-        <div class="rd-section">
-          <div class="rd-lbl" style="margin-bottom:5px;">Quellen-Pools</div>
-          <div id="rd-sources" class="source-pills"></div>
         </div>
 
         <div class="rd-section">
@@ -635,7 +626,7 @@
 
         <div class="rd-section">
           <div class="rd-row-between" style="margin-bottom:5px;">
-            <span class="rd-lbl">Cultural Curators</span>
+            <span class="rd-lbl">Leute &amp; Profile</span>
             <span class="mono sm muted">im Reader folgen</span>
           </div>
           <div id="rd-curators" class="rd-formats"></div>

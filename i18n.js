@@ -128,7 +128,7 @@
 
   const STATIC_PLACEHOLDERS = {
     "#dl-save-name": "Name for this paper…",
-    "#src-omni-inp": "Keyword, #tag, link, or feed URL…",
+    "#src-omni-inp": "Keyword, URL, r/subreddit, @user@host, or feed…",
     "#src-local-media-dir": "~/Music or local folder path…",
     "#src-xml-inp": "Paste <rss>… or <feed>… XML",
     "#csp-new-name": "+ New collection…",
@@ -212,19 +212,23 @@
     const xmlSum = document.querySelector("#src-backup-details details > summary");
     if (xmlSum) xmlSum.textContent = en ? "Paste offline XML directly" : "Offline-XML direkt einfügen";
 
-    // v72 Unified Recipe Tab static headings (Formats -> Topics -> Freshness; rest inside Fine-tuning)
+    // v79 Decluttered Recipe Tab static headings (Pins -> Topics -> Freshness; rest inside Fine-tuning)
     const rdHeads = document.querySelectorAll("#rd-pane-tuning > .rd-section .rd-lbl");
-    const enRd = ["Formats", "Topics (#Tags)", "Freshness"];
-    const deRd = ["Formate", "Themen (#Tags)", "Aktualität"];
+    const enRd = ["Pins steer feed", "Topics (#Tags)", "Freshness"];
+    const deRd = ["Pins beeinflussen Feed", "Themen (#Tags)", "Aktualität"];
     rdHeads.forEach((el, i) => {
       if (enRd[i]) el.textContent = en ? enRd[i] : deRd[i];
     });
     const advHeads = document.querySelectorAll("#rd-advanced-details > .rd-section .rd-lbl");
-    const enAdv = ["Substance", "Source Pools", "Feed Mode", "Space Atmosphere", "Cultural Curators"];
-    const deAdv = ["Substanz", "Quellen-Pools", "Feed-Modus", "Raum-Atmosphäre", "Cultural Curators"];
+    const enAdv = ["Substance", "Feed Mode", "Space Atmosphere", "People & Profiles"];
+    const deAdv = ["Substanz", "Feed-Modus", "Raum-Atmosphäre", "Leute & Profile"];
     advHeads.forEach((el, i) => {
       if (enAdv[i]) el.textContent = en ? enAdv[i] : deAdv[i];
     });
+    const advSum = document.querySelector("#rd-advanced-details > summary");
+    if (advSum) {
+      advSum.textContent = en ? "Fine-tuning · Substance, Mode & Look" : "Feinjustierung · Substanz, Modus & Optik";
+    }
     const freshLabels = document.querySelectorAll("#rd-freshness + .rd-row-between span");
     const enFresh = ["Timeless", "Fresh"];
     const deFresh = ["Zeitlos", "Frisch"];
@@ -237,12 +241,6 @@
     subLabels.forEach((el, i) => {
       if (enSub[i]) el.textContent = en ? enSub[i] : deSub[i];
     });
-    const rdFmtHint = document.querySelector("#rd-pane-tuning > .rd-section:first-child > .muted.sm");
-    if (rdFmtHint) {
-      rdFmtHint.innerHTML = en
-        ? "Click = filter · <strong>−</strong> = hide"
-        : "Klick = filtern · <strong>−</strong> = ausblenden";
-    }
     const starterSum = document.querySelector("#src-starter-feeds")?.closest("details")?.querySelector("summary");
     if (starterSum) starterSum.textContent = en ? "Examples · open feeds" : "Beispiele · offene Feeds";
     const spBundleLbl = document.querySelector('#spaces-drawer label[title*="Paket"], #spaces-drawer label:has(#sp-import-bundle-file)');

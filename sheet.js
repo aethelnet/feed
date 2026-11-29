@@ -1100,13 +1100,20 @@
       const textHtml = hasText
         ? `<blockquote class="sh-quote-text">${esc(b.excerpt || b.title || "")}</blockquote>`
         : "";
-      const durTxt = b.durationSec ? `${Math.round(b.durationSec)}s` : "";
+      const eng = window.FEED_ENGINE;
+      const durTxt = b.durationSec > 0 ? (eng && eng.fmtTime ? eng.fmtTime(b.durationSec) : `${Math.round(b.durationSec)}s`) : "";
+      const clipPeaks = Array.isArray(b.peaks) && b.peaks.length
+        ? b.peaks.slice(0, 20)
+        : eng && eng.syntheticPeaks ? eng.syntheticPeaks((b.cardId || b.id || "") + (b.audioLabel || b.title || ""), 20) : null;
+      const clipWaveHtml = clipPeaks && eng && eng.renderWaveformBars
+        ? `<div class="sh-clip-wave" aria-hidden="true">${eng.renderWaveformBars(clipPeaks, 1, 0, 1)}</div>`
+        : "";
       const audioHtml = hasAudio
         ? forReader
-          ? `<div class="sh-clip-audio"><button type="button" class="sh-clip-play-btn" data-sh-play-audio="sh-aud-${esc(b.id)}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 30))}">▶</button><span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
+          ? `<div class="sh-clip-audio"><button type="button" class="sh-clip-play-btn" data-sh-play-audio="sh-aud-${esc(b.id)}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 0))}">▶</button>${clipWaveHtml}<span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
           : b.audioUrl
             ? `<div class="sh-clip-audio"><audio controls preload="none" src="${esc(b.audioUrl)}"></audio><span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span></div>`
-            : `<div class="sh-clip-audio"><span class="mono">♪</span> <span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
+            : `<div class="sh-clip-audio"><span class="mono">♪</span>${clipWaveHtml}<span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
         : "";
       const cardBtn =
         forReader && b.cardId
@@ -2501,11 +2508,24 @@
           : `<textarea class="sh-quote-ta" data-sh-field="excerpt" data-sh-bid="${esc(b.id)}" rows="2" placeholder="${T("Auf genau den einen Satz kürzen oder anpassen…", "Trim down to the exact sentence…")}">${esc(b.excerpt || "")}</textarea>`
         : "";
 
+      const engAud = window.FEED_ENGINE;
+      const shClipPeaks = showAudio
+        ? (Array.isArray(b.peaks) && b.peaks.length
+            ? b.peaks.slice(0, 20)
+            : engAud && engAud.syntheticPeaks
+            ? engAud.syntheticPeaks((b.cardId || b.id || "") + (b.audioLabel || b.title || ""), 20)
+            : null)
+        : null;
+      const shClipWaveHtml = shClipPeaks && engAud && engAud.renderWaveformBars
+        ? `<div class="sh-clip-wave" aria-hidden="true">${engAud.renderWaveformBars(shClipPeaks, 1, 0, 1)}</div>`
+        : "";
+      const fmtDurTxt = b.durationSec > 0 ? (engAud && engAud.fmtTime ? engAud.fmtTime(b.durationSec) : durTxt) : durTxt;
       const audioPart = showAudio
-        ? `<div class="sh-clip-audio">
-             <button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" data-sh-play-audio="${esc(audKey)}" data-sh-audio-card-id="${esc(b.cardId || "")}" data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 30))}">${audPlaying ? "■" : "▶"}</button>
-             <span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>
-             ${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}
+        ? `<div class="sh-clip-audio ${audPlaying ? "is-playing" : ""}">
+             <button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" data-sh-play-audio="${esc(audKey)}" data-sh-audio-card-id="${esc(b.cardId || "")}" data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 0))}">${audPlaying ? "■" : "▶"}</button>
+             ${shClipWaveHtml}
+             <span class="sh-clip-audio-lbl" title="${esc(b.audioLabel || b.title || "Audio")}">${esc(b.audioLabel || b.title || "Audio")}</span>
+             ${fmtDurTxt ? `<span class="mono sh-clip-audio-dur">${esc(fmtDurTxt)}</span>` : ""}
            </div>`
         : "";
 

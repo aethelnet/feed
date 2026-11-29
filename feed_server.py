@@ -1481,8 +1481,78 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
     return {"feedTitle": feed_title, "feedUrl": feed_url, "cards": cards}
 
 
+def resolve_smart_feed_url(raw_input: str, *, allow_local_test: bool = False) -> tuple[str, str]:
+    """Resolve user-friendly shorthands & channel URLs into open RSS/Atom feeds (zero API keys).
+    Returns (resolved_url, fallback_feed_url_if_html_autodiscovery_empty).
+    """
+    s = str(raw_input or "").strip()
+    if not s:
+        return "", ""
+
+    # 1. Reddit shorthand: r/synthesizers or /r/synthesizers
+    m_sub = re.fullmatch(r"/?r/([A-Za-z0-9_]{2,40})/?", s, flags=re.I)
+    if m_sub:
+        return f"https://www.reddit.com/r/{m_sub.group(1)}/.rss", ""
+
+    # 2. Mastodon / Fediverse handle: @user@mastodon.social
+    m_fedi = re.fullmatch(r"@?([A-Za-z0-9_.-]{1,64})@([A-Za-z0-9.-]+\.[A-Za-z]{2,24})", s)
+    if m_fedi and s.startswith("@"):
+        return f"https://{m_fedi.group(2).lower()}/@{m_fedi.group(1)}.rss", ""
+
+    url = s if re.match(r"^https?://", s, flags=re.I) else f"https://{s}"
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except Exception:
+        return url, ""
+    host = (parsed.hostname or "").lower()
+    path = parsed.path or "/"
+
+    # 3. Full Reddit subreddit URL -> /.rss
+    if host in ("reddit.com", "www.reddit.com", "old.reddit.com", "np.reddit.com"):
+        m_rurl = re.match(r"^/r/([A-Za-z0-9_]{2,40})(/|$)", path, flags=re.I)
+        if m_rurl and not path.lower().endswith(".rss"):
+            return f"https://www.reddit.com/r/{m_rurl.group(1)}/.rss", ""
+
+    # 4. YouTube channel ID -> official Atom feed (zero API key!)
+    if host in ("youtube.com", "www.youtube.com", "m.youtube.com"):
+        m_ch = re.match(r"^/channel/(UC[A-Za-z0-9_-]{10,40})(/|$)", path)
+        if m_ch:
+            return f"https://www.youtube.com/feeds/videos.xml?channel_id={m_ch.group(1)}", ""
+        # YouTube @handle / custom channel -> let fetch_rss_with_autodiscovery extract channel_id from HTML safely
+        return url, ""
+
+    # 5. Mastodon / ActivityPub profile URL: https://mastodon.social/@user -> .rss
+    non_fedi_at_hosts = ("youtube.com", "www.youtube.com", "m.youtube.com", "tiktok.com", "www.tiktok.com", "instagram.com", "www.instagram.com", "medium.com", "www.medium.com", "threads.net", "www.threads.net")
+    if host and host not in non_fedi_at_hosts:
+        m_at = re.fullmatch(r"/@([A-Za-z0-9_.-]{1,64})/?", path)
+        if m_at:
+            return f"https://{host}/@{m_at.group(1)}.rss", ""
+
+    # 6. GitHub repo URL -> fallback releases.atom if no <link rel="alternate"> is found
+    if host in ("github.com", "www.github.com"):
+        m_gh = re.fullmatch(r"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/?", path)
+        if m_gh and m_gh.group(1).lower() not in ("topics", "explore", "trending", "settings", "orgs", "marketplace"):
+            return url, f"https://github.com/{m_gh.group(1)}/{m_gh.group(2)}/releases.atom"
+
+    return url, ""
+
+
+def extract_youtube_channel_feed_from_html(html_text: str) -> str:
+    """Extract official YouTube Atom feed URL from a YouTube @handle / channel HTML page."""
+    if not html_text:
+        return ""
+    m_rss = re.search(r'https://www\.youtube\.com/feeds/videos\.xml\?channel_id=(UC[A-Za-z0-9_-]{10,40})', html_text)
+    if m_rss:
+        return f"https://www.youtube.com/feeds/videos.xml?channel_id={m_rss.group(1)}"
+    m_cid = re.search(r'"(?:externalId|channelId|browseId)"\s*:\s*"(UC[A-Za-z0-9_-]{10,40})"', html_text)
+    if m_cid:
+        return f"https://www.youtube.com/feeds/videos.xml?channel_id={m_cid.group(1)}"
+    return ""
+
+
 def fetch_rss_with_autodiscovery(url: str, max_items: int = 12, *, allow_local_test: bool = False) -> dict:
-    raw, ctype, final_url = fetch_url_bytes(url, allow_local_test=allow_local_test)
+    resolved_url, fallback_feed = resolve_smart_feed_url(url, allow_local_test=allow_local_test)
+    raw, ctype, final_url = fetch_url_bytes(resolved_url, allow_local_test=allow_local_test)
     text = decode_bytes(raw, ctype)
     # Try direct RSS/Atom XML parse first
     try:
@@ -1491,9 +1561,15 @@ def fetch_rss_with_autodiscovery(url: str, max_items: int = 12, *, allow_local_t
         # Auto-discover <link rel="alternate" type="application/rss+xml|atom+xml"> from HTML homepage!
         parser = ArticleDistiller(final_url)
         parser.feed(text)
-        if not parser.rss_links:
+        feed_href = parser.rss_links[0]["url"] if parser.rss_links else ""
+        if not feed_href:
+            p_fin = urllib.parse.urlparse(final_url)
+            if (p_fin.hostname or "").lower() in ("youtube.com", "www.youtube.com", "m.youtube.com"):
+                feed_href = extract_youtube_channel_feed_from_html(text)
+        if not feed_href and fallback_feed:
+            feed_href = fallback_feed
+        if not feed_href:
             raise ValueError("Kein RSS- oder Atom-Feed unter dieser URL gefunden")
-        feed_href = parser.rss_links[0]["url"]
         raw2, ctype2, final_feed_url = fetch_url_bytes(feed_href, allow_local_test=allow_local_test)
         return parse_rss_or_atom(decode_bytes(raw2, ctype2), final_feed_url, max_items=max_items)
 
