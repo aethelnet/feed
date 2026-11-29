@@ -12904,3 +12904,338 @@ body.sh-is-resizing-v * {
     display: none !important;
   }
 }
+
+/* ==================== v67: USER-SPACE PORTFOLIO (#u=), CARD-BACK STUDIO & BLIND FACE-DOWN STACKS ==================== */
+.user-space-bar {
+  position: fixed;
+  top: 44px;
+  left: 0;
+  right: 0;
+  z-index: 38;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  min-height: 36px;
+}
+.user-space-bar.hidden {
+  display: none !important;
+}
+body.has-user-space-bar .compass-edge-labels {
+  display: none;
+}
+.us-bar-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.us-bar-name {
+  white-space: nowrap;
+}
+.us-bar-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--text);
+  background: var(--surface);
+  border-radius: 0;
+  white-space: nowrap;
+}
+.us-bar-pill.is-soft {
+  border-color: var(--border);
+  color: var(--muted);
+}
+.us-bar-bio {
+  color: var(--muted);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 340px;
+}
+.us-bar-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Pure CSS Architectural Card-Back Face (Locked Portfolio Cards + Blind Daumenkino Stacks + Studio Preview) */
+.card-back-face {
+  --cb-bg: #f5f4f0;
+  --cb-ink: #1a1a1a;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background-color: var(--cb-bg);
+  color: var(--cb-ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  overflow: hidden;
+  user-select: none;
+}
+.card-back-face::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  border: 1px solid color-mix(in srgb, var(--cb-ink) 28%, transparent);
+  pointer-events: none;
+}
+.card-back-face.is-pat-grid {
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--cb-ink) 13%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--cb-ink) 13%, transparent) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.card-back-face.is-pat-dots {
+  background-image: radial-gradient(color-mix(in srgb, var(--cb-ink) 24%, transparent) 1px, transparent 1px);
+  background-size: 12px 12px;
+}
+.card-back-face.is-pat-hatch {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--cb-ink) 14%, transparent) 0,
+    color-mix(in srgb, var(--cb-ink) 14%, transparent) 1px,
+    transparent 1px,
+    transparent 9px
+  );
+}
+.card-back-face.is-pat-frame::after {
+  content: "";
+  position: absolute;
+  inset: 14px;
+  border: 1px solid color-mix(in srgb, var(--cb-ink) 18%, transparent);
+  pointer-events: none;
+}
+.card-back-face.is-pat-solid::after {
+  content: "+";
+  position: absolute;
+  bottom: 12px;
+  right: 14px;
+  font-family: var(--mono);
+  font-size: 10px;
+  opacity: 0.45;
+  pointer-events: none;
+}
+.card-back-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--cb-bg) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cb-ink) 26%, transparent);
+  max-width: 84%;
+}
+.card-back-badge {
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--cb-ink) 38%, transparent);
+  color: var(--cb-ink);
+}
+.card-back-mono {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  line-height: 1.1;
+  color: var(--cb-ink);
+}
+.card-back-mark {
+  width: 24px;
+  height: 24px;
+  border: 1px solid color-mix(in srgb, var(--cb-ink) 55%, transparent);
+  transform: rotate(45deg);
+  margin: 4px 0;
+}
+.card-back-sub {
+  font-size: 10px;
+  color: color-mix(in srgb, var(--cb-ink) 74%, transparent);
+  line-height: 1.3;
+}
+.card-back-cnt {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--cb-ink);
+}
+
+/* Locked Portfolio Tile & Blind Face-Down Stack Tile */
+.tile.is-locked-back,
+.tile.is-facedown-stack {
+  padding: 0 !important;
+  overflow: hidden;
+  border-color: var(--border-strong);
+}
+.tile.is-locked-back {
+  cursor: default;
+}
+.tile.is-locked-back:hover {
+  border-color: var(--border-strong);
+}
+.tile.is-facedown-stack {
+  cursor: pointer;
+}
+.tile.is-facedown-stack .island-top-bar,
+.tile.is-facedown-stack .island-nav-btn,
+.tile.is-facedown-stack .island-dots,
+.tile.is-facedown-stack .island-scrub-edge {
+  z-index: 6;
+}
+.island-peel-btn.is-on {
+  background: var(--text) !important;
+  color: var(--surface) !important;
+  border-color: var(--text) !important;
+}
+
+/* Kreis Drawer -> Card-Back Studio & Clickable Reader Author Link */
+.soc-cb-studio {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.soc-cb-layout {
+  display: grid;
+  grid-template-columns: 94px minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+}
+.soc-cb-preview {
+  width: 94px;
+  min-height: 112px;
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.soc-cb-preview .card-back-face {
+  padding: 8px;
+}
+.soc-cb-preview .card-back-face::before {
+  inset: 4px;
+}
+.soc-cb-preview .card-back-inner {
+  padding: 5px 6px;
+  gap: 4px;
+  max-width: 92%;
+}
+.soc-cb-preview .card-back-badge {
+  font-size: 7.5px;
+  padding: 1px 3px;
+}
+.soc-cb-preview .card-back-mono {
+  font-size: 14px;
+  letter-spacing: 0.1em;
+}
+.soc-cb-preview .card-back-sub {
+  font-size: 7.5px;
+}
+.soc-cb-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.soc-cb-controls .soc-seg {
+  display: flex;
+  flex-wrap: wrap;
+}
+.soc-cb-controls .soc-seg .soc-seg-btn {
+  flex: 1 1 auto;
+  padding: 3px 5px;
+  font-size: 10px;
+  text-align: center;
+}
+.soc-cb-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.soc-cb-swatch {
+  width: 30px;
+  height: 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: 0;
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.soc-cb-swatch.active {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+.soc-chk-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.soc-chk-row input[type="checkbox"] {
+  margin-top: 2px;
+  accent-color: var(--text);
+  flex-shrink: 0;
+}
+.soc-author-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+}
+.soc-author-link:hover {
+  text-decoration-color: var(--text);
+}
+
+@media (max-width: 780px) {
+  .user-space-bar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 6px 10px;
+  }
+  .us-bar-bio {
+    max-width: 100%;
+    white-space: normal;
+  }
+  .us-bar-acts {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .soc-cb-layout {
+    grid-template-columns: 76px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .soc-cb-preview {
+    width: 76px;
+    min-height: 94px;
+  }
+}

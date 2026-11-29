@@ -17,6 +17,7 @@ from feed_server import (
     _p256_mul,
     build_social_auth_payload,
     build_social_delete_payload,
+    build_social_profile_payload,
     build_social_sign_payload,
     build_social_sign_payload_v2,
     build_social_sign_payload_v3,
@@ -32,6 +33,8 @@ from feed_server import (
     query_source_adapters,
     refresh_adapter_audio_url,
     resolve_allowed_static_path,
+    sanitize_card_back,
+    sanitize_space_layout,
     validate_public_http_url,
     validate_safe_social_html,
     verify_p256_signature,
@@ -675,6 +678,114 @@ class TestFeedServer(unittest.TestCase):
 
             # 4. Anonymous / outsider gets NOTHING (content gated <=3rd deg)!
             self.assertEqual(store.list_thread(target, viewer_pub_id=None), [])
+
+    def test_v67_user_space_profile_gridlock_and_locked_card_backs(self):
+        def b64u(raw: bytes) -> str:
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        def make_keypair(priv: int) -> tuple[int, str, str]:
+            pt = _p256_mul(priv, (P256_GX, P256_GY))
+            assert pt is not None
+            raw = b"\x04" + pt[0].to_bytes(32, "big") + pt[1].to_bytes(32, "big")
+            pub = b64u(raw)
+            return priv, pub, p256_pub_id(pub)
+
+        def sign_msg(priv: int, msg: bytes, nonce: int) -> str:
+            z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+            pt = _p256_mul(nonce, (P256_GX, P256_GY))
+            assert pt is not None
+            r = pt[0] % P256_N
+            s = (pow(nonce, -1, P256_N) * (z + r * priv)) % P256_N
+            return b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+        niklas = make_keypair(0x55551111222233334444555566667777)
+        friend = make_keypair(0x66661111222233334444555566667777)
+        stranger = make_keypair(0x77771111222233334444555566667777)
+        now = int(time.time())
+
+        def do_vouch(store, src, dst_id, dst_name, weight, nonce):
+            msg = build_social_vouch_payload(
+                target_pub_id=dst_id, weight=weight, target_name=dst_name, created_at=now, pub_key=src[1]
+            )
+            return store.upsert_vouch({
+                "targetPubId": dst_id, "weight": weight, "targetName": dst_name,
+                "createdAt": now, "pubKey": src[1], "sig": sign_msg(src[0], msg, nonce),
+            })
+
+        def post_sheet(store, author, title, body, content_vis, nonce, offset=0):
+            salt = "11223344556677881122334455667788"
+            nh = compute_social_name_hash("Niklas", salt)
+            html = f"<p>{body}</p>"
+            hh = compute_social_html_hash(html)
+            msg = build_social_sign_payload_v3(
+                kind="sheet", target_url="", name_hash=nh, burner=False,
+                name_visibility="all", content_visibility=content_vis, media_visibility=content_vis,
+                title=title, body_text=body, html_full_hash=hh, html_text_hash=hh,
+                created_at=now + offset, pub_key=author[1],
+            )
+            return store.create_post({
+                "sigVersion": 3, "kind": "sheet", "targetUrl": "", "authorName": "Niklas",
+                "nameSalt": salt, "nameHash": nh, "nameVisibility": "all", "contentVisibility": content_vis,
+                "mediaVisibility": content_vis, "burner": False, "title": title, "bodyText": body,
+                "bodyHtml": html, "bodyHtmlText": html, "htmlFullHash": hh, "htmlTextHash": hh,
+                "createdAt": now + offset, "pubKey": author[1], "sig": sign_msg(author[0], msg, nonce),
+            })
+
+        with tempfile.TemporaryDirectory() as td:
+            store = SocialStore(Path(td) / "social_v67.sqlite3")
+            do_vouch(store, niklas, friend[2], "Friend", 2, 0xE001)
+            do_vouch(store, friend, niklas[2], "Niklas", 2, 0xE002)
+
+            p_pub = post_sheet(store, niklas, "Public Portfolio", "Open dub techno archive.", "all", 0xE003, 1)
+            p_mut = post_sheet(store, niklas, "Mutual Only Secret", "Private studio stems only for close friends.", "mutual", 0xE004, 2)
+
+            cb = sanitize_card_back({"pattern": "hatch", "bg": "#1a1a1a", "ink": "#f5f4f0", "monogram": "NH"})
+            lay = sanitize_space_layout({p_pub["id"]: {"gx": 1, "gy": 0}, p_mut["id"]: {"gx": -1, "gy": 1}})
+            pmsg = build_social_profile_payload(
+                display_name="Niklas", bio="Raster-Noton & calm tools", card_back=cb,
+                grid_lock=True, show_locked_backs=True, layout=lay, updated_at=now + 3, pub_key=niklas[1],
+            )
+            prof = store.upsert_profile({
+                "displayName": "Niklas", "bio": "Raster-Noton & calm tools", "cardBack": cb,
+                "gridLock": True, "showLockedBacks": True, "layout": lay,
+                "updatedAt": now + 3, "pubKey": niklas[1], "sig": sign_msg(niklas[0], pmsg, 0xE005),
+            })
+            self.assertEqual(prof["cardBack"]["pattern"], "hatch")
+            self.assertEqual(prof["layout"][p_mut["id"]], {"gx": -1, "gy": 1})
+
+            # 1. Stranger sees public card OPEN at (1,0) + mutual card as ZERO-LEAK LOCKED CARD BACK at (-1,1)!
+            sp_stranger = store.get_user_space(niklas[2], viewer_pub_id=stranger[2])
+            self.assertEqual(sp_stranger["lockedCount"], 1)
+            self.assertEqual(len(sp_stranger["posts"]), 2)
+            open_p = [x for x in sp_stranger["posts"] if not x["locked"]][0]
+            lock_p = [x for x in sp_stranger["posts"] if x["locked"]][0]
+            self.assertEqual(open_p["title"], "Public Portfolio")
+            self.assertEqual((open_p["gx"], open_p["gy"]), (1, 0))
+            self.assertEqual((lock_p["gx"], lock_p["gy"]), (-1, 1))
+            self.assertEqual(lock_p["requiredVisibility"], "mutual")
+            self.assertNotIn("title", lock_p)
+            self.assertNotIn("bodyText", lock_p)
+            self.assertNotIn("Private studio stems", json.dumps(lock_p))
+
+            # 2. Mutual friend sees BOTH cards OPEN at their exact Grid-Lock coordinates!
+            sp_friend = store.get_user_space(niklas[2], viewer_pub_id=friend[2])
+            self.assertEqual(sp_friend["lockedCount"], 0)
+            titles = {x["title"] for x in sp_friend["posts"] if not x["locked"]}
+            self.assertEqual(titles, {"Public Portfolio", "Mutual Only Secret"})
+
+            # 3. When Niklas turns showLockedBacks=False, stranger sees ONLY the public card (locked card 100% hidden)!
+            pmsg2 = build_social_profile_payload(
+                display_name="Niklas", bio="Raster-Noton & calm tools", card_back=cb,
+                grid_lock=True, show_locked_backs=False, layout=lay, updated_at=now + 4, pub_key=niklas[1],
+            )
+            store.upsert_profile({
+                "displayName": "Niklas", "bio": "Raster-Noton & calm tools", "cardBack": cb,
+                "gridLock": True, "showLockedBacks": False, "layout": lay,
+                "updatedAt": now + 4, "pubKey": niklas[1], "sig": sign_msg(niklas[0], pmsg2, 0xE006),
+            })
+            sp_stranger2 = store.get_user_space(niklas[2], viewer_pub_id=stranger[2])
+            self.assertEqual(sp_stranger2["lockedCount"], 0)
+            self.assertEqual(len(sp_stranger2["posts"]), 1)
 
 
 if __name__ == "__main__":

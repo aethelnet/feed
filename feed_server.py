@@ -1766,6 +1766,77 @@ def build_social_vouch_payload(
     ).encode("utf-8")
 
 
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_VALID_CARD_BACK_PATTERNS = {"grid", "dots", "hatch", "frame", "solid", "image"}
+
+
+def sanitize_card_back(raw: object) -> dict:
+    d = raw if isinstance(raw, dict) else {}
+    pat = str(d.get("pattern") or "grid").strip().lower()
+    if pat not in _VALID_CARD_BACK_PATTERNS:
+        pat = "grid"
+    bg = str(d.get("bg") or "#f5f4f0").strip()
+    if not _HEX_COLOR_RE.fullmatch(bg):
+        bg = "#f5f4f0"
+    ink = str(d.get("ink") or "#1a1a1a").strip()
+    if not _HEX_COLOR_RE.fullmatch(ink):
+        ink = "#1a1a1a"
+    monogram = re.sub(r"[\r\n\t]+", " ", str(d.get("monogram") or "")).strip()[:6]
+    img = str(d.get("imageUrl") or "").strip()
+    if img and not (re.match(r"^https?://", img, re.I) or re.match(r"^data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$", img)):
+        img = ""
+    if len(img) > 160_000:
+        img = ""
+    return {"pattern": pat, "bg": bg.lower(), "ink": ink.lower(), "monogram": monogram, "imageUrl": img}
+
+
+def sanitize_space_layout(raw: object) -> dict[str, dict[str, int]]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, int]] = {}
+    for k, v in list(raw.items())[:120]:
+        key = re.sub(r"[^A-Za-z0-9_.:-]", "", str(k or ""))[:80]
+        if not key or not isinstance(v, dict):
+            continue
+        try:
+            gx = max(-24, min(24, int(round(float(v.get("gx", 0))))))
+            gy = max(-24, min(24, int(round(float(v.get("gy", 0))))))
+        except (TypeError, ValueError):
+            continue
+        out[key] = {"gx": gx, "gy": gy}
+    return out
+
+
+def canonical_json_str(obj: object) -> str:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def build_social_profile_payload(
+    *,
+    display_name: str,
+    bio: str,
+    card_back: dict,
+    grid_lock: bool,
+    show_locked_backs: bool,
+    layout: dict,
+    updated_at: int,
+    pub_key: str,
+) -> bytes:
+    return "\n".join(
+        [
+            "feed-social-profile-v1",
+            display_name,
+            bio,
+            canonical_json_str(card_back),
+            "1" if grid_lock else "0",
+            "1" if show_locked_backs else "0",
+            canonical_json_str(layout),
+            str(int(updated_at)),
+            pub_key,
+        ]
+    ).encode("utf-8")
+
+
 def build_social_auth_payload(*, window_ts: int, pub_key: str) -> bytes:
     return "\n".join(["feed-social-auth-v1", str(int(window_ts)), pub_key]).encode("utf-8")
 
@@ -1894,6 +1965,22 @@ class SocialStore:
                     """
                 )
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_social_vouch_target ON social_vouches(target_pub_id)")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS social_profiles (
+                        pub_id TEXT PRIMARY KEY,
+                        pub_key TEXT NOT NULL,
+                        display_name TEXT NOT NULL DEFAULT '',
+                        bio TEXT NOT NULL DEFAULT '',
+                        card_back_json TEXT NOT NULL DEFAULT '{}',
+                        grid_lock INTEGER NOT NULL DEFAULT 1,
+                        show_locked_backs INTEGER NOT NULL DEFAULT 1,
+                        layout_json TEXT NOT NULL DEFAULT '{}',
+                        updated_at INTEGER NOT NULL,
+                        sig TEXT NOT NULL
+                    )
+                    """
+                )
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict:
@@ -2342,6 +2429,213 @@ class SocialStore:
             visible.append(out)
         return visible
 
+    def upsert_profile(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid JSON object")
+        pub_key = str(payload.get("pubKey") or "").strip()
+        sig = str(payload.get("sig") or "").strip()
+        if not pub_key or not sig:
+            raise ValueError("pubKey and sig are required")
+        try:
+            pub_id = p256_pub_id(pub_key)
+        except Exception as exc:
+            raise ValueError(f"Invalid public key: {exc}") from exc
+        display_name = re.sub(r"[\r\n]+", " ", str(payload.get("displayName") or "")).strip()[:48]
+        bio = re.sub(r"\r\n?", "\n", str(payload.get("bio") or "")).strip()[:240]
+        card_back = sanitize_card_back(payload.get("cardBack"))
+        grid_lock = bool(payload.get("gridLock", True))
+        show_locked_backs = bool(payload.get("showLockedBacks", True))
+        layout = sanitize_space_layout(payload.get("layout"))
+        try:
+            updated_at = int(payload.get("updatedAt") or int(time.time()))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid updatedAt") from exc
+        now = int(time.time())
+        if abs(now - updated_at) > 600:
+            raise ValueError("Profile timestamp outside ±10m skew window")
+        msg = build_social_profile_payload(
+            display_name=display_name,
+            bio=bio,
+            card_back=card_back,
+            grid_lock=grid_lock,
+            show_locked_backs=show_locked_backs,
+            layout=layout,
+            updated_at=updated_at,
+            pub_key=pub_key,
+        )
+        if not verify_p256_signature(pub_key, sig, msg):
+            raise ValueError("Invalid ECDSA P-256 profile signature")
+        cb_json = canonical_json_str(card_back)
+        lay_json = canonical_json_str(layout)
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO social_profiles (
+                        pub_id, pub_key, display_name, bio, card_back_json,
+                        grid_lock, show_locked_backs, layout_json, updated_at, sig
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(pub_id) DO UPDATE SET
+                        pub_key=excluded.pub_key,
+                        display_name=excluded.display_name,
+                        bio=excluded.bio,
+                        card_back_json=excluded.card_back_json,
+                        grid_lock=excluded.grid_lock,
+                        show_locked_backs=excluded.show_locked_backs,
+                        layout_json=excluded.layout_json,
+                        updated_at=excluded.updated_at,
+                        sig=excluded.sig
+                    """,
+                    (
+                        pub_id,
+                        pub_key,
+                        display_name,
+                        bio,
+                        cb_json,
+                        1 if grid_lock else 0,
+                        1 if show_locked_backs else 0,
+                        lay_json,
+                        updated_at,
+                        sig,
+                    ),
+                )
+        return {
+            "pubId": pub_id,
+            "pubKey": pub_key,
+            "displayName": display_name,
+            "bio": bio,
+            "cardBack": card_back,
+            "gridLock": grid_lock,
+            "showLockedBacks": show_locked_backs,
+            "layout": layout,
+            "updatedAt": updated_at,
+        }
+
+    def get_user_space(self, pub_id: str, *, viewer_pub_id: str | None = None, limit: int = 80) -> dict:
+        clean_id = re.sub(r"[^a-fA-F0-9]", "", str(pub_id or "")).lower()[:16]
+        if len(clean_id) < 8:
+            raise ValueError("Invalid pubId")
+        lim = max(1, min(120, int(limit)))
+        with self._lock:
+            with self._connect() as conn:
+                prow = conn.execute("SELECT * FROM social_profiles WHERE pub_id = ?", (clean_id,)).fetchone()
+                post_rows = conn.execute(
+                    "SELECT * FROM social_posts WHERE pub_id = ? AND burner = 0 ORDER BY created_at DESC LIMIT ?",
+                    (clean_id, lim),
+                ).fetchall()
+                adj, names = self._load_vouch_graph_unlocked(conn)
+
+        raw_posts = [self._row_to_dict(r) for r in post_rows]
+        if prow is not None:
+            try:
+                cb = sanitize_card_back(json.loads(prow["card_back_json"] or "{}"))
+            except Exception:
+                cb = sanitize_card_back({})
+            try:
+                lay = sanitize_space_layout(json.loads(prow["layout_json"] or "{}"))
+            except Exception:
+                lay = {}
+            profile = {
+                "pubId": clean_id,
+                "pubKey": prow["pub_key"],
+                "displayName": prow["display_name"] or names.get(clean_id, f"{clean_id[:4]}·{clean_id[4:8]}"),
+                "bio": prow["bio"] or "",
+                "cardBack": cb,
+                "gridLock": bool(prow["grid_lock"]),
+                "showLockedBacks": bool(prow["show_locked_backs"]),
+                "layout": lay,
+                "updatedAt": int(prow["updated_at"]),
+            }
+        else:
+            fallback_name = names.get(clean_id, "")
+            if not fallback_name:
+                for rp in raw_posts:
+                    if rp.get("nameVisibility") == "all" and rp.get("authorName"):
+                        fallback_name = rp["authorName"]
+                        break
+            profile = {
+                "pubId": clean_id,
+                "pubKey": raw_posts[0]["pubKey"] if raw_posts else "",
+                "displayName": fallback_name or f"{clean_id[:4]}·{clean_id[4:8]}",
+                "bio": "",
+                "cardBack": sanitize_card_back({"monogram": (fallback_name[:2] or clean_id[:2]).upper()}),
+                "gridLock": True,
+                "showLockedBacks": True,
+                "layout": {},
+                "updatedAt": 0,
+            }
+
+        viewer_wot = None
+        if viewer_pub_id:
+            if viewer_pub_id == clean_id:
+                viewer_wot = {"degree": 0, "score": 99.0, "directWeight": 0, "mutual": True, "via": [], "viaCount": 0}
+            else:
+                viewer_wot = self._compute_wot_from_adj(viewer_pub_id, adj, names, max_hops=3)["nodes"].get(clean_id)
+
+        author_wot_nodes = self._compute_wot_from_adj(clean_id, adj, names, max_hops=3)["nodes"]
+
+        def viewer_passes(vis_mode: str) -> bool:
+            vm = normalize_social_vis(vis_mode)
+            if vm == "all":
+                return True
+            if not viewer_pub_id:
+                return False
+            if viewer_pub_id == clean_id:
+                return True
+            hit = author_wot_nodes.get(viewer_pub_id)
+            if not hit:
+                return False
+            if vm == "mutual":
+                return bool(hit.get("mutual"))
+            max_h = _VIS_MAX_HOPS.get(vm)
+            return max_h is not None and hit["degree"] <= max_h
+
+        layout_map = profile["layout"] or {}
+        posts_out: list[dict] = []
+        locked_count = 0
+        for p in raw_posts:
+            coords = layout_map.get(p["id"]) or layout_map.get(f"soc-{p['id']}") or None
+            if not viewer_passes(p["contentVisibility"]):
+                if profile["showLockedBacks"]:
+                    locked_count += 1
+                    stub_id = "locked-" + hashlib.sha256(f"{clean_id}:{p['id']}".encode("utf-8")).hexdigest()[:10]
+                    stub = {
+                        "id": stub_id,
+                        "locked": True,
+                        "pubId": clean_id,
+                        "requiredVisibility": p["contentVisibility"],
+                        "kind": p["kind"],
+                    }
+                    if coords:
+                        stub["gx"] = coords["gx"]
+                        stub["gy"] = coords["gy"]
+                    posts_out.append(stub)
+                continue
+            out = dict(p)
+            text_only_html = out.pop("bodyHtmlText", "")
+            if not viewer_passes(p["nameVisibility"]):
+                out["authorName"] = ""
+                out["nameSalt"] = ""
+                out["nameMasked"] = True
+            if p["mediaVisibility"] != "all" and not viewer_passes(p["mediaVisibility"]):
+                out["bodyHtml"] = text_only_html
+                out["mediaMasked"] = True
+            out["locked"] = False
+            if viewer_wot:
+                out["wot"] = viewer_wot
+            if coords:
+                out["gx"] = coords["gx"]
+                out["gy"] = coords["gy"]
+            posts_out.append(out)
+
+        return {
+            "profile": profile,
+            "viewerPubId": viewer_pub_id,
+            "viewerWot": viewer_wot,
+            "posts": posts_out,
+            "lockedCount": locked_count,
+        }
+
     def list_thread(
         self,
         target_url: str,
@@ -2562,6 +2856,17 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             wot = self._get_social_store().compute_wot(root_id, max_hops=3)
             self._send_json({"ok": True, **wot}, cors=True)
             return
+        if parsed.path == "/api/social/space":
+            qs = urllib.parse.parse_qs(parsed.query)
+            pub_id = (qs.get("pubId") or [""])[0].strip()
+            lim = int((qs.get("limit") or ["80"])[0] or 80)
+            viewer_id = verify_viewer_auth_header(self.headers.get("X-Feed-Auth"))
+            try:
+                sp_res = self._get_social_store().get_user_space(pub_id, viewer_pub_id=viewer_id, limit=lim)
+                self._send_json({"ok": True, **sp_res}, cors=True)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST, cors=True)
+            return
         if parsed.path.startswith("/api/social/atom/") and parsed.path.endswith(".xml"):
             pub_id = parsed.path[len("/api/social/atom/"):-4]
             host_hdr = self.headers.get("Host") or "127.0.0.1:8092"
@@ -2646,7 +2951,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
-        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/vouch")
+        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/vouch", "/api/social/profile")
         # Signed social endpoints are cryptographically authenticated by ECDSA P-256 (not cookies), so cross-relay POST is safe!
         if not is_social_post and not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
             self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
@@ -2666,6 +2971,10 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/social/vouch":
                 vouch = self._get_social_store().upsert_vouch(body)
                 self._send_json({"ok": True, "vouch": vouch}, status=HTTPStatus.CREATED, cors=True)
+                return
+            if parsed.path == "/api/social/profile":
+                prof = self._get_social_store().upsert_profile(body)
+                self._send_json({"ok": True, "profile": prof}, status=HTTPStatus.CREATED, cors=True)
                 return
             if parsed.path == "/api/rss/fetch":
                 url = str(body.get("url") or "").strip()

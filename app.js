@@ -46,7 +46,7 @@
   if (IS_FRESH_RESET) {
     try {
       for (const k of Object.keys(localStorage)) {
-        if (k.startsWith("feed_spaces_") || k === "feed_rss_subs_v1" || k === "feed_hide_demos_v2" || k === "feed_hide_demos_v1" || k === "feed_pins_v1" || k === "feed_live_bootstrapped_v1" || k === "feed_core_loop_v1") {
+        if (k.startsWith("feed_spaces_") || k === "feed_rss_subs_v1" || k === "feed_hide_demos_v2" || k === "feed_hide_demos_v1" || k === "feed_pins_v1" || k === "feed_live_bootstrapped_v1" || k === "feed_core_loop_v1" || k === "feed_facedown_stacks_v1") {
           localStorage.removeItem(k);
         }
       }
@@ -94,8 +94,8 @@
           {
             type: "text",
             text: T(
-              "3. Tastatur & Reißbrett: Pfeiltasten navigieren über den Tisch · Enter klappt Karten im Lesefluss auf und zu · F folgt gestrichelten Linien im Fokus-Modus · „Blatt“ oben links öffnet das 4-Richtungs-Reißbrett.",
-              "3. Keyboard & Drafting Board: Arrow keys navigate · Enter toggles cards open/closed · F follows dashed lines in Focus mode · Sheet top-left opens the 4-direction drafting board."
+              "3. Tastatur, Reißbrett & Nutzer-Tisch: Pfeiltasten navigieren · Enter klappt Karten im Lesefluss auf und zu · F folgt gestrichelten Linien im Fokus-Modus · „Kreis“ oben rechts öffnet dein eigenes #u=-Portfolio mit Grid-Lock & Kartenrücken · ↻ auf jedem Stapel dreht ihn verdeckt zum blinden Daumenkino-Ziehen.",
+              "3. Keyboard, Drafting Board & User-Space: Arrow keys navigate · Enter toggles cards · F follows dashed lines in Focus mode · Circle top-right opens your own #u= portfolio with Grid-Lock & Card-Back · ↻ on any stack flips it face-down for blind riffle drawing."
             ),
           },
           {
@@ -104,42 +104,7 @@
               "Dein Tisch klappt sich schrittweise weiter aus, je mehr Karten du öffnest, pinnst oder gewichtest. Diese Startkarte kannst du jederzeit über × wegräumen.",
               "Your desk gradually unfolds as you open, pin, and weight cards. Dismiss this guide card anytime via ×."
             ),
-            cite: "Feed v66",
-          },
-        ],
-      },
-      {
-        id: "starter-niklas-update",
-        isStarterGuide: true,
-        pool: "niklas-updates",
-        cluster: "Niklas · Updates",
-        author: "Niklas",
-        initials: "NH",
-        color: "#2b7a68",
-        meta: T("v66 · Update-Kanal & Web-of-Trust", "v66 · Update Channel & Web of Trust"),
-        badge: T("Kanal", "Channel"),
-        badgeCls: "deep",
-        title: T("Willkommen im Update-Kanal (Sprachrohr & Einstieg)", "Welcome to the Update Channel (Updates & Trust Seed)"),
-        body: T(
-          "Beispiel-Raum mit einem abonnierten Urheber-Feed: Hier landen App-Updates direkt per signiertem Atom-/Relay-Feed — und über deine Bürgschaften in „Kreis“ wächst von hier aus dein eigenes Web of Trust.",
-          "Example space subscribed to one creator feed: app updates arrive directly via signed Atom/Relay feed — and through your vouches in Circle your own Web of Trust grows outward from here."
-        ),
-        tags: ["updates", "feed", "web-of-trust", "audio"],
-        aspect: "4:3",
-        blocks: [
-          {
-            type: "text",
-            text: T(
-              "Dieser zweite Start-Raum zeigt, wie ein ruhiger Abo-Raum funktioniert: kein Algorithmus von außen, nur ein klar abonnierter Kanal für Release-Notizen, neue Audio-Adapter und Verbesserungen.",
-              "This second starter space shows how a calm subscribed room works: zero outside engagement algo, just one explicit channel for release notes, adapters, and improvements."
-            ),
-          },
-          {
-            type: "text",
-            text: T(
-              "Öffne oben rechts „Kreis“, um deinen eigenen kryptografischen Schlüssel (P-256) anzulegen, deinen persönlichen #follow=-Link zu teilen oder Freunde gegenseitig zu bestätigen (↔ Freunde, 1.–3. Grad).",
-              "Open Circle top-right to create your own cryptographic P-256 key, share your #follow= link, or mutually confirm friends (↔ Mutual, 1st–3rd degree)."
-            ),
+            cite: "Feed v67",
           },
         ],
       },
@@ -175,26 +140,6 @@
         curatedCardIds: ["starter-welcome"],
         collectionOnly: false,
         tagGroups: [],
-      },
-      {
-        id: "niklas-updates",
-        name: "Niklas · Updates",
-        color: "#2b7a68",
-        roomStyle: { bg: "#ffffff", pattern: "none" },
-        mode: "adaptive",
-        socialRadius: 75,
-        freshness: 0.9,
-        substancePref: 0.4,
-        sources: [],
-        liveOnly: false,
-        gradualUnfold: false,
-        unfoldAll: true,
-        isCreatorChannel: true,
-        pinnedHome: true,
-        lastUsedAt: now - 60000,
-        curatedCardIds: ["starter-niklas-update"],
-        collectionOnly: false,
-        tagGroups: [{ name: "Updates", tags: { updates: 1.0, feed: 0.6 } }],
       },
     ];
   }
@@ -1148,6 +1093,15 @@
       };
     })(),
     rssSubs: loadRssSubsLocal(),
+    userSpaceData: {}, // v67: pubId -> { profile, viewerPubId, viewerWot, cards, lockedCount, fetchedAt }
+    faceDownStacks: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_facedown_stacks_v1") || "{}");
+        return raw && typeof raw === "object" ? raw : {};
+      } catch {
+        return {};
+      }
+    })(),
     hideDemoCards: loadHideDemosLocal(),
     spatialTagsByCard: loadSpatialTagsLocal(), // Local tag-sharpening learned from spatial card neighbors!
     shareSpatialTagsGlobal: loadShareSpatialGlobalLocal(), // Strict opt-in for anonymous public co-location tag signals!
@@ -2679,6 +2633,87 @@
   }
 
   function buildSurfaceTiles(sp, isWeitwinkel) {
+    if (sp && sp.isUserSpace && sp.ownerPubId) {
+      const unfoldPill = $("#hud-unfold-pill");
+      if (unfoldPill) unfoldPill.classList.add("hidden");
+      const us = state.userSpaceData[sp.ownerPubId];
+      const cards = (us && Array.isArray(us.cards)) ? us.cards : [];
+      const savedMap = spacePlacements(sp);
+      const profLayout = (us && us.profile && us.profile.layout && typeof us.profile.layout === "object") ? us.profile.layout : {};
+      const used = new Set();
+      const spiral = spiralCoords(Math.max(60, cards.length + 12));
+      const tiles = [];
+
+      // First honor explicit placements (owner drags or signed Grid-Lock layout)
+      const coordsById = new Map();
+      for (const c of cards) {
+        const pLocal = savedMap[c.id];
+        const pLayout = profLayout[c.socialPostId || c.id];
+        let gx = null;
+        let gy = null;
+        if (pLocal && typeof pLocal.gx === "number" && typeof pLocal.gy === "number") {
+          gx = pLocal.gx;
+          gy = pLocal.gy;
+        } else if (pLayout && typeof pLayout.gx === "number" && typeof pLayout.gy === "number") {
+          gx = pLayout.gx;
+          gy = pLayout.gy;
+        } else if (typeof c.gx === "number" && typeof c.gy === "number") {
+          gx = c.gx;
+          gy = c.gy;
+        }
+        if (gx !== null && gy !== null && !used.has(`${gx},${gy}`)) {
+          used.add(`${gx},${gy}`);
+          coordsById.set(c.id, { gx, gy, manual: true });
+        }
+      }
+      for (const c of cards) {
+        if (coordsById.has(c.id)) continue;
+        const slot = spiral.find((pt) => !used.has(`${pt.gx},${pt.gy}`)) || { gx: 0, gy: 0 };
+        used.add(`${slot.gx},${slot.gy}`);
+        coordsById.set(c.id, { gx: slot.gx, gy: slot.gy, manual: false });
+      }
+      for (const c of cards) {
+        const pos = coordsById.get(c.id) || { gx: 0, gy: 0, manual: false };
+        tiles.push({
+          uid: `surf::${c.id}`,
+          cid: c.cid || makeCid(c.id + (c.title || "")),
+          gx: pos.gx,
+          gy: pos.gy,
+          spanX: 1,
+          spanY: 1,
+          isManualPlaced: pos.manual,
+          isUserSpaceCard: true,
+          isLockedCardBack: !!c.isLockedCardBack,
+          requiredVisibility: c.requiredVisibility || null,
+          cardBack: c.cardBack || (us && us.profile && us.profile.cardBack) || null,
+          socialPostId: c.socialPostId || null,
+          socialPubId: c.socialPubId || sp.ownerPubId,
+          isSocialRelayPost: !c.isLockedCardBack,
+          baseId: c.id,
+          cluster: c.cluster || sp.name,
+          color: c.color || sp.color || "#222222",
+          author: c.author || sp.name,
+          initials: c.initials || (sp.name || "US").slice(0, 2).toUpperCase(),
+          meta: c.meta || "",
+          badge: c.badge || "",
+          badgeCls: c.badgeCls || "",
+          title: c.title || "",
+          body: c.body || "",
+          blocks: c.blocks || null,
+          sheetBodyHtml: c.sheetBodyHtml || "",
+          archiveUrl: c.archiveUrl || "",
+          tags: Array.isArray(c.tags) ? c.tags : [],
+          score: 1,
+          substance: computeCardSubstance(c),
+          visibility: c.visibility || "public",
+          socialDistance: 0,
+          matchedTags: [],
+          isDeep: false,
+        });
+      }
+      return tiles;
+    }
+
     const pins = activePins(sp);
     const pinnedIds = new Set(pins.map((p) => p.baseId));
     const comp = pins.length ? computeRamComposite(sp) : null;
@@ -7585,7 +7620,9 @@
       .map((sp) => {
         const ring = buildSpaceRing(sp);
         const curCnt = (sp.curatedCardIds || []).length;
-        const badge = sp.collectionOnly
+        const badge = sp.isUserSpace
+          ? `<span class="tbadge">${sp.gridLock ? T("Portfolio · Fix", "Portfolio · Lock") : T("Portfolio", "Portfolio")}</span>`
+          : sp.collectionOnly
           ? `<span class="tbadge">Sammlung${curCnt ? ` · ${curCnt}` : ""}</span>`
           : sp.mode === "fixed"
           ? `<span class="tbadge">Fix</span>`
@@ -8097,6 +8134,7 @@
     }
     state._deferredGridRender = false;
     renderSpacePills();
+    renderUserSpaceBar();
     renderElevator();
     renderBreadcrumbs();
     renderPinRail();
@@ -8736,6 +8774,21 @@
           </article>`;
         }
 
+        if (t.isLockedCardBack) {
+          const S = window.FEED_SOCIAL;
+          const visLbl = S ? S.formatVisLabel(t.requiredVisibility || "deg1", true) : T("Kreis", "Circle");
+          const backHtml = S
+            ? S.renderCardBackHtml(t.cardBack, {
+                badgeText: visLbl,
+                subtitle: T("Verdeckte Karte", "Locked card"),
+              })
+            : `<div class="card-back-face"><div class="card-back-inner"><span class="card-back-badge mono">${esc(visLbl)}</span></div></div>`;
+          return `
+          <article class="tile is-locked-back${t.isParted ? " is-parted" : ""}" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-base-id="${esc(t.baseId)}" data-locked-vis="${esc(t.requiredVisibility || "deg1")}" title="${esc(T(`Verdeckt · sichtbar ab: ${visLbl}`, `Locked · visible from: ${visLbl}`))}">
+            ${backHtml}
+          </article>`;
+        }
+
         if (isBspTiledCard(t)) {
           return renderInPlaceBspTileHtml(t, sp);
         }
@@ -9151,6 +9204,25 @@
           t.isStackCard && t.stackSpread !== "deck" && t.stackOrderNum
             ? `<span class="stack-idx-badge mono">${String(t.stackOrderNum).padStart(2, "0")}</span>`
             : "";
+        const isStackFaceDown = !!(isIslandStack && state.faceDownStacks && state.faceDownStacks[t.islandKey]);
+        if (isStackFaceDown) {
+          const S = window.FEED_SOCIAL;
+          const myProf = S ? S.getLocalProfile() : null;
+          const idxN = Number(t.islandIdx || 0) + 1;
+          const lenN = Math.max(1, Number(t.islandLen || 1));
+          const backHtml = S
+            ? S.renderCardBackHtml(myProf ? myProf.cardBack : null, {
+                badgeText: T("Verdeckt", "Face-down"),
+                subtitle: T("Am Rand ziehen · loslassen deckt auf", "Scrub edge · release to reveal"),
+                countText: `${idxN} / ${lenN}`,
+              })
+            : "";
+          return `
+          <article class="${cls} is-facedown-stack${arCls}${deckStackCls}${islandCls}${t.isParted ? " is-parted" : ""}" style="${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
+            ${islandPillHtml}
+            ${backHtml}
+          </article>`;
+        }
         const isCardFlipped = state.flippedCardId === t.baseId;
         if (isCardFlipped) {
           return `
@@ -9725,14 +9797,21 @@
     const len = Math.max(1, Number(t.islandLen || 1));
     const keyEsc = esc(t.islandKey);
     const isFinished = t.islandKind === "finished-deck" || !!t.isFinishedDeck;
+    const isFaceDown = !!(state.faceDownStacks && state.faceDownStacks[t.islandKey]);
     const dotsHtml = len >= 2
       ? Array.from({ length: len }, (_, i) => {
-          const meta = Array.isArray(t.islandCards) && t.islandCards[i] ? t.islandCards[i] : null;
-          const tip = meta ? `${i + 1}/${len} · ${shortLabel(meta.title || meta.author || "", 36)}` : `Blatt ${i + 1}/${len}`;
+          const meta = !isFaceDown && Array.isArray(t.islandCards) && t.islandCards[i] ? t.islandCards[i] : null;
+          const tip = isFaceDown
+            ? `${i + 1}/${len} · ${T("Verdeckt", "Face-down")}`
+            : meta
+              ? `${i + 1}/${len} · ${shortLabel(meta.title || meta.author || "", 36)}`
+              : `Blatt ${i + 1}/${len}`;
           return `<button type="button" class="island-dot${i === idx ? " is-on" : ""}" data-island-jump="${keyEsc}" data-island-to="${i}" title="${esc(tip)}" aria-label="${esc(tip)}"></button>`;
         }).join("")
       : "";
-    const pillSuffix = isFinished
+    const pillSuffix = isFaceDown
+      ? ` · ${T("Verdeckt", "Blind")}`
+      : isFinished
       ? ` · ${esc(shortLabel(t.finishedDeckName || "Fertig", 14))}`
       : t.islandKind === "duel"
       ? " · Wahl"
@@ -9741,6 +9820,9 @@
       : " ⇄";
     const dissolveBtn = isFinished && t.finishedDeckId
       ? `<button type="button" class="island-peel-btn" data-deck-dissolve="${esc(t.finishedDeckId)}" title="Deck auflösen — Karten wandern zurück an ihre gewohnten Plätze (Strg+Z holt zurück)">Lösen</button>`
+      : "";
+    const faceDownBtn = len >= 2
+      ? `<button type="button" class="island-peel-btn${isFaceDown ? " is-on" : ""}" data-island-facedown="${keyEsc}" title="${isFaceDown ? T("Stapel wieder aufdecken", "Turn stack face-up") : T("Stapel umdrehen (verdeckt blind ziehen via Daumenkino)", "Flip stack face-down (blind riffle draw)")}" aria-label="${T("Stapel umdrehen", "Flip stack face-down")}">↻</button>`
       : "";
     const peelBtn = `<button type="button" class="island-peel-btn" data-island-peel="${keyEsc}" title="Oberstes Blatt aus diesem Stapel abheben und daneben ablegen" aria-label="Blatt abheben">↗</button>`;
     const navHtml = len >= 2
@@ -9751,11 +9833,12 @@
       : "";
     const scrubEdgeHtml =
       len >= 2
-        ? `<div class="island-scrub-edge" data-island-scrub="${keyEsc}" title="${T("Daumenkino: gedrückt halten & schieben zum schnellen Durchblättern", "Riffle scrub: hold & drag to flip rapidly through stack")}" aria-hidden="true"></div>`
+        ? `<div class="island-scrub-edge" data-island-scrub="${keyEsc}" title="${isFaceDown ? T("Blind ziehen: am Rand schieben, beim Loslassen wird die gezogene Karte aufgedeckt", "Blind draw: scrub edge, release to flip drawn card face-up") : T("Daumenkino: gedrückt halten & schieben zum schnellen Durchblättern", "Riffle scrub: hold & drag to flip rapidly through stack")}" aria-hidden="true"></div>`
         : "";
     return `
       <div class="island-top-bar">
         ${dissolveBtn}
+        ${faceDownBtn}
         ${peelBtn}
         <button type="button" class="island-pill${t.islandKind === "duel" ? " is-duel" : ""}${isFinished ? " is-finished-pill" : ""}" data-island-step="${keyEsc}" title="Blättern: Klicken, gedrückt halten &amp; schieben (Daumenkino), ‹ › oder Shift+Mausrad${t.islandExtraDepth ? ` · +${t.islandExtraDepth} tiefer beim Reinzoomen` : ""}">
           <span class="mono">${idx + 1}/${len}</span>${pillSuffix}
@@ -11033,6 +11116,13 @@
   }
 
   function startCardSlideDrag(pointerId, tileEl, tileObj, clientX, clientY) {
+    const curSp = activeSpace();
+    const myPubId = window.FEED_SOCIAL?.getIdentitySync()?.pubId || "";
+    if (curSp && curSp.isUserSpace && curSp.gridLock && curSp.ownerPubId !== myPubId) {
+      toast(T("Grid-Lock aktiv — dieser Tisch gehört dem Kurator", "Grid-Lock active — this layout is locked by its owner"));
+      return;
+    }
+    if (tileObj && tileObj.isLockedCardBack) return;
     try { window.getSelection()?.removeAllRanges(); } catch {}
     tileEl.classList.remove("is-lift-arming");
     moved = true;
@@ -12524,6 +12614,25 @@
       }
       return;
     }
+    const islandFaceDownBtn = e.target.closest("[data-island-facedown]");
+    if (islandFaceDownBtn) {
+      e.stopPropagation();
+      const key = islandFaceDownBtn.dataset.islandFacedown;
+      if (key) {
+        if (state.faceDownStacks[key]) {
+          delete state.faceDownStacks[key];
+          persistFaceDownStacksLocal();
+          renderGrid();
+          toast(T("Stapel wieder aufgedeckt", "Stack flipped face-up"));
+        } else {
+          state.faceDownStacks[key] = true;
+          persistFaceDownStacksLocal();
+          renderGrid();
+          toast(T("Stapel verdeckt — am rechten Rand blind ziehen & beim Loslassen aufdecken", "Stack face-down — scrub right edge to draw blind & reveal on release"));
+        }
+      }
+      return;
+    }
     const islandPeelBtn = e.target.closest("[data-island-peel]");
     if (islandPeelBtn) {
       e.stopPropagation();
@@ -12801,6 +12910,25 @@
 
     // Whole-card click unfolds the Card Reader (unless clicking a control or dragging/selecting)!
     if (!e.target.closest("button, a, input, textarea, select, label, [data-drag-tile], .inline-forge-body, .tg-composer, .tile.is-flipped")) {
+      const lockedEl = e.target.closest(".tile.is-locked-back");
+      if (lockedEl) {
+        const reqVis = lockedEl.dataset.lockedVis || "deg1";
+        const visLbl = window.FEED_SOCIAL ? window.FEED_SOCIAL.formatVisLabel(reqVis, false) : reqVis;
+        toast(T(`Verdeckte Karte — Inhalt erst sichtbar ab: ${visLbl}`, `Locked card — content visible from: ${visLbl}`));
+        return;
+      }
+      const faceDownEl = e.target.closest(".tile.is-facedown-stack[data-island-key]");
+      if (faceDownEl) {
+        const key = faceDownEl.dataset.islandKey;
+        if (key && state.faceDownStacks[key]) {
+          delete state.faceDownStacks[key];
+          persistFaceDownStacksLocal();
+          renderGrid();
+          const revealed = state.currentTiles.find((t) => t.islandKey === key);
+          if (revealed) toast(T(`Aufgedeckt: „${shortLabel(revealed.title, 38)}“`, `Revealed: "${shortLabel(revealed.title, 38)}"`));
+        }
+        return;
+      }
       const cardTileEl = e.target.closest(".tile:not(.is-clearing-tile):not(.is-tooth-gap):not(.is-flipped)[data-uid]");
       if (cardTileEl) {
         const sel = window.getSelection ? window.getSelection() : null;
@@ -15018,6 +15146,13 @@
       renderSocialSourcesSection();
       return true;
     }
+    const socOpenSpaceBtn = e.target.closest("[data-soc-open-space]");
+    if (socOpenSpaceBtn && window.FEED_SOCIAL) {
+      const pid = socOpenSpaceBtn.dataset.socOpenSpace;
+      closeQuiet();
+      openUserSpace(pid);
+      return true;
+    }
     const socVouchBtn = e.target.closest("[data-soc-vouch-pub]");
     if (socVouchBtn && window.FEED_SOCIAL) {
       const pid = socVouchBtn.dataset.socVouchPub;
@@ -16232,7 +16367,11 @@
                   <article class="soc-post ${degClass} ${p.burner ? "is-burner" : ""}" data-soc-post-id="${esc(p.id)}" data-soc-degree="${p.degree === null || p.degree === undefined ? "inf" : p.degree}">
                     <div class="soc-post-head">
                       <span class="soc-post-who">
-                        <strong>${esc(p.displayAuthor || "")}</strong>
+                        ${
+                          !p.burner && p.pubId
+                            ? `<button type="button" class="soc-author-link" data-soc-open-space="${esc(p.pubId)}" title="${T("Nutzer-Tisch & Portfolio öffnen", "Open user desk & portfolio")}">${esc(p.displayAuthor || "")} ↗</button>`
+                            : `<strong>${esc(p.displayAuthor || "")}</strong>`
+                        }
                         ${badgeHtml}
                         ${nameMaskHtml}
                         ${mediaMaskHtml}
@@ -16353,6 +16492,7 @@
                  `<div class="soc-peer-row is-req">
                     <span class="soc-peer-lbl"><strong>${esc(r.name)}</strong> <span class="mono sm muted">${esc(S.formatShortId(r.pubId))}</span></span>
                     <div class="soc-peer-ctrls">
+                      <button type="button" class="btn ghost sm" data-soc-open-space="${esc(r.pubId)}" title="${T("Nutzer-Tisch & Portfolio vor dem Annehmen ansehen", "Inspect user desk & portfolio before accepting")}">${T("Tisch ↗", "Desk ↗")}</button>
                       <button type="button" class="btn primary sm" data-soc-req-accept="${esc(r.pubId)}" data-soc-req-name="${esc(r.name)}" title="${T("Gegenbürgen → wird sofort gegenseitig (Freunde ↔)", "Vouch back → becomes mutual friends ↔")}">${T("Annehmen ↔", "Accept ↔")}</button>
                       <button type="button" class="btn ghost sm" data-soc-req-dismiss="${esc(r.pubId)}" title="${T("Anfrage ignorieren", "Ignore request")}">${T("Ignorieren", "Ignore")}</button>
                       <button type="button" class="soc-micro-btn" data-soc-req-mute="${esc(r.pubId)}" data-soc-req-name="${esc(r.name)}" title="${T("Stummschalten", "Mute")}">×</button>
@@ -16403,6 +16543,7 @@
                    <span class="mono sm muted">${esc(S.formatShortId(p.pubId))}</span>
                  </span>
                  <div class="soc-peer-ctrls">
+                   <button type="button" class="soc-micro-btn" data-soc-open-space="${esc(p.pubId)}" title="${T("Nutzer-Tisch & Portfolio öffnen", "Open user desk & portfolio")}">${T("Tisch ↗", "Desk ↗")}</button>
                    <div class="soc-seg" role="group">
                      <button type="button" class="soc-seg-btn ${p.weight === 0 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="0" title="${T("Privat still folgen (nicht im öffentlichen Graphen)", "Silent local follow only")}">${T("Still", "Silent")}</button>
                      <button type="button" class="soc-seg-btn ${p.weight === 1 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="1" title="${T("Öffentlich bürgen (1× Bekannt/Kurator)", "Public vouch (1× known/curator)")}">1×</button>
@@ -16440,6 +16581,25 @@
                 ? T("Wegwerf-IDs (anonyme Einmal-Kommentare) werden vollständig ausgeblendet.", "Disposable burner IDs are completely hidden.")
                 : T("Zeigt alle Stimmen am Relay; dein Netzwerk steht oben mit Bürge-Pfad.", "Shows all voices on the relay; your network ranks first with bridge paths.");
 
+    const prof = S.getLocalProfile();
+    const cb = prof.cardBack;
+    const patBtnsHtml = (S.CARD_BACK_PATTERNS || [])
+      .map(
+        (p) =>
+          `<button type="button" class="soc-seg-btn ${cb.pattern === p.id ? "active" : ""}" data-soc-cb-pat="${esc(p.id)}">${esc(T(p.de, p.en))}</button>`
+      )
+      .join("");
+    const toneBtnsHtml = (S.CARD_BACK_TONES || [])
+      .map(
+        (tn) =>
+          `<button type="button" class="soc-cb-swatch ${cb.bg === tn.bg && cb.ink === tn.ink ? "active" : ""}" data-soc-cb-tone="${esc(tn.id)}" style="background:${esc(tn.bg)};color:${esc(tn.ink)};" title="${esc(tn.label)}">${esc(tn.label.slice(0, 2))}</button>`
+      )
+      .join("");
+    const cbPreviewHtml = S.renderCardBackHtml(cb, {
+      badgeText: T("≤ 2. Grad", "≤ 2nd deg"),
+      subtitle: T("Verdeckte Karte", "Locked card"),
+    });
+
     body.innerHTML = `
       ${reqHtml}
 
@@ -16475,8 +16635,39 @@
           <button type="button" class="btn sm" id="btn-soc-save-name">${T("Speichern", "Save")}</button>
         </div>
         <div class="soc-btn-row">
-          <button type="button" class="btn ghost sm" id="btn-soc-copy-follow">${T("Folge-Link kopieren", "Copy follow link")}</button>
-          ${atomUrl ? `<a class="btn ghost sm" href="${esc(atomUrl)}" target="_blank" rel="noopener noreferrer">Atom-Feed ↗</a>` : ""}
+          <button type="button" class="btn primary sm" id="btn-soc-open-my-space" title="${T("Deinen eigenen Nutzer-Tisch / dein Portfolio öffnen & per Grid-Lock anordnen", "Open your own User-Space / Portfolio & arrange with Grid-Lock")}">${T("Mein Portfolio ↗", "My Portfolio ↗")}</button>
+          <button type="button" class="btn ghost sm" id="btn-soc-copy-portfolio" title="${T("Teile deinen #u=-Link als öffentlichen Tisch & Portfolio", "Copy your #u= portfolio link")}">${T("Portfolio-Link", "Portfolio link")}</button>
+          <button type="button" class="btn ghost sm" id="btn-soc-copy-follow">${T("Folge-Link", "Follow link")}</button>
+          ${atomUrl ? `<a class="btn ghost sm" href="${esc(atomUrl)}" target="_blank" rel="noopener noreferrer">Atom ↗</a>` : ""}
+        </div>
+      </div>
+
+      <div class="soc-sub-blk soc-cb-studio">
+        <div class="soc-row-between">
+          <span class="mono sm">${T("KARTENRÜCKEN & PORTFOLIO-GRID", "CARD-BACK & PORTFOLIO GRID")}</span>
+          <span class="mono sm muted">${prof.gridLock ? T("Grid-Lock aktiv", "Grid-Lock on") : T("Freies Grid", "Free grid")}</span>
+        </div>
+        <div class="soc-cb-layout">
+          <div id="soc-cb-preview" class="soc-cb-preview" aria-label="${T("Kartenrücken-Vorschau", "Card-back preview")}">${cbPreviewHtml}</div>
+          <div class="soc-cb-controls">
+            <div class="soc-seg is-full" role="group" aria-label="${T("Rücken-Muster", "Card-back pattern")}">${patBtnsHtml}</div>
+            <div class="soc-cb-swatches" role="group" aria-label="${T("Farbton", "Tone")}">${toneBtnsHtml}</div>
+            <div class="soc-inline-form">
+              <input type="text" id="inp-soc-cb-mono" class="soc-inp mono" value="${esc(cb.monogram || "")}" placeholder="${T("Monogramm (z. B. NH)", "Monogram (e.g. NH)")}" maxlength="6" />
+            </div>
+          </div>
+        </div>
+        <input type="text" id="inp-soc-bio" class="soc-inp" value="${esc(prof.bio || "")}" placeholder="${T("Kurze Zeile für dein Portfolio (optional)…", "Short portfolio tagline (optional)…")}" maxlength="240" />
+        <label class="soc-chk-row">
+          <input type="checkbox" id="chk-soc-gridlock" ${prof.gridLock ? "checked" : ""} />
+          <span>${T("Grid-Lock: feste Karten-Positionen im Portfolio für Besucher", "Grid-Lock: keep fixed card coordinates for portfolio visitors")}</span>
+        </label>
+        <label class="soc-chk-row">
+          <input type="checkbox" id="chk-soc-show-locked" ${prof.showLockedBacks ? "checked" : ""} />
+          <span>${T("Engere Karten als Kartenrücken zeigen (null Inhalts-Leak, lokal privat bleibt lokal)", "Show restricted cards as card-backs (zero content leak; local private never leaves device)")}</span>
+        </label>
+        <div class="soc-btn-row">
+          <button type="button" class="btn primary sm" id="btn-soc-save-profile">${T("Profil & Rücken signieren", "Sign & save profile")}</button>
         </div>
       </div>
 
@@ -21172,6 +21363,11 @@
       try {
         openSharedDeckFromHash(location.hash);
       } catch {}
+    } else if (location.hash && location.hash.startsWith("#u=") && window.FEED_SOCIAL) {
+      const pubId = decodeURIComponent(location.hash.slice(3)).replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+      if (pubId.length >= 8) {
+        openUserSpace(pubId);
+      }
     } else if (location.hash && location.hash.startsWith("#follow=") && window.FEED_SOCIAL) {
       const parsed = window.FEED_SOCIAL.parseFollowInput(location.hash);
       if (parsed && window.FEED_SOCIAL.followPerson(parsed)) {
@@ -21585,23 +21781,411 @@
       renderSocialSourcesSection();
       toast(T("Relay-Adresse gespeichert", "Relay URL saved"));
       syncSocialFeedCards();
+      return;
+    }
+    const openUsBtn = e.target.closest("[data-soc-open-space]");
+    if (openUsBtn) {
+      const pid = openUsBtn.dataset.socOpenSpace;
+      setKreisDrawerOpen(false);
+      openUserSpace(pid);
+      return;
+    }
+    if (e.target.closest("#btn-soc-open-my-space")) {
+      try {
+        const id = await S.ensureIdentity();
+        setKreisDrawerOpen(false);
+        await openUserSpace(id.pubId);
+      } catch (err) {
+        toast(err.message || String(err));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-copy-portfolio")) {
+      try {
+        const id = await S.ensureIdentity();
+        const link = S.buildUserSpaceLink(id);
+        await navigator.clipboard?.writeText(link).catch(() => {});
+        renderSocialSourcesSection();
+        toast(T("Portfolio-Link (#u=…) kopiert", "Portfolio link (#u=…) copied"));
+      } catch (err) {
+        toast(err.message || String(err));
+      }
+      return;
+    }
+    const cbPatBtn = e.target.closest("[data-soc-cb-pat]");
+    if (cbPatBtn) {
+      S.saveLocalProfile({ cardBack: { pattern: cbPatBtn.dataset.socCbPat } });
+      renderSocialSourcesSection();
+      if (state.appMode === "feed") renderGrid();
+      return;
+    }
+    const cbToneBtn = e.target.closest("[data-soc-cb-tone]");
+    if (cbToneBtn) {
+      const tn = (S.CARD_BACK_TONES || []).find((x) => x.id === cbToneBtn.dataset.socCbTone);
+      if (tn) {
+        S.saveLocalProfile({ cardBack: { bg: tn.bg, ink: tn.ink } });
+        renderSocialSourcesSection();
+        if (state.appMode === "feed") renderGrid();
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-save-profile")) {
+      try {
+        const mono = ($("#inp-soc-cb-mono")?.value || "").trim().slice(0, 6);
+        const bio = ($("#inp-soc-bio")?.value || "").trim().slice(0, 240);
+        const gridLock = $("#chk-soc-gridlock") ? !!$("#chk-soc-gridlock").checked : true;
+        const showLockedBacks = $("#chk-soc-show-locked") ? !!$("#chk-soc-show-locked").checked : true;
+        const savedProf = await S.publishProfile({
+          bio,
+          gridLock,
+          showLockedBacks,
+          cardBack: { monogram: mono },
+        });
+        renderSocialSourcesSection();
+        const myId = S.getIdentitySync();
+        if (myId && activeSpace()?.isUserSpace && activeSpace()?.ownerPubId === myId.pubId) {
+          await openUserSpace(myId.pubId, { silent: true });
+        } else if (state.appMode === "feed") {
+          renderGrid();
+        }
+        toast(T("Profil & Kartenrücken signiert gespeichert", "Profile & card-back signed & saved"));
+      } catch (err) {
+        toast(T(`Speichern fehlgeschlagen: ${err.message || err}`, `Save failed: ${err.message || err}`));
+      }
     }
   });
 
-  // ==================== v64: DAUMENKINO / BUCHSCHNITT STACK SCRUB & FADEN-FOKUS-MODUS ====================
+  $("#kreis-drawer-body")?.addEventListener("input", (e) => {
+    if (!window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    if (e.target.id === "inp-soc-cb-mono") {
+      const prof = S.saveLocalProfile({ cardBack: { monogram: e.target.value } });
+      const prev = $("#soc-cb-preview");
+      if (prev) {
+        prev.innerHTML = S.renderCardBackHtml(prof.cardBack, {
+          badgeText: T("≤ 2. Grad", "≤ 2nd deg"),
+          subtitle: T("Verdeckte Karte", "Locked card"),
+        });
+      }
+    } else if (e.target.id === "inp-soc-bio") {
+      S.saveLocalProfile({ bio: e.target.value });
+    }
+  });
+
+  $("#kreis-drawer-body")?.addEventListener("change", (e) => {
+    if (!window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    if (e.target.id === "chk-soc-gridlock") {
+      S.saveLocalProfile({ gridLock: !!e.target.checked });
+      renderSocialSourcesSection();
+    } else if (e.target.id === "chk-soc-show-locked") {
+      S.saveLocalProfile({ showLockedBacks: !!e.target.checked });
+    }
+  });
+
+  // ==================== v67: USER-SPACE PORTFOLIO (#u=<pubId>), GRID-LOCK & FACE-DOWN STACKS ====================
+  function persistFaceDownStacksLocal() {
+    try {
+      localStorage.setItem("feed_facedown_stacks_v1", JSON.stringify(state.faceDownStacks || {}));
+    } catch {}
+  }
+
+  function renderUserSpaceBar() {
+    const bar = $("#user-space-bar");
+    if (!bar) return;
+    const sp = activeSpace();
+    if (!sp || !sp.isUserSpace || !sp.ownerPubId || state.appMode === "sheet") {
+      bar.classList.add("hidden");
+      document.body.classList.remove("has-user-space-bar");
+      return;
+    }
+    const S = window.FEED_SOCIAL;
+    const us = state.userSpaceData[sp.ownerPubId] || null;
+    const myId = S ? S.getIdentitySync() : null;
+    const isSelf = !!(myId && myId.pubId === sp.ownerPubId);
+    const prof = us?.profile || null;
+    const name = prof?.displayName || sp.name || (S ? S.formatShortId(sp.ownerPubId) : sp.ownerPubId);
+    const shortId = S ? S.formatShortId(sp.ownerPubId) : sp.ownerPubId;
+    const bio = prof?.bio || "";
+    const wot = us?.viewerWot || null;
+    const openCnt = (us?.cards || []).filter((c) => !c.isLockedCardBack).length;
+    const lockedCnt = (us?.cards || []).filter((c) => c.isLockedCardBack).length;
+    let relBadge = isSelf
+      ? T("Dein Portfolio", "Your Portfolio")
+      : wot?.isMutual
+        ? T("↔ Freunde", "↔ Mutual")
+        : wot?.degree === 1
+          ? T("1. Grad", "1st deg")
+          : wot?.degree === 2
+            ? T("2. Grad", "2nd deg")
+            : wot?.degree === 3
+              ? T("3. Grad", "3rd deg")
+              : T("Öffentlicher Blick", "Public view");
+    const gridLockLbl = prof?.gridLock !== false ? T("Grid-Lock", "Grid-Lock") : T("Freies Grid", "Free grid");
+    const prefs = S ? S.getPrefs() : null;
+    const isVouched = !!(prefs && prefs.vouches && prefs.vouches[sp.ownerPubId]);
+    const isKept = !!sp.pinnedHome;
+    const countsTxt = `${openCnt} ${T("offen", "open")}${lockedCnt ? ` · ${lockedCnt} ${T("verdeckt", "locked")}` : ""}`;
+
+    bar.innerHTML = `
+      <div class="us-bar-main">
+        <span class="us-bar-name"><strong>${esc(name)}</strong> <span class="mono sm muted">${esc(shortId)}</span></span>
+        <span class="us-bar-pill mono">${esc(relBadge)}</span>
+        <span class="us-bar-pill mono is-soft">${esc(gridLockLbl)} · ${esc(countsTxt)}</span>
+        ${bio ? `<span class="us-bar-bio">${esc(shortLabel(bio, 96))}</span>` : ""}
+      </div>
+      <div class="us-bar-acts">
+        ${
+          isSelf
+            ? `
+              <button type="button" class="btn primary sm" id="btn-us-save-layout" title="${T("Aktuelle Karten-Positionen signieren & als Grid-Lock im Portfolio speichern", "Sign & save current card positions as portfolio Grid-Lock")}">${T("Grid & Rücken sichern", "Save Grid-Lock")}</button>
+              <button type="button" class="btn ghost sm" id="btn-us-copy-link">${T("Link (#u=…)", "Link (#u=…)")}</button>
+              <button type="button" class="btn ghost sm" id="btn-us-edit-back">${T("Kartenrücken", "Card-Back")}</button>
+            `
+            : `
+              <button type="button" class="btn ${isVouched ? "ghost" : "primary"} sm" id="btn-us-vouch">${isVouched ? T("Gebürgt ✓", "Vouched ✓") : T("Bürgen / Folgen", "Vouch / Follow")}</button>
+              <button type="button" class="btn ghost sm" id="btn-us-keep">${isKept ? T("In Leiste ✓", "Pinned ✓") : T("Als Raum behalten", "Keep as Space")}</button>
+            `
+        }
+        <button type="button" class="btn ghost sm" id="btn-us-close" title="${T("Nutzer-Tisch schließen", "Close user desk")}">×</button>
+      </div>`;
+    bar.classList.remove("hidden");
+    document.body.classList.add("has-user-space-bar");
+  }
+
+  async function saveMyUserSpaceLayout() {
+    if (!window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    const sp = activeSpace();
+    const myId = S.getIdentitySync();
+    if (!sp || !sp.isUserSpace || !myId || sp.ownerPubId !== myId.pubId) return;
+    const pm = spacePlacements(sp);
+    const layout = {};
+    for (const t of state.currentTiles || []) {
+      if (!t.isUserSpaceCard || t.isLockedCardBack) continue;
+      const key = t.socialPostId || String(t.baseId || "").replace(/^soc-/, "");
+      if (!key) continue;
+      const saved = pm[t.baseId];
+      const gx = saved && typeof saved.gx === "number" ? saved.gx : Number(t.gx || 0);
+      const gy = saved && typeof saved.gy === "number" ? saved.gy : Number(t.gy || 0);
+      layout[key] = { gx: Math.round(gx), gy: Math.round(gy) };
+    }
+    try {
+      const prof = await S.publishProfile({ layout, gridLock: true });
+      if (state.userSpaceData[myId.pubId]) {
+        state.userSpaceData[myId.pubId].profile = prof;
+      }
+      sp.gridLock = !!prof.gridLock;
+      persistSpacesLocal();
+      renderUserSpaceBar();
+      renderSpacePills();
+      toast(T(`Portfolio Grid-Lock signiert (${Object.keys(layout).length} Positionen)`, `Portfolio Grid-Lock signed (${Object.keys(layout).length} positions)`));
+    } catch (err) {
+      toast(T(`Grid-Lock fehlgeschlagen: ${err.message || err}`, `Grid-Lock failed: ${err.message || err}`));
+    }
+  }
+
+  async function openUserSpace(pubId, { keepSpace = false, silent = false } = {}) {
+    if (!window.FEED_SOCIAL) return null;
+    const S = window.FEED_SOCIAL;
+    const cleanId = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    if (cleanId.length < 8) {
+      if (!silent) toast(T("Ungültige Nutzer-ID", "Invalid user ID"));
+      return null;
+    }
+    try {
+      const res = await S.fetchUserSpace(cleanId);
+      const prof = res.profile || { pubId: cleanId, displayName: S.formatShortId(cleanId), bio: "", cardBack: null, gridLock: true, showLockedBacks: true, layout: {} };
+      const displayName = prof.displayName || S.formatShortId(cleanId);
+      const myId = S.getIdentitySync();
+      const isSelf = !!(myId && myId.pubId === cleanId);
+      const cards = [];
+      for (const p of res.posts || []) {
+        if (p.locked) {
+          cards.push({
+            id: p.id,
+            isLockedCardBack: true,
+            requiredVisibility: p.requiredVisibility || "deg1",
+            cardBack: prof.cardBack || null,
+            kind: p.kind || "sheet",
+            gx: typeof p.gx === "number" ? p.gx : undefined,
+            gy: typeof p.gy === "number" ? p.gy : undefined,
+            author: displayName,
+            cluster: displayName,
+            color: "#222222",
+            title: "",
+            body: "",
+            tags: [],
+          });
+        } else {
+          const cid = `soc-${p.id}`;
+          const visTag = p.contentVisibility && p.contentVisibility !== "all" ? ` · ${S.formatVisLabel(p.contentVisibility, true)}` : "";
+          const cardObj = {
+            id: cid,
+            cid: `blake3:${p.id}`,
+            socialPostId: p.id,
+            socialPubId: p.pubId || cleanId,
+            isSocialRelayPost: true,
+            pool: "freunde",
+            visibility: p.contentVisibility && p.contentVisibility !== "all" ? "friends" : "public",
+            author: p.displayAuthor || displayName,
+            initials: String(p.displayAuthor || displayName).slice(0, 2).toUpperCase(),
+            color: "#2b7a68",
+            cluster: displayName,
+            meta: `${formatSocialAge(p.createdAt)}${visTag}`,
+            title: p.title || (p.bodyText || "").slice(0, 72) || T("Blatt", "Sheet"),
+            body: (p.bodyText || "").slice(0, 260),
+            sheetBodyHtml: p.bodyHtml || "",
+            archiveUrl: p.targetUrl && /^https?:\/\//i.test(p.targetUrl) ? p.targetUrl : "",
+            tags: Array.isArray(p.tags) && p.tags.length ? p.tags : ["portfolio"],
+            blocks: p.bodyText ? [{ type: "text", text: p.bodyText }] : [],
+            gx: typeof p.gx === "number" ? p.gx : undefined,
+            gy: typeof p.gy === "number" ? p.gy : undefined,
+            createdAt: (p.createdAt || 0) * 1000,
+          };
+          const exIdx = DATA.cards.findIndex((x) => x.id === cid);
+          if (exIdx >= 0) DATA.cards[exIdx] = { ...DATA.cards[exIdx], ...cardObj };
+          else DATA.cards.unshift(cardObj);
+          cards.push(cardObj);
+        }
+      }
+
+      state.userSpaceData[cleanId] = { ...res, profile: prof, cards, fetchedAt: Date.now() };
+      const spId = `user::${cleanId}`;
+      let sp = state.spaces.find((s) => s.id === spId);
+      const spName = isSelf ? `${displayName}` : displayName;
+      if (!sp) {
+        sp = {
+          id: spId,
+          name: spName,
+          color: "#222222",
+          roomStyle: { bg: "#ffffff", pattern: "none" },
+          mode: "fixed",
+          socialRadius: 75,
+          freshness: 0.5,
+          substancePref: 0.4,
+          sources: [],
+          isUserSpace: true,
+          ownerPubId: cleanId,
+          gridLock: prof.gridLock !== false,
+          pinnedHome: !!keepSpace,
+          lastUsedAt: Date.now(),
+          curatedCardIds: [],
+          collectionOnly: true,
+          tagGroups: [],
+        };
+        state.spaces.push(sp);
+      } else {
+        sp.name = spName;
+        sp.gridLock = prof.gridLock !== false;
+        sp.lastUsedAt = Date.now();
+        if (keepSpace) sp.pinnedHome = true;
+      }
+
+      const pm = spacePlacements(sp);
+      for (const c of cards) {
+        if (typeof c.gx === "number" && typeof c.gy === "number") {
+          if (!isSelf || !pm[c.id]) {
+            pm[c.id] = { gx: c.gx, gy: c.gy, nudged: false, updatedAt: Date.now() };
+          }
+        }
+      }
+      persistSpacesLocal();
+      if (state.appMode === "sheet") setAppMode("feed");
+      state.activeSpaceId = spId;
+      state.floorZ = 0;
+      state.diveStack = [];
+      state.unfoldedCard = null;
+      state.target.x = state.cam.x = 0;
+      state.target.y = state.cam.y = 0;
+      state.vel.x = state.vel.y = 0;
+      state.zoom = state.targetZoom = 1.0;
+      renderGrid();
+      if (!silent) {
+        const openCnt = cards.filter((c) => !c.isLockedCardBack).length;
+        const lockedCnt = cards.filter((c) => c.isLockedCardBack).length;
+        if (!cards.length && isSelf) {
+          toast(T("Dein Portfolio ist noch leer — poste ein Blatt ins Relay, dann kannst du es hier per Grid-Lock anordnen.", "Your portfolio is empty — publish a Sheet to the relay, then arrange it here with Grid-Lock."));
+        } else {
+          toast(T(`Tisch von ${displayName} (${openCnt} offen${lockedCnt ? `, ${lockedCnt} verdeckt` : ""})`, `${displayName}'s desk (${openCnt} open${lockedCnt ? `, ${lockedCnt} locked` : ""})`));
+        }
+      }
+      return res;
+    } catch (err) {
+      if (!silent) toast(T(`Nutzer-Tisch nicht geladen: ${err.message || err}`, `Could not load user desk: ${err.message || err}`));
+      return null;
+    }
+  }
+
+  $("#user-space-bar")?.addEventListener("click", async (e) => {
+    const sp = activeSpace();
+    if (!sp || !sp.isUserSpace || !window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    if (e.target.closest("#btn-us-save-layout")) {
+      await saveMyUserSpaceLayout();
+      return;
+    }
+    if (e.target.closest("#btn-us-copy-link")) {
+      const link = S.buildUserSpaceLink(sp.ownerPubId);
+      await navigator.clipboard?.writeText(link).catch(() => {});
+      toast(T("Portfolio-Link (#u=…) kopiert", "Portfolio link (#u=…) copied"));
+      return;
+    }
+    if (e.target.closest("#btn-us-edit-back")) {
+      setKreisDrawerOpen(true);
+      return;
+    }
+    if (e.target.closest("#btn-us-vouch")) {
+      const us = state.userSpaceData[sp.ownerPubId];
+      const name = us?.profile?.displayName || sp.name || sp.ownerPubId;
+      const curW = Number(S.getPrefs().vouches?.[sp.ownerPubId]?.weight || 0);
+      const nextW = curW > 0 ? 0 : 1;
+      try {
+        await S.vouchPerson({ pubId: sp.ownerPubId, name, weight: nextW });
+        renderSocialSourcesSection();
+        await openUserSpace(sp.ownerPubId, { silent: true });
+        toast(nextW > 0 ? T(`Gebürgt (1. Grad): ${name}`, `Vouched (1st deg): ${name}`) : T(`Bürgschaft gelöst: ${name}`, `Vouch removed: ${name}`));
+      } catch (err) {
+        toast(err.message || String(err));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-us-keep")) {
+      sp.pinnedHome = !sp.pinnedHome;
+      persistSpacesLocal();
+      renderSpacePills();
+      renderUserSpaceBar();
+      toast(sp.pinnedHome ? T("Nutzer-Tisch in oberer Leiste behalten", "Kept user desk in top bar") : T("Aus oberer Leiste gelöst", "Removed from top bar"));
+      return;
+    }
+    if (e.target.closest("#btn-us-close")) {
+      const fallback = state.spaces.find((s) => !s.isUserSpace) || state.spaces[0];
+      if (!sp.pinnedHome) {
+        state.spaces = state.spaces.filter((s) => s.id !== sp.id);
+        persistSpacesLocal();
+      }
+      if (location.hash && location.hash.startsWith("#u=")) {
+        try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+      }
+      if (fallback) selectSpaceById(fallback.id);
+    }
+  });
+
+  // ==================== v64/v67: DAUMENKINO / BUCHSCHNITT STACK SCRUB (INCL. BLIND FACE-DOWN DRAW) & FADEN-FOKUS-MODUS ====================
   let activeStackScrub = null;
   let swallowNextScrubClickUntil = 0;
 
   function showScrubHud(tile, idx, len) {
     const hud = $("#scrub-hud");
     if (!hud || !tile) return;
+    const isBlind = !!(state.faceDownStacks && tile.islandKey && state.faceDownStacks[tile.islandKey]);
     const sheets = Array.isArray(tile.islandTiles) ? tile.islandTiles : [];
     const curSheet = sheets[idx] || tile;
     const pct = Math.max(4, Math.round(((idx + 1) / Math.max(1, len)) * 100));
     hud.innerHTML = `
       <div class="scrub-hud-row">
-        <span class="mono scrub-hud-cnt">${idx + 1} / ${len}</span>
-        <span class="scrub-hud-title">${esc(shortLabel(curSheet.title || "", 44))}</span>
+        <span class="mono scrub-hud-cnt">${isBlind ? `? · ${idx + 1} / ${len}` : `${idx + 1} / ${len}`}</span>
+        <span class="scrub-hud-title">${isBlind ? esc(T("Verdeckt ziehen — loslassen zum Aufdecken", "Drawing blind — release to reveal")) : esc(shortLabel(curSheet.title || "", 44))}</span>
       </div>
       <div class="scrub-hud-track"><div class="scrub-hud-fill" style="width:${pct}%"></div></div>`;
     hud.classList.remove("hidden");
@@ -21635,6 +22219,7 @@
         pointerId: e.pointerId,
         islandKey,
         isEdge,
+        wasFaceDown: !!(state.faceDownStacks && state.faceDownStacks[islandKey]),
         startX: e.clientX,
         startY: e.clientY,
         startIdx,
@@ -21697,8 +22282,19 @@
     if (sc.active && (sc.moved || sc.isEdge)) {
       swallowNextScrubClickUntil = Date.now() + 260;
     }
+    const shouldRevealBlind = !!(sc.wasFaceDown && (sc.moved || sc.lastIdx !== sc.startIdx || sc.isEdge));
+    const revealKey = sc.islandKey;
     activeStackScrub = null;
     hideScrubHud();
+    if (shouldRevealBlind && revealKey && state.faceDownStacks[revealKey]) {
+      delete state.faceDownStacks[revealKey];
+      persistFaceDownStacksLocal();
+      renderGrid();
+      const drawn = state.currentTiles.find((t) => t.islandKey === revealKey);
+      if (drawn) {
+        toast(T(`Aufgedeckt: „${shortLabel(drawn.title || "", 40)}“`, `Revealed: "${shortLabel(drawn.title || "", 40)}"`));
+      }
+    }
   };
   window.addEventListener("pointerup", endStackScrub, true);
   window.addEventListener("pointercancel", endStackScrub, true);

@@ -1051,10 +1051,200 @@
     return `${base}/api/social/atom/${encodeURIComponent(pubId)}.xml`;
   }
 
+  /* ==================== 5. USER-SPACE PORTFOLIO, GRID-LOCK & CUSTOM CARD BACKS (v67) ==================== */
+  const PROFILE_KEY = "feed_social_profile_v1";
+  const CARD_BACK_PATTERNS = [
+    { id: "grid", de: "Raster", en: "Grid" },
+    { id: "dots", de: "Punkte", en: "Dots" },
+    { id: "hatch", de: "Schraffur", en: "Hatch" },
+    { id: "frame", de: "Rahmen", en: "Frame" },
+    { id: "solid", de: "Plan", en: "Solid" },
+  ];
+  const CARD_BACK_TONES = [
+    { id: "paper", label: "Papier", bg: "#f5f4f0", ink: "#1a1a1a" },
+    { id: "chalk", label: "Weiß", bg: "#ffffff", ink: "#111111" },
+    { id: "graphite", label: "Graphit", bg: "#202124", ink: "#f2f0ea" },
+    { id: "obsidian", label: "Schwarz", bg: "#111111", ink: "#ffffff" },
+    { id: "moss", label: "Wald", bg: "#1e332c", ink: "#e8eee9" },
+    { id: "clay", label: "Ton", bg: "#5a3428", ink: "#f5efe8" },
+  ];
+
+  function canonicalJson(obj) {
+    if (obj === null || typeof obj !== "object") return JSON.stringify(obj);
+    if (Array.isArray(obj)) return "[" + obj.map(canonicalJson).join(",") + "]";
+    const keys = Object.keys(obj).sort();
+    return "{" + keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",") + "}";
+  }
+
+  function sanitizeCardBackLocal(raw) {
+    const d = raw && typeof raw === "object" ? raw : {};
+    const validPats = new Set(["grid", "dots", "hatch", "frame", "solid", "image"]);
+    const pat = validPats.has(String(d.pattern || "").toLowerCase()) ? String(d.pattern).toLowerCase() : "grid";
+    const hexRe = /^#[0-9a-fA-F]{6}$/;
+    const bg = hexRe.test(String(d.bg || "")) ? String(d.bg).toLowerCase() : "#f5f4f0";
+    const ink = hexRe.test(String(d.ink || "")) ? String(d.ink).toLowerCase() : "#1a1a1a";
+    const monogram = String(d.monogram || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 6);
+    const imageUrl = String(d.imageUrl || "").trim();
+    const safeImg = /^(https?:\/\/|data:image\/(png|jpeg|webp|gif);base64,)/i.test(imageUrl) && imageUrl.length <= 160000 ? imageUrl : "";
+    return { pattern: pat, bg, ink, monogram, imageUrl: safeImg };
+  }
+
+  function sanitizeLayoutLocal(raw) {
+    if (!raw || typeof raw !== "object") return {};
+    const out = {};
+    for (const [k, v] of Object.entries(raw).slice(0, 120)) {
+      const ck = String(k || "").replace(/[^A-Za-z0-9_.:-]/g, "").slice(0, 80);
+      if (!ck || !v || typeof v !== "object") continue;
+      const gx = Math.max(-24, Math.min(24, Math.round(Number(v.gx || 0))));
+      const gy = Math.max(-24, Math.min(24, Math.round(Number(v.gy || 0))));
+      if (Number.isFinite(gx) && Number.isFinite(gy)) out[ck] = { gx, gy };
+    }
+    return out;
+  }
+
+  function defaultLocalProfile() {
+    const id = getIdentitySync();
+    return {
+      bio: "",
+      cardBack: sanitizeCardBackLocal({ pattern: "grid", bg: "#f5f4f0", ink: "#1a1a1a", monogram: (id?.name || "FD").slice(0, 2).toUpperCase() }),
+      gridLock: true,
+      showLockedBacks: true,
+      layout: {},
+    };
+  }
+
+  function getLocalProfile() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
+      if (raw && typeof raw === "object") {
+        const def = defaultLocalProfile();
+        return {
+          bio: String(raw.bio || "").slice(0, 240),
+          cardBack: sanitizeCardBackLocal(raw.cardBack || def.cardBack),
+          gridLock: raw.gridLock !== false,
+          showLockedBacks: raw.showLockedBacks !== false,
+          layout: sanitizeLayoutLocal(raw.layout || {}),
+        };
+      }
+    } catch {}
+    return defaultLocalProfile();
+  }
+
+  function saveLocalProfile(patch) {
+    const cur = getLocalProfile();
+    const next = {
+      bio: patch.bio !== undefined ? String(patch.bio || "").slice(0, 240) : cur.bio,
+      cardBack: patch.cardBack !== undefined ? sanitizeCardBackLocal({ ...cur.cardBack, ...patch.cardBack }) : cur.cardBack,
+      gridLock: patch.gridLock !== undefined ? !!patch.gridLock : cur.gridLock,
+      showLockedBacks: patch.showLockedBacks !== undefined ? !!patch.showLockedBacks : cur.showLockedBacks,
+      layout: patch.layout !== undefined ? sanitizeLayoutLocal(patch.layout) : cur.layout,
+    };
+    try { localStorage.setItem(PROFILE_KEY, JSON.stringify(next)); } catch {}
+    return next;
+  }
+
+  async function publishProfile(override = {}) {
+    const base = getRelayBase();
+    if (!base) throw new Error(T("Kein Social-Relay konfiguriert", "No social relay configured"));
+    const id = await ensureIdentity();
+    const prof = saveLocalProfile(override);
+    const displayName = String(override.displayName || id.name || "").trim().slice(0, 48);
+    const updatedAt = Math.floor(Date.now() / 1000);
+    const cb = sanitizeCardBackLocal(prof.cardBack);
+    const lay = sanitizeLayoutLocal(prof.layout);
+    const msg = [
+      "feed-social-profile-v1",
+      displayName,
+      prof.bio,
+      canonicalJson(cb),
+      prof.gridLock ? "1" : "0",
+      prof.showLockedBacks ? "1" : "0",
+      canonicalJson(lay),
+      String(updatedAt),
+      id.pubKey,
+    ].join("\n");
+    const privKey = await importPrivateJwk(id.jwkPrivate);
+    const sig = await signMessage(privKey, msg);
+    const resp = await fetch(`${base}/api/social/profile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        displayName,
+        bio: prof.bio,
+        cardBack: cb,
+        gridLock: prof.gridLock,
+        showLockedBacks: prof.showLockedBacks,
+        layout: lay,
+        updatedAt,
+        pubKey: id.pubKey,
+        sig,
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    return data.profile;
+  }
+
+  async function fetchUserSpace(pubId, { limit = 80 } = {}) {
+    const base = getRelayBase();
+    if (!base) throw new Error(T("Kein Social-Relay konfiguriert", "No social relay configured"));
+    const cleanId = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    if (cleanId.length < 8) throw new Error("Invalid pubId");
+    const headers = await getAuthHeaders();
+    const resp = await fetch(`${base}/api/social/space?pubId=${encodeURIComponent(cleanId)}&limit=${limit}`, { headers });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    const posts = [];
+    for (const p of data.posts || []) {
+      if (p.locked) {
+        posts.push(p);
+      } else {
+        const verified = await verifyPostSignature(p);
+        posts.push({ ...p, verified, bodyHtml: p.bodyHtml ? sanitizeSocialHtml(p.bodyHtml) : "" });
+      }
+    }
+    return {
+      profile: data.profile,
+      viewerPubId: data.viewerPubId || null,
+      viewerWot: data.viewerWot || null,
+      posts,
+      lockedCount: Number(data.lockedCount || 0),
+    };
+  }
+
+  function buildUserSpaceLink(pubIdOrIdentity) {
+    const pid = typeof pubIdOrIdentity === "string" ? pubIdOrIdentity : pubIdOrIdentity?.pubId || "";
+    if (!pid) return "";
+    const base = window.location ? `${window.location.origin}${window.location.pathname}` : "https://feed.aethelburg.network/";
+    return `${base}#u=${encodeURIComponent(pid)}`;
+  }
+
+  function renderCardBackHtml(cardBack, { badgeText = "", subtitle = "", countText = "" } = {}) {
+    const cb = sanitizeCardBackLocal(cardBack);
+    const escLocal = (s) =>
+      String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const styleVars = `--cb-bg:${cb.bg};--cb-ink:${cb.ink};`;
+    const imgStyle = cb.pattern === "image" && cb.imageUrl ? `background-image:url('${cb.imageUrl.replace(/'/g, "%27")}');background-size:cover;background-position:center;` : "";
+    return `
+      <div class="card-back-face is-pat-${escLocal(cb.pattern)}" style="${styleVars}${imgStyle}">
+        <div class="card-back-inner">
+          ${badgeText ? `<span class="card-back-badge mono">${escLocal(badgeText)}</span>` : ""}
+          ${cb.monogram ? `<div class="card-back-mono mono">${escLocal(cb.monogram)}</div>` : `<div class="card-back-mark" aria-hidden="true"></div>`}
+          ${subtitle ? `<div class="card-back-sub mono">${escLocal(subtitle)}</div>` : ""}
+          ${countText ? `<div class="card-back-cnt mono">${escLocal(countText)}</div>` : ""}
+        </div>
+      </div>`;
+  }
+
   function exportBackupState() {
     return {
       identity: getIdentitySync(),
       prefs: JSON.parse(JSON.stringify(prefs)),
+      profile: getLocalProfile(),
     };
   }
 
@@ -1062,6 +1252,9 @@
     if (!data || typeof data !== "object") return;
     if (data.identity && data.identity.pubKey && data.identity.pubId && data.identity.jwkPrivate) {
       saveStoredIdentity(data.identity);
+    }
+    if (data.profile && typeof data.profile === "object") {
+      saveLocalProfile(data.profile);
     }
     if (data.prefs && typeof data.prefs === "object") {
       prefs = {
@@ -1083,6 +1276,8 @@
   }
 
   window.FEED_SOCIAL = {
+    CARD_BACK_PATTERNS,
+    CARD_BACK_TONES,
     ensureIdentity,
     getIdentitySync,
     setDisplayName,
@@ -1102,6 +1297,12 @@
     getWotSummarySync,
     fetchThread,
     fetchSocialFeed,
+    getLocalProfile,
+    saveLocalProfile,
+    publishProfile,
+    fetchUserSpace,
+    buildUserSpaceLink,
+    renderCardBackHtml,
     getPrefs: () => ({
       ...prefs,
       following: { ...prefs.following },
