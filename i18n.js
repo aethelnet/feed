@@ -79,16 +79,12 @@
     '#td-tabs [data-td-tab="discussions"]': "Discussions",
     '#td-tabs [data-td-tab="interacted"]': "Interacted",
     '#td-tabs [data-td-tab="seen"]': "Read",
-    "#sources-drawer .rd-head .rd-lbl": "Sources",
+    "#btn-src-tab-sources": "Sources",
     "#btn-src-open-recipe": "Recipe",
-    "#btn-src-rss-refresh-all": "Refresh all ↻",
-    "#btn-src-rss-add": "Subscribe",
-    "#btn-src-distill": "Fetch",
-    "#src-adapters-details > summary": "Search & Fetch · Music, Audio & Catalogs",
-    "#btn-src-adapter-dig": "Search",
-    "#btn-src-adapter-dig": "Dig",
-    "#btn-src-open-archive": "Harvest",
-    "#src-backup-details > summary": "Import, Backup & Options",
+    "#btn-src-rss-refresh-all": "Refresh ↻",
+    "#btn-src-omni-go": "Dig",
+    "#btn-src-omni-sub": "+ Sub",
+    "#src-backup-details > summary": "System · Backup, Demo & Import",
     "#btn-src-wipe-local": "Wipe data",
     "#btn-src-xml-import": "Import XML",
     "#btn-src-privacy": "Privacy & Imprint",
@@ -99,13 +95,14 @@
     '#sp-new-kind option[value="feed"]': "Live Feed",
     "#sp-quick-create-form button[type='submit']": "+ Create",
     "#btn-rd-open-sources": "Sources",
+    "#btn-rd-tab-recipe": "Recipe",
     "#btn-export-space-bundle": "Bundle ↓",
     "#btn-share-recipe": "Share",
     "#btn-add-group": "+ Group",
     "#btn-rd-fmt-all": "All",
     '#rd-mode-switch [data-mode="fixed"]': "Fixed (shared)",
     '#rd-mode-switch [data-mode="adaptive"]': "Adaptive",
-    "#rd-advanced-details > summary": "Advanced · Space Atmosphere & Voices",
+    "#rd-advanced-details > summary": "Fine-tuning · Substance, Pools, Mode & Look",
     "#btn-fork-space": "Duplicate / Remix",
     "#btn-delete-space": "Delete Space",
     "#archive-drawer .rd-head .rd-lbl": "Harvest Internet Archive",
@@ -128,15 +125,13 @@
 
   const STATIC_PLACEHOLDERS = {
     "#dl-save-name": "Name for this paper…",
-    "#src-rss-url": "Blog, RSS, Atom, or YouTube URL…",
-    "#src-web-url": "https://blog.example/article…",
-    "#src-adapter-query": "Keywords (empty = from pins & tags)…",
+    "#src-omni-inp": "Keyword, #tag, link, or feed URL…",
     "#src-xml-inp": "Paste <rss>… or <feed>… XML",
     "#csp-new-name": "+ New collection…",
     "#sp-search-inp": "Filter spaces…",
     "#sp-new-name-inp": "New space or collection…",
     "#rd-name": "Space name…",
-    "#rd-new-tag": "#hashtag (e.g. #032c, #nihei, #bts, #drama)…",
+    "#rd-new-tag": "#topic (e.g. #dub-techno, #bauhaus)…",
     "#qs-input": "Search articles, authors, #tags, or spaces…",
   };
 
@@ -197,12 +192,7 @@
     const qsFootSpan = document.querySelector(".qs-foot span:first-child");
     if (qsFootSpan) qsFootSpan.textContent = en ? "↑↓ select · Enter jump" : "↑↓ wählen · Enter springen";
 
-    // Sources sub-headings & toggles (matches v66b top-down order: Catalogs -> Archive -> RSS -> Web Link)
-    const srcHeads = document.querySelectorAll("#sources-drawer .rd-section .rd-lbl");
-    if (srcHeads[0]) srcHeads[0].textContent = en ? "Catalogs & Media" : "Kataloge & Medien";
-    if (srcHeads[1]) srcHeads[1].textContent = en ? "Internet Archive" : "Internet Archive";
-    if (srcHeads[2]) srcHeads[2].textContent = en ? "RSS / Atom / YouTube" : "RSS / Atom / YouTube abonnieren";
-    if (srcHeads[3]) srcHeads[3].textContent = en ? "Fetch Web / Bandcamp Link" : "Einzelnen Web- / Bandcamp-Link holen";
+    // v72 Unified Sources Drawer labels
     const hideDemoSpan = document.querySelector("#toggle-hide-demos + span");
     if (hideDemoSpan) hideDemoSpan.innerHTML = en ? 'Hide starter cards <span class="muted sm">(your sources only)</span>' : 'Demo-Karten ausblenden <span class="muted sm">(nur eigene Quellen)</span>';
     const shareTagSpan = document.querySelector("#toggle-share-spatial-tags + span");
@@ -218,12 +208,24 @@
     const xmlSum = document.querySelector("#src-backup-details details > summary");
     if (xmlSum) xmlSum.textContent = en ? "Paste offline XML directly" : "Offline-XML direkt einfügen";
 
-    // Recipe Drawer static headings
+    // v72 Unified Recipe Tab static headings (Formats -> Topics -> Freshness; rest inside Fine-tuning)
     const rdHeads = document.querySelectorAll("#rd-pane-tuning > .rd-section .rd-lbl");
-    const enRd = ["#Hashtag Weights & Groups", "Freshness", "Substance", "Formats", "Source Pools", "Feed Mode"];
-    const deRd = ["#Hashtag-Weights & Gruppen", "Aktualität", "Substanz", "Formate", "Quellen-Pools", "Feed-Modus"];
+    const enRd = ["Formats", "Topics (#Tags)", "Freshness"];
+    const deRd = ["Formate", "Themen (#Tags)", "Aktualität"];
     rdHeads.forEach((el, i) => {
       if (enRd[i]) el.textContent = en ? enRd[i] : deRd[i];
+    });
+    const advHeads = document.querySelectorAll("#rd-advanced-details > .rd-section .rd-lbl");
+    const enAdv = ["Substance", "Source Pools", "Feed Mode", "Space Atmosphere", "Cultural Curators"];
+    const deAdv = ["Substanz", "Quellen-Pools", "Feed-Modus", "Raum-Atmosphäre", "Cultural Curators"];
+    advHeads.forEach((el, i) => {
+      if (enAdv[i]) el.textContent = en ? enAdv[i] : deAdv[i];
+    });
+    const freshLabels = document.querySelectorAll("#rd-freshness + .rd-row-between span");
+    const enFresh = ["Timeless", "Fresh"];
+    const deFresh = ["Zeitlos", "Frisch"];
+    freshLabels.forEach((el, i) => {
+      if (enFresh[i]) el.textContent = en ? enFresh[i] : deFresh[i];
     });
     const subLabels = document.querySelectorAll("#rd-substance + .rd-row-between span");
     const enSub = ["Light", "Balanced", "Deep"];
@@ -231,12 +233,14 @@
     subLabels.forEach((el, i) => {
       if (enSub[i]) el.textContent = en ? enSub[i] : deSub[i];
     });
-    const rdBackHint = document.querySelector("#rd-pane-tuning > .rd-section:first-child > .muted.sm");
-    if (rdBackHint) {
-      rdBackHint.innerHTML = en
-        ? 'Also adjustable directly on any card via back-face (<kbd>R</kbd>).'
-        : 'Direkt auf jeder Karte auch über die Rückseite (<kbd>R</kbd>) feinjustierbar.';
+    const rdFmtHint = document.querySelector("#rd-pane-tuning > .rd-section:first-child > .muted.sm");
+    if (rdFmtHint) {
+      rdFmtHint.innerHTML = en
+        ? "Click = filter · <strong>−</strong> = hide"
+        : "Klick = filtern · <strong>−</strong> = ausblenden";
     }
+    const starterSum = document.querySelector("#src-starter-feeds")?.closest("details")?.querySelector("summary");
+    if (starterSum) starterSum.textContent = en ? "Examples · open feeds" : "Beispiele · offene Feeds";
     const spBundleLbl = document.querySelector('#spaces-drawer label[title*="Paket"], #spaces-drawer label:has(#sp-import-bundle-file)');
     if (spBundleLbl && spBundleLbl.firstChild && spBundleLbl.firstChild.nodeType === 3) {
       spBundleLbl.firstChild.textContent = en ? "Bundle ↑" : "Paket ↑";

@@ -2582,14 +2582,80 @@ def refresh_adapter_audio_url(adapter: str, track_id: str = "", source_url: str 
     raise ValueError(f"Audio-Refresh für Adapter '{aid}' nicht unterstützt")
 
 
+def _build_audio_match_queries(query: str) -> list[str]:
+    """Normalize Discogs/MusicBrainz titles into progressive clean search queries (strips parens, years, LP/EP noise & dup artist)."""
+    raw = clean_ws(query)[:140]
+    if not raw:
+        return []
+    # Remove parentheticals & bracketed format/year tags like (2021, Vinyl, LP, Album, Deluxe)
+    no_parens = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", " ", raw)
+    # Remove standalone release-format noise tokens
+    no_noise = re.sub(r"\b(vinyl|lp|ep|cd|cassette|album|single|deluxe|remaster(?:ed)?|edition|reissue|discogs|musicbrainz)\b", " ", no_parens, flags=re.I)
+    # Split on separators like " - ", " — ", " – ", " / "
+    parts = [clean_ws(p) for p in re.split(r"\s+[-—–/|]\s+", no_noise) if clean_ws(p)]
+    cands: list[str] = []
+    def add_cand(s: str):
+        c = clean_ws(re.sub(r"[\"“”„]+", " ", s))[:90]
+        if len(c) >= 2 and c.lower() not in {x.lower() for x in cands}:
+            cands.append(c)
+
+    if len(parts) >= 2:
+        # Deduplicate repeated artist prefix (e.g. "Pink Siifu Pink Siifu - GUMBO'!" -> "Pink Siifu" + "GUMBO'!")
+        a0, t0 = parts[0], parts[1]
+        words_a = a0.split()
+        if len(words_a) >= 2 and len(words_a) % 2 == 0:
+            half = len(words_a) // 2
+            if " ".join(words_a[:half]).lower() == " ".join(words_a[half:]).lower():
+                a0 = " ".join(words_a[:half])
+        elif t0.lower().startswith(a0.lower() + " "):
+            t0 = clean_ws(t0[len(a0):])
+        add_cand(f"{a0} {t0}")
+        t_short = " ".join(t0.split()[:3])
+        if t_short and t_short != t0:
+            add_cand(f"{a0} {t_short}")
+        add_cand(a0)
+    else:
+        single = clean_ws(no_noise)
+        words = single.split()
+        # Deduplicate leading duplicated 2-word artist prefix ("Pink Siifu Pink Siifu Gumbo")
+        if len(words) >= 4 and " ".join(words[:2]).lower() == " ".join(words[2:4]).lower():
+            words = words[2:]
+        elif len(words) >= 2 and words[0].lower() == words[1].lower():
+            words = words[1:]
+        add_cand(" ".join(words))
+        if len(words) > 3:
+            add_cand(" ".join(words[:3]))
+        if len(words) >= 2:
+            add_cand(" ".join(words[:2]))
+    add_cand(raw)
+    return cands[:4]
+
+
 def match_audio_for_query(query: str, *, allow_local_test: bool = False) -> dict:
-    """1-click audio bridge for metadata-only releases (Discogs, MusicBrainz): matches Deezer 30s or Archive Audio."""
-    clean_q = clean_ws(query)[:120]
-    if not clean_q:
+    """1-click audio bridge for metadata-only releases (Discogs, MusicBrainz): progressive clean matching across Deezer, Bandcamp & Archive Audio."""
+    cands = _build_audio_match_queries(query)
+    if not cands:
         raise ValueError("Suchbegriff fehlt")
-    for aid, fn in (("deezer", _adapter_deezer), ("archive_audio", _adapter_archive_audio)):
+    # 1. Try Deezer across progressively cleaner queries (fast JSON API)
+    for cq in cands:
         try:
-            cards = fn(clean_q, 2, {}, allow_local_test=allow_local_test)
+            cards = _adapter_deezer(cq, 2, {}, allow_local_test=allow_local_test)
+            for c in cards:
+                ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and b.get("audioUrl")), None)
+                if ab:
+                    return {
+                        "ok": True,
+                        "adapter": "deezer",
+                        "matchedTitle": c.get("title", ""),
+                        "matchedAuthor": c.get("author", ""),
+                        "audioBlock": ab,
+                    }
+        except Exception:
+            continue
+    # 2. Fallback to Bandcamp (great for underground / independent artists) & Internet Archive Audio
+    for aid, fn in (("bandcamp", _adapter_bandcamp), ("archive_audio", _adapter_archive_audio)):
+        try:
+            cards = fn(cands[0], 2, {}, allow_local_test=allow_local_test)
             for c in cards:
                 ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and b.get("audioUrl")), None)
                 if ab:

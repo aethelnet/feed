@@ -13834,3 +13834,100 @@ body.has-user-space-bar .compass-edge-labels {
   .glb-arrow.is-prev { left: 6px; }
   .glb-arrow.is-next { right: 6px; }
 }
+
+/* ==================== v72: UNIFIED [QUELLEN | REZEPT] TABBED DRAWER, OMNI-INPUT & IN-PLACE TABLE DIG ==================== */
+.rd-drawer-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+.rd-dtab {
+  appearance: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: 600 13.5px/1.2 var(--font);
+  padding: 4px 0 5px;
+  cursor: pointer;
+  border-radius: 0;
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+.rd-dtab:hover {
+  color: var(--text);
+}
+.rd-dtab.active {
+  color: var(--text);
+  border-bottom-color: var(--text);
+}
+.rd-space-strip {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+.src-omni-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.src-omni-row {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+}
+.src-omni-inp {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  border-radius: 0;
+}
+.src-omni-inp:focus {
+  outline: none;
+  border-color: var(--text);
+}
+.src-omni-hint {
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.src-mod-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+.src-mod-btn {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--muted);
+  font: 500 11.5px/1.25 var(--font);
+  padding: 5px 4px;
+  cursor: pointer;
+  border-radius: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+.src-mod-btn:hover {
+  border-color: var(--text);
+  color: var(--text);
+}
+.src-mod-btn.is-active {
+  border-color: var(--text);
+  color: var(--text);
+  font-weight: 600;
+  background: var(--surface-2);
+}
+.src-mod-btn .mono {
+  font-size: 10px;
+  opacity: 0.72;
+}
+.src-sub-details {
+  padding-top: 2px;
+}
+.ip-mb-btn.is-omni {
+  font-weight: 600;
+  border-color: var(--text);
+}

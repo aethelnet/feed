@@ -2122,7 +2122,7 @@
     if (!finalQuery) {
       toast("Pinne erst 1+ Karten oder gib Suchbegriffe in Quellen ein");
       setSourcesDrawerOpen(true);
-      $("#src-adapter-query")?.focus();
+      $("#src-omni-inp")?.focus();
       return;
     }
     const adapters = Array.isArray(adaptersOverride) && adaptersOverride.length
@@ -2130,8 +2130,8 @@
       : (state.coreLoop.activeAdapters && state.coreLoop.activeAdapters.length ? state.coreLoop.activeAdapters : ["deezer", "archive_audio"]);
 
     state.adapterDigLoading = true;
-    const digBtn = $("#btn-src-adapter-dig");
-    if (digBtn) { digBtn.disabled = true; digBtn.textContent = "Grabe…"; }
+    const digBtn = $("#btn-src-omni-go");
+    if (digBtn) { digBtn.disabled = true; digBtn.textContent = T("Grabe…", "Digging…"); }
     toast(`Grabe nach „${finalQuery}“ (${adapters.length} Adapter)…`);
 
     try {
@@ -2205,7 +2205,7 @@
       toast(`Graben fehlgeschlagen: ${err.message || err}`);
     } finally {
       state.adapterDigLoading = false;
-      if (digBtn) { digBtn.disabled = false; digBtn.textContent = "Graben"; }
+      if (digBtn) { digBtn.disabled = false; syncOmniSourcesButton(); }
     }
   }
 
@@ -16279,7 +16279,10 @@
   async function matchAudioForCard(cardId, btnEl = null) {
     const card = DATA.cards.find((x) => x.id === cardId);
     if (!card) return false;
-    const q = `${card.author || ""} ${card.title || ""}`.replace(/\s+/g, " ").trim();
+    const rawAuth = cleanCardSourceName(card.author || "");
+    const rawTitle = String(card.title || "").trim();
+    const skipAuth = !rawAuth || /^(discogs|musicbrainz|web|rss|archive)$/i.test(rawAuth) || rawTitle.toLowerCase().includes(rawAuth.toLowerCase());
+    const q = (skipAuth ? rawTitle : `${rawAuth} - ${rawTitle}`).replace(/\s+/g, " ").trim();
     if (!q) return false;
     if (btnEl) {
       btnEl.disabled = true;
@@ -17794,13 +17797,40 @@
             );
       }
     }
-    const qInp = $("#src-adapter-query");
+    const qInp = $("#src-omni-inp");
     if (qInp && !qInp.value && document.activeElement !== qInp && builtQ.query) {
-      qInp.placeholder = T(`Auto aus Seed: „${builtQ.query}“`, `Auto from seed: "${builtQ.query}"`);
+      qInp.placeholder = T(`Begriff, Link oder Feed… (Auto: „${shortLabel(builtQ.query, 24)}“)`, `Keyword, link, or feed… (Auto: "${shortLabel(builtQ.query, 24)}")`);
+    }
+    syncOmniSourcesButton();
+    const activeSet = new Set(state.coreLoop.activeAdapters || []);
+    const modPresetMeta = [
+      ["audio", T("Musik", "Music")],
+      ["visual", T("Foto", "Photo")],
+      ["video", T("Video", "Video")],
+      ["read", T("Lesen", "Read")],
+    ];
+    for (const [gKey, gLbl] of modPresetMeta) {
+      const btn = $(`#src-mod-presets [data-src-mod-preset="${gKey}"]`);
+      if (!btn) continue;
+      const gItems = CORE_ADAPTER_DEFS.filter((ad) => ad.group === gKey);
+      const onCount = gItems.filter((ad) => activeSet.has(ad.id)).length;
+      btn.classList.toggle("is-active", onCount > 0);
+      btn.innerHTML = onCount > 0 ? `${esc(gLbl)} <span class="mono">${onCount}</span>` : esc(gLbl);
+    }
+    const adSumEl = $("#src-adapters-summary");
+    if (adSumEl) {
+      adSumEl.textContent = T(
+        `Einzelne Quellen (${activeSet.size}/${CORE_ADAPTER_DEFS.length}) & API-Keys`,
+        `Individual sources (${activeSet.size}/${CORE_ADAPTER_DEFS.length}) & API keys`
+      );
+    }
+    const subsLblEl = $("#src-subs-lbl");
+    if (subsLblEl) {
+      const sc = (state.rssSubs || []).length;
+      subsLblEl.textContent = sc > 0 ? `${T("Abos", "Subscriptions")} (${sc})` : T("Abos", "Subscriptions");
     }
     const chipsEl = $("#src-adapter-chips");
     if (chipsEl) {
-      const activeSet = new Set(state.coreLoop.activeAdapters || []);
       const groups = [
         ["audio", T("Audio & Musik", "Audio & Music")],
         ["visual", T("Foto, Kunst & Galerien", "Photo, Art & Galleries")],
@@ -17953,7 +17983,7 @@
       toast("Bitte zuerst eine Web-URL eingeben");
       return;
     }
-    const btn = $("#btn-src-distill");
+    const btn = $("#btn-src-omni-go");
     if (btn) btn.disabled = true;
     try {
       const r = await fetch("/api/web/distill", {
@@ -17978,12 +18008,16 @@
           discEl.innerHTML = "";
         }
       }
-      if ($("#src-web-url")) $("#src-web-url").value = "";
+      if ($("#src-omni-inp")) {
+        $("#src-omni-inp").value = "";
+        syncOmniSourcesButton();
+      }
       toast(`Entschlackt & aufs Brett gelegt: „${shortLabel(data.card.title, 34)}“`);
     } catch (err) {
       toast(`Entschlacken fehlgeschlagen: ${err.message || err}`);
     } finally {
       if (btn) btn.disabled = false;
+      syncOmniSourcesButton();
     }
   }
 
@@ -18500,30 +18534,81 @@
     }
   }
 
+  // v72: Unified Smart Omni-Input classifier (Dig keywords | Fetch URL as card | Subscribe RSS/Atom/Channel feed)
+  function classifyOmniInput(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return { mode: "dig", label: T("Graben", "Dig"), showSub: false, value: "" };
+    const hasSpaces = /\s/.test(s);
+    const looksLikeUrl =
+      /^https?:\/\//i.test(s) ||
+      (!hasSpaces && /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/|$)/i.test(s) && !s.startsWith("#"));
+    if (!looksLikeUrl) {
+      return { mode: "dig", label: T("Graben", "Dig"), showSub: false, value: s };
+    }
+    const url = /^https?:\/\//i.test(s) ? s : `https://${s}`;
+    const low = url.toLowerCase();
+    const isFeedLike =
+      /(\/rss(\/|$|\.)|\/feed(\/|$|\.)|\/atom(\/|$|\.)|\.(rss|xml|atom)(\?|$)|feeds\.|youtube\.com\/(feeds\/videos\.xml|channel\/|@))/i.test(low);
+    if (isFeedLike) {
+      return { mode: "subscribe", label: T("Abonnieren", "Subscribe"), showSub: false, value: url };
+    }
+    return { mode: "fetch", label: T("Laden", "Fetch"), showSub: true, value: url };
+  }
+
+  function syncOmniSourcesButton() {
+    const inp = $("#src-omni-inp");
+    const goBtn = $("#btn-src-omni-go");
+    const subBtn = $("#btn-src-omni-sub");
+    if (!goBtn) return;
+    const info = classifyOmniInput(inp ? inp.value : "");
+    if (!state.adapterDigLoading) goBtn.textContent = info.label;
+    if (subBtn) {
+      subBtn.classList.toggle("hidden", !info.showSub);
+      subBtn.textContent = T("+ Abo", "+ Sub");
+    }
+  }
+
+  async function runOmniSourcesAction(rawInput, forceSubscribe = false) {
+    const info = classifyOmniInput(rawInput);
+    if (forceSubscribe || info.mode === "subscribe") {
+      if (!info.value || !/^https?:\/\//i.test(info.value)) {
+        toast(T("Bitte eine gültige Feed- oder Blog-URL eingeben", "Please enter a valid feed or blog URL"));
+        return;
+      }
+      const goBtn = $("#btn-src-omni-go");
+      const subBtn = $("#btn-src-omni-sub");
+      if (goBtn) goBtn.disabled = true;
+      if (subBtn) subBtn.disabled = true;
+      try {
+        const n = await fetchAndStoreRssFeed(info.value, true);
+        if ($("#src-omni-inp")) $("#src-omni-inp").value = "";
+        toast(T(`Feed abonniert — ${n} echte Karten geladen!`, `Feed subscribed — loaded ${n} live cards!`));
+      } catch (err) {
+        toast(T(`Feed-Abruf fehlgeschlagen: ${err.message || err}`, `Feed fetch failed: ${err.message || err}`));
+      } finally {
+        if (goBtn) goBtn.disabled = false;
+        if (subBtn) subBtn.disabled = false;
+        syncOmniSourcesButton();
+      }
+      return;
+    }
+    if (info.mode === "fetch") {
+      await distillWebUrl(info.value);
+      return;
+    }
+    await digWithAdapters({ customQuery: info.value });
+  }
+
   $("#btn-src-close")?.addEventListener("click", () => setSourcesDrawerOpen(false));
-  $("#btn-src-distill")?.addEventListener("click", () => distillWebUrl($("#src-web-url")?.value));
-  $("#src-web-url")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); distillWebUrl(e.target.value); }
-  });
-  $("#btn-src-rss-add")?.addEventListener("click", async () => {
-    const inp = $("#src-rss-url");
-    const url = (inp && inp.value.trim()) || "";
-    if (!url) { toast("Bitte eine Feed- oder Blog-URL eingeben"); return; }
-    const btn = $("#btn-src-rss-add");
-    if (btn) btn.disabled = true;
-    try {
-      const n = await fetchAndStoreRssFeed(url, true);
-      if (inp) inp.value = "";
-      toast(`Feed abonniert — ${n} echte Karten geladen!`);
-    } catch (err) {
-      toast(`Feed-Abruf fehlgeschlagen: ${err.message || err}`);
-    } finally {
-      if (btn) btn.disabled = false;
+  $("#src-omni-inp")?.addEventListener("input", () => syncOmniSourcesButton());
+  $("#src-omni-inp")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      runOmniSourcesAction(e.target.value, false);
     }
   });
-  $("#src-rss-url")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); $("#btn-src-rss-add")?.click(); }
-  });
+  $("#btn-src-omni-go")?.addEventListener("click", () => runOmniSourcesAction($("#src-omni-inp")?.value, false));
+  $("#btn-src-omni-sub")?.addEventListener("click", () => runOmniSourcesAction($("#src-omni-inp")?.value, true));
   $("#btn-src-rss-refresh-all")?.addEventListener("click", async () => {
     const activeSubs = state.rssSubs.filter((s) => !s.muted);
     if (!activeSubs.length) { toast("Keine aktiven abonnierten Feeds vorhanden"); return; }
@@ -18532,17 +18617,6 @@
       try { total += await fetchAndStoreRssFeed(sub.url, true, 8); } catch {}
     }
     toast(`${activeSubs.length} Feed(s) aktualisiert (${total} Karten)`);
-  });
-  $("#btn-src-open-archive")?.addEventListener("click", () => setArchiveDrawerOpen(true));
-  $("#btn-src-adapter-dig")?.addEventListener("click", () => {
-    const q = ($("#src-adapter-query")?.value || "").trim();
-    digWithAdapters({ customQuery: q });
-  });
-  $("#src-adapter-query")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      digWithAdapters({ customQuery: e.target.value.trim() });
-    }
   });
   $("#src-key-discogs")?.addEventListener("input", (e) => {
     state.coreLoop.keys.discogs = e.target.value.trim();
@@ -18565,6 +18639,29 @@
     e.target.value = "";
   });
   $("#sources-drawer")?.addEventListener("click", async (e) => {
+    const modPresetBtn = e.target.closest("[data-src-mod-preset]");
+    if (modPresetBtn) {
+      const gKey = modPresetBtn.dataset.srcModPreset;
+      const gFreeIds = CORE_ADAPTER_DEFS.filter((ad) => ad.group === gKey && !ad.needsKey).map((ad) => ad.id);
+      const gAllIds = CORE_ADAPTER_DEFS.filter((ad) => ad.group === gKey).map((ad) => ad.id);
+      const cur = new Set(state.coreLoop.activeAdapters || []);
+      const anyOn = gAllIds.some((id) => cur.has(id));
+      if (anyOn) {
+        const remaining = [...cur].filter((id) => !gAllIds.includes(id));
+        if (remaining.length > 0) {
+          state.coreLoop.activeAdapters = remaining;
+        } else {
+          // If this was the only active group, toggle all free adapters in it on
+          state.coreLoop.activeAdapters = gFreeIds;
+        }
+      } else {
+        gFreeIds.forEach((id) => cur.add(id));
+        state.coreLoop.activeAdapters = [...cur];
+      }
+      persistCoreLoopState();
+      renderSourcesDrawer();
+      return;
+    }
     const adBtn = e.target.closest("[data-src-adapter]");
     if (adBtn) {
       const id = adBtn.dataset.srcAdapter;
@@ -19643,6 +19740,9 @@
       const kindBtns = kinds
         .map(([k, lbl]) => `<button type="button" class="ip-mb-btn ${activeLeaf.kind === k ? "is-on" : ""}" data-ip-kind="${k}" data-ip-card="${esc(t.baseId)}">${lbl}</button>`)
         .join("");
+      const omniRaw = (activeLeaf.text || activeLeaf.originUrl || "").trim();
+      const omniInfo = classifyOmniInput(omniRaw);
+      const showIpOmni = (activeLeaf.kind === "text" || activeLeaf.kind === "heading" || activeLeaf.kind === "link") && omniRaw.length >= 2;
       microBarHtml = `
         <div class="ip-micro-bar" role="toolbar" aria-label="Kachel-Steuerung">
           <button type="button" class="ip-mb-btn ip-move-grip" data-ip-move-card="${esc(t.baseId)}" title="Ganzen Kasten frei auf dem Tisch verschieben">⋮⋮</button>
@@ -19655,6 +19755,7 @@
             ${leaves.length > 1 ? `<button type="button" class="ip-mb-btn is-del" data-ip-del-pane="${esc(activeLeaf.id)}" data-ip-card="${esc(t.baseId)}" title="Dieses Fenster löschen (Nachbar übernimmt Platz)">×</button>` : ""}
           </div>
           <span class="ip-mb-sep"></span>
+          <button type="button" class="ip-mb-btn is-omni ${showIpOmni ? "" : "hidden"}" data-ip-omni-run="${esc(t.baseId)}" title="${T("Direkt aus dieser Kachel graben, Link laden oder Feed abonnieren — die Kachel bleibt dein Anker am Tisch", "Dig, fetch URL, or subscribe right from this tile — tile stays as your desk anchor")}">${esc(omniInfo.label)} ↗</button>
           <button type="button" class="ip-mb-btn ${state.inPlaceStyleOpen ? "is-on" : ""}" data-ip-toggle-style="${esc(t.baseId)}" title="Ausrichtung, Fuge &amp; Ton">⋯</button>
           <button type="button" class="ip-mb-btn" data-flip-card="${esc(t.baseId)}" title="Rückseite der Kachel — Schrift, Format, Kreis &amp; Papier (Taste R)">↻</button>
           <button type="button" class="ip-mb-btn" data-ip-to-sheet="${esc(t.baseId)}" title="${T("Diese Kachel im Vollbild-Blatt weiterbauen", "Continue this card in full-screen Sheet")}">${T("Blatt", "Sheet")}</button>
@@ -20851,6 +20952,31 @@
       return true;
     }
 
+    const ipOmniBtn = e.target.closest("[data-ip-omni-run]");
+    if (ipOmniBtn) {
+      const card = DATA.cards.find((c) => c.id === ipOmniBtn.dataset.ipOmniRun);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, state.editingPaneId);
+      const raw = String((leaf && (leaf.text || leaf.originUrl)) || card?.title || "").trim();
+      if (card && raw) {
+        const info = classifyOmniInput(raw);
+        if (info.mode === "dig") {
+          // Turn this fresh tile into a real tagged research anchor card on the desk!
+          const extractedTags = raw
+            .split(/[\s,;/]+/)
+            .map((w) => w.replace(/^#/, "").toLowerCase().replace(/[^a-z0-9äöüß_-]+/g, ""))
+            .filter((w) => w.length >= 2)
+            .slice(0, 5);
+          if (extractedTags.length) {
+            card.tags = Array.from(new Set([...(card.tags || []), ...extractedTags])).slice(0, 6);
+          }
+          syncBspCardSummary(card, true);
+        }
+        exitInPlaceEdit();
+        runOmniSourcesAction(raw, false);
+      }
+      return true;
+    }
+
     const toSheetBtn = e.target.closest("[data-ip-to-sheet]");
     if (toSheetBtn) {
       const card = DATA.cards.find((c) => c.id === toSheetBtn.dataset.ipToSheet);
@@ -21213,6 +21339,13 @@
     if (!leaf) return;
     leaf.text = ta.value;
     syncBspCardSummary(card, false);
+    const omniBtn = ta.closest(".tile")?.querySelector("[data-ip-omni-run]");
+    if (omniBtn) {
+      const txt = ta.value.trim();
+      const show = (leaf.kind === "text" || leaf.kind === "heading" || leaf.kind === "link") && txt.length >= 2;
+      omniBtn.classList.toggle("hidden", !show);
+      if (show) omniBtn.textContent = `${classifyOmniInput(txt).label} ↗`;
+    }
   });
   $("#grid-tiles")?.addEventListener("dragover", (e) => {
     const target = e.target.closest(".ip-pane[data-ip-pane], [data-empty-slot-add]");

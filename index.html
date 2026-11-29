@@ -270,72 +270,67 @@
     </div>
   </aside>
 
-  <!-- Live Real Sources Drawer (v42 decluttered: RSS + Web-Link up front; Adapters, Archive & Backup cleanly collapsed!) -->
-  <aside id="sources-drawer" class="recipe-drawer hidden" aria-label="Quellen, RSS &amp; Backup">
+  <!-- v72 Unified Sources Drawer: [Quellen | Rezept] tabs, ONE smart Omni-Input (Dig / Fetch / Subscribe), 4 Modality Presets, clean Abos & collapsed System! -->
+  <aside id="sources-drawer" class="recipe-drawer hidden" aria-label="Quellen, Suche, Abos &amp; Backup">
     <div class="rd-head">
-      <div class="rd-head-title">
-        <span class="rd-lbl" style="font-size:14px;">Quellen</span>
-        <span class="src-status-pill mono sm" id="src-server-pill">Prüfe…</span>
+      <div class="rd-drawer-tabs" role="tablist" aria-label="Raum-Steuerung">
+        <button type="button" class="rd-dtab active" role="tab" aria-selected="true" id="btn-src-tab-sources">Quellen</button>
+        <button type="button" class="rd-dtab" id="btn-src-open-recipe" role="tab" aria-selected="false" title="Formate, #Themen &amp; Sortierung dieses Raums">Rezept</button>
       </div>
-      <div style="display:flex;gap:5px;align-items:center;">
-        <button type="button" class="btn ghost sm" id="btn-src-open-recipe" title="Feed-Rezept &amp; #Tag-Gewichte dieses Raums öffnen">Rezept</button>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <span class="src-status-pill mono sm" id="src-server-pill">Prüfe…</span>
         <button type="button" class="btn ghost icon" id="btn-src-close">×</button>
       </div>
     </div>
 
-    <details class="rd-advanced-details" id="src-adapters-details" open>
-      <summary class="rd-advanced-sum">Suchen &amp; Holen · Musik, Audio &amp; Kataloge</summary>
-      <div class="rd-section">
-        <div class="rd-row-between" style="margin-bottom:6px;gap:8px;">
-          <span class="rd-lbl">Kataloge &amp; Audio</span>
-          <span class="mono sm muted" id="src-adapter-mode-lbl">Direkt auf den Tisch</span>
-        </div>
-        <div class="mono sm muted" id="src-seed-summary" style="margin-bottom:7px;line-height:1.45;">Gib Begriffe, Artists oder Genres ein — Ergebnisse landen direkt als Karten auf deinem Tisch.</div>
-        <div id="src-adapter-chips" class="src-adapter-chips"></div>
-        <div class="rmp-collab-row" style="margin-top:8px;">
-          <input type="text" id="src-adapter-query" placeholder="z. B. dub techno, ambient, aphex twin…" autocomplete="off" />
-          <button type="button" class="btn primary sm" id="btn-src-adapter-dig">Suchen</button>
-        </div>
-        <details style="margin-top:8px;">
-          <summary class="mono sm muted" style="cursor:pointer;">API-Keys (Discogs, YouTube, Freesound · lokal)</summary>
-          <div class="src-keys-grid">
-            <label class="src-key-field">
-              <span class="mono sm muted">Discogs Personal Token</span>
-              <input type="password" id="src-key-discogs" placeholder="Optional · Vinyl/Labels/Sub-Styles" autocomplete="off" />
-            </label>
-            <label class="src-key-field">
-              <span class="mono sm muted">YouTube Data API v3 Key</span>
-              <input type="password" id="src-key-youtube" placeholder="Optional · Video-Suche (Links gehen ohne Key)" autocomplete="off" />
-            </label>
-            <label class="src-key-field">
-              <span class="mono sm muted">Freesound API-Key</span>
-              <input type="password" id="src-key-freesound" placeholder="Optional · Samples &amp; Field Recordings" autocomplete="off" />
-            </label>
-          </div>
-        </details>
+    <div class="rd-section src-omni-section">
+      <div class="src-omni-row">
+        <input type="text" id="src-omni-inp" class="src-omni-inp" placeholder="Begriff, #Tag, Link oder Feed-URL…" autocomplete="off" />
+        <button type="button" class="btn primary sm" id="btn-src-omni-go">Graben</button>
+        <button type="button" class="btn sm hidden" id="btn-src-omni-sub" title="Diese URL als laufenden RSS-/Atom-/Kanal-Feed abonnieren">+ Abo</button>
+      </div>
+      <div class="mono sm muted src-omni-hint" id="src-seed-summary">Begriff → gräbt · Link → lädt Karte · Feed/Kanal → abonniert</div>
+      <div id="src-discovered-rss" class="hidden" style="margin-top:6px;"></div>
+
+      <div class="src-mod-presets" id="src-mod-presets" role="group" aria-label="Medien-Kategorien">
+        <button type="button" class="src-mod-btn" data-src-mod-preset="audio" title="Freie Audio- &amp; Musik-Quellen (Deezer, Archive Audio, Bandcamp, Nina)">Musik</button>
+        <button type="button" class="src-mod-btn" data-src-mod-preset="visual" title="Freie Foto- &amp; Kunst-Quellen (Are.na, Wikimedia, Art Institute, Openverse)">Foto</button>
+        <button type="button" class="src-mod-btn" data-src-mod-preset="video" title="Freie Film- &amp; Video-Quellen (Archive Film, PeerTube, Dailymotion)">Video</button>
+        <button type="button" class="src-mod-btn" data-src-mod-preset="read" title="Freie Bücher &amp; Paper (OpenLibrary, arXiv)">Lesen</button>
       </div>
 
-      <div class="rd-section" style="border-bottom:none;">
-        <div class="rd-row-between" style="gap:8px;">
-          <div style="min-width:0;">
-            <span class="rd-lbl">Internet Archive</span>
-            <div class="mono sm muted" id="src-archive-summary">Bücher, Magazine &amp; Audio von archive.org</div>
-          </div>
-          <button type="button" class="btn sm" id="btn-src-open-archive" title="Bücher, Magazine &amp; Audio-Sets von archive.org ernten">Ernten</button>
+      <details class="src-sub-details" id="src-adapters-details">
+        <summary class="mono sm muted" id="src-adapters-summary" style="cursor:pointer;">Einzelne Quellen (17) &amp; API-Keys</summary>
+        <div style="margin-top:8px;">
+          <div id="src-adapter-chips" class="src-adapter-chips"></div>
+          <details style="margin-top:8px;">
+            <summary class="mono sm muted" style="cursor:pointer;">API-Keys (Discogs, YouTube, Freesound · lokal)</summary>
+            <div class="src-keys-grid">
+              <label class="src-key-field">
+                <span class="mono sm muted">Discogs Personal Token</span>
+                <input type="password" id="src-key-discogs" placeholder="Optional · Vinyl/Labels/Sub-Styles" autocomplete="off" />
+              </label>
+              <label class="src-key-field">
+                <span class="mono sm muted">YouTube Data API v3 Key</span>
+                <input type="password" id="src-key-youtube" placeholder="Optional · Video-Suche (Links gehen ohne Key)" autocomplete="off" />
+              </label>
+              <label class="src-key-field">
+                <span class="mono sm muted">Freesound API-Key</span>
+                <input type="password" id="src-key-freesound" placeholder="Optional · Samples &amp; Field Recordings" autocomplete="off" />
+              </label>
+            </div>
+          </details>
         </div>
-      </div>
-    </details>
+      </details>
+    </div>
 
     <div class="rd-section">
       <div class="rd-row-between" style="margin-bottom:6px;gap:6px;">
-        <span class="rd-lbl">RSS / Atom / YouTube abonnieren</span>
-        <button type="button" class="btn ghost sm" id="btn-src-rss-refresh-all" title="Alle aktiven Feeds neu laden">Alle laden ↻</button>
+        <span class="rd-lbl" id="src-subs-lbl">Abos</span>
+        <button type="button" class="btn ghost sm" id="btn-src-rss-refresh-all" title="Alle aktiven Feeds neu laden">Laden ↻</button>
       </div>
-      <div class="rmp-collab-row" style="margin-bottom:8px;">
-        <input type="url" id="src-rss-url" placeholder="Blog-, RSS-, Atom- oder YouTube-URL…" />
-        <button type="button" class="btn primary sm" id="btn-src-rss-add">Abonnieren</button>
-      </div>
-      <details style="margin-bottom:8px;">
+      <div id="src-rss-list" class="cd-snippets"></div>
+      <details style="margin-top:6px;">
         <summary class="mono sm muted" style="cursor:pointer;">Beispiele · offene Feeds</summary>
         <div class="src-starter-row" id="src-starter-feeds" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
           <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.dw.com/xml/rss-en-top" title="DW News — public international news in English">+ DW News</button>
@@ -349,22 +344,10 @@
           <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.arxiv.org/rss/cs.SD" title="arXiv Sound &amp; Audio-DSP papers">+ arXiv Audio</button>
         </div>
       </details>
-      <div id="src-rss-list" class="cd-snippets"></div>
-    </div>
-
-    <div class="rd-section">
-      <div class="rd-row-between" style="margin-bottom:6px;">
-        <span class="rd-lbl">Link holen (Are.na, Vimeo, Bandcamp, YouTube, Nina, Web)</span>
-      </div>
-      <div class="rmp-collab-row">
-        <input type="url" id="src-web-url" placeholder="https://… Are.na, Vimeo, Bandcamp, YouTube, Nina oder Artikel" />
-        <button type="button" class="btn sm" id="btn-src-distill">Laden</button>
-      </div>
-      <div id="src-discovered-rss" class="hidden" style="margin-top:6px;"></div>
     </div>
 
     <details class="rd-advanced-details" id="src-backup-details">
-      <summary class="rd-advanced-sum">Import, Backup &amp; Optionen</summary>
+      <summary class="rd-advanced-sum">System · Backup, Demo &amp; Import</summary>
       <div class="rd-section" style="border-bottom:none;">
         <label class="src-toggle-row" title="Blendet mitgelieferte Demo-Karten aus — zeigt nur deine echten RSS-Feeds, Web-Funde, Archiv-Ernten &amp; eigenen Kacheln">
           <input type="checkbox" id="toggle-hide-demos" />
@@ -472,20 +455,25 @@
     </div>
   </aside>
 
-  <!-- Per-Space Sculptable Feed Editor, Presets & Delta Comparator Drawer -->
-  <aside id="recipe-drawer" class="recipe-drawer hidden" aria-label="Feed-Editor &amp; Extrakte">
+  <!-- v72 Unified Recipe Tab: Shares identical [Quellen | Rezept] header; 3 clear primary controls (Formate, #Themen, Aktualität) + collapsed Feinjustierung! -->
+  <aside id="recipe-drawer" class="recipe-drawer hidden" aria-label="Feed-Rezept &amp; Sortierung">
     <div class="rd-head">
-      <div class="rd-head-title">
-        <label class="color-dot-picker" id="rd-color-wrap" title="Feed-Farbe">
-          <input type="color" id="rd-color" value="#8e5ea2" />
-        </label>
-        <input type="text" id="rd-name" class="rd-name-input" placeholder="Feed-Name…" />
+      <div class="rd-drawer-tabs" role="tablist" aria-label="Raum-Steuerung">
+        <button type="button" class="rd-dtab" id="btn-rd-open-sources" role="tab" aria-selected="false" title="Suche, Links, Abos &amp; Quellen dieses Raums">Quellen</button>
+        <button type="button" class="rd-dtab active" role="tab" aria-selected="true" id="btn-rd-tab-recipe">Rezept</button>
       </div>
       <div style="display:flex;gap:5px;align-items:center;">
-        <button type="button" class="btn sm" id="btn-rd-open-sources" title="Echte RSS-Feeds, Web-Links, Adapter &amp; Backup">Quellen</button>
-        <button type="button" class="btn sm" id="btn-export-space-bundle" title="Diesen Raum inkl. öffentlicher Karten, Rezept &amp; Adapter als teilbares Paket (.feed-space.json) exportieren — private Karten &amp; API-Keys bleiben immer lokal">Paket ↓</button>
         <button type="button" class="btn primary sm" id="btn-share-recipe" title="Kompakten Rezept-Link (#recipe=…) kopieren">Teilen</button>
-        <button type="button" class="btn ghost icon" id="btn-rd-close">✕</button>
+        <button type="button" class="btn ghost icon" id="btn-rd-close">×</button>
+      </div>
+    </div>
+
+    <div class="rd-section rd-space-strip">
+      <div class="rd-head-title" style="flex:1;">
+        <label class="color-dot-picker" id="rd-color-wrap" title="Raum-Farbe">
+          <input type="color" id="rd-color" value="#8e5ea2" />
+        </label>
+        <input type="text" id="rd-name" class="rd-name-input" placeholder="Raum-Name…" />
       </div>
     </div>
 
@@ -507,17 +495,25 @@
       <div id="rd-presets-bar" class="preset-bar"></div>
     </div>
 
-    <!-- TAB 1: TUNING (Feed-Steuerung direkt oben, Raum-Optik & Lese-Linse sauber eingeklappt!) -->
+    <!-- TAB 1: TUNING (3 klare Hauptregler oben: Formate, #Themen, Zeitgefühl — alles Tiefere unter Feinjustierung!) -->
     <div id="rd-pane-tuning">
       <div class="rd-section">
+        <div class="rd-row-between" style="margin-bottom:6px;">
+          <span class="rd-lbl">Formate</span>
+          <button type="button" class="btn ghost sm" id="btn-rd-fmt-all">Alle</button>
+        </div>
+        <div id="rd-formats" class="rd-formats"></div>
+        <div class="muted sm" style="margin-top:4px;font-size:10.5px;">Klick = filtern · <strong>−</strong> = ausblenden</div>
+      </div>
+
+      <div class="rd-section">
         <div class="rd-row-between" style="margin-bottom:5px;">
-          <span class="rd-lbl">#Hashtag-Weights &amp; Gruppen</span>
+          <span class="rd-lbl">Themen (#Tags)</span>
           <button type="button" class="btn ghost sm" id="btn-add-group">+ Gruppe</button>
         </div>
-        <div class="muted sm" style="margin-bottom:6px;font-size:11px;">Direkt auf jeder Karte auch über die Rückseite (<kbd>R</kbd>) feinjustierbar.</div>
         <div id="rd-tag-groups" class="tag-groups"></div>
         <form id="rd-add-tag-form" class="add-tag-form">
-          <input type="text" id="rd-new-tag" placeholder="#hashtag (z. B. #bts, #blackpink, #drama)…" list="known-tags-list" />
+          <input type="text" id="rd-new-tag" placeholder="#thema (z. B. #dub-techno, #bauhaus)…" list="known-tags-list" />
           <datalist id="known-tags-list"></datalist>
           <select id="rd-new-tag-group"></select>
           <button type="submit" class="btn sm">+</button>
@@ -531,52 +527,47 @@
           <span class="mono sm" id="rd-fresh-val">85 %</span>
         </div>
         <input type="range" id="rd-freshness" min="0" max="1" step="0.05" value="0.85" />
-      </div>
-
-      <div class="rd-section">
-        <div class="rd-row-between">
-          <span class="rd-lbl">Substanz</span>
-          <span class="mono sm" id="rd-sub-val">Ausgewogen</span>
-        </div>
-        <input type="range" id="rd-substance" min="-1" max="1" step="0.1" value="0" />
         <div class="rd-row-between muted sm" style="font-size:10.5px;">
-          <span>Leicht</span>
-          <span>Ausgewogen</span>
-          <span>Tief</span>
+          <span>Zeitlos</span>
+          <span>Frisch</span>
         </div>
-      </div>
-
-      <div class="rd-section">
-        <div class="rd-row-between" style="margin-bottom:5px;">
-          <span class="rd-lbl">Formate</span>
-          <button type="button" class="btn ghost sm" id="btn-rd-fmt-all">Alle</button>
-        </div>
-        <div id="rd-formats" class="rd-formats"></div>
-        <div class="muted sm" style="margin-top:4px;font-size:10.5px;">Klick = filtern · <strong>−</strong> = ausblenden</div>
-      </div>
-
-      <div class="rd-section">
-        <div class="rd-lbl" style="margin-bottom:5px;">Quellen-Pools</div>
-        <div id="rd-sources" class="source-pills"></div>
-      </div>
-
-      <div class="rd-section">
-        <div class="rd-row-between">
-          <span class="rd-lbl">Feed-Modus</span>
-          <div class="seg-switch" id="rd-mode-switch" role="group">
-            <button type="button" class="seg-btn" data-mode="fixed">Fix (geteilt)</button>
-            <button type="button" class="seg-btn" data-mode="adaptive">Adaptiv</button>
-          </div>
-        </div>
-        <div class="muted sm" id="rd-mode-hint"></div>
       </div>
 
       <details class="rd-advanced-details" id="rd-advanced-details">
-        <summary class="rd-advanced-sum">Erweitert · Raum-Atmosphäre &amp; Stimmen</summary>
+        <summary class="rd-advanced-sum">Feinjustierung · Substanz, Pools, Modus &amp; Optik</summary>
 
         <div class="rd-section">
           <div class="rd-row-between">
-            <span class="rd-lbl">Raum-Atmosphäre (Hintergrund &amp; Muster)</span>
+            <span class="rd-lbl">Substanz</span>
+            <span class="mono sm" id="rd-sub-val">Ausgewogen</span>
+          </div>
+          <input type="range" id="rd-substance" min="-1" max="1" step="0.1" value="0" />
+          <div class="rd-row-between muted sm" style="font-size:10.5px;">
+            <span>Leicht</span>
+            <span>Ausgewogen</span>
+            <span>Tief</span>
+          </div>
+        </div>
+
+        <div class="rd-section">
+          <div class="rd-lbl" style="margin-bottom:5px;">Quellen-Pools</div>
+          <div id="rd-sources" class="source-pills"></div>
+        </div>
+
+        <div class="rd-section">
+          <div class="rd-row-between">
+            <span class="rd-lbl">Feed-Modus</span>
+            <div class="seg-switch" id="rd-mode-switch" role="group">
+              <button type="button" class="seg-btn" data-mode="fixed">Fix (geteilt)</button>
+              <button type="button" class="seg-btn" data-mode="adaptive">Adaptiv</button>
+            </div>
+          </div>
+          <div class="muted sm" id="rd-mode-hint"></div>
+        </div>
+
+        <div class="rd-section">
+          <div class="rd-row-between">
+            <span class="rd-lbl">Raum-Atmosphäre</span>
             <button type="button" class="btn ghost sm" id="btn-rd-room-reset" title="Auf System-Basis zurücksetzen">Reset</button>
           </div>
           <div class="room-style-row">
@@ -602,12 +593,19 @@
           </div>
         </div>
 
-        <div class="rd-section" style="border-bottom:none;">
+        <div class="rd-section">
           <div class="rd-row-between" style="margin-bottom:5px;">
-            <span class="rd-lbl">Cultural Curators (Stimmen &amp; Reaktionen)</span>
+            <span class="rd-lbl">Cultural Curators</span>
             <span class="mono sm muted">im Reader folgen</span>
           </div>
           <div id="rd-curators" class="rd-formats"></div>
+        </div>
+
+        <div class="rd-section" style="border-bottom:none;">
+          <div class="rd-row-between">
+            <span class="mono sm muted">Raum-Paket exportieren</span>
+            <button type="button" class="btn sm" id="btn-export-space-bundle" title="Diesen Raum inkl. öffentlicher Karten, Rezept &amp; Adapter als teilbares Paket (.feed-space.json) exportieren">Paket ↓</button>
+          </div>
         </div>
       </details>
     </div>

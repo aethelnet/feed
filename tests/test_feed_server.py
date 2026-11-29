@@ -961,6 +961,14 @@ class TestFeedServer(unittest.TestCase):
         self.assertEqual(parsed_vid["cards"][0]["blocks"][0]["provider"], "native")
         self.assertEqual(parsed_vid["cards"][0]["blocks"][0]["videoUrl"], "https://example.org/scan.mp4")
 
+        # 5. Progressive audio-match query normalization (strips dup artist, parens, LP/Vinyl/year noise)
+        from feed_server import _build_audio_match_queries
+        c1 = _build_audio_match_queries("Pink Siifu Pink Siifu - GUMBO'! (2021, Vinyl, LP, Album)")
+        self.assertEqual(c1[0], "Pink Siifu GUMBO'!")
+        self.assertIn("Pink Siifu", c1)
+        c2 = _build_audio_match_queries("Pink Siifu - Ensley (2018)")
+        self.assertEqual(c2[0], "Pink Siifu Ensley")
+
 
 if __name__ == "__main__":
     unittest.main()
