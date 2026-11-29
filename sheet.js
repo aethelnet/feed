@@ -394,15 +394,23 @@
     return sanitizeInlineHtml(s);
   }
 
-  /* ==================== 3. BLOCK TREE HELPERS & DOCUMENT PERSISTENCE ==================== */
+  /* ==================== 3. RECURSIVE BSP TREE HELPERS & DOCUMENT PERSISTENCE ==================== */
   function defaultRowWidths(colCount) {
-    if (colCount <= 2) return [6, 6];
-    if (colCount === 3) return [4, 4, 4];
-    return [3, 3, 3, 3];
+    const n = Math.max(2, Math.min(12, Number(colCount || 2)));
+    if (n === 2) return [6, 6];
+    if (n === 3) return [4, 4, 4];
+    if (n === 4) return [3, 3, 3, 3];
+    return Array.from({ length: n }, () => 4);
   }
 
   function normalizeRowWidths(rawWidths, colCount, legacyRatio) {
-    const n = Math.max(2, Math.min(4, Number(colCount || 2)));
+    const n = Math.max(2, Math.min(12, Number(colCount || 2)));
+    if (n > 4) {
+      if (Array.isArray(rawWidths) && rawWidths.length === n) {
+        return rawWidths.map((v) => Math.max(2, Math.min(16, Math.round(Number(v) || 4))));
+      }
+      return defaultRowWidths(n);
+    }
     if (Array.isArray(rawWidths) && rawWidths.length === n) {
       const w = rawWidths.map((v) => Math.max(2, Math.min(10, Math.round(Number(v) || 0))));
       let sum = w.reduce((a, b) => a + b, 0);
@@ -428,6 +436,14 @@
     return defaultRowWidths(n);
   }
 
+  function defaultStackHeights(itemCount) {
+    return defaultRowWidths(itemCount);
+  }
+
+  function normalizeStackHeights(rawHeights, itemCount) {
+    return normalizeRowWidths(rawHeights, itemCount, null);
+  }
+
   function gcd(a, b) {
     let x = Math.abs(a), y = Math.abs(b);
     while (y) { const t = y; y = x % y; x = t; }
@@ -440,16 +456,21 @@
     return arr.map((v) => Math.round(v / g)).join(":");
   }
 
-  function formatPairFraction(wA, wB) {
+  function formatPairFraction(wA, wB, sep = " | ") {
+    const sum = (Number(wA) || 0) + (Number(wB) || 0);
     const labelOf = (w) => {
-      if (w === 3) return "1/4";
-      if (w === 4) return "1/3";
-      if (w === 6) return "1/2";
-      if (w === 8) return "2/3";
-      if (w === 9) return "3/4";
-      return `${w}/12`;
+      if (sum === 12) {
+        if (w === 3) return "1/4";
+        if (w === 4) return "1/3";
+        if (w === 6) return "1/2";
+        if (w === 8) return "2/3";
+        if (w === 9) return "3/4";
+        return `${w}/12`;
+      }
+      const g = gcd(w, sum || 1);
+      return `${Math.round(w / g)}/${Math.round((sum || 1) / g)}`;
     };
-    return `${labelOf(wA)} | ${labelOf(wB)}`;
+    return `${labelOf(wA)}${sep}${labelOf(wB)}`;
   }
 
   function buildWriteRowTemplate(widths) {
@@ -465,6 +486,15 @@
     return widths.map((w) => `minmax(0,${w}fr)`).join(" ");
   }
 
+  function buildWriteStackTemplate(heights) {
+    const parts = [];
+    for (let i = 0; i < heights.length; i++) {
+      if (i > 0) parts.push("14px");
+      parts.push(`minmax(min-content,${heights[i]}fr)`);
+    }
+    return parts.join(" ");
+  }
+
   function makeBlockByType(kind) {
     if (kind === "heading") return { id: uid("blk"), type: "heading", level: 2, html: "" };
     if (kind === "list") return { id: uid("blk"), type: "list", ordered: false, items: [""] };
@@ -473,22 +503,29 @@
     if (kind === "image") return { id: uid("blk"), type: "image", url: "", caption: "" };
     if (kind === "divider") return { id: uid("blk"), type: "divider" };
     if (kind === "row") return { id: uid("row"), type: "row", ratio: 0.5, widths: [6, 6], cols: [makeBlockByType("text"), makeBlockByType("text")] };
+    if (kind === "colstack") return { id: uid("stk"), type: "colstack", heights: [6, 6], items: [makeBlockByType("text"), makeBlockByType("text")] };
     return { id: uid("blk"), type: "text", html: "" };
   }
 
-  function normalizeBlock(raw) {
+  function normalizeBlock(raw, depth = 0) {
     if (!raw || typeof raw !== "object") return makeBlockByType("text");
     const id = raw.id || uid("blk");
-    if (raw.type === "row") {
-      const rawCols = Array.isArray(raw.cols) && raw.cols.length >= 2
-        ? raw.cols.slice(0, 4).map((c) => {
-            const nb = normalizeBlock(c);
-            return nb.type === "row" ? makeBlockByType("text") : nb;
-          })
+    if (raw.type === "row" && depth < 8) {
+      const rawCols = Array.isArray(raw.cols) && raw.cols.length >= 1
+        ? raw.cols.slice(0, 12).map((c) => normalizeBlock(c, depth + 1))
         : [makeBlockByType("text"), makeBlockByType("text")];
+      if (rawCols.length === 1) return rawCols[0];
       const widths = normalizeRowWidths(raw.widths, rawCols.length, raw.ratio);
-      const ratio = rawCols.length === 2 ? Math.round((widths[0] / 12) * 100) / 100 : 0.5;
+      const ratio = rawCols.length === 2 ? Math.round((widths[0] / (widths[0] + widths[1])) * 100) / 100 : 0.5;
       return { id, type: "row", ratio, widths, cols: rawCols };
+    }
+    if (raw.type === "colstack" && depth < 8) {
+      const rawItems = Array.isArray(raw.items) && raw.items.length >= 1
+        ? raw.items.slice(0, 12).map((it) => normalizeBlock(it, depth + 1))
+        : [makeBlockByType("text"), makeBlockByType("text")];
+      if (rawItems.length === 1) return rawItems[0];
+      const heights = normalizeStackHeights(raw.heights, rawItems.length);
+      return { id, type: "colstack", heights, items: rawItems };
     }
     if (raw.type === "markdown") return { id, type: "text", html: legacyMarkdownToCleanHtml(raw.text || "") };
     if (raw.type === "heading") {
@@ -515,6 +552,9 @@
         cardId: raw.cardId || "", cid: raw.cid || "", author: raw.author || "",
         cluster: raw.cluster || "", title: raw.title || "", url: raw.url || "",
         excerpt: raw.excerpt || "",
+        origTitle: raw.origTitle,
+        origExcerpt: raw.origExcerpt,
+        origImageUrl: raw.origImageUrl,
         imageUrl,
         audioUrl,
         audioLabel,
@@ -532,34 +572,153 @@
     return { id, type: "text", html: sanitizeInlineHtml(raw.html != null ? raw.html : esc(raw.text || "")) };
   }
 
-  // Recursive helpers so both top-level blocks and blocks inside 2-column rows work seamlessly!
-  function walkLeafBlocks(blocks, fn) {
-    for (const b of blocks || []) {
+  // Recursive BSP walkers & auto-healing invariants (supports arbitrarily nested row + colstack trees!)
+  function walkLeafBlocks(nodes, fn, parent = null, idxInParent = -1) {
+    for (let i = 0; i < (nodes || []).length; i++) {
+      const b = nodes[i];
+      if (!b) continue;
       if (b.type === "row" && Array.isArray(b.cols)) {
-        for (let ci = 0; ci < b.cols.length; ci++) fn(b.cols[ci], b, ci);
+        for (let ci = 0; ci < b.cols.length; ci++) {
+          const child = b.cols[ci];
+          if (child && (child.type === "row" || child.type === "colstack")) walkLeafBlocks([child], fn, b, ci);
+          else if (child) fn(child, b, ci);
+        }
+      } else if (b.type === "colstack" && Array.isArray(b.items)) {
+        for (let si = 0; si < b.items.length; si++) {
+          const child = b.items[si];
+          if (child && (child.type === "row" || child.type === "colstack")) walkLeafBlocks([child], fn, b, si);
+          else if (child) fn(child, b, si);
+        }
       } else {
-        fn(b, null, -1);
+        fn(b, parent, parent ? idxInParent : -1);
       }
     }
   }
 
   function findBlockLoc(doc, bid) {
-    const arr = doc.blocks || [];
-    for (let i = 0; i < arr.length; i++) {
-      const b = arr[i];
-      if (b.id === bid) return { block: b, parent: null, idx: i };
-      if (b.type === "row" && Array.isArray(b.cols)) {
-        for (let ci = 0; ci < b.cols.length; ci++) {
-          if (b.cols[ci].id === bid) return { block: b.cols[ci], parent: b, colIdx: ci, rowIdx: i };
+    if (!bid || !doc) return null;
+    function searchList(list, parent, parentType, topIdx) {
+      for (let i = 0; i < (list || []).length; i++) {
+        const b = list[i];
+        if (!b) continue;
+        const tIdx = parentType === "root" ? i : topIdx;
+        if (b.id === bid) {
+          return {
+            block: b,
+            parent,
+            parentType,
+            list,
+            idx: i,
+            colIdx: parentType === "row" ? i : -1,
+            rowIdx: tIdx,
+          };
+        }
+        if (b.type === "row" && Array.isArray(b.cols)) {
+          const hit = searchList(b.cols, b, "row", tIdx);
+          if (hit) return hit;
+        } else if (b.type === "colstack" && Array.isArray(b.items)) {
+          const hit = searchList(b.items, b, "colstack", tIdx);
+          if (hit) return hit;
         }
       }
+      return null;
     }
-    return null;
+    return searchList(doc.blocks || [], null, "root", -1);
+  }
+
+  function isDescendantOf(container, targetId) {
+    if (!container || !targetId) return false;
+    if (container.id === targetId) return true;
+    if (container.type === "row" && Array.isArray(container.cols)) {
+      return container.cols.some((c) => isDescendantOf(c, targetId));
+    }
+    if (container.type === "colstack" && Array.isArray(container.items)) {
+      return container.items.some((it) => isDescendantOf(it, targetId));
+    }
+    return false;
+  }
+
+  function healNode(node) {
+    if (!node) return null;
+    if (node.type === "row") {
+      const nextCols = [];
+      const nextWidths = [];
+      const oldW = Array.isArray(node.widths) ? node.widths : [];
+      (node.cols || []).forEach((c, idx) => {
+        const hc = healNode(c);
+        if (!hc) return;
+        nextCols.push(hc);
+        nextWidths.push(oldW[idx] || 4);
+      });
+      if (!nextCols.length) return null;
+      if (nextCols.length === 1) return nextCols[0];
+      node.cols = nextCols;
+      node.widths = normalizeRowWidths(nextWidths.length === nextCols.length ? nextWidths : null, nextCols.length, node.ratio);
+      node.ratio = nextCols.length === 2 ? Math.round((node.widths[0] / (node.widths[0] + node.widths[1])) * 100) / 100 : 0.5;
+      return node;
+    }
+    if (node.type === "colstack") {
+      const nextItems = [];
+      const nextHeights = [];
+      const oldH = Array.isArray(node.heights) ? node.heights : [];
+      (node.items || []).forEach((it, idx) => {
+        const hi = healNode(it);
+        if (!hi) return;
+        if (hi.type === "colstack" && Array.isArray(hi.items)) {
+          hi.items.forEach((sub, sIdx) => {
+            nextItems.push(sub);
+            nextHeights.push((hi.heights && hi.heights[sIdx]) || 4);
+          });
+        } else {
+          nextItems.push(hi);
+          nextHeights.push(oldH[idx] || 4);
+        }
+      });
+      if (!nextItems.length) return null;
+      if (nextItems.length === 1) return nextItems[0];
+      node.items = nextItems;
+      node.heights = normalizeStackHeights(nextHeights.length === nextItems.length ? nextHeights : null, nextItems.length);
+      return node;
+    }
+    return node;
+  }
+
+  function healTree(doc) {
+    const out = [];
+    for (const b of doc.blocks || []) {
+      const hb = healNode(b);
+      if (!hb) continue;
+      if (hb.type === "colstack" && Array.isArray(hb.items)) {
+        out.push(...hb.items);
+      } else {
+        out.push(hb);
+      }
+    }
+    if (!out.length) out.push(makeBlockByType("text"));
+    doc.blocks = out;
+  }
+
+  function nodeHorizontalCols(node) {
+    if (!node) return 1;
+    if (node.type === "row" && Array.isArray(node.cols)) {
+      return node.cols.reduce((sum, c) => sum + nodeHorizontalCols(c), 0);
+    }
+    if (node.type === "colstack" && Array.isArray(node.items)) {
+      return node.items.reduce((mx, it) => Math.max(mx, nodeHorizontalCols(it)), 1);
+    }
+    return 1;
+  }
+
+  function maxHorizontalCols(blocks) {
+    let mx = 1;
+    for (const b of blocks || []) mx = Math.max(mx, nodeHorizontalCols(b));
+    return mx;
   }
 
   function isBlockEmpty(b) {
     if (!b) return true;
     if (b.type === "row") return (b.cols || []).every(isBlockEmpty);
+    if (b.type === "colstack") return (b.items || []).every(isBlockEmpty);
     if (b.type === "text" || b.type === "heading" || b.type === "callout") return !htmlToPlainText(b.html);
     if (b.type === "list") return !(b.items || []).some((it) => !!htmlToPlainText(it));
     if (b.type === "math") return !(b.tex || "").trim();
@@ -576,6 +735,7 @@
       author: T("Du", "You"),
       tags: [],
       template: "editorial",
+      boardMode: "sheet", // "sheet" (Bogen 860px) | "board" (Reißbrett expandable in all 4 directions!)
       replyTo: null, // { baseId, cid, author, title, passage }
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -589,13 +749,18 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       const arr = raw ? JSON.parse(raw) : [];
       if (Array.isArray(arr) && arr.length) {
-        return arr.map((d) => ({
-          ...createBlankSheet(),
-          ...d,
-          kind: "sheet",
-          tags: Array.isArray(d.tags) ? d.tags : [],
-          blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map(normalizeBlock) : [makeBlockByType("text")],
-        }));
+        return arr.map((d) => {
+          const doc = {
+            ...createBlankSheet(),
+            ...d,
+            kind: "sheet",
+            boardMode: d.boardMode === "board" ? "board" : "sheet",
+            tags: Array.isArray(d.tags) ? d.tags : [],
+            blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map((b) => normalizeBlock(b, 0)) : [makeBlockByType("text")],
+          };
+          healTree(doc);
+          return doc;
+        });
       }
     } catch {}
     return [createBlankSheet("")];
@@ -911,6 +1076,22 @@
     return "";
   }
 
+  function renderNodeExportHtml(node, eqState, qState, forReader = false) {
+    if (!node) return "";
+    if (node.type === "row" && Array.isArray(node.cols) && node.cols.length >= 2) {
+      const widths = normalizeRowWidths(node.widths, node.cols.length, node.ratio);
+      const renderedCols = node.cols.map((col) => renderNodeExportHtml(col, eqState, qState, forReader));
+      if (!renderedCols.some(Boolean)) return "";
+      return `<div class="sh-row-view" style="grid-template-columns:${buildViewRowTemplate(widths)};">${renderedCols.map((c) => `<div class="sh-col-view">${c}</div>`).join("")}</div>`;
+    }
+    if (node.type === "colstack" && Array.isArray(node.items) && node.items.length >= 2) {
+      const renderedItems = node.items.map((it) => renderNodeExportHtml(it, eqState, qState, forReader)).filter(Boolean);
+      if (!renderedItems.length) return "";
+      return `<div class="sh-colstack-view">${renderedItems.map((c) => `<div class="sh-stack-slot">${c}</div>`).join("")}</div>`;
+    }
+    return renderLeafExportHtml(node, eqState, qState, forReader);
+  }
+
   function renderSheetBodyHtml(doc, forReader = false) {
     const eqState = { n: 0 };
     const qState = { n: 0 };
@@ -919,18 +1100,8 @@
       parts.push(`<p class="sh-rd-sub">${esc(doc.subtitle)}</p>`);
     }
     for (const b of doc.blocks || []) {
-      if (b.type === "row" && Array.isArray(b.cols) && b.cols.length >= 2) {
-        const widths = normalizeRowWidths(b.widths, b.cols.length, b.ratio);
-        const renderedCols = b.cols.map((col) => renderLeafExportHtml(col, eqState, qState, forReader));
-        if (renderedCols.some(Boolean)) {
-          parts.push(
-            `<div class="sh-row-view" style="grid-template-columns:${buildViewRowTemplate(widths)};">${renderedCols.map((c) => `<div class="sh-col-view">${c}</div>`).join("")}</div>`
-          );
-        }
-      } else {
-        const html = renderLeafExportHtml(b, eqState, qState, forReader);
-        if (html) parts.push(html);
-      }
+      const html = renderNodeExportHtml(b, eqState, qState, forReader);
+      if (html) parts.push(html);
     }
     return parts.join("\n");
   }
@@ -1013,6 +1184,8 @@
       : "";
 
     const titleTxt = (doc.title || T("Ohne Titel", "Untitled")).trim();
+    const boardCols = maxHorizontalCols(doc.blocks);
+    const mainMaxW = doc.boardMode === "board" || boardCols >= 3 ? `${Math.max(960, boardCols * 340)}px` : "760px";
     return `<!doctype html>
 <html lang="${window.FEED_I18N ? window.FEED_I18N.getLang() : "de"}">
 <head>
@@ -1025,7 +1198,7 @@
   :root { --bg:${bg}; --surface:${surface}; --text:${text}; --muted:${muted}; --border:${border}; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 400 16px/1.68 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: auto; }
-  main { max-width: 760px; margin: 0 auto; padding: 56px 24px 88px; background: var(--surface); }
+  main { max-width: ${mainMaxW}; margin: 0 auto; padding: 56px 24px 88px; background: var(--surface); }
   header { border-bottom: 1px solid var(--border); padding-bottom: 22px; margin-bottom: 32px; }
   h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.15; letter-spacing: -0.025em; }
   .sub { margin: 0 0 12px; color: var(--muted); font-size: 16px; }
@@ -1040,8 +1213,12 @@
   hr { border: 0; border-top: 1px solid var(--border); margin: 28px 0; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; padding: 1px 4px; border: 1px solid var(--border); }
   .sh-row-view { display: grid; gap: 20px; align-items: start; margin: 20px 0; }
+  .sh-col-view { min-width: 0; }
   .sh-col-view > :first-child { margin-top: 0; }
   .sh-col-view > :last-child { margin-bottom: 0; }
+  .sh-colstack-view { display: flex; flex-direction: column; gap: 16px; }
+  .sh-stack-slot > :first-child { margin-top: 0; }
+  .sh-stack-slot > :last-child { margin-bottom: 0; }
   .callout { margin: 20px 0; padding: 14px 16px; border: 1px solid var(--border); border-left: 2px solid var(--text); }
   .cite-block { margin: 20px 0; padding: 14px 16px; border: 1px solid var(--border); border-left: 2px solid var(--text); }
   .cite-block.is-img-only { padding: 0; border-left: 1px solid var(--border); }
@@ -1105,94 +1282,197 @@
   function insertBlockAfter(doc, afterBlockId, newBlock) {
     doc.blocks = Array.isArray(doc.blocks) ? doc.blocks : [];
     const loc = afterBlockId ? findBlockLoc(doc, afterBlockId) : null;
-    if (loc && !loc.parent) doc.blocks.splice(loc.idx + 1, 0, newBlock);
-    else if (loc && loc.parent) doc.blocks.splice(loc.rowIdx + 1, 0, newBlock);
-    else doc.blocks.push(newBlock);
+    if (loc && loc.parentType === "root") {
+      doc.blocks.splice(loc.idx + 1, 0, newBlock);
+    } else if (loc && loc.parentType === "colstack") {
+      loc.list.splice(loc.idx + 1, 0, newBlock);
+      loc.parent.heights = defaultStackHeights(loc.list.length);
+    } else if (loc && loc.parentType === "row") {
+      // Split below inside the same column so editing stays right where the cursor is!
+      const stack = { id: uid("stk"), type: "colstack", heights: [6, 6], items: [loc.block, newBlock] };
+      loc.list[loc.idx] = stack;
+    } else {
+      doc.blocks.push(newBlock);
+    }
+    healTree(doc);
     sheetState.activeBlockId = newBlock.id;
     touchDoc(doc);
   }
 
   function splitBlockIntoRow(doc, bid) {
-    const idx = (doc.blocks || []).findIndex((b) => b.id === bid);
-    if (idx < 0) return null;
-    const orig = doc.blocks[idx];
-    if (orig.type === "row" || orig.type === "divider") return null;
-    const right = makeBlockByType("text");
-    const row = { id: uid("row"), type: "row", ratio: 0.5, widths: [6, 6], cols: [orig, right] };
-    doc.blocks[idx] = row;
-    sheetState.activeBlockId = right.id;
+    return splitPaneVertical(doc, bid);
+  }
+
+  function splitPaneVertical(doc, bid, incomingBlk = null, side = "right") {
+    const loc = findBlockLoc(doc, bid);
+    if (!loc || loc.block.type === "divider") return null;
+    const orig = loc.block;
+    const nb = incomingBlk || makeBlockByType("text");
+    if (loc.parentType === "row" && loc.parent && loc.parent.cols.length < 12) {
+      const insertAt = side === "left" ? loc.idx : loc.idx + 1;
+      loc.parent.cols.splice(insertAt, 0, nb);
+      const n = loc.parent.cols.length;
+      if (n <= 4) {
+        loc.parent.widths = defaultRowWidths(n);
+      } else {
+        const w = Array.isArray(loc.parent.widths) ? loc.parent.widths.slice() : defaultRowWidths(n - 1);
+        w.splice(insertAt, 0, 4);
+        loc.parent.widths = normalizeRowWidths(w, n, null);
+      }
+      loc.parent.ratio = n === 2 ? Math.round((loc.parent.widths[0] / (loc.parent.widths[0] + loc.parent.widths[1])) * 100) / 100 : 0.5;
+    } else {
+      const cols = side === "left" ? [nb, orig] : [orig, nb];
+      const row = { id: uid("row"), type: "row", ratio: 0.5, widths: [6, 6], cols };
+      loc.list[loc.idx] = row;
+    }
+    healTree(doc);
+    if (maxHorizontalCols(doc.blocks) >= 3) doc.boardMode = "board";
+    sheetState.activeBlockId = nb.id;
     touchDoc(doc);
-    return right.id;
+    return nb.id;
+  }
+
+  function splitPaneHorizontal(doc, bid, incomingBlk = null, side = "bottom") {
+    const loc = findBlockLoc(doc, bid);
+    if (!loc) return null;
+    const orig = loc.block;
+    const nb = incomingBlk || makeBlockByType("text");
+    if (loc.parentType === "colstack" && loc.parent) {
+      const insertAt = side === "top" ? loc.idx : loc.idx + 1;
+      loc.parent.items.splice(insertAt, 0, nb);
+      loc.parent.heights = defaultStackHeights(loc.parent.items.length);
+    } else if (loc.parentType === "row") {
+      const items = side === "top" ? [nb, orig] : [orig, nb];
+      const stack = { id: uid("stk"), type: "colstack", heights: [6, 6], items };
+      loc.list[loc.idx] = stack;
+    } else {
+      const insertAt = side === "top" ? loc.idx : loc.idx + 1;
+      loc.list.splice(insertAt, 0, nb);
+    }
+    healTree(doc);
+    sheetState.activeBlockId = nb.id;
+    touchDoc(doc);
+    return nb.id;
+  }
+
+  function expandBoardEdge(doc, dir, incomingBlk = null) {
+    const nb = incomingBlk || makeBlockByType("text");
+    doc.blocks = Array.isArray(doc.blocks) ? doc.blocks : [];
+    if (dir === "top") {
+      doc.blocks.unshift(nb);
+    } else if (dir === "bottom") {
+      doc.blocks.push(nb);
+    } else if (dir === "left" || dir === "right") {
+      doc.boardMode = "board";
+      if (doc.blocks.length === 1 && doc.blocks[0].type === "row" && doc.blocks[0].cols.length < 12) {
+        const rootRow = doc.blocks[0];
+        const prevLen = rootRow.cols.length;
+        const prevW = normalizeRowWidths(rootRow.widths, prevLen, rootRow.ratio);
+        if (dir === "left") {
+          rootRow.cols.unshift(nb);
+          rootRow.widths = prevLen < 3 ? defaultRowWidths(prevLen + 1) : normalizeRowWidths([4, ...prevW], prevLen + 1, null);
+        } else {
+          rootRow.cols.push(nb);
+          rootRow.widths = prevLen < 3 ? defaultRowWidths(prevLen + 1) : normalizeRowWidths([...prevW, 4], prevLen + 1, null);
+        }
+        rootRow.ratio = rootRow.cols.length === 2 ? Math.round((rootRow.widths[0] / (rootRow.widths[0] + rootRow.widths[1])) * 100) / 100 : 0.5;
+      } else {
+        const existing =
+          doc.blocks.length === 1
+            ? doc.blocks[0]
+            : { id: uid("stk"), type: "colstack", heights: defaultStackHeights(doc.blocks.length), items: doc.blocks.slice() };
+        const cols = dir === "left" ? [nb, existing] : [existing, nb];
+        doc.blocks = [{ id: uid("row"), type: "row", ratio: 0.5, widths: [6, 6], cols }];
+      }
+    }
+    healTree(doc);
+    sheetState.activeBlockId = nb.type === "row" ? nb.cols[0].id : nb.id;
+    touchDoc(doc);
+    return nb.id;
   }
 
   function addColumnToRow(doc, rowId) {
-    const row = (doc.blocks || []).find((b) => b.id === rowId);
-    if (!row || row.type !== "row" || !Array.isArray(row.cols) || row.cols.length >= 4) return null;
+    const loc = findBlockLoc(doc, rowId);
+    const row = loc?.block;
+    if (!row || row.type !== "row" || !Array.isArray(row.cols) || row.cols.length >= 12) return null;
     const nb = makeBlockByType("text");
+    const prevLen = row.cols.length;
+    const prevW = normalizeRowWidths(row.widths, prevLen, row.ratio);
     row.cols.push(nb);
-    row.widths = defaultRowWidths(row.cols.length);
-    row.ratio = row.cols.length === 2 ? row.widths[0] / 12 : 0.5;
+    row.widths = row.cols.length <= 4 ? defaultRowWidths(row.cols.length) : normalizeRowWidths([...prevW, 4], row.cols.length, null);
+    row.ratio = row.cols.length === 2 ? Math.round((row.widths[0] / (row.widths[0] + row.widths[1])) * 100) / 100 : 0.5;
+    if (maxHorizontalCols(doc.blocks) >= 4) doc.boardMode = "board";
+    healTree(doc);
     sheetState.activeBlockId = nb.id;
     touchDoc(doc);
     return nb.id;
   }
 
   function removeColumnFromRow(doc, rowId, colIdx) {
-    const idx = (doc.blocks || []).findIndex((b) => b.id === rowId);
-    if (idx < 0) return;
-    const row = doc.blocks[idx];
+    const loc = findBlockLoc(doc, rowId);
+    const row = loc?.block;
     if (!row || row.type !== "row" || !Array.isArray(row.cols)) return;
     if (colIdx < 0 || colIdx >= row.cols.length) return;
     row.cols.splice(colIdx, 1);
-    if (row.cols.length <= 1) {
-      const survivor = row.cols[0] || makeBlockByType("text");
-      doc.blocks.splice(idx, 1, survivor);
-      sheetState.activeBlockId = survivor.id;
-    } else {
-      row.widths = defaultRowWidths(row.cols.length);
-      row.ratio = row.cols.length === 2 ? row.widths[0] / 12 : 0.5;
-      sheetState.activeBlockId = row.cols[Math.min(colIdx, row.cols.length - 1)].id;
+    if (Array.isArray(row.widths) && row.widths.length > colIdx) row.widths.splice(colIdx, 1);
+    if (row.cols.length >= 2) {
+      row.widths = row.cols.length <= 4 ? defaultRowWidths(row.cols.length) : normalizeRowWidths(row.widths, row.cols.length, null);
+      row.ratio = row.cols.length === 2 ? Math.round((row.widths[0] / (row.widths[0] + row.widths[1])) * 100) / 100 : 0.5;
     }
+    healTree(doc);
     touchDoc(doc);
   }
 
   function detachBlockById(doc, bid) {
-    const arr = doc.blocks || [];
-    for (let i = 0; i < arr.length; i++) {
-      const b = arr[i];
-      if (b.id === bid) {
-        arr.splice(i, 1);
-        return b;
-      }
-      if (b.type === "row" && Array.isArray(b.cols)) {
-        const ci = b.cols.findIndex((c) => c.id === bid);
-        if (ci >= 0) {
-          const [detached] = b.cols.splice(ci, 1);
-          if (b.cols.length <= 1) {
-            const survivor = b.cols[0];
-            if (survivor) arr.splice(i, 1, survivor);
-            else arr.splice(i, 1);
-          } else {
-            b.widths = defaultRowWidths(b.cols.length);
-            b.ratio = b.cols.length === 2 ? b.widths[0] / 12 : 0.5;
-          }
-          return detached;
-        }
-      }
+    const loc = findBlockLoc(doc, bid);
+    if (!loc) return null;
+    const [detached] = loc.list.splice(loc.idx, 1);
+    if (loc.parentType === "row" && loc.parent) {
+      if (Array.isArray(loc.parent.widths) && loc.parent.widths.length > loc.idx) loc.parent.widths.splice(loc.idx, 1);
+      if (loc.parent.cols.length >= 2 && loc.parent.cols.length <= 4) loc.parent.widths = defaultRowWidths(loc.parent.cols.length);
+    } else if (loc.parentType === "colstack" && loc.parent) {
+      if (Array.isArray(loc.parent.heights) && loc.parent.heights.length > loc.idx) loc.parent.heights.splice(loc.idx, 1);
+      if (loc.parent.items.length >= 2 && loc.parent.items.length <= 4) loc.parent.heights = defaultStackHeights(loc.parent.items.length);
     }
-    return null;
+    healTree(doc);
+    return detached;
+  }
+
+  function deleteNodeById(doc, bid) {
+    const detached = detachBlockById(doc, bid);
+    if (!detached) return false;
+    if (sheetState.activeMathBlockId === bid) sheetState.activeMathBlockId = null;
+    touchDoc(doc);
+    return true;
+  }
+
+  function swapPaneWithSibling(doc, bid) {
+    const loc = findBlockLoc(doc, bid);
+    if (!loc || !loc.list || loc.list.length < 2) return false;
+    const nextIdx = (loc.idx + 1) % loc.list.length;
+    const tmp = loc.list[loc.idx];
+    loc.list[loc.idx] = loc.list[nextIdx];
+    loc.list[nextIdx] = tmp;
+    if (loc.parentType === "row" && Array.isArray(loc.parent.widths) && loc.parent.widths.length === loc.list.length) {
+      const tw = loc.parent.widths[loc.idx];
+      loc.parent.widths[loc.idx] = loc.parent.widths[nextIdx];
+      loc.parent.widths[nextIdx] = tw;
+      loc.parent.ratio = loc.list.length === 2 ? Math.round((loc.parent.widths[0] / (loc.parent.widths[0] + loc.parent.widths[1])) * 100) / 100 : 0.5;
+    } else if (loc.parentType === "colstack" && Array.isArray(loc.parent.heights) && loc.parent.heights.length === loc.list.length) {
+      const th = loc.parent.heights[loc.idx];
+      loc.parent.heights[loc.idx] = loc.parent.heights[nextIdx];
+      loc.parent.heights[nextIdx] = th;
+    }
+    touchDoc(doc);
+    return true;
   }
 
   function placeBlockAtTarget(doc, incomingBlk, targetBlockId, zone = "bottom", { moveSourceId = null } = {}) {
     if (!incomingBlk) return false;
     if (moveSourceId && moveSourceId === targetBlockId) return false;
-    // Prevent moving a whole row into one of its own child columns
     if (moveSourceId && targetBlockId) {
       const srcLoc = findBlockLoc(doc, moveSourceId);
-      const dstLoc = findBlockLoc(doc, targetBlockId);
-      if (srcLoc && !srcLoc.parent && srcLoc.block.type === "row" && dstLoc && dstLoc.parent && dstLoc.parent.id === moveSourceId) {
-        return false;
-      }
+      if (srcLoc && isDescendantOf(srcLoc.block, targetBlockId)) return false;
     }
 
     let blk = incomingBlk;
@@ -1208,57 +1488,74 @@
       const onlyEmpty = doc.blocks.length === 1 && isBlockEmpty(doc.blocks[0]);
       if (onlyEmpty) doc.blocks[0] = blk;
       else doc.blocks.push(blk);
+      healTree(doc);
       sheetState.activeBlockId = blk.type === "row" ? blk.cols[0].id : blk.id;
       touchDoc(doc);
       return true;
     }
 
-    const canTileSide = (zone === "left" || zone === "right") && blk.type !== "row" && blk.type !== "divider";
-    if (canTileSide) {
-      if (!loc.parent && loc.block.type !== "row" && loc.block.type !== "divider") {
-        // Split single block into a crisp 2-column 12-grid row!
-        const cols = zone === "left" ? [blk, loc.block] : [loc.block, blk];
-        doc.blocks[loc.idx] = { id: uid("row"), type: "row", ratio: 0.5, widths: [6, 6], cols };
-        sheetState.activeBlockId = blk.id;
-        touchDoc(doc);
-        return true;
-      }
-      if (loc.parent && Array.isArray(loc.parent.cols) && loc.parent.cols.length < 4) {
-        // Tile straight into existing row as a 3rd or 4th column!
-        const insertAt = zone === "left" ? loc.colIdx : loc.colIdx + 1;
+    // 4-edge BSP tiling on ANY leaf or container at ANY nesting depth!
+    if ((zone === "left" || zone === "right") && blk.type !== "divider" && loc.block.type !== "divider") {
+      if (loc.parentType === "row" && loc.parent && loc.parent.cols.length < 12 && blk.type !== "row") {
+        const insertAt = zone === "left" ? loc.idx : loc.idx + 1;
         loc.parent.cols.splice(insertAt, 0, blk);
-        loc.parent.widths = defaultRowWidths(loc.parent.cols.length);
-        loc.parent.ratio = loc.parent.cols.length === 2 ? loc.parent.widths[0] / 12 : 0.5;
-        sheetState.activeBlockId = blk.id;
-        touchDoc(doc);
-        return true;
+        const n = loc.parent.cols.length;
+        loc.parent.widths = n <= 4 ? defaultRowWidths(n) : normalizeRowWidths([...(loc.parent.widths || []), 4], n, null);
+        loc.parent.ratio = n === 2 ? Math.round((loc.parent.widths[0] / (loc.parent.widths[0] + loc.parent.widths[1])) * 100) / 100 : 0.5;
+      } else {
+        const cols = zone === "left" ? [blk, loc.block] : [loc.block, blk];
+        loc.list[loc.idx] = { id: uid("row"), type: "row", ratio: 0.5, widths: [6, 6], cols };
       }
+      healTree(doc);
+      if (maxHorizontalCols(doc.blocks) >= 4) doc.boardMode = "board";
+      sheetState.activeBlockId = blk.type === "row" ? blk.cols[0].id : blk.id;
+      touchDoc(doc);
+      return true;
     }
 
-    // Top / bottom (or fallback when row already has 4 columns): insert as top-level block!
-    const targetRowIdx = loc.parent ? loc.rowIdx : loc.idx;
-    const insertIdx = zone === "top" || zone === "left" ? targetRowIdx : targetRowIdx + 1;
-    doc.blocks.splice(insertIdx, 0, blk);
+    // Top / Bottom drop: inside a row column -> splits THAT column into a colstack! Inside colstack or root -> inserts above/below!
+    if (loc.parentType === "row" && loc.block.type !== "row") {
+      const items = zone === "top" ? [blk, loc.block] : [loc.block, blk];
+      loc.list[loc.idx] = { id: uid("stk"), type: "colstack", heights: [6, 6], items };
+    } else if (loc.parentType === "colstack" && loc.parent) {
+      const insertAt = zone === "top" ? loc.idx : loc.idx + 1;
+      loc.parent.items.splice(insertAt, 0, blk);
+      loc.parent.heights = defaultStackHeights(loc.parent.items.length);
+    } else {
+      const targetRowIdx = loc.parentType === "root" ? loc.idx : loc.rowIdx;
+      const insertIdx = zone === "top" || zone === "left" ? targetRowIdx : targetRowIdx + 1;
+      doc.blocks.splice(insertIdx, 0, blk);
+    }
+    healTree(doc);
     sheetState.activeBlockId = blk.type === "row" ? blk.cols[0].id : blk.id;
     touchDoc(doc);
     return true;
   }
 
   function unsplitRow(doc, rowId) {
-    const idx = (doc.blocks || []).findIndex((b) => b.id === rowId);
-    if (idx < 0) return;
-    const row = doc.blocks[idx];
-    if (row.type !== "row" || !Array.isArray(row.cols)) return;
-    const kept = row.cols.filter((c) => !isBlockEmpty(c));
-    const replacement = kept.length ? kept : [row.cols[0] || makeBlockByType("text")];
-    doc.blocks.splice(idx, 1, ...replacement);
+    const loc = findBlockLoc(doc, rowId);
+    const row = loc?.block;
+    if (!loc || !row || row.type !== "row" || !Array.isArray(row.cols)) return;
+    const leaves = [];
+    walkLeafBlocks([row], (leaf) => leaves.push(leaf));
+    const kept = leaves.filter((c) => !isBlockEmpty(c));
+    const replacement = kept.length ? kept : [leaves[0] || makeBlockByType("text")];
+    if (loc.parentType === "root") {
+      loc.list.splice(loc.idx, 1, ...replacement);
+    } else if (loc.parentType === "colstack") {
+      loc.list.splice(loc.idx, 1, ...replacement);
+      loc.parent.heights = defaultStackHeights(loc.list.length);
+    } else {
+      loc.list[loc.idx] = replacement.length === 1 ? replacement[0] : { id: uid("stk"), type: "colstack", heights: defaultStackHeights(replacement.length), items: replacement };
+    }
+    healTree(doc);
     sheetState.activeBlockId = replacement[0].id;
     touchDoc(doc);
   }
 
   function convertBlockKind(doc, blockId, targetKind) {
     const loc = findBlockLoc(doc, blockId);
-    if (!loc) return;
+    if (!loc || loc.block.type === "row" || loc.block.type === "colstack") return;
     const cur = loc.block;
     const carryHtml =
       cur.type === "list"
@@ -1282,8 +1579,7 @@
     } else {
       nextBlk = { id: cur.id, type: "text", html: carryHtml };
     }
-    if (loc.parent) loc.parent.cols[loc.colIdx] = nextBlk;
-    else doc.blocks[loc.idx] = nextBlk;
+    loc.list[loc.idx] = nextBlk;
     touchDoc(doc);
   }
 
@@ -1350,10 +1646,10 @@
     if (!card) return;
     const doc = activeDoc();
     const blk = makeQuoteBlockFromCard(card, preset);
-    // If cursor is currently inside an EMPTY column of a tiled row, drop the cited card straight into that column!
+    // If cursor is currently inside an EMPTY nested pane, drop the cited card straight into that pane!
     const activeLoc = sheetState.activeBlockId ? findBlockLoc(doc, sheetState.activeBlockId) : null;
-    if (activeLoc && activeLoc.parent && isBlockEmpty(activeLoc.block)) {
-      activeLoc.parent.cols[activeLoc.colIdx] = blk;
+    if (activeLoc && activeLoc.parentType !== "root" && isBlockEmpty(activeLoc.block)) {
+      activeLoc.list[activeLoc.idx] = blk;
       sheetState.activeBlockId = blk.id;
       touchDoc(doc);
     } else {
@@ -1445,13 +1741,25 @@
       return { id: uid("blk"), type: "text", html: legacyMarkdownToCleanHtml(p.text || "") };
     };
     if (card.layout && card.layout.root) {
-      const root = card.layout.root;
-      if (root.type === "split" && root.dir === "h" && root.a?.type === "leaf" && root.b?.type === "leaf") {
-        blocks.push({ id: uid("row"), type: "row", ratio: root.ratio || 0.5, cols: [paneToBlock(root.a), paneToBlock(root.b)] });
-      } else {
-        const collect = (n) => (n?.type === "leaf" ? [n] : n ? [...collect(n.a), ...collect(n.b)] : []);
-        for (const lf of collect(root)) blocks.push(paneToBlock(lf));
-      }
+      const bspToSheetNode = (n) => {
+        if (!n) return makeBlockByType("text");
+        if (n.type === "leaf") return paneToBlock(n);
+        if (n.type === "split") {
+          const r = Math.max(0.18, Math.min(0.82, Number(n.ratio || 0.5)));
+          const wA = Math.max(2, Math.min(10, Math.round(r * 12)));
+          const wB = 12 - wA;
+          const childA = bspToSheetNode(n.a);
+          const childB = bspToSheetNode(n.b);
+          if (n.dir === "h") {
+            return { id: uid("row"), type: "row", ratio: wA / 12, widths: [wA, wB], cols: [childA, childB] };
+          }
+          return { id: uid("stk"), type: "colstack", heights: [wA, wB], items: [childA, childB] };
+        }
+        return makeBlockByType("text");
+      };
+      const converted = bspToSheetNode(card.layout.root);
+      if (converted.type === "colstack" && Array.isArray(converted.items)) blocks.push(...converted.items);
+      else blocks.push(converted);
     } else if (Array.isArray(card.blocks) && card.blocks.length) {
       for (const b of card.blocks) {
         if (b.type === "image" && b.imageUrl) blocks.push({ id: uid("blk"), type: "image", url: b.imageUrl, caption: b.caption || "" });
@@ -1997,89 +2305,142 @@
     return "";
   }
 
+  function renderPaneMicroBar(blk, parentId, idxInParent, parentType) {
+    const curK = blk.type === "heading" ? `h${blk.level || 2}` : blk.type === "list" ? (blk.ordered ? "ol" : "ul") : blk.type;
+    const isTextLike = ["text", "heading", "list", "callout", "math", "image"].includes(blk.type);
+    const kindBtns = isTextLike
+      ? `<button type="button" class="sh-blk-btn ${curK === "text" ? "active" : ""}" data-sh-convert="text" data-sh-bid="${esc(blk.id)}" title="${T("Text", "Text")}">¶</button>
+         <button type="button" class="sh-blk-btn ${curK === "h2" ? "active" : ""}" data-sh-convert="h2" data-sh-bid="${esc(blk.id)}">H</button>
+         <button type="button" class="sh-blk-btn ${curK === "ul" ? "active" : ""}" data-sh-convert="ul" data-sh-bid="${esc(blk.id)}">•</button>
+         <button type="button" class="sh-blk-btn ${curK === "callout" ? "active" : ""}" data-sh-convert="callout" data-sh-bid="${esc(blk.id)}">▭</button>
+         <button type="button" class="sh-blk-btn ${curK === "math" ? "active" : ""}" data-sh-convert="math" data-sh-bid="${esc(blk.id)}">∑</button>
+         <button type="button" class="sh-blk-btn ${curK === "image" ? "active" : ""}" data-sh-convert="image" data-sh-bid="${esc(blk.id)}">▣</button>`
+      : `<span class="sh-blk-kind mono">${blk.type === "quote" ? "“" : "—"}</span>`;
+    const rmAttr =
+      parentType === "row"
+        ? `data-sh-row-rm-col="${esc(parentId)}::${idxInParent}"`
+        : `data-sh-del-blk="${esc(blk.id)}"`;
+    return `<div class="sh-col-mini">
+         <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(blk.id)}" title="${T("Kachel ziehen (links/rechts/oben/unten einrasten)", "Drag pane (snap left/right/above/below)")}">⋮⋮</span>
+         ${kindBtns}
+         <span class="sh-mini-sep"></span>
+         ${blk.type !== "divider" ? `<button type="button" class="sh-blk-btn" data-sh-split-v="${esc(blk.id)}" title="${T("Vertikal teilen (links | rechts)", "Split side-by-side (left | right)")}">|</button>` : ""}
+         <button type="button" class="sh-blk-btn" data-sh-split-h="${esc(blk.id)}" title="${T("Horizontal teilen (oben / unten)", "Split top / bottom")}">—</button>
+         <button type="button" class="sh-blk-btn" data-sh-swap-pane="${esc(blk.id)}" title="${T("Mit Nachbar-Kachel tauschen", "Swap with sibling pane")}">⇄</button>
+         <button type="button" class="sh-blk-btn is-del" style="margin-left:auto;" ${rmAttr} title="${T("Kachel schließen", "Close pane")}">×</button>
+       </div>`;
+  }
+
+  function renderNestedNodeHtml(node, parentId, idxInParent, parentType, doc, cites, eqCounter, isPreview, depth = 1) {
+    if (!node) return "";
+    // Nested horizontal split (row) inside a colstack or column!
+    if (node.type === "row" && Array.isArray(node.cols) && node.cols.length >= 2) {
+      return renderRowContainerHtml(node, idxInParent, 1, doc, cites, eqCounter, isPreview, depth);
+    }
+    // Nested vertical stack (colstack) inside a row column!
+    if (node.type === "colstack" && Array.isArray(node.items) && node.items.length >= 2) {
+      const heights = normalizeStackHeights(node.heights, node.items.length);
+      const pieces = [];
+      node.items.forEach((item, si) => {
+        if (!isPreview && si > 0) {
+          pieces.push(
+            `<div class="sh-row-splitter" data-sh-hsplitter="${esc(node.id)}::${si - 1}" title="${T("Horizontale Haarlinie ziehen, um Höhe einzurasten", "Drag horizontal hairline to resize pane height")}"><span class="sh-hsplitter-line"></span><span class="sh-splitter-tip mono">${esc(formatPairFraction(heights[si - 1], heights[si], " — "))}</span></div>`
+          );
+        }
+        const isContainer = item.type === "row" || item.type === "colstack";
+        pieces.push(
+          `<div class="sh-stack-pane ${isContainer ? "is-container" : ""}" data-sh-block="${esc(item.id)}" data-sh-stack-parent="${esc(node.id)}" data-sh-stack-idx="${si}">
+             ${isContainer ? renderNestedNodeHtml(item, node.id, si, "colstack", doc, cites, eqCounter, isPreview, depth + 1) : `${!isPreview ? renderPaneMicroBar(item, node.id, si, "colstack") : ""}${renderLeafInnerHtml(item, cites, eqCounter, isPreview)}`}
+           </div>`
+        );
+      });
+      const tpl = isPreview ? "" : `style="grid-template-rows:${buildWriteStackTemplate(heights)};"`;
+      return `<div class="sh-colstack-grid ${isPreview ? "is-view" : "is-write"}" data-sh-colstack-grid="${esc(node.id)}" data-sh-block="${esc(node.id)}" ${tpl}>${pieces.join("")}</div>`;
+    }
+    // Leaf block directly inside a column or stack!
+    return `${!isPreview ? renderPaneMicroBar(node, parentId, idxInParent, parentType) : ""}${renderLeafInnerHtml(node, cites, eqCounter, isPreview)}`;
+  }
+
+  function renderRowContainerHtml(b, idx, total, doc, cites, eqCounter, isPreview, depth = 0) {
+    const widths = normalizeRowWidths(b.widths, b.cols.length, b.ratio);
+    const nCols = b.cols.length;
+    const curKey = widths.join(",");
+    const presets =
+      nCols === 2
+        ? [
+            ["3,9", "1:3"],
+            ["4,8", "1:2"],
+            ["6,6", "1:1"],
+            ["8,4", "2:1"],
+            ["9,3", "3:1"],
+          ]
+        : nCols === 3
+          ? [
+              ["4,4,4", "1:1:1"],
+              ["3,6,3", "1:2:1"],
+              ["6,3,3", "2:1:1"],
+              ["3,3,6", "1:1:2"],
+            ]
+          : nCols === 4
+            ? [["3,3,3,3", "1:1:1:1"]]
+            : [];
+
+    const rowCtrl = !isPreview
+      ? `<div class="sh-blk-ctrl ${depth > 0 ? "is-nested-row-ctrl" : ""}">
+           <div class="sh-blk-styles">
+             <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Zeile verschieben", "Drag row")}">⋮⋮</span>
+             <span class="sh-blk-kind mono" style="padding:0 3px;">${nCols}|</span>
+             ${presets
+               .map(
+                 ([wStr, lbl]) =>
+                   `<button type="button" class="sh-blk-btn ${curKey === wStr ? "active" : ""}" data-sh-row-widths="${esc(b.id)}::${wStr}" title="${lbl}">${lbl}</button>`
+               )
+               .join("")}
+             ${nCols < 12 ? `<button type="button" class="sh-blk-btn" data-sh-row-add-col="${esc(b.id)}" title="${T("Weitere Spalte rechts anbauen", "Add another column to the right")}">+|</button>` : ""}
+             <button type="button" class="sh-blk-btn" data-sh-row-swap="${esc(b.id)}" title="${T("Spalten drehen / tauschen", "Swap / rotate columns")}">⇄</button>
+             <button type="button" class="sh-blk-btn" data-sh-row-unsplit="${esc(b.id)}" title="${T("Wieder einspaltig stapeln", "Unsplit back to stacked blocks")}">${T("Einzeln", "Stack")}</button>
+           </div>
+           <div class="sh-blk-btns">
+             ${
+               depth === 0
+                 ? `<button type="button" class="sh-blk-btn" data-sh-move="-1" data-sh-bid="${esc(b.id)}" ${idx === 0 ? "disabled" : ""} title="${T("Nach oben", "Move up")}">↑</button>
+                    <button type="button" class="sh-blk-btn" data-sh-move="1" data-sh-bid="${esc(b.id)}" ${idx === total - 1 ? "disabled" : ""} title="${T("Nach unten", "Move down")}">↓</button>
+                    <button type="button" class="sh-blk-btn" data-sh-add-after="text" data-sh-bid="${esc(b.id)}" title="${T("Absatz darunter einfügen", "Insert paragraph below")}">+</button>`
+                 : ""
+             }
+             <button type="button" class="sh-blk-btn is-del" data-sh-del-blk="${esc(b.id)}" title="${T("Bereich entfernen", "Delete split")}">×</button>
+           </div>
+         </div>`
+      : "";
+
+    const gridPieces = [];
+    b.cols.forEach((colNode, ci) => {
+      if (!isPreview && ci > 0) {
+        gridPieces.push(
+          `<div class="sh-col-splitter" data-sh-splitter="${esc(b.id)}::${ci - 1}" title="${T("Haarlinie ziehen, um Spaltenbreite einzurasten", "Drag hairline to resize columns")}"><span class="sh-splitter-line"></span><span class="sh-splitter-tip mono">${esc(formatPairFraction(widths[ci - 1], widths[ci]))}</span></div>`
+        );
+      }
+      const isNestedContainer = colNode.type === "row" || colNode.type === "colstack";
+      gridPieces.push(`
+          <div class="sh-col ${isNestedContainer ? "is-container" : ""}" data-sh-block="${esc(colNode.id)}" data-sh-col-parent="${esc(b.id)}" data-sh-col-idx="${ci}">
+            ${renderNestedNodeHtml(colNode, b.id, ci, "row", doc, cites, eqCounter, isPreview, depth + 1)}
+          </div>`);
+    });
+
+    const gridTpl = isPreview ? buildViewRowTemplate(widths) : buildWriteRowTemplate(widths);
+    return `
+      <div class="sh-blk kind-row ${depth > 0 ? "is-nested-row" : ""}" data-sh-block="${esc(b.id)}">
+        ${rowCtrl}
+        <div class="sh-row-grid ${isPreview ? "is-view" : "is-write"}" data-sh-row-grid="${esc(b.id)}" style="grid-template-columns:${gridTpl};">${gridPieces.join("")}</div>
+      </div>`;
+  }
+
   function renderBlockHtml(b, idx, total, doc, cites, eqCounter) {
     const isPreview = sheetState.viewMode === "preview";
 
-    // 12-Column Swiss Tiled Row Block (2 to 4 columns + draggable hairline splitters!)
+    // Recursive BSP Tiled Row (2 to 12 columns, each column can contain leaves, colstacks, or nested rows!)
     if (b.type === "row" && Array.isArray(b.cols) && b.cols.length >= 2) {
-      const widths = normalizeRowWidths(b.widths, b.cols.length, b.ratio);
-      const nCols = b.cols.length;
-      const curKey = widths.join(",");
-      const presets =
-        nCols === 2
-          ? [
-              ["3,9", "1:3"],
-              ["4,8", "1:2"],
-              ["6,6", "1:1"],
-              ["8,4", "2:1"],
-              ["9,3", "3:1"],
-            ]
-          : nCols === 3
-            ? [
-                ["4,4,4", "1:1:1"],
-                ["3,6,3", "1:2:1"],
-                ["6,3,3", "2:1:1"],
-                ["3,3,6", "1:1:2"],
-              ]
-            : [["3,3,3,3", "1:1:1:1"]];
-
-      const rowCtrl = !isPreview
-        ? `<div class="sh-blk-ctrl">
-             <div class="sh-blk-styles">
-               <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Zeile verschieben", "Drag row")}">⋮⋮</span>
-               <span class="sh-blk-kind mono" style="padding:0 3px;">${nCols}|</span>
-               ${presets
-                 .map(
-                   ([wStr, lbl]) =>
-                     `<button type="button" class="sh-blk-btn ${curKey === wStr ? "active" : ""}" data-sh-row-widths="${esc(b.id)}::${wStr}" title="${lbl}">${lbl}</button>`
-                 )
-                 .join("")}
-               ${nCols < 4 ? `<button type="button" class="sh-blk-btn" data-sh-row-add-col="${esc(b.id)}" title="${T("Weitere Spalte daneben hinzufügen (bis 4)", "Add another column (up to 4)")}">+|</button>` : ""}
-               <button type="button" class="sh-blk-btn" data-sh-row-swap="${esc(b.id)}" title="${T("Spalten drehen / tauschen", "Swap / rotate columns")}">⇄</button>
-               <button type="button" class="sh-blk-btn" data-sh-row-unsplit="${esc(b.id)}" title="${T("Wieder einspaltig stapeln", "Unsplit back to stacked blocks")}">${T("Einzeln", "Stack")}</button>
-             </div>
-             <div class="sh-blk-btns">
-               <button type="button" class="sh-blk-btn" data-sh-move="-1" data-sh-bid="${esc(b.id)}" ${idx === 0 ? "disabled" : ""} title="${T("Nach oben", "Move up")}">↑</button>
-               <button type="button" class="sh-blk-btn" data-sh-move="1" data-sh-bid="${esc(b.id)}" ${idx === total - 1 ? "disabled" : ""} title="${T("Nach unten", "Move down")}">↓</button>
-               <button type="button" class="sh-blk-btn" data-sh-add-after="text" data-sh-bid="${esc(b.id)}" title="${T("Absatz darunter einfügen", "Insert paragraph below")}">+</button>
-               <button type="button" class="sh-blk-btn is-del" data-sh-del-blk="${esc(b.id)}" title="${T("Zeile entfernen", "Delete row")}">×</button>
-             </div>
-           </div>`
-        : "";
-
-      const gridPieces = [];
-      b.cols.forEach((colBlk, ci) => {
-        if (!isPreview && ci > 0) {
-          gridPieces.push(
-            `<div class="sh-col-splitter" data-sh-splitter="${esc(b.id)}::${ci - 1}" title="${T("Haarlinie ziehen, um Spaltenbreite einzurasten (12er-Raster)", "Drag hairline to resize columns (12-col grid)")}"><span class="sh-splitter-line"></span><span class="sh-splitter-tip mono">${esc(formatPairFraction(widths[ci - 1], widths[ci]))}</span></div>`
-          );
-        }
-        const curK = colBlk.type === "heading" ? `h${colBlk.level || 2}` : colBlk.type === "list" ? (colBlk.ordered ? "ol" : "ul") : colBlk.type;
-        const colMiniBar = !isPreview
-          ? `<div class="sh-col-mini">
-               <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(colBlk.id)}" title="${T("Kachel ziehen (links/rechts/oben/unten einrasten)", "Drag tile (snap left/right/above/below)")}">⋮⋮</span>
-               <button type="button" class="sh-blk-btn ${curK === "text" ? "active" : ""}" data-sh-convert="text" data-sh-bid="${esc(colBlk.id)}" title="${T("Text", "Text")}">¶</button>
-               <button type="button" class="sh-blk-btn ${curK === "h2" ? "active" : ""}" data-sh-convert="h2" data-sh-bid="${esc(colBlk.id)}">H</button>
-               <button type="button" class="sh-blk-btn ${curK === "ul" ? "active" : ""}" data-sh-convert="ul" data-sh-bid="${esc(colBlk.id)}">•</button>
-               <button type="button" class="sh-blk-btn ${curK === "callout" ? "active" : ""}" data-sh-convert="callout" data-sh-bid="${esc(colBlk.id)}">▭</button>
-               <button type="button" class="sh-blk-btn ${curK === "math" ? "active" : ""}" data-sh-convert="math" data-sh-bid="${esc(colBlk.id)}">∑</button>
-               <button type="button" class="sh-blk-btn ${curK === "image" ? "active" : ""}" data-sh-convert="image" data-sh-bid="${esc(colBlk.id)}">▣</button>
-               <button type="button" class="sh-blk-btn is-del" style="margin-left:auto;" data-sh-row-rm-col="${esc(b.id)}::${ci}" title="${T("Spalte entfernen", "Remove column")}">×</button>
-             </div>`
-          : "";
-        gridPieces.push(`
-            <div class="sh-col" data-sh-block="${esc(colBlk.id)}" data-sh-col-parent="${esc(b.id)}" data-sh-col-idx="${ci}">
-              ${colMiniBar}
-              ${renderLeafInnerHtml(colBlk, cites, eqCounter, isPreview)}
-            </div>`);
-      });
-
-      const gridTpl = isPreview ? buildViewRowTemplate(widths) : buildWriteRowTemplate(widths);
-      return `
-        <div class="sh-blk kind-row" data-sh-block="${esc(b.id)}">
-          ${rowCtrl}
-          <div class="sh-row-grid ${isPreview ? "is-view" : "is-write"}" data-sh-row-grid="${esc(b.id)}" style="grid-template-columns:${gridTpl};">${gridPieces.join("")}</div>
-        </div>`;
+      return renderRowContainerHtml(b, idx, total, doc, cites, eqCounter, isPreview, 0);
     }
 
     const isTextLike = ["text", "heading", "list", "callout"].includes(b.type);
@@ -2088,7 +2449,7 @@
 
     const styleBar = isTextLike
       ? `<div class="sh-blk-styles">
-           <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Block ziehen (links/rechts neben anderen Block kacheln)", "Drag block (tile beside or above/below another block)")}">⋮⋮</span>
+           <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Block ziehen (links/rechts/oben/unten kacheln)", "Drag block (tile beside or above/below another pane)")}">⋮⋮</span>
            <button type="button" class="sh-blk-btn ${curKindKey === "text" ? "active" : ""}" data-sh-convert="text" data-sh-bid="${esc(b.id)}" title="${T("Fließtext", "Paragraph")}">¶</button>
            <button type="button" class="sh-blk-btn ${curKindKey === "h1" ? "active" : ""}" data-sh-convert="h1" data-sh-bid="${esc(b.id)}">H1</button>
            <button type="button" class="sh-blk-btn ${curKindKey === "h2" ? "active" : ""}" data-sh-convert="h2" data-sh-bid="${esc(b.id)}">H2</button>
@@ -2103,7 +2464,8 @@
       ? `<div class="sh-blk-ctrl">
            ${styleBar}
            <div class="sh-blk-btns">
-             ${b.type !== "divider" ? `<button type="button" class="sh-blk-btn" data-sh-split-row="${esc(b.id)}" title="${T("In 2 Spalten teilen (links | rechts)", "Split into 2 columns (left | right)")}">|</button>` : ""}
+             ${b.type !== "divider" ? `<button type="button" class="sh-blk-btn" data-sh-split-row="${esc(b.id)}" data-sh-split-v="${esc(b.id)}" title="${T("Vertikal teilen (links | rechts)", "Split side-by-side (left | right)")}">|</button>` : ""}
+             <button type="button" class="sh-blk-btn" data-sh-split-h="${esc(b.id)}" title="${T("Horizontal teilen (oben / unten)", "Split top / bottom")}">—</button>
              <button type="button" class="sh-blk-btn" data-sh-move="-1" data-sh-bid="${esc(b.id)}" ${idx === 0 ? "disabled" : ""} title="${T("Nach oben", "Move up")}">↑</button>
              <button type="button" class="sh-blk-btn" data-sh-move="1" data-sh-bid="${esc(b.id)}" ${idx === total - 1 ? "disabled" : ""} title="${T("Nach unten", "Move down")}">↓</button>
              <button type="button" class="sh-blk-btn" data-sh-add-after="text" data-sh-bid="${esc(b.id)}" title="${T("Absatz darunter einfügen", "Insert paragraph below")}">+</button>
@@ -2128,6 +2490,9 @@
     const queryRes = queryFeedCards();
     const wc = countWords(doc);
     const isPreview = sheetState.viewMode === "preview";
+    const hCols = maxHorizontalCols(doc.blocks);
+    const isBoard = doc.boardMode === "board";
+    const boardMinPx = Math.max(960, hCols * 340);
 
     const eqCounter = { n: 0 };
     const visibleBlocks = isPreview ? (doc.blocks || []).filter((b) => !isBlockEmpty(b)) : doc.blocks || [];
@@ -2217,6 +2582,10 @@
             <div class="sh-mode-seg" role="tablist">
               <button type="button" class="sh-tb-btn ${!isPreview ? "active" : ""}" data-sh-view="write" role="tab">${T("Schreiben", "Write")}</button>
               <button type="button" class="sh-tb-btn ${isPreview ? "active" : ""}" data-sh-view="preview" role="tab">${T("Satz", "Preview")}</button>
+            </div>
+            <div class="sh-mode-seg" role="group" aria-label="${T("Blatt-Format", "Board layout")}">
+              <button type="button" class="sh-tb-btn ${!isBoard ? "active" : ""}" id="btn-sh-board-sheet" data-sh-board-mode="sheet" title="${T("Klassischer ruhiger Bogen (860px)", "Calm classic sheet width (860px)")}">${T("Bogen", "Sheet")}</button>
+              <button type="button" class="sh-tb-btn ${isBoard ? "active" : ""}" id="btn-sh-board-canvas" data-sh-board-mode="board" title="${T("Reißbrett: wächst in alle 4 Richtungen (horizontal & vertikal kacheln)", "Drafting board: expands in all 4 directions (horizontal & vertical tiling)")}">${T("Reißbrett", "Board")}${hCols >= 3 ? ` · ${hCols}|` : ""}</button>
             </div>
             <span class="sh-tb-stats mono">${wc} ${T("Wörter", "words")} · ${cites.length} ${T("Quellen", "sources")}</span>
           </div>
@@ -2326,8 +2695,8 @@
               })()
             : ""
         }
-        <div class="sh-scroll">
-          <article class="sh-page ${isPreview ? "is-preview" : ""}">
+        <div class="sh-scroll ${isBoard ? "is-board-scroll" : ""}">
+          <article class="sh-page ${isPreview ? "is-preview" : ""} ${isBoard ? "is-board" : ""}" style="${isBoard ? `--sh-board-minw:${boardMinPx}px;` : ""}">
             ${replyBannerHtml}
             <header class="sh-page-head">
               ${
@@ -2339,7 +2708,19 @@
               }
               ${tagsHtml}
             </header>
-            <div class="sh-blocks">${blocksHtml}</div>
+            ${
+              !isPreview
+                ? `<div class="sh-board-frame">
+                     <button type="button" class="sh-board-edge is-top mono" data-sh-board-edge="top" title="${T("Nach oben erweitern (oder Karte hier ablegen)", "Expand upward (or drop card here)")}">+ ↑</button>
+                     <div class="sh-board-mid">
+                       <button type="button" class="sh-board-edge is-left mono" data-sh-board-edge="left" title="${T("Spalte links ans Reißbrett anbauen (oder Karte hier ablegen)", "Expand drafting board left (or drop card here)")}"><span>+</span><span>←</span></button>
+                       <div class="sh-blocks">${blocksHtml}</div>
+                       <button type="button" class="sh-board-edge is-right mono" data-sh-board-edge="right" title="${T("Spalte rechts ans Reißbrett anbauen (oder Karte hier ablegen)", "Expand drafting board right (or drop card here)")}"><span>+</span><span>→</span></button>
+                     </div>
+                     <button type="button" class="sh-board-edge is-bottom mono" data-sh-board-edge="bottom" title="${T("Nach unten erweitern (oder Karte hier ablegen)", "Expand downward (or drop card here)")}">+ ↓</button>
+                   </div>`
+                : `<div class="sh-blocks">${blocksHtml}</div>`
+            }
             ${addBarHtml}
             ${bibHtml}
           </article>
@@ -2387,13 +2768,11 @@
     });
 
     host.addEventListener("focusin", (e) => {
-      const colEl = e.target.closest("[data-sh-col-parent][data-sh-block]");
-      if (colEl) {
-        sheetState.activeBlockId = colEl.dataset.shBlock;
-        return;
-      }
-      const blkEl = e.target.closest("[data-sh-block]");
-      if (blkEl) sheetState.activeBlockId = blkEl.dataset.shBlock;
+      const leafEl =
+        e.target.closest(".sh-stack-pane:not(.is-container)[data-sh-block]") ||
+        e.target.closest(".sh-col:not(.is-container)[data-sh-block]") ||
+        e.target.closest("[data-sh-block]");
+      if (leafEl) sheetState.activeBlockId = leafEl.dataset.shBlock;
     });
 
     host.addEventListener("input", (e) => {
@@ -2617,6 +2996,26 @@
       const viewBtn = e.target.closest("[data-sh-view]");
       if (viewBtn) { sheetState.viewMode = viewBtn.dataset.shView; sheetState.activeMathBlockId = null; renderSheet(); return; }
 
+      const boardModeBtn = e.target.closest("[data-sh-board-mode]");
+      if (boardModeBtn) {
+        doc.boardMode = boardModeBtn.dataset.shBoardMode === "board" ? "board" : "sheet";
+        touchDoc(doc);
+        renderSheet();
+        return;
+      }
+
+      const boardEdgeBtn = e.target.closest("[data-sh-board-edge]");
+      if (boardEdgeBtn) {
+        const dir = boardEdgeBtn.dataset.shBoardEdge;
+        const newId = expandBoardEdge(doc, dir);
+        renderSheet();
+        if (newId) {
+          focusBlockEditable(newId, false);
+          scrollBlockIntoView(newId);
+        }
+        return;
+      }
+
       const scopeBtn = e.target.closest("[data-sh-scope]");
       if (scopeBtn) { sheetState.scope = scopeBtn.dataset.shScope; sheetState.tagFilter = ""; renderSheet(); return; }
 
@@ -2747,6 +3146,7 @@
         sheetState.activeId = nd.id;
         sheetState.activeBlockId = nd.blocks[0].id;
         sheetState.viewMode = "write";
+        sheetState.relayBarOpen = false;
         persistSheets();
         renderSheet();
         document.getElementById("sh-doc-title")?.focus();
@@ -2771,6 +3171,7 @@
         sheetState.activeId = openDocRow.dataset.shOpenDoc;
         sheetState.activeMathBlockId = null;
         sheetState.mobileRailOpen = false;
+        sheetState.relayBarOpen = false;
         persistSheets();
         renderSheet();
         return;
@@ -2788,22 +3189,35 @@
       const rmTag = e.target.closest("[data-sh-rm-tag]");
       if (rmTag) { doc.tags = (doc.tags || []).filter((t) => t !== rmTag.dataset.shRmTag); touchDoc(doc); renderSheet(); return; }
 
-      // 12-Column Swiss Row Tiling controls!
-      const splitBtn = e.target.closest("[data-sh-split-row]");
-      if (splitBtn) {
-        const rightId = splitBlockIntoRow(doc, splitBtn.dataset.shSplitRow);
+      // Recursive BSP Tiling-WM Controls (| side-by-side, — top/bottom, ⇄ swap, auto-healing ×)!
+      const splitVBtn = e.target.closest("[data-sh-split-v], [data-sh-split-row]");
+      if (splitVBtn) {
+        const bid = splitVBtn.dataset.shSplitV || splitVBtn.dataset.shSplitRow;
+        const rightId = splitPaneVertical(doc, bid);
         renderSheet();
         if (rightId) focusBlockEditable(rightId, false);
+        return;
+      }
+      const splitHBtn = e.target.closest("[data-sh-split-h]");
+      if (splitHBtn) {
+        const belowId = splitPaneHorizontal(doc, splitHBtn.dataset.shSplitH);
+        renderSheet();
+        if (belowId) focusBlockEditable(belowId, false);
+        return;
+      }
+      const swapPaneBtn = e.target.closest("[data-sh-swap-pane]");
+      if (swapPaneBtn) {
+        if (swapPaneWithSibling(doc, swapPaneBtn.dataset.shSwapPane)) renderSheet();
         return;
       }
       const widthsBtn = e.target.closest("[data-sh-row-widths]");
       if (widthsBtn) {
         const [rid, wStr] = widthsBtn.dataset.shRowWidths.split("::");
-        const row = doc.blocks.find((b) => b.id === rid);
+        const row = findBlockLoc(doc, rid)?.block;
         if (row && row.type === "row" && Array.isArray(row.cols)) {
           const parsed = wStr.split(",").map((x) => Number(x));
           row.widths = normalizeRowWidths(parsed, row.cols.length, row.ratio);
-          row.ratio = row.cols.length === 2 ? Math.round((row.widths[0] / 12) * 100) / 100 : 0.5;
+          row.ratio = row.cols.length === 2 ? Math.round((row.widths[0] / (row.widths[0] + row.widths[1])) * 100) / 100 : 0.5;
           touchDoc(doc);
           renderSheet();
         }
@@ -2812,11 +3226,11 @@
       const ratioBtn = e.target.closest("[data-sh-row-ratio]");
       if (ratioBtn) {
         const [rid, rStr] = ratioBtn.dataset.shRowRatio.split("::");
-        const row = doc.blocks.find((b) => b.id === rid);
+        const row = findBlockLoc(doc, rid)?.block;
         if (row && row.type === "row") {
           const rVal = Number(rStr) || 0.5;
           row.widths = normalizeRowWidths(null, row.cols.length, rVal);
-          row.ratio = Math.round((row.widths[0] / 12) * 100) / 100;
+          row.ratio = Math.round((row.widths[0] / (row.widths[0] + row.widths[1])) * 100) / 100;
           touchDoc(doc);
           renderSheet();
         }
@@ -2838,13 +3252,13 @@
       }
       const swapBtn = e.target.closest("[data-sh-row-swap]");
       if (swapBtn) {
-        const row = doc.blocks.find((b) => b.id === swapBtn.dataset.shRowSwap);
+        const row = findBlockLoc(doc, swapBtn.dataset.shRowSwap)?.block;
         if (row && row.type === "row" && Array.isArray(row.cols)) {
           const w = normalizeRowWidths(row.widths, row.cols.length, row.ratio);
           if (row.cols.length === 2) {
             row.cols.reverse();
             row.widths = w.slice().reverse();
-            row.ratio = Math.round((row.widths[0] / 12) * 100) / 100;
+            row.ratio = Math.round((row.widths[0] / (row.widths[0] + row.widths[1])) * 100) / 100;
           } else {
             row.cols.push(row.cols.shift());
             w.push(w.shift());
@@ -2884,10 +3298,7 @@
       const delBlkBtn = e.target.closest("[data-sh-del-blk]");
       if (delBlkBtn) {
         const bid = delBlkBtn.dataset.shDelBlk;
-        doc.blocks = doc.blocks.filter((b) => b.id !== bid);
-        if (!doc.blocks.length) doc.blocks.push(makeBlockByType("text"));
-        if (sheetState.activeMathBlockId === bid) sheetState.activeMathBlockId = null;
-        touchDoc(doc);
+        deleteNodeById(doc, bid);
         renderSheet();
         return;
       }
@@ -3036,72 +3447,137 @@
       }
     });
 
-    // Pointer-drag Hairline Splitters between columns (12-column Swiss grid snap!)
+    // Pointer-drag Hairline Splitters on BOTH vertical column seams (|) AND horizontal colstack seams (—) at ANY depth!
     host.addEventListener("pointerdown", (e) => {
-      const sp = e.target.closest(".sh-col-splitter[data-sh-splitter]");
-      if (!sp || e.button !== 0) return;
-      const [rowId, pairIdxStr] = sp.dataset.shSplitter.split("::");
-      const pairIdx = Number(pairIdxStr);
-      const doc = activeDoc();
-      const row = (doc.blocks || []).find((b) => b.id === rowId);
-      if (!row || row.type !== "row" || !Array.isArray(row.cols) || pairIdx < 0 || pairIdx + 1 >= row.cols.length) return;
-      const gridEl = host.querySelector(`[data-sh-row-grid="${CSS.escape(rowId)}"]`);
-      if (!gridEl) return;
-      e.preventDefault();
-      try { sp.setPointerCapture(e.pointerId); } catch {}
+      if (e.button !== 0) return;
+      const vSp = e.target.closest(".sh-col-splitter[data-sh-splitter]");
+      if (vSp) {
+        const [rowId, pairIdxStr] = vSp.dataset.shSplitter.split("::");
+        const pairIdx = Number(pairIdxStr);
+        const doc = activeDoc();
+        const row = findBlockLoc(doc, rowId)?.block;
+        if (!row || row.type !== "row" || !Array.isArray(row.cols) || pairIdx < 0 || pairIdx + 1 >= row.cols.length) return;
+        const gridEl = host.querySelector(`[data-sh-row-grid="${CSS.escape(rowId)}"]`);
+        if (!gridEl) return;
+        e.preventDefault();
+        try { vSp.setPointerCapture(e.pointerId); } catch {}
 
-      const startX = e.clientX;
-      const baseWidths = normalizeRowWidths(row.widths, row.cols.length, row.ratio);
-      const origA = baseWidths[pairIdx];
-      const origB = baseWidths[pairIdx + 1];
-      const pairSum = origA + origB;
-      const minW = 2;
-      const rect = gridEl.getBoundingClientRect();
-      const splitterTotal = (row.cols.length - 1) * 14;
-      const availW = Math.max(120, rect.width - splitterTotal);
-      const unitPx = availW / 12;
-      let curWidths = baseWidths.slice();
+        const startX = e.clientX;
+        const baseWidths = normalizeRowWidths(row.widths, row.cols.length, row.ratio);
+        const totalUnits = baseWidths.reduce((a, b) => a + b, 0) || 12;
+        const origA = baseWidths[pairIdx];
+        const origB = baseWidths[pairIdx + 1];
+        const pairSum = origA + origB;
+        const minW = 2;
+        const rect = gridEl.getBoundingClientRect();
+        const splitterTotal = (row.cols.length - 1) * 14;
+        const availW = Math.max(120, rect.width - splitterTotal);
+        const unitPx = availW / totalUnits;
+        let curWidths = baseWidths.slice();
 
-      sp.classList.add("is-dragging");
-      document.body.classList.add("sh-is-resizing");
-      const tipEl = sp.querySelector(".sh-splitter-tip");
+        vSp.classList.add("is-dragging");
+        document.body.classList.add("sh-is-resizing");
+        const tipEl = vSp.querySelector(".sh-splitter-tip");
 
-      const onMove = (mv) => {
-        const deltaUnits = Math.round((mv.clientX - startX) / unitPx);
-        const nextA = Math.max(minW, Math.min(pairSum - minW, origA + deltaUnits));
-        const nextB = pairSum - nextA;
-        if (curWidths[pairIdx] === nextA && curWidths[pairIdx + 1] === nextB) return;
-        curWidths[pairIdx] = nextA;
-        curWidths[pairIdx + 1] = nextB;
-        gridEl.style.gridTemplateColumns = buildWriteRowTemplate(curWidths);
-        if (tipEl) tipEl.textContent = formatPairFraction(nextA, nextB);
-      };
+        const onMove = (mv) => {
+          const deltaUnits = Math.round((mv.clientX - startX) / unitPx);
+          const nextA = Math.max(minW, Math.min(pairSum - minW, origA + deltaUnits));
+          const nextB = pairSum - nextA;
+          if (curWidths[pairIdx] === nextA && curWidths[pairIdx + 1] === nextB) return;
+          curWidths[pairIdx] = nextA;
+          curWidths[pairIdx + 1] = nextB;
+          gridEl.style.gridTemplateColumns = buildWriteRowTemplate(curWidths);
+          if (tipEl) tipEl.textContent = formatPairFraction(nextA, nextB);
+        };
 
-      const onUp = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-        window.removeEventListener("pointercancel", onUp);
-        sp.classList.remove("is-dragging");
-        document.body.classList.remove("sh-is-resizing");
-        row.widths = curWidths;
-        row.ratio = row.cols.length === 2 ? Math.round((curWidths[0] / 12) * 100) / 100 : 0.5;
-        touchDoc(doc);
-        renderSheet();
-      };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          vSp.classList.remove("is-dragging");
+          document.body.classList.remove("sh-is-resizing");
+          row.widths = curWidths;
+          row.ratio = row.cols.length === 2 ? Math.round((curWidths[0] / (curWidths[0] + curWidths[1])) * 100) / 100 : 0.5;
+          touchDoc(doc);
+          renderSheet();
+        };
 
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+        return;
+      }
+
+      const hSp = e.target.closest(".sh-row-splitter[data-sh-hsplitter]");
+      if (hSp) {
+        const [stackId, pairIdxStr] = hSp.dataset.shHsplitter.split("::");
+        const pairIdx = Number(pairIdxStr);
+        const doc = activeDoc();
+        const stack = findBlockLoc(doc, stackId)?.block;
+        if (!stack || stack.type !== "colstack" || !Array.isArray(stack.items) || pairIdx < 0 || pairIdx + 1 >= stack.items.length) return;
+        const gridEl = host.querySelector(`[data-sh-colstack-grid="${CSS.escape(stackId)}"]`);
+        if (!gridEl) return;
+        e.preventDefault();
+        try { hSp.setPointerCapture(e.pointerId); } catch {}
+
+        const startY = e.clientY;
+        const baseHeights = normalizeStackHeights(stack.heights, stack.items.length);
+        const totalUnits = baseHeights.reduce((a, b) => a + b, 0) || 12;
+        const origA = baseHeights[pairIdx];
+        const origB = baseHeights[pairIdx + 1];
+        const pairSum = origA + origB;
+        const minH = 2;
+        const rect = gridEl.getBoundingClientRect();
+        const splitterTotal = (stack.items.length - 1) * 14;
+        const availH = Math.max(140, rect.height - splitterTotal);
+        const unitPx = availH / totalUnits;
+        let curHeights = baseHeights.slice();
+
+        hSp.classList.add("is-dragging");
+        document.body.classList.add("sh-is-resizing-v");
+        const tipEl = hSp.querySelector(".sh-splitter-tip");
+
+        const onMove = (mv) => {
+          const deltaUnits = Math.round((mv.clientY - startY) / unitPx);
+          const nextA = Math.max(minH, Math.min(pairSum - minH, origA + deltaUnits));
+          const nextB = pairSum - nextA;
+          if (curHeights[pairIdx] === nextA && curHeights[pairIdx + 1] === nextB) return;
+          curHeights[pairIdx] = nextA;
+          curHeights[pairIdx + 1] = nextB;
+          gridEl.style.gridTemplateRows = buildWriteStackTemplate(curHeights);
+          if (tipEl) tipEl.textContent = formatPairFraction(nextA, nextB, " — ");
+        };
+
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          hSp.classList.remove("is-dragging");
+          document.body.classList.remove("sh-is-resizing-v");
+          stack.heights = curHeights;
+          touchDoc(doc);
+          renderSheet();
+        };
+
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      }
     });
 
-    // Unified 4-Zone Drag-Drop Tiling (Left Rail Card/Lightbox -> Sheet AND Sheet Block/Tile -> Sheet Block/Tile!)
+    // Unified 4-Zone Drag-Drop Tiling (Any nested pane + 4 Outer Reißbrett Board Edges!)
     let activeDropEl = null;
     let activeDropZone = null;
+    let activeBoardEdgeEl = null;
     function clearDropIndicator() {
       if (activeDropEl) {
         activeDropEl.classList.remove("sh-drop-top", "sh-drop-bottom", "sh-drop-left", "sh-drop-right");
         activeDropEl = null;
         activeDropZone = null;
+      }
+      if (activeBoardEdgeEl) {
+        activeBoardEdgeEl.classList.remove("sh-edge-hot");
+        activeBoardEdgeEl = null;
       }
     }
 
@@ -3114,6 +3590,7 @@
           e.dataTransfer.setData("application/x-feed-sheet-block", dragPayload.blockId);
           e.dataTransfer.setData("text/plain", dragPayload.blockId);
         } catch {}
+        host.classList.add("sh-is-dragging");
         blkHandle.closest("[data-sh-block]")?.classList.add("is-dragging-src");
         return;
       }
@@ -3129,6 +3606,7 @@
           e.dataTransfer.setData("application/x-feed-card", JSON.stringify(dragPayload));
           e.dataTransfer.setData("text/plain", dragPayload.cardId);
         } catch {}
+        host.classList.add("sh-is-dragging");
         cardEl.classList.add("is-dragging-src");
       }
     });
@@ -3136,6 +3614,7 @@
     host.addEventListener("dragend", () => {
       dragPayload = null;
       clearDropIndicator();
+      host.classList.remove("sh-is-dragging");
       host.querySelectorAll(".is-dragging-src").forEach((el) => el.classList.remove("is-dragging-src"));
     });
 
@@ -3151,7 +3630,22 @@
       e.preventDefault();
       if (hasFiles) return;
 
-      const targetEl = e.target.closest(".sh-col[data-sh-block]") || e.target.closest(".sh-blk[data-sh-block]");
+      // 1. Check Outer 4 Reißbrett Expansion Edges first!
+      const edgeEl = e.target.closest("[data-sh-board-edge]");
+      if (edgeEl) {
+        if (activeBoardEdgeEl !== edgeEl) {
+          clearDropIndicator();
+          activeBoardEdgeEl = edgeEl;
+          edgeEl.classList.add("sh-edge-hot");
+        }
+        return;
+      }
+
+      // 2. Inner 4-Edge Drop Target on ANY leaf pane (stack-pane, col, or blk)!
+      const targetEl =
+        e.target.closest(".sh-stack-pane:not(.is-container)[data-sh-block]") ||
+        e.target.closest(".sh-col:not(.is-container)[data-sh-block]") ||
+        e.target.closest(".sh-blk[data-sh-block]");
       if (!targetEl) {
         clearDropIndicator();
         return;
@@ -3166,16 +3660,11 @@
       const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
       const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
       const loc = findBlockLoc(doc, targetId);
-      const isRowDrag = dragPayload?.kind === "block" && findBlockLoc(doc, dragPayload.blockId)?.block?.type === "row";
-      const allowSide =
-        !isRowDrag &&
-        loc &&
-        loc.block.type !== "divider" &&
-        ((!loc.parent && loc.block.type !== "row") || (loc.parent && loc.parent.cols.length < 4));
+      const allowSide = loc && loc.block.type !== "divider";
 
       let zone = relY < 0.5 ? "top" : "bottom";
-      if (allowSide && relX < 0.25) zone = "left";
-      else if (allowSide && relX > 0.75) zone = "right";
+      if (allowSide && relX < 0.26) zone = "left";
+      else if (allowSide && relX > 0.74) zone = "right";
 
       if (activeDropEl !== targetEl || activeDropZone !== zone) {
         clearDropIndicator();
@@ -3190,6 +3679,7 @@
     });
 
     host.addEventListener("drop", (e) => {
+      host.classList.remove("sh-is-dragging");
       const files = e.dataTransfer?.files;
       if (files && files.length) {
         const imgFile = Array.from(files).find((f) => /^image\//i.test(f.type));
@@ -3214,8 +3704,8 @@
           }
           const nb = { id: uid("blk"), type: "image", url: dataUrl, caption: imgFile.name.replace(/\.[^.]+$/, "") };
           const activeLoc = sheetState.activeBlockId ? findBlockLoc(doc, sheetState.activeBlockId) : null;
-          if (activeLoc && activeLoc.parent && isBlockEmpty(activeLoc.block)) {
-            activeLoc.parent.cols[activeLoc.colIdx] = nb;
+          if (activeLoc && activeLoc.parentType !== "root" && isBlockEmpty(activeLoc.block)) {
+            activeLoc.list[activeLoc.idx] = nb;
             sheetState.activeBlockId = nb.id;
             touchDoc(doc);
           } else {
@@ -3241,21 +3731,53 @@
       if (!payload) return;
       e.preventDefault();
 
-      const dropTargetEl = activeDropEl || e.target.closest(".sh-col[data-sh-block]") || e.target.closest(".sh-blk[data-sh-block]");
+      const dropEdgeEl = activeBoardEdgeEl || e.target.closest("[data-sh-board-edge]");
+      const dropEdgeDir = dropEdgeEl?.dataset?.shBoardEdge || null;
+      const dropTargetEl =
+        activeDropEl ||
+        e.target.closest(".sh-stack-pane:not(.is-container)[data-sh-block]") ||
+        e.target.closest(".sh-col:not(.is-container)[data-sh-block]") ||
+        e.target.closest(".sh-blk[data-sh-block]");
       const dropZone = activeDropZone || "bottom";
       const targetId = dropTargetEl?.dataset?.shBlock || null;
       clearDropIndicator();
       dragPayload = null;
 
       const doc = activeDoc();
+      if (dropEdgeDir) {
+        if (payload.kind === "card") {
+          const card = sheetState.bridge?.getContext()?.cards?.find((c) => c.id === payload.cardId);
+          if (!card) return;
+          const blk = makeQuoteBlockFromCard(card, payload.preset || "default");
+          expandBoardEdge(doc, dropEdgeDir, blk);
+          let added = 0;
+          for (const tg of card.tags || []) {
+            if (added >= 2) break;
+            if (addTagToDoc(doc, tg)) added++;
+          }
+          sheetState.viewMode = "write";
+          sheetState.mobileRailOpen = false;
+          renderSheet();
+          scrollBlockIntoView(blk.id);
+          return;
+        }
+        if (payload.kind === "block" && payload.blockId) {
+          const detached = detachBlockById(doc, payload.blockId);
+          if (detached) {
+            expandBoardEdge(doc, dropEdgeDir, detached);
+            renderSheet();
+          }
+          return;
+        }
+      }
+
       if (payload.kind === "card") {
         const card = sheetState.bridge?.getContext()?.cards?.find((c) => c.id === payload.cardId);
         if (!card) return;
         const blk = makeQuoteBlockFromCard(card, payload.preset || "default");
         const targetLoc = targetId ? findBlockLoc(doc, targetId) : null;
         if (targetLoc && isBlockEmpty(targetLoc.block) && (dropZone === "top" || dropZone === "bottom")) {
-          if (targetLoc.parent) targetLoc.parent.cols[targetLoc.colIdx] = blk;
-          else doc.blocks[targetLoc.idx] = blk;
+          targetLoc.list[targetLoc.idx] = blk;
           sheetState.activeBlockId = blk.id;
           touchDoc(doc);
         } else {

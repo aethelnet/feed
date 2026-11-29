@@ -12708,3 +12708,199 @@ body.sh-is-resizing * {
   }
   .tf-node.is-slot-top { order: 1; }
 }
+
+/* ==================== v65 BLATT REISSBRETT (RECURSIVE BSP TILING-WM + 4-DIRECTION BOARD) ==================== */
+.sh-scroll.is-board-scroll {
+  overflow: auto;
+  padding: 20px 24px 80px;
+}
+.sh-page.is-board {
+  max-width: none;
+  width: max(100%, var(--sh-board-minw, 960px));
+  padding: 28px 30px 44px;
+}
+.sh-board-frame {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sh-board-mid {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 22px;
+  gap: 8px;
+  align-items: stretch;
+}
+.sh-board-mid > .sh-blocks {
+  min-width: 0;
+}
+.sh-board-edge {
+  appearance: none;
+  border: 1px dashed transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.28;
+  transition: opacity 0.12s ease, border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.sh-board-edge.is-top,
+.sh-board-edge.is-bottom {
+  height: 20px;
+  margin: 0 30px;
+}
+.sh-board-edge.is-left,
+.sh-board-edge.is-right {
+  width: 22px;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.05;
+  padding: 8px 0;
+}
+.sh-page.is-board .sh-board-edge,
+#sheet-workspace.sh-is-dragging .sh-board-edge {
+  opacity: 0.72;
+  border-color: var(--border);
+}
+.sh-board-edge:hover,
+.sh-board-edge.sh-edge-hot {
+  opacity: 1 !important;
+  border-style: solid;
+  border-color: var(--text);
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* Recursive BSP Colstack + Live Horizontal Hairline Splitter (—) */
+.sh-col.is-container {
+  padding: 0 !important;
+  border: 0 !important;
+  display: flex;
+  flex-direction: column;
+}
+.sh-colstack-grid {
+  display: grid;
+  flex: 1;
+  min-height: 180px;
+  gap: 0;
+}
+.sh-colstack-grid.is-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+}
+.sh-stack-pane {
+  position: relative;
+  min-width: 0;
+  min-height: 58px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+}
+.sh-page.is-preview .sh-stack-pane {
+  border: 0;
+  padding: 0;
+  min-height: 0;
+}
+.sh-stack-pane.is-container {
+  border: 0;
+  padding: 0;
+  min-height: 0;
+}
+.sh-page:not(.is-preview) .sh-stack-pane:focus-within {
+  border-color: var(--border-strong);
+}
+.sh-stack-pane:hover > .sh-col-mini,
+.sh-stack-pane:focus-within > .sh-col-mini {
+  opacity: 1;
+}
+.sh-blk.is-nested-row {
+  margin: 0;
+  padding: 0;
+}
+.sh-blk.is-nested-row > .sh-blk-ctrl.is-nested-row-ctrl {
+  margin-bottom: 4px;
+}
+.sh-mini-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border);
+  margin: 0 3px;
+  align-self: center;
+}
+.sh-row-splitter {
+  position: relative;
+  height: 14px;
+  cursor: row-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  touch-action: none;
+}
+.sh-hsplitter-line {
+  height: 1px;
+  width: 100%;
+  background: var(--border);
+  transition: background 0.12s ease, height 0.12s ease;
+}
+.sh-row-splitter:hover .sh-hsplitter-line,
+.sh-row-splitter.is-dragging .sh-hsplitter-line {
+  height: 2px;
+  background: var(--text);
+}
+.sh-row-splitter .sh-splitter-tip {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+.sh-row-splitter:hover .sh-splitter-tip,
+.sh-row-splitter.is-dragging .sh-splitter-tip {
+  opacity: 1;
+}
+body.sh-is-resizing-v,
+body.sh-is-resizing-v * {
+  cursor: row-resize !important;
+  user-select: none !important;
+}
+
+/* 1:1 Reader / Export Nested Colstack View */
+.sh-colstack-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sh-stack-slot {
+  min-width: 0;
+}
+.sh-stack-slot > :first-child { margin-top: 0; }
+.sh-stack-slot > :last-child { margin-bottom: 0; }
+
+@media (max-width: 780px) {
+  .sh-board-mid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .sh-board-edge.is-left,
+  .sh-board-edge.is-right {
+    display: none;
+  }
+  .sh-board-edge.is-top,
+  .sh-board-edge.is-bottom {
+    margin: 0;
+  }
+  .sh-page.is-board {
+    width: 100%;
+    padding: 18px 14px 36px;
+  }
+  .sh-row-splitter {
+    display: none !important;
+  }
+}

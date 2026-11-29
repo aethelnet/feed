@@ -1611,7 +1611,7 @@ class _SocialHtmlValidator(HTMLParser):
                 return
             if kl == "style":
                 # Allow strictly grid-template-columns on sh-row-view; reject everything else!
-                if not re.fullmatch(r"grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,4};?", val):
+                if not re.fullmatch(r"grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,12};?", val):
                     self.unsafe_reason = "Unzulässiges style-Attribut"
                     return
             if kl == "href" and val:

@@ -464,7 +464,7 @@
     "MOVER", "MUNDER", "MUNDEROVER", "MTABLE", "MTR", "MTD", "MTEXT", "MPADDED", "MSTYLE",
   ]);
   const SAFE_IMG_DATA_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
-  const SAFE_GRID_STYLE_RE = /^grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,4};?$/;
+  const SAFE_GRID_STYLE_RE = /^grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,12};?$/;
 
   function sanitizeSocialHtml(rawHtml) {
     if (!rawHtml) return "";
