@@ -12,6 +12,7 @@ Feed Local Companion Server (100% Python stdlib — zero external dependencies).
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import html
 import ipaddress
@@ -19,6 +20,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -26,6 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from http import HTTPStatus
@@ -47,6 +50,7 @@ ALLOWED_STATIC_FILES = {
     "/card-engine.js": "card-engine.js",
     "/i18n.js": "i18n.js",
     "/sheet.js": "sheet.js",
+    "/social.js": "social.js",
     "/sw.js": "sw.js",
     "/icon.svg": "icon.svg",
     "/manifest.webmanifest": "manifest.webmanifest",
@@ -1475,10 +1479,435 @@ def query_source_adapters(
     return {"query": clean_q, "cards": all_cards, "reports": reports}
 
 
+# ==================== SOCIAL RELAY (v60): STDLIB ECDSA P-256 + SQLITE + ATOM 1.0 ====================
+# Zero external dependencies, Kerckhoffs-safe: every post & deletion is cryptographically verified!
+P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+P256_A = P256_P - 3
+P256_B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+P256_GX = 0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296
+P256_GY = 0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5
+
+
+def _b64u_decode(s: str) -> bytes:
+    raw = str(s or "").strip()
+    pad = "=" * ((4 - len(raw) % 4) % 4)
+    return base64.urlsafe_b64decode(raw + pad)
+
+
+def _p256_add(p1: tuple[int, int] | None, p2: tuple[int, int] | None) -> tuple[int, int] | None:
+    if p1 is None:
+        return p2
+    if p2 is None:
+        return p1
+    x1, y1 = p1
+    x2, y2 = p2
+    if x1 == x2:
+        if (y1 + y2) % P256_P == 0:
+            return None
+        lam = ((3 * x1 * x1 + P256_A) * pow((2 * y1) % P256_P, -1, P256_P)) % P256_P
+    else:
+        lam = ((y2 - y1) * pow((x2 - x1) % P256_P, -1, P256_P)) % P256_P
+    x3 = (lam * lam - x1 - x2) % P256_P
+    y3 = (lam * (x1 - x3) - y1) % P256_P
+    return (x3, y3)
+
+
+def _p256_mul(k: int, pt: tuple[int, int]) -> tuple[int, int] | None:
+    res: tuple[int, int] | None = None
+    addend: tuple[int, int] | None = pt
+    n = k % P256_N
+    while n > 0:
+        if n & 1:
+            res = _p256_add(res, addend)
+        addend = _p256_add(addend, addend)
+        n >>= 1
+    return res
+
+
+def p256_pub_id(pub_b64u: str) -> str:
+    raw = _b64u_decode(pub_b64u)
+    if len(raw) != 65 or raw[0] != 0x04:
+        raise ValueError("Ungültiger Public Key (erwartet unkomprimiertes P-256)")
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
+def verify_p256_signature(pub_b64u: str, sig_b64u: str, message: bytes) -> bool:
+    """Verify WebCrypto IEEE-P1363 (64-byte r||s) ECDSA-SHA-256 signature over raw P-256 public key."""
+    try:
+        pub_raw = _b64u_decode(pub_b64u)
+        sig_raw = _b64u_decode(sig_b64u)
+        if len(pub_raw) != 65 or pub_raw[0] != 0x04 or len(sig_raw) != 64:
+            return False
+        qx = int.from_bytes(pub_raw[1:33], "big")
+        qy = int.from_bytes(pub_raw[33:65], "big")
+        if not (0 <= qx < P256_P and 0 <= qy < P256_P):
+            return False
+        if (qy * qy - (qx * qx * qx + P256_A * qx + P256_B)) % P256_P != 0:
+            return False
+        r = int.from_bytes(sig_raw[:32], "big")
+        s = int.from_bytes(sig_raw[32:64], "big")
+        if not (1 <= r < P256_N and 1 <= s < P256_N):
+            return False
+        z = int.from_bytes(hashlib.sha256(message).digest(), "big")
+        w = pow(s, -1, P256_N)
+        u1 = (z * w) % P256_N
+        u2 = (r * w) % P256_N
+        p1 = _p256_mul(u1, (P256_GX, P256_GY))
+        p2 = _p256_mul(u2, (qx, qy))
+        pt = _p256_add(p1, p2)
+        return pt is not None and (pt[0] % P256_N) == r
+    except Exception:
+        return False
+
+
+def canonicalize_social_target(raw_url: str) -> str:
+    s = str(raw_url or "").strip()
+    if not s:
+        return ""
+    if s.startswith("card:") or s.startswith("sheet:"):
+        return s[:220]
+    p = urllib.parse.urlparse(s)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        raise ValueError("Ungültige Ziel-URL")
+    host = p.hostname.lower()
+    path = p.path.rstrip("/") or "/"
+    # Drop tracking query parameters so everyone lands on the same thread
+    q_pairs = [
+        (k, v)
+        for k, v in urllib.parse.parse_qsl(p.query, keep_blank_values=False)
+        if not k.lower().startswith(("utm_", "fbclid", "gclid", "mc_", "ref"))
+    ]
+    q_str = urllib.parse.urlencode(sorted(q_pairs))
+    port = f":{p.port}" if p.port and p.port not in (80, 443) else ""
+    return f"{p.scheme.lower()}://{host}{port}{path}{f'?{q_str}' if q_str else ''}"[:400]
+
+
+SOCIAL_ALLOWED_HTML_TAGS = {
+    "p", "br", "strong", "b", "em", "i", "u", "s", "code", "a", "ul", "ol", "li",
+    "blockquote", "aside", "figure", "figcaption", "h2", "h3", "h4", "hr", "div", "span", "img",
+    "sup", "sub", "button",
+    "math", "mrow", "mi", "mn", "mo", "mfrac", "msup", "msub", "msubsup", "msqrt", "mroot",
+    "mover", "munder", "munderover", "mtable", "mtr", "mtd", "mtext", "mpadded", "mstyle",
+}
+_SAFE_IMG_DATA_RE = re.compile(r"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$", re.I)
+
+
+class _SocialHtmlValidator(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.unsafe_reason: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]):
+        t = tag.lower()
+        if t not in SOCIAL_ALLOWED_HTML_TAGS:
+            self.unsafe_reason = f"Unzulässiges HTML-Tag <{t}>"
+            return
+        for k, v in attrs:
+            kl = (k or "").lower()
+            val = (v or "").strip()
+            if kl.startswith("on") or kl in ("srcdoc", "formaction"):
+                self.unsafe_reason = f"Unzulässiges Attribut {kl}"
+                return
+            if kl == "style":
+                # Allow strictly grid-template-columns on sh-row-view; reject everything else!
+                if not re.fullmatch(r"grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,4};?", val):
+                    self.unsafe_reason = "Unzulässiges style-Attribut"
+                    return
+            if kl == "href" and val:
+                if not (re.match(r"^https?://", val, re.I) or val.startswith("#")):
+                    self.unsafe_reason = "Unzulässiges Link-Schema"
+                    return
+            if kl == "src" and val:
+                if not (re.match(r"^https?://", val, re.I) or _SAFE_IMG_DATA_RE.match(val)):
+                    self.unsafe_reason = "Unzulässige Bildquelle"
+                    return
+
+
+def validate_safe_social_html(raw_html: str) -> None:
+    if not raw_html:
+        return
+    if len(raw_html) > 48_000:
+        raise ValueError("HTML-Inhalt zu groß (max. 48 KB)")
+    parser = _SocialHtmlValidator()
+    parser.feed(raw_html)
+    parser.close()
+    if parser.unsafe_reason:
+        raise ValueError(parser.unsafe_reason)
+
+
+def build_social_sign_payload(
+    *,
+    kind: str,
+    target_url: str,
+    author_name: str,
+    burner: bool,
+    title: str,
+    body_text: str,
+    body_html: str,
+    created_at: int,
+    pub_key: str,
+) -> bytes:
+    return "\n".join(
+        [
+            "feed-social-v1",
+            kind,
+            target_url,
+            author_name,
+            "1" if burner else "0",
+            title,
+            body_text,
+            body_html,
+            str(int(created_at)),
+            pub_key,
+        ]
+    ).encode("utf-8")
+
+
+def build_social_delete_payload(*, post_id: str, created_at: int, pub_key: str) -> bytes:
+    return "\n".join(["feed-social-delete-v1", post_id, str(int(created_at)), pub_key]).encode("utf-8")
+
+
+class SocialStore:
+    def __init__(self, db_path: Path):
+        self.db_path = Path(db_path)
+        self._lock = threading.Lock()
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        return conn
+
+    def _init_db(self) -> None:
+        with self._lock:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS social_posts (
+                        id TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        target_url TEXT NOT NULL DEFAULT '',
+                        author_name TEXT NOT NULL,
+                        pub_id TEXT NOT NULL,
+                        pub_key TEXT NOT NULL,
+                        burner INTEGER NOT NULL DEFAULT 0,
+                        title TEXT NOT NULL DEFAULT '',
+                        body_text TEXT NOT NULL DEFAULT '',
+                        body_html TEXT NOT NULL DEFAULT '',
+                        tags_json TEXT NOT NULL DEFAULT '[]',
+                        created_at INTEGER NOT NULL,
+                        sig TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_social_target ON social_posts(target_url, created_at DESC)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_social_pub ON social_posts(pub_id, created_at DESC)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_social_time ON social_posts(created_at DESC)")
+
+    @staticmethod
+    def _row_to_dict(row: sqlite3.Row) -> dict:
+        try:
+            tags = json.loads(row["tags_json"] or "[]")
+        except Exception:
+            tags = []
+        return {
+            "id": row["id"],
+            "kind": row["kind"],
+            "targetUrl": row["target_url"],
+            "authorName": row["author_name"],
+            "pubId": row["pub_id"],
+            "pubKey": row["pub_key"],
+            "burner": bool(row["burner"]),
+            "title": row["title"],
+            "bodyText": row["body_text"],
+            "bodyHtml": row["body_html"],
+            "tags": tags if isinstance(tags, list) else [],
+            "createdAt": int(row["created_at"]),
+            "sig": row["sig"],
+        }
+
+    def create_post(self, payload: dict) -> dict:
+        kind = str(payload.get("kind") or "comment").strip().lower()
+        if kind not in ("comment", "sheet"):
+            raise ValueError("kind muss 'comment' oder 'sheet' sein")
+        target_url = canonicalize_social_target(payload.get("targetUrl") or "")
+        author_name = str(payload.get("authorName") or "").strip()[:48]
+        if not author_name:
+            raise ValueError("Anzeigename fehlt")
+        burner = bool(payload.get("burner"))
+        title = str(payload.get("title") or "").strip()[:180]
+        body_text = str(payload.get("bodyText") or "").strip()[:8000]
+        body_html = str(payload.get("bodyHtml") or "")
+        if not body_text and not body_html.strip():
+            raise ValueError("Inhalt darf nicht leer sein")
+        validate_safe_social_html(body_html)
+        pub_key = str(payload.get("pubKey") or "").strip()
+        sig = str(payload.get("sig") or "").strip()
+        created_at = int(payload.get("createdAt") or 0)
+        now_s = int(time.time())
+        if abs(now_s - created_at) > 600:
+            raise ValueError("Zeitstempel außerhalb des erlaubten Fensters (±10 Min.)")
+        pub_id = p256_pub_id(pub_key)
+        msg = build_social_sign_payload(
+            kind=kind,
+            target_url=target_url,
+            author_name=author_name,
+            burner=burner,
+            title=title,
+            body_text=body_text,
+            body_html=body_html,
+            created_at=created_at,
+            pub_key=pub_key,
+        )
+        if not verify_p256_signature(pub_key, sig, msg):
+            raise PermissionError("Ungültige kryptografische Signatur")
+
+        raw_tags = payload.get("tags") or []
+        clean_tags = []
+        if isinstance(raw_tags, list):
+            for tg in raw_tags[:8]:
+                c = re.sub(r"[^a-z0-9äöüß_-]", "", str(tg or "").lower().lstrip("#"))[:28]
+                if c and c not in clean_tags:
+                    clean_tags.append(c)
+        post_id = hashlib.sha256(f"{pub_id}:{sig}".encode("utf-8")).hexdigest()[:16]
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO social_posts
+                    (id, kind, target_url, author_name, pub_id, pub_key, burner, title, body_text, body_html, tags_json, created_at, sig)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        post_id, kind, target_url, author_name, pub_id, pub_key,
+                        1 if burner else 0, title, body_text, body_html,
+                        json.dumps(clean_tags, ensure_ascii=False), created_at, sig,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()
+        return self._row_to_dict(row)
+
+    def delete_post(self, payload: dict) -> bool:
+        post_id = str(payload.get("postId") or "").strip()
+        pub_key = str(payload.get("pubKey") or "").strip()
+        sig = str(payload.get("sig") or "").strip()
+        created_at = int(payload.get("createdAt") or 0)
+        if not post_id or not pub_key or not sig:
+            raise ValueError("Unvollständige Löschanfrage")
+        if abs(int(time.time()) - created_at) > 600:
+            raise ValueError("Zeitstempel abgelaufen")
+        pub_id = p256_pub_id(pub_key)
+        msg = build_social_delete_payload(post_id=post_id, created_at=created_at, pub_key=pub_key)
+        if not verify_p256_signature(pub_key, sig, msg):
+            raise PermissionError("Ungültige Signatur beim Löschen")
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute("DELETE FROM social_posts WHERE id = ? AND pub_id = ?", (post_id, pub_id))
+                return cur.rowcount > 0
+
+    def list_thread(self, target_url: str, *, include_burners: bool = True, limit: int = 50) -> list[dict]:
+        canon = canonicalize_social_target(target_url)
+        if not canon:
+            return []
+        lim = max(1, min(100, int(limit)))
+        with self._lock:
+            with self._connect() as conn:
+                if include_burners:
+                    rows = conn.execute(
+                        "SELECT * FROM social_posts WHERE target_url = ? ORDER BY created_at DESC LIMIT ?",
+                        (canon, lim),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM social_posts WHERE target_url = ? AND burner = 0 ORDER BY created_at DESC LIMIT ?",
+                        (canon, lim),
+                    ).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    def list_feed(
+        self,
+        *,
+        authors: list[str] | None = None,
+        include_burners: bool = True,
+        limit: int = 50,
+    ) -> list[dict]:
+        lim = max(1, min(100, int(limit)))
+        clean_authors = [re.sub(r"[^a-f0-9]", "", a.lower()) for a in (authors or []) if a]
+        clean_authors = [a for a in clean_authors if len(a) >= 8][:60]
+        where = []
+        params: list = []
+        if not include_burners:
+            where.append("burner = 0")
+        if clean_authors:
+            placeholders = ",".join("?" for _ in clean_authors)
+            where.append(f"pub_id IN ({placeholders})")
+            params.extend(clean_authors)
+        sql = "SELECT * FROM social_posts"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(lim)
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    def build_atom_xml(self, pub_id: str, base_url: str) -> str:
+        clean_id = re.sub(r"[^a-f0-9]", "", str(pub_id or "").lower())
+        posts = self.list_feed(authors=[clean_id], include_burners=False, limit=30) if clean_id else []
+        author_name = posts[0]["authorName"] if posts else f"Feed User {clean_id[:6]}"
+        updated_ts = posts[0]["createdAt"] if posts else int(time.time())
+        updated_iso = datetime.fromtimestamp(updated_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        feed_self = f"{base_url.rstrip('/')}/api/social/atom/{clean_id}.xml"
+        entries = []
+        for p in posts:
+            ts_iso = datetime.fromtimestamp(p["createdAt"], tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            e_title = p["title"] or (f"Re: {p['targetUrl']}" if p["targetUrl"] else p["bodyText"][:72])
+            e_link = p["targetUrl"] if p["targetUrl"].startswith(("http://", "https://")) else feed_self
+            e_content = p["bodyHtml"] or f"<p>{html.escape(p['bodyText'])}</p>"
+            entries.append(
+                "  <entry>\n"
+                f"    <id>urn:feed:social:{html.escape(p['id'])}</id>\n"
+                f"    <title>{html.escape(e_title)}</title>\n"
+                f"    <updated>{ts_iso}</updated>\n"
+                f"    <link href=\"{html.escape(e_link)}\" />\n"
+                f"    <author><name>{html.escape(p['authorName'])}</name></author>\n"
+                f"    <content type=\"html\">{html.escape(e_content)}</content>\n"
+                "  </entry>"
+            )
+        return (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<feed xmlns="http://www.w3.org/2005/Atom">\n'
+            f"  <id>{html.escape(feed_self)}</id>\n"
+            f"  <title>{html.escape(author_name)} · Feed</title>\n"
+            f"  <updated>{updated_iso}</updated>\n"
+            f'  <link rel="self" href="{html.escape(feed_self)}" />\n'
+            + ("\n".join(entries) + "\n" if entries else "")
+            + "</feed>\n"
+        )
+
+
+SOCIAL_POST_LIMITER = TokenBucketLimiter(rate_per_sec=0.05, capacity=20.0)
+DEFAULT_SOCIAL_DB = ROOT_DIR / ".feed_social.sqlite3"
+_DEFAULT_SOCIAL_STORE: SocialStore | None = None
+
+
+def get_default_social_store() -> SocialStore:
+    global _DEFAULT_SOCIAL_STORE
+    if _DEFAULT_SOCIAL_STORE is None:
+        _DEFAULT_SOCIAL_STORE = SocialStore(DEFAULT_SOCIAL_DB)
+    return _DEFAULT_SOCIAL_STORE
+
+
 class FeedRequestHandler(SimpleHTTPRequestHandler):
     allow_local_test = False
     trust_proxy = False
     verbose_logs = False
+    social_store: SocialStore | None = None
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT_DIR), **kwargs)
@@ -1518,14 +1947,33 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         sanitized = re.sub(r"\?[^\s\"]+", "", raw_msg)
         sys.stderr.write(f"[feed-server] {sanitized}\n")
 
-    def _send_json(self, payload: dict, status: int = 200):
+    def _get_social_store(self) -> SocialStore:
+        return self.social_store if self.social_store is not None else get_default_social_store()
+
+    def _send_json(self, payload: dict, status: int = 200, *, cors: bool = False):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if cors:
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
         self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.startswith("/api/social/"):
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Max-Age", "3600")
+            self.end_headers()
+            return
+        self.send_error(HTTPStatus.METHOD_NOT_ALLOWED, "OPTIONS not allowed")
 
     def _read_json_body(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or 0)
@@ -1537,7 +1985,40 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/health":
-            self._send_json({"ok": True, "mode": "local-companion", "version": "0.4", "adapters": [a["id"] for a in ADAPTER_CATALOG]})
+            self._send_json({"ok": True, "mode": "local-companion", "version": "0.5", "social": True, "adapters": [a["id"] for a in ADAPTER_CATALOG]}, cors=True)
+            return
+        if parsed.path == "/api/social/thread":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_u = (qs.get("url") or [""])[0].strip()
+            inc_b = (qs.get("include_burners") or ["1"])[0].strip() != "0"
+            lim = int((qs.get("limit") or ["50"])[0] or 50)
+            try:
+                posts = self._get_social_store().list_thread(raw_u, include_burners=inc_b, limit=lim)
+                self._send_json({"ok": True, "targetUrl": canonicalize_social_target(raw_u), "posts": posts}, cors=True)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST, cors=True)
+            return
+        if parsed.path == "/api/social/feed":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_authors = (qs.get("authors") or [""])[0].strip()
+            authors = [a.strip() for a in raw_authors.split(",") if a.strip()] if raw_authors else None
+            inc_b = (qs.get("include_burners") or ["1"])[0].strip() != "0"
+            lim = int((qs.get("limit") or ["40"])[0] or 40)
+            posts = self._get_social_store().list_feed(authors=authors, include_burners=inc_b, limit=lim)
+            self._send_json({"ok": True, "posts": posts}, cors=True)
+            return
+        if parsed.path.startswith("/api/social/atom/") and parsed.path.endswith(".xml"):
+            pub_id = parsed.path[len("/api/social/atom/"):-4]
+            host_hdr = self.headers.get("Host") or "127.0.0.1:8092"
+            scheme = "https" if self.headers.get("X-Forwarded-Proto") == "https" else "http"
+            xml_bytes = self._get_social_store().build_atom_xml(pub_id, f"{scheme}://{host_hdr}").encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/atom+xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(xml_bytes)))
+            self.send_header("Cache-Control", "public, max-age=60")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(xml_bytes)
             return
         if parsed.path == "/api/adapters":
             self._send_json({"ok": True, "adapters": ADAPTER_CATALOG})
@@ -1609,14 +2090,24 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
-        if not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
+        parsed = urllib.parse.urlparse(self.path)
+        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete")
+        # Signed social endpoints are cryptographically authenticated by ECDSA P-256 (not cookies), so cross-relay POST is safe!
+        if not is_social_post and not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
             self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
             return
-        if not self._check_rate(API_RATE_LIMITER):
+        if not self._check_rate(SOCIAL_POST_LIMITER if is_social_post else API_RATE_LIMITER):
             return
-        parsed = urllib.parse.urlparse(self.path)
         try:
             body = self._read_json_body()
+            if parsed.path == "/api/social/post":
+                post = self._get_social_store().create_post(body)
+                self._send_json({"ok": True, "post": post}, status=HTTPStatus.CREATED, cors=True)
+                return
+            if parsed.path == "/api/social/delete":
+                deleted = self._get_social_store().delete_post(body)
+                self._send_json({"ok": True, "deleted": deleted}, cors=True)
+                return
             if parsed.path == "/api/rss/fetch":
                 url = str(body.get("url") or "").strip()
                 max_items = max(1, min(20, int(body.get("maxItems") or 10)))
@@ -1646,8 +2137,10 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": True, **res})
                 return
             self._send_json({"ok": False, "error": "Unbekannter API-Endpunkt"}, status=HTTPStatus.NOT_FOUND)
+        except PermissionError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.FORBIDDEN, cors=is_social_post)
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST, cors=is_social_post)
         except urllib.error.HTTPError as exc:
             self._send_json({"ok": False, "error": f"Quelle antwortete mit HTTP {exc.code}"}, status=HTTPStatus.BAD_GATEWAY)
         except Exception as exc:
@@ -1658,11 +2151,13 @@ def main():
     ap = argparse.ArgumentParser(description="Feed Local-First Companion Server")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8092)
+    ap.add_argument("--social-db", default=str(DEFAULT_SOCIAL_DB), help="SQLite file for signed Social Relay posts")
     ap.add_argument("--allow-local-test", action="store_true", help="Allow loopback URLs (for automated tests only)")
     ap.add_argument("--trust-proxy", action="store_true", help="Trust X-Real-IP / X-Forwarded-For for rate limiting behind Caddy/Nginx")
     ap.add_argument("--verbose-logs", action="store_true", help="Include IP/query details in stderr logs (off by default for GDPR)")
     args = ap.parse_args()
 
+    store = SocialStore(Path(args.social_db))
     handler_cls = type(
         "BoundFeedHandler",
         (FeedRequestHandler,),
@@ -1670,6 +2165,7 @@ def main():
             "allow_local_test": args.allow_local_test,
             "trust_proxy": args.trust_proxy,
             "verbose_logs": args.verbose_logs,
+            "social_store": store,
         },
     )
     srv = ThreadingHTTPServer((args.host, args.port), handler_cls)

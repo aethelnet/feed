@@ -618,6 +618,8 @@
     mediaFilter: "all", // "all" | "image" | "text" | "audio"
     spaceId: "all",
     tagFilter: "",
+    relayBarOpen: false,
+    relayBurner: false,
     bridge: null,
   };
   let dragPayload = null;
@@ -2193,11 +2195,32 @@
             <span class="sh-tb-stats mono">${wc} ${T("Wörter", "words")} · ${cites.length} ${T("Quellen", "sources")}</span>
           </div>
           <div class="sh-tb-right">
-            <button type="button" class="sh-tb-btn is-primary" id="btn-sh-to-feed" title="${doc.replyTo ? T("Als belegte Antwort-Karte direkt an den Ausgangs-Post im Feed hängen", "Publish as illustrated reply card anchored to original post") : T("Fertiges Blatt inkl. 1:1 Layout & Quellen auf den Feed-Tisch legen", "Publish sheet with 1:1 layout & sources onto Feed desk")}">${doc.replyTo ? T("→ Antwort in Feed", "→ Post Reply") : T("→ Auf Feed", "→ To Feed")}</button>
+            <button type="button" class="sh-tb-btn is-primary" id="btn-sh-to-feed" title="${doc.replyTo ? T("Als belegte Antwort-Karte lokal an den Ausgangs-Post im Feed hängen", "Save locally as illustrated reply card on Feed desk") : T("Fertiges Blatt lokal auf den Feed-Tisch legen", "Place sheet locally onto Feed desk")}">${doc.replyTo ? T("→ Antwort lokal", "→ Local Reply") : T("→ Auf Feed", "→ To Feed")}</button>
+            ${window.FEED_SOCIAL && window.FEED_SOCIAL.getPrefs().enabled ? `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Blatt signiert oder per Wegwerf-ID öffentlich am Relay teilen", "Publish sheet signed or with disposable ID on Relay")}">${T("Relay ↑", "Relay ↑")}</button>` : ""}
             <button type="button" class="sh-tb-btn" id="btn-sh-export-html" title="${T("Eigenständige 1-Datei-HTML5-Webseite laden", "Download standalone 1-file HTML5 page")}">HTML5 ↓</button>
             <button type="button" class="sh-tb-btn" id="btn-sh-export-md" title="${T("Als Markdown (.md) kopieren", "Copy as Markdown (.md)")}">MD</button>
           </div>
         </div>
+        ${
+          sheetState.relayBarOpen && window.FEED_SOCIAL
+            ? (() => {
+                const S = window.FEED_SOCIAL;
+                const myName = S.getIdentitySync()?.name || T("Feste ID", "Fixed ID");
+                const targetHint = doc.replyTo
+                  ? `${T("Antwort auf", "Reply to")} ${doc.replyTo.author || ""}`
+                  : T("Eigenständiges öffentliches Blatt", "Standalone public sheet");
+                return `<div class="sh-relay-bar">
+                  <span class="mono sm">${esc(targetHint)}</span>
+                  <div class="soc-seg" role="group">
+                    <button type="button" class="soc-seg-btn ${!sheetState.relayBurner ? "active" : ""}" data-sh-relay-burner="0">${T("Als", "As")} ${esc(myName)}</button>
+                    <button type="button" class="soc-seg-btn ${sheetState.relayBurner ? "active" : ""}" data-sh-relay-burner="1" title="${T("Wegwerfkamera: einmaliger Schlüssel ohne Verbindung zu deiner ID", "Disposable camera: one-time key with zero link to your ID")}">${T("Wegwerf-ID", "Burner ID")}</button>
+                  </div>
+                  <button type="button" class="sh-tb-btn is-primary" id="btn-sh-relay-send">${T("Öffentlich senden", "Post publicly")}</button>
+                  <button type="button" class="sh-tb-btn" id="btn-sh-relay-cancel">×</button>
+                </div>`;
+              })()
+            : ""
+        }
         <div class="sh-scroll">
           <article class="sh-page ${isPreview ? "is-preview" : ""}">
             ${replyBannerHtml}
@@ -2754,6 +2777,59 @@
       }
 
       if (e.target.closest("#btn-sh-to-feed")) { publishSheetToFeed(doc); return; }
+
+      if (e.target.closest("#btn-sh-relay-toggle")) {
+        sheetState.relayBarOpen = !sheetState.relayBarOpen;
+        renderSheet();
+        return;
+      }
+      if (e.target.closest("#btn-sh-relay-cancel")) {
+        sheetState.relayBarOpen = false;
+        renderSheet();
+        return;
+      }
+      const rbBtn = e.target.closest("[data-sh-relay-burner]");
+      if (rbBtn) {
+        sheetState.relayBurner = rbBtn.dataset.shRelayBurner === "1";
+        renderSheet();
+        return;
+      }
+      if (e.target.closest("#btn-sh-relay-send") && window.FEED_SOCIAL) {
+        const sendBtn = document.getElementById("btn-sh-relay-send");
+        if (sendBtn) sendBtn.disabled = true;
+        const S = window.FEED_SOCIAL;
+        let targetUrl = "";
+        if (doc.replyTo?.baseId) {
+          const origCard = sheetState.bridge?.getContext()?.cards?.find((c) => c.id === doc.replyTo.baseId);
+          targetUrl = origCard ? S.canonicalTargetForCard(origCard) : `card:${doc.replyTo.baseId}`;
+        }
+        const title = (doc.title || "").trim() || (doc.replyTo ? `${T("Antwort auf", "Reply to")} ${doc.replyTo.author}` : T("Öffentliches Blatt", "Public Sheet"));
+        const bodyHtml = renderSheetBodyHtml(doc, false);
+        const bodyText = buildSheetMarkdown(doc).slice(0, 7500);
+        S.postToRelay({
+          kind: "sheet",
+          targetUrl,
+          title,
+          bodyText,
+          bodyHtml,
+          tags: (doc.tags || []).slice(0, 8),
+          burner: !!sheetState.relayBurner,
+        })
+          .then((posted) => {
+            sheetState.relayBarOpen = false;
+            renderSheet();
+            sheetState.bridge?.toast?.(
+              posted.burner
+                ? T(`Blatt mit Wegwerf-ID (${posted.authorName}) öffentlich am Relay geteilt`, `Sheet published with disposable ID (${posted.authorName})`)
+                : T(`Blatt signiert als ${posted.authorName} am Relay veröffentlicht`, `Sheet published signed as ${posted.authorName}`)
+            );
+          })
+          .catch((err) => {
+            if (sendBtn) sendBtn.disabled = false;
+            sheetState.bridge?.toast?.(T(`Relay-Senden fehlgeschlagen: ${err.message || err}`, `Relay publish failed: ${err.message || err}`));
+          });
+        return;
+      }
 
       if (e.target.closest("#btn-sh-export-html")) {
         const html = buildSheetHtml5(doc);

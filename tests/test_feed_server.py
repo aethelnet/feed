@@ -1,19 +1,34 @@
+import base64
+import hashlib
 import json
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 from feed_server import (
     ADAPTER_CATALOG,
+    P256_GX,
+    P256_GY,
+    P256_N,
     SAFE_IMAGE_MIMES,
+    SocialStore,
     TokenBucketLimiter,
+    _p256_mul,
+    build_social_delete_payload,
+    build_social_sign_payload,
     clean_source_title,
     distill_html_to_card,
     extract_content_tags,
     is_same_origin_request,
+    p256_pub_id,
     parse_rss_or_atom,
     query_source_adapters,
     refresh_adapter_audio_url,
     resolve_allowed_static_path,
     validate_public_http_url,
+    validate_safe_social_html,
+    verify_p256_signature,
 )
 
 
@@ -268,6 +283,144 @@ class TestFeedServer(unittest.TestCase):
         self.assertTrue(lim.allow("203.0.113.10"))
         self.assertTrue(lim.allow("203.0.113.10"))
         self.assertFalse(lim.allow("203.0.113.10"))
+
+    def test_v60_social_relay_ecdsa_burners_xss_atom_and_signed_delete(self):
+        def b64u(raw: bytes) -> str:
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        def make_keypair(priv: int) -> tuple[int, str]:
+            pt = _p256_mul(priv, (P256_GX, P256_GY))
+            assert pt is not None
+            raw = b"\x04" + pt[0].to_bytes(32, "big") + pt[1].to_bytes(32, "big")
+            return priv, b64u(raw)
+
+        def sign_msg(priv: int, msg: bytes, nonce: int) -> str:
+            z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+            pt = _p256_mul(nonce, (P256_GX, P256_GY))
+            assert pt is not None
+            r = pt[0] % P256_N
+            s = (pow(nonce, -1, P256_N) * (z + r * priv)) % P256_N
+            return b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+        # Static allowlist serves social.js
+        self.assertIsNotNone(resolve_allowed_static_path("/social.js"))
+
+        # HTML5 sanitizer allows safe Sheet 12-col grid HTML, rejects scripts/events/SVG data URI
+        validate_safe_social_html(
+            '<div class="sh-row-view" style="grid-template-columns:minmax(0,4fr) minmax(0,8fr);"><div class="sh-col-view"><p>Hallo <strong>Welt</strong></p></div></div>'
+        )
+        for bad_html in (
+            '<script>alert(1)</script>',
+            '<img src="https://example.org/a.png" onerror="alert(1)" />',
+            '<a href="javascript:alert(1)">x</a>',
+            '<img src="data:image/svg+xml,<svg onload=alert(1)>" />',
+            '<div style="background:url(javascript:alert(1))">x</div>',
+        ):
+            with self.assertRaises(ValueError, msg=f"Must reject {bad_html}"):
+                validate_safe_social_html(bad_html)
+
+        priv_a, pub_a = make_keypair(0x123456789ABCDEF0123456789ABCDEF)
+        priv_b, pub_b = make_keypair(0xFEDCBA9876543210FEDCBA987654321)
+        now = int(time.time())
+        target = "https://example.org/open-web?utm_source=noise"
+
+        # Verify pure-Python P-256 signature + tamper rejection
+        msg_ok = build_social_sign_payload(
+            kind="comment",
+            target_url="https://example.org/open-web",
+            author_name="Niklas",
+            burner=False,
+            title="",
+            body_text="Signierter Kommentar",
+            body_html="",
+            created_at=now,
+            pub_key=pub_a,
+        )
+        sig_ok = sign_msg(priv_a, msg_ok, 0xCAFEBABE123456789)
+        self.assertTrue(verify_p256_signature(pub_a, sig_ok, msg_ok))
+        self.assertFalse(verify_p256_signature(pub_a, sig_ok, msg_ok + b"!"))
+
+        with tempfile.TemporaryDirectory() as td:
+            store = SocialStore(Path(td) / "social.sqlite3")
+
+            # 1. Persistent signed comment
+            p1 = store.create_post({
+                "kind": "comment",
+                "targetUrl": target,
+                "authorName": "Niklas",
+                "burner": False,
+                "title": "",
+                "bodyText": "Signierter Kommentar",
+                "bodyHtml": "",
+                "tags": ["open-web"],
+                "createdAt": now,
+                "pubKey": pub_a,
+                "sig": sig_ok,
+            })
+            self.assertEqual(p1["pubId"], p256_pub_id(pub_a))
+            self.assertEqual(p1["targetUrl"], "https://example.org/open-web")
+            self.assertFalse(p1["burner"])
+
+            # 2. Disposable Wegwerf-ID burner comment with separate keypair
+            msg_b = build_social_sign_payload(
+                kind="comment",
+                target_url="https://example.org/open-web",
+                author_name="Wegwerf · 9999",
+                burner=True,
+                title="",
+                body_text="Anonymer Hinweis",
+                body_html="",
+                created_at=now + 1,
+                pub_key=pub_b,
+            )
+            sig_b = sign_msg(priv_b, msg_b, 0xBEEF123456789ABC)
+            p2 = store.create_post({
+                "kind": "comment",
+                "targetUrl": "https://example.org/open-web",
+                "authorName": "Wegwerf · 9999",
+                "burner": True,
+                "title": "",
+                "bodyText": "Anonymer Hinweis",
+                "bodyHtml": "",
+                "tags": [],
+                "createdAt": now + 1,
+                "pubKey": pub_b,
+                "sig": sig_b,
+            })
+            self.assertTrue(p2["burner"])
+
+            # 3. Thread query with vs without burners
+            all_posts = store.list_thread("https://example.org/open-web", include_burners=True)
+            named_posts = store.list_thread("https://example.org/open-web", include_burners=False)
+            self.assertEqual(len(all_posts), 2)
+            self.assertEqual(len(named_posts), 1)
+            self.assertEqual(named_posts[0]["id"], p1["id"])
+
+            # 4. Atom 1.0 XML feed for persistent author excludes burners
+            atom_xml = store.build_atom_xml(p1["pubId"], "https://feed.example")
+            self.assertIn("<feed xmlns=\"http://www.w3.org/2005/Atom\">", atom_xml)
+            self.assertIn("Signierter Kommentar", atom_xml)
+            self.assertNotIn("Anonymer Hinweis", atom_xml)
+
+            # 5. Wrong-key deletion rejected, owner signed deletion succeeds
+            del_msg_wrong = build_social_delete_payload(post_id=p1["id"], created_at=now + 2, pub_key=pub_b)
+            del_sig_wrong = sign_msg(priv_b, del_msg_wrong, 0x1122334455667788)
+            self.assertFalse(store.delete_post({
+                "postId": p1["id"],
+                "createdAt": now + 2,
+                "pubKey": pub_b,
+                "sig": del_sig_wrong,
+            }))
+
+            del_msg_ok = build_social_delete_payload(post_id=p1["id"], created_at=now + 3, pub_key=pub_a)
+            del_sig_ok = sign_msg(priv_a, del_msg_ok, 0x8877665544332211)
+            self.assertTrue(store.delete_post({
+                "postId": p1["id"],
+                "createdAt": now + 3,
+                "pubKey": pub_a,
+                "sig": del_sig_ok,
+            }))
+            self.assertEqual(len(store.list_thread("https://example.org/open-web", include_burners=False)), 0)
 
 
 if __name__ == "__main__":

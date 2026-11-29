@@ -8973,6 +8973,7 @@
         const ufBaseId = state.unfoldedCard.card.baseId || state.unfoldedCard.card.id;
         const ufReplies = DATA.cards.filter((x) => x.replyTo && x.replyTo.baseId === ufBaseId);
         applyReaderHighlights(ufEl, state.unfoldedCard.card, ufReplies);
+        hydrateSocialThreadInHost(ufEl, state.unfoldedCard.card);
         if (prevScrollTop !== null) {
           const sc = ufEl.querySelector(".uf-scroll");
           if (sc) sc.scrollTop = prevScrollTop;
@@ -13999,12 +14000,18 @@
     const compLeaves = hasBspLayout ? bspCollectLeaves(c.layout.root) : (c.layout && c.layout.panes) || [];
     const hasCompHeading = !!(hasCompLayout && compLeaves.some((p) => p.kind === "heading" && (p.text || "").trim()));
     const hasSheetBody = !!c.sheetBodyHtml;
+    const socTarget = window.FEED_SOCIAL ? window.FEED_SOCIAL.canonicalTargetForCard(c) : "";
+    const socialSlotHtml =
+      window.FEED_SOCIAL && socTarget
+        ? `<section class="cm-social-sec" id="cm-social-sec" data-soc-target="${esc(socTarget)}"></section>`
+        : "";
     const bodyContent = `
       ${hasCompHeading ? "" : `<h2 class="cm-title">${esc(c.title)}</h2>`}
       ${hasSheetBody ? `<div class="cm-sheet-body">${c.sheetBodyHtml}</div>` : `${compStageHtml}${hasCompLayout ? "" : `<div class="cm-blocks">${blocksHtml}</div>`}`}
       ${outLinksHtml}
       ${provHtml}
-      ${visBarHtml}`;
+      ${visBarHtml}
+      ${socialSlotHtml}`;
 
       const sigSummaryTxt = c.signals && ENG.formatSignalSummary ? ENG.formatSignalSummary(c.signals) : "";
       const cardMatchEval = computeSpaceSeedProfile(sp) && ENG.scoreCandidateAgainstSeed ? ENG.scoreCandidateAgainstSeed(c, computeSpaceSeedProfile(sp)) : null;
@@ -14079,6 +14086,7 @@
       const cardReplies = DATA.cards.filter((x) => x.replyTo && x.replyTo.baseId === baseCardId);
       host.innerHTML = buildReaderInnerHtml(c, sp, tw, false);
       applyReaderHighlights(host, c, cardReplies);
+      hydrateSocialThreadInHost(host, c);
       return;
     }
 
@@ -14669,6 +14677,98 @@
       closeQuiet();
       if (typeof setAppMode === "function") setAppMode("sheet");
       if (window.FEED_SHEET) window.FEED_SHEET.replyToCard(c);
+      return true;
+    }
+    const socFilterBtn = e.target.closest("[data-soc-reader-filter]");
+    if (socFilterBtn && window.FEED_SOCIAL) {
+      window.FEED_SOCIAL.setReadFilter(socFilterBtn.dataset.socReaderFilter);
+      const hostEl = e.target.closest(".tile.is-unfolded, #card-modal") || document;
+      hydrateSocialThreadInHost(hostEl, c, { force: false });
+      renderSocialSourcesSection();
+      return true;
+    }
+    const socBurnerBtn = e.target.closest("[data-soc-burner-mode]");
+    if (socBurnerBtn) {
+      state.readerSocialBurner = socBurnerBtn.dataset.socBurnerMode === "1";
+      const hostEl = e.target.closest(".tile.is-unfolded, #card-modal") || document;
+      hydrateSocialThreadInHost(hostEl, c, { force: false });
+      return true;
+    }
+    if (e.target.closest("#btn-cm-soc-send") && window.FEED_SOCIAL) {
+      const hostEl = e.target.closest(".tile.is-unfolded, #card-modal") || document;
+      const ta = hostEl.querySelector("#cm-soc-ta");
+      const txt = (ta?.value || "").trim();
+      if (!txt) {
+        toast(T("Bitte erst einen kurzen Beitrag schreiben", "Please write a short reply first"));
+        return true;
+      }
+      const targetUrl = window.FEED_SOCIAL.canonicalTargetForCard(c);
+      const sendBtn = hostEl.querySelector("#btn-cm-soc-send");
+      if (sendBtn) sendBtn.disabled = true;
+      try {
+        const posted = await window.FEED_SOCIAL.postToRelay({
+          kind: "comment",
+          targetUrl,
+          bodyText: txt,
+          tags: (c.tags || []).slice(0, 4),
+          burner: !!state.readerSocialBurner,
+        });
+        if (ta) ta.value = "";
+        toast(
+          posted.burner
+            ? T(`Mit Wegwerf-ID (${posted.authorName}) öffentlich gesendet`, `Posted publicly with disposable ID (${posted.authorName})`)
+            : T(`Signiert als ${posted.authorName} veröffentlicht`, `Published signed as ${posted.authorName}`)
+        );
+        await hydrateSocialThreadInHost(hostEl, c, { force: true });
+        renderSocialSourcesSection();
+      } catch (err) {
+        toast(T(`Senden fehlgeschlagen: ${err.message || err}`, `Send failed: ${err.message || err}`));
+      } finally {
+        if (sendBtn) sendBtn.disabled = false;
+      }
+      return true;
+    }
+    const socFollowBtn = e.target.closest("[data-soc-follow-pub]");
+    if (socFollowBtn && window.FEED_SOCIAL) {
+      const pid = socFollowBtn.dataset.socFollowPub;
+      const pname = socFollowBtn.dataset.socFollowName || "";
+      const pkey = socFollowBtn.dataset.socFollowKey || "";
+      const p = window.FEED_SOCIAL.getPrefs();
+      if (p.following[pid]) {
+        window.FEED_SOCIAL.unfollowPerson(pid);
+        toast(T(`Entfolgt: ${pname || pid}`, `Unfollowed: ${pname || pid}`));
+      } else {
+        window.FEED_SOCIAL.followPerson({ pubId: pid, name: pname, pubKey: pkey });
+        toast(T(`Folgt jetzt: ${pname || pid}`, `Now following: ${pname || pid}`));
+        syncSocialFeedCards();
+      }
+      const hostEl = e.target.closest(".tile.is-unfolded, #card-modal") || document;
+      hydrateSocialThreadInHost(hostEl, c, { force: false });
+      renderSocialSourcesSection();
+      return true;
+    }
+    const socMuteBtn = e.target.closest("[data-soc-mute-pub]");
+    if (socMuteBtn && window.FEED_SOCIAL) {
+      const pid = socMuteBtn.dataset.socMutePub;
+      const pname = socMuteBtn.dataset.socMuteName || "";
+      window.FEED_SOCIAL.mutePerson({ pubId: pid, name: pname });
+      toast(T(`Stummgeschaltet: ${pname || pid}`, `Muted: ${pname || pid}`));
+      const hostEl = e.target.closest(".tile.is-unfolded, #card-modal") || document;
+      hydrateSocialThreadInHost(hostEl, c, { force: false });
+      renderSocialSourcesSection();
+      return true;
+    }
+    const socDelBtn = e.target.closest("[data-soc-del-post]");
+    if (socDelBtn && window.FEED_SOCIAL) {
+      const postId = socDelBtn.dataset.socDelPost;
+      try {
+        await window.FEED_SOCIAL.deleteFromRelay(postId);
+        toast(T("Signierter Beitrag vom Relay entfernt", "Signed post deleted from relay"));
+        const hostEl = e.target.closest(".tile.is-unfolded, #card-modal") || document;
+        await hydrateSocialThreadInHost(hostEl, c, { force: true });
+      } catch (err) {
+        toast(T(`Löschen fehlgeschlagen: ${err.message || err}`, `Delete failed: ${err.message || err}`));
+      }
       return true;
     }
     if (e.target.closest("#btn-cm-open-in-sheet")) {
@@ -15360,6 +15460,278 @@
     }
   }
 
+  // ==================== v60: SOCIAL RELAY UI (READER THREAD, SOURCES DRAWER & HUMAN-OVER-RSS SYNC) ====================
+  function formatSocialAge(tsSec) {
+    const diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(tsSec || 0));
+    if (diff < 60) return T("gerade eben", "just now");
+    if (diff < 3600) return `${Math.floor(diff / 60)}m`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
+    return `${Math.floor(diff / 86400)}d`;
+  }
+
+  async function hydrateSocialThreadInHost(hostEl, card, { force = false } = {}) {
+    if (!hostEl || !card || !window.FEED_SOCIAL) return;
+    const sec = hostEl.querySelector("#cm-social-sec");
+    if (!sec) return;
+    const S = window.FEED_SOCIAL;
+    const targetUrl = sec.dataset.socTarget || S.canonicalTargetForCard(card);
+    if (!targetUrl) return;
+    const prefs = S.getPrefs();
+    const myId = S.getIdentitySync();
+    const myName = myId?.name || T("Feste ID", "Fixed ID");
+    const isBurner = !!state.readerSocialBurner;
+    const prevDraft = sec.querySelector("#cm-soc-ta")?.value || "";
+
+    const renderBody = (res, errMsg = "") => {
+      if (!sec.isConnected) return;
+      const filterBtns = [
+        ["all", T("Alle", "All")],
+        ["named", T("Ohne Anonyme", "No Burners")],
+        ["following", T("Gefolgte", "Following")],
+      ]
+        .map(
+          ([k, lbl]) =>
+            `<button type="button" class="soc-seg-btn ${prefs.readFilter === k ? "active" : ""}" data-soc-reader-filter="${k}">${esc(lbl)}</button>`
+        )
+        .join("");
+
+      if (!prefs.enabled) {
+        sec.innerHTML = `
+          <div class="soc-head">
+            <span class="mono sm">${T("STIMMEN AM RELAY", "RELAY VOICES")}</span>
+            <span class="mono sm muted">${T("Nur lokal (in Quellen aktivierbar)", "Local-only (enable in Sources)")}</span>
+          </div>`;
+        return;
+      }
+
+      const posts = res?.posts || [];
+      const hiddenNotes = [];
+      if (res?.hiddenBurners) {
+        hiddenNotes.push(
+          T(
+            `${res.hiddenBurners} Wegwerf-${res.hiddenBurners === 1 ? "Kommentar" : "Kommentare"} ausgeblendet`,
+            `${res.hiddenBurners} disposable ${res.hiddenBurners === 1 ? "reply" : "replies"} hidden`
+          )
+        );
+      }
+      if (res?.hiddenUnfollowed) {
+        hiddenNotes.push(T(`${res.hiddenUnfollowed} von Ungefolgten ausgeblendet`, `${res.hiddenUnfollowed} from unfollowed hidden`));
+      }
+      if (res?.hiddenMuted) {
+        hiddenNotes.push(T(`${res.hiddenMuted} stumm`, `${res.hiddenMuted} muted`));
+      }
+
+      const listHtml = errMsg
+        ? `<div class="soc-empty mono sm">${esc(errMsg)}</div>`
+        : posts.length
+          ? posts
+              .map((p) => {
+                const isFol = !!p.isFollowed;
+                const isSelf = !!p.isSelf;
+                const badgeHtml = p.burner
+                  ? `<span class="soc-badge is-burner mono">${T("Wegwerf-ID", "Burner")}</span>`
+                  : isFol
+                    ? `<span class="soc-badge is-fol mono">${T("✓ gefolgt", "✓ followed")}</span>`
+                    : `<span class="soc-badge mono" title="${T("Kryptografisch verifizierte P-256 Signatur", "Cryptographically verified P-256 signature")}">✓ ${esc(S.formatShortId(p.pubId))}</span>`;
+                const actHtml = isSelf && !p.burner
+                  ? `<button type="button" class="soc-micro-btn is-del" data-soc-del-post="${esc(p.id)}" title="${T("Signiert vom Relay löschen", "Delete signed post from relay")}">×</button>`
+                  : !isSelf
+                    ? `${!p.burner ? `<button type="button" class="soc-micro-btn ${isFol ? "is-on" : ""}" data-soc-follow-pub="${esc(p.pubId)}" data-soc-follow-name="${esc(p.authorName)}" data-soc-follow-key="${esc(p.pubKey)}">${isFol ? T("Gefolgt", "Following") : T("Folgen", "Follow")}</button>` : ""}<button type="button" class="soc-micro-btn" data-soc-mute-pub="${esc(p.pubId)}" data-soc-mute-name="${esc(p.authorName)}" title="${T("Diesen Schlüssel künftig ausblenden", "Mute this key")}">${T("Stumm", "Mute")}</button>`
+                    : "";
+                const contentHtml = p.safeHtml
+                  ? `<div class="soc-post-html cm-sheet-body">${p.safeHtml}</div>`
+                  : `<div class="soc-post-text">${esc(p.bodyText || "")}</div>`;
+                return `
+                  <article class="soc-post ${isFol ? "is-followed" : ""} ${p.burner ? "is-burner" : ""}" data-soc-post-id="${esc(p.id)}">
+                    <div class="soc-post-head">
+                      <span class="soc-post-who">
+                        <strong>${esc(p.authorName || "")}</strong>
+                        ${badgeHtml}
+                        <span class="mono sm muted">${esc(formatSocialAge(p.createdAt))}</span>
+                      </span>
+                      <span class="soc-post-acts">${actHtml}</span>
+                    </div>
+                    ${p.title ? `<div class="soc-post-title">${esc(p.title)}</div>` : ""}
+                    ${contentHtml}
+                  </article>`;
+              })
+              .join("")
+          : `<div class="soc-empty">${T("Noch keine sichtbaren öffentlichen Stimmen zu diesem Beitrag.", "No visible public voices on this post yet.")}</div>`;
+
+      sec.innerHTML = `
+        <div class="soc-head">
+          <span class="mono sm">${T("STIMMEN AM RELAY", "RELAY VOICES")} (${posts.length})</span>
+          <div class="soc-seg" role="group" aria-label="${T("Empfänger-Filter", "Receiver filter")}">${filterBtns}</div>
+        </div>
+        ${hiddenNotes.length ? `<div class="soc-hidden-note mono sm">${esc(hiddenNotes.join(" · "))}</div>` : ""}
+        <div class="soc-list">${listHtml}</div>
+        <div class="soc-composer">
+          <textarea id="cm-soc-ta" class="soc-ta" rows="2" placeholder="${isBurner ? T("Öffentliche Antwort mit Einweg-Schlüssel (Wegwerfkamera — nicht mit deiner ID verknüpft)…", "Public reply with one-time disposable key (unlinked to your main ID)…") : T("Öffentliche, signierte Antwort auf diesen Beitrag…", "Public signed reply to this post…")}">${esc(prevDraft)}</textarea>
+          <div class="soc-comp-bar">
+            <div class="soc-seg" role="group" aria-label="${T("Absender-Modus", "Sender identity mode")}">
+              <button type="button" class="soc-seg-btn ${!isBurner ? "active" : ""}" data-soc-burner-mode="0" title="${T("Mit deiner festen, signierten Identität posten", "Post with your persistent signed identity")}">${T("Als", "As")} ${esc(myName)}</button>
+              <button type="button" class="soc-seg-btn ${isBurner ? "active" : ""}" data-soc-burner-mode="1" title="${T("Wegwerfkamera: erzeugt für diesen einen Post einen frischen Einweg-Schlüssel ohne Verbindung zu dir", "Disposable camera: generates a one-time keypair for this single post with zero link to you")}">${T("Wegwerf-ID", "Burner ID")}</button>
+            </div>
+            <button type="button" class="btn primary sm" id="btn-cm-soc-send">${T("Öffentlich senden", "Post publicly")}</button>
+          </div>
+        </div>`;
+    };
+
+    try {
+      const res = await S.fetchThread(targetUrl, { force });
+      renderBody(res);
+    } catch {
+      renderBody({ posts: [] }, T("Relay offline — lokale Notizen funktionieren weiterhin.", "Relay offline — local notes still work."));
+    }
+  }
+
+  function renderSocialSourcesSection() {
+    const body = $("#src-social-body");
+    const sumMeta = $("#src-social-sum-meta");
+    const sumTitle = $("#src-social-title");
+    if (!body || !window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    const prefs = S.getPrefs();
+    const id = S.getIdentitySync();
+    const folList = Object.values(prefs.following || {});
+    const muteList = Object.values(prefs.muted || {});
+    if (sumTitle) sumTitle.textContent = T("Social & Identität", "Social & Identity");
+    if (sumMeta) {
+      const fLbl =
+        !prefs.enabled
+          ? T("Nur lokal", "Local-only")
+          : prefs.readFilter === "named"
+            ? T("Ohne Anonyme", "No Burners")
+            : prefs.readFilter === "following"
+              ? T("Nur Gefolgte", "Following only")
+              : T("Alle aktiv", "All active");
+      sumMeta.textContent = `${fLbl}${folList.length ? ` · ${folList.length}` : ""}`;
+    }
+
+    const filterBtns = [
+      ["all", T("Alle", "All")],
+      ["named", T("Ohne Anonyme", "No Burners")],
+      ["following", T("Nur Gefolgte", "Following")],
+    ]
+      .map(
+        ([k, lbl]) =>
+          `<button type="button" class="soc-seg-btn ${prefs.readFilter === k ? "active" : ""}" data-soc-src-filter="${k}">${esc(lbl)}</button>`
+      )
+      .join("");
+
+    const atomUrl = id ? S.atomFeedUrl(id.pubId) : "";
+    const folHtml = folList.length
+      ? folList
+          .map(
+            (p) =>
+              `<div class="soc-peer-row"><span><strong>${esc(p.name)}</strong> <span class="mono sm muted">${esc(S.formatShortId(p.pubId))}</span></span><button type="button" class="btn ghost sm" data-soc-unfollow="${esc(p.pubId)}">${T("Entfolgen", "Unfollow")}</button></div>`
+          )
+          .join("")
+      : `<div class="muted sm">${T("Noch niemandem gefolgt — Folge-Link einfügen oder im Reader auf „Folgen“ klicken.", "Not following anyone yet — paste a follow link or click Follow in Reader.")}</div>`;
+
+    const muteHtml = muteList.length
+      ? `<div class="soc-sub-blk">
+           <div class="mono sm muted">${T("STUMMGESCHALTET", "MUTED")} (${muteList.length})</div>
+           ${muteList
+             .map(
+               (m) =>
+                 `<div class="soc-peer-row"><span>${esc(m.name)} <span class="mono sm muted">${esc(S.formatShortId(m.pubId))}</span></span><button type="button" class="btn ghost sm" data-soc-unmute="${esc(m.pubId)}">${T("Aufheben", "Unmute")}</button></div>`
+             )
+             .join("")}
+         </div>`
+      : "";
+
+    body.innerHTML = `
+      <div class="soc-sub-blk">
+        <div class="soc-row-between">
+          <span class="mono sm">${T("EMPFANGS-MODUS", "RECEIVER MODE")}</span>
+          <button type="button" class="btn ghost sm ${prefs.enabled ? "is-on" : ""}" id="btn-soc-toggle-enabled">${prefs.enabled ? T("Relay aktiv", "Relay active") : T("Nur lokal", "Local-only")}</button>
+        </div>
+        <div class="soc-seg is-full" role="group">${filterBtns}</div>
+        <div class="muted sm">${
+          prefs.readFilter === "named"
+            ? T("Wegwerf-IDs (anonyme Einmal-Kommentare) werden vollständig ausgeblendet.", "Disposable burner IDs are completely hidden.")
+            : prefs.readFilter === "following"
+              ? T("Du siehst ausschließlich Beiträge von Personen, denen du explizit folgst.", "Only showing posts from people you explicitly follow.")
+              : T("Zeigt feste Identitäten und Wegwerf-IDs am gewählten Relay.", "Shows persistent identities and disposable burner IDs on the chosen relay.")
+        }</div>
+      </div>
+
+      <div class="soc-sub-blk">
+        <div class="soc-row-between">
+          <span class="mono sm">${T("DEINE SIGNIERTE IDENTITÄT", "YOUR SIGNED IDENTITY")}</span>
+          <span class="mono sm muted">${id ? esc(S.formatShortId(id.pubId)) : T("wird beim 1. Post erzeugt", "created on 1st post")}</span>
+        </div>
+        <div class="soc-inline-form">
+          <input type="text" id="inp-soc-name" class="soc-inp" value="${esc(id?.name || "")}" placeholder="${T("Anzeigename (z. B. Niklas)…", "Display name…")}" maxlength="48" />
+          <button type="button" class="btn sm" id="btn-soc-save-name">${T("Speichern", "Save")}</button>
+        </div>
+        <div class="soc-btn-row">
+          <button type="button" class="btn ghost sm" id="btn-soc-copy-follow">${T("Folge-Link kopieren", "Copy follow link")}</button>
+          ${atomUrl ? `<a class="btn ghost sm" href="${esc(atomUrl)}" target="_blank" rel="noopener noreferrer">Atom-Feed ↗</a>` : ""}
+        </div>
+      </div>
+
+      <div class="soc-sub-blk">
+        <div class="mono sm">${T("GEFOLGTE PERSONEN", "FOLLOWING")} (${folList.length})</div>
+        <div class="soc-inline-form">
+          <input type="text" id="inp-soc-follow" class="soc-inp mono" placeholder="${T("Folge-Link (#follow=…) oder ID…", "Follow link (#follow=…) or ID…")}" />
+          <button type="button" class="btn sm" id="btn-soc-add-follow">${T("Folgen", "Follow")}</button>
+        </div>
+        <div class="soc-peer-list">${folHtml}</div>
+      </div>
+
+      ${muteHtml}
+
+      <div class="soc-sub-blk">
+        <div class="mono sm muted">${T("RELAY-SERVER (OFFEN / SELBST HOSTBAR)", "RELAY SERVER (OPEN / SELF-HOSTABLE)")}</div>
+        <div class="soc-inline-form">
+          <input type="url" id="inp-soc-relay" class="soc-inp mono" value="${esc(prefs.relayUrl || "")}" placeholder="${T("Standard (dieser Server)", "Default (this server)")}" />
+          <button type="button" class="btn ghost sm" id="btn-soc-save-relay">OK</button>
+        </div>
+      </div>`;
+  }
+
+  async function syncSocialFeedCards() {
+    if (!window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    const prefs = S.getPrefs();
+    if (!prefs.enabled) return;
+    try {
+      const posts = await S.fetchSocialFeed();
+      let changed = false;
+      for (const p of posts) {
+        if (p.kind !== "sheet" && !p.isFollowed) continue;
+        const cid = `soc-${p.id}`;
+        if (DATA.cards.some((x) => x.id === cid)) continue;
+        const card = {
+          id: cid,
+          cid: `blake3:${p.id}`,
+          isSocialRelayPost: true,
+          socialPubId: p.pubId,
+          socialBurner: !!p.burner,
+          pool: p.isFollowed ? "freunde" : "bekannte",
+          socialDegree: p.isFollowed ? 0 : 1,
+          visibility: "public",
+          author: p.burner ? `${p.authorName}` : `${p.authorName} · ✓`,
+          meta: p.burner ? T("Relay · Wegwerf-ID", "Relay · Burner ID") : T("Relay · signiert", "Relay · signed"),
+          cluster: p.isFollowed ? T("Gefolgt", "Following") : T("Relay", "Relay"),
+          color: "#368470",
+          title: p.title || (p.bodyText || "").slice(0, 72) || T("Öffentliches Blatt", "Public Sheet"),
+          body: (p.bodyText || "").slice(0, 240),
+          sheetBodyHtml: p.safeHtml || "",
+          archiveUrl: p.targetUrl && /^https?:\/\//i.test(p.targetUrl) ? p.targetUrl : "",
+          tags: Array.isArray(p.tags) && p.tags.length ? p.tags : ["social"],
+          blocks: p.bodyText ? [{ type: "text", text: p.bodyText }] : [],
+          createdAt: (p.createdAt || 0) * 1000,
+        };
+        DATA.cards.unshift(card);
+        changed = true;
+      }
+      if (changed && state.appMode === "feed") renderGrid();
+    } catch {}
+  }
+
   function renderSourcesDrawer() {
     const pill = $("#src-server-pill");
     if (pill) {
@@ -15427,6 +15799,7 @@
     }
 
     const listEl = $("#src-rss-list");
+    renderSocialSourcesSection();
     if (!listEl) return;
     if (!state.rssSubs.length) {
       listEl.innerHTML = `<div class="cd-empty" style="padding:10px;">${T("Noch keine eigenen Feeds abonniert — füge oben eine URL ein oder importiere eine OPML-Datei.", "No feeds subscribed yet — paste a URL above or import an OPML file.")}</div>`;
@@ -15874,6 +16247,7 @@
       coreLoop: safeCoreLoop,
       forgeDocs: state.forgeDocs,
       sheetDocs: window.FEED_SHEET ? window.FEED_SHEET.exportDocs() : [],
+      social: window.FEED_SOCIAL ? window.FEED_SOCIAL.exportBackupState() : null,
       cards: persistedCards,
       blobs,
     };
@@ -16047,6 +16421,10 @@
     }
     if (Array.isArray(obj.sheetDocs) && obj.sheetDocs.length && window.FEED_SHEET) {
       window.FEED_SHEET.importDocs(obj.sheetDocs);
+    }
+    if (obj.social && window.FEED_SOCIAL) {
+      window.FEED_SOCIAL.importBackupState(obj.social);
+      renderSocialSourcesSection();
     }
     if (Array.isArray(obj.cards)) {
       for (const c of obj.cards) await upsertPersistedCard(c, false);
@@ -19900,6 +20278,14 @@
       try {
         openSharedDeckFromHash(location.hash);
       } catch {}
+    } else if (location.hash && location.hash.startsWith("#follow=") && window.FEED_SOCIAL) {
+      const parsed = window.FEED_SOCIAL.parseFollowInput(location.hash);
+      if (parsed && window.FEED_SOCIAL.followPerson(parsed)) {
+        try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+        toast(T(`Folgt jetzt: ${parsed.name || parsed.pubId}`, `Now following: ${parsed.name || parsed.pubId}`));
+        renderSocialSourcesSection();
+        syncSocialFeedCards();
+      }
     }
   }
   window.addEventListener("hashchange", checkArtifactHashOpen);
@@ -20141,6 +20527,86 @@
       },
     });
   }
+
+  // Sources Drawer -> Social & Identity handlers
+  $("#src-social-body")?.addEventListener("click", async (e) => {
+    if (!window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    if (e.target.closest("#btn-soc-toggle-enabled")) {
+      const next = !S.getPrefs().enabled;
+      S.setEnabled(next);
+      renderSocialSourcesSection();
+      toast(next ? T("Social-Relay aktiviert", "Social relay enabled") : T("Social auf „Nur lokal“ gestellt", "Social set to local-only"));
+      if (next) syncSocialFeedCards();
+      return;
+    }
+    const fBtn = e.target.closest("[data-soc-src-filter]");
+    if (fBtn) {
+      S.setReadFilter(fBtn.dataset.socSrcFilter);
+      renderSocialSourcesSection();
+      if (state.unfoldedCard) {
+        const ufEl = $("#grid-tiles .tile.is-unfolded");
+        if (ufEl) hydrateSocialThreadInHost(ufEl, state.unfoldedCard.card, { force: false });
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-save-name")) {
+      const v = ($("#inp-soc-name")?.value || "").trim();
+      if (!v) return;
+      try {
+        const id = await S.setDisplayName(v);
+        renderSocialSourcesSection();
+        toast(T(`Anzeigename: ${id.name}`, `Display name: ${id.name}`));
+      } catch (err) {
+        toast(err.message || String(err));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-copy-follow")) {
+      try {
+        const id = await S.ensureIdentity();
+        const link = S.buildFollowLink(id);
+        await navigator.clipboard?.writeText(link).catch(() => {});
+        renderSocialSourcesSection();
+        toast(T("Folge-Link kopiert (inkl. Public-Key)", "Follow link copied (incl. public key)"));
+      } catch (err) {
+        toast(err.message || String(err));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-add-follow")) {
+      const raw = ($("#inp-soc-follow")?.value || "").trim();
+      const parsed = S.parseFollowInput(raw);
+      if (!parsed || !S.followPerson(parsed)) {
+        toast(T("Bitte gültigen Folge-Link (#follow=…) oder eine ID einfügen", "Please paste a valid follow link (#follow=…) or ID"));
+        return;
+      }
+      if ($("#inp-soc-follow")) $("#inp-soc-follow").value = "";
+      renderSocialSourcesSection();
+      syncSocialFeedCards();
+      toast(T(`Folgt jetzt: ${parsed.name || parsed.pubId}`, `Now following: ${parsed.name || parsed.pubId}`));
+      return;
+    }
+    const unfol = e.target.closest("[data-soc-unfollow]");
+    if (unfol) {
+      S.unfollowPerson(unfol.dataset.socUnfollow);
+      renderSocialSourcesSection();
+      return;
+    }
+    const unmute = e.target.closest("[data-soc-unmute]");
+    if (unmute) {
+      S.unmutePerson(unmute.dataset.socUnmute);
+      renderSocialSourcesSection();
+      return;
+    }
+    if (e.target.closest("#btn-soc-save-relay")) {
+      S.setRelayUrl($("#inp-soc-relay")?.value || "");
+      renderSocialSourcesSection();
+      toast(T("Relay-Adresse gespeichert", "Relay URL saved"));
+      syncSocialFeedCards();
+    }
+  });
+
   document.body.dataset.appMode = "feed";
 
   I18N.localizeData(DATA, state.spaces);
@@ -20151,6 +20617,7 @@
   renderGrid();
   requestAnimationFrame(tick);
   checkArtifactHashOpen();
+  syncSocialFeedCards();
 
   Promise.all([ENG.loadLocalCards(), ENG.loadTrailEntries(), ENG.loadGalleryItems(), ENG.loadForgeDocs(), ENG.loadSpacePlacements()]).then(
     async ([savedCards, trailList, savedList, docsList, placementsList]) => {
