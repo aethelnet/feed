@@ -1732,7 +1732,6 @@ body.has-pins .zoom-portal-hud { top: 104px; }
 .cm-audio-bars .wf-bar {
   flex: 1 1 0;
   min-width: 0;
-  max-width: 4px;
   border-radius: 2px;
   background: color-mix(in srgb, var(--muted) 28%, transparent);
 }
@@ -5347,7 +5346,6 @@ body[data-floor-depth="3"] .grid-viewport {
 }
 .fe-pane-audio-box .wf-bar {
   min-width: 0;
-  max-width: 4px;
 }
 .fe-pane-audio-meta {
   display: flex;
@@ -5419,6 +5417,9 @@ body[data-floor-depth="3"] .grid-viewport {
   }
   .fe-pane-audio-box .wf-bar:not(:nth-child(3n+1)) {
     display: none;
+  }
+  .fe-pane-audio-box .wf-bar {
+    max-width: 4px;
   }
   .fe-pane-audio-box .wf-play-btn {
     padding: 2px 5px;
@@ -14910,4 +14911,258 @@ body.dark .cp-guard-banner {
   padding-top: 3px;
   border-top: 1px solid var(--border);
   color: var(--muted);
+}
+
+/* ==================== v80: DELIBERATE BOLD OBSIDIAN AUDIO PLAYER BLOCKS ==================== */
+/* High-contrast pitch-black hardware tape modules against quiet paper (Grid, Reader, BSP, Sheet & Transport) */
+.lens-wave-deck,
+.cm-audio-box,
+.fe-pane-audio-box .t-wave-strip,
+.sh-clip-audio,
+.sh-db-audio-row,
+.audio-now-bar {
+  --aud-bg: #111111;
+  --aud-ink: #f5f3ee;
+  --aud-ink-muted: rgba(245, 243, 238, 0.66);
+  --aud-bar-off: rgba(245, 243, 238, 0.24);
+  --aud-bar-on: #f5f3ee;
+  --aud-line: rgba(245, 243, 238, 0.18);
+  --aud-border: #111111;
+}
+body.dark .lens-wave-deck,
+body.dark .cm-audio-box,
+body.dark .fe-pane-audio-box .t-wave-strip,
+body.dark .sh-clip-audio,
+body.dark .sh-db-audio-row,
+body.dark .audio-now-bar {
+  --aud-bg: #070808;
+  --aud-border: #2f3331;
+}
+
+/* 1. Grid Audio Decks (both Audio-only lens cards & standard audio tiles) */
+.lens-wave-deck {
+  background: var(--aud-bg) !important;
+  color: var(--aud-ink) !important;
+  border: 1px solid var(--aud-border) !important;
+  border-radius: 0 !important;
+  padding: 12px 13px 10px;
+  gap: 10px;
+}
+.lens-wave-deck .lens-wave-bars {
+  align-items: center;
+  height: 60px;
+  gap: 2.5px;
+  width: 100%;
+}
+.lens-wave-deck .wf-bar {
+  background: var(--aud-bar-off) !important;
+  border-radius: 2px;
+}
+.lens-wave-deck .wf-bar.in-slice {
+  background: var(--aud-bar-on) !important;
+}
+.lens-wave-deck .wf-bar.is-head {
+  background: #ffffff !important;
+}
+.lens-wave-deck .lens-wave-cap-title {
+  color: var(--aud-ink) !important;
+  font-weight: 560;
+}
+.lens-wave-deck .lens-wave-dur,
+.lens-wave-deck .mono,
+.lens-wave-deck .muted {
+  color: var(--aud-ink-muted) !important;
+}
+.lens-wave-deck .wf-play-btn {
+  background: var(--aud-ink) !important;
+  color: var(--aud-bg) !important;
+  border: 1px solid var(--aud-ink) !important;
+  font-weight: 700;
+  text-decoration: none !important;
+}
+.lens-wave-deck .wf-play-btn:hover {
+  background: #ffffff !important;
+  border-color: #ffffff !important;
+}
+.lens-wave-deck .wf-play-btn.playing {
+  background: transparent !important;
+  color: #ffffff !important;
+  border: 1px solid #ffffff !important;
+}
+
+/* 2. Reader Audio Clip Deck (full-width symmetric waveform + crisp white trim sliders) */
+.cm-audio-box {
+  background: var(--aud-bg) !important;
+  color: var(--aud-ink) !important;
+  border: 1px solid var(--aud-border) !important;
+  padding: 15px 16px 13px;
+  gap: 11px;
+}
+.cm-audio-box strong {
+  color: var(--aud-ink) !important;
+}
+.cm-audio-box .muted {
+  color: var(--aud-ink-muted) !important;
+}
+.cm-audio-box .wf-play-btn {
+  background: var(--aud-ink) !important;
+  color: var(--aud-bg) !important;
+  border: 1px solid var(--aud-ink) !important;
+  font-weight: 700;
+  padding: 4px 10px;
+  text-decoration: none !important;
+}
+.cm-audio-box .wf-play-btn.playing {
+  background: transparent !important;
+  color: #ffffff !important;
+  border: 1px solid #ffffff !important;
+}
+.cm-audio-box .btn.sm {
+  background: transparent !important;
+  color: var(--aud-ink) !important;
+  border: 1px solid rgba(245, 243, 238, 0.34) !important;
+}
+.cm-audio-box .btn.sm:hover {
+  border-color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+.cm-audio-box .cm-audio-bars {
+  height: 56px;
+  gap: 2.5px;
+  align-items: center;
+  width: 100%;
+}
+.cm-audio-box .cm-audio-bars .wf-bar {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  background: var(--aud-bar-off) !important;
+}
+.cm-audio-box .cm-audio-bars .wf-bar.in-slice {
+  background: var(--aud-bar-on) !important;
+}
+.cm-audio-box .cm-audio-bars .wf-bar.is-head {
+  background: #ffffff !important;
+}
+.cm-audio-box .cm-slice-row {
+  border-top-color: var(--aud-line) !important;
+  color: var(--aud-ink-muted) !important;
+}
+.cm-audio-box .cm-slice-row input[type="range"] {
+  background: rgba(245, 243, 238, 0.26) !important;
+}
+.cm-audio-box .cm-slice-row input[type="range"]::-webkit-slider-thumb {
+  background: var(--aud-ink) !important;
+}
+.cm-audio-box .cm-slice-row input[type="range"]::-moz-range-thumb {
+  background: var(--aud-ink) !important;
+}
+
+/* 3. BSP Audio Panes (bold obsidian ribbon, 100% responsive down to micro cells) */
+.fe-pane-audio-box .t-wave-strip {
+  background: var(--aud-bg) !important;
+  color: var(--aud-ink) !important;
+  border: 1px solid var(--aud-border) !important;
+  padding: 6px 8px;
+}
+.fe-pane-audio-box .wf-bar {
+  background: var(--aud-bar-off) !important;
+}
+.fe-pane-audio-box .wf-bar.in-slice {
+  background: var(--aud-bar-on) !important;
+}
+.fe-pane-audio-box .wf-slice-lbl {
+  color: var(--aud-ink-muted) !important;
+}
+.fe-pane-audio-box .wf-play-btn {
+  background: var(--aud-ink) !important;
+  color: var(--aud-bg) !important;
+  border: 1px solid var(--aud-ink) !important;
+  font-weight: 700;
+  text-decoration: none !important;
+}
+.fe-pane-audio-box .wf-play-btn.playing {
+  background: transparent !important;
+  color: #ffffff !important;
+  border: 1px solid #ffffff !important;
+}
+
+/* 4. Blatt Audio Clips & Audio Rail Rows (crisp obsidian tape embedded in editorial paper) */
+.sh-clip-audio,
+.sh-db-audio-row {
+  background: var(--aud-bg) !important;
+  color: var(--aud-ink) !important;
+  border: 1px solid var(--aud-border) !important;
+}
+.sh-clip-audio .sh-clip-play-btn,
+.sh-db-audio-row .sh-clip-play-btn {
+  background: var(--aud-ink) !important;
+  color: var(--aud-bg) !important;
+  border: 1px solid var(--aud-ink) !important;
+}
+.sh-clip-audio .sh-clip-play-btn.is-playing,
+.sh-db-audio-row .sh-clip-play-btn.is-playing {
+  background: transparent !important;
+  color: #ffffff !important;
+  border: 1px solid #ffffff !important;
+}
+.sh-clip-audio .sh-clip-wave .wf-bar {
+  background: var(--aud-bar-on) !important;
+}
+.sh-clip-audio .sh-clip-audio-lbl,
+.sh-db-audio-row .sh-db-audio-lbl {
+  color: var(--aud-ink) !important;
+}
+.sh-clip-audio .sh-clip-audio-dur,
+.sh-db-audio-row .mono {
+  color: var(--aud-ink-muted) !important;
+}
+
+/* 5. Bottom Now-Playing Transport Deck */
+.audio-now-bar {
+  background: var(--aud-bg) !important;
+  color: var(--aud-ink) !important;
+  border: 1px solid var(--aud-border) !important;
+}
+.audio-now-bar .anb-btn,
+.audio-now-bar .anb-auto {
+  color: var(--aud-ink) !important;
+  border-color: rgba(245, 243, 238, 0.34) !important;
+  background: transparent !important;
+}
+.audio-now-bar .anb-btn:hover,
+.audio-now-bar .anb-auto:hover {
+  border-color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.12) !important;
+  color: #ffffff !important;
+}
+.audio-now-bar .anb-btn.active,
+.audio-now-bar .anb-btn.is-on,
+.audio-now-bar .anb-auto.on {
+  background: var(--aud-ink) !important;
+  color: var(--aud-bg) !important;
+  border-color: var(--aud-ink) !important;
+}
+.audio-now-bar .anb-cur-btn,
+.audio-now-bar .anb-next-btn,
+.audio-now-bar .anb-cur-title,
+.audio-now-bar .anb-next-title {
+  color: var(--aud-ink) !important;
+}
+.audio-now-bar .anb-cur-src,
+.audio-now-bar .anb-time,
+.audio-now-bar .anb-sep,
+.audio-now-bar .anb-next-lbl {
+  color: var(--aud-ink-muted) !important;
+}
+.audio-now-bar .anb-tag {
+  color: var(--aud-ink) !important;
+  border-color: rgba(245, 243, 238, 0.34) !important;
+}
+.audio-now-bar .anb-prog,
+.audio-now-bar .anb-prog-track {
+  background: rgba(245, 243, 238, 0.22) !important;
+}
+.audio-now-bar .anb-prog-fill {
+  background: var(--aud-ink) !important;
 }
