@@ -12458,8 +12458,15 @@
     const playBtn = e.target.closest("[data-play-tile]");
     if (playBtn) {
       const tile = state.currentTiles.find((t) => t.uid === playBtn.dataset.playTile);
-      const audioBlk = tile && Array.isArray(tile.blocks) && tile.blocks.find((b) => b.type === "audio");
-      if (tile && audioBlk) ENG.togglePlayAudio(`tile::${tile.uid}`, audioBlk);
+      const baseCard = tile ? DATA.cards.find((x) => x.id === (tile.baseId || tile.id)) || tile : null;
+      if (baseCard) {
+        const key = `tile::${tile.uid}`;
+        if (ENG.isAudioPlaying(key)) {
+          ENG.stopAudio(true, false);
+        } else {
+          startCardAudioPlayback(baseCard, 0, { keyOverride: key });
+        }
+      }
       return;
     }
     const spacePickBtn = e.target.closest("[data-space-pick-uid]");
@@ -14648,9 +14655,10 @@
       const aUrl = shAudioBtn.dataset.shAudioUrl || null;
       const dur = Number(shAudioBtn.dataset.shAudioDur || 30) || 30;
       if (ENG.isAudioPlaying(key)) {
-        ENG.stopAudio(true);
+        ENG.stopAudio(true, false);
         shAudioBtn.classList.remove("is-playing");
       } else {
+        registerExternalAudioNow({ key, card: c, label: c.title || "Audio" });
         ENG.playAudioSlice({ key, audioUrl: aUrl || null, startSec: 0, endSec: dur, synthPreset: "tape" }, () => {
           shAudioBtn.classList.toggle("is-playing", ENG.isAudioPlaying(key));
         });
@@ -15047,7 +15055,16 @@
     if (mPlay) {
       const bi = Number(mPlay.dataset.modalPlay);
       const b = c.blocks[bi];
-      if (b) ENG.togglePlayAudio(`modal::${c.id}::${bi}`, b);
+      if (b) {
+        const key = `modal::${c.id}::${bi}`;
+        if (ENG.isAudioPlaying(key)) {
+          ENG.stopAudio(true, false);
+        } else {
+          const playableList = getPlayableAudioBlocksForCard(c);
+          const idx = Math.max(0, playableList.findIndex((p) => p.rawIdx === bi));
+          startCardAudioPlayback(c, idx, { keyOverride: key });
+        }
+      }
       return true;
     }
     const clipAudio = e.target.closest("[data-clip-audio]");
@@ -15267,7 +15284,260 @@
     }
   });
 
-  window.addEventListener("feed-audio-state", () => {
+  // ==================== v62 AUDIO AUTOPLAY CHAIN (SAME CARD -> CONNECTED -> RELATED) ====================
+  state.audioAutoContinue = true;
+  state.audioNow = null;
+  state.audioRecentIds = [];
+
+  function getPlayableAudioBlocksForCard(card) {
+    if (!card) return [];
+    const list = [];
+    if (Array.isArray(card.blocks)) {
+      card.blocks.forEach((b, bi) => {
+        if (b && b.type === "audio") {
+          list.push({ idx: list.length, rawIdx: bi, block: b, label: b.label || card.title || "Audio" });
+        }
+      });
+    }
+    if (!list.length && card.layout && card.layout.root && typeof bspCollectLeaves === "function") {
+      bspCollectLeaves(card.layout.root).forEach((leaf) => {
+        if (leaf && leaf.kind === "audio") {
+          list.push({
+            idx: list.length,
+            rawIdx: -1,
+            block: {
+              type: "audio",
+              audioUrl: leaf.blobCid ? state.blobUrls[leaf.blobCid] : null,
+              blobCid: leaf.blobCid || null,
+              durationSec: leaf.durationSec || 30,
+              label: leaf.title || card.title || "Audio",
+              synthPreset: "tape",
+            },
+            label: leaf.title || card.title || "Audio",
+          });
+        }
+      });
+    }
+    if (!list.length && card.format === "audio") {
+      list.push({
+        idx: 0,
+        rawIdx: 0,
+        block: { type: "audio", durationSec: 30, label: card.title || "Audio", synthPreset: "tape" },
+        label: card.title || "Audio",
+      });
+    }
+    return list;
+  }
+
+  function findNextAudioTarget(currentCard, currentIdx = 0) {
+    if (!currentCard) return null;
+    const myBlocks = getPlayableAudioBlocksForCard(currentCard);
+    if (currentIdx + 1 < myBlocks.length) {
+      return {
+        card: currentCard,
+        blockIdx: currentIdx + 1,
+        label: myBlocks[currentIdx + 1].label,
+        reason: T("Nächster Clip", "Next clip"),
+        kind: "same-card",
+      };
+    }
+
+    const recentSet = new Set(state.audioRecentIds || []);
+    recentSet.add(currentCard.id);
+
+    // 1. Directly CONNECTED audio cards (provenance sources, reply parent, or cards referencing currentCard!)
+    const connectedIds = new Set();
+    if (Array.isArray(currentCard.provenance)) {
+      currentCard.provenance.forEach((p) => {
+        if (p?.cardId) connectedIds.add(p.cardId);
+      });
+    }
+    if (currentCard.replyTo?.baseId) connectedIds.add(currentCard.replyTo.baseId);
+    for (const c of DATA.cards || []) {
+      if (!c || c.id === currentCard.id) continue;
+      const citesMe =
+        (Array.isArray(c.provenance) && c.provenance.some((p) => p?.cardId === currentCard.id)) ||
+        c.replyTo?.baseId === currentCard.id;
+      if (citesMe) connectedIds.add(c.id);
+    }
+    for (const cid of connectedIds) {
+      if (recentSet.has(cid)) continue;
+      const cand = DATA.cards.find((x) => x.id === cid);
+      const blks = getPlayableAudioBlocksForCard(cand);
+      if (cand && blks.length) {
+        return {
+          card: cand,
+          blockIdx: 0,
+          label: cand.title || blks[0].label,
+          reason: T("Verbunden", "Connected"),
+          kind: "connected",
+        };
+      }
+    }
+
+    // 2. RELATED audio cards (audio signals BPM/warmth + shared tags + cluster + active desk preference!)
+    const deskIds = new Set((state.currentTiles || []).map((t) => t.baseId || t.id));
+    const curTags = new Set((currentCard.tags || []).map((t) => String(t).toLowerCase()));
+    const curCl = String(currentCard.cluster || "").toLowerCase();
+    const curAudSig =
+      currentCard.signals?.audio ||
+      (Array.isArray(currentCard.blocks) && currentCard.blocks.find((b) => b.type === "audio")?.audioSignals) ||
+      null;
+
+    const scoreCandidates = (ignoreRecent) => {
+      let best = null;
+      let bestScore = -1;
+      for (const c of DATA.cards || []) {
+        if (!c || c.id === currentCard.id) continue;
+        if (!ignoreRecent && recentSet.has(c.id)) continue;
+        const blks = getPlayableAudioBlocksForCard(c);
+        if (!blks.length) continue;
+        let sc = 0.5;
+        if (deskIds.has(c.id)) sc += 2.0;
+        if (curCl && String(c.cluster || "").toLowerCase() === curCl) sc += 3.0;
+        for (const tg of c.tags || []) {
+          if (curTags.has(String(tg).toLowerCase())) sc += 2.2;
+        }
+        const candSig =
+          c.signals?.audio ||
+          (Array.isArray(c.blocks) && c.blocks.find((b) => b.type === "audio")?.audioSignals) ||
+          null;
+        if (curAudSig && candSig) {
+          if (curAudSig.bpm && candSig.bpm) {
+            const bpmDiff = Math.abs(curAudSig.bpm - candSig.bpm);
+            sc += Math.max(0, 2.5 - bpmDiff / 14);
+          }
+          if (curAudSig.warmth !== undefined && candSig.warmth !== undefined) {
+            sc += Math.max(0, 1.8 - Math.abs(curAudSig.warmth - candSig.warmth) * 3);
+          }
+        }
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = {
+            card: c,
+            blockIdx: 0,
+            label: c.title || blks[0].label,
+            reason: T("Verwandt", "Related"),
+            kind: "related",
+          };
+        }
+      }
+      return best;
+    };
+
+    return scoreCandidates(false) || scoreCandidates(true);
+  }
+
+  function registerExternalAudioNow({ key, card = null, label = "Audio" }) {
+    const base = card ? DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card : null;
+    if (base) {
+      state.audioRecentIds = [...(state.audioRecentIds || []).filter((id) => id !== base.id), base.id].slice(-12);
+    }
+    state.audioNow = {
+      key,
+      cardId: base?.id || "",
+      blockIdx: 0,
+      title: base?.title || label || "Audio",
+      author: base?.author || "",
+      next: base ? findNextAudioTarget(base, 0) : null,
+      previewMs: null,
+    };
+    renderAudioNowBar();
+  }
+
+  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null } = {}) {
+    if (!card) return false;
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const blks = getPlayableAudioBlocksForCard(base);
+    if (!blks.length) return false;
+    const safeIdx = Math.max(0, Math.min(blks.length - 1, Number(blockIdx || 0)));
+    const entry = blks[safeIdx];
+    const deskTile = (state.currentTiles || []).find((t) => (t.baseId || t.id) === base.id);
+    const key = keyOverride || (deskTile && safeIdx === 0 ? `tile::${deskTile.uid}` : `card-audio::${base.id}::${safeIdx}`);
+    state.audioRecentIds = [...(state.audioRecentIds || []).filter((id) => id !== base.id), base.id].slice(-12);
+    const next = findNextAudioTarget(base, safeIdx);
+    state.audioNow = {
+      key,
+      cardId: base.id,
+      blockIdx: safeIdx,
+      title: base.title || entry.label || "Audio",
+      author: base.author || "",
+      next,
+      previewMs,
+    };
+    const blkToPlay = previewMs ? { ...entry.block, previewMs } : entry.block;
+    ENG.togglePlayAudio(key, blkToPlay);
+    renderAudioNowBar();
+    return true;
+  }
+
+  function renderAudioNowBar() {
+    const bar = $("#audio-now-bar");
+    if (!bar) return;
+    if (!ENG.isAudioPlaying() || !state.audioNow) {
+      bar.classList.add("hidden");
+      return;
+    }
+    const cur = state.audioNow;
+    const nextHtml = cur.next
+      ? `<span class="anb-sep mono">·</span>
+         <span class="anb-next-lbl mono">${T("Danach", "Next")}:</span>
+         <button type="button" class="anb-next-btn" id="btn-anb-skip" title="${T(`Direkt weiter zu: ${cur.next.label} (${cur.next.reason})`, `Skip to: ${cur.next.label} (${cur.next.reason})`)}">${esc(shortLabel(cur.next.label, 28))} <span class="anb-tag mono">${esc(cur.next.reason)}</span> ⏭</button>`
+      : "";
+    bar.innerHTML = `
+      <button type="button" class="anb-btn is-stop" id="btn-anb-stop" title="${T("Audio stoppen", "Stop audio")}">■</button>
+      <button type="button" class="anb-cur-btn" id="btn-anb-open" title="${T("Aktuelle Karte öffnen", "Open current audio card")}">${esc(shortLabel(cur.title, 30))}</button>
+      ${nextHtml}
+      <button type="button" class="anb-btn mono ${state.audioAutoContinue ? "is-on" : ""}" id="btn-anb-auto" title="${T("Automatisch nächste verbundene/verwandte Audio-Karte abspielen", "Auto-advance to next connected or related audio card")}">${T("Auto", "Auto")}: ${state.audioAutoContinue ? T("An", "On") : T("Aus", "Off")}</button>`;
+    bar.classList.remove("hidden");
+  }
+
+  $("#audio-now-bar")?.addEventListener("click", (e) => {
+    if (e.target.closest("#btn-anb-stop")) {
+      state.audioNow = null;
+      ENG.stopAudio(true, false);
+      renderAudioNowBar();
+      return;
+    }
+    if (e.target.closest("#btn-anb-auto")) {
+      state.audioAutoContinue = !state.audioAutoContinue;
+      renderAudioNowBar();
+      return;
+    }
+    if (e.target.closest("#btn-anb-skip")) {
+      const nxt = state.audioNow?.next;
+      if (nxt) {
+        const pMs = state.audioNow?.previewMs || null;
+        startCardAudioPlayback(nxt.card, nxt.blockIdx, { previewMs: pMs });
+      }
+      return;
+    }
+    if (e.target.closest("#btn-anb-open") && state.audioNow?.cardId) {
+      const target = DATA.cards.find((x) => x.id === state.audioNow.cardId);
+      if (target) {
+        if (state.appMode !== "feed") setAppMode("feed");
+        const onDesk = state.currentTiles.find((x) => x.baseId === target.id);
+        openCardReader(onDesk || target);
+      }
+    }
+  });
+
+  window.addEventListener("feed-audio-state", (ev) => {
+    const det = ev?.detail || {};
+    if (!det.key && det.endedNaturally && state.audioAutoContinue && state.audioNow?.next) {
+      const nxt = state.audioNow.next;
+      const pMs = state.audioNow.previewMs || null;
+      setTimeout(() => {
+        if (!ENG.isAudioPlaying() && state.audioAutoContinue) {
+          startCardAudioPlayback(nxt.card, nxt.blockIdx, { previewMs: pMs });
+        }
+      }, 180);
+    } else if (!det.key && !det.endedNaturally && !det.switching) {
+      if (!state.audioNow || !det.prevKey || state.audioNow.key === det.prevKey) {
+        state.audioNow = null;
+      }
+    }
+    renderAudioNowBar();
     renderGrid();
     if (state.modal && state.modal.mode === "read") renderCardModal();
   });
@@ -20580,12 +20850,14 @@
           author: info.author || "",
         };
       },
-      playAudio: ({ key, audioUrl, durationSec }, onUpdate) => {
+      playAudio: ({ key, cardId, audioUrl, durationSec, label }, onUpdate) => {
         if (ENG.isAudioPlaying(key)) {
-          ENG.stopAudio(true);
+          ENG.stopAudio(true, false);
           if (onUpdate) onUpdate(false);
           return false;
         }
+        const card = cardId ? DATA.cards.find((x) => x.id === cardId) : null;
+        registerExternalAudioNow({ key, card, label: label || card?.title || "Audio" });
         ENG.playAudioSlice({ key, audioUrl: audioUrl || null, startSec: 0, endSec: Number(durationSec || 30) || 30, synthPreset: "tape" }, () => {
           if (onUpdate) onUpdate(ENG.isAudioPlaying(key));
         });

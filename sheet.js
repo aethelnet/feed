@@ -1319,6 +1319,8 @@
       showText = true;
       showAudio = false;
     }
+    const excerptStr = String(firstText).slice(0, 420);
+    const imgStr = media.imageUrl || "";
     return {
       id: uid("blk"),
       type: "quote",
@@ -1327,9 +1329,12 @@
       author: media.author || card.author || card.cluster || T("Quelle", "Source"),
       cluster: card.cluster || "",
       title: titleTxt,
+      origTitle: titleTxt,
       url: safeUrl,
-      excerpt: String(firstText).slice(0, 420),
-      imageUrl: media.imageUrl || "",
+      excerpt: excerptStr,
+      origExcerpt: excerptStr,
+      imageUrl: imgStr,
+      origImageUrl: imgStr,
       audioUrl: media.audioUrl || "",
       audioLabel: media.audioLabel || "",
       durationSec: media.durationSec || 0,
@@ -1706,7 +1711,7 @@
                 ? `<img class="sh-db-thumb" src="${esc(media.imageUrl)}" alt="" loading="lazy" />`
                 : "";
             const audioBarHtml = media.hasAudio
-              ? `<div class="sh-db-audio-row"><button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" data-sh-play-audio="${esc(audKey)}" data-sh-audio-url="${esc(media.audioUrl || "")}" data-sh-audio-dur="${esc(String(media.durationSec || 30))}">${audPlaying ? "■" : "▶"}</button><span class="sh-db-audio-lbl">${esc(media.audioLabel || "Audio")}</span>${media.durationSec ? `<span class="mono">${Math.round(media.durationSec)}s</span>` : ""}</div>`
+              ? `<div class="sh-db-audio-row"><button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" data-sh-play-audio="${esc(audKey)}" data-sh-audio-card-id="${esc(c.id)}" data-sh-audio-label="${esc(media.audioLabel || c.title || "Audio")}" data-sh-audio-url="${esc(media.audioUrl || "")}" data-sh-audio-dur="${esc(String(media.durationSec || 30))}">${audPlaying ? "■" : "▶"}</button><span class="sh-db-audio-lbl">${esc(media.audioLabel || "Audio")}</span>${media.durationSec ? `<span class="mono">${Math.round(media.durationSec)}s</span>` : ""}</div>`
               : "";
             return `
             <div class="sh-db-card ${citeNum ? "is-cited" : ""}" draggable="true" data-sh-drag-card="${esc(c.id)}" data-sh-drag-preset="${citePreset}" data-sh-db-card="${esc(c.id)}">
@@ -1886,12 +1891,21 @@
       const safeUrl = /^https?:\/\//i.test(b.url || "") ? b.url : "";
       const noteClean = sanitizeInlineHtml(b.noteHtml);
       const hasImgAvail = !!b.imageUrl;
-      const hasTitleAvail = !!(b.title || "").trim();
+      const hasTitleAvail = !!(b.title || b.origTitle || "").trim();
       const hasAudioAvail = !!(b.audioLabel || b.audioUrl);
-      const showImg = !!(b.showImage && hasImgAvail);
-      const showTitle = !!(b.showTitle && hasTitleAvail);
+      const showImg = !!(b.showImage && (hasImgAvail || sheetState.editingClipImgId === b.id));
+      const showTitle = !!b.showTitle;
       const showText = b.showText !== false;
       const showAudio = !!(b.showAudio && hasAudioAvail);
+      const isEditingImg = !isPreview && sheetState.editingClipImgId === b.id;
+      const origCard = b.cardId ? sheetState.bridge?.getContext()?.cards?.find((x) => x.id === b.cardId) : null;
+      const refTitle = b.origTitle !== undefined ? b.origTitle : origCard?.title || b.title || "";
+      const refExcerpt = b.origExcerpt !== undefined ? b.origExcerpt : String(origCard?.body || "").slice(0, 420);
+      const refImg = b.origImageUrl !== undefined ? b.origImageUrl : getCardMediaInfo(origCard || {}).imageUrl || "";
+      const isModified =
+        (b.title || "") !== refTitle ||
+        (b.excerpt || "") !== refExcerpt ||
+        (b.imageUrl || "") !== refImg;
       const audKey = `sh-blk-aud-${b.id}`;
       const audPlaying = !!sheetState.bridge?.isAudioPlaying?.(audKey);
       const durTxt = b.durationSec ? `${Math.round(b.durationSec)}s` : "";
@@ -1899,23 +1913,35 @@
       const clipToggleBar = !isPreview
         ? `<div class="sh-clip-bar" role="group" aria-label="${T("Ausschnitt anpassen", "Adjust clip parts")}">
              <span class="sh-clip-lbl mono">${T("Zeigen:", "Show:")}</span>
-             ${hasImgAvail ? `<button type="button" class="sh-clip-tog ${showImg ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showImage">${T("Bild", "Image")}</button>` : ""}
-             ${hasTitleAvail ? `<button type="button" class="sh-clip-tog ${showTitle ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showTitle">${T("Titel", "Title")}</button>` : ""}
+             <button type="button" class="sh-clip-tog ${showImg ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showImage">${T("Bild", "Image")}</button>
+             ${showImg ? `<button type="button" class="sh-clip-tog ${isEditingImg ? "active" : ""}" data-sh-clip-edit-img="${esc(b.id)}" title="${T("Bild-URL bearbeiten oder anderes Bild reinziehen", "Edit image URL or drop another image")}">${T("Bild ✎", "Img ✎")}</button>` : ""}
+             <button type="button" class="sh-clip-tog ${showTitle ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showTitle">${T("Titel", "Title")}</button>
              <button type="button" class="sh-clip-tog ${showText ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showText">${T("Text", "Text")}</button>
              ${hasAudioAvail ? `<button type="button" class="sh-clip-tog ${showAudio ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showAudio">${T("Audio", "Audio")}</button>` : ""}
+             ${isModified ? `<button type="button" class="sh-clip-tog is-reset" data-sh-clip-reset="${esc(b.id)}" title="${T("Titel, Text & Bild auf Original-Quelle zurücksetzen", "Reset title, text & image back to original source")}">↺ ${T("Original", "Reset")}</button>` : ""}
+           </div>`
+        : "";
+
+      const imgEditBar = isEditingImg
+        ? `<div class="sh-clip-img-ed">
+             <input type="url" class="sh-cap-inp mono" data-sh-field="imageUrl" data-sh-bid="${esc(b.id)}" value="${esc(b.imageUrl || "")}" placeholder="${T("Bild-URL einfügen oder Bilddatei auf diesen Clip ziehen…", "Paste image URL or drop an image onto this clip…")}" />
            </div>`
         : "";
 
       const imgPart = showImg
-        ? b.cardId
-          ? `<button type="button" class="sh-clip-img-btn" data-sh-open-card="${esc(b.cardId)}" title="${T("Zum Original-Post springen", "Open original post")}"><img class="sh-clip-img" src="${esc(b.imageUrl)}" alt="${esc(b.title || b.author || "")}" /></button>`
-          : `<img class="sh-clip-img" src="${esc(b.imageUrl)}" alt="${esc(b.title || b.author || "")}" />`
+        ? `${b.imageUrl
+            ? b.cardId && isPreview
+              ? `<button type="button" class="sh-clip-img-btn" data-sh-open-card="${esc(b.cardId)}" title="${T("Zum Original-Post springen", "Open original post")}"><img class="sh-clip-img" src="${esc(b.imageUrl)}" alt="${esc(b.title || b.author || "")}" /></button>`
+              : `<img class="sh-clip-img" data-sh-clip-img="${esc(b.id)}" src="${esc(b.imageUrl)}" alt="${esc(b.title || b.author || "")}" />`
+            : ""}${imgEditBar}`
         : "";
 
       const titlePart = showTitle
-        ? b.cardId
-          ? `<button type="button" class="sh-clip-title-btn" data-sh-open-card="${esc(b.cardId)}">${esc(b.title)}</button>`
-          : `<div class="sh-clip-title">${esc(b.title)}</div>`
+        ? isPreview
+          ? b.cardId
+            ? `<button type="button" class="sh-clip-title-btn" data-sh-open-card="${esc(b.cardId)}">${esc(b.title || refTitle)}</button>`
+            : `<div class="sh-clip-title">${esc(b.title || refTitle)}</div>`
+          : `<textarea rows="1" class="sh-clip-title sh-clip-title-inp" data-sh-field="title" data-sh-bid="${esc(b.id)}" placeholder="${T("Titel bearbeiten oder kürzen…", "Edit or trim title…")}">${esc(b.title || "")}</textarea>`
         : "";
 
       const textPart = showText
@@ -1926,7 +1952,7 @@
 
       const audioPart = showAudio
         ? `<div class="sh-clip-audio">
-             <button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" data-sh-play-audio="${esc(audKey)}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 30))}">${audPlaying ? "■" : "▶"}</button>
+             <button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" data-sh-play-audio="${esc(audKey)}" data-sh-audio-card-id="${esc(b.cardId || "")}" data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 30))}">${audPlaying ? "■" : "▶"}</button>
              <span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>
              ${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}
            </div>`
@@ -2365,6 +2391,10 @@
               : `<div class="sh-blk-placeholder mono">${T("Formel eingeben…", "Enter formula…")}</div>`;
           }
         }
+        if (blk.type === "quote" && field === "imageUrl") {
+          const imgEl = host.querySelector(`img[data-sh-clip-img="${CSS.escape(bid)}"]`);
+          if (imgEl && blk.imageUrl) imgEl.src = blk.imageUrl;
+        }
         const st = host.querySelector(".sh-tb-stats");
         if (st) st.textContent = `${countWords(doc)} ${T("Wörter", "words")} · ${collectCitations(doc).length} ${T("Quellen", "sources")}`;
       }
@@ -2536,15 +2566,46 @@
       if (audioPlayBtn) {
         e.stopPropagation();
         const key = audioPlayBtn.dataset.shPlayAudio || "";
+        const cardId = audioPlayBtn.dataset.shAudioCardId || "";
+        const label = audioPlayBtn.dataset.shAudioLabel || "Audio";
         const audioUrl = audioPlayBtn.dataset.shAudioUrl || "";
         const durationSec = Number(audioPlayBtn.dataset.shAudioDur || 30) || 30;
         if (sheetState.bridge?.playAudio) {
-          sheetState.bridge.playAudio({ key, audioUrl, durationSec }, (playing) => {
+          sheetState.bridge.playAudio({ key, cardId, label, audioUrl, durationSec }, (playing) => {
             host.querySelectorAll(`[data-sh-play-audio="${CSS.escape(key)}"]`).forEach((b) => {
               b.classList.toggle("is-playing", !!playing);
               b.textContent = playing ? "■" : "▶";
             });
           });
+        }
+        return;
+      }
+
+      const clipEditImg = e.target.closest("[data-sh-clip-edit-img]");
+      if (clipEditImg) {
+        const bid = clipEditImg.dataset.shClipEditImg;
+        sheetState.editingClipImgId = sheetState.editingClipImgId === bid ? null : bid;
+        renderSheet();
+        if (sheetState.editingClipImgId) {
+          host.querySelector(`[data-sh-field="imageUrl"][data-sh-bid="${CSS.escape(bid)}"]`)?.focus();
+        }
+        return;
+      }
+
+      const clipReset = e.target.closest("[data-sh-clip-reset]");
+      if (clipReset) {
+        const bid = clipReset.dataset.shClipReset;
+        const loc = findBlockLoc(doc, bid);
+        if (loc && loc.block.type === "quote") {
+          const b = loc.block;
+          const origCard = b.cardId ? sheetState.bridge?.getContext()?.cards?.find((x) => x.id === b.cardId) : null;
+          b.title = b.origTitle !== undefined ? b.origTitle : origCard?.title || b.title || "";
+          b.excerpt = b.origExcerpt !== undefined ? b.origExcerpt : String(origCard?.body || "").slice(0, 420);
+          b.imageUrl = b.origImageUrl !== undefined ? b.origImageUrl : getCardMediaInfo(origCard || {}).imageUrl || "";
+          sheetState.editingClipImgId = null;
+          touchDoc(doc);
+          renderSheet();
+          sheetState.bridge?.toast?.(T("Ausschnitt auf Original-Quelle zurückgesetzt", "Clip reset to original source"));
         }
         return;
       }
@@ -2555,6 +2616,11 @@
         const loc = findBlockLoc(doc, bid);
         if (loc && loc.block.type === "quote" && ["showImage", "showTitle", "showText", "showAudio"].includes(prop)) {
           loc.block[prop] = !loc.block[prop];
+          if (prop === "showImage" && loc.block.showImage && !loc.block.imageUrl) {
+            sheetState.editingClipImgId = bid;
+          } else if (prop === "showImage" && !loc.block.showImage && sheetState.editingClipImgId === bid) {
+            sheetState.editingClipImgId = null;
+          }
           touchDoc(doc);
           renderSheet();
         }
@@ -3041,10 +3107,23 @@
         if (!imgFile) return;
         e.preventDefault();
         clearDropIndicator();
+        const targetQuoteEl = e.target.closest(".sh-quote-box")?.closest("[data-sh-block]");
+        const targetQuoteId = targetQuoteEl?.dataset?.shBlock || null;
         const reader = new FileReader();
         reader.onload = () => {
           const doc = activeDoc();
-          const nb = { id: uid("blk"), type: "image", url: String(reader.result || ""), caption: imgFile.name.replace(/\.[^.]+$/, "") };
+          const dataUrl = String(reader.result || "");
+          if (targetQuoteId) {
+            const qLoc = findBlockLoc(doc, targetQuoteId);
+            if (qLoc && qLoc.block.type === "quote") {
+              qLoc.block.imageUrl = dataUrl;
+              qLoc.block.showImage = true;
+              touchDoc(doc);
+              renderSheet();
+              return;
+            }
+          }
+          const nb = { id: uid("blk"), type: "image", url: dataUrl, caption: imgFile.name.replace(/\.[^.]+$/, "") };
           const activeLoc = sheetState.activeBlockId ? findBlockLoc(doc, sheetState.activeBlockId) : null;
           if (activeLoc && activeLoc.parent && isBlockEmpty(activeLoc.block)) {
             activeLoc.parent.cols[activeLoc.colIdx] = nb;

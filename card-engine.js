@@ -1487,35 +1487,47 @@
   // ==================== PLAYABLE WEB-AUDIO + DIRECT STREAM ENGINE ====================
   let activeAudio = null;
 
-  function stopAudio(notify = true) {
+  function stopAudio(notify = true, endedNaturally = false, switching = false) {
     if (!activeAudio) return;
     const prevKey = activeAudio.key;
-    try { activeAudio.stop(); } catch {}
+    const prevCb = activeAudio.onStateChange;
+    const prevStop = activeAudio.stop;
     activeAudio = null;
-    if (notify) window.dispatchEvent(new CustomEvent("feed-audio-state", { detail: { key: null, prevKey } }));
+    try { prevStop(); } catch {}
+    if (typeof prevCb === "function") {
+      try { prevCb({ playing: false, key: prevKey, endedNaturally: !!endedNaturally, switching: !!switching }); } catch {}
+    }
+    if (notify) {
+      window.dispatchEvent(
+        new CustomEvent("feed-audio-state", {
+          detail: { key: null, prevKey, endedNaturally: !!endedNaturally, switching: !!switching },
+        })
+      );
+    }
   }
 
-  async function togglePlayAudio(key, block) {
+  async function togglePlayAudio(key, block, onStateChange = null) {
     if (activeAudio && activeAudio.key === key) {
-      stopAudio(true);
+      stopAudio(true, false, false);
       return false;
     }
-    stopAudio(true);
+    stopAudio(true, false, true);
 
-    const startSec = Math.max(0, Number(block.startSec || 0));
-    const dur = Math.max(1, Number(block.durationSec || 60));
-    const endSec = Math.min(dur, Math.max(startSec + 1, Number(block.endSec || dur)));
+    const blk = block || {};
+    const startSec = Math.max(0, Number(blk.startSec || 0));
+    const dur = Math.max(1, Number(blk.durationSec || 60));
+    const endSec = Math.min(dur, Math.max(startSec + 1, Number(blk.endSec || dur)));
 
     // 1. Direct Audio Stream URL (e.g. Internet Archive public audio track!) or local IndexedDB Blob!
-    let streamUrl = block.audioUrl || null;
-    if (!streamUrl && block.blobCid) streamUrl = await getBlobUrl(block.blobCid);
-    if (!streamUrl && block.archiveIdentifier) {
+    let streamUrl = blk.audioUrl || null;
+    if (!streamUrl && blk.blobCid) streamUrl = await getBlobUrl(blk.blobCid);
+    if (!streamUrl && blk.archiveIdentifier) {
       try {
-        const meta = await fetchArchiveDetails(block.archiveIdentifier);
+        const meta = await fetchArchiveDetails(blk.archiveIdentifier);
         if (meta && meta.audioTracks && meta.audioTracks.length) {
           streamUrl = meta.audioTracks[0].audioUrl;
-          block.audioUrl = streamUrl;
-          block.durationSec = meta.audioTracks[0].durationSec;
+          blk.audioUrl = streamUrl;
+          blk.durationSec = meta.audioTracks[0].durationSec;
         }
       } catch {}
     }
@@ -1526,18 +1538,18 @@
       el.currentTime = startSec;
       let retriedRefresh = false;
       const trySelfHealAudio = async () => {
-        if (retriedRefresh) { stopAudio(true); return; }
+        if (retriedRefresh) { stopAudio(true, false); return; }
         retriedRefresh = true;
         // 1. Self-heal expired signed adapter preview URLs (e.g. Deezer 30s previews after reload/hours)
-        if (block.adapterId === "deezer" && block.trackId) {
+        if (blk.adapterId === "deezer" && blk.trackId) {
           try {
-            const r = await fetch(`/api/adapters/audio-refresh?adapter=deezer&id=${encodeURIComponent(block.trackId)}`);
+            const r = await fetch(`/api/adapters/audio-refresh?adapter=deezer&id=${encodeURIComponent(blk.trackId)}`);
             const j = await r.json();
             if (r.ok && j && j.ok && j.audioUrl) {
-              block.audioUrl = j.audioUrl;
+              blk.audioUrl = j.audioUrl;
               el.src = j.audioUrl;
               el.currentTime = startSec;
-              el.play().catch(() => stopAudio(true));
+              el.play().catch(() => stopAudio(true, false));
               return;
             }
           } catch {}
@@ -1546,43 +1558,50 @@
         if (/^https?:\/\//i.test(streamUrl) && !streamUrl.includes("/api/proxy/audio")) {
           el.src = `/api/proxy/audio?url=${encodeURIComponent(streamUrl)}`;
           el.currentTime = startSec;
-          el.play().catch(() => stopAudio(true));
+          el.play().catch(() => stopAudio(true, false));
           return;
         }
-        stopAudio(true);
+        stopAudio(true, false);
       };
       const onTime = () => {
-        if (el.currentTime >= endSec) stopAudio(true);
+        if (el.currentTime >= endSec) stopAudio(true, true);
       };
+      const onEnded = () => stopAudio(true, true);
       el.addEventListener("timeupdate", onTime);
-      el.addEventListener("ended", () => stopAudio(true));
+      el.addEventListener("ended", onEnded);
       el.addEventListener("error", () => { trySelfHealAudio(); });
       el.play().catch(() => { trySelfHealAudio(); });
       activeAudio = {
         key,
+        onStateChange,
         getProgress() {
           const span = Math.max(1, endSec - startSec);
           return clamp01((el.currentTime - startSec) / span);
         },
         stop() {
           el.removeEventListener("timeupdate", onTime);
+          el.removeEventListener("ended", onEnded);
           el.pause();
         },
       };
-      window.dispatchEvent(new CustomEvent("feed-audio-state", { detail: { key } }));
+      if (typeof onStateChange === "function") {
+        try { onStateChange({ playing: true, key }); } catch {}
+      }
+      window.dispatchEvent(new CustomEvent("feed-audio-state", { detail: { key, endedNaturally: false } }));
       return true;
     }
 
-    // 2. Built-in calm Web-Audio synthesizer preview for demo audio cards
+    // 2. Built-in calm Web-Audio synthesizer preview for demo audio cards / clips without remote MP3
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return false;
     const ctx = new AudioCtx();
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.001, ctx.currentTime);
     master.gain.exponentialRampToValueAtTime(0.08, ctx.currentTime + 0.18);
     master.connect(ctx.destination);
 
-    const preset = block.synthPreset || "chords";
+    const preset = blk.synthPreset || "chords";
     const freqs =
       preset === "zdf"
         ? [110, 220, 329.6]
@@ -1609,11 +1628,14 @@
       return o;
     });
 
-    const playMs = Math.min(4200, Math.max(1800, (endSec - startSec) * 140));
-    const timer = setTimeout(() => stopAudio(true), playMs);
+    const playMs = Number(blk.previewMs) > 100
+      ? Number(blk.previewMs)
+      : Math.min(4200, Math.max(1800, (endSec - startSec) * 140));
+    const timer = setTimeout(() => stopAudio(true, true), playMs);
 
     activeAudio = {
       key,
+      onStateChange,
       stop() {
         clearTimeout(timer);
         try {
@@ -1626,12 +1648,40 @@
         } catch {}
       },
     };
-    window.dispatchEvent(new CustomEvent("feed-audio-state", { detail: { key } }));
+    if (typeof onStateChange === "function") {
+      try { onStateChange({ playing: true, key }); } catch {}
+    }
+    window.dispatchEvent(new CustomEvent("feed-audio-state", { detail: { key, endedNaturally: false } }));
     return true;
   }
 
+  // Unified slice playback helper used by Sheet clips, Reader sheets & BSP audio panes!
+  function playAudioSlice(opts = {}, onStateChange = null) {
+    const key = String(opts.key || `slice::${Date.now()}`);
+    return togglePlayAudio(
+      key,
+      {
+        audioUrl: opts.audioUrl || null,
+        blobCid: opts.blobCid || null,
+        archiveIdentifier: opts.archiveIdentifier || null,
+        adapterId: opts.adapterId || null,
+        trackId: opts.trackId || null,
+        startSec: Number(opts.startSec || 0),
+        endSec: Number(opts.endSec || opts.durationSec || 30),
+        durationSec: Number(opts.durationSec || opts.endSec || 30),
+        synthPreset: opts.synthPreset || "tape",
+        previewMs: opts.previewMs,
+      },
+      onStateChange
+    );
+  }
+
   function isAudioPlaying(key) {
-    return !!(activeAudio && activeAudio.key === key);
+    return !!(activeAudio && (key ? activeAudio.key === key : true));
+  }
+
+  function getActiveAudioKey() {
+    return activeAudio ? activeAudio.key : null;
   }
 
   function renderBuiltInScene(scene) {
@@ -1711,8 +1761,10 @@
     buildAdapterQueryFromSeed,
     renderWaveformBars,
     togglePlayAudio,
+    playAudioSlice,
     stopAudio,
     isAudioPlaying,
+    getActiveAudioKey,
     renderBuiltInScene,
   };
 })();
