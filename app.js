@@ -2902,6 +2902,7 @@
         substance: base._eval.substance || computeCardSubstance(base),
         isCollage: !!base.isCollage,
         sheetDocId: base.sheetDocId || null,
+        sheetBodyHtml: base.sheetBodyHtml || null,
         isForgeDoc: !!base.isForgeDoc,
         forgeDocId: base.forgeDocId || null,
         galleryFrameCount: Number(base.galleryFrameCount || 0),
@@ -3744,6 +3745,7 @@
           substance: ev.substance || computeCardSubstance(base),
           isCollage: !!base.isCollage,
         sheetDocId: base.sheetDocId || null,
+        sheetBodyHtml: base.sheetBodyHtml || null,
           isForgeDoc: !!base.isForgeDoc,
           forgeDocId: base.forgeDocId || null,
           galleryFrameCount: Number(base.galleryFrameCount || 0),
@@ -13921,17 +13923,17 @@
     const provHtml =
       c.provenance && c.provenance.length
         ? `<details class="cm-sources-details">
-            <summary>Quellen &amp; Verweise (${c.provenance.length})</summary>
+            <summary>${T("Quellen &amp; Verweise", "Sources &amp; References")} (${c.provenance.length})</summary>
             <div class="cm-sources-list">${c.provenance
               .map((p) => {
                 const sc = p.linkScope === "post" || !p.originPassage ? "post" : "passage";
                 return `
                 <div class="cm-src-row" style="--sc:${esc(p.originColor || c.color)}">
                   <div class="cm-src-main">
-                    <span class="cm-src-txt">${esc(p.sliceText || p.originTitle || "Quelle")}</span>
+                    <span class="cm-src-txt">${esc(p.sliceText || p.originTitle || T("Quelle", "Source"))}</span>
                     <span class="cm-src-meta">← ${esc(p.originAuthor || "")}${p.originCid ? ` · ${esc(p.originCid)}` : ""}</span>
                   </div>
-                  ${p.originBaseId ? `<button type="button" class="cm-fmt-btn" data-jump-target="${esc(p.originBaseId)}" data-jump-passage="${esc(p.originPassage || "")}" data-jump-scope="${sc}">↗ ${sc === "passage" ? "Stelle" : "Post"}</button>` : ""}
+                  ${p.originBaseId ? `<button type="button" class="cm-fmt-btn" data-jump-target="${esc(p.originBaseId)}" data-jump-passage="${esc(p.originPassage || "")}" data-jump-scope="${sc}">↗ ${sc === "passage" ? T("Stelle", "Passage") : "Post"}</button>` : ""}
                 </div>`;
               })
               .join("")}</div>
@@ -13941,11 +13943,11 @@
     const visBarHtml = c.isUserLocal
       ? `<div class="rd-section">
           <div class="rd-row-between">
-            <span class="rd-lbl">Sichtbarkeit (lokal gespeichert)</span>
+            <span class="rd-lbl">${T("Sichtbarkeit (lokal gespeichert)", "Visibility (stored locally)")}</span>
             <div class="seg-switch" id="cm-read-vis" role="group">
-              <button type="button" class="seg-btn ${c.visibility === "local" ? "active" : ""}" data-read-vis="local">Lokal</button>
+              <button type="button" class="seg-btn ${c.visibility === "local" ? "active" : ""}" data-read-vis="local">${T("Lokal", "Local")}</button>
               <button type="button" class="seg-btn ${c.visibility === "e2ee" ? "active" : ""}" data-read-vis="e2ee">E2EE</button>
-              <button type="button" class="seg-btn ${c.visibility === "public" ? "active" : ""}" data-read-vis="public" ${guard.allowed ? "" : "disabled"}>Öffentlich erlaubt</button>
+              <button type="button" class="seg-btn ${c.visibility === "public" ? "active" : ""}" data-read-vis="public" ${guard.allowed ? "" : "disabled"}>${T("Öffentlich erlaubt", "Public allowed")}</button>
             </div>
           </div>
           ${c.cardStyle ? `
@@ -13969,10 +13971,10 @@
       : "";
     const compLeaves = hasBspLayout ? bspCollectLeaves(c.layout.root) : (c.layout && c.layout.panes) || [];
     const hasCompHeading = !!(hasCompLayout && compLeaves.some((p) => p.kind === "heading" && (p.text || "").trim()));
+    const hasSheetBody = !!c.sheetBodyHtml;
     const bodyContent = `
       ${hasCompHeading ? "" : `<h2 class="cm-title">${esc(c.title)}</h2>`}
-      ${compStageHtml}
-      ${hasCompLayout ? "" : `<div class="cm-blocks">${blocksHtml}</div>`}
+      ${hasSheetBody ? `<div class="cm-sheet-body">${c.sheetBodyHtml}</div>` : `${compStageHtml}${hasCompLayout ? "" : `<div class="cm-blocks">${blocksHtml}</div>`}`}
       ${outLinksHtml}
       ${provHtml}
       ${visBarHtml}`;
@@ -14003,6 +14005,7 @@
           <button type="button" class="btn ghost sm ${isSavedNow ? "is-on" : ""}" id="btn-cm-save-gal" title="${T("Dauerhaft merken", "Save permanently")}">${isSavedNow ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
           <button type="button" class="btn ghost sm ${isPinnedNow ? "is-on" : ""}" id="btn-cm-pin" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${isPinnedNow ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
           ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-to-table" title="${T("Kurzes Zitat auf deinen 2D-Tisch legen", "Drop quote onto your 2D desk")}">${T("→ Tisch", "→ Desk")}</button>` : ""}
+          ${c.isUserLocal && c.sheetDocId ? `<button type="button" class="btn primary sm" id="btn-cm-open-in-sheet" title="${T("Dieses Blatt im Vollbild weiterbearbeiten", "Continue editing this sheet full-screen")}">${T("Im Blatt öffnen", "Open in Sheet")}</button>` : ""}
           ${!c.isUserLocal ? `<button type="button" class="btn primary sm" id="btn-cm-remix" title="${T("Ganze Karte als eigene bearbeitbare Kachel auf den Tisch forken", "Remix as editable tile on your desk")}">⑂ Remix</button>` : ""}
           <details class="cm-more-details">
             <summary class="btn ghost sm" title="${T("Weitere Aktionen", "More actions")}">⋯</summary>
@@ -14025,6 +14028,13 @@
         <div class="t-tags">${(c.tags || []).map((tg) => `<span class="t-tag">#${esc(tg)}</span>`).join("")}</div>
         <div class="cm-foot-acts">
           ${readerExtUrl ? `<a class="btn ghost sm" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>` : ""}
+          ${
+            !c.isUserLocal
+              ? `<button type="button" class="btn ghost sm" id="btn-cm-reply-sheet" title="${T("Vollwertige, illustrierte Antwort auf einem eigenen Blatt verfassen", "Write an illustrated, source-backed reply on a full-screen Sheet")}">${T("Auf Blatt antworten", "Reply on Sheet")}</button>`
+              : !c.sheetDocId
+              ? `<button type="button" class="btn ghost sm" id="btn-cm-open-in-sheet" title="${T("Diese Kachel im Vollbild-Blatt ausbauen", "Expand this card in full-screen Sheet")}">${T("Im Blatt öffnen", "Open in Sheet")}</button>`
+              : ""
+          }
           <button type="button" class="btn ghost sm" id="btn-cm-quick-comment-foot">${T("+ Notiz", "+ Note")}${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
         </div>
       </div>`;
@@ -14595,6 +14605,28 @@
     }
     if (e.target.closest("#btn-cm-remix")) {
       remixCardOntoTable(c);
+      return true;
+    }
+    const jumpInSheet = e.target.closest("[data-jump-origin-id]");
+    if (jumpInSheet) {
+      const oid = (jumpInSheet.dataset.jumpOriginId || "").trim();
+      const targetCard = oid ? DATA.cards.find((x) => x.id === oid) : null;
+      if (targetCard) {
+        const onDesk = state.currentTiles.find((x) => x.baseId === oid);
+        openCardReader(onDesk || targetCard);
+        return true;
+      }
+    }
+    if (e.target.closest("#btn-cm-reply-sheet")) {
+      closeQuiet();
+      if (typeof setAppMode === "function") setAppMode("sheet");
+      if (window.FEED_SHEET) window.FEED_SHEET.replyToCard(c);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-open-in-sheet")) {
+      closeQuiet();
+      if (typeof setAppMode === "function") setAppMode("sheet");
+      if (window.FEED_SHEET) window.FEED_SHEET.openFromCanvasCard(c);
       return true;
     }
     if (e.target.closest("#btn-cm-to-sheet")) {
@@ -17061,6 +17093,7 @@
           <span class="ip-mb-sep"></span>
           <button type="button" class="ip-mb-btn ${state.inPlaceStyleOpen ? "is-on" : ""}" data-ip-toggle-style="${esc(t.baseId)}" title="Ausrichtung, Fuge &amp; Ton">⋯</button>
           <button type="button" class="ip-mb-btn" data-flip-card="${esc(t.baseId)}" title="Rückseite der Kachel — Schrift, Format, Kreis &amp; Papier (Taste R)">↻</button>
+          <button type="button" class="ip-mb-btn" data-ip-to-sheet="${esc(t.baseId)}" title="${T("Diese Kachel im Vollbild-Blatt weiterbauen", "Continue this card in full-screen Sheet")}">${T("Blatt", "Sheet")}</button>
           <button type="button" class="ip-mb-btn" data-ip-artifact="${esc(t.baseId)}" title="Als Artifact rahmen, als Druck-PNG laden oder teilen (Shift+E)">↗</button>
           <button type="button" class="ip-mb-btn ${state.inPlaceFocusZoom ? "is-on" : ""}" data-ip-zoom="${esc(t.baseId)}" title="Kamera weich auf diese Kachel ranzoomen (Taste F)">⊡</button>
           <button type="button" class="ip-mb-btn is-done" data-ip-done="${esc(t.baseId)}" title="Fertig (Esc)">✓</button>
@@ -18217,6 +18250,17 @@
         } else {
           flyToSavedOrTrailItem(origId, activeSpace().id);
         }
+      }
+      return true;
+    }
+
+    const toSheetBtn = e.target.closest("[data-ip-to-sheet]");
+    if (toSheetBtn) {
+      const card = DATA.cards.find((c) => c.id === toSheetBtn.dataset.ipToSheet);
+      if (card && window.FEED_SHEET) {
+        if (state.editingTileId) exitInPlaceEdit();
+        setAppMode("sheet");
+        window.FEED_SHEET.openFromCanvasCard(card);
       }
       return true;
     }
@@ -19873,6 +19917,35 @@
         pinsBySpace: state.pinsBySpace,
       }),
       toast,
+      togglePinCard: (cardId) => {
+        const card = DATA.cards.find((c) => c.id === cardId);
+        if (card) togglePinTile(card);
+      },
+      toggleSaveCard: (cardId) => {
+        const card = DATA.cards.find((c) => c.id === cardId);
+        if (card) toggleSaveGallery(card);
+      },
+      addTagToCard: (cardId, tag) => {
+        const card = DATA.cards.find((c) => c.id === cardId);
+        if (!card || !tag) return;
+        card.tags = Array.isArray(card.tags) ? card.tags : [];
+        if (!card.tags.includes(tag)) {
+          card.tags.push(tag);
+          if (card.isUserLocal) ENG.saveLocalCard(card).catch(() => {});
+          else {
+            const stMap = (state.spatialTagsByCard[card.id] ||= {});
+            stMap[tag] = Math.max(0.8, Number(stMap[tag] || 0));
+            persistSpatialTags();
+          }
+          toast(T(`Tag #${tag} ergänzt`, `Added tag #${tag}`));
+        }
+      },
+      removeTagFromCard: (cardId, tag) => {
+        const card = DATA.cards.find((c) => c.id === cardId);
+        if (!card || !card.isUserLocal || !Array.isArray(card.tags)) return;
+        card.tags = card.tags.filter((t) => t !== tag);
+        ENG.saveLocalCard(card).catch(() => {});
+      },
       openCardInFeed: (cardId) => {
         setAppMode("feed");
         const target = DATA.cards.find((c) => c.id === cardId);
@@ -19881,7 +19954,7 @@
           openCardReader(onDesk || target);
         }
       },
-      publishSheetCard: ({ existingCardId, sheetDocId, title, body, tags, blocks, provenance }) => {
+      publishSheetCard: ({ existingCardId, sheetDocId, title, body, tags, blocks, provenance, sheetBodyHtml, replyTo }) => {
         const sp = activeSpace();
         let card = existingCardId ? DATA.cards.find((c) => c.id === existingCardId) : null;
         const isNew = !card;
@@ -19893,15 +19966,17 @@
             isUserLocal: true,
             isCollage: provenance.length > 0,
             sheetDocId,
+            sheetBodyHtml: sheetBodyHtml || "",
+            replyTo: replyTo || null,
             pool: "freunde",
             visibility: "local",
-            author: T("Du · Blatt", "You · Sheet"),
-            meta: T("Blatt · lokal", "Sheet · local"),
+            author: replyTo ? T("Du · Antwort-Blatt", "You · Reply Sheet") : T("Du · Blatt", "You · Sheet"),
+            meta: replyTo ? T(`Antwort-Blatt · lokal`, `Reply sheet · local`) : T("Blatt · lokal", "Sheet · local"),
             cluster: sp.name,
             color: sp.color || "#368470",
             title,
             body,
-            artifact: `${T("Blatt", "Sheet")}${provenance.length ? ` · ${provenance.length} ${T("Quellen", "sources")}` : ""}`,
+            artifact: `${replyTo ? T("Antwort-Blatt", "Reply Sheet") : T("Blatt", "Sheet")}${provenance.length ? ` · ${provenance.length} ${T("Quellen", "sources")}` : ""}`,
             tags: tags.length ? tags : ["blatt"],
             blocks,
             provenance,
@@ -19912,12 +19987,14 @@
         } else {
           card.sheetDocId = sheetDocId;
           card.isCollage = provenance.length > 0;
+          card.sheetBodyHtml = sheetBodyHtml || "";
+          card.replyTo = replyTo || null;
           card.title = title;
           card.body = body;
           card.tags = tags.length ? tags : card.tags || ["blatt"];
           card.blocks = blocks;
           card.provenance = provenance;
-          card.artifact = `${T("Blatt", "Sheet")}${provenance.length ? ` · ${provenance.length} ${T("Quellen", "sources")}` : ""}`;
+          card.artifact = `${replyTo ? T("Antwort-Blatt", "Reply Sheet") : T("Blatt", "Sheet")}${provenance.length ? ` · ${provenance.length} ${T("Quellen", "sources")}` : ""}`;
           card.updatedAt = Date.now();
         }
         sp.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
