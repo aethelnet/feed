@@ -19827,6 +19827,7 @@
       closeAllSideDrawers();
       toggleShelfPopover(false);
       toggleTrailPopover(false);
+      $("#toast")?.classList.add("hidden");
       if (state.unfoldedCard) closeUnfoldedCard(true);
       if (window.FEED_SHEET) window.FEED_SHEET.render();
     } else {

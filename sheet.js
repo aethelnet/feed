@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Niklas Herlyn
-/* Feed — Blatt (Sheet) Workspace: Sharp 0px Card Database Query + Markdown/LaTeX Block Editor + Offline TeX→MathML */
+/* Feed — Blatt (Sheet) Workspace (v57): WYSIWYG HTML5-Allowlist Block Editor + Sharp 0px Card Database + Offline TeX→MathML */
 (function () {
   "use strict";
 
@@ -76,10 +76,7 @@
     let i = 0;
     while (i < s.length) {
       const ch = s[i];
-      if (/\s/.test(ch)) {
-        i++;
-        continue;
-      }
+      if (/\s/.test(ch)) { i++; continue; }
       if (ch === "\\") {
         if (i + 1 < s.length && s[i + 1] === "\\") {
           out.push({ type: "rowsep", val: "\\\\" });
@@ -134,11 +131,8 @@
       function readRawBracedText() {
         const t = peek();
         if (!t) return "";
-        if (t.type !== "{") {
-          next();
-          return t.val || "";
-        }
-        next(); // '{'
+        if (t.type !== "{") { next(); return t.val || ""; }
+        next();
         let depth = 1;
         const parts = [];
         while (pos < tokens.length && depth > 0) {
@@ -155,9 +149,7 @@
         if (peek() && peek().type === "op" && peek().val === "[") {
           next();
           const nodes = [];
-          while (peek() && !(peek().type === "op" && peek().val === "]")) {
-            nodes.push(parseItem());
-          }
+          while (peek() && !(peek().type === "op" && peek().val === "]")) nodes.push(parseItem());
           if (peek() && peek().type === "op" && peek().val === "]") next();
           return `<mrow>${nodes.join("")}</mrow>`;
         }
@@ -222,22 +214,10 @@
           if (peek() && peek().type === "}") next();
           return `<mrow>${inner}</mrow>`;
         }
-        if (t.type === "num") {
-          next();
-          return `<mn>${esc(t.val)}</mn>`;
-        }
-        if (t.type === "ident") {
-          next();
-          return `<mi>${esc(t.val)}</mi>`;
-        }
-        if (t.type === "op") {
-          next();
-          return `<mo>${esc(t.val)}</mo>`;
-        }
-        if (t.type === "rowsep") {
-          next();
-          return `<mspace linebreak="newline" />`;
-        }
+        if (t.type === "num") { next(); return `<mn>${esc(t.val)}</mn>`; }
+        if (t.type === "ident") { next(); return `<mi>${esc(t.val)}</mi>`; }
+        if (t.type === "op") { next(); return `<mo>${esc(t.val)}</mo>`; }
+        if (t.type === "rowsep") { next(); return `<mspace linebreak="newline" />`; }
         if (t.type === "cmd") {
           next();
           const c = t.val;
@@ -251,19 +231,12 @@
             const rad = parseAtom() || "<mrow></mrow>";
             return idx ? `<mroot>${rad}${idx}</mroot>` : `<msqrt>${rad}</msqrt>`;
           }
-          if (c === "text" || c === "textrm" || c === "mbox") {
-            return `<mtext>${esc(readRawBracedText())}</mtext>`;
-          }
-          if (c === "mathrm" || c === "operatorname") {
-            return `<mi mathvariant="normal">${esc(readRawBracedText())}</mi>`;
-          }
-          if (c === "mathbf" || c === "boldsymbol" || c === "bm") {
-            return `<mi mathvariant="bold">${esc(readRawBracedText())}</mi>`;
-          }
+          if (c === "text" || c === "textrm" || c === "mbox") return `<mtext>${esc(readRawBracedText())}</mtext>`;
+          if (c === "mathrm" || c === "operatorname") return `<mi mathvariant="normal">${esc(readRawBracedText())}</mi>`;
+          if (c === "mathbf" || c === "boldsymbol" || c === "bm") return `<mi mathvariant="bold">${esc(readRawBracedText())}</mi>`;
           if (c === "mathbb") {
             const raw = readRawBracedText();
-            const mapped = raw.split("").map((ch) => TEX_BB[ch] || ch).join("");
-            return `<mi mathvariant="normal">${esc(mapped)}</mi>`;
+            return `<mi mathvariant="normal">${esc(raw.split("").map((ch) => TEX_BB[ch] || ch).join(""))}</mi>`;
           }
           if (TEX_ACCENTS[c]) {
             const base = parseAtom() || "<mrow></mrow>";
@@ -279,24 +252,16 @@
             }
             return `<mrow>${openD ? `<mo stretchy="true">${esc(openD)}</mo>` : ""}${inner}${closeD ? `<mo stretchy="true">${esc(closeD)}</mo>` : ""}</mrow>`;
           }
-          if (c === "begin") {
-            const env = readRawBracedText();
-            return parseEnv(env);
-          }
-          if (TEX_BIG_OPS[c]) {
-            return `<mo largeop="true" movablelimits="true">${TEX_BIG_OPS[c]}</mo>`;
-          }
-          if (TEX_FUNCS.has(c)) {
-            return `<mi mathvariant="normal">${esc(c)}</mi>`;
-          }
+          if (c === "begin") return parseEnv(readRawBracedText());
+          if (TEX_BIG_OPS[c]) return `<mo largeop="true" movablelimits="true">${TEX_BIG_OPS[c]}</mo>`;
+          if (TEX_FUNCS.has(c)) return `<mi mathvariant="normal">${esc(c)}</mi>`;
           if (TEX_GREEK[c]) {
             const isUpper = /^[A-Z]/.test(c);
             return `<mi${isUpper ? ' mathvariant="normal"' : ""}>${TEX_GREEK[c]}</mi>`;
           }
           if (Object.prototype.hasOwnProperty.call(TEX_SYMBOLS, c)) {
             const sym = TEX_SYMBOLS[c];
-            if (!sym) return "";
-            return `<mo>${esc(sym)}</mo>`;
+            return sym ? `<mo>${esc(sym)}</mo>` : "";
           }
           if (c === "limits" || c === "nolimits" || c === "displaystyle" || c === "textstyle") return "";
           return `<mtext>\\${esc(c)}</mtext>`;
@@ -324,15 +289,9 @@
           if (kind === "_") sub = arg;
           else sup = arg;
         }
-        if (sub && sup) {
-          return isUnderOver ? `<munderover>${base}${sub}${sup}</munderover>` : `<msubsup>${base}${sub}${sup}</msubsup>`;
-        }
-        if (sub) {
-          return isUnderOver ? `<munder>${base}${sub}</munder>` : `<msub>${base}${sub}</msub>`;
-        }
-        if (sup) {
-          return isUnderOver ? `<mover>${base}${sup}</mover>` : `<msup>${base}${sup}</msup>`;
-        }
+        if (sub && sup) return isUnderOver ? `<munderover>${base}${sub}${sup}</munderover>` : `<msubsup>${base}${sub}${sup}</msubsup>`;
+        if (sub) return isUnderOver ? `<munder>${base}${sub}</munder>` : `<msub>${base}${sub}</msub>`;
+        if (sup) return isUnderOver ? `<mover>${base}${sup}</mover>` : `<msup>${base}${sup}</msup>`;
         return base;
       }
 
@@ -357,163 +316,181 @@
     }
   }
 
-  /* ==================== 2. MARKDOWN + INLINE/BLOCK LATEX RENDERER ==================== */
-  function renderInlineMd(raw, quoteCount = 0) {
-    const mathTokens = [];
-    const codeTokens = [];
-    let s = String(raw || "");
-    // Extract inline code first so `$` inside code stays literal
-    s = s.replace(/`([^`\n]+)`/g, (_, code) => {
-      const idx = codeTokens.length;
-      codeTokens.push(`<code>${esc(code)}</code>`);
-      return `\u0000CODE${idx}\u0000`;
-    });
-    // Extract inline display math $$...$$ and inline $...$
-    s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => {
-      const idx = mathTokens.length;
-      mathTokens.push(`<span class="sh-math-display">${texToMathML(tex.trim(), true)}</span>`);
-      return `\u0000MATH${idx}\u0000`;
-    });
-    s = s.replace(/(?<!\\)\$([^$\n]+?)\$/g, (_, tex) => {
-      const idx = mathTokens.length;
-      mathTokens.push(`<span class="sh-math-inline">${texToMathML(tex.trim(), false)}</span>`);
-      return `\u0000MATH${idx}\u0000`;
-    });
+  /* ==================== 2. STRICT HTML5 ALLOWLIST SANITIZER ==================== */
+  const BLOCK_BREAK_TAGS = new Set(["P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "BLOCKQUOTE", "PRE", "TR"]);
+  const DROP_CONTENT_TAGS = new Set(["SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "SVG", "NOSCRIPT", "TEMPLATE"]);
 
-    s = esc(s);
-    // Links [label](https://...)
-    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, lbl, url) => {
-      return `<a href="${url}" target="_blank" rel="noopener noreferrer">${lbl}</a>`;
-    });
-    // Bold, italic, strikethrough
-    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,;:!?])/g, "$1<em>$2</em>");
-    s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
-    // Interactive citation refs [1]
-    if (quoteCount > 0) {
-      s = s.replace(/\[(\d+)\]/g, (m, numStr) => {
-        const n = Number(numStr);
-        if (n >= 1 && n <= quoteCount) {
-          return `<sup class="sh-cite-ref" data-sh-jump-cite="${n}" title="${T(`Quelle [${n}]`, `Source [${n}]`)}">[${n}]</sup>`;
+  function sanitizeInlineHtml(dirtyHtml) {
+    const raw = String(dirtyHtml || "");
+    if (!raw.trim()) return "";
+    const doc = new DOMParser().parseFromString(`<div>${raw}</div>`, "text/html");
+    const root = doc.body.firstElementChild;
+    if (!root) return "";
+
+    function walk(node) {
+      if (node.nodeType === 3) return esc(node.nodeValue || "");
+      if (node.nodeType !== 1) return "";
+      const tag = node.tagName.toUpperCase();
+      if (DROP_CONTENT_TAGS.has(tag)) return "";
+      if (tag === "BR") return "<br />";
+
+      // Preserve verified inline MathML tokens cleanly by re-rendering from trusted data-tex!
+      if (tag === "SPAN" && node.dataset && node.dataset.tex) {
+        const tex = String(node.dataset.tex || "").trim();
+        if (!tex) return "";
+        return `<span class="sh-math-inline" contenteditable="false" data-tex="${esc(tex)}">${texToMathML(tex, false)}</span>`;
+      }
+      if (tag === "MATH") {
+        // Only keep raw MathML when not wrapped in data-tex span (e.g. legacy paste)
+        return "";
+      }
+
+      const children = Array.from(node.childNodes).map(walk).join("");
+      if (tag === "STRONG" || tag === "B") return children ? `<strong>${children}</strong>` : "";
+      if (tag === "EM" || tag === "I") return children ? `<em>${children}</em>` : "";
+      if (tag === "U") return children ? `<u>${children}</u>` : "";
+      if (tag === "S" || tag === "DEL" || tag === "STRIKE") return children ? `<s>${children}</s>` : "";
+      if (tag === "CODE") return children ? `<code>${children}</code>` : "";
+      if (tag === "SUP") {
+        const refNum = node.dataset?.shJumpCite;
+        if (refNum && /^\d+$/.test(refNum)) {
+          return `<sup class="sh-cite-ref" contenteditable="false" data-sh-jump-cite="${refNum}">[${refNum}]</sup>`;
         }
-        return m;
-      });
+        return children ? `<sup>${children}</sup>` : "";
+      }
+      if (tag === "SUB") return children ? `<sub>${children}</sub>` : "";
+      if (tag === "A") {
+        const href = (node.getAttribute("href") || "").trim();
+        if (/^(https?:\/\/|mailto:|#)/i.test(href)) {
+          return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${children || esc(href)}</a>`;
+        }
+        return children;
+      }
+      if (BLOCK_BREAK_TAGS.has(tag)) {
+        const trimmed = children.trim();
+        return trimmed ? `${trimmed}<br />` : "";
+      }
+      // Everything else (span, font, mark, table, etc.): unwrap to clean text/inline children!
+      return children;
     }
-    s = s.replace(/\u0000MATH(\d+)\u0000/g, (_, i) => mathTokens[Number(i)] || "");
-    s = s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeTokens[Number(i)] || "");
-    return s;
+
+    let out = Array.from(root.childNodes).map(walk).join("");
+    // Trim trailing stray <br /> added by browser contenteditable or block unwrapping
+    out = out.replace(/(?:<br\s*\/?>\s*)+$/i, "").replace(/^(?:<br\s*\/?>\s*)+/i, "");
+    return out;
   }
 
-  function renderMarkdownWithMath(md, quoteCount = 0) {
-    const src = String(md || "").replace(/\r\n/g, "\n");
-    if (!src.trim()) return "";
-    const lines = src.split("\n");
-    const out = [];
-    let i = 0;
+  function htmlToPlainText(html) {
+    if (!html) return "";
+    const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
+    return (doc.body.textContent || "").replace(/\s+/g, " ").trim();
+  }
 
-    while (i < lines.length) {
-      const line = lines[i];
-      if (!line.trim()) {
-        i++;
-        continue;
+  function htmlToMarkdown(html) {
+    if (!html) return "";
+    const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
+    const root = doc.body.firstElementChild;
+    if (!root) return "";
+    function walk(node) {
+      if (node.nodeType === 3) return node.nodeValue || "";
+      if (node.nodeType !== 1) return "";
+      const tag = node.tagName.toUpperCase();
+      if (tag === "BR") return "\n";
+      if (tag === "SPAN" && node.dataset && node.dataset.tex) {
+        return `$${node.dataset.tex}$`;
       }
-      // Fenced code block ```
-      if (/^```/.test(line.trim())) {
-        const lang = line.trim().slice(3).trim();
-        const buf = [];
-        i++;
-        while (i < lines.length && !/^```/.test(lines[i].trim())) {
-          buf.push(lines[i]);
-          i++;
-        }
-        if (i < lines.length) i++;
-        out.push(`<pre class="sh-code"${lang ? ` data-lang="${esc(lang)}"` : ""}><code>${esc(buf.join("\n"))}</code></pre>`);
-        continue;
+      const inner = Array.from(node.childNodes).map(walk).join("");
+      if (tag === "STRONG" || tag === "B") return `**${inner}**`;
+      if (tag === "EM" || tag === "I") return `*${inner}*`;
+      if (tag === "S" || tag === "DEL") return `~~${inner}~~`;
+      if (tag === "CODE") return `\`${inner}\``;
+      if (tag === "A") {
+        const href = node.getAttribute("href") || "";
+        return href ? `[${inner}](${href})` : inner;
       }
-      // Display LaTeX block $$ ... $$
-      if (line.trim().startsWith("$$")) {
-        let tex = line.trim().slice(2);
-        if (tex.endsWith("$$") && tex.length >= 2) {
-          tex = tex.slice(0, -2);
-          i++;
-        } else {
-          const buf = [tex];
-          i++;
-          while (i < lines.length) {
-            const cur = lines[i];
-            if (cur.trim().endsWith("$$")) {
-              buf.push(cur.trim().slice(0, -2));
-              i++;
-              break;
-            }
-            buf.push(cur);
-            i++;
-          }
-          tex = buf.join("\n");
-        }
-        out.push(`<div class="sh-math-block">${texToMathML(tex.trim(), true)}</div>`);
-        continue;
-      }
-      // Headings # .. ####
-      const hm = line.match(/^(#{1,4})\s+(.+)$/);
-      if (hm) {
-        const lvl = hm[1].length;
-        out.push(`<h${lvl} class="sh-md-h${lvl}">${renderInlineMd(hm[2].trim(), quoteCount)}</h${lvl}>`);
-        i++;
-        continue;
-      }
-      // Horizontal rule
-      if (/^(-{3,}|\*{3,}|_{3,})$/.test(line.trim())) {
-        out.push(`<hr class="sh-md-hr" />`);
-        i++;
-        continue;
-      }
-      // Blockquote
-      if (/^>\s?/.test(line)) {
-        const buf = [];
-        while (i < lines.length && /^>\s?/.test(lines[i])) {
-          buf.push(lines[i].replace(/^>\s?/, ""));
-          i++;
-        }
-        out.push(`<blockquote class="sh-md-quote">${renderInlineMd(buf.join(" "), quoteCount)}</blockquote>`);
-        continue;
-      }
-      // Unordered list
-      if (/^\s*[-*]\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-          items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*[-*]\s+/, ""), quoteCount)}</li>`);
-          i++;
-        }
-        out.push(`<ul class="sh-md-list">${items.join("")}</ul>`);
-        continue;
-      }
-      // Ordered list
-      if (/^\s*\d+\.\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-          items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*\d+\.\s+/, ""), quoteCount)}</li>`);
-          i++;
-        }
-        out.push(`<ol class="sh-md-list">${items.join("")}</ol>`);
-        continue;
-      }
-      // Paragraph
-      const pLines = [];
-      while (
-        i < lines.length &&
-        lines[i].trim() &&
-        !/^(#{1,4}\s|```|\$\$|>\s?|\s*[-*]\s+|\s*\d+\.\s+|(-{3,}|\*{3,}|_{3,})$)/.test(lines[i])
-      ) {
-        pLines.push(lines[i]);
-        i++;
-      }
-      out.push(`<p>${renderInlineMd(pLines.join("<br />"), quoteCount)}</p>`);
+      return inner;
     }
-    return out.join("\n");
+    return Array.from(root.childNodes).map(walk).join("").trim();
+  }
+
+  // Legacy migration helper for v56 markdown blocks -> clean HTML5 allowlist blocks
+  function legacyMarkdownToCleanHtml(md) {
+    let s = String(md || "").trim();
+    if (!s) return "";
+    const mathTokens = [];
+    s = s.replace(/(?<!\\)\$([^$\n]+?)\$/g, (_, tex) => {
+      const idx = mathTokens.length;
+      mathTokens.push(`<span class="sh-math-inline" contenteditable="false" data-tex="${esc(tex.trim())}">${texToMathML(tex.trim(), false)}</span>`);
+      return `\u0000M${idx}\u0000`;
+    });
+    s = esc(s);
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s).,;:!?])/g, "$1<em>$2</em>");
+    s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    s = s.replace(/\n/g, "<br />");
+    s = s.replace(/\u0000M(\d+)\u0000/g, (_, i) => mathTokens[Number(i)] || "");
+    return sanitizeInlineHtml(s);
   }
 
   /* ==================== 3. DOCUMENT STATE & PERSISTENCE ==================== */
+  function makeBlockByType(kind) {
+    if (kind === "heading") return { id: uid("blk"), type: "heading", level: 2, html: "" };
+    if (kind === "list") return { id: uid("blk"), type: "list", ordered: false, items: [""] };
+    if (kind === "callout") return { id: uid("blk"), type: "callout", html: "" };
+    if (kind === "math") return { id: uid("blk"), type: "math", tex: "", caption: "" };
+    if (kind === "image") return { id: uid("blk"), type: "image", url: "", caption: "" };
+    if (kind === "divider") return { id: uid("blk"), type: "divider" };
+    return { id: uid("blk"), type: "text", html: "" };
+  }
+
+  function normalizeBlock(raw) {
+    if (!raw || typeof raw !== "object") return makeBlockByType("text");
+    const id = raw.id || uid("blk");
+    if (raw.type === "markdown") {
+      return { id, type: "text", html: legacyMarkdownToCleanHtml(raw.text || "") };
+    }
+    if (raw.type === "heading") {
+      return {
+        id,
+        type: "heading",
+        level: Math.max(1, Math.min(3, Number(raw.level || 2))),
+        html: sanitizeInlineHtml(raw.html != null ? raw.html : esc(raw.text || "")),
+      };
+    }
+    if (raw.type === "list") {
+      const items = Array.isArray(raw.items) && raw.items.length
+        ? raw.items.map((it) => sanitizeInlineHtml(it))
+        : [""];
+      return { id, type: "list", ordered: !!raw.ordered, items };
+    }
+    if (raw.type === "callout") {
+      return { id, type: "callout", html: sanitizeInlineHtml(raw.html || "") };
+    }
+    if (raw.type === "quote") {
+      return {
+        id,
+        type: "quote",
+        cardId: raw.cardId || "",
+        cid: raw.cid || "",
+        author: raw.author || "",
+        cluster: raw.cluster || "",
+        title: raw.title || "",
+        url: raw.url || "",
+        excerpt: raw.excerpt || "",
+        noteHtml: sanitizeInlineHtml(raw.noteHtml != null ? raw.noteHtml : esc(raw.note || "")),
+      };
+    }
+    if (raw.type === "math") {
+      return { id, type: "math", tex: String(raw.tex || ""), caption: String(raw.caption || "") };
+    }
+    if (raw.type === "image") {
+      return { id, type: "image", url: String(raw.url || ""), caption: String(raw.caption || "") };
+    }
+    if (raw.type === "divider") return { id, type: "divider" };
+    return { id, type: "text", html: sanitizeInlineHtml(raw.html != null ? raw.html : esc(raw.text || "")) };
+  }
+
   function createBlankSheet(title = "") {
     return {
       id: uid("sheet"),
@@ -526,13 +503,7 @@
       createdAt: Date.now(),
       updatedAt: Date.now(),
       publishedCardId: null,
-      blocks: [
-        {
-          id: uid("blk"),
-          type: "markdown",
-          text: "",
-        },
-      ],
+      blocks: [makeBlockByType("text")],
     };
   }
 
@@ -546,7 +517,7 @@
           ...d,
           kind: "sheet",
           tags: Array.isArray(d.tags) ? d.tags : [],
-          blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks : [{ id: uid("blk"), type: "markdown", text: "" }],
+          blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map(normalizeBlock) : [makeBlockByType("text")],
         }));
       }
     } catch {}
@@ -561,12 +532,15 @@
     railCollapsed: false,
     mobileRailOpen: false,
     activeBlockId: null,
+    activeMathBlockId: null,
+    // Floating selection format toolbar state
+    savedRange: null,
+    fmtPromptMode: null, // null | "link" | "math"
     // DB query state
     q: "",
     scope: "all", // "all" | "saved" | "pinned" | "own"
     spaceId: "all",
     tagFilter: "",
-    // Host bridge from app.js
     bridge: null,
   };
   sheetState.activeId = (() => {
@@ -594,6 +568,11 @@
     } catch {}
   }
 
+  function touchDoc(doc) {
+    doc.updatedAt = Date.now();
+    persistSheets();
+  }
+
   function countWords(doc) {
     let words = 0;
     const add = (s) => {
@@ -603,8 +582,9 @@
     add(doc.title);
     add(doc.subtitle);
     for (const b of doc.blocks || []) {
-      if (b.type === "markdown" || b.type === "heading") add(b.text);
-      else if (b.type === "quote") { add(b.excerpt); add(b.note); }
+      if (b.type === "text" || b.type === "heading" || b.type === "callout") add(htmlToPlainText(b.html));
+      else if (b.type === "list") (b.items || []).forEach((it) => add(htmlToPlainText(it)));
+      else if (b.type === "quote") { add(b.excerpt); add(htmlToPlainText(b.noteHtml)); }
       else if (b.type === "image" || b.type === "math") add(b.caption);
     }
     return words;
@@ -625,13 +605,9 @@
   function collectOutline(doc) {
     const items = [];
     for (const b of doc.blocks || []) {
-      if (b.type === "heading" && (b.text || "").trim()) {
-        items.push({ blockId: b.id, level: Number(b.level || 2), text: b.text.trim() });
-      } else if (b.type === "markdown" && b.text) {
-        for (const ln of b.text.split("\n")) {
-          const m = ln.match(/^(#{1,3})\s+(.+)$/);
-          if (m) items.push({ blockId: b.id, level: m[1].length, text: m[2].trim() });
-        }
+      if (b.type === "heading") {
+        const txt = htmlToPlainText(b.html);
+        if (txt) items.push({ blockId: b.id, level: Number(b.level || 2), text: txt });
       }
     }
     return items;
@@ -692,7 +668,6 @@
 
     const preTag = allCards.filter(matchesScopeAndSpace);
 
-    // Compute dynamic top tags from pre-tag set
     const tagFreq = new Map();
     for (const c of preTag) {
       for (const rawTg of c.tags || []) {
@@ -710,7 +685,6 @@
       ? preTag.filter((c) => (c.tags || []).some((t) => String(t).toLowerCase().replace(/^#/, "") === sheetState.tagFilter))
       : preTag;
 
-    // Sort: saved/pinned/own gently prioritized so user's material surfaces first
     filtered.sort((a, b) => {
       const sa = (savedSet.has(a.id) ? 4 : 0) + (pinnedSet.has(a.id) ? 3 : 0) + (a.isUserLocal ? 2 : 0);
       const sb = (savedSet.has(b.id) ? 4 : 0) + (pinnedSet.has(b.id) ? 3 : 0) + (b.isUserLocal ? 2 : 0);
@@ -721,7 +695,7 @@
     return { all: allCards, filtered, topTags, counts, savedSet, pinnedSet, spaces: ctx.spaces || [] };
   }
 
-  /* ==================== 5. EXPORTS (MARKDOWN, STANDALONE HTML5, FEED CARD) ==================== */
+  /* ==================== 5. EXPORTS (1:1 HTML5, MARKDOWN, FEED CARD) ==================== */
   function buildSheetMarkdown(doc) {
     const lines = [];
     if (doc.title) lines.push(`# ${doc.title.trim()}`);
@@ -733,10 +707,20 @@
     const refs = [];
     for (const b of doc.blocks || []) {
       if (b.type === "heading") {
-        const hashes = "#".repeat(Math.max(1, Math.min(4, Number(b.level || 2))));
-        if ((b.text || "").trim()) lines.push(`${hashes} ${b.text.trim()}`, "");
-      } else if (b.type === "markdown") {
-        if ((b.text || "").trim()) lines.push(b.text.trim(), "");
+        const txt = htmlToMarkdown(b.html);
+        if (txt) lines.push(`${"#".repeat(Math.max(1, Math.min(4, Number(b.level || 2))))} ${txt}`, "");
+      } else if (b.type === "text") {
+        const txt = htmlToMarkdown(b.html);
+        if (txt) lines.push(txt, "");
+      } else if (b.type === "callout") {
+        const txt = htmlToMarkdown(b.html);
+        if (txt) lines.push(`> ${txt.replace(/\n/g, "\n> ")}`, "");
+      } else if (b.type === "list") {
+        const nonEmpty = (b.items || []).map(htmlToMarkdown).filter(Boolean);
+        if (nonEmpty.length) {
+          nonEmpty.forEach((it, idx) => lines.push(b.ordered ? `${idx + 1}. ${it}` : `- ${it}`));
+          lines.push("");
+        }
       } else if (b.type === "math") {
         if ((b.tex || "").trim()) {
           lines.push("$$", b.tex.trim(), "$$");
@@ -748,13 +732,12 @@
         const body = (b.excerpt || b.title || "").trim().replace(/\n/g, "\n> ");
         lines.push(`> ${body}`);
         lines.push(`> — **${b.author || "Quelle"}**, *${b.title || ""}* [${quoteNum}]`);
-        if ((b.note || "").trim()) lines.push("", b.note.trim());
+        const noteMd = htmlToMarkdown(b.noteHtml);
+        if (noteMd) lines.push("", noteMd);
         lines.push("");
         refs.push({ num: quoteNum, ...b });
       } else if (b.type === "image") {
-        if ((b.url || "").trim()) {
-          lines.push(`![${(b.caption || "").trim()}](${b.url.trim()})`, "");
-        }
+        if ((b.url || "").trim()) lines.push(`![${(b.caption || "").trim()}](${b.url.trim()})`, "");
       } else if (b.type === "divider") {
         lines.push("---", "");
       }
@@ -784,11 +767,24 @@
     let qNum = 0;
     const bodyParts = [];
     for (const b of doc.blocks || []) {
-      if (b.type === "heading" && (b.text || "").trim()) {
-        const lvl = Math.max(1, Math.min(4, Number(b.level || 2)));
-        bodyParts.push(`<h${lvl}>${renderInlineMd(b.text.trim(), cites.length)}</h${lvl}>`);
-      } else if (b.type === "markdown" && (b.text || "").trim()) {
-        bodyParts.push(renderMarkdownWithMath(b.text, cites.length));
+      if (b.type === "heading") {
+        const clean = sanitizeInlineHtml(b.html);
+        if (clean) {
+          const lvl = Math.max(1, Math.min(3, Number(b.level || 2))) + 1;
+          bodyParts.push(`<h${lvl}>${clean}</h${lvl}>`);
+        }
+      } else if (b.type === "text") {
+        const clean = sanitizeInlineHtml(b.html);
+        if (clean) bodyParts.push(`<p>${clean}</p>`);
+      } else if (b.type === "callout") {
+        const clean = sanitizeInlineHtml(b.html);
+        if (clean) bodyParts.push(`<aside class="callout">${clean}</aside>`);
+      } else if (b.type === "list") {
+        const items = (b.items || []).map(sanitizeInlineHtml).filter(Boolean);
+        if (items.length) {
+          const tag = b.ordered ? "ol" : "ul";
+          bodyParts.push(`<${tag}>${items.map((it) => `<li>${it}</li>`).join("")}</${tag}>`);
+        }
       } else if (b.type === "math" && (b.tex || "").trim()) {
         eqNum += 1;
         bodyParts.push(
@@ -797,8 +793,9 @@
       } else if (b.type === "quote") {
         qNum += 1;
         const safeUrl = /^https?:\/\//i.test(b.url || "") ? b.url : "";
+        const noteClean = sanitizeInlineHtml(b.noteHtml);
         bodyParts.push(
-          `<figure class="cite-block" id="cite-${qNum}"><blockquote>${esc(b.excerpt || b.title || "")}</blockquote><figcaption><span class="mono">[${qNum}]</span> ${esc(b.author || "")}${b.title ? ` — <em>${esc(b.title)}</em>` : ""}${safeUrl ? ` · <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">↗</a>` : ""}</figcaption>${b.note ? `<p class="cite-note">${renderInlineMd(b.note, cites.length)}</p>` : ""}</figure>`
+          `<figure class="cite-block" id="cite-${qNum}"><blockquote>${esc(b.excerpt || b.title || "")}</blockquote><figcaption><span class="mono">[${qNum}]</span> ${esc(b.author || "")}${b.title ? ` — <em>${esc(b.title)}</em>` : ""}${safeUrl ? ` · <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">↗</a>` : ""}</figcaption>${noteClean ? `<p class="cite-note">${noteClean}</p>` : ""}</figure>`
         );
       } else if (b.type === "image" && (b.url || "").trim()) {
         bodyParts.push(
@@ -836,21 +833,23 @@
   h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.15; letter-spacing: -0.025em; }
   .sub { margin: 0 0 12px; color: var(--muted); font-size: 16px; }
   .meta { font: 400 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px; }
-  h2 { font-size: 21px; margin: 34px 0 10px; letter-spacing: -0.015em; }
-  h3 { font-size: 17px; margin: 24px 0 8px; }
+  h2 { font-size: 22px; margin: 32px 0 10px; letter-spacing: -0.018em; }
+  h3 { font-size: 18px; margin: 24px 0 8px; }
+  h4 { font-size: 15.5px; margin: 20px 0 6px; }
   p { margin: 0 0 16px; }
+  ul, ol { margin: 0 0 16px; padding-left: 24px; }
+  li { margin-bottom: 5px; }
   a { color: inherit; text-underline-offset: 3px; }
   hr { border: 0; border-top: 1px solid var(--border); margin: 28px 0; }
-  pre { border: 1px solid var(--border); padding: 12px 14px; overflow-x: auto; font: 400 13px/1.5 ui-monospace, monospace; }
-  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
-  blockquote { margin: 0; padding: 2px 0 2px 14px; border-left: 2px solid var(--text); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; padding: 1px 4px; border: 1px solid var(--border); }
+  .callout { margin: 20px 0; padding: 14px 16px; border: 1px solid var(--border); border-left: 2px solid var(--text); }
   .cite-block { margin: 22px 0; padding: 14px 16px; border: 1px solid var(--border); border-left: 2px solid var(--text); }
-  .cite-block blockquote { border: 0; padding: 0; font-style: italic; }
+  .cite-block blockquote { margin: 0; font-style: italic; }
   .cite-block figcaption { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
   .cite-note { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--border); font-size: 14.5px; }
   .eq { margin: 22px 0; padding: 12px 0; }
   .eq-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .eq-math { flex: 1; text-align: center; font-size: 1.15em; overflow-x: auto; }
+  .eq-math { flex: 1; text-align: center; font-size: 1.15em; overflow-x: auto; padding: 6px 0; }
   .eq-num { font: 400 12px/1 ui-monospace, monospace; color: var(--muted); }
   .eq figcaption, .img-block figcaption { margin-top: 6px; text-align: center; font-size: 12.5px; color: var(--muted); }
   .img-block { margin: 22px 0; }
@@ -880,11 +879,6 @@
   }
 
   /* ==================== 6. MUTATIONS ==================== */
-  function touchDoc(doc) {
-    doc.updatedAt = Date.now();
-    persistSheets();
-  }
-
   function addTagToDoc(doc, rawTag) {
     const clean = String(rawTag || "")
       .toLowerCase()
@@ -910,6 +904,29 @@
     touchDoc(doc);
   }
 
+  function convertBlockKind(doc, blockId, targetKind) {
+    const idx = (doc.blocks || []).findIndex((b) => b.id === blockId);
+    if (idx < 0) return;
+    const cur = doc.blocks[idx];
+    const carryHtml =
+      cur.type === "list"
+        ? (cur.items || []).filter(Boolean).join("<br />")
+        : cur.html || "";
+    if (targetKind === "h1" || targetKind === "h2" || targetKind === "h3") {
+      doc.blocks[idx] = { id: cur.id, type: "heading", level: Number(targetKind[1]), html: carryHtml };
+    } else if (targetKind === "ul" || targetKind === "ol") {
+      const items = cur.type === "list"
+        ? cur.items
+        : carryHtml ? carryHtml.split(/<br\s*\/?>/i).map((s) => s.trim()).filter(Boolean) : [""];
+      doc.blocks[idx] = { id: cur.id, type: "list", ordered: targetKind === "ol", items: items.length ? items : [""] };
+    } else if (targetKind === "callout") {
+      doc.blocks[idx] = { id: cur.id, type: "callout", html: carryHtml };
+    } else {
+      doc.blocks[idx] = { id: cur.id, type: "text", html: carryHtml };
+    }
+    touchDoc(doc);
+  }
+
   function citeCardIntoActiveSheet(card) {
     if (!card) return;
     const doc = activeDoc();
@@ -929,13 +946,12 @@
       title: card.title || "",
       url: safeUrl,
       excerpt: String(firstText).slice(0, 420),
-      note: "",
+      noteHtml: "",
     };
-    // If active doc only has a single untouched blank markdown block, insert BEFORE or keep it cleanly below
     const onlyEmpty =
       doc.blocks.length === 1 &&
-      doc.blocks[0].type === "markdown" &&
-      !(doc.blocks[0].text || "").trim();
+      doc.blocks[0].type === "text" &&
+      !htmlToPlainText(doc.blocks[0].html);
     if (onlyEmpty) {
       doc.blocks.unshift(blk);
       sheetState.activeBlockId = blk.id;
@@ -943,7 +959,6 @@
     } else {
       insertBlockAfter(doc, sheetState.activeBlockId, blk);
     }
-    // Sharpen document tags automatically from cited card (up to 2 crisp tags)
     let added = 0;
     for (const tg of card.tags || []) {
       if (added >= 2) break;
@@ -975,28 +990,159 @@
     ta.style.height = `${Math.max(40, ta.scrollHeight)}px`;
   }
 
-  function focusActiveBlockInput(selectEnd = true) {
-    if (!sheetState.activeBlockId) return;
-    const el = document.querySelector(
-      `#sheet-workspace [data-sh-block="${CSS.escape(sheetState.activeBlockId)}"] textarea, #sheet-workspace [data-sh-block="${CSS.escape(sheetState.activeBlockId)}"] input[type="text"], #sheet-workspace [data-sh-block="${CSS.escape(sheetState.activeBlockId)}"] input[type="url"]`
-    );
-    if (el) {
-      if (el.tagName === "TEXTAREA") autoSizeTextarea(el);
-      el.focus();
-      if (selectEnd && typeof el.setSelectionRange === "function") {
-        const len = el.value.length;
-        try { el.setSelectionRange(len, len); } catch {}
+  function focusBlockEditable(blockId, toEnd = true) {
+    if (!blockId) return;
+    requestAnimationFrame(() => {
+      const blkEl = document.querySelector(`#sheet-workspace [data-sh-block="${CSS.escape(blockId)}"]`);
+      if (!blkEl) return;
+      const ed = blkEl.querySelector(".sh-rich-ed, textarea, input[type='url'], input[type='text']");
+      if (!ed) return;
+      if (ed.tagName === "TEXTAREA") autoSizeTextarea(ed);
+      ed.focus();
+      if (toEnd) {
+        if (ed.isContentEditable) {
+          try {
+            const range = document.createRange();
+            range.selectNodeContents(ed);
+            range.collapse(false);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+          } catch {}
+        } else if (typeof ed.setSelectionRange === "function") {
+          const len = ed.value.length;
+          try { ed.setSelectionRange(len, len); } catch {}
+        }
       }
-    }
+    });
   }
 
-  /* ==================== 7. RENDERING ==================== */
+  /* ==================== 7. FLOATING 0PX SELECTION FORMAT TOOLBAR ==================== */
+  function hideFormatPopover() {
+    sheetState.fmtPromptMode = null;
+    sheetState.savedRange = null;
+    const pop = document.getElementById("sh-fmt-pop");
+    if (pop) pop.classList.add("hidden");
+  }
+
+  function positionFormatPopover() {
+    const pop = document.getElementById("sh-fmt-pop");
+    const host = document.getElementById("sheet-workspace");
+    if (!pop || !host || sheetState.viewMode === "preview") return;
+    if (sheetState.fmtPromptMode) return; // keep visible while typing URL or TeX!
+
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) {
+      pop.classList.add("hidden");
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const anc = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement;
+    const richEd = anc && anc.closest ? anc.closest("#sheet-workspace .sh-rich-ed") : null;
+    if (!richEd) {
+      pop.classList.add("hidden");
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height)) {
+      pop.classList.add("hidden");
+      return;
+    }
+    sheetState.savedRange = range.cloneRange();
+    pop.classList.remove("hidden");
+    const pw = pop.offsetWidth || 240;
+    const left = Math.max(10, Math.min(window.innerWidth - pw - 10, rect.left + rect.width / 2 - pw / 2));
+    const top = Math.max(48, rect.top - 40);
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  }
+
+  function syncRichEditableToDoc(ed) {
+    if (!ed) return;
+    const doc = activeDoc();
+    const bid = ed.dataset.shBid;
+    const blk = (doc.blocks || []).find((b) => b.id === bid);
+    if (!blk) return;
+    const clean = sanitizeInlineHtml(ed.innerHTML);
+    if (ed.dataset.shListIdx != null) {
+      const idx = Number(ed.dataset.shListIdx);
+      if (Array.isArray(blk.items)) blk.items[idx] = clean;
+    } else if (ed.dataset.shField === "noteHtml") {
+      blk.noteHtml = clean;
+    } else {
+      blk.html = clean;
+    }
+    touchDoc(doc);
+    const st = document.querySelector("#sheet-workspace .sh-tb-stats");
+    if (st) st.textContent = `${countWords(doc)} ${T("Wörter", "words")} · ${collectCitations(doc).length} ${T("Quellen", "sources")}`;
+  }
+
+  function restoreSavedRange() {
+    if (!sheetState.savedRange) return null;
+    const sel = window.getSelection();
+    if (!sel) return null;
+    sel.removeAllRanges();
+    sel.addRange(sheetState.savedRange);
+    const anc = sheetState.savedRange.commonAncestorContainer;
+    const el = anc.nodeType === 1 ? anc : anc.parentElement;
+    return el ? el.closest(".sh-rich-ed") : null;
+  }
+
+  function wrapSelectionWithTag(tagName, attrs = {}) {
+    const ed = restoreSavedRange();
+    if (!ed) return;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    if (tagName === "strong") {
+      document.execCommand("bold", false);
+    } else if (tagName === "em") {
+      document.execCommand("italic", false);
+    } else if (tagName === "u") {
+      document.execCommand("underline", false);
+    } else if (tagName === "code") {
+      const text = range.toString();
+      if (!text) return;
+      const code = document.createElement("code");
+      code.textContent = text;
+      range.deleteContents();
+      range.insertNode(code);
+    } else if (tagName === "a") {
+      const href = String(attrs.href || "").trim();
+      if (!/^(https?:\/\/|mailto:|#)/i.test(href)) return;
+      const text = range.toString() || href;
+      const a = document.createElement("a");
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = text;
+      range.deleteContents();
+      range.insertNode(a);
+    } else if (tagName === "math") {
+      const tex = String(attrs.tex || "").trim();
+      if (!tex) return;
+      const span = document.createElement("span");
+      span.className = "sh-math-inline";
+      span.setAttribute("contenteditable", "false");
+      span.dataset.tex = tex;
+      span.innerHTML = texToMathML(tex, false);
+      range.deleteContents();
+      range.insertNode(span);
+      // Insert trailing space so user can keep typing right after formula!
+      const sp = document.createTextNode("\u00A0");
+      span.after(sp);
+    } else if (tagName === "clear") {
+      document.execCommand("removeFormat", false);
+      document.execCommand("unlink", false);
+    }
+    syncRichEditableToDoc(ed);
+  }
+
+  /* ==================== 8. RENDERING ==================== */
   function renderLeftRail(doc, cites, queryRes) {
     const citedByCardId = new Map();
     for (const c of cites) {
-      if (c.block.cardId && !citedByCardId.has(c.block.cardId)) {
-        citedByCardId.set(c.block.cardId, c.num);
-      }
+      if (c.block.cardId && !citedByCardId.has(c.block.cardId)) citedByCardId.set(c.block.cardId, c.num);
     }
     const outline = collectOutline(doc);
 
@@ -1045,7 +1191,7 @@
                   <span class="sh-db-card-src">${esc(c.author || c.cluster || "")}</span>
                   <span class="sh-db-card-badges mono">
                     ${citeNum ? `<span class="is-in-sheet">[${citeNum}] ${T("im Blatt", "cited")}</span>` : ""}
-                    ${isPinned ? `<span>${T("Pin", "Pin")}</span>` : isSaved ? `<span>✓</span>` : ""}
+                    ${isPinned ? `<span>Pin</span>` : isSaved ? `<span>✓</span>` : ""}
                   </span>
                 </div>
                 <div class="sh-db-card-title">${esc(c.title || T("Ohne Titel", "Untitled"))}</div>
@@ -1104,7 +1250,7 @@
                 `<button type="button" class="sh-outline-item lvl-${o.level}" data-sh-jump-block="${esc(o.blockId)}">${esc(o.text)}</button>`
             )
             .join("")
-        : `<div class="sh-db-empty">${T("Noch keine Überschriften (# Kapitel).", "No headings yet (# Chapter).")}</div>`;
+        : `<div class="sh-db-empty">${T("Noch keine Kapitel — klicke unten auf + Kapitel.", "No headings yet — click + Heading below.")}</div>`;
 
       const citesHtml = cites.length
         ? `<div class="sh-rail-sec">
@@ -1148,24 +1294,33 @@
 
   function renderBlockHtml(b, idx, total, doc, cites, eqCounter) {
     const isPreview = sheetState.viewMode === "preview";
-    const isEditing = !isPreview && sheetState.activeBlockId === b.id;
-    const typeBadges = {
-      markdown: "¶",
-      heading: `H${b.level || 2}`,
-      quote: "“",
-      math: "∑",
-      image: "▣",
-      divider: "—",
-    };
+    const isTextLike = ["text", "heading", "list", "callout"].includes(b.type);
+    const curKindKey =
+      b.type === "heading"
+        ? `h${b.level || 2}`
+        : b.type === "list"
+        ? b.ordered ? "ol" : "ul"
+        : b.type;
+
+    const styleBar = isTextLike
+      ? `<div class="sh-blk-styles">
+           <button type="button" class="sh-blk-btn ${curKindKey === "text" ? "active" : ""}" data-sh-convert="text" data-sh-bid="${esc(b.id)}" title="${T("Fließtext", "Paragraph")}">¶</button>
+           <button type="button" class="sh-blk-btn ${curKindKey === "h1" ? "active" : ""}" data-sh-convert="h1" data-sh-bid="${esc(b.id)}">H1</button>
+           <button type="button" class="sh-blk-btn ${curKindKey === "h2" ? "active" : ""}" data-sh-convert="h2" data-sh-bid="${esc(b.id)}">H2</button>
+           <button type="button" class="sh-blk-btn ${curKindKey === "h3" ? "active" : ""}" data-sh-convert="h3" data-sh-bid="${esc(b.id)}">H3</button>
+           <button type="button" class="sh-blk-btn ${curKindKey === "ul" ? "active" : ""}" data-sh-convert="ul" data-sh-bid="${esc(b.id)}" title="${T("Aufzählung", "Bullet list")}">•</button>
+           <button type="button" class="sh-blk-btn ${curKindKey === "ol" ? "active" : ""}" data-sh-convert="ol" data-sh-bid="${esc(b.id)}" title="${T("Nummerierte Liste", "Numbered list")}">1.</button>
+           <button type="button" class="sh-blk-btn ${curKindKey === "callout" ? "active" : ""}" data-sh-convert="callout" data-sh-bid="${esc(b.id)}" title="${T("Hervorgehobener Kasten", "Callout box")}">▭</button>
+         </div>`
+      : `<span class="sh-blk-kind mono">${b.type === "math" ? "∑" : b.type === "quote" ? "“" : b.type === "image" ? "▣" : "—"}</span>`;
 
     const controlsHtml = !isPreview
       ? `<div class="sh-blk-ctrl">
-           <span class="sh-blk-kind mono" title="${esc(b.type)}">${typeBadges[b.type] || "¶"}</span>
+           ${styleBar}
            <div class="sh-blk-btns">
-             ${b.type === "heading" ? [1, 2, 3].map((l) => `<button type="button" class="sh-blk-btn ${Number(b.level || 2) === l ? "active" : ""}" data-sh-hlvl="${l}" data-sh-bid="${esc(b.id)}">H${l}</button>`).join("") : ""}
              <button type="button" class="sh-blk-btn" data-sh-move="-1" data-sh-bid="${esc(b.id)}" ${idx === 0 ? "disabled" : ""} title="${T("Nach oben", "Move up")}">↑</button>
              <button type="button" class="sh-blk-btn" data-sh-move="1" data-sh-bid="${esc(b.id)}" ${idx === total - 1 ? "disabled" : ""} title="${T("Nach unten", "Move down")}">↓</button>
-             <button type="button" class="sh-blk-btn" data-sh-add-after="markdown" data-sh-bid="${esc(b.id)}" title="${T("Textblock darunter einfügen", "Insert text block below")}">+</button>
+             <button type="button" class="sh-blk-btn" data-sh-add-after="text" data-sh-bid="${esc(b.id)}" title="${T("Absatz darunter einfügen", "Insert paragraph below")}">+</button>
              <button type="button" class="sh-blk-btn is-del" data-sh-del-blk="${esc(b.id)}" title="${T("Block entfernen", "Delete block")}">×</button>
            </div>
          </div>`
@@ -1174,30 +1329,41 @@
     let inner = "";
     if (b.type === "heading") {
       const lvl = Math.max(1, Math.min(3, Number(b.level || 2)));
-      if (isEditing) {
-        inner = `<input type="text" class="sh-heading-inp lvl-${lvl}" data-sh-field="text" data-sh-bid="${esc(b.id)}" value="${esc(b.text || "")}" placeholder="${T("Kapitel- oder Abschnittsüberschrift…", "Chapter or section heading…")}" />`;
+      const clean = sanitizeInlineHtml(b.html);
+      inner = isPreview
+        ? `<h${lvl + 1} class="sh-blk-h lvl-${lvl}">${clean}</h${lvl + 1}>`
+        : `<div class="sh-rich-ed sh-blk-h lvl-${lvl}" contenteditable="true" spellcheck="true" data-sh-bid="${esc(b.id)}" data-placeholder="${T("Kapitel- oder Abschnittsüberschrift…", "Chapter or section heading…")}">${clean}</div>`;
+    } else if (b.type === "text") {
+      const clean = sanitizeInlineHtml(b.html);
+      inner = isPreview
+        ? `<div class="sh-rich-view">${clean}</div>`
+        : `<div class="sh-rich-ed sh-rich-text" contenteditable="true" spellcheck="true" data-sh-bid="${esc(b.id)}" data-placeholder="${T("Schreibe los — Text markieren für Fett, Kursiv, Link oder Formel…", "Write freely — select text for Bold, Italic, Link, or Formula…")}">${clean}</div>`;
+    } else if (b.type === "callout") {
+      const clean = sanitizeInlineHtml(b.html);
+      inner = isPreview
+        ? `<aside class="sh-callout-box">${clean}</aside>`
+        : `<aside class="sh-callout-box"><div class="sh-rich-ed sh-rich-text" contenteditable="true" spellcheck="true" data-sh-bid="${esc(b.id)}" data-placeholder="${T("Kernaussage, Zusammenfassung oder Hinweis…", "Key takeaway, callout, or note…")}">${clean}</div></aside>`;
+    } else if (b.type === "list") {
+      const tag = b.ordered ? "ol" : "ul";
+      const items = Array.isArray(b.items) && b.items.length ? b.items : [""];
+      if (isPreview) {
+        inner = `<${tag} class="sh-list-view">${items.map(sanitizeInlineHtml).filter(Boolean).map((it) => `<li>${it}</li>`).join("")}</${tag}>`;
       } else {
-        const txt = (b.text || "").trim();
-        inner = txt
-          ? `<h${lvl + 1} class="sh-blk-h lvl-${lvl}">${renderInlineMd(txt, cites.length)}</h${lvl + 1}>`
-          : `<div class="sh-blk-placeholder">${T("Überschrift schreiben…", "Write heading…")}</div>`;
-      }
-    } else if (b.type === "markdown") {
-      if (isEditing) {
-        inner = `<textarea class="sh-md-ta" data-sh-field="text" data-sh-bid="${esc(b.id)}" rows="3" placeholder="${T("Schreibe frei — Markdown (**fett**, ## Kapitel, Listen) & LaTeX ($E = mc^2$, $$\\int_0^1 x^2\\,dx$$) funktionieren direkt…", "Write freely — Markdown (**bold**, ## Headings, lists) & LaTeX ($E = mc^2$, $$\\int_0^1 x^2\\,dx$$) work directly…")}">${esc(b.text || "")}</textarea>`;
-      } else {
-        const rendered = renderMarkdownWithMath(b.text || "", cites.length);
-        inner = rendered
-          ? `<div class="sh-md-rendered">${rendered}</div>`
-          : `<div class="sh-blk-placeholder">${T("Klicken zum Schreiben — Markdown & $LaTeX$…", "Click to write — Markdown & $LaTeX$…")}</div>`;
+        inner = `<${tag} class="sh-list-ed">${items
+          .map(
+            (it, liIdx) =>
+              `<li><div class="sh-rich-ed sh-list-item-ed" contenteditable="true" spellcheck="true" data-sh-bid="${esc(b.id)}" data-sh-list-idx="${liIdx}" data-placeholder="${T("Listenpunkt…", "List item…")}">${sanitizeInlineHtml(it)}</div></li>`
+          )
+          .join("")}</${tag}>`;
       }
     } else if (b.type === "math") {
       eqCounter.n += 1;
       const num = eqCounter.n;
+      const isMathEdit = !isPreview && (sheetState.activeMathBlockId === b.id || !(b.tex || "").trim());
       const previewMath = (b.tex || "").trim()
         ? `<div class="sh-eq-preview"><div class="sh-eq-math">${texToMathML(b.tex.trim(), true)}</div><span class="sh-eq-num mono">(${num})</span></div>`
-        : `<div class="sh-blk-placeholder mono">${T("LaTeX-Formel eingeben, z. B. \\frac{1}{1 - a z^{-1}}", "Enter LaTeX equation, e.g. \\frac{1}{1 - a z^{-1}}")}</div>`;
-      if (isEditing) {
+        : `<div class="sh-blk-placeholder mono">${T("Formel eingeben, z. B. H(z) = \\frac{1}{1 - a z^{-1}}", "Enter formula, e.g. H(z) = \\frac{1}{1 - a z^{-1}}")}</div>`;
+      if (isMathEdit) {
         inner = `
           <div class="sh-math-editor">
             <textarea class="sh-math-ta mono" data-sh-field="tex" data-sh-bid="${esc(b.id)}" rows="2" placeholder="H(z) = \\frac{1}{1 - a z^{-1}}">${esc(b.tex || "")}</textarea>
@@ -1206,7 +1372,7 @@
           </div>`;
       } else {
         inner = `
-          <figure class="sh-eq-figure">
+          <figure class="sh-eq-figure" data-sh-edit-math="${esc(b.id)}">
             ${previewMath}
             ${b.caption ? `<figcaption class="sh-fig-cap">${esc(b.caption)}</figcaption>` : ""}
           </figure>`;
@@ -1215,49 +1381,46 @@
       const hit = cites.find((c) => c.block.id === b.id);
       const qNum = hit ? hit.num : 1;
       const safeUrl = /^https?:\/\//i.test(b.url || "") ? b.url : "";
-      if (isEditing) {
-        inner = `
-          <div class="sh-quote-box is-editing">
-            <div class="sh-quote-head">
-              <span class="mono">[${qNum}] ${esc(b.author || "")}${b.title ? ` — ${esc(b.title)}` : ""}</span>
-              ${b.cardId ? `<button type="button" class="sh-mini-btn" data-sh-open-card="${esc(b.cardId)}">${T("Quelle ↗", "Source ↗")}</button>` : ""}
-            </div>
-            <textarea class="sh-quote-ta" data-sh-field="excerpt" data-sh-bid="${esc(b.id)}" rows="2" placeholder="${T("Zitierte Stelle kürzen oder anpassen…", "Trim or edit quoted passage…")}">${esc(b.excerpt || "")}</textarea>
-            <input type="text" class="sh-cap-inp" data-sh-field="note" data-sh-bid="${esc(b.id)}" value="${esc(b.note || "")}" placeholder="${T("Eigene Randnotiz oder Einordnung zu diesem Zitat…", "Your own commentary or note on this source…")}" />
-          </div>`;
-      } else {
-        inner = `
-          <figure class="sh-quote-box" data-sh-cite-anchor="${qNum}">
-            <blockquote class="sh-quote-text">${esc(b.excerpt || b.title || "")}</blockquote>
-            <figcaption class="sh-quote-meta">
-              <span><span class="mono">[${qNum}]</span> <strong>${esc(b.author || "")}</strong>${b.title ? ` — ${esc(b.title)}` : ""}</span>
-              <span class="sh-quote-links">
-                ${b.cardId ? `<button type="button" class="sh-mini-btn" data-sh-open-card="${esc(b.cardId)}" title="${T("Im Feed öffnen", "Open in Feed")}">${T("Karte ↗", "Card ↗")}</button>` : ""}
-                ${safeUrl ? `<a class="sh-mini-btn" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Web ↗</a>` : ""}
-              </span>
-            </figcaption>
-            ${b.note ? `<div class="sh-quote-note">${renderInlineMd(b.note, cites.length)}</div>` : ""}
-          </figure>`;
-      }
+      const noteClean = sanitizeInlineHtml(b.noteHtml);
+      inner = `
+        <figure class="sh-quote-box" data-sh-cite-anchor="${qNum}">
+          ${
+            isPreview
+              ? `<blockquote class="sh-quote-text">${esc(b.excerpt || b.title || "")}</blockquote>`
+              : `<textarea class="sh-quote-ta" data-sh-field="excerpt" data-sh-bid="${esc(b.id)}" rows="2" placeholder="${T("Zitierte Stelle kürzen oder anpassen…", "Trim or edit quoted passage…")}">${esc(b.excerpt || "")}</textarea>`
+          }
+          <figcaption class="sh-quote-meta">
+            <span><span class="mono">[${qNum}]</span> <strong>${esc(b.author || "")}</strong>${b.title ? ` — ${esc(b.title)}` : ""}</span>
+            <span class="sh-quote-links">
+              ${b.cardId ? `<button type="button" class="sh-mini-btn" data-sh-open-card="${esc(b.cardId)}" title="${T("Im Feed öffnen", "Open in Feed")}">${T("Karte ↗", "Card ↗")}</button>` : ""}
+              ${safeUrl ? `<a class="sh-mini-btn" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Web ↗</a>` : ""}
+            </span>
+          </figcaption>
+          ${
+            isPreview
+              ? noteClean ? `<div class="sh-quote-note">${noteClean}</div>` : ""
+              : `<div class="sh-rich-ed sh-quote-note-ed" contenteditable="true" spellcheck="true" data-sh-bid="${esc(b.id)}" data-sh-field="noteHtml" data-placeholder="${T("Eigene Randnotiz oder Einordnung zu diesem Zitat…", "Your own note or commentary on this source…")}">${noteClean}</div>`
+          }
+        </figure>`;
     } else if (b.type === "image") {
-      if (isEditing) {
-        inner = `
-          <div class="sh-img-editor">
-            <input type="url" class="sh-cap-inp mono" data-sh-field="url" data-sh-bid="${esc(b.id)}" value="${esc(b.url || "")}" placeholder="${T("Bild-URL einfügen oder Bilddatei hierher ziehen…", "Paste image URL or drop image file here…")}" />
-            <input type="text" class="sh-cap-inp" data-sh-field="caption" data-sh-bid="${esc(b.id)}" value="${esc(b.caption || "")}" placeholder="${T("Bildunterschrift / Quelle…", "Caption / credit…")}" />
-            ${b.url ? `<img class="sh-img-preview" src="${esc(b.url)}" alt="${esc(b.caption || "")}" />` : ""}
-          </div>`;
-      } else {
+      if (isPreview) {
         inner = b.url
           ? `<figure class="sh-img-figure"><img src="${esc(b.url)}" alt="${esc(b.caption || "")}" />${b.caption ? `<figcaption class="sh-fig-cap">${esc(b.caption)}</figcaption>` : ""}</figure>`
-          : `<div class="sh-blk-placeholder">${T("Bild-URL einfügen oder Datei reinziehen…", "Add image URL or drop image file…")}</div>`;
+          : "";
+      } else {
+        inner = `
+          <div class="sh-img-editor">
+            ${b.url ? `<img class="sh-img-preview" src="${esc(b.url)}" alt="${esc(b.caption || "")}" />` : ""}
+            <input type="url" class="sh-cap-inp mono" data-sh-field="url" data-sh-bid="${esc(b.id)}" value="${esc(b.url || "")}" placeholder="${T("Bild-URL einfügen oder Bilddatei hierher ziehen…", "Paste image URL or drop image file here…")}" />
+            <input type="text" class="sh-cap-inp" data-sh-field="caption" data-sh-bid="${esc(b.id)}" value="${esc(b.caption || "")}" placeholder="${T("Bildunterschrift / Quelle…", "Caption / credit…")}" />
+          </div>`;
       }
     } else if (b.type === "divider") {
       inner = `<hr class="sh-blk-hr" />`;
     }
 
     return `
-      <div class="sh-blk kind-${esc(b.type)} ${isEditing ? "is-editing" : ""}" data-sh-block="${esc(b.id)}">
+      <div class="sh-blk kind-${esc(b.type)}" data-sh-block="${esc(b.id)}">
         ${controlsHtml}
         <div class="sh-blk-body">${inner}</div>
       </div>`;
@@ -1266,6 +1429,7 @@
   function renderSheet() {
     const host = document.getElementById("sheet-workspace");
     if (!host) return;
+    hideFormatPopover();
     const doc = activeDoc();
     const cites = collectCitations(doc);
     const queryRes = queryFeedCards();
@@ -1275,12 +1439,14 @@
     const eqCounter = { n: 0 };
     const visibleBlocks = isPreview
       ? (doc.blocks || []).filter((b) => {
-          if (b.type === "markdown" || b.type === "heading") return !!(b.text || "").trim();
+          if (b.type === "text" || b.type === "heading" || b.type === "callout") return !!htmlToPlainText(b.html);
+          if (b.type === "list") return (b.items || []).some((it) => !!htmlToPlainText(it));
           if (b.type === "math") return !!(b.tex || "").trim();
           if (b.type === "image") return !!(b.url || "").trim();
           return true;
         })
       : doc.blocks || [];
+
     const blocksHtml = visibleBlocks
       .map((b, i) => renderBlockHtml(b, i, visibleBlocks.length, doc, cites, eqCounter))
       .join("");
@@ -1302,9 +1468,11 @@
 
     const addBarHtml = !isPreview
       ? `<div class="sh-add-bar" role="toolbar" aria-label="${T("Block hinzufügen", "Add block")}">
-           <button type="button" class="sh-add-btn" data-sh-add-end="markdown">${T("+ Text", "+ Text")}</button>
+           <button type="button" class="sh-add-btn" data-sh-add-end="text">${T("+ Absatz", "+ Paragraph")}</button>
            <button type="button" class="sh-add-btn" data-sh-add-end="heading">${T("+ Kapitel", "+ Heading")}</button>
-           <button type="button" class="sh-add-btn" data-sh-add-end="math">${T("+ Formel (LaTeX)", "+ Math (LaTeX)")}</button>
+           <button type="button" class="sh-add-btn" data-sh-add-end="list">${T("+ Liste", "+ List")}</button>
+           <button type="button" class="sh-add-btn" data-sh-add-end="callout">${T("+ Kasten", "+ Callout")}</button>
+           <button type="button" class="sh-add-btn" data-sh-add-end="math">${T("+ Formel", "+ Math")}</button>
            <button type="button" class="sh-add-btn" data-sh-add-end="image">${T("+ Bild", "+ Image")}</button>
            <button type="button" class="sh-add-btn" data-sh-add-end="divider">${T("+ Linie", "+ Rule")}</button>
          </div>`
@@ -1325,6 +1493,26 @@
            </section>`
         : "";
 
+    const fmtPopHtml = `
+      <div id="sh-fmt-pop" class="sh-fmt-pop hidden" role="toolbar" aria-label="${T("Textformatierung", "Text formatting")}">
+        <div class="sh-fmt-row" id="sh-fmt-main-row">
+          <button type="button" class="sh-fmt-btn" data-sh-fmt="strong" title="${T("Fett (Strg+B)", "Bold (Ctrl+B)")}"><strong>B</strong></button>
+          <button type="button" class="sh-fmt-btn" data-sh-fmt="em" title="${T("Kursiv (Strg+I)", "Italic (Ctrl+I)")}"><em>I</em></button>
+          <button type="button" class="sh-fmt-btn" data-sh-fmt="u" title="${T("Unterstrichen (Strg+U)", "Underline (Ctrl+U)")}"><u>U</u></button>
+          <button type="button" class="sh-fmt-btn mono" data-sh-fmt="code" title="Code">&lt;/&gt;</button>
+          <span class="sh-fmt-sep"></span>
+          <button type="button" class="sh-fmt-btn" data-sh-fmt="link-open" title="${T("Link hinzufügen", "Add link")}">Link</button>
+          <button type="button" class="sh-fmt-btn" data-sh-fmt="math-open" title="${T("Inline-Formel einfügen", "Insert inline formula")}">∑</button>
+          <span class="sh-fmt-sep"></span>
+          <button type="button" class="sh-fmt-btn" data-sh-fmt="clear" title="${T("Formatierung entfernen", "Clear formatting")}">Tx</button>
+        </div>
+        <div class="sh-fmt-prompt hidden" id="sh-fmt-prompt-row">
+          <input type="text" id="sh-fmt-prompt-inp" class="sh-fmt-inp mono" placeholder="https://…" />
+          <button type="button" class="sh-fmt-btn is-apply" id="btn-sh-fmt-apply">✓</button>
+          <button type="button" class="sh-fmt-btn" id="btn-sh-fmt-cancel">×</button>
+        </div>
+      </div>`;
+
     host.innerHTML = `
       ${renderLeftRail(doc, cites, queryRes)}
       <section class="sh-main" aria-label="${T("Blatt-Arbeitsfläche", "Sheet writing canvas")}">
@@ -1339,7 +1527,7 @@
           </div>
           <div class="sh-tb-right">
             <button type="button" class="sh-tb-btn is-primary" id="btn-sh-to-feed" title="${T("Fertiges Blatt inkl. Quellen-Provenance auf den Feed-Tisch legen", "Publish sheet with source provenance onto your Feed desk")}">${T("→ Auf Feed", "→ To Feed")}</button>
-            <button type="button" class="sh-tb-btn" id="btn-sh-export-html" title="${T("Eigenständige 1-Datei-HTML5-Webseite (inkl. nativem MathML & Druck-CSS) laden", "Download standalone 1-file HTML5 page (with native MathML & print CSS)")}">HTML5 ↓</button>
+            <button type="button" class="sh-tb-btn" id="btn-sh-export-html" title="${T("Eigenständige 1-Datei-HTML5-Webseite laden", "Download standalone 1-file HTML5 page")}">HTML5 ↓</button>
             <button type="button" class="sh-tb-btn" id="btn-sh-export-md" title="${T("Als Markdown (.md) kopieren", "Copy as Markdown (.md)")}">MD</button>
           </div>
         </div>
@@ -1360,18 +1548,54 @@
             ${bibHtml}
           </article>
         </div>
+        ${fmtPopHtml}
       </section>`;
 
     host.querySelectorAll("textarea").forEach(autoSizeTextarea);
   }
 
-  /* ==================== 8. EVENT WIRING ==================== */
+  /* ==================== 9. EVENT WIRING ==================== */
   function bindEvents() {
     const host = document.getElementById("sheet-workspace");
     if (!host || host.dataset.bound === "1") return;
     host.dataset.bound = "1";
 
-    // Input updates without losing focus!
+    document.addEventListener("selectionchange", () => {
+      if (document.body.dataset.appMode !== "sheet") return;
+      positionFormatPopover();
+    });
+
+    // Strict HTML5-allowlist Paste sanitizer inside any contenteditable block!
+    host.addEventListener("paste", (e) => {
+      const ed = e.target.closest(".sh-rich-ed");
+      if (!ed) return;
+      e.preventDefault();
+      const rawHtml = e.clipboardData?.getData("text/html") || "";
+      const rawText = e.clipboardData?.getData("text/plain") || "";
+      const clean = rawHtml ? sanitizeInlineHtml(rawHtml) : esc(rawText).replace(/\r?\n/g, "<br />");
+      if (!clean) return;
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const frag = range.createContextualFragment(clean);
+        const last = frag.lastChild;
+        range.insertNode(frag);
+        if (last) {
+          range.setStartAfter(last);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      }
+      syncRichEditableToDoc(ed);
+    });
+
+    host.addEventListener("focusin", (e) => {
+      const blkEl = e.target.closest("[data-sh-block]");
+      if (blkEl) sheetState.activeBlockId = blkEl.dataset.shBlock;
+    });
+
     host.addEventListener("input", (e) => {
       const doc = activeDoc();
       if (e.target.id === "sh-db-search") {
@@ -1394,6 +1618,41 @@
         touchDoc(doc);
         return;
       }
+
+      const richEd = e.target.closest(".sh-rich-ed");
+      if (richEd) {
+        // Optional zero-friction magic shortcuts: "## " at start of text block -> real H2 block; "- " -> real bullet list!
+        const bid = richEd.dataset.shBid;
+        const blk = (doc.blocks || []).find((b) => b.id === bid);
+        if (blk && blk.type === "text" && richEd.dataset.shListIdx == null && !richEd.dataset.shField) {
+          const txt = richEd.textContent || "";
+          const hm = txt.match(/^(#{1,3})\s$/);
+          if (hm) {
+            blk.html = "";
+            convertBlockKind(doc, bid, `h${hm[1].length}`);
+            renderSheet();
+            focusBlockEditable(bid, false);
+            return;
+          }
+          if (txt === "- " || txt === "• ") {
+            blk.html = "";
+            convertBlockKind(doc, bid, "ul");
+            renderSheet();
+            focusBlockEditable(bid, false);
+            return;
+          }
+          if (txt === "1. ") {
+            blk.html = "";
+            convertBlockKind(doc, bid, "ol");
+            renderSheet();
+            focusBlockEditable(bid, false);
+            return;
+          }
+        }
+        syncRichEditableToDoc(richEd);
+        return;
+      }
+
       const field = e.target.dataset?.shField;
       const bid = e.target.dataset?.shBid;
       if (field && bid) {
@@ -1407,7 +1666,7 @@
           if (live) {
             live.innerHTML = (blk.tex || "").trim()
               ? `<div class="sh-eq-preview"><div class="sh-eq-math">${texToMathML(blk.tex.trim(), true)}</div></div>`
-              : `<div class="sh-blk-placeholder mono">${T("LaTeX-Formel eingeben…", "Enter LaTeX equation…")}</div>`;
+              : `<div class="sh-blk-placeholder mono">${T("Formel eingeben…", "Enter formula…")}</div>`;
           }
         }
         const st = host.querySelector(".sh-tb-stats");
@@ -1435,32 +1694,146 @@
         }
         return;
       }
-      if (e.key === "Escape" && sheetState.activeBlockId) {
-        e.preventDefault();
-        e.stopPropagation();
-        sheetState.activeBlockId = null;
-        renderSheet();
+      if (e.target.id === "sh-fmt-prompt-inp") {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          applyFormatPrompt();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          hideFormatPopover();
+        }
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && e.target.dataset?.shBid) {
+      const richEd = e.target.closest(".sh-rich-ed");
+      if (richEd) {
+        const bid = richEd.dataset.shBid;
+        const blk = (doc.blocks || []).find((b) => b.id === bid);
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+          e.preventDefault();
+          document.execCommand("bold", false);
+          syncRichEditableToDoc(richEd);
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "i") {
+          e.preventDefault();
+          document.execCommand("italic", false);
+          syncRichEditableToDoc(richEd);
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u") {
+          e.preventDefault();
+          document.execCommand("underline", false);
+          syncRichEditableToDoc(richEd);
+          return;
+        }
+        // Enter inside a heading -> creates a fresh paragraph block right below!
+        if (e.key === "Enter" && !e.shiftKey && blk && blk.type === "heading") {
+          e.preventDefault();
+          const nb = makeBlockByType("text");
+          insertBlockAfter(doc, bid, nb);
+          renderSheet();
+          focusBlockEditable(nb.id, false);
+          return;
+        }
+        // Enter inside a list item -> appends next list item; Enter on empty last item exits to paragraph!
+        if (e.key === "Enter" && !e.shiftKey && blk && blk.type === "list" && richEd.dataset.shListIdx != null) {
+          e.preventDefault();
+          const liIdx = Number(richEd.dataset.shListIdx);
+          syncRichEditableToDoc(richEd);
+          if (!htmlToPlainText(blk.items[liIdx]) && blk.items.length > 1) {
+            blk.items.splice(liIdx, 1);
+            const nb = makeBlockByType("text");
+            insertBlockAfter(doc, bid, nb);
+            renderSheet();
+            focusBlockEditable(nb.id, false);
+          } else {
+            blk.items.splice(liIdx + 1, 0, "");
+            touchDoc(doc);
+            renderSheet();
+            const nextLi = host.querySelector(`[data-sh-bid="${CSS.escape(bid)}"][data-sh-list-idx="${liIdx + 1}"]`);
+            nextLi?.focus();
+          }
+          return;
+        }
+        // Backspace on empty list item removes that item cleanly
+        if (e.key === "Backspace" && blk && blk.type === "list" && richEd.dataset.shListIdx != null) {
+          const liIdx = Number(richEd.dataset.shListIdx);
+          if (!htmlToPlainText(richEd.innerHTML) && blk.items.length > 1) {
+            e.preventDefault();
+            blk.items.splice(liIdx, 1);
+            touchDoc(doc);
+            renderSheet();
+            const prevLi = host.querySelector(`[data-sh-bid="${CSS.escape(bid)}"][data-sh-list-idx="${Math.max(0, liIdx - 1)}"]`);
+            prevLi?.focus();
+            return;
+          }
+        }
+        // Ctrl/Cmd+Enter creates a fresh paragraph below
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && bid) {
+          e.preventDefault();
+          const nb = makeBlockByType("text");
+          insertBlockAfter(doc, bid, nb);
+          renderSheet();
+          focusBlockEditable(nb.id, false);
+          return;
+        }
+      }
+      if (e.key === "Escape" && sheetState.activeMathBlockId) {
         e.preventDefault();
-        const nb = { id: uid("blk"), type: "markdown", text: "" };
-        insertBlockAfter(doc, e.target.dataset.shBid, nb);
+        e.stopPropagation();
+        sheetState.activeMathBlockId = null;
         renderSheet();
-        focusActiveBlockInput(true);
         return;
       }
     });
 
+    // Keep selection intact when clicking format buttons!
+    host.addEventListener("mousedown", (e) => {
+      if (e.target.closest("#sh-fmt-pop button")) {
+        e.preventDefault();
+      }
+    });
+
+    function openFormatPrompt(mode) {
+      sheetState.fmtPromptMode = mode;
+      const mainRow = document.getElementById("sh-fmt-main-row");
+      const prRow = document.getElementById("sh-fmt-prompt-row");
+      const inp = document.getElementById("sh-fmt-prompt-inp");
+      if (!mainRow || !prRow || !inp) return;
+      mainRow.classList.add("hidden");
+      prRow.classList.remove("hidden");
+      inp.value = mode === "link" ? "https://" : (sheetState.savedRange?.toString().trim() || "");
+      inp.placeholder = mode === "link" ? "https://…" : "\\omega_0 = 2\\pi f_c";
+      inp.focus();
+      inp.select();
+    }
+
+    function applyFormatPrompt() {
+      const inp = document.getElementById("sh-fmt-prompt-inp");
+      const val = (inp?.value || "").trim();
+      const mode = sheetState.fmtPromptMode;
+      if (val && mode === "link") wrapSelectionWithTag("a", { href: val });
+      else if (val && mode === "math") wrapSelectionWithTag("math", { tex: val });
+      hideFormatPopover();
+    }
+
     host.addEventListener("click", (e) => {
       const doc = activeDoc();
 
-      const railTabBtn = e.target.closest("[data-sh-rail-tab]");
-      if (railTabBtn) {
-        sheetState.railTab = railTabBtn.dataset.shRailTab;
-        renderSheet();
+      const fmtBtn = e.target.closest("[data-sh-fmt]");
+      if (fmtBtn) {
+        const act = fmtBtn.dataset.shFmt;
+        if (act === "link-open") { openFormatPrompt("link"); return; }
+        if (act === "math-open") { openFormatPrompt("math"); return; }
+        wrapSelectionWithTag(act);
+        hideFormatPopover();
         return;
       }
+      if (e.target.closest("#btn-sh-fmt-apply")) { applyFormatPrompt(); return; }
+      if (e.target.closest("#btn-sh-fmt-cancel")) { hideFormatPopover(); return; }
+
+      const railTabBtn = e.target.closest("[data-sh-rail-tab]");
+      if (railTabBtn) { sheetState.railTab = railTabBtn.dataset.shRailTab; renderSheet(); return; }
 
       if (e.target.closest("#btn-sh-toggle-rail")) {
         if (window.innerWidth <= 780) sheetState.mobileRailOpen = !sheetState.mobileRailOpen;
@@ -1468,27 +1841,18 @@
         renderSheet();
         return;
       }
-      if (e.target.closest("#btn-sh-mob-rail-close")) {
-        sheetState.mobileRailOpen = false;
-        renderSheet();
-        return;
-      }
+      if (e.target.closest("#btn-sh-mob-rail-close")) { sheetState.mobileRailOpen = false; renderSheet(); return; }
 
       const viewBtn = e.target.closest("[data-sh-view]");
       if (viewBtn) {
         sheetState.viewMode = viewBtn.dataset.shView;
-        if (sheetState.viewMode === "preview") sheetState.activeBlockId = null;
+        sheetState.activeMathBlockId = null;
         renderSheet();
         return;
       }
 
       const scopeBtn = e.target.closest("[data-sh-scope]");
-      if (scopeBtn) {
-        sheetState.scope = scopeBtn.dataset.shScope;
-        sheetState.tagFilter = "";
-        renderSheet();
-        return;
-      }
+      if (scopeBtn) { sheetState.scope = scopeBtn.dataset.shScope; sheetState.tagFilter = ""; renderSheet(); return; }
 
       const tagFilt = e.target.closest("[data-sh-tag-filter]");
       if (tagFilt) {
@@ -1500,16 +1864,14 @@
 
       const citeBtn = e.target.closest("[data-sh-cite-card]");
       if (citeBtn) {
-        const cid = citeBtn.dataset.shCiteCard;
-        const card = sheetState.bridge?.getContext()?.cards?.find((c) => c.id === cid);
+        const card = sheetState.bridge?.getContext()?.cards?.find((c) => c.id === citeBtn.dataset.shCiteCard);
         if (card) citeCardIntoActiveSheet(card);
         return;
       }
 
       const openCardBtn = e.target.closest("[data-sh-open-card]");
       if (openCardBtn) {
-        const cid = openCardBtn.dataset.shOpenCard;
-        if (sheetState.bridge?.openCardInFeed) sheetState.bridge.openCardInFeed(cid);
+        sheetState.bridge?.openCardInFeed?.(openCardBtn.dataset.shOpenCard);
         return;
       }
 
@@ -1541,7 +1903,7 @@
       const openDocRow = e.target.closest("[data-sh-open-doc]");
       if (openDocRow) {
         sheetState.activeId = openDocRow.dataset.shOpenDoc;
-        sheetState.activeBlockId = null;
+        sheetState.activeMathBlockId = null;
         sheetState.mobileRailOpen = false;
         persistSheets();
         renderSheet();
@@ -1550,18 +1912,15 @@
 
       const jumpBlk = e.target.closest("[data-sh-jump-block]");
       if (jumpBlk) {
-        const bid = jumpBlk.dataset.shJumpBlock;
         sheetState.mobileRailOpen = false;
-        if (sheetState.viewMode === "write") sheetState.activeBlockId = bid;
         renderSheet();
-        scrollBlockIntoView(bid);
+        scrollBlockIntoView(jumpBlk.dataset.shJumpBlock);
         return;
       }
 
       const jumpCite = e.target.closest("[data-sh-jump-cite]");
       if (jumpCite) {
-        const n = jumpCite.dataset.shJumpCite;
-        const target = host.querySelector(`[data-sh-cite-anchor="${CSS.escape(n)}"]`);
+        const target = host.querySelector(`[data-sh-cite-anchor="${CSS.escape(jumpCite.dataset.shJumpCite)}"]`);
         if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
         return;
       }
@@ -1574,14 +1933,11 @@
         return;
       }
 
-      const hlvlBtn = e.target.closest("[data-sh-hlvl]");
-      if (hlvlBtn) {
-        const blk = (doc.blocks || []).find((b) => b.id === hlvlBtn.dataset.shBid);
-        if (blk) {
-          blk.level = Number(hlvlBtn.dataset.shHlvl || 2);
-          touchDoc(doc);
-          renderSheet();
-        }
+      const convBtn = e.target.closest("[data-sh-convert]");
+      if (convBtn) {
+        convertBlockKind(doc, convBtn.dataset.shBid, convBtn.dataset.shConvert);
+        renderSheet();
+        focusBlockEditable(convBtn.dataset.shBid, true);
         return;
       }
 
@@ -1604,8 +1960,8 @@
       if (delBlkBtn) {
         const bid = delBlkBtn.dataset.shDelBlk;
         doc.blocks = doc.blocks.filter((b) => b.id !== bid);
-        if (!doc.blocks.length) doc.blocks.push({ id: uid("blk"), type: "markdown", text: "" });
-        if (sheetState.activeBlockId === bid) sheetState.activeBlockId = null;
+        if (!doc.blocks.length) doc.blocks.push(makeBlockByType("text"));
+        if (sheetState.activeMathBlockId === bid) sheetState.activeMathBlockId = null;
         touchDoc(doc);
         renderSheet();
         return;
@@ -1616,7 +1972,7 @@
         const nb = makeBlockByType(addAfter.dataset.shAddAfter);
         insertBlockAfter(doc, addAfter.dataset.shBid, nb);
         renderSheet();
-        focusActiveBlockInput(true);
+        focusBlockEditable(nb.id, false);
         return;
       }
 
@@ -1624,17 +1980,23 @@
       if (addEnd) {
         const nb = makeBlockByType(addEnd.dataset.shAddEnd);
         doc.blocks.push(nb);
-        sheetState.activeBlockId = nb.type === "divider" ? null : nb.id;
+        sheetState.activeBlockId = nb.id;
+        if (nb.type === "math") sheetState.activeMathBlockId = nb.id;
         touchDoc(doc);
         renderSheet();
-        focusActiveBlockInput(true);
+        focusBlockEditable(nb.id, false);
         return;
       }
 
-      if (e.target.closest("#btn-sh-to-feed")) {
-        publishSheetToFeed(doc);
+      const editMath = e.target.closest("[data-sh-edit-math]");
+      if (editMath && sheetState.viewMode === "write") {
+        sheetState.activeMathBlockId = editMath.dataset.shEditMath;
+        renderSheet();
+        focusBlockEditable(sheetState.activeMathBlockId, true);
         return;
       }
+
+      if (e.target.closest("#btn-sh-to-feed")) { publishSheetToFeed(doc); return; }
 
       if (e.target.closest("#btn-sh-export-html")) {
         const html = buildSheetHtml5(doc);
@@ -1656,32 +2018,15 @@
         return;
       }
 
-      // Click on a rendered block in Write mode -> focus it for instant editing!
-      if (sheetState.viewMode === "write") {
-        if (e.target.closest("a[href]")) return;
-        const blkEl = e.target.closest("[data-sh-block]");
-        if (blkEl) {
-          const bid = blkEl.dataset.shBlock;
-          const blk = doc.blocks.find((b) => b.id === bid);
-          if (blk && blk.type !== "divider" && sheetState.activeBlockId !== bid) {
-            sheetState.activeBlockId = bid;
-            renderSheet();
-            focusActiveBlockInput(true);
-          }
-        } else if (e.target.closest(".sh-scroll") && !e.target.closest(".sh-page-head, .sh-add-bar")) {
-          if (sheetState.activeBlockId) {
-            sheetState.activeBlockId = null;
-            renderSheet();
-          }
-        }
+      // Clicking outside an active math block closes its raw TeX editor into clean MathML!
+      if (sheetState.activeMathBlockId && !e.target.closest(`[data-sh-block="${CSS.escape(sheetState.activeMathBlockId)}"]`)) {
+        sheetState.activeMathBlockId = null;
+        renderSheet();
       }
     });
 
-    // Drop local image file directly onto the sheet canvas
     host.addEventListener("dragover", (e) => {
-      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
-        e.preventDefault();
-      }
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) e.preventDefault();
     });
     host.addEventListener("drop", (e) => {
       const files = e.dataTransfer?.files;
@@ -1700,27 +2045,24 @@
     });
   }
 
-  function makeBlockByType(kind) {
-    if (kind === "heading") return { id: uid("blk"), type: "heading", level: 2, text: "" };
-    if (kind === "math") return { id: uid("blk"), type: "math", tex: "", caption: "" };
-    if (kind === "image") return { id: uid("blk"), type: "image", url: "", caption: "" };
-    if (kind === "divider") return { id: uid("blk"), type: "divider" };
-    return { id: uid("blk"), type: "markdown", text: "" };
-  }
-
   function publishSheetToFeed(doc) {
     if (!sheetState.bridge?.publishSheetCard) return;
     const cites = collectCitations(doc);
     const title = (doc.title || "").trim() || T("Blatt-Entwurf", "Sheet draft");
-    const firstMd = (doc.blocks || []).find((b) => b.type === "markdown" && (b.text || "").trim());
-    const bodyExcerpt = (doc.subtitle || "").trim() || (firstMd ? firstMd.text.replace(/[#*`$]/g, "").trim().slice(0, 220) : "");
+    const firstTxtBlk = (doc.blocks || []).find((b) => (b.type === "text" || b.type === "callout") && htmlToPlainText(b.html));
+    const bodyExcerpt = (doc.subtitle || "").trim() || (firstTxtBlk ? htmlToPlainText(firstTxtBlk.html).slice(0, 220) : "");
 
     const cardBlocks = [];
     for (const b of doc.blocks || []) {
-      if (b.type === "heading" && (b.text || "").trim()) {
-        cardBlocks.push({ type: "text", text: `**${b.text.trim()}**` });
-      } else if (b.type === "markdown" && (b.text || "").trim()) {
-        cardBlocks.push({ type: "text", text: b.text.trim() });
+      if (b.type === "heading") {
+        const t = htmlToPlainText(b.html);
+        if (t) cardBlocks.push({ type: "text", text: `**${t}**` });
+      } else if (b.type === "text" || b.type === "callout") {
+        const md = htmlToMarkdown(b.html);
+        if (md) cardBlocks.push({ type: "text", text: md });
+      } else if (b.type === "list") {
+        const items = (b.items || []).map(htmlToMarkdown).filter(Boolean);
+        if (items.length) cardBlocks.push({ type: "text", text: items.map((it, i) => (b.ordered ? `${i + 1}. ${it}` : `- ${it}`)).join("\n") });
       } else if (b.type === "math" && (b.tex || "").trim()) {
         cardBlocks.push({ type: "text", text: `$$${b.tex.trim()}$$${b.caption ? `\n*${b.caption.trim()}*` : ""}` });
       } else if (b.type === "quote") {
@@ -1729,7 +2071,8 @@
           text: b.excerpt || b.title || "",
           cite: `${b.author || ""}${b.title ? ` · ${b.title}` : ""}`,
         });
-        if ((b.note || "").trim()) cardBlocks.push({ type: "text", text: b.note.trim() });
+        const noteMd = htmlToMarkdown(b.noteHtml);
+        if (noteMd) cardBlocks.push({ type: "text", text: noteMd });
       } else if (b.type === "image" && (b.url || "").trim()) {
         cardBlocks.push({ type: "image", imageUrl: b.url.trim(), caption: b.caption || "" });
       }
@@ -1761,7 +2104,7 @@
     }
   }
 
-  /* ==================== 9. PUBLIC API ==================== */
+  /* ==================== 10. PUBLIC API ==================== */
   window.FEED_SHEET = {
     init(bridge) {
       sheetState.bridge = bridge;
@@ -1791,14 +2134,15 @@
         ...createBlankSheet(),
         ...d,
         kind: "sheet",
-        blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks : [{ id: uid("blk"), type: "markdown", text: "" }],
+        blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map(normalizeBlock) : [makeBlockByType("text")],
       }));
       sheetState.activeId = sheetState.docs[0].id;
       persistSheets();
       if (document.body.dataset.appMode === "sheet") renderSheet();
     },
     texToMathML,
-    renderMarkdownWithMath,
+    sanitizeInlineHtml,
+    htmlToMarkdown,
     buildSheetMarkdown,
     buildSheetHtml5,
   };
