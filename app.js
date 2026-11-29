@@ -7908,6 +7908,24 @@
       unfoldedTile = allTiles.find(
         (t) => !t.isClearing && !t.isToothGap && (t.baseId === state.unfoldedCard.baseId || t.uid === state.unfoldedCard.uid)
       ) || null;
+      if (!unfoldedTile && state.unfoldedCard.ephemeral && state.unfoldedCard.card) {
+        const ec = state.unfoldedCard.card;
+        unfoldedTile = {
+          ...ec,
+          baseId: ec.id || state.unfoldedCard.baseId,
+          uid: state.unfoldedCard.uid || `ephem-${ec.id}`,
+          gx: 0,
+          gy: 0,
+          spanX: 1,
+          spanY: 1,
+          wx: 0,
+          wy: 0,
+          isParted: false,
+          isUnfolded: true,
+          isEphemeralReader: true,
+        };
+        allTiles.push(unfoldedTile);
+      }
       if (!unfoldedTile) {
         state.unfoldedCard = null;
         hideSelectionPopover();
@@ -13609,7 +13627,16 @@
     };
     // Unfold IN-PLACE — or, while Forge is open, magnetically dock directly beside (or under) the Forge!
     const dockSide = keepForgeOpen ? (tile.gx < 0 ? "left" : "right") : null;
-    state.unfoldedCard = { baseId: merged.id, uid: tile.uid, card: merged, dockSide };
+    const isOnCurrentDesk = state.currentTiles.some(
+      (t) => !t.isClearing && !t.isToothGap && (t.baseId === merged.id || (tile.uid && t.uid === tile.uid))
+    );
+    state.unfoldedCard = {
+      baseId: merged.id,
+      uid: tile.uid || `ephem-${merged.id}`,
+      card: merged,
+      dockSide,
+      ephemeral: !isOnCurrentDesk,
+    };
     renderGrid(null, { animateLabyrinth: true });
     if (keepForgeOpen) {
       const dock = forgeDockLayout(state.unfoldedCard.dockSide || "right");
@@ -14607,13 +14634,34 @@
       remixCardOntoTable(c);
       return true;
     }
+    const shAudioBtn = e.target.closest("[data-sh-play-audio]");
+    if (shAudioBtn) {
+      const key = shAudioBtn.dataset.shPlayAudio || "";
+      const aUrl = shAudioBtn.dataset.shAudioUrl || null;
+      const dur = Number(shAudioBtn.dataset.shAudioDur || 30) || 30;
+      if (ENG.isAudioPlaying(key)) {
+        ENG.stopAudio(true);
+        shAudioBtn.classList.remove("is-playing");
+      } else {
+        ENG.playAudioSlice({ key, audioUrl: aUrl || null, startSec: 0, endSec: dur, synthPreset: "tape" }, () => {
+          shAudioBtn.classList.toggle("is-playing", ENG.isAudioPlaying(key));
+        });
+        shAudioBtn.classList.add("is-playing");
+      }
+      return true;
+    }
     const jumpInSheet = e.target.closest("[data-jump-origin-id]");
     if (jumpInSheet) {
       const oid = (jumpInSheet.dataset.jumpOriginId || "").trim();
+      const ourl = (jumpInSheet.dataset.jumpOriginUrl || "").trim();
       const targetCard = oid ? DATA.cards.find((x) => x.id === oid) : null;
       if (targetCard) {
         const onDesk = state.currentTiles.find((x) => x.baseId === oid);
         openCardReader(onDesk || targetCard);
+        return true;
+      }
+      if (/^https?:\/\//i.test(ourl)) {
+        window.open(ourl, "_blank", "noopener,noreferrer");
         return true;
       }
     }
@@ -19916,6 +19964,69 @@
         savedByBaseId: state.savedByBaseId,
         pinsBySpace: state.pinsBySpace,
       }),
+      getCardMedia: (card) => {
+        const info = extractCardMediaAndRef(card);
+        let resolvedImg = info.imageUrl || (info.blobCid && state.blobUrls[info.blobCid]) || "";
+        if (!resolvedImg && Array.isArray(card?.blocks)) {
+          const gal = card.blocks.find((b) => b && b.type === "gallery" && Array.isArray(b.items));
+          const galImg = gal?.items?.find((it) => it && (it.imageUrl || (it.blobCid && state.blobUrls[it.blobCid])));
+          if (galImg) resolvedImg = galImg.imageUrl || state.blobUrls[galImg.blobCid] || "";
+        }
+        if (!resolvedImg && Array.isArray(card?.blocks) && typeof ENG.renderBuiltInScene === "function") {
+          const svgBlk = card.blocks.find((b) => b && (b.type === "image" || b.type === "linked-photo") && b.svgScene);
+          const galSvg = !svgBlk
+            ? card.blocks.find((b) => b && b.type === "gallery" && Array.isArray(b.items) && b.items.some((it) => it && it.svgScene))?.items?.find((it) => it && it.svgScene)
+            : null;
+          const sceneName = svgBlk?.svgScene || galSvg?.svgScene || "";
+          if (sceneName) {
+            let rawSvg = String(ENG.renderBuiltInScene(sceneName) || "").trim();
+            if (rawSvg.startsWith("<svg") && !rawSvg.includes("xmlns=")) {
+              rawSvg = rawSvg.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+            }
+            if (rawSvg.startsWith("<svg")) {
+              resolvedImg = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(rawSvg)}`;
+            }
+          }
+        }
+        let audioObj = info.audio ? { ...info.audio } : null;
+        if (!audioObj && Array.isArray(card?.blocks)) {
+          const ab = card.blocks.find((b) => b && b.type === "audio");
+          if (ab) audioObj = { blobCid: ab.blobCid || null, audioUrl: ab.audioUrl || null, audioLabel: ab.label || card.title || "Audio", durationSec: ab.durationSec || 30 };
+        }
+        if (audioObj && !audioObj.audioUrl && Array.isArray(card?.blocks)) {
+          const ab = card.blocks.find((b) => b && b.type === "audio" && b.audioUrl);
+          if (ab) audioObj.audioUrl = ab.audioUrl;
+        }
+        const resolvedAudioUrl = audioObj
+          ? audioObj.audioUrl || (audioObj.blobCid && state.blobUrls[audioObj.blobCid]) || ""
+          : "";
+        return {
+          imageUrl: resolvedImg,
+          hasImage: !!resolvedImg,
+          audioUrl: resolvedAudioUrl,
+          audioLabel: audioObj ? (audioObj.audioLabel || card?.title || "Audio") : "",
+          durationSec: audioObj ? Number(audioObj.durationSec || 30) : 0,
+          hasAudio: !!audioObj,
+          hasText: Boolean((info.cleanBody || "").trim() || (info.cleanTitle || "").trim()),
+          cleanTitle: info.cleanTitle || "",
+          cleanBody: info.cleanBody || "",
+          originUrl: info.originUrl || "",
+          author: info.author || "",
+        };
+      },
+      playAudio: ({ key, audioUrl, durationSec }, onUpdate) => {
+        if (ENG.isAudioPlaying(key)) {
+          ENG.stopAudio(true);
+          if (onUpdate) onUpdate(false);
+          return false;
+        }
+        ENG.playAudioSlice({ key, audioUrl: audioUrl || null, startSec: 0, endSec: Number(durationSec || 30) || 30, synthPreset: "tape" }, () => {
+          if (onUpdate) onUpdate(ENG.isAudioPlaying(key));
+        });
+        if (onUpdate) onUpdate(true);
+        return true;
+      },
+      isAudioPlaying: (key) => ENG.isAudioPlaying(key),
       toast,
       togglePinCard: (cardId) => {
         const card = DATA.cards.find((c) => c.id === cardId);

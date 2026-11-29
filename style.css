@@ -11202,6 +11202,8 @@ body .sh-page-head .sh-doc-sub-inp,
   border-left: 2px solid var(--text);
   padding: 12px 14px;
   background: color-mix(in srgb, var(--surface-2) 32%, transparent);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .sh-quote-head {
   display: flex;
@@ -11228,12 +11230,13 @@ body .sh-page-head .sh-doc-sub-inp,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   margin-top: 8px;
   font-size: 11.5px;
   color: var(--text-2);
 }
-.sh-quote-links { display: inline-flex; gap: 4px; flex-shrink: 0; }
+.sh-quote-links { display: inline-flex; flex-wrap: wrap; gap: 4px; flex-shrink: 0; }
 .sh-quote-note {
   margin-top: 9px;
   padding-top: 8px;
@@ -11568,4 +11571,339 @@ body .sh-page-head .sh-doc-sub-inp,
   .sh-row-view {
     grid-template-columns: 1fr !important;
   }
+  .sh-col-splitter {
+    display: none !important;
+  }
 }
+
+/* ==================== v59: SCHNEIDETISCH — LIGHTBOX, CLIP TOGGLES, DRAG-TILING & 12-COL SPLITTERS ==================== */
+.sh-media-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border: 1px solid var(--border);
+}
+.sh-media-btn {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font: 500 10px/1.2 inherit;
+  padding: 4px 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sh-media-btn:last-child { border-right: 0; }
+.sh-media-btn:hover { background: var(--surface-2); color: var(--text); }
+.sh-media-btn.active {
+  background: var(--text);
+  color: var(--surface);
+  font-weight: 650;
+}
+
+/* Left Rail 2-Column Image Lightbox ("Leuchttisch") */
+.sh-lightbox-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px;
+}
+.sh-lb-tile {
+  position: relative;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  cursor: grab;
+}
+.sh-lb-tile:active { cursor: grabbing; }
+.sh-lb-tile.is-cited {
+  border-color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+.sh-lb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.sh-lb-cite {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  background: var(--text);
+  color: var(--surface);
+  font-size: 9.5px;
+  padding: 1px 4px;
+}
+.sh-lb-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 5px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border-top: 1px solid var(--border-strong);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.sh-lb-tile:hover .sh-lb-bar,
+.sh-lb-tile:focus-within .sh-lb-bar { opacity: 1; }
+.sh-lb-src {
+  font-size: 10px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.sh-lb-add {
+  appearance: none;
+  border: 1px solid var(--text);
+  background: var(--text);
+  color: var(--surface);
+  font: 700 12px/1 inherit;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* Left Rail Card Thumbnail & Audio Preview */
+.sh-db-card[draggable="true"] { cursor: grab; }
+.sh-db-card[draggable="true"]:active { cursor: grabbing; }
+.sh-db-card-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.sh-db-card-main { flex: 1; min-width: 0; }
+.sh-db-thumb {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.sh-db-audio-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.sh-db-audio-lbl {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Editable Clip / Cite Block Controls & Media */
+.sh-clip-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.sh-clip-lbl {
+  font-size: 10px;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.sh-clip-tog {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--muted);
+  font: 500 10.5px/1.2 inherit;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+.sh-clip-tog:hover { color: var(--text); border-color: var(--text); }
+.sh-clip-tog.active {
+  background: var(--text);
+  color: var(--surface);
+  border-color: var(--text);
+}
+.sh-quote-box.is-img-only {
+  padding: 0;
+  border-left: 1px solid var(--border-strong);
+}
+.sh-quote-box.is-img-only .sh-clip-bar {
+  margin: 0;
+  padding: 5px 8px;
+}
+.sh-quote-box.is-img-only .sh-quote-meta,
+.sh-quote-box.is-img-only .sh-quote-note,
+.sh-quote-box.is-img-only .sh-quote-note-ed {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+.sh-quote-box.is-img-only .sh-quote-meta {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  margin-top: 0;
+}
+.sh-clip-img-btn {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  margin: 0 0 8px;
+  background: transparent;
+  display: block;
+  width: 100%;
+  cursor: pointer;
+}
+.sh-quote-box.is-img-only .sh-clip-img-btn { margin-bottom: 0; }
+.sh-clip-img {
+  width: 100%;
+  max-height: 360px;
+  object-fit: cover;
+  display: block;
+  border: 1px solid var(--border);
+}
+.sh-quote-box.is-img-only .sh-clip-img { border: 0; border-bottom: 1px solid var(--border); }
+.sh-clip-title-btn,
+.sh-clip-title {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0 0 6px;
+  text-align: left;
+  font: 700 15px/1.3 inherit;
+  color: var(--text);
+  display: block;
+}
+.sh-clip-title-btn { cursor: pointer; }
+.sh-clip-title-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
+.sh-clip-audio {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  margin: 6px 0;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  font-size: 12px;
+}
+.sh-clip-play-btn {
+  appearance: none;
+  border: 1px solid var(--text);
+  background: transparent;
+  color: var(--text);
+  width: 24px;
+  height: 24px;
+  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.sh-clip-play-btn.is-playing,
+.sh-clip-play-btn:hover {
+  background: var(--text);
+  color: var(--surface);
+}
+.sh-clip-audio-lbl {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-clip-audio-dur { font-size: 11px; color: var(--muted); }
+
+/* 12-Column Draggable Hairline Splitters & Drag Handles */
+.sh-row-grid.is-write {
+  gap: 0;
+  align-items: stretch;
+}
+.sh-col-splitter {
+  position: relative;
+  width: 14px;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  touch-action: none;
+}
+.sh-splitter-line {
+  width: 1px;
+  height: 100%;
+  min-height: 36px;
+  background: var(--border);
+  transition: background 0.12s ease, width 0.12s ease;
+}
+.sh-col-splitter:hover .sh-splitter-line,
+.sh-col-splitter.is-dragging .sh-splitter-line {
+  width: 2px;
+  background: var(--text);
+}
+.sh-splitter-tip {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--text);
+  color: var(--surface);
+  font-size: 9.5px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 6;
+  transition: opacity 0.1s ease;
+}
+.sh-col-splitter:hover .sh-splitter-tip,
+.sh-col-splitter.is-dragging .sh-splitter-tip {
+  opacity: 1;
+}
+body.sh-is-resizing,
+body.sh-is-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+.sh-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: -1px;
+  cursor: grab;
+  user-select: none;
+}
+.sh-drag-handle:hover { color: var(--text); }
+.sh-drag-handle:active { cursor: grabbing; }
+.is-dragging-src { opacity: 0.45; }
+
+/* 4-Zone Drag-Drop Tiling Indicators (0px Swiss 3px solid edge bars) */
+.sh-blk,
+.sh-col {
+  position: relative;
+}
+.sh-drop-top { box-shadow: inset 0 3px 0 0 var(--text) !important; }
+.sh-drop-bottom { box-shadow: inset 0 -3px 0 0 var(--text) !important; }
+.sh-drop-left { box-shadow: inset 3px 0 0 0 var(--text) !important; }
+.sh-drop-right { box-shadow: inset -3px 0 0 0 var(--text) !important; }

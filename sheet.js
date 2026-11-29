@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Niklas Herlyn
-/* Feed — Blatt (Sheet) Workspace (v58): WYSIWYG HTML5-Allowlist + |-Column Row Tiling + Feed<->Blatt Replies + Direct DB Triage */
+/* Feed — Blatt (Sheet) Workspace (v59): Schneidetisch — 12-Col Swiss Tiling + Draggable Splitters + Clip Toggles + Lightbox */
 (function () {
   "use strict";
 
@@ -395,6 +395,76 @@
   }
 
   /* ==================== 3. BLOCK TREE HELPERS & DOCUMENT PERSISTENCE ==================== */
+  function defaultRowWidths(colCount) {
+    if (colCount <= 2) return [6, 6];
+    if (colCount === 3) return [4, 4, 4];
+    return [3, 3, 3, 3];
+  }
+
+  function normalizeRowWidths(rawWidths, colCount, legacyRatio) {
+    const n = Math.max(2, Math.min(4, Number(colCount || 2)));
+    if (Array.isArray(rawWidths) && rawWidths.length === n) {
+      const w = rawWidths.map((v) => Math.max(2, Math.min(10, Math.round(Number(v) || 0))));
+      let sum = w.reduce((a, b) => a + b, 0);
+      while (sum > 12) {
+        let maxIdx = 0;
+        for (let i = 1; i < w.length; i++) if (w[i] > w[maxIdx]) maxIdx = i;
+        if (w[maxIdx] <= 2) break;
+        w[maxIdx] -= 1;
+        sum -= 1;
+      }
+      while (sum < 12) {
+        let minIdx = 0;
+        for (let i = 1; i < w.length; i++) if (w[i] < w[minIdx]) minIdx = i;
+        w[minIdx] += 1;
+        sum += 1;
+      }
+      return w;
+    }
+    if (n === 2 && Number.isFinite(Number(legacyRatio)) && Number(legacyRatio) > 0 && Number(legacyRatio) < 1) {
+      const w0 = Math.max(2, Math.min(10, Math.round(Number(legacyRatio) * 12)));
+      return [w0, 12 - w0];
+    }
+    return defaultRowWidths(n);
+  }
+
+  function gcd(a, b) {
+    let x = Math.abs(a), y = Math.abs(b);
+    while (y) { const t = y; y = x % y; x = t; }
+    return x || 1;
+  }
+
+  function formatRowRatioLabel(widths) {
+    const arr = Array.isArray(widths) && widths.length ? widths : [6, 6];
+    const g = arr.reduce((acc, v) => gcd(acc, v), arr[0]);
+    return arr.map((v) => Math.round(v / g)).join(":");
+  }
+
+  function formatPairFraction(wA, wB) {
+    const labelOf = (w) => {
+      if (w === 3) return "1/4";
+      if (w === 4) return "1/3";
+      if (w === 6) return "1/2";
+      if (w === 8) return "2/3";
+      if (w === 9) return "3/4";
+      return `${w}/12`;
+    };
+    return `${labelOf(wA)} | ${labelOf(wB)}`;
+  }
+
+  function buildWriteRowTemplate(widths) {
+    const parts = [];
+    for (let i = 0; i < widths.length; i++) {
+      if (i > 0) parts.push("14px");
+      parts.push(`minmax(0,${widths[i]}fr)`);
+    }
+    return parts.join(" ");
+  }
+
+  function buildViewRowTemplate(widths) {
+    return widths.map((w) => `minmax(0,${w}fr)`).join(" ");
+  }
+
   function makeBlockByType(kind) {
     if (kind === "heading") return { id: uid("blk"), type: "heading", level: 2, html: "" };
     if (kind === "list") return { id: uid("blk"), type: "list", ordered: false, items: [""] };
@@ -402,7 +472,7 @@
     if (kind === "math") return { id: uid("blk"), type: "math", tex: "", caption: "" };
     if (kind === "image") return { id: uid("blk"), type: "image", url: "", caption: "" };
     if (kind === "divider") return { id: uid("blk"), type: "divider" };
-    if (kind === "row") return { id: uid("row"), type: "row", ratio: 0.5, cols: [makeBlockByType("text"), makeBlockByType("text")] };
+    if (kind === "row") return { id: uid("row"), type: "row", ratio: 0.5, widths: [6, 6], cols: [makeBlockByType("text"), makeBlockByType("text")] };
     return { id: uid("blk"), type: "text", html: "" };
   }
 
@@ -410,11 +480,15 @@
     if (!raw || typeof raw !== "object") return makeBlockByType("text");
     const id = raw.id || uid("blk");
     if (raw.type === "row") {
-      const cols = Array.isArray(raw.cols) && raw.cols.length >= 2
-        ? [normalizeBlock(raw.cols[0]), normalizeBlock(raw.cols[1])]
+      const rawCols = Array.isArray(raw.cols) && raw.cols.length >= 2
+        ? raw.cols.slice(0, 4).map((c) => {
+            const nb = normalizeBlock(c);
+            return nb.type === "row" ? makeBlockByType("text") : nb;
+          })
         : [makeBlockByType("text"), makeBlockByType("text")];
-      const ratio = Number(raw.ratio);
-      return { id, type: "row", ratio: ratio >= 0.3 && ratio <= 0.7 ? ratio : 0.5, cols };
+      const widths = normalizeRowWidths(raw.widths, rawCols.length, raw.ratio);
+      const ratio = rawCols.length === 2 ? Math.round((widths[0] / 12) * 100) / 100 : 0.5;
+      return { id, type: "row", ratio, widths, cols: rawCols };
     }
     if (raw.type === "markdown") return { id, type: "text", html: legacyMarkdownToCleanHtml(raw.text || "") };
     if (raw.type === "heading") {
@@ -430,11 +504,25 @@
     }
     if (raw.type === "callout") return { id, type: "callout", html: sanitizeInlineHtml(raw.html || "") };
     if (raw.type === "quote") {
+      const imageUrl = String(raw.imageUrl || "");
+      const audioUrl = String(raw.audioUrl || "");
+      const audioLabel = String(raw.audioLabel || "");
+      const durationSec = Number(raw.durationSec || 0) || 0;
+      const hasImg = !!imageUrl;
+      const hasAud = !!(audioUrl || audioLabel);
       return {
         id, type: "quote",
         cardId: raw.cardId || "", cid: raw.cid || "", author: raw.author || "",
         cluster: raw.cluster || "", title: raw.title || "", url: raw.url || "",
         excerpt: raw.excerpt || "",
+        imageUrl,
+        audioUrl,
+        audioLabel,
+        durationSec,
+        showImage: raw.showImage !== undefined ? !!raw.showImage : hasImg,
+        showTitle: raw.showTitle !== undefined ? !!raw.showTitle : !!(raw.title || ""),
+        showText: raw.showText !== undefined ? !!raw.showText : true,
+        showAudio: raw.showAudio !== undefined ? !!raw.showAudio : hasAud,
         noteHtml: sanitizeInlineHtml(raw.noteHtml != null ? raw.noteHtml : esc(raw.note || "")),
       };
     }
@@ -527,10 +615,12 @@
     fmtPromptMode: null,
     q: "",
     scope: "all", // "all" | "open" | "saved" | "pinned" | "own"
+    mediaFilter: "all", // "all" | "image" | "text" | "audio"
     spaceId: "all",
     tagFilter: "",
     bridge: null,
   };
+  let dragPayload = null;
   sheetState.activeId = (() => {
     try {
       const saved = localStorage.getItem(ACTIVE_KEY);
@@ -613,9 +703,36 @@
   }
 
   /* ==================== 4. DATABASE QUERY OVER FEED CARDS ==================== */
+  function getCardMediaInfo(card) {
+    if (!card) return { imageUrl: "", hasImage: false, audioUrl: "", audioLabel: "", durationSec: 0, hasAudio: false, hasText: false, cleanTitle: "", cleanBody: "", originUrl: "", author: "" };
+    if (sheetState.bridge?.getCardMedia) {
+      return sheetState.bridge.getCardMedia(card);
+    }
+    let imageUrl = "";
+    if (Array.isArray(card.mediaImages) && card.mediaImages[0]) imageUrl = card.mediaImages[0];
+    if (!imageUrl && Array.isArray(card.blocks)) {
+      const ib = card.blocks.find((b) => b && (b.type === "image" || b.type === "linked-photo") && b.imageUrl);
+      if (ib) imageUrl = ib.imageUrl;
+    }
+    const ab = Array.isArray(card.blocks) ? card.blocks.find((b) => b && b.type === "audio") : null;
+    return {
+      imageUrl,
+      hasImage: !!imageUrl,
+      audioUrl: ab?.audioUrl || "",
+      audioLabel: ab ? (ab.label || card.title || "Audio") : "",
+      durationSec: ab ? Number(ab.durationSec || 30) : 0,
+      hasAudio: !!ab,
+      hasText: Boolean((card.body || "").trim() || (card.title || "").trim()),
+      cleanTitle: card.title || "",
+      cleanBody: card.body || "",
+      originUrl: card.archiveUrl || card.externalUrl || card.url || "",
+      author: card.author || card.cluster || "",
+    };
+  }
+
   function queryFeedCards() {
     const br = sheetState.bridge;
-    if (!br) return { all: [], filtered: [], topTags: [], counts: { all: 0, open: 0, saved: 0, pinned: 0, own: 0 } };
+    if (!br) return { all: [], filtered: [], topTags: [], counts: { all: 0, open: 0, saved: 0, pinned: 0, own: 0 }, mediaCounts: { all: 0, image: 0, text: 0, audio: 0 }, mediaById: new Map() };
     const ctx = br.getContext();
     const allCards = (ctx.cards || []).filter((c) => c && !c.isClearing && !c.isToothGap);
     const savedSet = new Set(Object.keys(ctx.savedByBaseId || {}));
@@ -670,6 +787,8 @@
     };
 
     const preTag = allCards.filter(matchesScopeAndSpace);
+    const mediaById = new Map();
+    for (const c of preTag) mediaById.set(c.id, getCardMediaInfo(c));
 
     const tagFreq = new Map();
     for (const c of preTag) {
@@ -684,9 +803,24 @@
       .slice(0, 10)
       .map(([tag, n]) => ({ tag, n }));
 
-    const filtered = sheetState.tagFilter
+    const afterTag = sheetState.tagFilter
       ? preTag.filter((c) => (c.tags || []).some((t) => String(t).toLowerCase().replace(/^#/, "") === sheetState.tagFilter))
       : preTag;
+
+    const mediaCounts = {
+      all: afterTag.length,
+      image: afterTag.filter((c) => mediaById.get(c.id)?.hasImage).length,
+      text: afterTag.filter((c) => mediaById.get(c.id)?.hasText).length,
+      audio: afterTag.filter((c) => mediaById.get(c.id)?.hasAudio).length,
+    };
+
+    const filtered = afterTag.filter((c) => {
+      const m = mediaById.get(c.id);
+      if (sheetState.mediaFilter === "image") return !!m?.hasImage;
+      if (sheetState.mediaFilter === "audio") return !!m?.hasAudio;
+      if (sheetState.mediaFilter === "text") return !!m?.hasText;
+      return true;
+    });
 
     filtered.sort((a, b) => {
       const sa = (savedSet.has(a.id) ? 4 : 0) + (pinnedSet.has(a.id) ? 3 : 0) + (a.isUserLocal ? 2 : 0);
@@ -695,7 +829,7 @@
       return String(a.title || "").localeCompare(String(b.title || ""));
     });
 
-    return { all: allCards, filtered, topTags, counts, savedSet, pinnedSet, spaces: ctx.spaces || [] };
+    return { all: allCards, filtered, topTags, counts, mediaCounts, mediaById, savedSet, pinnedSet, spaces: ctx.spaces || [] };
   }
 
   /* ==================== 5. SHARED 1:1 HTML5 BODY RENDERER (FEED READER & EXPORT) ==================== */
@@ -728,12 +862,45 @@
       qState.n += 1;
       const safeUrl = /^https?:\/\//i.test(b.url || "") ? b.url : "";
       const noteClean = sanitizeInlineHtml(b.noteHtml);
+      const hasImg = !!(b.showImage && b.imageUrl);
+      const hasTitle = !!(b.showTitle && b.title);
+      const hasText = !!(b.showText && (b.excerpt || (!hasImg && !hasTitle && b.title)));
+      const hasAudio = !!(b.showAudio && (b.audioLabel || b.audioUrl));
+      const jumpAttrs =
+        forReader && b.cardId
+          ? `data-jump-origin-id="${esc(b.cardId)}" data-jump-origin-url="${esc(safeUrl)}"`
+          : "";
+      const imgHtml = hasImg
+        ? forReader && b.cardId
+          ? `<button type="button" class="sh-clip-img-btn" ${jumpAttrs} title="${T("Original-Post öffnen", "Open original post")}"><img class="sh-clip-img" src="${esc(b.imageUrl)}" alt="${esc(b.title || b.author || "")}" /></button>`
+          : safeUrl
+            ? `<a class="sh-clip-img-link" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer"><img class="sh-clip-img" src="${esc(b.imageUrl)}" alt="${esc(b.title || b.author || "")}" /></a>`
+            : `<img class="sh-clip-img" src="${esc(b.imageUrl)}" alt="${esc(b.title || b.author || "")}" />`
+        : "";
+      const titleHtml = hasTitle
+        ? forReader && b.cardId
+          ? `<button type="button" class="sh-clip-title-btn" ${jumpAttrs}>${esc(b.title)}</button>`
+          : safeUrl
+            ? `<div class="sh-clip-title"><a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(b.title)}</a></div>`
+            : `<div class="sh-clip-title">${esc(b.title)}</div>`
+        : "";
+      const textHtml = hasText
+        ? `<blockquote class="sh-quote-text">${esc(b.excerpt || b.title || "")}</blockquote>`
+        : "";
+      const durTxt = b.durationSec ? `${Math.round(b.durationSec)}s` : "";
+      const audioHtml = hasAudio
+        ? forReader
+          ? `<div class="sh-clip-audio"><button type="button" class="sh-clip-play-btn" data-sh-play-audio="sh-aud-${esc(b.id)}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 30))}">▶</button><span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
+          : b.audioUrl
+            ? `<div class="sh-clip-audio"><audio controls preload="none" src="${esc(b.audioUrl)}"></audio><span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span></div>`
+            : `<div class="sh-clip-audio"><span class="mono">♪</span> <span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
+        : "";
       const cardBtn =
         forReader && b.cardId
-          ? ` <button type="button" class="sh-mini-btn" data-jump-origin-id="${esc(b.cardId)}" data-jump-origin-url="${esc(safeUrl)}">${T("Karte ↗", "Card ↗")}</button>`
+          ? ` <button type="button" class="sh-mini-btn" ${jumpAttrs}>${T("Karte ↗", "Card ↗")}</button>`
           : "";
       const webLink = safeUrl ? ` · <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">↗</a>` : "";
-      return `<figure class="cite-block sh-quote-box" id="cite-${qState.n}"><blockquote class="sh-quote-text">${esc(b.excerpt || b.title || "")}</blockquote><figcaption class="sh-quote-meta"><span><span class="mono">[${qState.n}]</span> <strong>${esc(b.author || "")}</strong>${b.title ? ` — <em>${esc(b.title)}</em>` : ""}${webLink}</span>${cardBtn}</figcaption>${noteClean ? `<div class="cite-note sh-quote-note">${noteClean}</div>` : ""}</figure>`;
+      return `<figure class="cite-block sh-quote-box ${hasImg && !hasText && !hasTitle ? "is-img-only" : ""}" id="cite-${qState.n}">${imgHtml}${titleHtml}${textHtml}${audioHtml}<figcaption class="sh-quote-meta"><span><span class="mono">[${qState.n}]</span> <strong>${esc(b.author || "")}</strong>${!hasTitle && b.title ? ` — <em>${esc(b.title)}</em>` : ""}${webLink}</span>${cardBtn}</figcaption>${noteClean ? `<div class="cite-note sh-quote-note">${noteClean}</div>` : ""}</figure>`;
     }
     if (b.type === "image" && (b.url || "").trim()) {
       return `<figure class="img-block sh-img-figure"><img src="${esc(b.url)}" alt="${esc(b.caption || "")}" />${b.caption ? `<figcaption class="sh-fig-cap">${esc(b.caption)}</figcaption>` : ""}</figure>`;
@@ -750,13 +917,12 @@
       parts.push(`<p class="sh-rd-sub">${esc(doc.subtitle)}</p>`);
     }
     for (const b of doc.blocks || []) {
-      if (b.type === "row" && Array.isArray(b.cols)) {
-        const ratio = Number(b.ratio || 0.5);
-        const c0 = renderLeafExportHtml(b.cols[0], eqState, qState, forReader);
-        const c1 = renderLeafExportHtml(b.cols[1], eqState, qState, forReader);
-        if (c0 || c1) {
+      if (b.type === "row" && Array.isArray(b.cols) && b.cols.length >= 2) {
+        const widths = normalizeRowWidths(b.widths, b.cols.length, b.ratio);
+        const renderedCols = b.cols.map((col) => renderLeafExportHtml(col, eqState, qState, forReader));
+        if (renderedCols.some(Boolean)) {
           parts.push(
-            `<div class="sh-row-view" style="grid-template-columns:minmax(0,${ratio}fr) minmax(0,${1 - ratio}fr);"><div class="sh-col-view">${c0}</div><div class="sh-col-view">${c1}</div></div>`
+            `<div class="sh-row-view" style="grid-template-columns:${buildViewRowTemplate(widths)};">${renderedCols.map((c) => `<div class="sh-col-view">${c}</div>`).join("")}</div>`
           );
         }
       } else {
@@ -876,6 +1042,12 @@
   .sh-col-view > :last-child { margin-bottom: 0; }
   .callout { margin: 20px 0; padding: 14px 16px; border: 1px solid var(--border); border-left: 2px solid var(--text); }
   .cite-block { margin: 20px 0; padding: 14px 16px; border: 1px solid var(--border); border-left: 2px solid var(--text); }
+  .cite-block.is-img-only { padding: 0; border-left: 1px solid var(--border); }
+  .cite-block.is-img-only figcaption { padding: 8px 12px; margin-top: 0; }
+  .sh-clip-img { width: 100%; height: auto; display: block; border-bottom: 1px solid var(--border); margin-bottom: 8px; }
+  .cite-block.is-img-only .sh-clip-img { margin-bottom: 0; }
+  .sh-clip-title { font-weight: 700; font-size: 15px; line-height: 1.3; margin-bottom: 6px; }
+  .sh-clip-audio { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); margin: 8px 0; font-size: 12.5px; }
   .cite-block blockquote { margin: 0; font-style: italic; }
   .cite-block figcaption { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
   .cite-note { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--border); font-size: 14.5px; }
@@ -944,11 +1116,130 @@
     const orig = doc.blocks[idx];
     if (orig.type === "row" || orig.type === "divider") return null;
     const right = makeBlockByType("text");
-    const row = { id: uid("row"), type: "row", ratio: 0.5, cols: [orig, right] };
+    const row = { id: uid("row"), type: "row", ratio: 0.5, widths: [6, 6], cols: [orig, right] };
     doc.blocks[idx] = row;
     sheetState.activeBlockId = right.id;
     touchDoc(doc);
     return right.id;
+  }
+
+  function addColumnToRow(doc, rowId) {
+    const row = (doc.blocks || []).find((b) => b.id === rowId);
+    if (!row || row.type !== "row" || !Array.isArray(row.cols) || row.cols.length >= 4) return null;
+    const nb = makeBlockByType("text");
+    row.cols.push(nb);
+    row.widths = defaultRowWidths(row.cols.length);
+    row.ratio = row.cols.length === 2 ? row.widths[0] / 12 : 0.5;
+    sheetState.activeBlockId = nb.id;
+    touchDoc(doc);
+    return nb.id;
+  }
+
+  function removeColumnFromRow(doc, rowId, colIdx) {
+    const idx = (doc.blocks || []).findIndex((b) => b.id === rowId);
+    if (idx < 0) return;
+    const row = doc.blocks[idx];
+    if (!row || row.type !== "row" || !Array.isArray(row.cols)) return;
+    if (colIdx < 0 || colIdx >= row.cols.length) return;
+    row.cols.splice(colIdx, 1);
+    if (row.cols.length <= 1) {
+      const survivor = row.cols[0] || makeBlockByType("text");
+      doc.blocks.splice(idx, 1, survivor);
+      sheetState.activeBlockId = survivor.id;
+    } else {
+      row.widths = defaultRowWidths(row.cols.length);
+      row.ratio = row.cols.length === 2 ? row.widths[0] / 12 : 0.5;
+      sheetState.activeBlockId = row.cols[Math.min(colIdx, row.cols.length - 1)].id;
+    }
+    touchDoc(doc);
+  }
+
+  function detachBlockById(doc, bid) {
+    const arr = doc.blocks || [];
+    for (let i = 0; i < arr.length; i++) {
+      const b = arr[i];
+      if (b.id === bid) {
+        arr.splice(i, 1);
+        return b;
+      }
+      if (b.type === "row" && Array.isArray(b.cols)) {
+        const ci = b.cols.findIndex((c) => c.id === bid);
+        if (ci >= 0) {
+          const [detached] = b.cols.splice(ci, 1);
+          if (b.cols.length <= 1) {
+            const survivor = b.cols[0];
+            if (survivor) arr.splice(i, 1, survivor);
+            else arr.splice(i, 1);
+          } else {
+            b.widths = defaultRowWidths(b.cols.length);
+            b.ratio = b.cols.length === 2 ? b.widths[0] / 12 : 0.5;
+          }
+          return detached;
+        }
+      }
+    }
+    return null;
+  }
+
+  function placeBlockAtTarget(doc, incomingBlk, targetBlockId, zone = "bottom", { moveSourceId = null } = {}) {
+    if (!incomingBlk) return false;
+    if (moveSourceId && moveSourceId === targetBlockId) return false;
+    // Prevent moving a whole row into one of its own child columns
+    if (moveSourceId && targetBlockId) {
+      const srcLoc = findBlockLoc(doc, moveSourceId);
+      const dstLoc = findBlockLoc(doc, targetBlockId);
+      if (srcLoc && !srcLoc.parent && srcLoc.block.type === "row" && dstLoc && dstLoc.parent && dstLoc.parent.id === moveSourceId) {
+        return false;
+      }
+    }
+
+    let blk = incomingBlk;
+    if (moveSourceId) {
+      const detached = detachBlockById(doc, moveSourceId);
+      if (!detached) return false;
+      blk = detached;
+    }
+
+    doc.blocks = Array.isArray(doc.blocks) ? doc.blocks : [];
+    const loc = targetBlockId ? findBlockLoc(doc, targetBlockId) : null;
+    if (!loc) {
+      const onlyEmpty = doc.blocks.length === 1 && isBlockEmpty(doc.blocks[0]);
+      if (onlyEmpty) doc.blocks[0] = blk;
+      else doc.blocks.push(blk);
+      sheetState.activeBlockId = blk.type === "row" ? blk.cols[0].id : blk.id;
+      touchDoc(doc);
+      return true;
+    }
+
+    const canTileSide = (zone === "left" || zone === "right") && blk.type !== "row" && blk.type !== "divider";
+    if (canTileSide) {
+      if (!loc.parent && loc.block.type !== "row" && loc.block.type !== "divider") {
+        // Split single block into a crisp 2-column 12-grid row!
+        const cols = zone === "left" ? [blk, loc.block] : [loc.block, blk];
+        doc.blocks[loc.idx] = { id: uid("row"), type: "row", ratio: 0.5, widths: [6, 6], cols };
+        sheetState.activeBlockId = blk.id;
+        touchDoc(doc);
+        return true;
+      }
+      if (loc.parent && Array.isArray(loc.parent.cols) && loc.parent.cols.length < 4) {
+        // Tile straight into existing row as a 3rd or 4th column!
+        const insertAt = zone === "left" ? loc.colIdx : loc.colIdx + 1;
+        loc.parent.cols.splice(insertAt, 0, blk);
+        loc.parent.widths = defaultRowWidths(loc.parent.cols.length);
+        loc.parent.ratio = loc.parent.cols.length === 2 ? loc.parent.widths[0] / 12 : 0.5;
+        sheetState.activeBlockId = blk.id;
+        touchDoc(doc);
+        return true;
+      }
+    }
+
+    // Top / bottom (or fallback when row already has 4 columns): insert as top-level block!
+    const targetRowIdx = loc.parent ? loc.rowIdx : loc.idx;
+    const insertIdx = zone === "top" || zone === "left" ? targetRowIdx : targetRowIdx + 1;
+    doc.blocks.splice(insertIdx, 0, blk);
+    sheetState.activeBlockId = blk.type === "row" ? blk.cols[0].id : blk.id;
+    touchDoc(doc);
+    return true;
   }
 
   function unsplitRow(doc, rowId) {
@@ -994,32 +1285,65 @@
     touchDoc(doc);
   }
 
-  function makeQuoteBlockFromCard(card) {
+  function makeQuoteBlockFromCard(card, preset = "default") {
+    const media = getCardMediaInfo(card);
     const firstText =
-      (card.body || "").trim() ||
+      (media.cleanBody || card.body || "").trim() ||
       (Array.isArray(card.blocks) && card.blocks.find((b) => b.type === "text" || b.type === "quote")?.text) ||
+      media.cleanTitle ||
       card.title ||
       "";
-    const safeUrl = card.archiveUrl || card.externalUrl || card.url || "";
+    const safeUrl = media.originUrl || card.archiveUrl || card.externalUrl || card.url || "";
+    const hasImg = !!media.imageUrl;
+    const hasAud = !!media.hasAudio;
+    const titleTxt = media.cleanTitle || card.title || "";
+    let showImage = hasImg;
+    let showTitle = !!titleTxt;
+    let showText = true;
+    let showAudio = hasAud;
+    if (preset === "image" && hasImg) {
+      showImage = true;
+      showTitle = false;
+      showText = false;
+      showAudio = false;
+    } else if (preset === "audio" && hasAud) {
+      showImage = false;
+      showTitle = !!titleTxt;
+      showText = false;
+      showAudio = true;
+    } else if (preset === "text") {
+      showImage = false;
+      showTitle = !!titleTxt;
+      showText = true;
+      showAudio = false;
+    }
     return {
       id: uid("blk"),
       type: "quote",
       cardId: card.id,
       cid: card.cid || "",
-      author: card.author || card.cluster || T("Quelle", "Source"),
+      author: media.author || card.author || card.cluster || T("Quelle", "Source"),
       cluster: card.cluster || "",
-      title: card.title || "",
+      title: titleTxt,
       url: safeUrl,
       excerpt: String(firstText).slice(0, 420),
+      imageUrl: media.imageUrl || "",
+      audioUrl: media.audioUrl || "",
+      audioLabel: media.audioLabel || "",
+      durationSec: media.durationSec || 0,
+      showImage,
+      showTitle,
+      showText,
+      showAudio,
       noteHtml: "",
     };
   }
 
-  function citeCardIntoActiveSheet(card) {
+  function citeCardIntoActiveSheet(card, preset = "default") {
     if (!card) return;
     const doc = activeDoc();
-    const blk = makeQuoteBlockFromCard(card);
-    // If cursor is currently inside an EMPTY column of a 2-column row, drop the cited card straight into that column!
+    const blk = makeQuoteBlockFromCard(card, preset);
+    // If cursor is currently inside an EMPTY column of a tiled row, drop the cited card straight into that column!
     const activeLoc = sheetState.activeBlockId ? findBlockLoc(doc, sheetState.activeBlockId) : null;
     if (activeLoc && activeLoc.parent && isBlockEmpty(activeLoc.block)) {
       activeLoc.parent.cols[activeLoc.colIdx] = blk;
@@ -1048,7 +1372,7 @@
       const cites = collectCitations(doc);
       const hit = cites.find((c) => c.block.id === blk.id);
       sheetState.bridge.toast(
-        T(`Quelle [${hit ? hit.num : cites.length}] ins Blatt übernommen`, `Cited [${hit ? hit.num : cites.length}] into sheet`)
+        T(`Ausschnitt [${hit ? hit.num : cites.length}] ins Blatt übernommen`, `Clip [${hit ? hit.num : cites.length}] added to sheet`)
       );
     }
   }
@@ -1071,7 +1395,7 @@
       },
       tags: [...(card.tags || []).slice(0, 3)],
       blocks: [
-        { id: uid("row"), type: "row", ratio: 0.45, cols: [quoteBlk, replyText] },
+        { id: uid("row"), type: "row", ratio: 0.42, widths: [5, 7], cols: [quoteBlk, replyText] },
       ],
     };
     sheetState.docs.unshift(nd);
@@ -1311,6 +1635,19 @@
         )
         .join("");
 
+      const mediaCounts = queryRes.mediaCounts || { all: 0, image: 0, text: 0, audio: 0 };
+      const mediaBtns = [
+        ["all", T("Alle", "All"), mediaCounts.all],
+        ["image", T("Bild", "Image"), mediaCounts.image],
+        ["text", T("Text", "Text"), mediaCounts.text],
+        ["audio", T("Audio", "Audio"), mediaCounts.audio],
+      ]
+        .map(
+          ([k, lbl, n]) =>
+            `<button type="button" class="sh-media-btn ${sheetState.mediaFilter === k ? "active" : ""}" data-sh-media-filter="${k}" title="${k === "image" ? T("Leuchttisch: nur Bilder anzeigen zum Rüberziehen", "Lightbox: show images only for dragging onto sheet") : esc(lbl)}">${esc(lbl)} <span class="mono">${n}</span></button>`
+        )
+        .join("");
+
       const spaceOpts = [
         `<option value="all"${sheetState.spaceId === "all" ? " selected" : ""}>${T("Alle Räume & Sammlungen", "All spaces & collections")}</option>`,
         ...(queryRes.spaces || []).map(
@@ -1328,56 +1665,95 @@
             .join("")}</div>`
         : "";
 
-      const listHtml = queryRes.filtered.length
-        ? queryRes.filtered
-            .slice(0, 80)
-            .map((c) => {
-              const citeNum = citedByCardId.get(c.id);
-              const isSaved = queryRes.savedSet?.has(c.id);
-              const isPinned = queryRes.pinnedSet?.has(c.id);
-              const snippet = String(c.body || "").trim().slice(0, 110);
-              const isTagging = sheetState.taggingCardId === c.id;
-              return `
-              <div class="sh-db-card ${citeNum ? "is-cited" : ""}" data-sh-db-card="${esc(c.id)}">
-                <div class="sh-db-card-meta">
-                  <span class="sh-db-card-src">${esc(c.author || c.cluster || "")}</span>
-                  <span class="sh-db-card-badges mono">
-                    ${citeNum ? `<span class="is-in-sheet">[${citeNum}]</span>` : ""}
-                    <button type="button" class="sh-triage-btn ${isPinned ? "is-on" : ""}" data-sh-toggle-pin="${esc(c.id)}" title="${isPinned ? T("Abpinnen", "Unpin") : T("Anpinnen", "Pin")}">Pin</button>
-                    <button type="button" class="sh-triage-btn ${isSaved ? "is-on" : ""}" data-sh-toggle-save="${esc(c.id)}" title="${isSaved ? T("Aus Gemerkt entfernen", "Remove from Saved") : T("Merken", "Save")}">✓</button>
-                  </span>
+      let listHtml = "";
+      if (!queryRes.filtered.length) {
+        listHtml = `<div class="sh-db-empty">${T("Keine passenden Karten für diese Abfrage.", "No cards match this query.")}</div>`;
+      } else if (sheetState.mediaFilter === "image") {
+        // 2-Column Image Lightbox ("Leuchttisch") — zero text distraction!
+        listHtml = `<div class="sh-lightbox-grid">${queryRes.filtered
+          .slice(0, 80)
+          .map((c) => {
+            const media = queryRes.mediaById?.get(c.id) || getCardMediaInfo(c);
+            const citeNum = citedByCardId.get(c.id);
+            return `
+            <div class="sh-lb-tile ${citeNum ? "is-cited" : ""}" draggable="true" data-sh-drag-card="${esc(c.id)}" data-sh-drag-preset="image" data-sh-db-card="${esc(c.id)}" title="${esc((c.title || c.author || "") + " — " + T("Aufs Blatt ziehen oder + klicken", "Drag onto sheet or click +"))}">
+              <img class="sh-lb-img" src="${esc(media.imageUrl)}" alt="${esc(c.title || c.author || "")}" loading="lazy" />
+              ${citeNum ? `<span class="sh-lb-cite mono">[${citeNum}]</span>` : ""}
+              <div class="sh-lb-bar">
+                <span class="sh-lb-src">${esc(c.author || c.cluster || "")}</span>
+                <button type="button" class="sh-lb-add" data-sh-cite-card="${esc(c.id)}" data-sh-cite-preset="image" title="${T("Als Bild-Ausschnitt mit Quelle einfügen", "Insert as image clip with source")}">+</button>
+              </div>
+            </div>`;
+          })
+          .join("")}</div>`;
+      } else {
+        const citePreset = sheetState.mediaFilter === "audio" ? "audio" : sheetState.mediaFilter === "text" ? "text" : "default";
+        listHtml = queryRes.filtered
+          .slice(0, 80)
+          .map((c) => {
+            const media = queryRes.mediaById?.get(c.id) || getCardMediaInfo(c);
+            const citeNum = citedByCardId.get(c.id);
+            const isSaved = queryRes.savedSet?.has(c.id);
+            const isPinned = queryRes.pinnedSet?.has(c.id);
+            const snippet = String(c.body || "").trim().slice(0, 105);
+            const isTagging = sheetState.taggingCardId === c.id;
+            const audKey = `sh-rail-aud-${c.id}`;
+            const audPlaying = !!sheetState.bridge?.isAudioPlaying?.(audKey);
+            const thumbHtml =
+              media.hasImage && sheetState.mediaFilter !== "text"
+                ? `<img class="sh-db-thumb" src="${esc(media.imageUrl)}" alt="" loading="lazy" />`
+                : "";
+            const audioBarHtml = media.hasAudio
+              ? `<div class="sh-db-audio-row"><button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" data-sh-play-audio="${esc(audKey)}" data-sh-audio-url="${esc(media.audioUrl || "")}" data-sh-audio-dur="${esc(String(media.durationSec || 30))}">${audPlaying ? "■" : "▶"}</button><span class="sh-db-audio-lbl">${esc(media.audioLabel || "Audio")}</span>${media.durationSec ? `<span class="mono">${Math.round(media.durationSec)}s</span>` : ""}</div>`
+              : "";
+            return `
+            <div class="sh-db-card ${citeNum ? "is-cited" : ""}" draggable="true" data-sh-drag-card="${esc(c.id)}" data-sh-drag-preset="${citePreset}" data-sh-db-card="${esc(c.id)}">
+              <div class="sh-db-card-meta">
+                <span class="sh-db-card-src">${esc(c.author || c.cluster || "")}</span>
+                <span class="sh-db-card-badges mono">
+                  ${citeNum ? `<span class="is-in-sheet">[${citeNum}]</span>` : ""}
+                  <button type="button" class="sh-triage-btn ${isPinned ? "is-on" : ""}" data-sh-toggle-pin="${esc(c.id)}" title="${isPinned ? T("Abpinnen", "Unpin") : T("Anpinnen", "Pin")}">Pin</button>
+                  <button type="button" class="sh-triage-btn ${isSaved ? "is-on" : ""}" data-sh-toggle-save="${esc(c.id)}" title="${isSaved ? T("Aus Gemerkt entfernen", "Remove from Saved") : T("Merken", "Save")}">✓</button>
+                </span>
+              </div>
+              <div class="sh-db-card-row">
+                <div class="sh-db-card-main">
+                  <div class="sh-db-card-title">${esc(c.title || T("Ohne Titel", "Untitled"))}</div>
+                  ${snippet ? `<div class="sh-db-card-snip">${esc(snippet)}</div>` : ""}
                 </div>
-                <div class="sh-db-card-title">${esc(c.title || T("Ohne Titel", "Untitled"))}</div>
-                ${snippet ? `<div class="sh-db-card-snip">${esc(snippet)}</div>` : ""}
-                <div class="sh-db-card-foot">
-                  <div class="sh-db-card-tags">
-                    ${(c.tags || []).slice(0, 3).map((tg) => `<span class="sh-db-card-tag">#${esc(tg)}${c.isUserLocal ? `<button type="button" data-sh-rm-card-tag="${esc(c.id)}::${esc(tg)}" title="${T("Tag entfernen", "Remove tag")}">×</button>` : ""}</span>`).join("")}
-                    ${
-                      isTagging
-                        ? `<input type="text" class="sh-card-tag-inp mono" data-sh-add-card-tag-inp="${esc(c.id)}" placeholder="#tag" />`
-                        : `<button type="button" class="sh-tag-plus" data-sh-start-card-tag="${esc(c.id)}" title="${T("Tag zu dieser Karte hinzufügen", "Add tag to this card")}">+</button>`
-                    }
-                  </div>
-                  <div class="sh-db-card-acts">
-                    <button type="button" class="sh-mini-btn is-primary" data-sh-cite-card="${esc(c.id)}" title="${T("Als Quellen-Zitat ins Blatt (oder aktive Spalte) einfügen", "Insert as citation into sheet (or active column)")}">${T("+ Zitat", "+ Cite")}</button>
-                    <button type="button" class="sh-mini-btn" data-sh-open-card="${esc(c.id)}" title="${T("Karte im Feed ansehen", "View card in Feed")}">↗</button>
-                  </div>
+                ${thumbHtml}
+              </div>
+              ${audioBarHtml}
+              <div class="sh-db-card-foot">
+                <div class="sh-db-card-tags">
+                  ${(c.tags || []).slice(0, 3).map((tg) => `<span class="sh-db-card-tag">#${esc(tg)}${c.isUserLocal ? `<button type="button" data-sh-rm-card-tag="${esc(c.id)}::${esc(tg)}" title="${T("Tag entfernen", "Remove tag")}">×</button>` : ""}</span>`).join("")}
+                  ${
+                    isTagging
+                      ? `<input type="text" class="sh-card-tag-inp mono" data-sh-add-card-tag-inp="${esc(c.id)}" placeholder="#tag" />`
+                      : `<button type="button" class="sh-tag-plus" data-sh-start-card-tag="${esc(c.id)}" title="${T("Tag zu dieser Karte hinzufügen", "Add tag to this card")}">+</button>`
+                  }
                 </div>
-              </div>`;
-            })
-            .join("")
-        : `<div class="sh-db-empty">${T("Keine passenden Karten für diese Abfrage.", "No cards match this query.")}</div>`;
+                <div class="sh-db-card-acts">
+                  <button type="button" class="sh-mini-btn is-primary" data-sh-cite-card="${esc(c.id)}" data-sh-cite-preset="${citePreset}" title="${T("Als Ausschnitt ins Blatt (oder einfach rüberziehen zum Kacheln)", "Insert clip into sheet (or drag onto sheet to tile)")}">${sheetState.mediaFilter === "audio" ? T("+ Audio", "+ Audio") : T("+ Zitat", "+ Cite")}</button>
+                  <button type="button" class="sh-mini-btn" data-sh-open-card="${esc(c.id)}" title="${T("Karte im Feed ansehen", "View card in Feed")}">↗</button>
+                </div>
+              </div>
+            </div>`;
+          })
+          .join("");
+      }
 
       bodyHtml = `
         <div class="sh-db-controls">
           <input type="search" id="sh-db-search" class="sh-db-search" value="${esc(sheetState.q)}" placeholder="${T("Karten abfragen (Titel, Autor, #Tag)…", "Query cards (title, author, #tag)…")}" autocomplete="off" />
           <div class="sh-scope-row is-five">${scopeBtns}</div>
+          <div class="sh-media-row" role="group" aria-label="${T("Medien-Filter", "Media filter")}">${mediaBtns}</div>
           <select id="sh-db-space" class="sh-db-select" aria-label="${T("Raum filtern", "Filter by space")}">${spaceOpts}</select>
           ${tagChips}
         </div>
         <div class="sh-db-list">${listHtml}</div>
         <div class="sh-db-foot mono">
-          <span>${queryRes.filtered.length} ${T("Karten", "cards")}</span>
+          <span>${queryRes.filtered.length} ${T("Karten", "cards")} · ${T("Ziehen zum Kacheln", "Drag to tile")}</span>
           <span>${cites.length} ${T("im Blatt", "cited")}</span>
         </div>`;
     } else {
@@ -1507,17 +1883,65 @@
       const qNum = hit ? hit.num : 1;
       const safeUrl = /^https?:\/\//i.test(b.url || "") ? b.url : "";
       const noteClean = sanitizeInlineHtml(b.noteHtml);
+      const hasImgAvail = !!b.imageUrl;
+      const hasTitleAvail = !!(b.title || "").trim();
+      const hasAudioAvail = !!(b.audioLabel || b.audioUrl);
+      const showImg = !!(b.showImage && hasImgAvail);
+      const showTitle = !!(b.showTitle && hasTitleAvail);
+      const showText = b.showText !== false;
+      const showAudio = !!(b.showAudio && hasAudioAvail);
+      const audKey = `sh-blk-aud-${b.id}`;
+      const audPlaying = !!sheetState.bridge?.isAudioPlaying?.(audKey);
+      const durTxt = b.durationSec ? `${Math.round(b.durationSec)}s` : "";
+
+      const clipToggleBar = !isPreview
+        ? `<div class="sh-clip-bar" role="group" aria-label="${T("Ausschnitt anpassen", "Adjust clip parts")}">
+             <span class="sh-clip-lbl mono">${T("Zeigen:", "Show:")}</span>
+             ${hasImgAvail ? `<button type="button" class="sh-clip-tog ${showImg ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showImage">${T("Bild", "Image")}</button>` : ""}
+             ${hasTitleAvail ? `<button type="button" class="sh-clip-tog ${showTitle ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showTitle">${T("Titel", "Title")}</button>` : ""}
+             <button type="button" class="sh-clip-tog ${showText ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showText">${T("Text", "Text")}</button>
+             ${hasAudioAvail ? `<button type="button" class="sh-clip-tog ${showAudio ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showAudio">${T("Audio", "Audio")}</button>` : ""}
+           </div>`
+        : "";
+
+      const imgPart = showImg
+        ? b.cardId
+          ? `<button type="button" class="sh-clip-img-btn" data-sh-open-card="${esc(b.cardId)}" title="${T("Zum Original-Post springen", "Open original post")}"><img class="sh-clip-img" src="${esc(b.imageUrl)}" alt="${esc(b.title || b.author || "")}" /></button>`
+          : `<img class="sh-clip-img" src="${esc(b.imageUrl)}" alt="${esc(b.title || b.author || "")}" />`
+        : "";
+
+      const titlePart = showTitle
+        ? b.cardId
+          ? `<button type="button" class="sh-clip-title-btn" data-sh-open-card="${esc(b.cardId)}">${esc(b.title)}</button>`
+          : `<div class="sh-clip-title">${esc(b.title)}</div>`
+        : "";
+
+      const textPart = showText
+        ? isPreview
+          ? `<blockquote class="sh-quote-text">${esc(b.excerpt || b.title || "")}</blockquote>`
+          : `<textarea class="sh-quote-ta" data-sh-field="excerpt" data-sh-bid="${esc(b.id)}" rows="2" placeholder="${T("Auf genau den einen Satz kürzen oder anpassen…", "Trim down to the exact sentence…")}">${esc(b.excerpt || "")}</textarea>`
+        : "";
+
+      const audioPart = showAudio
+        ? `<div class="sh-clip-audio">
+             <button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" data-sh-play-audio="${esc(audKey)}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 30))}">${audPlaying ? "■" : "▶"}</button>
+             <span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>
+             ${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}
+           </div>`
+        : "";
+
+      const isImgOnly = showImg && !showTitle && !showText && !showAudio;
       return `
-        <figure class="sh-quote-box" data-sh-cite-anchor="${qNum}">
-          ${
-            isPreview
-              ? `<blockquote class="sh-quote-text">${esc(b.excerpt || b.title || "")}</blockquote>`
-              : `<textarea class="sh-quote-ta" data-sh-field="excerpt" data-sh-bid="${esc(b.id)}" rows="2" placeholder="${T("Zitierte Stelle kürzen oder anpassen…", "Trim or edit quoted passage…")}">${esc(b.excerpt || "")}</textarea>`
-          }
+        <figure class="sh-quote-box ${isImgOnly ? "is-img-only" : ""}" data-sh-cite-anchor="${qNum}">
+          ${clipToggleBar}
+          ${imgPart}
+          ${titlePart}
+          ${textPart}
+          ${audioPart}
           <figcaption class="sh-quote-meta">
-            <span><span class="mono">[${qNum}]</span> <strong>${esc(b.author || "")}</strong>${b.title ? ` — ${esc(b.title)}` : ""}</span>
+            <span><span class="mono">[${qNum}]</span> <strong>${esc(b.author || "")}</strong>${!showTitle && b.title ? ` — ${esc(b.title)}` : ""}</span>
             <span class="sh-quote-links">
-              ${b.cardId ? `<button type="button" class="sh-mini-btn" data-sh-open-card="${esc(b.cardId)}" title="${T("Im Feed öffnen", "Open in Feed")}">${T("Karte ↗", "Card ↗")}</button>` : ""}
+              ${b.cardId ? `<button type="button" class="sh-mini-btn" data-sh-open-card="${esc(b.cardId)}" title="${T("Original-Post im Feed öffnen", "Open original post in Feed")}">${T("Original ↗", "Original ↗")}</button>` : ""}
               ${safeUrl ? `<a class="sh-mini-btn" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Web ↗</a>` : ""}
             </span>
           </figcaption>
@@ -1548,17 +1972,42 @@
   function renderBlockHtml(b, idx, total, doc, cites, eqCounter) {
     const isPreview = sheetState.viewMode === "preview";
 
-    // 2-Column Tiled Row Block (| split!)
-    if (b.type === "row" && Array.isArray(b.cols)) {
-      const ratio = Number(b.ratio || 0.5);
+    // 12-Column Swiss Tiled Row Block (2 to 4 columns + draggable hairline splitters!)
+    if (b.type === "row" && Array.isArray(b.cols) && b.cols.length >= 2) {
+      const widths = normalizeRowWidths(b.widths, b.cols.length, b.ratio);
+      const nCols = b.cols.length;
+      const curKey = widths.join(",");
+      const presets =
+        nCols === 2
+          ? [
+              ["3,9", "1:3"],
+              ["4,8", "1:2"],
+              ["6,6", "1:1"],
+              ["8,4", "2:1"],
+              ["9,3", "3:1"],
+            ]
+          : nCols === 3
+            ? [
+                ["4,4,4", "1:1:1"],
+                ["3,6,3", "1:2:1"],
+                ["6,3,3", "2:1:1"],
+                ["3,3,6", "1:1:2"],
+              ]
+            : [["3,3,3,3", "1:1:1:1"]];
+
       const rowCtrl = !isPreview
         ? `<div class="sh-blk-ctrl">
              <div class="sh-blk-styles">
-               <span class="sh-blk-kind mono" style="padding:0 4px;">|</span>
-               <button type="button" class="sh-blk-btn ${Math.abs(ratio - 0.5) < 0.04 ? "active" : ""}" data-sh-row-ratio="${esc(b.id)}::0.5" title="1:1">1:1</button>
-               <button type="button" class="sh-blk-btn ${Math.abs(ratio - 0.4) < 0.04 ? "active" : ""}" data-sh-row-ratio="${esc(b.id)}::0.4" title="2:3">2:3</button>
-               <button type="button" class="sh-blk-btn ${Math.abs(ratio - 0.6) < 0.04 ? "active" : ""}" data-sh-row-ratio="${esc(b.id)}::0.6" title="3:2">3:2</button>
-               <button type="button" class="sh-blk-btn" data-sh-row-swap="${esc(b.id)}" title="${T("Spalten tauschen", "Swap columns")}">⇄</button>
+               <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Zeile verschieben", "Drag row")}">⋮⋮</span>
+               <span class="sh-blk-kind mono" style="padding:0 3px;">${nCols}|</span>
+               ${presets
+                 .map(
+                   ([wStr, lbl]) =>
+                     `<button type="button" class="sh-blk-btn ${curKey === wStr ? "active" : ""}" data-sh-row-widths="${esc(b.id)}::${wStr}" title="${lbl}">${lbl}</button>`
+                 )
+                 .join("")}
+               ${nCols < 4 ? `<button type="button" class="sh-blk-btn" data-sh-row-add-col="${esc(b.id)}" title="${T("Weitere Spalte daneben hinzufügen (bis 4)", "Add another column (up to 4)")}">+|</button>` : ""}
+               <button type="button" class="sh-blk-btn" data-sh-row-swap="${esc(b.id)}" title="${T("Spalten drehen / tauschen", "Swap / rotate columns")}">⇄</button>
                <button type="button" class="sh-blk-btn" data-sh-row-unsplit="${esc(b.id)}" title="${T("Wieder einspaltig stapeln", "Unsplit back to stacked blocks")}">${T("Einzeln", "Stack")}</button>
              </div>
              <div class="sh-blk-btns">
@@ -1570,31 +2019,38 @@
            </div>`
         : "";
 
-      const colsHtml = b.cols
-        .map((colBlk, ci) => {
-          const curK = colBlk.type === "heading" ? `h${colBlk.level || 2}` : colBlk.type === "list" ? (colBlk.ordered ? "ol" : "ul") : colBlk.type;
-          const colMiniBar = !isPreview
-            ? `<div class="sh-col-mini">
-                 <button type="button" class="sh-blk-btn ${curK === "text" ? "active" : ""}" data-sh-convert="text" data-sh-bid="${esc(colBlk.id)}" title="${T("Text", "Text")}">¶</button>
-                 <button type="button" class="sh-blk-btn ${curK === "h2" ? "active" : ""}" data-sh-convert="h2" data-sh-bid="${esc(colBlk.id)}">H</button>
-                 <button type="button" class="sh-blk-btn ${curK === "ul" ? "active" : ""}" data-sh-convert="ul" data-sh-bid="${esc(colBlk.id)}">•</button>
-                 <button type="button" class="sh-blk-btn ${curK === "callout" ? "active" : ""}" data-sh-convert="callout" data-sh-bid="${esc(colBlk.id)}">▭</button>
-                 <button type="button" class="sh-blk-btn ${curK === "math" ? "active" : ""}" data-sh-convert="math" data-sh-bid="${esc(colBlk.id)}">∑</button>
-                 <button type="button" class="sh-blk-btn ${curK === "image" ? "active" : ""}" data-sh-convert="image" data-sh-bid="${esc(colBlk.id)}">▣</button>
-               </div>`
-            : "";
-          return `
+      const gridPieces = [];
+      b.cols.forEach((colBlk, ci) => {
+        if (!isPreview && ci > 0) {
+          gridPieces.push(
+            `<div class="sh-col-splitter" data-sh-splitter="${esc(b.id)}::${ci - 1}" title="${T("Haarlinie ziehen, um Spaltenbreite einzurasten (12er-Raster)", "Drag hairline to resize columns (12-col grid)")}"><span class="sh-splitter-line"></span><span class="sh-splitter-tip mono">${esc(formatPairFraction(widths[ci - 1], widths[ci]))}</span></div>`
+          );
+        }
+        const curK = colBlk.type === "heading" ? `h${colBlk.level || 2}` : colBlk.type === "list" ? (colBlk.ordered ? "ol" : "ul") : colBlk.type;
+        const colMiniBar = !isPreview
+          ? `<div class="sh-col-mini">
+               <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(colBlk.id)}" title="${T("Kachel ziehen (links/rechts/oben/unten einrasten)", "Drag tile (snap left/right/above/below)")}">⋮⋮</span>
+               <button type="button" class="sh-blk-btn ${curK === "text" ? "active" : ""}" data-sh-convert="text" data-sh-bid="${esc(colBlk.id)}" title="${T("Text", "Text")}">¶</button>
+               <button type="button" class="sh-blk-btn ${curK === "h2" ? "active" : ""}" data-sh-convert="h2" data-sh-bid="${esc(colBlk.id)}">H</button>
+               <button type="button" class="sh-blk-btn ${curK === "ul" ? "active" : ""}" data-sh-convert="ul" data-sh-bid="${esc(colBlk.id)}">•</button>
+               <button type="button" class="sh-blk-btn ${curK === "callout" ? "active" : ""}" data-sh-convert="callout" data-sh-bid="${esc(colBlk.id)}">▭</button>
+               <button type="button" class="sh-blk-btn ${curK === "math" ? "active" : ""}" data-sh-convert="math" data-sh-bid="${esc(colBlk.id)}">∑</button>
+               <button type="button" class="sh-blk-btn ${curK === "image" ? "active" : ""}" data-sh-convert="image" data-sh-bid="${esc(colBlk.id)}">▣</button>
+               <button type="button" class="sh-blk-btn is-del" style="margin-left:auto;" data-sh-row-rm-col="${esc(b.id)}::${ci}" title="${T("Spalte entfernen", "Remove column")}">×</button>
+             </div>`
+          : "";
+        gridPieces.push(`
             <div class="sh-col" data-sh-block="${esc(colBlk.id)}" data-sh-col-parent="${esc(b.id)}" data-sh-col-idx="${ci}">
               ${colMiniBar}
               ${renderLeafInnerHtml(colBlk, cites, eqCounter, isPreview)}
-            </div>`;
-        })
-        .join("");
+            </div>`);
+      });
 
+      const gridTpl = isPreview ? buildViewRowTemplate(widths) : buildWriteRowTemplate(widths);
       return `
         <div class="sh-blk kind-row" data-sh-block="${esc(b.id)}">
           ${rowCtrl}
-          <div class="sh-row-grid" style="grid-template-columns:minmax(0,${ratio}fr) minmax(0,${1 - ratio}fr);">${colsHtml}</div>
+          <div class="sh-row-grid ${isPreview ? "is-view" : "is-write"}" data-sh-row-grid="${esc(b.id)}" style="grid-template-columns:${gridTpl};">${gridPieces.join("")}</div>
         </div>`;
     }
 
@@ -1604,6 +2060,7 @@
 
     const styleBar = isTextLike
       ? `<div class="sh-blk-styles">
+           <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Block ziehen (links/rechts neben anderen Block kacheln)", "Drag block (tile beside or above/below another block)")}">⋮⋮</span>
            <button type="button" class="sh-blk-btn ${curKindKey === "text" ? "active" : ""}" data-sh-convert="text" data-sh-bid="${esc(b.id)}" title="${T("Fließtext", "Paragraph")}">¶</button>
            <button type="button" class="sh-blk-btn ${curKindKey === "h1" ? "active" : ""}" data-sh-convert="h1" data-sh-bid="${esc(b.id)}">H1</button>
            <button type="button" class="sh-blk-btn ${curKindKey === "h2" ? "active" : ""}" data-sh-convert="h2" data-sh-bid="${esc(b.id)}">H2</button>
@@ -1612,7 +2069,7 @@
            <button type="button" class="sh-blk-btn ${curKindKey === "ol" ? "active" : ""}" data-sh-convert="ol" data-sh-bid="${esc(b.id)}" title="${T("Nummerierte Liste", "Numbered list")}">1.</button>
            <button type="button" class="sh-blk-btn ${curKindKey === "callout" ? "active" : ""}" data-sh-convert="callout" data-sh-bid="${esc(b.id)}" title="${T("Hervorgehobener Kasten", "Callout box")}">▭</button>
          </div>`
-      : `<span class="sh-blk-kind mono">${b.type === "math" ? "∑" : b.type === "quote" ? "“" : b.type === "image" ? "▣" : "—"}</span>`;
+      : `<div class="sh-blk-styles"><span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Block ziehen", "Drag block")}">⋮⋮</span><span class="sh-blk-kind mono">${b.type === "math" ? "∑" : b.type === "quote" ? "“" : b.type === "image" ? "▣" : "—"}</span></div>`;
 
     const controlsHtml = !isPreview
       ? `<div class="sh-blk-ctrl">
@@ -2031,6 +2488,38 @@
       const scopeBtn = e.target.closest("[data-sh-scope]");
       if (scopeBtn) { sheetState.scope = scopeBtn.dataset.shScope; sheetState.tagFilter = ""; renderSheet(); return; }
 
+      const mediaBtn = e.target.closest("[data-sh-media-filter]");
+      if (mediaBtn) { sheetState.mediaFilter = mediaBtn.dataset.shMediaFilter || "all"; renderSheet(); return; }
+
+      const audioPlayBtn = e.target.closest("[data-sh-play-audio]");
+      if (audioPlayBtn) {
+        e.stopPropagation();
+        const key = audioPlayBtn.dataset.shPlayAudio || "";
+        const audioUrl = audioPlayBtn.dataset.shAudioUrl || "";
+        const durationSec = Number(audioPlayBtn.dataset.shAudioDur || 30) || 30;
+        if (sheetState.bridge?.playAudio) {
+          sheetState.bridge.playAudio({ key, audioUrl, durationSec }, (playing) => {
+            host.querySelectorAll(`[data-sh-play-audio="${CSS.escape(key)}"]`).forEach((b) => {
+              b.classList.toggle("is-playing", !!playing);
+              b.textContent = playing ? "■" : "▶";
+            });
+          });
+        }
+        return;
+      }
+
+      const clipTog = e.target.closest("[data-sh-clip-toggle]");
+      if (clipTog) {
+        const [bid, prop] = clipTog.dataset.shClipToggle.split("::");
+        const loc = findBlockLoc(doc, bid);
+        if (loc && loc.block.type === "quote" && ["showImage", "showTitle", "showText", "showAudio"].includes(prop)) {
+          loc.block[prop] = !loc.block[prop];
+          touchDoc(doc);
+          renderSheet();
+        }
+        return;
+      }
+
       const tagFilt = e.target.closest("[data-sh-tag-filter]");
       if (tagFilt) {
         const tg = tagFilt.dataset.shTagFilter;
@@ -2070,7 +2559,7 @@
       const citeBtn = e.target.closest("[data-sh-cite-card]");
       if (citeBtn) {
         const card = sheetState.bridge?.getContext()?.cards?.find((c) => c.id === citeBtn.dataset.shCiteCard);
-        if (card) citeCardIntoActiveSheet(card);
+        if (card) citeCardIntoActiveSheet(card, citeBtn.dataset.shCitePreset || "default");
         return;
       }
 
@@ -2131,7 +2620,7 @@
       const rmTag = e.target.closest("[data-sh-rm-tag]");
       if (rmTag) { doc.tags = (doc.tags || []).filter((t) => t !== rmTag.dataset.shRmTag); touchDoc(doc); renderSheet(); return; }
 
-      // |-Column Row Tiling controls!
+      // 12-Column Swiss Row Tiling controls!
       const splitBtn = e.target.closest("[data-sh-split-row]");
       if (splitBtn) {
         const rightId = splitBlockIntoRow(doc, splitBtn.dataset.shSplitRow);
@@ -2139,17 +2628,63 @@
         if (rightId) focusBlockEditable(rightId, false);
         return;
       }
+      const widthsBtn = e.target.closest("[data-sh-row-widths]");
+      if (widthsBtn) {
+        const [rid, wStr] = widthsBtn.dataset.shRowWidths.split("::");
+        const row = doc.blocks.find((b) => b.id === rid);
+        if (row && row.type === "row" && Array.isArray(row.cols)) {
+          const parsed = wStr.split(",").map((x) => Number(x));
+          row.widths = normalizeRowWidths(parsed, row.cols.length, row.ratio);
+          row.ratio = row.cols.length === 2 ? Math.round((row.widths[0] / 12) * 100) / 100 : 0.5;
+          touchDoc(doc);
+          renderSheet();
+        }
+        return;
+      }
       const ratioBtn = e.target.closest("[data-sh-row-ratio]");
       if (ratioBtn) {
         const [rid, rStr] = ratioBtn.dataset.shRowRatio.split("::");
         const row = doc.blocks.find((b) => b.id === rid);
-        if (row && row.type === "row") { row.ratio = Number(rStr) || 0.5; touchDoc(doc); renderSheet(); }
+        if (row && row.type === "row") {
+          const rVal = Number(rStr) || 0.5;
+          row.widths = normalizeRowWidths(null, row.cols.length, rVal);
+          row.ratio = Math.round((row.widths[0] / 12) * 100) / 100;
+          touchDoc(doc);
+          renderSheet();
+        }
+        return;
+      }
+      const addColBtn = e.target.closest("[data-sh-row-add-col]");
+      if (addColBtn) {
+        const newId = addColumnToRow(doc, addColBtn.dataset.shRowAddCol);
+        renderSheet();
+        if (newId) focusBlockEditable(newId, false);
+        return;
+      }
+      const rmColBtn = e.target.closest("[data-sh-row-rm-col]");
+      if (rmColBtn) {
+        const [rid, cStr] = rmColBtn.dataset.shRowRmCol.split("::");
+        removeColumnFromRow(doc, rid, Number(cStr));
+        renderSheet();
         return;
       }
       const swapBtn = e.target.closest("[data-sh-row-swap]");
       if (swapBtn) {
         const row = doc.blocks.find((b) => b.id === swapBtn.dataset.shRowSwap);
-        if (row && row.type === "row" && Array.isArray(row.cols)) { row.cols.reverse(); touchDoc(doc); renderSheet(); }
+        if (row && row.type === "row" && Array.isArray(row.cols)) {
+          const w = normalizeRowWidths(row.widths, row.cols.length, row.ratio);
+          if (row.cols.length === 2) {
+            row.cols.reverse();
+            row.widths = w.slice().reverse();
+            row.ratio = Math.round((row.widths[0] / 12) * 100) / 100;
+          } else {
+            row.cols.push(row.cols.shift());
+            w.push(w.shift());
+            row.widths = w;
+          }
+          touchDoc(doc);
+          renderSheet();
+        }
         return;
       }
       const unsplitBtn = e.target.closest("[data-sh-row-unsplit]");
@@ -2246,30 +2781,237 @@
       }
     });
 
-    host.addEventListener("dragover", (e) => {
-      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) e.preventDefault();
-    });
-    host.addEventListener("drop", (e) => {
-      const files = e.dataTransfer?.files;
-      if (!files || !files.length) return;
-      const imgFile = Array.from(files).find((f) => /^image\//i.test(f.type));
-      if (!imgFile) return;
+    // Pointer-drag Hairline Splitters between columns (12-column Swiss grid snap!)
+    host.addEventListener("pointerdown", (e) => {
+      const sp = e.target.closest(".sh-col-splitter[data-sh-splitter]");
+      if (!sp || e.button !== 0) return;
+      const [rowId, pairIdxStr] = sp.dataset.shSplitter.split("::");
+      const pairIdx = Number(pairIdxStr);
+      const doc = activeDoc();
+      const row = (doc.blocks || []).find((b) => b.id === rowId);
+      if (!row || row.type !== "row" || !Array.isArray(row.cols) || pairIdx < 0 || pairIdx + 1 >= row.cols.length) return;
+      const gridEl = host.querySelector(`[data-sh-row-grid="${CSS.escape(rowId)}"]`);
+      if (!gridEl) return;
       e.preventDefault();
-      const reader = new FileReader();
-      reader.onload = () => {
-        const doc = activeDoc();
-        const nb = { id: uid("blk"), type: "image", url: String(reader.result || ""), caption: imgFile.name.replace(/\.[^.]+$/, "") };
-        const activeLoc = sheetState.activeBlockId ? findBlockLoc(doc, sheetState.activeBlockId) : null;
-        if (activeLoc && activeLoc.parent && isBlockEmpty(activeLoc.block)) {
-          activeLoc.parent.cols[activeLoc.colIdx] = nb;
-          sheetState.activeBlockId = nb.id;
-          touchDoc(doc);
-        } else {
-          insertBlockAfter(doc, sheetState.activeBlockId, nb);
-        }
+      try { sp.setPointerCapture(e.pointerId); } catch {}
+
+      const startX = e.clientX;
+      const baseWidths = normalizeRowWidths(row.widths, row.cols.length, row.ratio);
+      const origA = baseWidths[pairIdx];
+      const origB = baseWidths[pairIdx + 1];
+      const pairSum = origA + origB;
+      const minW = 2;
+      const rect = gridEl.getBoundingClientRect();
+      const splitterTotal = (row.cols.length - 1) * 14;
+      const availW = Math.max(120, rect.width - splitterTotal);
+      const unitPx = availW / 12;
+      let curWidths = baseWidths.slice();
+
+      sp.classList.add("is-dragging");
+      document.body.classList.add("sh-is-resizing");
+      const tipEl = sp.querySelector(".sh-splitter-tip");
+
+      const onMove = (mv) => {
+        const deltaUnits = Math.round((mv.clientX - startX) / unitPx);
+        const nextA = Math.max(minW, Math.min(pairSum - minW, origA + deltaUnits));
+        const nextB = pairSum - nextA;
+        if (curWidths[pairIdx] === nextA && curWidths[pairIdx + 1] === nextB) return;
+        curWidths[pairIdx] = nextA;
+        curWidths[pairIdx + 1] = nextB;
+        gridEl.style.gridTemplateColumns = buildWriteRowTemplate(curWidths);
+        if (tipEl) tipEl.textContent = formatPairFraction(nextA, nextB);
+      };
+
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        sp.classList.remove("is-dragging");
+        document.body.classList.remove("sh-is-resizing");
+        row.widths = curWidths;
+        row.ratio = row.cols.length === 2 ? Math.round((curWidths[0] / 12) * 100) / 100 : 0.5;
+        touchDoc(doc);
         renderSheet();
       };
-      reader.readAsDataURL(imgFile);
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+
+    // Unified 4-Zone Drag-Drop Tiling (Left Rail Card/Lightbox -> Sheet AND Sheet Block/Tile -> Sheet Block/Tile!)
+    let activeDropEl = null;
+    let activeDropZone = null;
+    function clearDropIndicator() {
+      if (activeDropEl) {
+        activeDropEl.classList.remove("sh-drop-top", "sh-drop-bottom", "sh-drop-left", "sh-drop-right");
+        activeDropEl = null;
+        activeDropZone = null;
+      }
+    }
+
+    host.addEventListener("dragstart", (e) => {
+      const blkHandle = e.target.closest("[data-sh-drag-blk]");
+      if (blkHandle) {
+        dragPayload = { kind: "block", blockId: blkHandle.dataset.shDragBlk };
+        try {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("application/x-feed-sheet-block", dragPayload.blockId);
+          e.dataTransfer.setData("text/plain", dragPayload.blockId);
+        } catch {}
+        blkHandle.closest("[data-sh-block]")?.classList.add("is-dragging-src");
+        return;
+      }
+      const cardEl = e.target.closest("[data-sh-drag-card]");
+      if (cardEl) {
+        dragPayload = {
+          kind: "card",
+          cardId: cardEl.dataset.shDragCard,
+          preset: cardEl.dataset.shDragPreset || "default",
+        };
+        try {
+          e.dataTransfer.effectAllowed = "copy";
+          e.dataTransfer.setData("application/x-feed-card", JSON.stringify(dragPayload));
+          e.dataTransfer.setData("text/plain", dragPayload.cardId);
+        } catch {}
+        cardEl.classList.add("is-dragging-src");
+      }
+    });
+
+    host.addEventListener("dragend", () => {
+      dragPayload = null;
+      clearDropIndicator();
+      host.querySelectorAll(".is-dragging-src").forEach((el) => el.classList.remove("is-dragging-src"));
+    });
+
+    host.addEventListener("dragover", (e) => {
+      const types = Array.from(e.dataTransfer?.types || []);
+      const hasFiles = types.includes("Files");
+      const hasCardOrBlk =
+        !!dragPayload ||
+        types.includes("application/x-feed-card") ||
+        types.includes("application/x-feed-sheet-block");
+      if (!hasFiles && !hasCardOrBlk) return;
+      if (sheetState.viewMode === "preview") return;
+      e.preventDefault();
+      if (hasFiles) return;
+
+      const targetEl = e.target.closest(".sh-col[data-sh-block]") || e.target.closest(".sh-blk[data-sh-block]");
+      if (!targetEl) {
+        clearDropIndicator();
+        return;
+      }
+      const doc = activeDoc();
+      const targetId = targetEl.dataset.shBlock;
+      if (dragPayload?.kind === "block" && dragPayload.blockId === targetId) {
+        clearDropIndicator();
+        return;
+      }
+      const rect = targetEl.getBoundingClientRect();
+      const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+      const loc = findBlockLoc(doc, targetId);
+      const isRowDrag = dragPayload?.kind === "block" && findBlockLoc(doc, dragPayload.blockId)?.block?.type === "row";
+      const allowSide =
+        !isRowDrag &&
+        loc &&
+        loc.block.type !== "divider" &&
+        ((!loc.parent && loc.block.type !== "row") || (loc.parent && loc.parent.cols.length < 4));
+
+      let zone = relY < 0.5 ? "top" : "bottom";
+      if (allowSide && relX < 0.25) zone = "left";
+      else if (allowSide && relX > 0.75) zone = "right";
+
+      if (activeDropEl !== targetEl || activeDropZone !== zone) {
+        clearDropIndicator();
+        activeDropEl = targetEl;
+        activeDropZone = zone;
+        targetEl.classList.add(`sh-drop-${zone}`);
+      }
+    });
+
+    host.addEventListener("dragleave", (e) => {
+      if (!e.relatedTarget || !host.contains(e.relatedTarget)) clearDropIndicator();
+    });
+
+    host.addEventListener("drop", (e) => {
+      const files = e.dataTransfer?.files;
+      if (files && files.length) {
+        const imgFile = Array.from(files).find((f) => /^image\//i.test(f.type));
+        if (!imgFile) return;
+        e.preventDefault();
+        clearDropIndicator();
+        const reader = new FileReader();
+        reader.onload = () => {
+          const doc = activeDoc();
+          const nb = { id: uid("blk"), type: "image", url: String(reader.result || ""), caption: imgFile.name.replace(/\.[^.]+$/, "") };
+          const activeLoc = sheetState.activeBlockId ? findBlockLoc(doc, sheetState.activeBlockId) : null;
+          if (activeLoc && activeLoc.parent && isBlockEmpty(activeLoc.block)) {
+            activeLoc.parent.cols[activeLoc.colIdx] = nb;
+            sheetState.activeBlockId = nb.id;
+            touchDoc(doc);
+          } else {
+            insertBlockAfter(doc, sheetState.activeBlockId, nb);
+          }
+          renderSheet();
+        };
+        reader.readAsDataURL(imgFile);
+        return;
+      }
+
+      let payload = dragPayload;
+      if (!payload) {
+        try {
+          const rawCard = e.dataTransfer?.getData("application/x-feed-card");
+          if (rawCard) payload = JSON.parse(rawCard);
+          else {
+            const rawBlk = e.dataTransfer?.getData("application/x-feed-sheet-block");
+            if (rawBlk) payload = { kind: "block", blockId: rawBlk };
+          }
+        } catch {}
+      }
+      if (!payload) return;
+      e.preventDefault();
+
+      const dropTargetEl = activeDropEl || e.target.closest(".sh-col[data-sh-block]") || e.target.closest(".sh-blk[data-sh-block]");
+      const dropZone = activeDropZone || "bottom";
+      const targetId = dropTargetEl?.dataset?.shBlock || null;
+      clearDropIndicator();
+      dragPayload = null;
+
+      const doc = activeDoc();
+      if (payload.kind === "card") {
+        const card = sheetState.bridge?.getContext()?.cards?.find((c) => c.id === payload.cardId);
+        if (!card) return;
+        const blk = makeQuoteBlockFromCard(card, payload.preset || "default");
+        const targetLoc = targetId ? findBlockLoc(doc, targetId) : null;
+        if (targetLoc && isBlockEmpty(targetLoc.block) && (dropZone === "top" || dropZone === "bottom")) {
+          if (targetLoc.parent) targetLoc.parent.cols[targetLoc.colIdx] = blk;
+          else doc.blocks[targetLoc.idx] = blk;
+          sheetState.activeBlockId = blk.id;
+          touchDoc(doc);
+        } else {
+          placeBlockAtTarget(doc, blk, targetId, dropZone);
+        }
+        let added = 0;
+        for (const tg of card.tags || []) {
+          if (added >= 2) break;
+          if (addTagToDoc(doc, tg)) added++;
+        }
+        sheetState.viewMode = "write";
+        sheetState.mobileRailOpen = false;
+        renderSheet();
+        scrollBlockIntoView(blk.id);
+        return;
+      }
+
+      if (payload.kind === "block" && payload.blockId) {
+        const srcLoc = findBlockLoc(doc, payload.blockId);
+        if (!srcLoc) return;
+        if (placeBlockAtTarget(doc, srcLoc.block, targetId, dropZone, { moveSourceId: payload.blockId })) {
+          renderSheet();
+        }
+      }
     });
   }
 
@@ -2303,10 +3045,15 @@
       } else if (b.type === "math" && (b.tex || "").trim()) {
         cardBlocks.push({ type: "text", text: `$$${b.tex.trim()}$$${b.caption ? `\n*${b.caption.trim()}*` : ""}` });
       } else if (b.type === "quote") {
-        cardBlocks.push({
-          type: "quote", text: b.excerpt || b.title || "",
-          cite: `${b.author || ""}${b.title ? ` · ${b.title}` : ""}`,
-        });
+        if (b.showImage && b.imageUrl) {
+          cardBlocks.push({ type: "image", imageUrl: b.imageUrl, caption: b.title || b.author || "" });
+        }
+        if (b.showText !== false) {
+          cardBlocks.push({
+            type: "quote", text: b.excerpt || b.title || "",
+            cite: `${b.author || ""}${b.title ? ` · ${b.title}` : ""}`,
+          });
+        }
         const noteMd = htmlToMarkdown(b.noteHtml);
         if (noteMd) cardBlocks.push({ type: "text", text: noteMd });
       } else if (b.type === "image" && (b.url || "").trim()) {
