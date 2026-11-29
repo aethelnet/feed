@@ -14108,3 +14108,216 @@ body.dark .cp-guard-banner {
   font-size: 11px;
   line-height: 1.4;
 }
+
+/* ==================== v75: SHEET ORGANIZER, CROSS-SHEET BLOCK MOVE, MULTI-SOURCE EDITIONS ==================== */
+.sh-docs-search {
+  margin-bottom: 6px;
+}
+.sh-doc-folders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.sh-doc-folder-pill {
+  display: inline-block;
+  border: 1px solid var(--border);
+  padding: 0 5px;
+  font-size: 9.5px;
+  letter-spacing: 0.03em;
+  color: var(--text);
+  background: var(--surface);
+  vertical-align: middle;
+}
+.sh-doc-folder-inp {
+  width: 112px;
+  min-width: 84px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 0;
+  outline: none;
+}
+.sh-doc-folder-inp:focus {
+  border-color: var(--text);
+}
+.sh-docs-hint {
+  margin-top: 8px;
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.sh-doc-row.sh-doc-drop-hot {
+  border-color: var(--text) !important;
+  border-left: 3px solid var(--text) !important;
+  background: var(--surface-2) !important;
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+.sh-blk-ctrl,
+.sh-col-mini {
+  position: relative;
+}
+.sh-blk.is-move-open {
+  z-index: 35;
+}
+.sh-blk.is-move-open > .sh-blk-ctrl,
+.sh-blk-ctrl.is-move-open,
+.sh-col-mini.is-move-open {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  z-index: 40;
+}
+.sh-move-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  width: 248px;
+  max-width: min(260px, 86vw);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.12);
+  padding: 6px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sh-move-head {
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  padding: 2px 4px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.sh-move-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.sh-move-row {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+}
+.sh-move-row.is-new {
+  margin-top: 3px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.sh-move-target {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  padding: 4px 6px;
+  cursor: pointer;
+  border-radius: 0;
+}
+.sh-move-target:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+.sh-move-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-move-folder {
+  font-size: 9.5px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.sh-move-copy {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  padding: 2px 6px;
+  cursor: pointer;
+  border-radius: 0;
+}
+.sh-move-copy:hover {
+  border-color: var(--text);
+  color: var(--text);
+  background: var(--surface-2);
+}
+.sh-move-empty {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 4px 6px;
+}
+
+.cm-editions-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 0 8px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+.cm-editions-lbl {
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.cm-ed-chip {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font: 500 11px/1.25 var(--mono);
+  padding: 3px 8px;
+  cursor: pointer;
+  border-radius: 0;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+.cm-ed-chip:hover {
+  border-color: var(--text);
+  color: var(--text);
+}
+.cm-ed-chip.is-active {
+  border-color: var(--text);
+  border-bottom: 2px solid var(--text);
+  color: var(--text);
+  background: var(--surface-2);
+  font-weight: 600;
+}
+.cm-add-source-form {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 6px 0 8px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+.cm-add-source-inp {
+  flex: 1 1 200px;
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  padding: 5px 8px;
+  border-radius: 0;
+  outline: none;
+}
+.cm-add-source-inp:focus {
+  border-color: var(--text);
+}

@@ -46,7 +46,7 @@
   if (IS_FRESH_RESET) {
     try {
       for (const k of Object.keys(localStorage)) {
-        if (k.startsWith("feed_spaces_") || k === "feed_rss_subs_v1" || k === "feed_hide_demos_v2" || k === "feed_hide_demos_v1" || k === "feed_pins_v1" || k === "feed_live_bootstrapped_v1" || k === "feed_core_loop_v1" || k === "feed_facedown_stacks_v1") {
+        if (k.startsWith("feed_spaces_") || k === "feed_rss_subs_v1" || k === "feed_hide_demos_v2" || k === "feed_hide_demos_v1" || k === "feed_pins_v1" || k === "feed_live_bootstrapped_v1" || k === "feed_core_loop_v1" || k === "feed_facedown_stacks_v1" || k === "feed_source_prefs_v1" || k === "feed_card_editions_v1") {
           localStorage.removeItem(k);
         }
       }
@@ -1068,6 +1068,25 @@
     highlightsByCard: loadHighlightsLocal(), // Persisted inline passage clips/highlights per card!
     linkRepairsByCard: loadLinkRepairsLocal(), // Self-healing outgoing link mirrors & warm stewardship entries!
     repairFormLinkId: null, // Active inline link-repair form inside unfolded Reader!
+    addSourceFormCardId: null, // Active "+ Quelle / Link" distill form in Reader
+    addSourceLoading: false,
+    sourcePrefs: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_source_prefs_v1") || "{}");
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+      } catch {
+        return {};
+      }
+    })(),
+    cardEditionsOverrides: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_card_editions_v1") || "{}");
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+      } catch {
+        return {};
+      }
+    })(),
+    pendingStoryPref: null, // { key, sourceKey, timer } — commits when user settles or scrolls out of a Story Stack
     unfoldedCard: null, // In-board Labyrinth unfolded card: { baseId, uid, card }
     flippedCardId: null, // In-place flipped card back-face (max 1 card at a time, live canvas stays visible!)
     flippedAnchorCoords: null, // { baseId, gx, gy } keeps flipped card pinned under cursor during live tuning
@@ -2088,12 +2107,14 @@
     const genericAuth = /^(discogs|musicbrainz|bandcamp|audius|nina|internet archive|unbekannt|lokal|webradio|mixcloud|web)$/i.test(rawAuthor);
     let aPart = rawAuthor;
     let tPart = rawTitle;
+    let extractedArtist = false;
     const parts = rawTitle.split(/\s+[-—–]\s+/);
     if (parts.length >= 2 && (genericAuth || !rawAuthor || normalizeDedupeStr(parts[0]) === normalizeDedupeStr(rawAuthor))) {
       aPart = parts[0];
       tPart = parts.slice(1).join(" ");
+      extractedArtist = true;
     }
-    const na = genericAuth ? "" : normalizeDedupeStr(aPart);
+    const na = (extractedArtist || !genericAuth) ? normalizeDedupeStr(aPart) : "";
     const nt = normalizeDedupeStr(tPart);
     if (na && nt && nt.length >= 3) keys.push(`rel::${na}::${nt}`);
     else if (nt && nt.length >= 8) keys.push(`title::${String(card.format || "any").toLowerCase()}::${nt}`);
@@ -2106,10 +2127,421 @@
     );
   }
 
+  function extractSourceKeyFromUrl(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return "";
+    try {
+      const u = new URL(raw);
+      const host = String(u.hostname || "").toLowerCase().replace(/^(www\.|m\.)/, "");
+      if (host === "bandcamp.com" || host.endsWith(".bandcamp.com")) return "bandcamp";
+      if (host.endsWith("discogs.com")) return "discogs";
+      if (host.endsWith("audius.co")) return "audius";
+      if (host.endsWith("soundcloud.com")) return "soundcloud";
+      if (host.endsWith("mixcloud.com")) return "mixcloud";
+      if (host === "youtu.be" || host === "youtube.com" || host.endsWith(".youtube.com")) return "youtube";
+      if (host.endsWith("ninaprotocol.com")) return "nina";
+      if (host.endsWith("archive.org")) return "archive_audio";
+      return host;
+    } catch {
+      return "";
+    }
+  }
+
+  function extractCardSourceKey(cardOrKey) {
+    if (!cardOrKey) return "";
+    if (typeof cardOrKey === "string") {
+      const s = cardOrKey.trim();
+      if (/^https?:\/\//i.test(s)) return extractSourceKeyFromUrl(s);
+      return s.toLowerCase().replace(/[^a-z0-9äöüß.-]+/g, "_").replace(/^_+|_+$/g, "");
+    }
+    if (cardOrKey.activeEditionKey) return String(cardOrKey.activeEditionKey).trim().toLowerCase();
+    if (cardOrKey.adapterId) return String(cardOrKey.adapterId).trim().toLowerCase();
+    for (const lnk of (cardOrKey.outgoingLinks || []).slice(0, 2)) {
+      if (lnk && lnk.url) {
+        const uk = extractSourceKeyFromUrl(lnk.url);
+        if (uk) return uk;
+      }
+    }
+    const raw = String(cardOrKey.cluster || cardOrKey.author || "").trim().toLowerCase();
+    return raw.replace(/[^a-z0-9äöüß.-]+/g, "_").replace(/^_+|_+$/g, "");
+  }
+
+  function persistSourcePrefs() {
+    try {
+      localStorage.setItem("feed_source_prefs_v1", JSON.stringify(state.sourcePrefs || {}));
+    } catch {}
+  }
+
+  function persistCardEditionsOverrides() {
+    try {
+      localStorage.setItem("feed_card_editions_v1", JSON.stringify(state.cardEditionsOverrides || {}));
+    } catch {}
+  }
+
+  function getSourcePreferenceScore(cardOrKey) {
+    const key = extractCardSourceKey(cardOrKey);
+    if (!key) return 0;
+    return Number((state.sourcePrefs && state.sourcePrefs[key]) || 0);
+  }
+
+  function recordSourcePreference(cardOrKey, delta = 1.0) {
+    const key = extractCardSourceKey(cardOrKey);
+    if (!key || key === "du" || key === "you" || key === "source") return 0;
+    const prev = Number((state.sourcePrefs && state.sourcePrefs[key]) || 0);
+    const next = Math.min(200, Math.round((prev + Number(delta || 0)) * 100) / 100);
+    state.sourcePrefs[key] = next;
+    persistSourcePrefs();
+    return next;
+  }
+
+  function flushPendingStoryPref() {
+    const p = state.pendingStoryPref;
+    if (!p) return;
+    if (p.timer) clearTimeout(p.timer);
+    state.pendingStoryPref = null;
+    if (p.sourceKey) recordSourcePreference(p.sourceKey, 1.0);
+  }
+
+  function scheduleStoryPrefCommit(islandKey, sourceKey) {
+    if (!sourceKey) return;
+    if (state.pendingStoryPref && state.pendingStoryPref.timer) {
+      clearTimeout(state.pendingStoryPref.timer);
+    }
+    const timer = setTimeout(() => {
+      if (state.pendingStoryPref && state.pendingStoryPref.key === islandKey && state.pendingStoryPref.sourceKey === sourceKey) {
+        state.pendingStoryPref = null;
+        recordSourcePreference(sourceKey, 1.0);
+      }
+    }, 1600);
+    state.pendingStoryPref = { key: islandKey, sourceKey, timer };
+  }
+
+  function makeCardEditionClient(card) {
+    const blks = Array.isArray(card?.blocks) ? card.blocks : [];
+    const audioBlocks = blks
+      .filter((b) => b && b.type === "audio" && (b.audioUrl || b.archiveIdentifier || b.blobCid))
+      .slice(0, 5)
+      .map((b) => ({ ...b }));
+    const videoBlocks = blks
+      .filter((b) => b && b.type === "video" && (b.videoUrl || b.embedUrl))
+      .slice(0, 2)
+      .map((b) => ({ ...b }));
+    const firstUrl = (card?.outgoingLinks || []).find((l) => l && l.url)?.url || "";
+    const skey = extractCardSourceKey({ ...card, activeEditionKey: "" }) || "source";
+    const labelMap = {
+      bandcamp: "Bandcamp",
+      audius: "Audius",
+      discogs: "Discogs",
+      nina: "Nina",
+      soundcloud: "SoundCloud",
+      mixcloud: "Mixcloud",
+      youtube: "YouTube",
+      archive_audio: "Internet Archive",
+      local_media: "Lokal",
+      radio_browser: "Webradio",
+    };
+    const label = labelMap[skey] || String(card?.cluster || card?.author || skey).trim().slice(0, 44) || skey;
+    return {
+      sourceKey: skey,
+      label,
+      adapterId: String(card?.adapterId || ""),
+      url: String(firstUrl || ""),
+      title: String(card?.title || "").slice(0, 140),
+      author: String(card?.author || "").slice(0, 64),
+      meta: String(card?.meta || label).slice(0, 80),
+      body: String(card?.body || "").slice(0, 320),
+      coverImage: String(card?.coverImage || ""),
+      audioBlocks,
+      videoBlocks,
+      isLocalMediaFile: !!card?.isLocalMediaFile,
+    };
+  }
+
+  function ensureCardEditionsArray(card) {
+    if (!card) return [];
+    if (!Array.isArray(card.editions) || !card.editions.length) {
+      card.editions = [makeCardEditionClient(card)];
+      card.activeEditionKey = card.editions[0].sourceKey;
+    }
+    return card.editions;
+  }
+
+  function applyEditionFieldsToCard(card, ed) {
+    if (!card || !ed) return card;
+    const baseBlocks = Array.isArray(card.blocks) ? card.blocks : [];
+    const nonMediaBlocks = baseBlocks.filter((b) => b && b.type !== "audio" && b.type !== "video");
+    const nextMedia = [...(ed.audioBlocks || []), ...(ed.videoBlocks || [])].map((b) => ({ ...b }));
+    if (nextMedia.length) {
+      card.blocks = [...nextMedia, ...nonMediaBlocks];
+      if ((ed.audioBlocks || []).length) card.format = "audio";
+      else if ((ed.videoBlocks || []).length) card.format = "video";
+      card.canLookupAudio = false;
+    } else if (baseBlocks.length) {
+      card.blocks = baseBlocks;
+    }
+    if (ed.coverImage) {
+      card.coverImage = ed.coverImage;
+      const imgBlk = card.blocks.find((b) => b && b.type === "image");
+      if (imgBlk) imgBlk.imageUrl = ed.coverImage;
+      else card.blocks.unshift({ type: "image", imageUrl: ed.coverImage, caption: card.title || "" });
+    }
+    if (ed.url) {
+      const links = Array.isArray(card.outgoingLinks) ? [...card.outgoingLinks] : [];
+      const cu = canonicalDedupeUrl(ed.url);
+      const hitIdx = links.findIndex((l) => canonicalDedupeUrl(l?.url) === cu);
+      if (hitIdx > 0) {
+        const [picked] = links.splice(hitIdx, 1);
+        links.unshift(picked);
+      } else if (hitIdx < 0) {
+        links.unshift({
+          id: `lnk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          label: `${ed.label || ed.sourceKey} · ${card.title || "Quelle"}`.slice(0, 68),
+          url: ed.url,
+          status: "ok",
+          archiveFallback: `https://web.archive.org/web/*/${ed.url}`,
+        });
+      }
+      card.outgoingLinks = links.slice(0, 8);
+    }
+    card.activeEditionKey = ed.sourceKey;
+    return card;
+  }
+
+  function syncCardEditionsToRuntime(card) {
+    if (!card) return;
+    const baseId = card.baseId || card.id;
+    const master = DATA.cards.find((x) => x.id === baseId || x.id === card.id);
+    if (master && master !== card) {
+      master.editions = card.editions;
+      master.activeEditionKey = card.activeEditionKey;
+      master.blocks = card.blocks;
+      master.format = card.format;
+      master.coverImage = card.coverImage;
+      master.outgoingLinks = card.outgoingLinks;
+      master.tags = card.tags;
+      master.mergedSources = card.mergedSources;
+      master.meta = card.meta;
+      master.canLookupAudio = card.canLookupAudio;
+    }
+    if (state.unfoldedCard && state.unfoldedCard.card && (state.unfoldedCard.baseId === baseId || state.unfoldedCard.card.id === baseId)) {
+      Object.assign(state.unfoldedCard.card, {
+        editions: card.editions,
+        activeEditionKey: card.activeEditionKey,
+        blocks: card.blocks,
+        format: card.format,
+        coverImage: card.coverImage,
+        outgoingLinks: card.outgoingLinks,
+        tags: card.tags,
+        mergedSources: card.mergedSources,
+        meta: card.meta,
+        canLookupAudio: card.canLookupAudio,
+      });
+    }
+    if (state.modal && state.modal.card && ((state.modal.card.baseId || state.modal.card.id) === baseId)) {
+      Object.assign(state.modal.card, {
+        editions: card.editions,
+        activeEditionKey: card.activeEditionKey,
+        blocks: card.blocks,
+        format: card.format,
+        coverImage: card.coverImage,
+        outgoingLinks: card.outgoingLinks,
+        tags: card.tags,
+        mergedSources: card.mergedSources,
+        meta: card.meta,
+        canLookupAudio: card.canLookupAudio,
+      });
+    }
+  }
+
+  function saveCardEditionsOverride(card) {
+    if (!card) return;
+    const baseId = card.baseId || card.id;
+    if (!baseId) return;
+    state.cardEditionsOverrides[baseId] = {
+      editions: (card.editions || []).slice(0, 8),
+      activeEditionKey: card.activeEditionKey || "",
+      outgoingLinks: (card.outgoingLinks || []).slice(0, 8),
+      updatedAt: Date.now(),
+    };
+    persistCardEditionsOverrides();
+    const master = DATA.cards.find((x) => x.id === baseId);
+    if (master && (master.isUserLocal || master.dugForSpaceId || master.isRssItem || master.isWebDistilled)) {
+      ENG.saveLocalCard(master).catch(() => {});
+    }
+  }
+
+  function switchCardEdition(card, editionKey, { learn = true, persist = true } = {}) {
+    if (!card || !editionKey) return false;
+    const eds = ensureCardEditionsArray(card);
+    const target = eds.find((ed) => ed && ed.sourceKey === editionKey);
+    if (!target) return false;
+    applyEditionFieldsToCard(card, target);
+    syncCardEditionsToRuntime(card);
+    if (learn) recordSourcePreference(target.sourceKey, 1.0);
+    if (persist) saveCardEditionsOverride(card);
+    return true;
+  }
+
+  function applyPreferredEditionToCard(card) {
+    if (!card || !Array.isArray(card.editions) || card.editions.length < 2) return card;
+    const baseId = card.baseId || card.id;
+    const savedOv = baseId && state.cardEditionsOverrides ? state.cardEditionsOverrides[baseId] : null;
+    if (savedOv && savedOv.activeEditionKey && card.editions.some((e) => e.sourceKey === savedOv.activeEditionKey)) {
+      return applyEditionFieldsToCard(card, card.editions.find((e) => e.sourceKey === savedOv.activeEditionKey));
+    }
+    let bestEd = null;
+    let bestRank = -Infinity;
+    for (const ed of card.editions) {
+      if (!ed || !ed.sourceKey) continue;
+      const pref = getSourcePreferenceScore(ed.sourceKey);
+      const hasMedia = (ed.audioBlocks && ed.audioBlocks.length) || (ed.videoBlocks && ed.videoBlocks.length) ? 1 : 0;
+      // Source preference dominates once learned; ties prefer playable audio/video!
+      const rank = pref * 10 + hasMedia * 2;
+      if (rank > bestRank) {
+        bestRank = rank;
+        bestEd = ed;
+      }
+    }
+    if (bestEd && bestEd.sourceKey !== card.activeEditionKey && (getSourcePreferenceScore(bestEd.sourceKey) > 0 || !cardHasPlayableMediaClient(card))) {
+      applyEditionFieldsToCard(card, bestEd);
+    }
+    return card;
+  }
+
+  function hydrateCardSavedEditions(card) {
+    if (!card) return card;
+    const baseId = card.baseId || card.id;
+    const ov = baseId && state.cardEditionsOverrides ? state.cardEditionsOverrides[baseId] : null;
+    if (ov && Array.isArray(ov.editions) && ov.editions.length) {
+      const merged = Array.isArray(card.editions) && card.editions.length ? [...card.editions] : [makeCardEditionClient(card)];
+      for (const ed of ov.editions) {
+        if (!ed || !ed.sourceKey) continue;
+        const cu = canonicalDedupeUrl(ed.url || "");
+        const idx = merged.findIndex((m) => (cu && canonicalDedupeUrl(m.url || "") === cu) || m.sourceKey === ed.sourceKey);
+        if (idx >= 0) merged[idx] = { ...merged[idx], ...ed };
+        else merged.push(ed);
+      }
+      card.editions = merged.slice(0, 8);
+      if (Array.isArray(ov.outgoingLinks)) {
+        const links = Array.isArray(card.outgoingLinks) ? [...card.outgoingLinks] : [];
+        const seen = new Set(links.map((l) => canonicalDedupeUrl(l?.url)));
+        for (const l of ov.outgoingLinks) {
+          const cu = canonicalDedupeUrl(l?.url);
+          if (cu && !seen.has(cu)) {
+            seen.add(cu);
+            links.push(l);
+          }
+        }
+        card.outgoingLinks = links.slice(0, 8);
+      }
+      if (ov.activeEditionKey) {
+        const act = card.editions.find((e) => e.sourceKey === ov.activeEditionKey);
+        if (act) applyEditionFieldsToCard(card, act);
+      }
+    }
+    return applyPreferredEditionToCard(card);
+  }
+
+  async function attachSourceUrlToCard(card, rawUrl) {
+    if (!card) return { ok: false, error: "Karte fehlt" };
+    let cleanUrl = String(rawUrl || "").trim();
+    if (!cleanUrl) return { ok: false, error: "Bitte eine URL eingeben" };
+    if (!/^https?:\/\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
+    try {
+      new URL(cleanUrl);
+    } catch {
+      return { ok: false, error: "Ungültige URL" };
+    }
+
+    const baseId = card.baseId || card.id;
+    const master = DATA.cards.find((x) => x.id === baseId) || card;
+    ensureCardEditionsArray(master);
+
+    let distilledCard = null;
+    try {
+      const resp = await fetch("/api/web/distill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: cleanUrl }),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.ok && data.card) distilledCard = data.card;
+      }
+    } catch {}
+
+    let newEd;
+    if (distilledCard) {
+      if (!distilledCard.outgoingLinks || !distilledCard.outgoingLinks.length) {
+        distilledCard.outgoingLinks = [{ id: `lnk-${Date.now().toString(36)}`, label: distilledCard.title || cleanUrl, url: cleanUrl, status: "ok", archiveFallback: `https://web.archive.org/web/*/${cleanUrl}` }];
+      }
+      newEd = makeCardEditionClient(distilledCard);
+      if (!newEd.url) newEd.url = cleanUrl;
+      master.tags = Array.from(new Set([...(master.tags || []), ...(distilledCard.tags || [])])).slice(0, 8);
+    } else {
+      const skey = extractSourceKeyFromUrl(cleanUrl) || "web";
+      const labelMap = {
+        bandcamp: "Bandcamp",
+        audius: "Audius",
+        discogs: "Discogs",
+        nina: "Nina",
+        soundcloud: "SoundCloud",
+        mixcloud: "Mixcloud",
+        youtube: "YouTube",
+      };
+      newEd = {
+        sourceKey: skey,
+        label: labelMap[skey] || skey,
+        adapterId: labelMap[skey] ? skey : "",
+        url: cleanUrl,
+        title: master.title || cleanUrl,
+        author: master.author || skey,
+        meta: labelMap[skey] || skey,
+        body: "",
+        coverImage: "",
+        audioBlocks: [],
+        videoBlocks: [],
+        isLocalMediaFile: false,
+      };
+    }
+
+    const eds = ensureCardEditionsArray(master);
+    const cu = canonicalDedupeUrl(newEd.url);
+    const hitIdx = eds.findIndex((e) => (cu && canonicalDedupeUrl(e.url || "") === cu) || e.sourceKey === newEd.sourceKey);
+    if (hitIdx >= 0) eds[hitIdx] = { ...eds[hitIdx], ...newEd };
+    else eds.push(newEd);
+    master.editions = eds.slice(0, 8);
+
+    const srcList = Array.from(new Set([...(master.mergedSources || eds.map((e) => e.label)), newEd.label].filter(Boolean)));
+    if (srcList.length >= 2) master.mergedSources = srcList;
+
+    applyEditionFieldsToCard(master, newEd);
+    syncCardEditionsToRuntime(master);
+    recordSourcePreference(newEd.sourceKey, 1.0);
+    saveCardEditionsOverride(master);
+    return { ok: true, edition: newEd, hasAudio: (newEd.audioBlocks || []).length > 0, hasVideo: (newEd.videoBlocks || []).length > 0 };
+  }
+
   function mergeDuplicateIntoExistingCard(existing, incoming) {
     if (!existing || !incoming) return existing;
     const ePlay = cardHasPlayableMediaClient(existing);
     const iPlay = cardHasPlayableMediaClient(incoming);
+
+    const eds = ensureCardEditionsArray(existing);
+    const incomingEds = Array.isArray(incoming.editions) && incoming.editions.length ? incoming.editions : [makeCardEditionClient(incoming)];
+    for (const inEd of incomingEds) {
+      if (!inEd || !inEd.sourceKey) continue;
+      const inCu = canonicalDedupeUrl(inEd.url || "");
+      const dupIdx = eds.findIndex((e) => (inCu && canonicalDedupeUrl(e.url || "") === inCu) || (e.sourceKey === inEd.sourceKey && !inCu));
+      if (dupIdx < 0) eds.push(inEd);
+      else {
+        if ((!eds[dupIdx].audioBlocks || !eds[dupIdx].audioBlocks.length) && inEd.audioBlocks && inEd.audioBlocks.length) eds[dupIdx].audioBlocks = inEd.audioBlocks;
+        if ((!eds[dupIdx].videoBlocks || !eds[dupIdx].videoBlocks.length) && inEd.videoBlocks && inEd.videoBlocks.length) eds[dupIdx].videoBlocks = inEd.videoBlocks;
+        if (!eds[dupIdx].coverImage && inEd.coverImage) eds[dupIdx].coverImage = inEd.coverImage;
+      }
+    }
+    existing.editions = eds.slice(0, 8);
+
     if (!ePlay && iPlay) {
       const playBlks = (incoming.blocks || []).filter((b) => b && (b.type === "audio" || b.type === "video"));
       if (playBlks.length) {
@@ -2120,6 +2552,7 @@
           existing.visibility = "local";
         }
         existing.canLookupAudio = false;
+        existing.activeEditionKey = extractCardSourceKey(incoming);
       }
     }
     if (!existing.coverImage && incoming.coverImage) {
@@ -2138,7 +2571,7 @@
         links.push(l);
       }
     }
-    existing.outgoingLinks = links.slice(0, 6);
+    existing.outgoingLinks = links.slice(0, 8);
     const srcA = String(existing.cluster || existing.adapterId || "").trim();
     const srcB = String(incoming.cluster || incoming.adapterId || "").trim();
     const mergedFrom = Array.from(new Set([...(existing.mergedSources || (srcA ? [srcA] : [])), ...(srcB ? [srcB] : [])]));
@@ -2148,6 +2581,7 @@
         existing.meta = `${existing.meta || srcA} + ${srcB}`.slice(0, 80);
       }
     }
+    applyPreferredEditionToCard(existing);
     return existing;
   }
 
@@ -2309,6 +2743,7 @@
           continue;
         }
         DATA.cards.unshift(enriched);
+        hydrateCardSavedEditions(enriched);
         existingIds.add(enriched.id);
         dkeys.forEach((k) => dedupeIndex.set(k, enriched));
         added += 1;
@@ -3356,6 +3791,10 @@
         isWebDistilled: !!base.isWebDistilled,
         isWebLinkStub: !!base.isWebLinkStub,
         outgoingLinks: base.outgoingLinks || null,
+        editions: Array.isArray(base.editions) ? base.editions : null,
+        activeEditionKey: base.activeEditionKey || null,
+        adapterId: base.adapterId || null,
+        mergedSources: Array.isArray(base.mergedSources) ? base.mergedSources : null,
         isArchiveHarvest: !!base.isArchiveHarvest,
         isCompositeCard: !!base.isCompositeCard,
         feedVector: base.feedVector || null,
@@ -4199,6 +4638,10 @@
           isWebDistilled: !!base.isWebDistilled,
           isWebLinkStub: !!base.isWebLinkStub,
           outgoingLinks: base.outgoingLinks || null,
+          editions: Array.isArray(base.editions) ? base.editions : null,
+          activeEditionKey: base.activeEditionKey || null,
+          adapterId: base.adapterId || null,
+          mergedSources: Array.isArray(base.mergedSources) ? base.mergedSources : null,
           isArchiveHarvest: !!base.isArchiveHarvest,
           isCompositeCard: !!base.isCompositeCard,
           feedVector: base.feedVector || null,
@@ -4325,8 +4768,19 @@
           if (hits >= need) grp.push(other);
         }
         if (grp.length >= 2) {
-          grp.forEach((c) => consumed.add(c.baseId));
-          storyGroups.push({ key: `story::${sp.id}::${lead.baseId}`, grp });
+          const anchorLead = grp[0];
+          const rankedGrp = grp
+            .map((item, origIdx) => ({ item, origIdx, pref: getSourcePreferenceScore(item) }))
+            .sort((a, b) => (b.pref !== a.pref ? b.pref - a.pref : a.origIdx - b.origIdx))
+            .map((x) => x.item);
+          rankedGrp.forEach((c) => consumed.add(c.baseId));
+          storyGroups.push({
+            key: `story::${sp.id}::${anchorLead.baseId}`,
+            anchorBaseId: anchorLead.baseId,
+            anchorGx: anchorLead.gx,
+            anchorGy: anchorLead.gy,
+            grp: rankedGrp,
+          });
         }
       }
 
@@ -4347,11 +4801,18 @@
         if (projectedCount - (maxFold - 1) < 7) continue;
         const grp = list.slice(0, maxFold);
         grp.forEach((c) => consumed.add(c.baseId));
-        storyGroups.push({ key: `cluster::${sp.id}::${ck}`, grp, extra: Math.max(0, list.length - maxFold) });
+        storyGroups.push({
+          key: `cluster::${sp.id}::${ck}`,
+          anchorBaseId: grp[0].baseId,
+          anchorGx: grp[0].gx,
+          anchorGy: grp[0].gy,
+          grp,
+          extra: Math.max(0, list.length - maxFold),
+        });
         projectedCount -= (grp.length - 1);
       }
 
-      const groupByLead = new Map(storyGroups.map((g) => [g.grp[0].baseId, g]));
+      const groupByLead = new Map(storyGroups.map((g) => [g.anchorBaseId || g.grp[0].baseId, g]));
       for (const ct of surfaceCards) {
         if (consumed.has(ct.baseId)) {
           const g = groupByLead.get(ct.baseId);
@@ -4359,7 +4820,13 @@
             const cap = g.grp.slice(0, 5);
             const extra = (g.extra || 0) + Math.max(0, g.grp.length - 5);
             const built = buildIslandTileFromGroup(cap, g.key, "story", extra);
-            if (built) outCards.push(built);
+            if (built) {
+              if (Number.isFinite(g.anchorGx) && Number.isFinite(g.anchorGy)) {
+                built.gx = g.anchorGx;
+                built.gy = g.anchorGy;
+              }
+              outCards.push(built);
+            }
           }
           continue;
         }
@@ -10136,6 +10603,11 @@
     // Normal Island-Stack flip: swap ONLY this single stack's top sheet in place — ZERO other cards on the desk move or change!
     if (!isDuelFlip && Array.isArray(tile.islandTiles) && tile.islandTiles[nextIdx]) {
       const nextSheet = tile.islandTiles[nextIdx];
+      // Implicit Source Preference Learning (v75): settling or zooming out on a flipped Ground-News Story Stack remembers your preferred newspaper/platform!
+      if (tile.islandKind === "story" && nextSheet) {
+        const nextSrcKey = extractCardSourceKey(nextSheet);
+        if (nextSrcKey) scheduleStoryPrefCommit(islandKey, nextSrcKey);
+      }
       const leadSheet = tile.islandTiles[0] || tile;
       const swappedTile = {
         ...nextSheet,
@@ -14175,9 +14647,15 @@
 
   function closeUnfoldedCard(animate = true) {
     if (!state.unfoldedCard) return;
+    const leavingCard = state.unfoldedCard.card;
+    flushPendingStoryPref();
+    if (leavingCard && Array.isArray(leavingCard.editions) && leavingCard.editions.length >= 2 && leavingCard.activeEditionKey) {
+      recordSourcePreference(leavingCard.activeEditionKey, 0.35);
+    }
     hideSelectionPopover();
     state.modalReplyBlockIdx = null;
     state.modalReplyCustomPassage = null;
+    state.addSourceFormCardId = null;
     state.unfoldedCard = null;
     // v70: Keep active audio playing seamlessly when closing a note — transport bar (■ / ❚❚) owns stop/pause!
     renderGrid(null, { animateLabyrinth: animate });
@@ -14190,9 +14668,15 @@
   }
 
   function closeCardModal() {
+    const leavingCard = state.modal && state.modal.card;
+    flushPendingStoryPref();
+    if (leavingCard && Array.isArray(leavingCard.editions) && leavingCard.editions.length >= 2 && leavingCard.activeEditionKey) {
+      recordSourcePreference(leavingCard.activeEditionKey, 0.35);
+    }
     hideSelectionPopover();
     state.modalReplyBlockIdx = null;
     state.modalReplyCustomPassage = null;
+    state.addSourceFormCardId = null;
     state.modal = null;
     // v70: Never kill active audio when dismissing the reader overlay!
     $("#card-modal-backdrop").classList.add("hidden");
@@ -14597,12 +15081,41 @@
 
     const outLinks = getCardOutgoingLinks(c);
     const baseKey = c.baseId || c.id;
-    const outLinksHtml = outLinks.length
-      ? `<div class="cm-outlinks">
+    const editions = Array.isArray(c.editions) ? c.editions : [];
+    const activeEdKey = c.activeEditionKey || (editions[0] && editions[0].sourceKey) || "";
+    const isAddSrcOpen = state.addSourceFormCardId === baseKey;
+    const editionsBarHtml =
+      editions.length >= 2
+        ? `<div class="cm-editions-bar" role="tablist" aria-label="${T("Plattformen & Ausgaben", "Platforms & Editions")}">
+            <span class="cm-editions-lbl mono">${T("Plattformen", "Platforms")}:</span>
+            ${editions
+              .map((ed) => {
+                const isAct = ed.sourceKey === activeEdKey;
+                const hasAud = Array.isArray(ed.audioBlocks) && ed.audioBlocks.length > 0;
+                const hasVid = Array.isArray(ed.videoBlocks) && ed.videoBlocks.length > 0;
+                const prefScore = getSourcePreferenceScore(ed.sourceKey);
+                const mediaMark = hasAud ? " ♪" : hasVid ? " ▶" : "";
+                return `<button type="button" class="cm-ed-chip ${isAct ? "is-active" : ""}" data-switch-edition="${esc(baseKey)}::${esc(ed.sourceKey)}" role="tab" aria-selected="${isAct ? "true" : "false"}" title="${esc((ed.label || ed.sourceKey) + (prefScore > 0 ? ` · ${T("bevorzugt", "preferred")}` : "") + (ed.url ? ` — ${ed.url}` : ""))}">${esc(ed.label || ed.sourceKey)}${mediaMark}</button>`;
+              })
+              .join("")}
+          </div>`
+        : "";
+    const addSrcFormHtml = isAddSrcOpen
+      ? `<div class="cm-add-source-form">
+          <input type="url" id="cm-add-source-url" class="cm-add-source-inp" placeholder="${T("Bandcamp-, SoundCloud-, YouTube- oder Artikel-Link einfügen (https://…)", "Paste Bandcamp, SoundCloud, YouTube, or article link (https://…)")}" autocomplete="off" />
+          <button type="button" class="btn primary sm" data-submit-add-source="${esc(baseKey)}" ${state.addSourceLoading ? "disabled" : ""}>${state.addSourceLoading ? T("Lädt…", "Loading…") : T("Laden & anhängen", "Fetch & attach")}</button>
+        </div>`
+      : "";
+    const outLinksHtml = `<div class="cm-outlinks">
           <div class="cm-outlinks-head">
-            <span class="mono sm" style="font-weight:700;">Externe Quellen (Self-Healing Links)</span>
-            <span class="mono sm muted">Original bleibt erhalten · Community-Mirrors möglich</span>
+            <span class="mono sm" style="font-weight:700;">${T("Quellen & Plattformen", "Sources & Platforms")}</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              ${editions.length >= 2 ? `<span class="mono sm muted">${editions.length} ${T("Ausgaben", "editions")}</span>` : `<span class="mono sm muted">${T("Original & Mirrors", "Original & Mirrors")}</span>`}
+              <button type="button" class="cm-fmt-btn ${isAddSrcOpen ? "is-active" : ""}" data-toggle-add-source="${esc(baseKey)}">${isAddSrcOpen ? T("Abbrechen", "Cancel") : T("+ Quelle / Link", "+ Source / Link")}</button>
+            </div>
           </div>
+          ${editionsBarHtml}
+          ${addSrcFormHtml}
           ${outLinks
             .map((lnk) => {
               const repairs = getLinkRepairsFor(baseKey, lnk.id);
@@ -14621,16 +15134,16 @@
                         accepted
                           ? `<span class="t-trace-chip is-friend-deg">Repariert von ${esc(accepted.by)} ✓</span>`
                           : isBroken
-                          ? `<span class="t-trace-chip is-broken-chip">Defekt · ${esc(lnk.brokenReason || "404")}</span>`
-                          : `<span class="t-trace-chip">Aktiv</span>`
+                          ? `<span class="t-trace-chip is-broken-chip">${T("Defekt", "Broken")} · ${esc(lnk.brokenReason || "404")}</span>`
+                          : `<span class="t-trace-chip">${T("Aktiv", "Active")}</span>`
                       }
                     </div>
                     <a href="${esc(effectiveUrl)}" target="_blank" rel="noopener noreferrer" class="cm-outlink-url mono sm">↗ ${esc(effectiveUrl)}</a>
                     ${accepted ? `<div class="mono sm muted" style="font-size:10px;text-decoration:line-through;opacity:0.7;">Original: ${esc(lnk.url)}</div>` : ""}
                   </div>
                   <div class="cm-outlink-acts">
-                    ${lnk.archiveFallback ? `<a href="${esc(lnk.archiveFallback)}" target="_blank" rel="noopener noreferrer" class="cm-fmt-btn" title="Im Internet Archive (Wayback Machine) suchen">Wayback ↗</a>` : ""}
-                    <button type="button" class="cm-fmt-btn ${isBroken ? "is-active" : ""}" data-toggle-repair-link="${esc(baseKey)}::${esc(lnk.id)}">${isFormOpen ? "Abbrechen" : isBroken ? "Link reparieren" : "Mirror vorschlagen"}</button>
+                    ${lnk.archiveFallback ? `<a href="${esc(lnk.archiveFallback)}" target="_blank" rel="noopener noreferrer" class="cm-fmt-btn" title="${T("Im Internet Archive (Wayback Machine) suchen", "Search on Internet Archive (Wayback Machine)")}">Wayback ↗</a>` : ""}
+                    <button type="button" class="cm-fmt-btn ${isBroken ? "is-active" : ""}" data-toggle-repair-link="${esc(baseKey)}::${esc(lnk.id)}">${isFormOpen ? T("Abbrechen", "Cancel") : isBroken ? T("Link reparieren", "Repair link") : T("Mirror vorschlagen", "Suggest mirror")}</button>
                   </div>
                 </div>
                 ${
@@ -14666,8 +15179,7 @@
               </div>`;
             })
             .join("")}
-        </div>`
-      : "";
+        </div>`;
 
     const provHtml =
       c.provenance && c.provenance.length
@@ -15364,7 +15876,12 @@
   // Unified Reader Click Handler (runs identically inside In-Board Unfolded Card AND Modal!)
   async function handleReaderClick(e, c, hostKind = "board") {
     if (!c) return false;
-    if (e.target.closest("a[href]")) return false;
+    const extLink = e.target.closest("a[href]");
+    if (extLink) {
+      const sk = extractSourceKeyFromUrl(extLink.getAttribute("href") || "");
+      if (sk) recordSourcePreference(sk, 0.6);
+      return false;
+    }
     const closeSelf = () => (hostKind === "board" ? closeUnfoldedCard(true) : closeCardModal());
     const closeQuiet = () => {
       if (hostKind === "board") closeUnfoldedCard(false);
@@ -15372,6 +15889,69 @@
     };
     const rerenderSelf = () => (hostKind === "board" ? renderGrid() : renderCardModal());
     const hostEl = hostKind === "board" ? $("#grid-tiles .tile.is-unfolded") : $("#card-modal");
+
+    const switchEdBtn = e.target.closest("[data-switch-edition]");
+    if (switchEdBtn) {
+      const [, edKey] = String(switchEdBtn.dataset.switchEdition || "").split("::");
+      if (edKey && switchCardEdition(c, edKey, { learn: true, persist: true })) {
+        renderGrid();
+        if (hostKind === "modal") renderCardModal();
+        const ed = (c.editions || []).find((x) => x.sourceKey === edKey);
+        toast(T(`Quelle gewechselt: ${ed?.label || edKey} (merkt sich dein Canvas)`, `Switched platform: ${ed?.label || edKey} (Canvas remembers)`));
+      }
+      return true;
+    }
+
+    const toggleAddSrcBtn = e.target.closest("[data-toggle-add-source]");
+    if (toggleAddSrcBtn) {
+      const bk = toggleAddSrcBtn.dataset.toggleAddSource;
+      state.addSourceFormCardId = state.addSourceFormCardId === bk ? null : bk;
+      rerenderSelf();
+      if (state.addSourceFormCardId === bk) {
+        requestAnimationFrame(() => {
+          const inp = (hostKind === "board" ? $("#grid-tiles .tile.is-unfolded #cm-add-source-url") : $("#card-modal #cm-add-source-url"));
+          if (inp) inp.focus();
+        });
+      }
+      return true;
+    }
+
+    const submitAddSrcBtn = e.target.closest("[data-submit-add-source]");
+    if (submitAddSrcBtn) {
+      if (state.addSourceLoading) return true;
+      const inp = hostEl ? hostEl.querySelector("#cm-add-source-url") : $("#cm-add-source-url");
+      const rawUrl = (inp && inp.value.trim()) || "";
+      if (!rawUrl) {
+        toast(T("Bitte einen Link einfügen (z. B. Bandcamp, SoundCloud, YouTube, Artikel)", "Please paste a link (e.g. Bandcamp, SoundCloud, YouTube, article)"));
+        return true;
+      }
+      state.addSourceLoading = true;
+      rerenderSelf();
+      try {
+        const res = await attachSourceUrlToCard(c, rawUrl);
+        state.addSourceLoading = false;
+        if (!res.ok) {
+          rerenderSelf();
+          toast(res.error || T("Quelle konnte nicht geladen werden", "Could not load source"));
+          return true;
+        }
+        state.addSourceFormCardId = null;
+        renderGrid();
+        if (hostKind === "modal") renderCardModal();
+        toast(
+          res.hasAudio
+            ? T(`${res.edition.label} geladen & spielbares Audio angehängt`, `${res.edition.label} loaded & playable audio attached`)
+            : res.hasVideo
+            ? T(`${res.edition.label} geladen & Video angehängt`, `${res.edition.label} loaded & video attached`)
+            : T(`${res.edition.label} als Quelle angehängt`, `${res.edition.label} attached as source`)
+        );
+      } catch (err) {
+        state.addSourceLoading = false;
+        rerenderSelf();
+        toast(T(`Quelle fehlgeschlagen: ${err.message || err}`, `Source failed: ${err.message || err}`));
+      }
+      return true;
+    }
 
     const toggleRepBtn = e.target.closest("[data-toggle-repair-link]");
     if (toggleRepBtn) {
@@ -15476,6 +16056,8 @@
             artwork: c.coverImage || "",
             next: findNextAudioTarget(c, 0),
           };
+          const playSrcKey = pane.adapterId || extractSourceKeyFromUrl(pane.sourceUrl || "") || extractCardSourceKey(c);
+          if (playSrcKey) recordSourcePreference(playSrcKey, 0.35);
           ENG.playAudioSlice(
             {
               key,
@@ -17217,6 +17799,13 @@
   });
 
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target && e.target.id === "cm-add-source-url") {
+      e.preventDefault();
+      const form = e.target.closest(".cm-add-source-form");
+      const subBtn = form && form.querySelector("[data-submit-add-source]");
+      if (subBtn) subBtn.click();
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       if (state.quickSearchOpen) closeQuickSearch();
@@ -21694,6 +22283,8 @@
             artwork: card.coverImage || "",
             next: findNextAudioTarget(card, 0),
           };
+          const playSrcKey = leaf.adapterId || extractSourceKeyFromUrl(leaf.sourceUrl || "") || extractCardSourceKey(card);
+          if (playSrcKey) recordSourcePreference(playSrcKey, 0.35);
           ENG.playAudioSlice(
             {
               key,
@@ -24674,6 +25265,7 @@
           await hydrateCustomFontEntry({ cid: c.cardStyle.customFontCid, family: c.cardStyle.customFontFamily });
         }
       }
+      for (const c of DATA.cards) hydrateCardSavedEditions(c);
       renderGrid();
     }
   );

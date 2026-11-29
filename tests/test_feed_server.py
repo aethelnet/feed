@@ -1218,6 +1218,66 @@ class TestFeedServer(unittest.TestCase):
             flac_p.write_bytes(flac_bytes)
             self.assertEqual(_read_local_audio_duration(flac_p, len(flac_bytes)), 123)
 
+    def test_v75_multi_edition_dedupe(self):
+        from feed_server import _card_dedupe_keys, _merge_duplicate_cards, _card_source_key
+
+        discogs_card = {
+            "id": "dg-1",
+            "adapterId": "discogs",
+            "cluster": "Discogs",
+            "title": "Pink Siifu — Oatmeal",
+            "author": "Pink Siifu",
+            "format": "audio",
+            "meta": "Discogs · 2018",
+            "body": "Vinyl pressing",
+            "tags": ["hip-hop"],
+            "blocks": [{"type": "text", "text": "Discogs release"}],
+            "outgoingLinks": [{"id": "l1", "label": "Discogs", "url": "https://www.discogs.com/release/12345"}],
+        }
+        bandcamp_card = {
+            "id": "bc-1",
+            "adapterId": "bandcamp",
+            "cluster": "Bandcamp",
+            "title": "Oatmeal",
+            "author": "Pink Siifu",
+            "format": "audio",
+            "meta": "Bandcamp",
+            "body": "Full stream on Bandcamp",
+            "coverImage": "https://f4.bcbits.com/img/a123_10.jpg",
+            "tags": ["bandcamp", "experimental"],
+            "blocks": [
+                {"type": "audio", "label": "Oatmeal", "audioUrl": "https://t4.bcbits.com/stream/oatmeal.mp3", "adapterId": "bandcamp", "durationSec": 142},
+            ],
+            "outgoingLinks": [{"id": "l2", "label": "Bandcamp", "url": "https://pinksiifu.bandcamp.com/track/oatmeal"}],
+        }
+        audius_card = {
+            "id": "au-1",
+            "adapterId": "audius",
+            "cluster": "Audius",
+            "title": "Pink Siifu - Oatmeal",
+            "author": "Audius",
+            "format": "audio",
+            "meta": "Audius",
+            "tags": ["audius"],
+            "blocks": [
+                {"type": "audio", "label": "Oatmeal", "audioUrl": "https://discovery.audius.co/v1/tracks/99/stream", "adapterId": "audius", "durationSec": 142},
+            ],
+            "outgoingLinks": [{"id": "l3", "label": "Audius", "url": "https://audius.co/pinksiifu/oatmeal"}],
+        }
+        self.assertEqual(_card_source_key(bandcamp_card), "bandcamp")
+        self.assertTrue(set(_card_dedupe_keys(discogs_card)) & set(_card_dedupe_keys(bandcamp_card)))
+        self.assertTrue(set(_card_dedupe_keys(discogs_card)) & set(_card_dedupe_keys(audius_card)))
+
+        merged = _merge_duplicate_cards(dict(discogs_card), bandcamp_card)
+        merged = _merge_duplicate_cards(merged, audius_card)
+        ed_keys = [e["sourceKey"] for e in merged.get("editions", [])]
+        self.assertEqual(ed_keys, ["discogs", "bandcamp", "audius"])
+        self.assertEqual(merged.get("activeEditionKey"), "bandcamp")
+        bc_ed = next(e for e in merged["editions"] if e["sourceKey"] == "bandcamp")
+        self.assertEqual(len(bc_ed["audioBlocks"]), 1)
+        self.assertEqual(bc_ed["coverImage"], "https://f4.bcbits.com/img/a123_10.jpg")
+        self.assertEqual(len(merged.get("outgoingLinks", [])), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

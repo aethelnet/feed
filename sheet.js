@@ -731,12 +731,13 @@
     return false;
   }
 
-  function createBlankSheet(title = "") {
+  function createBlankSheet(title = "", folder = "") {
     return {
       id: uid("sheet"),
       kind: "sheet",
       title,
       subtitle: "",
+      folder: String(folder || "").trim().slice(0, 32),
       author: T("Du", "You"),
       tags: [],
       template: "editorial",
@@ -759,6 +760,7 @@
             ...createBlankSheet(),
             ...d,
             kind: "sheet",
+            folder: String(d.folder || "").trim().slice(0, 32),
             boardMode: d.boardMode === "a4" ? "a4" : "auto",
             tags: Array.isArray(d.tags) ? d.tags : [],
             blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map((b) => normalizeBlock(b, 0)) : [makeBlockByType("text")],
@@ -781,6 +783,9 @@
     activeBlockId: null,
     activeMathBlockId: null,
     taggingCardId: null, // inline quick tag add on DB rail card
+    moveBlkId: null,     // open "→ Blatt" block move/copy popover
+    docsSearch: "",      // left-rail Sheets search filter
+    docsFolderFilter: "all", // "all" | "__none__" | <folder name>
     savedRange: null,
     fmtPromptMode: null,
     q: "",
@@ -1460,8 +1465,99 @@
     const detached = detachBlockById(doc, bid);
     if (!detached) return false;
     if (sheetState.activeMathBlockId === bid) sheetState.activeMathBlockId = null;
+    if (sheetState.moveBlkId === bid) sheetState.moveBlkId = null;
     touchDoc(doc);
     return true;
+  }
+
+  function cloneBlockWithFreshIds(blk) {
+    if (!blk || typeof blk !== "object") return makeBlockByType("text");
+    const copy = JSON.parse(JSON.stringify(blk));
+    const reId = (node) => {
+      if (!node || typeof node !== "object") return;
+      node.id = uid(node.type === "row" ? "row" : node.type === "colstack" ? "stk" : "blk");
+      if (Array.isArray(node.cols)) node.cols.forEach(reId);
+      if (Array.isArray(node.items) && node.type === "colstack") node.items.forEach(reId);
+    };
+    reId(copy);
+    return copy;
+  }
+
+  function transferBlockToSheet(srcDoc, blockId, targetDocId, { copy = false } = {}) {
+    if (!srcDoc || !blockId) return false;
+    const loc = findBlockLoc(srcDoc, blockId);
+    if (!loc || !loc.block) return false;
+
+    let targetDoc = null;
+    let createdNew = false;
+    if (targetDocId === "__new__") {
+      const seedTitle =
+        loc.block.type === "quote" && loc.block.title
+          ? String(loc.block.title).slice(0, 60)
+          : loc.block.type === "heading"
+          ? htmlToPlainText(loc.block.html).slice(0, 60)
+          : "";
+      targetDoc = createBlankSheet(seedTitle, srcDoc.folder || "");
+      sheetState.docs.unshift(targetDoc);
+      createdNew = true;
+    } else {
+      targetDoc = sheetState.docs.find((d) => d.id === targetDocId);
+    }
+    if (!targetDoc || targetDoc.id === srcDoc.id) return false;
+
+    const cloned = cloneBlockWithFreshIds(loc.block);
+    targetDoc.blocks = Array.isArray(targetDoc.blocks) ? targetDoc.blocks : [];
+    if (targetDoc.blocks.length === 1 && isBlockEmpty(targetDoc.blocks[0])) {
+      targetDoc.blocks[0] = cloned;
+    } else {
+      targetDoc.blocks.push(cloned);
+    }
+    healTree(targetDoc);
+    targetDoc.updatedAt = Date.now();
+
+    if (!copy) {
+      detachBlockById(srcDoc, blockId);
+      srcDoc.updatedAt = Date.now();
+    }
+    sheetState.moveBlkId = null;
+    persistSheets();
+    renderSheet();
+    const targetName = (targetDoc.title || "").trim() || (createdNew ? T("Neues Blatt", "New sheet") : T("Unbenanntes Blatt", "Untitled sheet"));
+    sheetState.bridge?.toast?.(
+      copy
+        ? T(`Block nach „${targetName}“ kopiert`, `Block copied to “${targetName}”`)
+        : T(`Block nach „${targetName}“ verschoben`, `Block moved to “${targetName}”`)
+    );
+    return true;
+  }
+
+  function renderMoveToSheetPop(blockId, curDoc) {
+    if (sheetState.moveBlkId !== blockId) return "";
+    const others = sheetState.docs
+      .filter((d) => d.id !== curDoc.id)
+      .slice()
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    const rowsHtml = others.length
+      ? others
+          .slice(0, 14)
+          .map((d) => {
+            const label = (d.title || "").trim() || T("Unbenanntes Blatt", "Untitled sheet");
+            const folderTag = d.folder ? `<span class="sh-move-folder mono">${esc(d.folder)}</span>` : "";
+            return `<div class="sh-move-row">
+              <button type="button" class="sh-move-target" data-sh-send-blk="move::${esc(blockId)}::${esc(d.id)}" title="${T("Block in dieses Blatt verschieben", "Move block to this sheet")}">${folderTag}<span class="sh-move-name">${esc(label)}</span></button>
+              <button type="button" class="sh-move-copy mono" data-sh-send-blk="copy::${esc(blockId)}::${esc(d.id)}" title="${T("Kopie in dieses Blatt senden", "Send a copy to this sheet")}">${T("Kopie", "Copy")}</button>
+            </div>`;
+          })
+          .join("")
+      : `<div class="sh-move-empty">${T("Noch kein anderes Blatt vorhanden.", "No other sheets yet.")}</div>`;
+    return `<div class="sh-move-pop" data-sh-move-pop="${esc(blockId)}" role="menu" aria-label="${T("Block in anderes Blatt senden", "Send block to another sheet")}">
+      <div class="sh-move-head mono">${T("IN BLATT SENDEN", "SEND TO SHEET")}</div>
+      <div class="sh-move-list">${rowsHtml}</div>
+      <div class="sh-move-row is-new">
+        <button type="button" class="sh-move-target" data-sh-send-blk="move::${esc(blockId)}::__new__">${T("+ Neues Blatt (verschieben)", "+ New sheet (move)")}</button>
+        <button type="button" class="sh-move-copy mono" data-sh-send-blk="copy::${esc(blockId)}::__new__">${T("Kopie", "Copy")}</button>
+      </div>
+    </div>`;
   }
 
   function swapPaneWithSibling(doc, bid) {
@@ -2100,8 +2196,8 @@
                 <span class="sh-db-card-badges mono">
                   ${citeNum ? `<span class="is-in-sheet">[${citeNum}]</span>` : ""}
                   <button type="button" class="sh-triage-btn ${isPinned ? "is-on" : ""}" data-sh-toggle-pin="${esc(c.id)}" title="${isPinned ? T("Abpinnen", "Unpin") : T("Anpinnen", "Pin")}">Pin</button>
-                  <button type="button" class="sh-triage-btn ${isSaved ? "is-on" : ""}" data-sh-toggle-save="${esc(c.id)}" title="${isSaved ? T("Aus Gemerkt entfernen", "Remove from Saved") : T("Merken", "Save")}">✓</button>
-                  ${!c.isUserLocal ? `<button type="button" class="sh-triage-btn is-del" data-sh-dismiss-card="${esc(c.id)}" title="${T("Ausblenden & im Raum-Profil dämpfen", "Hide & downweight in space profile")}">×</button>` : ""}
+                  <button type="button" class="sh-triage-btn ${isSaved ? "is-on" : ""}" data-sh-toggle-save="${esc(c.id)}" title="${isSaved ? T("Abhaken — aus Gemerkt entfernen (Raum-Gewichte bleiben unverändert)", "Check off — remove from Saved (space weights untouched)") : T("Merken", "Save")}">✓</button>
+                  ${!isSaved && !c.isUserLocal ? `<button type="button" class="sh-triage-btn is-del" data-sh-dismiss-card="${esc(c.id)}" title="${T("Ausblenden & im Raum-Profil dämpfen", "Hide & downweight in space profile")}">×</button>` : ""}
                 </span>
               </div>
               <div class="sh-db-card-row">
@@ -2145,18 +2241,56 @@
           <span>${cites.length} ${T("im Blatt", "cited")}</span>
         </div>`;
     } else {
-      const docsHtml = sheetState.docs
+      const folderCounts = new Map();
+      let noFolderCount = 0;
+      for (const d of sheetState.docs) {
+        const fn = String(d.folder || "").trim();
+        if (fn) folderCounts.set(fn, (folderCounts.get(fn) || 0) + 1);
+        else noFolderCount++;
+      }
+      const foldersSorted = Array.from(folderCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+      const docsQ = String(sheetState.docsSearch || "").trim().toLowerCase();
+      const folderFilter = sheetState.docsFolderFilter || "all";
+      const filteredDocs = sheetState.docs
         .slice()
         .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-        .map((d) => {
-          const isAct = d.id === doc.id;
-          const wc = countWords(d);
-          const cc = collectCitations(d).length;
-          return `
-          <div class="sh-doc-row ${isAct ? "active" : ""}" data-sh-open-doc="${esc(d.id)}">
+        .filter((d) => {
+          const fn = String(d.folder || "").trim();
+          if (folderFilter === "__none__" && fn) return false;
+          if (folderFilter !== "all" && folderFilter !== "__none__" && fn !== folderFilter) return false;
+          if (docsQ) {
+            const hay = `${d.title || ""} ${d.subtitle || ""} ${fn} ${(d.tags || []).join(" ")}`.toLowerCase();
+            if (!hay.includes(docsQ)) return false;
+          }
+          return true;
+        });
+
+      const folderPillsHtml = foldersSorted.length
+        ? `<div class="sh-doc-folders">
+            <button type="button" class="sh-db-tag ${folderFilter === "all" ? "active" : ""}" data-sh-docs-folder="all">${T("Alle", "All")} <span>${sheetState.docs.length}</span></button>
+            ${foldersSorted
+              .map(
+                ([fn, cnt]) =>
+                  `<button type="button" class="sh-db-tag ${folderFilter === fn ? "active" : ""}" data-sh-docs-folder="${esc(fn)}">${esc(fn)} <span>${cnt}</span></button>`
+              )
+              .join("")}
+            ${noFolderCount ? `<button type="button" class="sh-db-tag ${folderFilter === "__none__" ? "active" : ""}" data-sh-docs-folder="__none__">${T("Ohne Ordner", "Unfiled")} <span>${noFolderCount}</span></button>` : ""}
+          </div>`
+        : "";
+
+      const docsHtml = filteredDocs.length
+        ? filteredDocs
+            .map((d) => {
+              const isAct = d.id === doc.id;
+              const wc = countWords(d);
+              const cc = collectCitations(d).length;
+              const fn = String(d.folder || "").trim();
+              const dTags = (d.tags || []).slice(0, 2);
+              return `
+          <div class="sh-doc-row ${isAct ? "active" : ""}" data-sh-open-doc="${esc(d.id)}" ${!isAct ? `data-sh-doc-drop="${esc(d.id)}"` : ""} title="${!isAct ? T("Öffnen — oder einen Block vom aktiven Blatt hierher ziehen", "Open — or drag a block from the active sheet onto here") : ""}">
             <div class="sh-doc-row-main">
               <div class="sh-doc-row-title">${d.replyTo ? "↳ " : ""}${esc((d.title || "").trim() || (d.replyTo ? `${T("Antwort auf", "Reply to")} ${d.replyTo.author}` : T("Unbenanntes Blatt", "Untitled sheet")))}</div>
-              <div class="sh-doc-row-meta mono">${wc} ${T("Wörter", "words")}${cc ? ` · ${cc} ${T("Quellen", "sources")}` : ""}</div>
+              <div class="sh-doc-row-meta mono">${fn ? `<span class="sh-doc-folder-pill">${esc(fn)}</span> ` : ""}${wc} ${T("Wörter", "words")}${cc ? ` · ${cc} ${T("Quellen", "sources")}` : ""}${dTags.length ? ` · ${dTags.map((t) => `#${esc(t)}`).join(" ")}` : ""}</div>
             </div>
             ${
               sheetState.docs.length > 1
@@ -2164,8 +2298,9 @@
                 : ""
             }
           </div>`;
-        })
-        .join("");
+            })
+            .join("")
+        : `<div class="sh-db-empty">${T("Kein Blatt passt zu dieser Suche.", "No sheets match this filter.")}</div>`;
 
       const outlineHtml = outline.length
         ? outline
@@ -2196,7 +2331,10 @@
             <span class="sh-rail-lbl mono">${T("BLÄTTER", "SHEETS")} (${sheetState.docs.length})</span>
             <button type="button" class="sh-mini-btn is-primary" id="btn-sh-new-doc">${T("+ Neues Blatt", "+ New sheet")}</button>
           </div>
+          <input type="search" id="sh-docs-search" class="sh-db-search sh-docs-search" value="${esc(sheetState.docsSearch || "")}" placeholder="${T("Blätter filtern (Titel, Ordner, #Tag)…", "Filter sheets (title, folder, #tag)…")}" autocomplete="off" />
+          ${folderPillsHtml}
           <div class="sh-doc-list">${docsHtml}</div>
+          ${sheetState.docs.length > 1 ? `<div class="sh-docs-hint mono">${T("Tipp: Block an ⋮⋮ direkt auf ein anderes Blatt ziehen", "Tip: drag any block via ⋮⋮ directly onto another sheet")}</div>` : ""}
         </div>
         <div class="sh-rail-sec">
           <div class="sh-rail-lbl mono">${T("GLIEDERUNG", "OUTLINE")}</div>
@@ -2378,7 +2516,7 @@
     return "";
   }
 
-  function renderPaneMicroBar(blk, parentId, idxInParent, parentType) {
+  function renderPaneMicroBar(blk, parentId, idxInParent, parentType, doc) {
     const curK = blk.type === "heading" ? `h${blk.level || 2}` : blk.type === "list" ? (blk.ordered ? "ol" : "ul") : blk.type;
     const isTextLike = ["text", "heading", "list", "callout", "math", "image"].includes(blk.type);
     const kindBtns = isTextLike
@@ -2393,14 +2531,17 @@
       parentType === "row"
         ? `data-sh-row-rm-col="${esc(parentId)}::${idxInParent}"`
         : `data-sh-del-blk="${esc(blk.id)}"`;
-    return `<div class="sh-col-mini">
-         <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(blk.id)}" title="${T("Kachel ziehen (links/rechts/oben/unten einrasten)", "Drag pane (snap left/right/above/below)")}">⋮⋮</span>
+    const isMoveOpen = sheetState.moveBlkId === blk.id;
+    return `<div class="sh-col-mini ${isMoveOpen ? "is-move-open" : ""}">
+         <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(blk.id)}" title="${T("Kachel ziehen (links/rechts/oben/unten einrasten oder links auf ein anderes Blatt legen)", "Drag pane (snap or drop onto another sheet)")}">⋮⋮</span>
          ${kindBtns}
          <span class="sh-mini-sep"></span>
          ${blk.type !== "divider" ? `<button type="button" class="sh-blk-btn" data-sh-split-v="${esc(blk.id)}" title="${T("Vertikal teilen (links | rechts)", "Split side-by-side (left | right)")}">|</button>` : ""}
          <button type="button" class="sh-blk-btn" data-sh-split-h="${esc(blk.id)}" title="${T("Horizontal teilen (oben / unten)", "Split top / bottom")}">—</button>
          <button type="button" class="sh-blk-btn" data-sh-swap-pane="${esc(blk.id)}" title="${T("Mit Nachbar-Kachel tauschen", "Swap with sibling pane")}">⇄</button>
+         <button type="button" class="sh-blk-btn ${isMoveOpen ? "active" : ""}" data-sh-move-blk-toggle="${esc(blk.id)}" title="${T("Block in anderes Blatt verschieben oder kopieren", "Move or copy block to another sheet")}">→</button>
          <button type="button" class="sh-blk-btn is-del" style="margin-left:auto;" ${rmAttr} title="${T("Kachel schließen", "Close pane")}">×</button>
+         ${doc ? renderMoveToSheetPop(blk.id, doc) : ""}
        </div>`;
   }
 
@@ -2423,7 +2564,7 @@
         const isContainer = item.type === "row" || item.type === "colstack";
         pieces.push(
           `<div class="sh-stack-pane ${isContainer ? "is-container" : ""}" data-sh-block="${esc(item.id)}" data-sh-stack-parent="${esc(node.id)}" data-sh-stack-idx="${si}">
-             ${isContainer ? renderNestedNodeHtml(item, node.id, si, "colstack", doc, cites, eqCounter, isPreview, depth + 1) : `${!isPreview ? renderPaneMicroBar(item, node.id, si, "colstack") : ""}${renderLeafInnerHtml(item, cites, eqCounter, isPreview)}`}
+             ${isContainer ? renderNestedNodeHtml(item, node.id, si, "colstack", doc, cites, eqCounter, isPreview, depth + 1) : `${!isPreview ? renderPaneMicroBar(item, node.id, si, "colstack", doc) : ""}${renderLeafInnerHtml(item, cites, eqCounter, isPreview)}`}
            </div>`
         );
       });
@@ -2431,7 +2572,7 @@
       return `<div class="sh-colstack-grid ${isPreview ? "is-view" : "is-write"}" data-sh-colstack-grid="${esc(node.id)}" data-sh-block="${esc(node.id)}" ${tpl}>${pieces.join("")}</div>`;
     }
     // Leaf block directly inside a column or stack!
-    return `${!isPreview ? renderPaneMicroBar(node, parentId, idxInParent, parentType) : ""}${renderLeafInnerHtml(node, cites, eqCounter, isPreview)}`;
+    return `${!isPreview ? renderPaneMicroBar(node, parentId, idxInParent, parentType, doc) : ""}${renderLeafInnerHtml(node, cites, eqCounter, isPreview)}`;
   }
 
   function renderRowContainerHtml(b, idx, total, doc, cites, eqCounter, isPreview, depth = 0) {
@@ -2476,13 +2617,15 @@
            <div class="sh-blk-btns">
              ${
                depth === 0
-                 ? `<button type="button" class="sh-blk-btn" data-sh-move="-1" data-sh-bid="${esc(b.id)}" ${idx === 0 ? "disabled" : ""} title="${T("Nach oben", "Move up")}">↑</button>
+                 ? `<button type="button" class="sh-blk-btn ${sheetState.moveBlkId === b.id ? "active" : ""}" data-sh-move-blk-toggle="${esc(b.id)}" title="${T("Bereich in anderes Blatt verschieben oder kopieren", "Move or copy split to another sheet")}">${T("→ Blatt", "→ Sheet")}</button>
+                    <button type="button" class="sh-blk-btn" data-sh-move="-1" data-sh-bid="${esc(b.id)}" ${idx === 0 ? "disabled" : ""} title="${T("Nach oben", "Move up")}">↑</button>
                     <button type="button" class="sh-blk-btn" data-sh-move="1" data-sh-bid="${esc(b.id)}" ${idx === total - 1 ? "disabled" : ""} title="${T("Nach unten", "Move down")}">↓</button>
                     <button type="button" class="sh-blk-btn" data-sh-add-after="text" data-sh-bid="${esc(b.id)}" title="${T("Absatz darunter einfügen", "Insert paragraph below")}">+</button>`
                  : ""
              }
              <button type="button" class="sh-blk-btn is-del" data-sh-del-blk="${esc(b.id)}" title="${T("Bereich entfernen", "Delete split")}">×</button>
            </div>
+           ${depth === 0 ? renderMoveToSheetPop(b.id, doc) : ""}
          </div>`
       : "";
 
@@ -2533,22 +2676,25 @@
          </div>`
       : `<div class="sh-blk-styles"><span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Block ziehen", "Drag block")}">⋮⋮</span><span class="sh-blk-kind mono">${b.type === "math" ? "∑" : b.type === "quote" ? "“" : b.type === "image" ? "▣" : "—"}</span></div>`;
 
+    const isMoveOpen = sheetState.moveBlkId === b.id;
     const controlsHtml = !isPreview
-      ? `<div class="sh-blk-ctrl">
+      ? `<div class="sh-blk-ctrl ${isMoveOpen ? "is-move-open" : ""}">
            ${styleBar}
            <div class="sh-blk-btns">
              ${b.type !== "divider" ? `<button type="button" class="sh-blk-btn" data-sh-split-row="${esc(b.id)}" data-sh-split-v="${esc(b.id)}" title="${T("Vertikal teilen (links | rechts)", "Split side-by-side (left | right)")}">|</button>` : ""}
              <button type="button" class="sh-blk-btn" data-sh-split-h="${esc(b.id)}" title="${T("Horizontal teilen (oben / unten)", "Split top / bottom")}">—</button>
+             <button type="button" class="sh-blk-btn ${isMoveOpen ? "active" : ""}" data-sh-move-blk-toggle="${esc(b.id)}" title="${T("Block in anderes Blatt verschieben oder kopieren", "Move or copy block to another sheet")}">${T("→ Blatt", "→ Sheet")}</button>
              <button type="button" class="sh-blk-btn" data-sh-move="-1" data-sh-bid="${esc(b.id)}" ${idx === 0 ? "disabled" : ""} title="${T("Nach oben", "Move up")}">↑</button>
              <button type="button" class="sh-blk-btn" data-sh-move="1" data-sh-bid="${esc(b.id)}" ${idx === total - 1 ? "disabled" : ""} title="${T("Nach unten", "Move down")}">↓</button>
              <button type="button" class="sh-blk-btn" data-sh-add-after="text" data-sh-bid="${esc(b.id)}" title="${T("Absatz darunter einfügen", "Insert paragraph below")}">+</button>
              <button type="button" class="sh-blk-btn is-del" data-sh-del-blk="${esc(b.id)}" title="${T("Block entfernen", "Delete block")}">×</button>
            </div>
+           ${renderMoveToSheetPop(b.id, doc)}
          </div>`
       : "";
 
     return `
-      <div class="sh-blk kind-${esc(b.type)}" data-sh-block="${esc(b.id)}">
+      <div class="sh-blk kind-${esc(b.type)} ${isMoveOpen ? "is-move-open" : ""}" data-sh-block="${esc(b.id)}">
         ${controlsHtml}
         <div class="sh-blk-body">${renderLeafInnerHtml(b, cites, eqCounter, isPreview)}</div>
       </div>`;
@@ -2585,8 +2731,19 @@
          </div>`
       : "";
 
+    const existingFolders = Array.from(
+      new Set(sheetState.docs.map((d) => String(d.folder || "").trim()).filter(Boolean))
+    ).sort();
+    const folderDatalistHtml = `<datalist id="sh-folder-datalist">${existingFolders.map((fn) => `<option value="${esc(fn)}"></option>`).join("")}</datalist>`;
     const tagsHtml = `
       <div class="sh-doc-tags">
+        ${
+          !isPreview
+            ? `<input type="text" id="sh-doc-folder-inp" class="sh-doc-folder-inp mono" list="sh-folder-datalist" value="${esc(doc.folder || "")}" placeholder="${T("Ordner…", "Folder…")}" aria-label="${T("Blatt-Ordner", "Sheet folder")}" title="${T("Optionaler Ordner zur Gliederung deiner Blätter (z. B. Musik, Recherche)", "Optional folder to organize your sheets")}" />${folderDatalistHtml}`
+            : doc.folder
+            ? `<span class="sh-doc-folder-pill mono">${esc(doc.folder)}</span>`
+            : ""
+        }
         ${(doc.tags || [])
           .map(
             (tg) =>
@@ -2871,6 +3028,19 @@
         if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch {} }
         return;
       }
+      if (e.target.id === "sh-docs-search") {
+        sheetState.docsSearch = e.target.value;
+        const pos = e.target.selectionStart;
+        renderSheet();
+        const inp = document.getElementById("sh-docs-search");
+        if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch {} }
+        return;
+      }
+      if (e.target.id === "sh-doc-folder-inp") {
+        doc.folder = String(e.target.value || "").trim().slice(0, 32);
+        touchDoc(doc);
+        return;
+      }
       if (e.target.id === "sh-doc-title") {
         doc.title = e.target.value;
         touchDoc(doc);
@@ -2931,11 +3101,28 @@
         sheetState.spaceId = e.target.value || "all";
         sheetState.tagFilter = "";
         renderSheet();
+      } else if (e.target.id === "sh-doc-folder-inp") {
+        const doc = activeDoc();
+        doc.folder = String(e.target.value || "").trim().slice(0, 32);
+        touchDoc(doc);
+        renderSheet();
       }
     });
 
     host.addEventListener("keydown", (e) => {
       const doc = activeDoc();
+      if (e.target.id === "sh-doc-folder-inp" && e.key === "Enter") {
+        e.preventDefault();
+        doc.folder = String(e.target.value || "").trim().slice(0, 32);
+        touchDoc(doc);
+        renderSheet();
+        return;
+      }
+      if (e.key === "Escape" && sheetState.moveBlkId) {
+        sheetState.moveBlkId = null;
+        renderSheet();
+        return;
+      }
       if (e.target.id === "sh-add-tag-inp" && (e.key === "Enter" || e.key === ",")) {
         e.preventDefault();
         if (addTagToDoc(doc, e.target.value)) {
@@ -3387,6 +3574,32 @@
         return;
       }
 
+      const docsFolderBtn = e.target.closest("[data-sh-docs-folder]");
+      if (docsFolderBtn) {
+        sheetState.docsFolderFilter = docsFolderBtn.dataset.shDocsFolder || "all";
+        renderSheet();
+        return;
+      }
+
+      const movePopToggle = e.target.closest("[data-sh-move-blk-toggle]");
+      if (movePopToggle) {
+        e.stopPropagation();
+        const bid = movePopToggle.dataset.shMoveBlkToggle;
+        sheetState.moveBlkId = sheetState.moveBlkId === bid ? null : bid;
+        renderSheet();
+        return;
+      }
+
+      const sendBlkBtn = e.target.closest("[data-sh-send-blk]");
+      if (sendBlkBtn) {
+        e.stopPropagation();
+        const [mode, bid, targetId] = String(sendBlkBtn.dataset.shSendBlk || "").split("::");
+        if (bid && targetId) {
+          transferBlockToSheet(doc, bid, targetId, { copy: mode === "copy" });
+        }
+        return;
+      }
+
       const delBlkBtn = e.target.closest("[data-sh-del-blk]");
       if (delBlkBtn) {
         const bid = delBlkBtn.dataset.shDelBlk;
@@ -3552,6 +3765,10 @@
         return;
       }
 
+      if (sheetState.moveBlkId && !e.target.closest("[data-sh-move-pop]") && !e.target.closest("[data-sh-move-blk-toggle]")) {
+        sheetState.moveBlkId = null;
+        renderSheet();
+      }
       if (sheetState.activeMathBlockId && !e.target.closest(`[data-sh-block="${CSS.escape(sheetState.activeMathBlockId)}"]`)) {
         sheetState.activeMathBlockId = null;
         renderSheet();
@@ -3676,10 +3893,11 @@
       }
     });
 
-    // Unified 4-Zone Drag-Drop Tiling (Any nested pane + 4 Outer Reißbrett Board Edges!)
+    // Unified 4-Zone Drag-Drop Tiling (Any nested pane + 4 Outer Reißbrett Board Edges + Cross-Sheet Doc Drop!)
     let activeDropEl = null;
     let activeDropZone = null;
     let activeBoardEdgeEl = null;
+    let activeDocDropEl = null;
     function clearDropIndicator() {
       if (activeDropEl) {
         activeDropEl.classList.remove("sh-drop-top", "sh-drop-bottom", "sh-drop-left", "sh-drop-right");
@@ -3689,6 +3907,10 @@
       if (activeBoardEdgeEl) {
         activeBoardEdgeEl.classList.remove("sh-edge-hot");
         activeBoardEdgeEl = null;
+      }
+      if (activeDocDropEl) {
+        activeDocDropEl.classList.remove("sh-doc-drop-hot");
+        activeDocDropEl = null;
       }
     }
 
@@ -3740,6 +3962,17 @@
       if (sheetState.viewMode === "preview") return;
       e.preventDefault();
       if (hasFiles) return;
+
+      // 0. Drop block onto another Sheet row in the left Blätter list!
+      const docDropEl = e.target.closest("[data-sh-doc-drop]");
+      if (docDropEl && (dragPayload?.kind === "block" || types.includes("application/x-feed-sheet-block"))) {
+        if (activeDocDropEl !== docDropEl) {
+          clearDropIndicator();
+          activeDocDropEl = docDropEl;
+          docDropEl.classList.add("sh-doc-drop-hot");
+        }
+        return;
+      }
 
       // 1. Check Outer 4 Reißbrett Expansion Edges first!
       const edgeEl = e.target.closest("[data-sh-board-edge]");
@@ -3842,6 +4075,8 @@
       if (!payload) return;
       e.preventDefault();
 
+      const docDropTargetEl = activeDocDropEl || e.target.closest("[data-sh-doc-drop]");
+      const dropDocId = docDropTargetEl?.dataset?.shDocDrop || null;
       const dropEdgeEl = activeBoardEdgeEl || e.target.closest("[data-sh-board-edge]");
       const dropEdgeDir = dropEdgeEl?.dataset?.shBoardEdge || null;
       const dropTargetEl =
@@ -3855,6 +4090,10 @@
       dragPayload = null;
 
       const doc = activeDoc();
+      if (dropDocId && payload.kind === "block" && payload.blockId) {
+        transferBlockToSheet(doc, payload.blockId, dropDocId, { copy: !!(e.altKey || e.ctrlKey || e.metaKey) });
+        return;
+      }
       if (dropEdgeDir) {
         if (payload.kind === "card") {
           const card = sheetState.bridge?.getContext()?.cards?.find((c) => c.id === payload.cardId);

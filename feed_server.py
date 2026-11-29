@@ -3655,10 +3655,12 @@ def _card_dedupe_keys(card: dict) -> list[str]:
     generic_auth = bool(re.match(r"^(discogs|musicbrainz|bandcamp|audius|nina|internet archive|unbekannt|lokal|webradio|mixcloud|web)$", raw_author, re.I))
     # Split "Artist - Title" if artist is embedded in title
     a_part, t_part = raw_author, raw_title
+    extracted_artist = False
     m_split = re.split(r"\s+[-—–]\s+", raw_title, maxsplit=1)
     if len(m_split) == 2 and (generic_auth or not raw_author or _normalize_dedupe_str(m_split[0]) == _normalize_dedupe_str(raw_author)):
         a_part, t_part = m_split[0], m_split[1]
-    na = _normalize_dedupe_str(a_part) if not generic_auth else ""
+        extracted_artist = True
+    na = _normalize_dedupe_str(a_part) if (extracted_artist or not generic_auth) else ""
     nt = _normalize_dedupe_str(t_part)
     if na and nt and len(nt) >= 3:
         keys.append(f"rel::{na}::{nt}")
@@ -3679,13 +3681,103 @@ def _card_has_playable_media(card: dict) -> bool:
     return False
 
 
+def _card_source_key(card: dict) -> str:
+    """Stable normalized source/platform/outlet key (e.g. 'bandcamp', 'audius', 'tagesschau.de', 'local_media')."""
+    aid = str(card.get("adapterId") or "").strip().lower()
+    if aid:
+        return aid
+    for lnk in (card.get("outgoingLinks") or [])[:2]:
+        if isinstance(lnk, dict) and lnk.get("url"):
+            try:
+                host = (urllib.parse.urlparse(str(lnk["url"])).hostname or "").lower()
+                host = re.sub(r"^(www\.|m\.)", "", host)
+                if host == "bandcamp.com" or host.endswith(".bandcamp.com"):
+                    return "bandcamp"
+                if host.endswith("discogs.com"):
+                    return "discogs"
+                if host.endswith("audius.co"):
+                    return "audius"
+                if host.endswith("soundcloud.com"):
+                    return "soundcloud"
+                if host.endswith("mixcloud.com"):
+                    return "mixcloud"
+                if host in ("youtu.be", "youtube.com") or host.endswith(".youtube.com"):
+                    return "youtube"
+                if host:
+                    return host
+            except Exception:
+                pass
+    cl = re.sub(r"[^a-z0-9äöüß.-]+", "_", str(card.get("cluster") or card.get("author") or "source").strip().lower()).strip("_")
+    return cl or "source"
+
+
+def _make_card_edition(card: dict) -> dict:
+    """Capture a single platform/outlet edition snapshot for multi-source switching & source preference memory."""
+    blks = [b for b in (card.get("blocks") or []) if isinstance(b, dict)]
+    aud_blks = [dict(b) for b in blks if b.get("type") == "audio" and (b.get("audioUrl") or b.get("archiveIdentifier"))][:5]
+    vid_blks = [dict(b) for b in blks if b.get("type") == "video" and (b.get("videoUrl") or b.get("embedUrl"))][:2]
+    first_url = ""
+    for l in (card.get("outgoingLinks") or []):
+        if isinstance(l, dict) and l.get("url"):
+            first_url = str(l["url"])
+            break
+    skey = _card_source_key(card)
+    label = str(card.get("cluster") or card.get("author") or skey).strip()[:48] or skey
+    return {
+        "sourceKey": skey,
+        "label": label,
+        "adapterId": str(card.get("adapterId") or ""),
+        "url": first_url,
+        "title": str(card.get("title") or "")[:140],
+        "author": str(card.get("author") or "")[:64],
+        "meta": str(card.get("meta") or label)[:80],
+        "body": str(card.get("body") or "")[:320],
+        "coverImage": str(card.get("coverImage") or ""),
+        "audioBlocks": aud_blks,
+        "videoBlocks": vid_blks,
+        "isLocalMediaFile": bool(card.get("isLocalMediaFile")),
+    }
+
+
 def _merge_duplicate_cards(primary: dict, incoming: dict) -> dict:
-    """Merge duplicate hits across sources into one enriched card (keeps playable audio/video, cover, tags & links)."""
+    """Merge duplicate hits across sources into one enriched card (keeps playable audio/video, cover, tags, links & full editions[])."""
     p_play = _card_has_playable_media(primary)
     i_play = _card_has_playable_media(incoming)
+
+    # Preserve structured multi-platform editions before mutating primary blocks
+    editions = list(primary.get("editions") or [])
+    if not editions:
+        editions.append(_make_card_edition(primary))
+    in_ed = _make_card_edition(incoming)
+    in_cu = _canonical_dedupe_url(in_ed.get("url") or "")
+    dup_ed_idx = next(
+        (
+            idx
+            for idx, ed in enumerate(editions)
+            if isinstance(ed, dict)
+            and (
+                (in_cu and _canonical_dedupe_url(ed.get("url") or "") == in_cu)
+                or (ed.get("sourceKey") == in_ed.get("sourceKey") and not in_cu)
+            )
+        ),
+        None,
+    )
+    if dup_ed_idx is None:
+        editions.append(in_ed)
+    else:
+        # Enrich existing edition if incoming carries playable media or cover
+        prev_ed = editions[dup_ed_idx]
+        if not prev_ed.get("audioBlocks") and in_ed.get("audioBlocks"):
+            prev_ed["audioBlocks"] = in_ed["audioBlocks"]
+        if not prev_ed.get("videoBlocks") and in_ed.get("videoBlocks"):
+            prev_ed["videoBlocks"] = in_ed["videoBlocks"]
+        if not prev_ed.get("coverImage") and in_ed.get("coverImage"):
+            prev_ed["coverImage"] = in_ed["coverImage"]
+
     # Prefer playable audio/video source as visual/media lead; if primary is metadata-only (Discogs/MB) and incoming plays, promote incoming media!
     p_blocks = list(primary.get("blocks") or [])
     i_blocks = list(incoming.get("blocks") or [])
+    promoted_incoming = False
     if not p_play and i_play:
         play_blks = [b for b in i_blocks if isinstance(b, dict) and b.get("type") in ("audio", "video")]
         if play_blks:
@@ -3697,6 +3789,7 @@ def _merge_duplicate_cards(primary: dict, incoming: dict) -> dict:
                 primary["isLocalMediaFile"] = True
                 primary["visibility"] = "local"
             primary["canLookupAudio"] = False
+            promoted_incoming = True
     # Fill missing cover image
     if not primary.get("coverImage") and incoming.get("coverImage"):
         primary["coverImage"] = incoming["coverImage"]
@@ -3715,7 +3808,10 @@ def _merge_duplicate_cards(primary: dict, incoming: dict) -> dict:
             if cu and cu not in seen_urls:
                 seen_urls.add(cu)
                 links.append(l)
-    primary["outgoingLinks"] = links[:6]
+    primary["outgoingLinks"] = links[:8]
+    primary["editions"] = editions[:8]
+    if promoted_incoming or not primary.get("activeEditionKey"):
+        primary["activeEditionKey"] = in_ed["sourceKey"] if promoted_incoming else editions[0]["sourceKey"]
     # Track merged provenance clearly
     src_a = str(primary.get("cluster") or primary.get("adapterId") or "").strip()
     src_b = str(incoming.get("cluster") or incoming.get("adapterId") or "").strip()
