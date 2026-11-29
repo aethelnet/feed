@@ -731,6 +731,26 @@
     return false;
   }
 
+  function sheetAutoContrastInk(hex) {
+    const m = /^#?([a-f0-9]{6})$/i.exec(String(hex || "").trim());
+    if (!m) return "#1a1a1a";
+    const n = parseInt(m[1], 16);
+    const r = (n >> 16) & 255;
+    const g = (n >> 8) & 255;
+    const b = n & 255;
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return lum < 0.52 ? "#f2f1ec" : "#1a1a1a";
+  }
+
+  function normalizeSheetStyle(st) {
+    const raw = st && typeof st === "object" ? st : {};
+    const font = ["modern", "editorial", "mono"].includes(raw.font) ? raw.font : "modern";
+    const density = ["calm", "normal", "compact"].includes(raw.density) ? raw.density : "normal";
+    const bg = /^#[a-f0-9]{6}$/i.test(String(raw.bg || "").trim()) ? String(raw.bg).trim() : "";
+    const ink = bg ? (/^#[a-f0-9]{6}$/i.test(String(raw.ink || "").trim()) ? String(raw.ink).trim() : sheetAutoContrastInk(bg)) : "";
+    return { font, density, bg, ink };
+  }
+
   function createBlankSheet(title = "", folder = "") {
     return {
       id: uid("sheet"),
@@ -741,6 +761,7 @@
       author: T("Du", "You"),
       tags: [],
       template: "editorial",
+      sheetStyle: { font: "modern", density: "normal", bg: "", ink: "" },
       boardMode: "auto", // "auto" (calm 740px Bogen -> organically widens per column) | "a4" (794px print reflow)
       replyTo: null, // { baseId, cid, author, title, passage }
       createdAt: Date.now(),
@@ -761,6 +782,7 @@
             ...d,
             kind: "sheet",
             folder: String(d.folder || "").trim().slice(0, 32),
+            sheetStyle: normalizeSheetStyle(d.sheetStyle),
             boardMode: d.boardMode === "a4" ? "a4" : "auto",
             tags: Array.isArray(d.tags) ? d.tags : [],
             blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map((b) => normalizeBlock(b, 0)) : [makeBlockByType("text")],
@@ -784,6 +806,7 @@
     activeMathBlockId: null,
     taggingCardId: null, // inline quick tag add on DB rail card
     moveBlkId: null,     // open "→ Blatt" block move/copy popover
+    styleBarOpen: false, // v76: calm editorial Sheet Style bar (Font, Rhythm, Paper Tone)
     docsSearch: "",      // left-rail Sheets search filter
     docsFolderFilter: "all", // "all" | "__none__" | <folder name>
     savedRange: null,
@@ -1209,6 +1232,15 @@
     const titleTxt = (doc.title || T("Ohne Titel", "Untitled")).trim();
     const boardCols = maxHorizontalCols(doc.blocks);
     const mainMaxW = doc.boardMode !== "a4" && boardCols >= 3 ? `${Math.max(960, boardCols * 340)}px` : "760px";
+    const st = normalizeSheetStyle(doc.sheetStyle);
+    const exportFont =
+      st.font === "editorial"
+        ? 'Georgia, "Iowan Old Style", "Times New Roman", serif'
+        : st.font === "mono"
+        ? 'ui-monospace, SFMono-Regular, Menlo, monospace'
+        : 'system-ui, -apple-system, "Segoe UI", sans-serif';
+    const exportBg = st.bg || surface;
+    const exportInk = st.ink || text;
     return `<!doctype html>
 <html lang="${window.FEED_I18N ? window.FEED_I18N.getLang() : "de"}">
 <head>
@@ -1218,9 +1250,9 @@
 <title>${esc(titleTxt)}</title>
 <style>
   @page { size: A4; margin: 22mm 20mm; }
-  :root { --bg:${bg}; --surface:${surface}; --text:${text}; --muted:${muted}; --border:${border}; }
+  :root { --bg:${bg}; --surface:${exportBg}; --text:${exportInk}; --muted:${muted}; --border:${border}; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); font: 400 16px/1.68 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: auto; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 400 ${st.density === "calm" ? "17px/1.78" : st.density === "compact" ? "14.5px/1.54" : "16px/1.68"} ${exportFont}; -webkit-font-smoothing: auto; }
   main { max-width: ${mainMaxW}; margin: 0 auto; padding: 56px 24px 88px; background: var(--surface); }
   header { border-bottom: 1px solid var(--border); padding-bottom: 22px; margin-bottom: 32px; }
   h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.15; letter-spacing: -0.025em; }
@@ -2805,6 +2837,52 @@
         </div>
       </div>`;
 
+    const docStyle = normalizeSheetStyle(doc.sheetStyle);
+    const hasCustomStyle = docStyle.font !== "modern" || docStyle.density !== "normal" || !!docStyle.bg;
+    const shStyleTones = [
+      { bg: "", ink: "", lbl: T("Standard", "Default") },
+      { bg: "#fbf9f5", ink: "#1b1a17", lbl: T("Warm", "Warm") },
+      { bg: "#f2f3f0", ink: "#191c1a", lbl: T("Stein", "Stone") },
+      { bg: "#17171a", ink: "#f2f1ec", lbl: T("Dunkel", "Dark") },
+    ];
+    const styleBarHtml = sheetState.styleBarOpen
+      ? `<div class="sh-style-bar" id="sh-style-bar" role="region" aria-label="${T("Blatt-Stil", "Sheet style")}">
+           <div class="sh-style-grp">
+             <span class="mono sm muted">${T("Schrift", "Font")}</span>
+             <div class="sh-mode-seg">
+               <button type="button" class="sh-tb-btn ${docStyle.font === "modern" ? "active" : ""}" data-sh-st-font="modern">Grotesk</button>
+               <button type="button" class="sh-tb-btn ${docStyle.font === "editorial" ? "active" : ""}" data-sh-st-font="editorial">Serif</button>
+               <button type="button" class="sh-tb-btn ${docStyle.font === "mono" ? "active" : ""}" data-sh-st-font="mono">Mono</button>
+             </div>
+           </div>
+           <div class="sh-style-grp">
+             <span class="mono sm muted">${T("Satz", "Rhythm")}</span>
+             <div class="sh-mode-seg">
+               <button type="button" class="sh-tb-btn ${docStyle.density === "calm" ? "active" : ""}" data-sh-st-dens="calm">${T("Ruhig", "Airy")}</button>
+               <button type="button" class="sh-tb-btn ${docStyle.density === "normal" ? "active" : ""}" data-sh-st-dens="normal">${T("Normal", "Normal")}</button>
+               <button type="button" class="sh-tb-btn ${docStyle.density === "compact" ? "active" : ""}" data-sh-st-dens="compact">${T("Dicht", "Compact")}</button>
+             </div>
+           </div>
+           <div class="sh-style-grp">
+             <span class="mono sm muted">${T("Papier", "Paper")}</span>
+             <div class="sh-style-tones">
+               ${shStyleTones
+                 .map((tt) => `<button type="button" class="sh-tone-swatch ${docStyle.bg.toLowerCase() === tt.bg.toLowerCase() ? "active" : ""}" data-sh-st-bg="${esc(tt.bg)}" data-sh-st-ink="${esc(tt.ink)}" style="background:${tt.bg || "var(--surface)"};" title="${esc(tt.lbl)}"></button>`)
+                 .join("")}
+               <label class="sh-tone-pick mono" title="${T("Eigenen Papier-Ton frei wählen", "Pick custom paper tone")}">
+                 <input type="color" id="sh-style-custom-bg" value="${esc(docStyle.bg || "#fbf9f5")}" aria-label="${T("Eigener Papier-Ton", "Custom paper tone")}" />
+                 <span>${T("Frei", "Pick")}</span>
+               </label>
+             </div>
+           </div>
+           ${hasCustomStyle ? `<button type="button" class="sh-tb-btn" id="btn-sh-style-reset" style="margin-left:auto;">${T("Zurücksetzen", "Reset")}</button>` : ""}
+         </div>`
+      : "";
+    const pageInlineVars = [
+      isBoard ? `--sh-board-minw:${boardMinPx}px;` : "",
+      docStyle.bg ? `background:${docStyle.bg};color:${docStyle.ink};--text:${docStyle.ink};--surface:${docStyle.bg};--muted:color-mix(in srgb,${docStyle.ink} 62%,transparent);--border:color-mix(in srgb,${docStyle.ink} 18%,transparent);--border-strong:color-mix(in srgb,${docStyle.ink} 34%,transparent);` : "",
+    ].filter(Boolean).join("");
+
     host.innerHTML = `
       ${renderLeftRail(doc, cites, queryRes)}
       <section class="sh-main" aria-label="${T("Blatt-Arbeitsfläche", "Sheet writing canvas")}">
@@ -2816,6 +2894,7 @@
               <button type="button" class="sh-tb-btn ${isPreview ? "active" : ""}" data-sh-view="preview" role="tab">${T("Satz", "Preview")}</button>
             </div>
             <button type="button" class="sh-tb-btn ${isA4Flow ? "active" : ""}" id="btn-sh-a4-toggle" data-sh-board-mode="${isA4Flow ? "auto" : "a4"}" title="${isA4Flow ? T("Zurück zur adaptiven Breite (wächst mit Spalten nach links/rechts)", "Back to adaptive width (grows horizontally with columns)") : T("A4-Umbruch: ordnet auch breite Spalten sauber auf 794px Druckbreite um", "A4 reflow: cleanly rearranges even wide columns into 794px print width")}">${isA4Flow ? "A4 ✓" : `A4${hCols >= 3 ? ` · ${hCols}|` : ""}`}</button>
+            <button type="button" class="sh-tb-btn ${sheetState.styleBarOpen || hasCustomStyle ? "active" : ""}" id="btn-sh-style-toggle" title="${T("Schrift, Satz & Papier-Ton dieses Blatts gestalten", "Style font, rhythm & paper tone of this sheet")}">${T("Stil", "Style")}${hasCustomStyle ? " ·" : ""}</button>
             <span class="sh-tb-stats mono">${wc} ${T("Wörter", "words")} · ${cites.length} ${T("Quellen", "sources")}</span>
           </div>
           <div class="sh-tb-right">
@@ -2839,6 +2918,7 @@
             <button type="button" class="sh-tb-btn" id="btn-sh-export-md" title="${T("Als Markdown (.md) kopieren", "Copy as Markdown (.md)")}">MD</button>
           </div>
         </div>
+        ${styleBarHtml}
         ${
           sheetState.relayBarOpen && window.FEED_SOCIAL
             ? (() => {
@@ -2939,7 +3019,7 @@
             : ""
         }
         <div class="sh-scroll ${isBoard ? "is-board-scroll" : ""}">
-          <article class="sh-page ${isPreview ? "is-preview" : ""} ${isBoard ? "is-board" : ""} ${isA4Flow ? "is-a4-flow" : ""}" style="${isBoard ? `--sh-board-minw:${boardMinPx}px;` : ""}">
+          <article class="sh-page sh-font-${esc(docStyle.font)} sh-dens-${esc(docStyle.density)} ${isPreview ? "is-preview" : ""} ${isBoard ? "is-board" : ""} ${isA4Flow ? "is-a4-flow" : ""}" style="${pageInlineVars}">
             ${replyBannerHtml}
             <header class="sh-page-head">
               ${
@@ -3039,6 +3119,23 @@
       if (e.target.id === "sh-doc-folder-inp") {
         doc.folder = String(e.target.value || "").trim().slice(0, 32);
         touchDoc(doc);
+        return;
+      }
+      if (e.target.id === "sh-style-custom-bg") {
+        const hex = String(e.target.value || "").trim();
+        if (/^#[a-f0-9]{6}$/i.test(hex)) {
+          const cur = normalizeSheetStyle(doc.sheetStyle);
+          const ink = sheetAutoContrastInk(hex);
+          doc.sheetStyle = { ...cur, bg: hex, ink };
+          touchDoc(doc);
+          const pageEl = host.querySelector(".sh-page");
+          if (pageEl) {
+            pageEl.style.background = hex;
+            pageEl.style.color = ink;
+            pageEl.style.setProperty("--text", ink);
+            pageEl.style.setProperty("--surface", hex);
+          }
+        }
         return;
       }
       if (e.target.id === "sh-doc-title") {
@@ -3639,8 +3736,48 @@
 
       if (e.target.closest("#btn-sh-to-feed")) { publishSheetToFeed(doc); return; }
 
+      if (e.target.closest("#btn-sh-style-toggle")) {
+        sheetState.styleBarOpen = !sheetState.styleBarOpen;
+        if (sheetState.styleBarOpen) sheetState.relayBarOpen = false;
+        renderSheet();
+        return;
+      }
+      const stFontBtn = e.target.closest("[data-sh-st-font]");
+      if (stFontBtn) {
+        const cur = normalizeSheetStyle(doc.sheetStyle);
+        doc.sheetStyle = { ...cur, font: stFontBtn.dataset.shStFont };
+        touchDoc(doc);
+        renderSheet();
+        return;
+      }
+      const stDensBtn = e.target.closest("[data-sh-st-dens]");
+      if (stDensBtn) {
+        const cur = normalizeSheetStyle(doc.sheetStyle);
+        doc.sheetStyle = { ...cur, density: stDensBtn.dataset.shStDens };
+        touchDoc(doc);
+        renderSheet();
+        return;
+      }
+      const stBgBtn = e.target.closest("[data-sh-st-bg]");
+      if (stBgBtn) {
+        const cur = normalizeSheetStyle(doc.sheetStyle);
+        const bg = stBgBtn.dataset.shStBg || "";
+        const ink = stBgBtn.dataset.shStInk || (bg ? sheetAutoContrastInk(bg) : "");
+        doc.sheetStyle = { ...cur, bg, ink };
+        touchDoc(doc);
+        renderSheet();
+        return;
+      }
+      if (e.target.closest("#btn-sh-style-reset")) {
+        doc.sheetStyle = { font: "modern", density: "normal", bg: "", ink: "" };
+        touchDoc(doc);
+        renderSheet();
+        return;
+      }
+
       if (e.target.closest("#btn-sh-relay-toggle")) {
         sheetState.relayBarOpen = !sheetState.relayBarOpen;
+        if (sheetState.relayBarOpen) sheetState.styleBarOpen = false;
         renderSheet();
         return;
       }

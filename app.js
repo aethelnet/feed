@@ -46,7 +46,7 @@
   if (IS_FRESH_RESET) {
     try {
       for (const k of Object.keys(localStorage)) {
-        if (k.startsWith("feed_spaces_") || k === "feed_rss_subs_v1" || k === "feed_hide_demos_v2" || k === "feed_hide_demos_v1" || k === "feed_pins_v1" || k === "feed_live_bootstrapped_v1" || k === "feed_core_loop_v1" || k === "feed_facedown_stacks_v1" || k === "feed_source_prefs_v1" || k === "feed_card_editions_v1") {
+        if (k.startsWith("feed_spaces_") || k === "feed_rss_subs_v1" || k === "feed_hide_demos_v2" || k === "feed_hide_demos_v1" || k === "feed_pins_v1" || k === "feed_live_bootstrapped_v1" || k === "feed_core_loop_v1" || k === "feed_facedown_stacks_v1" || k === "feed_source_prefs_v1" || k === "feed_card_editions_v1" || k === "feed_card_view_v1") {
           localStorage.removeItem(k);
         }
       }
@@ -466,16 +466,19 @@
   // Continuous 0..100 concentric social distance from YOU (0 = Du, ~18 = Freunde, ~42 = Bekannte, ~66 = Themen, ~90 = Welt)
   function cardSocialDistance(card, sp = activeSpace(), score = 0, interMap = null) {
     if (!card) return 100;
-    if (card.isUserLocal || card.isForgeDoc) return 0; // Always YOUR core (survives down to 0% = Du)
+    if (card.isUserLocal || card.isForgeDoc || card.isLocalMediaFile) return 0; // Always YOUR core (survives down to 0% = Du)
     const meta = cardSocialMeta(card);
     const aff = interMap ? interMap.cardAffinity(card) : 0;
     // Strong interaction pulls familiar/cited/saved nodes right into the Freunde/Bekannte rings (up to -48 pts), never down to 0!
-    const affinityPull = Math.min(48, aff * 8.2);
+    // External live catalogs (Internet Archive, Audius, Bandcamp, NASA, etc.) belong to Themen/Welt unless actually pinned/saved!
+    const affinityPull = card.isLiveAdapter ? Math.min(18, aff * 4.0) : Math.min(48, aff * 8.2);
     // Gentle deterministic spread across each ring so cards fade out piece-by-piece as the slider moves!
     const scoreNudge = clamp(-Number(score || 0) * 3.5, -8, 9);
     const hashJitter = (parseInt(makeCid(card.id || card.title).slice(-3), 16) % 13) - 6; // -6..+6
     let base = 66;
-    if (meta.degree === 1) base = 18 + Math.round(hashJitter * 0.6); // Freunde: ~14..22
+    if (card.isLiveAdapter) {
+      base = 64 + Math.round(hashJitter * 0.9); // Catalogs (Internet Archive, Bandcamp, Audius...): Themen (~58..70) -> collapses away at Freunde (0%)!
+    } else if (meta.degree === 1) base = 18 + Math.round(hashJitter * 0.6); // Freunde: ~14..22
     else if (meta.degree === 2) base = 42 + Math.round(hashJitter * 1.1) + scoreNudge * 0.4; // Bekannte: ~34..50
     else if (meta.degree === 3) {
       const inSpace = (sp.sources || []).includes(card.pool) || card.isRssItem || card.isWebDistilled || card.isWebLinkStub;
@@ -1070,14 +1073,30 @@
     repairFormLinkId: null, // Active inline link-repair form inside unfolded Reader!
     addSourceFormCardId: null, // Active "+ Quelle / Link" distill form in Reader
     addSourceLoading: false,
-    sourcePrefs: (() => {
+    sourcePrefsBySpace: (() => {
       try {
         const raw = JSON.parse(localStorage.getItem("feed_source_prefs_v1") || "{}");
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+        // Support both nested { [spaceId]: { sourceKey: score } } and legacy flat { sourceKey: score }
+        const vals = Object.values(raw);
+        if (vals.length && vals.every((v) => typeof v === "number")) {
+          return { __legacy__: raw };
+        }
+        return raw;
+      } catch {
+        return {};
+      }
+    })(),
+    cardViewBySpace: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_card_view_v1") || "{}");
         return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
       } catch {
         return {};
       }
     })(),
+    flyPulseBaseId: null,
+    flyPulseTimer: null,
     cardEditionsOverrides: (() => {
       try {
         const raw = JSON.parse(localStorage.getItem("feed_card_editions_v1") || "{}");
@@ -1126,6 +1145,7 @@
             : [];
           return {
             activeAdapters: cleaned.length ? cleaned : [...DEFAULT_ACTIVE],
+            adaptersBySpace: raw.adaptersBySpace && typeof raw.adaptersBySpace === "object" ? raw.adaptersBySpace : {},
             keys: raw.keys && typeof raw.keys === "object" ? { discogs: "", freesound: "", youtube: "", ...raw.keys } : { discogs: "", freesound: "", youtube: "" },
             dismissedBySpace: raw.dismissedBySpace && typeof raw.dismissedBySpace === "object" ? raw.dismissedBySpace : {},
             negSignalsBySpace: raw.negSignalsBySpace && typeof raw.negSignalsBySpace === "object" ? raw.negSignalsBySpace : {},
@@ -1134,6 +1154,7 @@
       } catch {}
       return {
         activeAdapters: [...DEFAULT_ACTIVE],
+        adaptersBySpace: {},
         keys: { discogs: "", freesound: "", youtube: "" },
         dismissedBySpace: {},
         negSignalsBySpace: {},
@@ -1908,17 +1929,16 @@
     if (!card || !sp) return false;
     if (pinnedIds && pinnedIds.has(card.id)) return true;
     if (isWeitwinkel) return true;
-    if (card.dugForSpaceId && card.dugForSpaceId === sp.id) return true;
+    // v76 Strict Space Isolation: dug/fetched items belong ONLY to their originating Space!
+    if (card.dugForSpaceId) return card.dugForSpaceId === sp.id;
     const spaceAllowsOpen = (sp.sources || []).includes("offen") || !!sp.liveOnly;
     if (card.isRssItem) {
       const sub = findSubForRssCard(card);
       if (!sub && !state.rssSubs.length) return false;
       const bound = Array.isArray(sub?.spaceIds) ? sub.spaceIds.filter(Boolean) : [];
       if (bound.length > 0) {
-        if (bound.includes(sp.id)) return true;
-        if (sp.isCreatorChannel) return false;
-        const m = precomputedMatch || evaluateCardRecipeMatch(card, tw);
-        return m.posTagSum >= 0.8;
+        // Strict binding: never leak RSS feeds across Spaces via tag overlap!
+        return bound.includes(sp.id);
       }
       if (sp.isCreatorChannel) return false;
       if (spaceAllowsOpen) return true;
@@ -1926,10 +1946,6 @@
       return m.posTagSum >= 0.45;
     }
     if (card.isWebDistilled || card.isWebLinkStub) {
-      if (card.dugForSpaceId && card.dugForSpaceId !== sp.id) {
-        const m = precomputedMatch || evaluateCardRecipeMatch(card, tw);
-        return spaceAllowsOpen || m.posTagSum >= 0.45;
-      }
       if (spaceAllowsOpen) return true;
       const m = precomputedMatch || evaluateCardRecipeMatch(card, tw);
       return m.posTagSum >= 0.45;
@@ -2166,10 +2182,64 @@
     return raw.replace(/[^a-z0-9äöüß.-]+/g, "_").replace(/^_+|_+$/g, "");
   }
 
+  function activeSpaceSourcePrefs(sp = activeSpace()) {
+    const sid = (sp && sp.id) || state.activeSpaceId || "__default__";
+    state.sourcePrefsBySpace ||= {};
+    if (!state.sourcePrefsBySpace[sid]) {
+      state.sourcePrefsBySpace[sid] = state.sourcePrefsBySpace.__legacy__ ? { ...state.sourcePrefsBySpace.__legacy__ } : {};
+      delete state.sourcePrefsBySpace.__legacy__;
+    }
+    return state.sourcePrefsBySpace[sid];
+  }
+
   function persistSourcePrefs() {
     try {
-      localStorage.setItem("feed_source_prefs_v1", JSON.stringify(state.sourcePrefs || {}));
+      localStorage.setItem("feed_source_prefs_v1", JSON.stringify(state.sourcePrefsBySpace || {}));
     } catch {}
+  }
+
+  function persistCardViewBySpace() {
+    try {
+      localStorage.setItem("feed_card_view_v1", JSON.stringify(state.cardViewBySpace || {}));
+    } catch {}
+  }
+
+  function getCardViewOverride(cardOrId, sp = activeSpace()) {
+    const baseId = typeof cardOrId === "string" ? cardOrId : (cardOrId && (cardOrId.baseId || cardOrId.id));
+    if (!baseId || !sp) return "auto";
+    const map = state.cardViewBySpace && state.cardViewBySpace[sp.id];
+    const v = map && map[baseId];
+    return ["image", "audio", "text"].includes(v) ? v : "auto";
+  }
+
+  function setCardViewOverride(baseId, mode, sp = activeSpace()) {
+    if (!baseId || !sp) return;
+    state.cardViewBySpace ||= {};
+    state.cardViewBySpace[sp.id] ||= {};
+    if (!mode || mode === "auto") delete state.cardViewBySpace[sp.id][baseId];
+    else state.cardViewBySpace[sp.id][baseId] = mode;
+    persistCardViewBySpace();
+  }
+
+  function activeSpaceAdapters(sp = activeSpace()) {
+    const sid = sp && sp.id;
+    const bySp = state.coreLoop && state.coreLoop.adaptersBySpace;
+    if (sid && bySp && Array.isArray(bySp[sid]) && bySp[sid].length) {
+      return bySp[sid].filter((id) => id && id !== "deezer");
+    }
+    const base = state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) && state.coreLoop.activeAdapters.length
+      ? state.coreLoop.activeAdapters
+      : ["audius", "bandcamp", "archive_audio"];
+    return base.filter((id) => id && id !== "deezer");
+  }
+
+  function setActiveSpaceAdapters(list, sp = activeSpace()) {
+    const clean = Array.from(new Set((list || []).filter((id) => id && id !== "deezer")));
+    const finalList = clean.length ? clean : ["audius", "bandcamp", "archive_audio"];
+    state.coreLoop.adaptersBySpace ||= {};
+    if (sp && sp.id) state.coreLoop.adaptersBySpace[sp.id] = finalList;
+    state.coreLoop.activeAdapters = finalList;
+    persistCoreLoopState();
   }
 
   function persistCardEditionsOverrides() {
@@ -2178,18 +2248,20 @@
     } catch {}
   }
 
-  function getSourcePreferenceScore(cardOrKey) {
+  function getSourcePreferenceScore(cardOrKey, sp = activeSpace()) {
     const key = extractCardSourceKey(cardOrKey);
     if (!key) return 0;
-    return Number((state.sourcePrefs && state.sourcePrefs[key]) || 0);
+    const map = activeSpaceSourcePrefs(sp);
+    return Number((map && map[key]) || 0);
   }
 
-  function recordSourcePreference(cardOrKey, delta = 1.0) {
+  function recordSourcePreference(cardOrKey, delta = 1.0, sp = activeSpace()) {
     const key = extractCardSourceKey(cardOrKey);
     if (!key || key === "du" || key === "you" || key === "source") return 0;
-    const prev = Number((state.sourcePrefs && state.sourcePrefs[key]) || 0);
+    const map = activeSpaceSourcePrefs(sp);
+    const prev = Number(map[key] || 0);
     const next = Math.min(200, Math.round((prev + Number(delta || 0)) * 100) / 100);
-    state.sourcePrefs[key] = next;
+    map[key] = next;
     persistSourcePrefs();
     return next;
   }
@@ -2686,7 +2758,7 @@
     }
     const adapters = Array.isArray(adaptersOverride) && adaptersOverride.length
       ? adaptersOverride
-      : (state.coreLoop.activeAdapters && state.coreLoop.activeAdapters.length ? state.coreLoop.activeAdapters : ["audius", "bandcamp", "archive_audio"]);
+      : activeSpaceAdapters(sp);
 
     state.adapterDigLoading = true;
     const digBtn = $("#btn-src-omni-go");
@@ -3006,18 +3078,31 @@
       }
     }
 
+    // v76 Canvas-Stability Fix: NEVER freeze unrelated cards across the entire desk when sliding 1 card!
+    // Only keep movingBaseId + previously sticky/pinned/local anchors; mark pushed neighbors as nudged so the desk stays compact!
+    const shiftedIds = new Set(shifted.map((m) => m.baseId));
     const nextPositions = {};
     for (const [id, pos] of posMap.entries()) {
       const prevRec = prevPlace[id];
-      nextPositions[id] = {
-        gx: pos.gx,
-        gy: pos.gy,
-        neighbors: id === movingBaseId ? neighbors.slice(0, 3) : (prevRec && prevRec.neighbors) || null,
-      };
+      const baseCard = DATA.cards.find((c) => c.id === id);
+      const isSticky =
+        id === movingBaseId ||
+        (prevRec && !prevRec.nudged) ||
+        pinnedSet.has(id) ||
+        !!(baseCard && (baseCard.isUserLocal || baseCard.isForgeDoc));
+      if (isSticky) {
+        nextPositions[id] = {
+          gx: pos.gx,
+          gy: pos.gy,
+          neighbors: id === movingBaseId ? neighbors.slice(0, 3) : (prevRec && prevRec.neighbors) || null,
+        };
+      } else if (shiftedIds.has(id)) {
+        nextPositions[id] = { gx: pos.gx, gy: pos.gy, neighbors: null, nudged: true };
+      }
     }
     state.placementsBySpace[sp.id] = nextPositions;
 
-    // Open quiet empty '+' slots for every vacated cell behind the pushed rail!
+    // Keep at most 1 quiet vacated '+' slot right where the user lifted from (only on deliberate 1-step slide, never scattering holes across the canvas!)
     const occupiedKeys = new Set();
     for (const [id, p] of Object.entries(nextPositions)) {
       const cObj = DATA.cards.find((x) => x.id === id);
@@ -3026,13 +3111,10 @@
         for (let dy = 0; dy < sy; dy++) occupiedKeys.add(`${p.gx + dx},${p.gy + dy}`);
       }
     }
-    const prevGaps = (state.openedGapsBySpace[sp.id] || []).filter((g) => !occupiedKeys.has(`${g.gx},${g.gy}`));
-    const startGapStep = opts && opts.peeledFromIsland ? 1 : 0;
-    for (let s = startGapStep; s < clampedSteps; s++) {
-      const vx = originGx + ux * s;
-      const vy = originGy + uy * s;
-      if (!occupiedKeys.has(`${vx},${vy}`) && !prevGaps.some((g) => g.gx === vx && g.gy === vy)) {
-        prevGaps.unshift({ gx: vx, gy: vy });
+    const prevGaps = (state.openedGapsBySpace[sp.id] || []).filter((g) => !occupiedKeys.has(`${g.gx},${g.gy}`)).slice(0, 2);
+    if (!(opts && opts.peeledFromIsland) && clampedSteps === 1) {
+      if (!occupiedKeys.has(`${originGx},${originGy}`) && !prevGaps.some((g) => g.gx === originGx && g.gy === originGy)) {
+        prevGaps.unshift({ gx: originGx, gy: originGy });
       }
     }
     state.openedGapsBySpace[sp.id] = prevGaps.slice(0, 12);
@@ -3371,17 +3453,24 @@
           return false;
         }
         if (curatedSet.has(c.id)) return true;
-        if (c.isLiveAdapter && c.dugForSpaceId === sp.id) return cardMatchesFormatFilter(c, sp);
+        // v76 Strict Space Isolation (1 Space = 1 independent Feed — zero cross-pollination!):
+        if (c.dugForSpaceId && c.dugForSpaceId !== sp.id && !pinnedIds.has(c.id)) return false;
+        if (c.isLiveAdapter && c.dugForSpaceId !== sp.id && !pinnedIds.has(c.id)) return false;
         if (sp.liveOnly && !isWeitwinkel && isBuiltInDemoCard(c) && !pinnedIds.has(c.id)) return false;
         if (isCardFromMutedFeed(c) && !pinnedIds.has(c.id)) return false;
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
         if (!cardMatchesFormatFilter(c, sp)) return false;
         if (!cardMatchesSocialRadius(c, sp, tw, pinnedIds)) return false;
         const sm = cardSocialMeta(c);
+        if (c.isLiveAdapter && c.dugForSpaceId === sp.id) return true;
         if (c.isRssItem || c.isWebDistilled || c.isWebLinkStub) {
           return isLiveWebCardInSpace(c, sp, tw, pinnedIds, isWeitwinkel);
         }
-        if (c.isUserLocal || c.isForgeDoc) return true;
+        if (c.isUserLocal || c.isForgeDoc) {
+          if (pinnedIds.has(c.id)) return true;
+          if (c.originSpaceId) return c.originSpaceId === sp.id;
+          return isWeitwinkel || (sp.sources || []).includes(c.pool);
+        }
         // When pulling toward Freunde/Bekannte (1..62%), bring friends & 2nd-degree acquaintances into the candidate pool so they glide inward!
         if (radPct <= 62 && sm.degree <= 2) return true;
         if (radPct > 87) return true;
@@ -3396,9 +3485,9 @@
           ev.score = round2(ev.score + 3.5);
           ev.reasons = [`Gesammelt in ${sp.name}`, ...(ev.reasons || [])];
         }
-        // Gentle upper-layer neighbor flip when user returns from 2x/4x on a newly chosen sub-layer card!
+        // Gentle upper-layer neighbor flip when user returns from 2x/4x on a newly chosen sub-layer card (strictly scoped to this Space!)
         const res = state.sublayerResonance;
-        if (res && res.until > Date.now()) {
+        if (res && res.until > Date.now() && (!res.spaceId || res.spaceId === sp.id)) {
           if (c.id === res.cardId) {
             ev.score = round2(ev.score + 4.2);
           } else {
@@ -3419,15 +3508,15 @@
 
     // Continuous 0..100% Social Origin Filter ("Freunde (0%) -> Bekannte (33%) -> Themen (67%) -> Welt (100%)"):
     // Maps 0% to friends & deeply interacted nodes (dist <= 26), scaling continuously to 100% open world!
-    // ("Nur Eigene / Stapel" now lives on its true home: zooming OUT to ½× / ¼×!)
+    // v76: Internet Archive & external catalog adapters respect the slider cleanly — pulling to Freunde (0%) collapses them away!
     let poolCards = rawCandidates;
     const distCeiling = Math.round(26 + radPct * 0.74);
     if (!isCollectionOnly && radPct < 100) {
       poolCards = rawCandidates.filter((c) => {
-        if (c._dist === 0) return true; // Your own anchor cards & starter cards always stay anchored
+        if (c._dist === 0) return true; // Your own anchor cards, local files & starter cards always stay anchored
         if (pinnedIds.has(c.id)) return true;
-        if (c._isCuratedInSpace) return true;
-        if (c.isLiveAdapter && c.dugForSpaceId === sp.id) return true;
+        if (c._isCuratedInSpace && !c.isLiveAdapter) return true;
+        if (radPct >= 50 && c.isLiveAdapter && c.dugForSpaceId === sp.id) return true;
         if (radPct >= 50 && (c.isWebDistilled || c.isWebLinkStub)) return true;
         if (radPct >= 50 && c.isRssItem && findSubForRssCard(c)) return true;
         return c._dist <= distCeiling;
@@ -4970,6 +5059,7 @@
       meta: `Antwort-Post · ${ENG.visibilityShort(vis)}`,
       source: `Antwort · ${ENG.visibilityShort(vis)}`,
       color: base.color || sp.color,
+      originSpaceId: sp.id,
       isUserLocal: true,
       isCollage: true,
       visibility: vis,
@@ -5889,6 +5979,18 @@
     const extUrl = getCardPrimaryExternalUrl(t);
     const scoreTxt = Number.isFinite(t.score) ? `${t.score >= 0 ? "+" : ""}${Number(t.score).toFixed(1)}` : "";
     const cidShort = String(t.cid || makeCid(t.baseId || t.title || "")).replace(/^blake3:/i, "").slice(0, 8);
+    const cardView = getCardViewOverride(t, sp);
+    const viewRowHtml = !t.isUserLocal
+      ? `<div class="cb-row is-view-mode">
+           <span class="cb-lbl" title="${T("Darstellung dieser einzelnen Karte auf deinem Tisch", "Display style of this individual card on your desk")}">${T("Ansicht", "View")}</span>
+           <div class="cb-seg" role="group" aria-label="${T("Karten-Ansicht", "Card view")}">
+             <button type="button" class="cb-btn ${cardView === "auto" ? "is-on" : ""}" data-back-card-view="auto" data-back-card-id="${esc(t.baseId)}">${T("Auto", "Auto")}</button>
+             <button type="button" class="cb-btn ${cardView === "image" ? "is-on" : ""}" data-back-card-view="image" data-back-card-id="${esc(t.baseId)}">${T("Bild", "Image")}</button>
+             <button type="button" class="cb-btn ${cardView === "audio" ? "is-on" : ""}" data-back-card-view="audio" data-back-card-id="${esc(t.baseId)}">${T("Audio", "Audio")}</button>
+             <button type="button" class="cb-btn ${cardView === "text" ? "is-on" : ""}" data-back-card-view="text" data-back-card-id="${esc(t.baseId)}">${T("Text", "Text")}</button>
+           </div>
+         </div>`
+      : "";
     const pinAlgo = pinned ? activePinAlgoMode(sp) : "anchor";
     const pinAlgoRowHtml = pinned
       ? `<div class="cb-row is-pin-algo">
@@ -5924,6 +6026,7 @@
               : ""
           }
           ${tagRowsHtml}
+          ${viewRowHtml}
           ${pinAlgoRowHtml}
         </div>
         <div class="cb-actions">
@@ -8653,13 +8756,26 @@
     if (audioBlk) {
       const playKey = `tile::${t.uid}`;
       const playing = ENG.isAudioPlaying(playKey);
-      const peaks = audioBlk.peaks || ENG.syntheticPeaks(t.baseId + audioBlk.label, 30);
-      const sliceLbl = `${ENG.fmtTime(audioBlk.startSec)}–${ENG.fmtTime(audioBlk.endSec)}`;
+      const peaks = audioBlk.peaks || ENG.syntheticPeaks(t.baseId + (audioBlk.label || t.title), 36);
+      const rawDur = Number(audioBlk.durationSec || 0);
+      const startS = Number(audioBlk.startSec || 0);
+      const endS = Number(audioBlk.endSec || rawDur || 0);
+      const isLive = !!audioBlk.isLiveStream;
+      const sliceLbl = isLive
+        ? "LIVE"
+        : rawDur > 0
+        ? (startS > 0 && endS > startS && endS < rawDur ? `${ENG.fmtTime(startS)}–${ENG.fmtTime(endS)}` : ENG.fmtTime(rawDur))
+        : T("Stream", "Stream");
+      const wfDur = rawDur > 0 ? rawDur : 1;
+      const wfEnd = rawDur > 0 ? (endS > startS ? endS : rawDur) : 1;
       return `
-        <div class="t-wave-strip">
-          <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="Audio-Ausschnitt abspielen">${playing ? "Stop" : "Play"}</button>
-          <div class="wf-bars">${ENG.renderWaveformBars(peaks, audioBlk.durationSec, audioBlk.startSec, audioBlk.endSec)}</div>
-          <span class="wf-slice-lbl">${esc(sliceLbl)}</span>
+        <div class="lens-wave-deck is-tile-wave">
+          <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, wfDur, startS, wfEnd)}</div>
+          <div class="lens-wave-foot">
+            <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="${T("Audio abspielen", "Play audio")}">${playing ? "Stop" : "Play"}</button>
+            <span class="mono sm">${esc(sliceLbl)}</span>
+            ${audioBlk.label && audioBlk.label !== t.title ? `<span class="mono sm muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(shortLabel(audioBlk.label, 24))}</span>` : ""}
+          </div>
         </div>
         <p class="t-body short">${esc(t.body)}</p>
       `;
@@ -9490,6 +9606,7 @@
           t.isDistantDrift ? "is-distant-drift" : "",
           t.isRadiusEdge ? "is-radius-edge" : "",
           t.isMuted ? "is-muted" : "",
+          state.flyPulseBaseId === t.baseId ? "is-fly-target" : "",
         ]
           .filter(Boolean)
           .join(" ");
@@ -9515,7 +9632,7 @@
           : "";
         const gripHtml =
           !t.isDeep && !t.isAnchorTile && state.floorZ === 0 && pinned
-            ? `<span class="t-drag-grip is-locked" title="${T("Gepinnt — bleibt beim Schieben fest", "Pinned — stays anchored here")}">${T("FEST", "PIN")}</span>`
+            ? `<span class="t-drag-grip is-locked" data-drag-tile="${esc(t.baseId)}" title="${T("Gepinnt — bleibt für den Algorithmus fest, du kannst die Karte aber selbst verschieben", "Pinned — stays anchored against the algorithm; you can still drag it yourself")}">${T("PIN", "PIN")}</span>`
             : "";
         const stampHtml =
           cs && cs.stamp
@@ -9525,19 +9642,31 @@
         const ring = buildTileRing(t, tw);
         const csVars = cs ? buildTileCustomCssVars(cs) : "";
 
-        // ==================== FORMAT-LENS MODE (LIVE MEDIUM-FOCUSED LENS ON THE EXACT SAME DOCUMENT!) ====================
-        if (activeLens === "audio") {
+        // ==================== FORMAT-LENS MODE (SPACE LENS OR PER-CARD DECORATION VIEW!) ====================
+        const isFlippedNow = state.flippedCardId === t.baseId && !t.isDeep && !t.isAnchorTile;
+        const perCardView = !t.isUserLocal ? getCardViewOverride(t, sp) : "auto";
+        const tileLens = isFlippedNow ? null : (perCardView !== "auto" ? perCardView : activeLens);
+        if (tileLens === "audio") {
           const audioBlk = (Array.isArray(t.blocks) && t.blocks.find((b) => b.type === "audio")) || {
             label: t.title,
-            durationSec: 60,
+            durationSec: 0,
             startSec: 0,
-            endSec: 30,
+            endSec: 0,
             synthPreset: "tape",
           };
           const playKey = `tile::${t.uid}`;
           const playing = ENG.isAudioPlaying(playKey);
           const peaks = audioBlk.peaks || ENG.syntheticPeaks(t.baseId + (audioBlk.label || t.title), 42);
-          const sliceLbl = `${ENG.fmtTime(audioBlk.startSec)}–${ENG.fmtTime(audioBlk.endSec)}`;
+          const rawDur = Number(audioBlk.durationSec || 0);
+          const startS = Number(audioBlk.startSec || 0);
+          const endS = Number(audioBlk.endSec || rawDur || 0);
+          const sliceLbl = audioBlk.isLiveStream
+            ? "LIVE"
+            : rawDur > 0
+            ? (startS > 0 && endS > startS && endS < rawDur ? `${ENG.fmtTime(startS)}–${ENG.fmtTime(endS)}` : ENG.fmtTime(rawDur))
+            : T("Stream", "Stream");
+          const wfDur = rawDur > 0 ? rawDur : 1;
+          const wfEnd = rawDur > 0 ? (endS > startS ? endS : rawDur) : 1;
           return `
           <article class="${cls} lens-audio" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="audio" data-sub-tier="${sub.tier}">
             <div class="t-top">
@@ -9554,7 +9683,7 @@
               </div>
             </div>
             <div class="lens-wave-deck">
-              <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, audioBlk.durationSec || 60, audioBlk.startSec || 0, audioBlk.endSec || 30)}</div>
+              <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, wfDur, startS, wfEnd)}</div>
               <div class="lens-wave-foot">
                 <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-play-tile="${esc(t.uid)}">${playing ? "Stop" : "Play"}</button>
                 <span class="mono sm">${esc(sliceLbl)}</span>
@@ -9571,7 +9700,7 @@
           </article>`;
         }
 
-        if (activeLens === "image") {
+        if (tileLens === "image") {
           const blocks = Array.isArray(t.blocks) ? t.blocks : [];
           const galFrames = Array.isArray(t.galleryPreviewItems) && t.galleryPreviewItems.length >= 2
             ? t.galleryPreviewItems.slice(0, 4)
@@ -9612,7 +9741,7 @@
           </article>`;
         }
 
-        if (activeLens === "reply") {
+        if (tileLens === "reply") {
           const rep = t.replyTo || null;
           const qTxt = rep ? rep.passage : (Array.isArray(t.blocks) && t.blocks.find((b) => b.type === "quote")?.text) || t.title;
           const origLbl = rep ? `${rep.author} · ${shortLabel(rep.title, 34)}` : t.cluster;
@@ -9643,19 +9772,19 @@
           </article>`;
         }
 
-        if (activeLens === "paper" || activeLens === "forum" || activeLens === "text") {
+        if (tileLens === "paper" || tileLens === "forum" || tileLens === "text") {
           const blocks = Array.isArray(t.blocks) ? t.blocks : [];
           const fBlk = blocks.find((b) => b.type === "formula");
           const qBlk = blocks.find((b) => b.type === "quote");
           const cBlk = blocks.find((b) => b.type === "code");
           const lensBody =
-            activeLens === "paper" && fBlk
+            tileLens === "paper" && fBlk
               ? `<div class="lens-formula-hero">${esc(fBlk.tex)}</div>`
-              : activeLens === "forum" && (qBlk || cBlk)
+              : tileLens === "forum" && (qBlk || cBlk)
               ? `<div class="t-forum-strip" style="flex:1;justify-content:center;">${qBlk ? `<div class="t-forum-quote">› ${esc(qBlk.text)}</div>` : ""}${cBlk ? `<pre class="t-code-mini">${esc(cBlk.code.split("\n").slice(0, 2).join("\n"))}</pre>` : ""}</div>`
               : `<div class="lens-read-body">${esc(t.body)}</div>`;
           return `
-          <article class="${cls} lens-reading" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="${esc(activeLens)}" data-sub-tier="${sub.tier}">
+          <article class="${cls} lens-reading" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="${esc(tileLens)}" data-sub-tier="${sub.tier}">
             <div class="t-top">
               <div class="t-who">
                 <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">${esc(t.initials)}</span></span>
@@ -10518,6 +10647,10 @@
     const faceDownBtn = len >= 2
       ? `<button type="button" class="island-peel-btn${isFaceDown ? " is-on" : ""}" data-island-facedown="${keyEsc}" title="${isFaceDown ? T("Stapel wieder aufdecken", "Turn stack face-up") : T("Stapel umdrehen (verdeckt blind ziehen via Daumenkino)", "Flip stack face-down (blind riffle draw)")}" aria-label="${T("Stapel umdrehen", "Flip stack face-down")}">↻</button>`
       : "";
+    const mergeBtn =
+      len >= 2 && (t.islandKind === "manual" || t.islandKind === "story")
+        ? `<button type="button" class="island-peel-btn" data-island-merge="${keyEsc}" title="${T("Als eine Quelle verbinden (Plattformen als Tabs im Reader)", "Merge as same source (platforms as tabs in Reader)")}" aria-label="${T("Quellen verbinden", "Merge sources")}">⊕</button>`
+        : "";
     const peelBtn = `<button type="button" class="island-peel-btn" data-island-peel="${keyEsc}" title="Oberstes Blatt aus diesem Stapel abheben und daneben ablegen" aria-label="Blatt abheben">↗</button>`;
     const navHtml = len >= 2
       ? `
@@ -10532,6 +10665,7 @@
     return `
       <div class="island-top-bar">
         ${dissolveBtn}
+        ${mergeBtn}
         ${faceDownBtn}
         ${peelBtn}
         <button type="button" class="island-pill${t.islandKind === "duel" ? " is-duel" : ""}${isFinished ? " is-finished-pill" : ""}" data-island-step="${keyEsc}" title="Blättern: Klicken, gedrückt halten &amp; schieben (Daumenkino), ‹ › oder Shift+Mausrad${t.islandExtraDepth ? ` · +${t.islandExtraDepth} tiefer beim Reinzoomen` : ""}">
@@ -10540,6 +10674,60 @@
       </div>
       ${navHtml}
       ${scrubEdgeHtml}`;
+  }
+
+  function mergeManualStackIntoSingleCard(islandKey) {
+    if (!islandKey) return false;
+    const sp = activeSpace();
+    const tile = state.currentTiles.find((t) => t.islandKey === islandKey && Number(t.islandLen || 0) >= 2);
+    if (!tile || !Array.isArray(tile.islandCards) || tile.islandCards.length < 2) return false;
+    const topIdx = clamp(Number(tile.islandIdx || 0), 0, tile.islandCards.length - 1);
+    const orderedIds = [
+      tile.islandCards[topIdx].baseId,
+      ...tile.islandCards.filter((_, i) => i !== topIdx).map((c) => c.baseId),
+    ].filter(Boolean);
+    const primary = DATA.cards.find((c) => c.id === orderedIds[0]);
+    if (!primary) return false;
+    const twins = orderedIds.slice(1).map((id) => DATA.cards.find((c) => c.id === id)).filter(Boolean);
+    if (!twins.length) return false;
+
+    pushBoardUndo(T("Quellen verbunden", "Merged sources"));
+    for (const tw of twins) {
+      mergeDuplicateIntoExistingCard(primary, tw);
+      // Quietly hide absorbed twin in this Space without downweighting any topic tags!
+      state.coreLoop.dismissedBySpace[sp.id] ||= [];
+      if (!state.coreLoop.dismissedBySpace[sp.id].includes(tw.id)) {
+        state.coreLoop.dismissedBySpace[sp.id].push(tw.id);
+      }
+    }
+    // Remove manual stack entry since cards are now one multi-edition card
+    if (state.manualStacksBySpace && Array.isArray(state.manualStacksBySpace[sp.id])) {
+      const absorbedSet = new Set(twins.map((x) => x.id));
+      state.manualStacksBySpace[sp.id] = state.manualStacksBySpace[sp.id]
+        .map((ms) => ({ ...ms, ids: (ms.ids || []).filter((id) => !absorbedSet.has(id)) }))
+        .filter((ms) => ms.ids.length >= 2);
+      persistManualStacksLocal();
+    }
+    delete state.islandIndexByKey[islandKey];
+    persistCoreLoopState();
+    saveCardEditionsOverride(primary);
+    syncCardEditionsToRuntime(primary);
+    renderGrid(null, { animateLabyrinth: true });
+    toast(T(`${twins.length + 1} Karten als eine Quelle verbunden — Plattformen im Reader wählbar`, `Merged ${twins.length + 1} cards into one source — switch platforms in Reader`));
+    return true;
+  }
+
+  function triggerFlyPulse(baseId) {
+    if (!baseId) return;
+    if (state.flyPulseTimer) clearTimeout(state.flyPulseTimer);
+    state.flyPulseBaseId = baseId;
+    $$("#grid-tiles .tile.is-fly-target").forEach((el) => el.classList.remove("is-fly-target"));
+    const el = $(`#grid-tiles .tile[data-base-id="${CSS.escape(baseId)}"]`);
+    if (el) el.classList.add("is-fly-target");
+    state.flyPulseTimer = setTimeout(() => {
+      state.flyPulseBaseId = null;
+      $$("#grid-tiles .tile.is-fly-target").forEach((x) => x.classList.remove("is-fly-target"));
+    }, 1800);
   }
 
   function jumpIslandStackTo(islandKey, targetIdx) {
@@ -10582,6 +10770,7 @@
         const newCard = DATA.cards.find((c) => c.id === state.sublayerDuel.newBaseId);
         if (newCard) {
           state.sublayerResonance = {
+            spaceId: activeSpace().id,
             cardId: newCard.id,
             tags: [...(newCard.tags || [])],
             cluster: newCard.cluster || "",
@@ -11156,6 +11345,7 @@
       state.sublayerDuel = { key: duelKey, entryBaseId, newBaseId: broughtFind.baseId };
       state.islandIndexByKey[duelKey] = 0;
       state.sublayerResonance = {
+        spaceId: activeSpace().id,
         cardId: broughtFind.baseId,
         tags: [...(broughtFind.tags || [])],
         cluster: broughtFind.cluster || "",
@@ -11267,6 +11457,7 @@
         state.sublayerDuel = { key: duelKey, entryBaseId: entryId, newBaseId: curCenter.baseId };
         state.islandIndexByKey[duelKey] = 0;
         state.sublayerResonance = {
+          spaceId: activeSpace().id,
           cardId: curCenter.baseId,
           tags: [...(curCenter.tags || [])],
           cluster: curCenter.cluster || "",
@@ -12156,10 +12347,6 @@
 
     const grip = e.target.closest("[data-drag-tile]");
     if (grip && state.floorZ === 0 && !state.placingCard) {
-      if (grip.classList.contains("is-locked")) {
-        toast("Gepinnte Karte bleibt fest (erst lösen zum Schieben)");
-        return;
-      }
       const tileEl = grip.closest(".tile");
       const baseId = grip.dataset.dragTile;
       const tileObj = state.currentTiles.find((t) => t.baseId === baseId);
@@ -12200,12 +12387,12 @@
         const tileEl = e.target.closest("#grid-tiles .tile:not(.is-clearing-tile):not(.is-tooth-gap)");
         if (tileEl && tileEl.dataset.baseId) {
           const tileObj = state.currentTiles.find((t) => t.baseId === tileEl.dataset.baseId);
-          const pinned = tileObj && isTilePinned(tileObj);
+          // v76: User can freely lift & move their own Pinned cards without unpinning — the pin moves along!
           const canLift =
             tileObj &&
             (state.dilationLevel === -2
               ? (tileObj.isStackCard && tileObj.stackDepth === 0) || tileObj.isPeeledSide || tileObj.isFinishedDeck
-              : !pinned);
+              : true);
           if (canLift) {
             const pId = e.pointerId;
             tileEl.classList.add("is-lift-arming");
@@ -12645,6 +12832,19 @@
           <button type="button" class="rd-fmt-ban" data-rd-fmt-exc="${esc(f.id)}" title="${esc(f.label)} gezielt ausblenden">−</button>
         </span>`;
     }).join("");
+
+    // v76: Single calm Pin-Steer toggle in Recipe Drawer (default: anchor = 0% algo influence)
+    const curPinAlgo = activePinAlgoMode(sp);
+    $$("#rd-pin-steer-sec [data-rd-pin-algo]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.rdPinAlgo === curPinAlgo);
+    });
+    const curPins = activePins(sp);
+    const bakeRow = $("#rd-pin-bake-row");
+    if (bakeRow) {
+      bakeRow.style.display = curPins.length ? "flex" : "none";
+      const lbl = $("#rd-pin-count-lbl");
+      if (lbl) lbl.textContent = `${curPins.length} ${curPins.length === 1 ? T("Pin aktiv", "pin active") : T("Pins aktiv", "pins active")}`;
+    }
 
     $("#rd-sources").innerHTML = Object.values(DATA.pools)
       .map(
@@ -13332,6 +13532,12 @@
       }
       return;
     }
+    const islandMergeBtn = e.target.closest("[data-island-merge]");
+    if (islandMergeBtn) {
+      e.stopPropagation();
+      mergeManualStackIntoSingleCard(islandMergeBtn.dataset.islandMerge);
+      return;
+    }
     const islandPeelBtn = e.target.closest("[data-island-peel]");
     if (islandPeelBtn) {
       e.stopPropagation();
@@ -13396,6 +13602,19 @@
     if (backSrcBtn) {
       e.stopPropagation();
       setSpaceCuratorWeight(activeSpace(), backSrcBtn.dataset.backSrc, Number(backSrcBtn.dataset.backVal || 0));
+      return;
+    }
+    const backCardViewBtn = e.target.closest("[data-back-card-view]");
+    if (backCardViewBtn) {
+      e.stopPropagation();
+      const mode = backCardViewBtn.dataset.backCardView;
+      const cid = backCardViewBtn.dataset.backCardId;
+      if (cid && ["auto", "image", "audio", "text"].includes(mode)) {
+        setCardViewOverride(cid, mode);
+        renderGrid();
+        const vLbls = { auto: T("Auto", "Auto"), image: T("Bild", "Image"), audio: "Audio", text: "Text" };
+        toast(`${T("Karten-Ansicht", "Card view")}: ${vLbls[mode] || mode}`);
+      }
       return;
     }
     const backPinAlgoBtn = e.target.closest("[data-back-pin-algo]");
@@ -13991,6 +14210,39 @@
     renderGrid();
   });
   $("#btn-rd-open-sources")?.addEventListener("click", () => setSourcesDrawerOpen(true));
+
+  $("#rd-pin-steer-sec")?.addEventListener("click", (e) => {
+    const algoBtn = e.target.closest("[data-rd-pin-algo]");
+    if (algoBtn) {
+      const sp = activeSpace();
+      const m = algoBtn.dataset.rdPinAlgo;
+      if (["anchor", "soft", "strong"].includes(m)) {
+        state.pinAlgoModeBySpace[sp.id] = m;
+        renderRecipeDrawer();
+        renderGrid(null, { animateLabyrinth: true });
+        const lbls = { anchor: T("Aus (nur Anker)", "Off (anchor only)"), soft: T("Leise", "Soft"), strong: T("Stark", "Strong") };
+        toast(`${T("Pins beeinflussen Feed", "Pin steering")}: ${lbls[m] || m}`);
+      }
+      return;
+    }
+    if (e.target.closest("#btn-rd-bake-pins")) {
+      const sp = activeSpace();
+      const comp = computeRamComposite(sp);
+      if (comp && comp.blendedTags) {
+        const topEntries = Object.entries(comp.blendedTags).filter(([, w]) => w > 0.14).sort((a, b) => b[1] - a[1]).slice(0, 6);
+        if (topEntries.length) {
+          sp.tagGroups = Array.isArray(sp.tagGroups) ? sp.tagGroups : [];
+          let grp = sp.tagGroups.find((g) => g.name === "Aus Pins gelernt");
+          if (!grp) { grp = { name: "Aus Pins gelernt", tags: {} }; sp.tagGroups.unshift(grp); }
+          for (const [tg, w] of topEntries) grp.tags[tg] = round2(Math.min(1.5, Number(grp.tags[tg] || 0) + Math.min(0.6, w * 0.5)));
+          persistSpacesLocal();
+          renderRecipeDrawer();
+          renderGrid(null, { animateLabyrinth: true });
+          toast(`Pin-Tags (${topEntries.map(([k]) => `#${k}`).slice(0, 3).join(" ")}) ins Rezept übernommen`);
+        }
+      }
+    }
+  });
 
   $("#rd-formats").addEventListener("click", (e) => {
     const sp = activeSpace();
@@ -15572,6 +15824,7 @@
       publicCardStyle: d.stripStyleForPublic ? null : d.cardStyle || null,
       forkedFrom: d.forkedFrom || null,
       isCollage: !!d.isCollage,
+      originSpaceId: activeSpace().id,
       isUserLocal: true,
       visibility: vis,
       provenance: d.provenance || null,
@@ -18583,9 +18836,7 @@
         </div>
         <div class="soc-btn-row" style="align-items:center;">
           <button type="button" class="btn primary sm" id="btn-soc-open-my-space" title="${T("Deinen eigenen Nutzer-Tisch / dein Portfolio öffnen & per Grid-Lock anordnen", "Open your own User-Space / Portfolio & arrange with Grid-Lock")}">${T("Mein Portfolio ↗", "My Portfolio ↗")}</button>
-          <button type="button" class="btn ghost sm" id="btn-soc-copy-portfolio" title="${T("Teile deinen #u=-Link als öffentlichen Tisch & Portfolio", "Copy your #u= portfolio link")}">${T("Portfolio-Link", "Portfolio link")}</button>
-          <button type="button" class="btn ghost sm" id="btn-soc-copy-follow">${T("Folge-Link", "Follow link")}</button>
-          ${atomUrl ? `<a class="btn ghost sm" href="${esc(atomUrl)}" target="_blank" rel="noopener noreferrer">Atom ↗</a>` : ""}
+          <button type="button" class="btn ghost sm" id="btn-soc-copy-portfolio" title="${T("Einen Profil- & Portfolio-Link (#u=…) teilen — Besucher sehen deinen Tisch & können dir direkt folgen", "Share one Profile & Portfolio link (#u=…) — visitors see your desk & can follow you directly")}">${T("Profil-Link teilen", "Share profile link")}</button>
           <span class="mono sm muted" style="margin-left:auto;">${id ? esc(S.formatShortId(id.pubId)) : T("Schlüssel beim 1. Post", "Key on 1st post")}</span>
         </div>
       </div>
@@ -18597,7 +18848,7 @@
         </div>
         ${groupsBarHtml}
         <div class="soc-inline-form">
-          <input type="text" id="inp-soc-follow" class="soc-inp mono" placeholder="${T("Folge-Link (#follow=…) oder ID…", "Follow link (#follow=…) or ID…")}" />
+          <input type="text" id="inp-soc-follow" class="soc-inp mono" placeholder="${T("Profil-Link (#u=…) oder ID…", "Profile link (#u=…) or ID…")}" />
           <button type="button" class="btn sm" id="btn-soc-add-follow">${T("Hinzufügen", "Add")}</button>
         </div>
         <div class="soc-peer-list">${peerHtml}</div>
@@ -18648,8 +18899,9 @@
       ${muteHtml}
 
       <details class="soc-sub-blk soc-adv-details" id="soc-privacy-details">
-        <summary class="mono sm muted" style="cursor:pointer;">${T("Standard-Schutz beim Posten & Relay-Adresse", "Default post privacy & relay address")}</summary>
+        <summary class="mono sm muted" style="cursor:pointer;">${T("Erweitert · Standard-Schutz, Relay & RSS/Atom", "Advanced · Default privacy, relay & RSS/Atom")}</summary>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+          ${atomUrl ? `<div class="soc-row-between"><span class="mono sm muted">${T("Externer RSS/Atom-Export", "External RSS/Atom feed")}</span><a class="btn ghost sm" href="${esc(atomUrl)}" target="_blank" rel="noopener noreferrer">Atom XML ↗</a></div>` : ""}
           <div class="soc-vis-grid">
             <span class="mono sm muted">${T("Inhalt", "Content")}</span>
             <div class="soc-seg" role="group">${visSegHtml("data-soc-def-cvis", prefs.defaultContentVis)}</div>
@@ -18763,7 +19015,7 @@
       qInp.placeholder = T(`Begriff, Link oder Feed… (Auto: „${shortLabel(builtQ.query, 24)}“)`, `Keyword, link, or feed… (Auto: "${shortLabel(builtQ.query, 24)}")`);
     }
     syncOmniSourcesButton();
-    const activeSet = new Set(state.coreLoop.activeAdapters || []);
+    const activeSet = new Set(activeSpaceAdapters());
     const modPresetMeta = [
       ["audio", T("Musik", "Music")],
       ["visual", T("Foto", "Photo")],
@@ -18914,7 +19166,7 @@
         return;
       }
       for (const f of discovered) {
-        state.rssSubs.push({ url: f.url, title: f.title, count: 0, lastFetchedAt: 0 });
+        state.rssSubs.push({ url: f.url, title: f.title, count: 0, lastFetchedAt: 0, spaceIds: [activeSpace().id] });
       }
       persistRssSubs();
       renderSourcesDrawer();
@@ -19026,7 +19278,7 @@
         const curSp = activeSpace();
         const defaultScope = Array.isArray(opts.spaceIds)
           ? opts.spaceIds
-          : curSp && !(curSp.sources || []).includes("offen") && !curSp.liveOnly
+          : curSp
             ? [curSp.id]
             : [];
         state.rssSubs.unshift({
@@ -19655,38 +19907,38 @@
     }
     const modPresetBtn = e.target.closest("[data-src-mod-preset]");
     if (modPresetBtn) {
+      const sp = activeSpace();
       const gKey = modPresetBtn.dataset.srcModPreset;
       const gFreeIds = CORE_ADAPTER_DEFS.filter((ad) => ad.group === gKey && !ad.needsKey).map((ad) => ad.id);
       const gAllIds = CORE_ADAPTER_DEFS.filter((ad) => ad.group === gKey).map((ad) => ad.id);
-      const cur = new Set(state.coreLoop.activeAdapters || []);
+      const cur = new Set(activeSpaceAdapters(sp));
       const anyOn = gAllIds.some((id) => cur.has(id));
       if (anyOn) {
         const remaining = [...cur].filter((id) => !gAllIds.includes(id));
         if (remaining.length > 0) {
-          state.coreLoop.activeAdapters = remaining;
+          setActiveSpaceAdapters(remaining, sp);
         } else {
           // If this was the only active group, toggle all free adapters in it on
-          state.coreLoop.activeAdapters = gFreeIds;
+          setActiveSpaceAdapters(gFreeIds, sp);
         }
       } else {
         gFreeIds.forEach((id) => cur.add(id));
-        state.coreLoop.activeAdapters = [...cur];
+        setActiveSpaceAdapters([...cur], sp);
       }
-      persistCoreLoopState();
       renderSourcesDrawer();
       return;
     }
     const adBtn = e.target.closest("[data-src-adapter]");
     if (adBtn) {
+      const sp = activeSpace();
       const id = adBtn.dataset.srcAdapter;
-      const cur = new Set(state.coreLoop.activeAdapters || []);
+      const cur = new Set(activeSpaceAdapters(sp));
       if (cur.has(id)) {
         if (cur.size > 1) cur.delete(id);
       } else {
         cur.add(id);
       }
-      state.coreLoop.activeAdapters = Array.from(cur);
-      persistCoreLoopState();
+      setActiveSpaceAdapters(Array.from(cur), sp);
       renderSourcesDrawer();
       return;
     }
@@ -20964,7 +21216,7 @@
         </article>`;
     }
     return `
-      <article class="tile is-bsp-tile is-user-card${forkInfo ? " is-remix-tile" : ""} typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}${stackCls}${islandCls}${fontCls}" style="${bgVar}${inkVar}${accVar}${stackZ}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
+      <article class="tile is-bsp-tile is-user-card${forkInfo ? " is-remix-tile" : ""} typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}${state.flyPulseBaseId === t.baseId ? " is-fly-target" : ""}${stackCls}${islandCls}${fontCls}" style="${bgVar}${inkVar}${accVar}${stackZ}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
         ${stackIdxBadge}
         ${islandPillHtml}
         ${microBarHtml}
@@ -21113,6 +21365,7 @@
       initials: defaultVis === "anon" ? "AN" : "DU",
       meta: `Kachel · ${ENG.visibilityShort(defaultVis, defaultChan)}`,
       source: "Kachel",
+      originSpaceId: sp.id,
       color: sp.color || "#368470",
       cardStyle: { ...BASE_CLEAN_STYLE, font: "modern", accent: sp.color || "#368470" },
       isUserLocal: true,
@@ -22550,39 +22803,16 @@
     let pinsHtml = "";
     if (pins.length) {
       const rows = pins
-        .slice(0, 4)
-        .map((p) => `<button type="button" class="bp-row is-clickable" data-shelf-fly="${esc(p.baseId || p.id || "")}"><span class="bp-dot" style="background:${esc(p.color || sp.color)}"></span><span class="bp-name">${esc(shortLabel(p.title, 24))}</span><span class="bp-prec mono">×${Number(p.precision || 1).toFixed(1)}</span></button>`)
+        .slice(0, 5)
+        .map((p) => `<button type="button" class="bp-row is-clickable" data-shelf-fly="${esc(p.baseId || p.id || "")}" title="${T("Zur angepinnten Karte springen", "Jump to pinned card")}"><span class="bp-dot" style="background:${esc(p.color || sp.color)}"></span><span class="bp-name">${esc(shortLabel(p.title, 26))}</span><span class="bp-prec mono">Pin</span></button>`)
         .join("");
-      const modeRow = pins.length >= 2
-        ? `<div class="bp-mode-row">
-             <div class="seg-switch" role="group">
-               <button type="button" class="seg-btn ${mode === "blend" ? "active" : ""}" data-shelf-pin-mode="blend">Mischen</button>
-               <button type="button" class="seg-btn ${mode === "intersect" ? "active" : ""}" data-shelf-pin-mode="intersect">Schnitt</button>
-             </div>
-             <button type="button" class="cf-link" data-shelf-act="clear-pins">Lösen</button>
-           </div>`
-        : `<div class="bp-mode-row"><span class="mono sm muted">${pins.length} Pin aktiv</span><button type="button" class="cf-link" data-shelf-act="clear-pins">Lösen</button></div>`;
-      const pinAlgo = activePinAlgoMode(sp);
-      const algoRow = `
-        <div class="shelf-dial-row" style="margin-top:4px;">
-          <span class="mono sm muted">Pin-Algo</span>
-          <div class="seg-switch" role="group" aria-label="Einfluss der Pins auf den Algorithmus">
-            <button type="button" class="seg-btn ${pinAlgo === "anchor" ? "active" : ""}" data-shelf-pin-algo="anchor" title="Nur fester Anker auf dem Tisch — 0 % Algo-Einfluss">Anker</button>
-            <button type="button" class="seg-btn ${pinAlgo === "soft" ? "active" : ""}" data-shelf-pin-algo="soft" title="Leiser Einfluss auf Empfehlungen &amp; Tiefen">Leise</button>
-            <button type="button" class="seg-btn ${pinAlgo === "strong" ? "active" : ""}" data-shelf-pin-algo="strong" title="Zieht ähnliche Karten aktiv nach vorn">Stark</button>
-          </div>
-        </div>`;
-      const topTags = comp ? Object.entries(comp.blendedTags).filter(([, w]) => w > 0.12).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k]) => `#${k}`).join(" ") : "";
       pinsHtml = `
         <div class="shelf-pins-sub">
-          <div class="bp-list">${rows}</div>
-          ${topTags ? `<div class="bp-dna mono">${esc(topTags)}</div>` : ""}
-          ${modeRow}
-          ${algoRow}
-          <div class="bp-btn-row">
-            <button type="button" class="btn sm" style="flex:1;justify-content:center;" data-shelf-act="bake-pins-recipe" title="Gelernte Tag-Gewichte dieser Pins dauerhaft ins Space-Rezept übernehmen">→ Ins Rezept</button>
-            <button type="button" class="btn ghost sm" style="flex:1;justify-content:center;" data-shelf-act="dig-seed">Graben</button>
+          <div class="bp-head">
+            <span class="mono">${T("GEPINNT", "PINNED")} (${pins.length})</span>
+            <button type="button" class="cf-link" data-shelf-act="clear-pins">${T("Alle lösen", "Clear pins")}</button>
           </div>
+          <div class="bp-list">${rows}</div>
         </div>`;
     }
 
@@ -22590,9 +22820,7 @@
       feedExtraHost.innerHTML = `
         ${pinsHtml}
         <div class="shelf-feed-actions">
-          <button type="button" class="btn primary sm" data-shelf-act="recipe" title="${T("Feed-Rezept, #Tag-Gewichte, Aktualität & Formate steuern", "Tune recipe, #tag weights, freshness & formats")}">${T("Rezept", "Recipe")}${activeTagCount ? ` (${activeTagCount})` : ""}</button>
-          <button type="button" class="btn ghost sm" data-shelf-act="sources" title="${T("RSS/Atom-Feeds, Web-Links & Archiv-Quellen verwalten", "Manage RSS/Atom feeds, web links & archive sources")}">${T("Quellen", "Sources")}</button>
-          <span class="mono sm muted shelf-back-hint" title="${T("Taste R auf jeder Karte dreht sie für direkte #Tag- & Quellen-Regler um", "Press R on any card to flip for instant #tag & source dials")}">${T("R = Rückseite", "R = Flip")}</span>
+          <button type="button" class="btn primary sm" style="flex:1;justify-content:center;" data-shelf-act="recipe" title="${T("Feed-Rezept, #Tag-Gewichte, Pin-Einfluss & Formate öffnen", "Open recipe, #tag weights, pin steering & formats")}">${T("Rezept", "Recipe")}${activeTagCount ? ` (${activeTagCount})` : ""}</button>
         </div>`;
     }
 
@@ -22602,7 +22830,7 @@
            <div class="bp-list">${userTiles
              .map((ut) => {
                const spanTxt = `${ut.spanX || 1}×${ut.spanY || 1}`;
-               return `<button type="button" class="bp-row is-clickable" data-shelf-fly="${esc(ut.baseId)}">
+               return `<button type="button" class="bp-row is-clickable" data-shelf-fly="${esc(ut.baseId)}" title="${T("Zur Kachel springen", "Jump to tile")}">
                  <span class="bp-dot" style="background:${esc(ut.color || sp.color)}"></span>
                  <span class="bp-name">${esc(shortLabel(ut.title, 26))}</span>
                  <span class="bp-prec mono">${spanTxt}</span>
@@ -22618,7 +22846,7 @@
       <div class="shelf-section shelf-table-cfg">
         <div class="bp-head">
           <span class="mono">${T("TISCH", "DESK")}</span>
-          ${hasCustomBoard ? `<button type="button" class="cf-link" data-shelf-act="reset-board" title="${T("Manuelle Verschiebungen zurücksetzen", "Reset manual placements")}">${T("Zurücksetzen", "Reset")}</button>` : ""}
+          ${hasCustomBoard ? `<button type="button" class="cf-link" data-shelf-act="reset-board" title="${T("Verschobene Karten wieder kompakt um die Mitte verdichten", "Re-compact moved cards cleanly around center")}">${T("Verdichten", "Compact")}</button>` : ""}
         </div>
         <div class="shelf-dial-row">
           <span class="mono sm muted">Format</span>
@@ -22727,6 +22955,8 @@
         state.target.x = tile.wx;
         state.target.y = tile.wy;
         state.vel.x = state.vel.y = 0;
+        triggerFlyPulse(tile.baseId);
+        toast(shortLabel(tile.title || tile.author || T("Karte zentriert", "Card centered"), 44));
         if (tile.layout && tile.layout.root) enterInPlaceEdit(tile.baseId);
       }
       return;
@@ -23671,6 +23901,7 @@
       source: "Artifact",
       color: sp.color || "#368470",
       cardStyle: { ...normalizeCardStyle(src.cardStyle) },
+      originSpaceId: sp.id,
       isUserLocal: true,
       isForgeDoc: true,
       visibility: impVis,
@@ -23922,6 +24153,7 @@
           card = {
             id,
             cid: makeCid(id + title),
+            originSpaceId: sp.id,
             isUserLocal: true,
             isCollage: provenance.length > 0,
             sheetDocId,

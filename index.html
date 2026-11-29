@@ -516,6 +516,21 @@
         <div class="muted sm" style="margin-top:4px;font-size:10.5px;">Klick = filtern · <strong>−</strong> = ausblenden</div>
       </div>
 
+      <div class="rd-section" id="rd-pin-steer-sec">
+        <div class="rd-row-between" style="margin-bottom:5px;">
+          <span class="rd-lbl">Pins beeinflussen Feed</span>
+          <div class="seg-switch" role="group" aria-label="Einfluss gepinnter Karten auf den Feed">
+            <button type="button" class="seg-btn" data-rd-pin-algo="anchor" title="Pins bleiben reine räumliche Anker — 0 % Einfluss auf Empfehlungen">Aus</button>
+            <button type="button" class="seg-btn" data-rd-pin-algo="soft" title="Gepinnte Karten ziehen sanft ähnliche Themen in diesen Raum">Leise</button>
+            <button type="button" class="seg-btn" data-rd-pin-algo="strong" title="Gepinnte Karten steuern die Reihenfolge aktiv mit">Stark</button>
+          </div>
+        </div>
+        <div class="rd-row-between" id="rd-pin-bake-row" style="display:none;margin-top:4px;">
+          <span class="mono sm muted" id="rd-pin-count-lbl"></span>
+          <button type="button" class="cf-link" id="btn-rd-bake-pins" title="Tag-Gewichte aktiver Pins dauerhaft ins Rezept übernehmen">→ Pin-Tags übernehmen</button>
+        </div>
+      </div>
+
       <div class="rd-section">
         <div class="rd-row-between" style="margin-bottom:5px;">
           <span class="rd-lbl">Themen (#Tags)</span>

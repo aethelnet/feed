@@ -1057,6 +1057,13 @@
         if (obj && obj.pubId) return { pubId: obj.pubId, name: obj.name || "", pubKey: obj.pubKey || "" };
       } catch {}
     }
+    const mu = s.match(/#u=([A-Za-z0-9_-]+)/);
+    if (mu) {
+      const uid = mu[1].trim().toLowerCase();
+      if (/^[a-f0-9]{8,16}$/.test(uid)) {
+        return { pubId: uid.slice(0, 12), name: `Feed-${uid.slice(0, 4)}`, pubKey: "" };
+      }
+    }
     const cleanHex = s.replace(/[·:\s-]/g, "").toLowerCase();
     if (/^[a-f0-9]{8,16}$/.test(cleanHex)) {
       return { pubId: cleanHex.slice(0, 12), name: `Feed-${cleanHex.slice(0, 4)}`, pubKey: "" };

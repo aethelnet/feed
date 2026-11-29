@@ -2073,6 +2073,8 @@
   // Unified slice playback helper used by Sheet clips, Reader sheets & BSP audio panes!
   function playAudioSlice(opts = {}, onStateChange = null) {
     const key = String(opts.key || `slice::${Date.now()}`);
+    const hasRealSource = !!(opts.audioUrl || opts.sourceUrl || opts.blobCid || opts.archiveIdentifier);
+    const fallbackDur = hasRealSource ? 0 : 30;
     return togglePlayAudio(
       key,
       {
@@ -2082,9 +2084,10 @@
         archiveIdentifier: opts.archiveIdentifier || null,
         adapterId: opts.adapterId || null,
         trackId: opts.trackId || null,
+        isLiveStream: !!opts.isLiveStream,
         startSec: Number(opts.startSec || 0),
-        endSec: Number(opts.endSec || opts.durationSec || 30),
-        durationSec: Number(opts.durationSec || opts.endSec || 30),
+        endSec: Number(opts.endSec || opts.durationSec || fallbackDur),
+        durationSec: Number(opts.durationSec || opts.endSec || fallbackDur),
         resumeSec: opts.resumeSec,
         synthPreset: opts.synthPreset || "tape",
         previewMs: opts.previewMs,

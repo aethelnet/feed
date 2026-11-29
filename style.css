@@ -14321,3 +14321,103 @@ body.dark .cp-guard-banner {
 .cm-add-source-inp:focus {
   border-color: var(--text);
 }
+
+/* ==================== v76: FLY-TO FOCUS PULSE, UNIFIED AUDIO WAVEFORM & SHEET EDITORIAL STYLES ==================== */
+@keyframes feedFlyPulse {
+  0% { box-shadow: 0 0 0 2px var(--text), 0 10px 28px rgba(0, 0, 0, 0.14); }
+  70% { box-shadow: 0 0 0 2px var(--text), 0 6px 18px rgba(0, 0, 0, 0.08); }
+  100% { box-shadow: 0 0 0 1px var(--border-strong); }
+}
+#grid-tiles .tile.is-fly-target {
+  z-index: 42;
+  outline: 2px solid var(--text);
+  outline-offset: 3px;
+  animation: feedFlyPulse 1.8s ease-out forwards;
+}
+.lens-wave-deck.is-tile-wave {
+  padding: 7px 8px;
+  margin: 2px 0 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  gap: 6px;
+}
+.lens-wave-deck.is-tile-wave .lens-wave-bars {
+  height: 36px;
+}
+.sh-style-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.sh-style-grp {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.sh-style-tones {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.sh-tone-swatch {
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--border-strong);
+  padding: 0;
+  cursor: pointer;
+  border-radius: 0;
+}
+.sh-tone-swatch.active {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+.sh-tone-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.sh-tone-pick input[type="color"] {
+  width: 14px;
+  height: 14px;
+  border: none;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+}
+.sh-page.sh-font-editorial,
+.sh-page.sh-font-editorial .sh-rich-ed,
+.sh-page.sh-font-editorial .sh-rich-view,
+.sh-page.sh-font-editorial .sh-doc-title-inp,
+.sh-page.sh-font-editorial .sh-doc-title-view {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+}
+.sh-page.sh-font-mono,
+.sh-page.sh-font-mono .sh-rich-ed,
+.sh-page.sh-font-mono .sh-rich-view,
+.sh-page.sh-font-mono .sh-doc-title-inp,
+.sh-page.sh-font-mono .sh-doc-title-view {
+  font-family: var(--mono);
+}
+.sh-page.sh-dens-calm {
+  line-height: 1.78;
+}
+.sh-page.sh-dens-calm .sh-blocks {
+  gap: 18px;
+}
+.sh-page.sh-dens-compact {
+  line-height: 1.48;
+  font-size: 14px;
+}
+.sh-page.sh-dens-compact .sh-blocks {
+  gap: 8px;
+}
