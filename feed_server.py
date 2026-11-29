@@ -20,6 +20,7 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import socket
 import sqlite3
 import struct
@@ -3210,8 +3211,27 @@ def _adapter_openverse(query: str, limit: int, keys: dict, *, allow_local_test: 
     return cards
 
 
+def _srt_to_vtt(raw_text: str) -> str:
+    """Normalize .srt or .vtt subtitles into safe, clean WebVTT (strips scripts/unsafe HTML)."""
+    text = str(raw_text or "").replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").strip()
+    if not text:
+        return "WEBVTT\n\n"
+    # Strip any HTML/script tags except basic <i>/<b>/<u>
+    text = re.sub(r"<script[^>]*>.*?</script>", "", text, flags=re.I | re.S)
+    text = re.sub(r"<(?!/?(?:i|b|u)\b)[^>]+>", "", text, flags=re.I)
+    if text.upper().startswith("WEBVTT"):
+        return text + "\n"
+    # Convert SRT timestamp commas (00:01:02,500 --> 00:01:04,200) to WebVTT dots
+    converted = re.sub(
+        r"(\d{2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}),(\d{3})",
+        r"\1.\2 --> \3.\4",
+        text,
+    )
+    return "WEBVTT\n\n" + converted + "\n"
+
+
 def _adapter_archive_video(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
-    """Key-free Internet Archive Movies/Prelinger/Film archive -> true native <video> MP4 cards!"""
+    """Key-free Internet Archive Movies/Prelinger/Film archive -> true native <video> MP4 cards (with auto CC subtitles)!"""
     q = urllib.parse.quote(f"mediatype:movies AND ({query})")
     url = (
         f"https://archive.org/advancedsearch.php?q={q}"
@@ -3232,6 +3252,7 @@ def _adapter_archive_video(query: str, limit: int, keys: dict, *, allow_local_te
             continue
         mp4_name = ""
         dur_sec = 0
+        sub_tracks: list[dict] = []
         try:
             f_raw, f_type, _ = fetch_url_bytes(f"https://archive.org/metadata/{urllib.parse.quote(ident)}/files", allow_local_test=allow_local_test)
             f_data = json.loads(decode_bytes(f_raw, f_type))
@@ -3245,6 +3266,19 @@ def _adapter_archive_video(query: str, limit: int, keys: dict, *, allow_local_te
                     dur_sec = int(float(mp4_cands[0].get("length") or 0))
                 except Exception:
                     dur_sec = 0
+            for sf in (files or []):
+                if not isinstance(sf, dict) or len(sub_tracks) >= 4:
+                    continue
+                sname = str(sf.get("name") or "")
+                if re.search(r"\.(vtt|srt)$", sname, re.I):
+                    raw_sub_url = f"https://archive.org/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(sname)}"
+                    lang_m = re.search(r"[._-](de|en|fr|es|ja|ko)\.(vtt|srt)$", sname, re.I)
+                    lang_code = lang_m.group(1).lower() if lang_m else "en"
+                    sub_tracks.append({
+                        "lang": lang_code,
+                        "label": f"{lang_code.upper()} · {Path(sname).stem[:24]}",
+                        "url": f"/api/video/subtitles?url={urllib.parse.quote(raw_sub_url, safe='')}",
+                    })
         except Exception:
             pass
         if not mp4_name:
@@ -3292,6 +3326,7 @@ def _adapter_archive_video(query: str, limit: int, keys: dict, *, allow_local_te
                     "durationSec": dur_sec,
                     "aspectRatio": 1.3333 if (era and era < 1995) else 1.7778,
                     "label": title[:64],
+                    "subtitles": sub_tracks,
                 },
                 {"type": "text", "text": desc},
             ],
@@ -5172,6 +5207,160 @@ def get_default_social_store() -> SocialStore:
     return _DEFAULT_SOCIAL_STORE
 
 
+class CoWatchStore:
+    """Lightweight thread-safe Live Co-Watch & Shared Browsing rooms (zero external broker, auto-expiring)."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._rooms: dict[str, dict] = {}
+
+    def _prune(self, now: float):
+        stale_rooms = [rid for rid, r in self._rooms.items() if now - float(r.get("updatedAt") or 0) > 14400]
+        for rid in stale_rooms:
+            self._rooms.pop(rid, None)
+        while len(self._rooms) > 64:
+            oldest = min(self._rooms.items(), key=lambda kv: float(kv[1].get("updatedAt") or 0))[0]
+            self._rooms.pop(oldest, None)
+
+    def _snapshot(self, room: dict, now: float) -> dict:
+        peers_map = room.get("peers") or {}
+        active_peers = [name for name, ts in peers_map.items() if now - float(ts) <= 30.0]
+        pos = float(room.get("positionSec") or 0.0)
+        if room.get("playing"):
+            pos = max(0.0, pos + max(0.0, now - float(room.get("playbackAt") or now)))
+        return {
+            "roomId": room["roomId"],
+            "host": room.get("host") or "Gast",
+            "mode": room.get("mode") or "video",
+            "cardId": room.get("cardId") or "",
+            "cardTitle": room.get("cardTitle") or "",
+            "mediaUrl": room.get("mediaUrl") or "",
+            "embedUrl": room.get("embedUrl") or "",
+            "posterUrl": room.get("posterUrl") or "",
+            "provider": room.get("provider") or "",
+            "playing": bool(room.get("playing")),
+            "positionSec": round(pos, 2),
+            "audioOnly": bool(room.get("audioOnly")),
+            "peers": active_peers[:24],
+            "peerCount": max(1, len(active_peers)),
+            "notes": list(room.get("notes") or [])[-30:],
+            "updatedAt": room.get("updatedAt") or now,
+        }
+
+    def create_room(self, body: dict) -> dict:
+        now = time.time()
+        with self._lock:
+            self._prune(now)
+            rid = "cw-" + secrets.token_hex(3)
+            host = clean_ws(str(body.get("peer") or body.get("host") or "Du"))[:32] or "Du"
+            # Guard: never allow loopback local-media stream URLs in shared Co-Watch rooms!
+            m_url = str(body.get("mediaUrl") or "").strip()
+            if "/api/local-media/" in m_url:
+                m_url = ""
+            room = {
+                "roomId": rid,
+                "host": host,
+                "mode": "browse" if body.get("mode") == "browse" else "video",
+                "cardId": str(body.get("cardId") or "")[:64],
+                "cardTitle": clean_ws(str(body.get("cardTitle") or ""))[:140],
+                "mediaUrl": m_url[:500],
+                "embedUrl": str(body.get("embedUrl") or "").strip()[:500],
+                "posterUrl": str(body.get("posterUrl") or "").strip()[:500],
+                "provider": clean_ws(str(body.get("provider") or ""))[:32],
+                "playing": bool(body.get("playing")),
+                "positionSec": max(0.0, float(body.get("positionSec") or 0.0)),
+                "playbackAt": now,
+                "audioOnly": bool(body.get("audioOnly")),
+                "peers": {host: now},
+                "notes": [],
+                "updatedAt": now,
+            }
+            self._rooms[rid] = room
+            return self._snapshot(room, now)
+
+    def get_room(self, room_id: str, peer: str = "") -> dict | None:
+        now = time.time()
+        rid = str(room_id or "").strip()
+        with self._lock:
+            self._prune(now)
+            room = self._rooms.get(rid)
+            if not room:
+                return None
+            pname = clean_ws(str(peer or ""))[:32]
+            if pname:
+                room["peers"][pname] = now
+            return self._snapshot(room, now)
+
+    def sync_room(self, room_id: str, body: dict) -> dict | None:
+        now = time.time()
+        rid = str(room_id or "").strip()
+        with self._lock:
+            self._prune(now)
+            room = self._rooms.get(rid)
+            if not room:
+                return None
+            pname = clean_ws(str(body.get("peer") or ""))[:32]
+            if pname:
+                room["peers"][pname] = now
+            if "playing" in body:
+                room["playing"] = bool(body.get("playing"))
+                room["playbackAt"] = now
+            if "positionSec" in body:
+                try:
+                    room["positionSec"] = max(0.0, float(body.get("positionSec") or 0.0))
+                    room["playbackAt"] = now
+                except Exception:
+                    pass
+            if "audioOnly" in body:
+                room["audioOnly"] = bool(body.get("audioOnly"))
+            for field, limit_len in (("cardId", 64), ("cardTitle", 140), ("embedUrl", 500), ("posterUrl", 500), ("provider", 32)):
+                if field in body and body.get(field) is not None:
+                    room[field] = clean_ws(str(body.get(field) or ""))[:limit_len]
+            if "mediaUrl" in body and body.get("mediaUrl") is not None:
+                mu = str(body.get("mediaUrl") or "").strip()[:500]
+                if "/api/local-media/" not in mu:
+                    room["mediaUrl"] = mu
+            note_txt = clean_ws(str(body.get("note") or ""))[:240]
+            if note_txt:
+                at_sec = None
+                if body.get("atSec") is not None:
+                    try:
+                        at_sec = max(0, int(float(body.get("atSec"))))
+                    except Exception:
+                        at_sec = None
+                room["notes"].append({
+                    "id": f"n-{secrets.token_hex(3)}",
+                    "peer": pname or "Gast",
+                    "text": note_txt,
+                    "atSec": at_sec,
+                    "ts": int(now * 1000),
+                })
+                room["notes"] = room["notes"][-30:]
+            room["updatedAt"] = now
+            return self._snapshot(room, now)
+
+    def leave_room(self, room_id: str, peer: str = "") -> bool:
+        rid = str(room_id or "").strip()
+        pname = clean_ws(str(peer or ""))[:32]
+        with self._lock:
+            room = self._rooms.get(rid)
+            if not room:
+                return False
+            if pname:
+                room["peers"].pop(pname, None)
+            return True
+
+
+_DEFAULT_COWATCH_STORE: CoWatchStore | None = None
+
+
+def get_default_cowatch_store() -> CoWatchStore:
+    global _DEFAULT_COWATCH_STORE
+    if _DEFAULT_COWATCH_STORE is None:
+        _DEFAULT_COWATCH_STORE = CoWatchStore()
+    return _DEFAULT_COWATCH_STORE
+
+
 class FeedRequestHandler(SimpleHTTPRequestHandler):
     allow_local_test = False
     trust_proxy = False
@@ -5350,6 +5539,40 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             except Exception as exc:
                 self._send_json({"ok": False, "error": f"Audio-Suche fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
+            return
+        if parsed.path == "/api/video/subtitles":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_u = (qs.get("url") or [""])[0].strip()
+            if not raw_u:
+                self.send_error(HTTPStatus.BAD_REQUEST, "Missing subtitle url")
+                return
+            try:
+                raw_b, ctype, _ = fetch_url_bytes(raw_u, allow_local_test=self.allow_local_test)
+                vtt_txt = _srt_to_vtt(decode_bytes(raw_b, ctype))
+                vtt_bytes = vtt_txt.encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/vtt; charset=utf-8")
+                self.send_header("Content-Length", str(len(vtt_bytes)))
+                self.send_header("Cache-Control", "public, max-age=1800")
+                self.end_headers()
+                self.wfile.write(vtt_bytes)
+            except Exception as exc:
+                self.send_error(HTTPStatus.BAD_GATEWAY, f"Subtitle fetch failed: {exc}")
+            return
+        if parsed.path.startswith("/api/cowatch/"):
+            rid = parsed.path[len("/api/cowatch/"):].strip("/")
+            if not rid or "/" in rid:
+                self._send_json({"ok": False, "error": "Ungültige Co-Watch-Raum-ID"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            peer = (qs.get("peer") or [""])[0].strip()
+            snap = get_default_cowatch_store().get_room(rid, peer=peer)
+            if not snap:
+                self._send_json({"ok": False, "error": "Co-Watch-Raum nicht gefunden"}, status=HTTPStatus.NOT_FOUND)
+                return
+            self._send_json({"ok": True, "room": snap})
             return
         if parsed.path == "/api/copyright/check":
             if not self._check_rate(API_RATE_LIMITER):
@@ -5548,6 +5771,23 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     raw_dirs = []
                 st = self._get_local_media_lib().set_dirs([str(d) for d in raw_dirs], persist=True)
                 self._send_json({"ok": True, **st})
+                return
+            if parsed.path == "/api/cowatch/create":
+                snap = get_default_cowatch_store().create_room(body)
+                self._send_json({"ok": True, "room": snap, "shareHash": f"#cowatch={snap['roomId']}"}, status=HTTPStatus.CREATED)
+                return
+            if parsed.path.startswith("/api/cowatch/") and parsed.path.endswith("/sync"):
+                rid = parsed.path[len("/api/cowatch/"):-len("/sync")].strip("/")
+                snap = get_default_cowatch_store().sync_room(rid, body)
+                if not snap:
+                    self._send_json({"ok": False, "error": "Co-Watch-Raum nicht gefunden"}, status=HTTPStatus.NOT_FOUND)
+                    return
+                self._send_json({"ok": True, "room": snap})
+                return
+            if parsed.path.startswith("/api/cowatch/") and parsed.path.endswith("/leave"):
+                rid = parsed.path[len("/api/cowatch/"):-len("/leave")].strip("/")
+                get_default_cowatch_store().leave_room(rid, peer=str(body.get("peer") or ""))
+                self._send_json({"ok": True})
                 return
             if parsed.path == "/api/rss/fetch":
                 url = str(body.get("url") or "").strip()

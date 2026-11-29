@@ -1278,6 +1278,55 @@ class TestFeedServer(unittest.TestCase):
         self.assertEqual(bc_ed["coverImage"], "https://f4.bcbits.com/img/a123_10.jpg")
         self.assertEqual(len(merged.get("outgoingLinks", [])), 3)
 
+    def test_v77_srt_to_vtt_and_cowatch_rooms(self):
+        from feed_server import _srt_to_vtt, CoWatchStore
+
+        # 1. SRT -> WebVTT conversion + script tag sanitization
+        srt_sample = "1\r\n00:00:01,250 --> 00:00:04,500\r\nHello <i>World</i><script>alert(1)</script>\r\n\r\n2\r\n00:00:05,000 --> 00:00:08,100\r\nSecond cue\r\n"
+        vtt = _srt_to_vtt(srt_sample)
+        self.assertTrue(vtt.startswith("WEBVTT\n\n"))
+        self.assertIn("00:00:01.250 --> 00:00:04.500", vtt)
+        self.assertIn("Hello <i>World</i>", vtt)
+        self.assertNotIn("<script", vtt)
+        self.assertNotIn("alert(1)", vtt)
+
+        # 2. CoWatchStore: create room (blocks local-media loopback URLs!), sync playback, add timestamped note, peer count & leave
+        store = CoWatchStore()
+        room = store.create_room({
+            "peer": "Niklas",
+            "mode": "video",
+            "cardTitle": "Archive Documentary 1974",
+            "mediaUrl": "/api/local-media/stream?id=secret",
+            "playing": False,
+            "positionSec": 12.5,
+        })
+        rid = room["roomId"]
+        self.assertTrue(rid.startswith("cw-"))
+        self.assertEqual(room["mediaUrl"], "")  # Local media strictly blocked from shared Co-Watch rooms!
+        self.assertEqual(room["peerCount"], 1)
+
+        # Second peer joins + host syncs playback & drops a timestamped note
+        snap2 = store.get_room(rid, peer="Mina")
+        self.assertEqual(snap2["peerCount"], 2)
+        synced = store.sync_room(rid, {
+            "peer": "Niklas",
+            "playing": True,
+            "positionSec": 45.0,
+            "audioOnly": True,
+            "note": "Gute Bassline ab hier",
+            "atSec": 45,
+        })
+        self.assertTrue(synced["playing"])
+        self.assertTrue(synced["audioOnly"])
+        self.assertGreaterEqual(synced["positionSec"], 45.0)
+        self.assertEqual(len(synced["notes"]), 1)
+        self.assertEqual(synced["notes"][0]["text"], "Gute Bassline ab hier")
+        self.assertEqual(synced["notes"][0]["atSec"], 45)
+
+        self.assertTrue(store.leave_room(rid, peer="Mina"))
+        snap3 = store.get_room(rid)
+        self.assertEqual(snap3["peerCount"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

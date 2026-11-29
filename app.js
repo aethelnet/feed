@@ -1097,6 +1097,10 @@
     })(),
     flyPulseBaseId: null,
     flyPulseTimer: null,
+    formatPopOpen: false,
+    videoAudioOnlyById: {}, // cardId -> boolean (♪ Nur Ton mode on video cards)
+    videoCcOnById: {},      // cardId -> boolean (CC subtitles active)
+    cowatch: null,          // { roomId, peer, room, pollTimer, lastSyncedPos }
     cardEditionsOverrides: (() => {
       try {
         const raw = JSON.parse(localStorage.getItem("feed_card_editions_v1") || "{}");
@@ -6038,6 +6042,7 @@
         <div class="cb-foot">
           <span class="mono">${esc(cidShort)}${scoreTxt ? ` · ${esc(scoreTxt)}` : ""}</span>
           <span class="cb-foot-links">
+            <button type="button" class="cb-link" data-back-share-recipe="${esc(t.baseId)}" title="${T("Diese einzelne Karte inkl. Rezept & Tiefen-Schichten isoliert an Freunde teilen", "Share this single card + its recipe & sub-layers isolated to friends")}">${T("Rezept teilen ↗", "Share recipe ↗")}</button>
             <button type="button" class="cb-link" data-back-open-recipe="1" title="${T("Gesamtes Raum-Rezept & alle #Tag-Gewichte öffnen", "Open full space recipe & #tag weights")}">${T("Rezept", "Recipe")}</button>
             ${
               extUrl
@@ -6078,6 +6083,7 @@
             <span class="cb-compass">${sx}×${sy}${sx === 1 && sy === 1 ? ` · ${esc(cardAr)}` : ""}</span>
           </div>
           <div style="display:flex;gap:4px;align-items:center;">
+            <button type="button" class="cb-act" data-back-share-recipe="${esc(t.baseId)}" title="${T("Diese Karte als isoliertes Mini-Rezept an Freunde teilen", "Share this card as an isolated mini-recipe to friends")}">${T("Rezept ↗", "Recipe ↗")}</button>
             <button type="button" class="cb-act" data-ip-artifact="${esc(t.baseId)}" title="Als Artifact drucken oder teilen">↗</button>
             <button type="button" class="cb-flip-back" data-flip-card="${esc(t.baseId)}" title="Vorderseite (R / Esc)">↻</button>
           </div>
@@ -8378,6 +8384,7 @@
     const active = state.spaces.find((sp) => sp.id === state.activeSpaceId);
     if (active && !barSpaces.some((s) => s.id === active.id)) barSpaces.push(active);
     if (!barSpaces.length && state.spaces.length) barSpaces.push(state.spaces[0]);
+    if (typeof syncTopFormatButton === "function") syncTopFormatButton(active || barSpaces[0]);
 
     $("#space-pills").innerHTML = barSpaces
       .map((sp) => {
@@ -13604,6 +13611,12 @@
       setSpaceCuratorWeight(activeSpace(), backSrcBtn.dataset.backSrc, Number(backSrcBtn.dataset.backVal || 0));
       return;
     }
+    const backShareRecBtn = e.target.closest("[data-back-share-recipe]");
+    if (backShareRecBtn) {
+      e.stopPropagation();
+      shareCardAsIsolatedRecipe(backShareRecBtn.dataset.backShareRecipe);
+      return;
+    }
     const backCardViewBtn = e.target.closest("[data-back-card-view]");
     if (backCardViewBtn) {
       e.stopPropagation();
@@ -14511,9 +14524,107 @@
     }
   }
 
-  $("#btn-foto-toggle")?.addEventListener("click", () => setFotoMode(!state.fotoMode, false));
+  function syncTopFormatButton(sp = activeSpace()) {
+    const ff = normalizeFormatFilter(sp && sp.formatFilter);
+    const inc = ff.include || [];
+    const lblEl = $("#top-fmt-active-lbl");
+    const caretBtn = $("#btn-format-pop-toggle");
+    if (lblEl) {
+      if (!inc.length) {
+        lblEl.textContent = "";
+      } else if (inc.length === 1) {
+        const def = FORMAT_DEFS.find((f) => f.id === inc[0]);
+        lblEl.textContent = def ? def.label : inc[0];
+      } else {
+        lblEl.textContent = `${inc.length}`;
+      }
+    }
+    if (caretBtn) {
+      caretBtn.classList.toggle("is-active", inc.length > 0);
+    }
+  }
+
+  function renderFormatPopover() {
+    const host = $("#format-pop-list");
+    if (!host) return;
+    const sp = activeSpace();
+    const ff = normalizeFormatFilter(sp.formatFilter);
+    const inc = ff.include || [];
+    const isAll = !state.fotoMode && inc.length === 0;
+    const fmtItems = [
+      ["all", T("Alle Formate", "All formats"), isAll],
+      ["foto", T("Foto · Stiller Leuchttisch", "Photo · Silent Lightbox"), !!state.fotoMode],
+      ...FORMAT_DEFS.filter((f) => ["image", "audio", "video", "text", "paper", "forum"].includes(f.id)).map((f) => [
+        f.id,
+        f.label,
+        !state.fotoMode && inc.includes(f.id),
+      ]),
+    ];
+    host.innerHTML = fmtItems
+      .map(
+        ([k, lbl, on]) =>
+          `<button type="button" class="fmt-pop-item ${on ? "is-active" : ""}" data-top-fmt="${esc(k)}"><span>${esc(lbl)}</span><span class="mono sm">${on ? "✓" : ""}</span></button>`
+      )
+      .join("");
+    syncTopFormatButton(sp);
+  }
+
+  function toggleFormatPopover(force = null) {
+    state.formatPopOpen = force === null ? !state.formatPopOpen : !!force;
+    if (state.formatPopOpen) {
+      togglePaperPopover(false);
+      closeAllSideDrawers("format");
+    }
+    const el = $("#format-popover");
+    const btn = $("#btn-format-pop-toggle");
+    if (el) el.classList.toggle("hidden", !state.formatPopOpen);
+    if (btn) btn.setAttribute("aria-expanded", state.formatPopOpen ? "true" : "false");
+    if (state.formatPopOpen) renderFormatPopover();
+  }
+
+  $("#btn-foto-toggle")?.addEventListener("click", () => {
+    setFotoMode(!state.fotoMode, false);
+    if (state.formatPopOpen) renderFormatPopover();
+  });
+  $("#btn-format-pop-toggle")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleFormatPopover();
+  });
+  $("#btn-format-pop-close")?.addEventListener("click", () => toggleFormatPopover(false));
+  $("#format-popover")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const btn = e.target.closest("[data-top-fmt]");
+    if (!btn) return;
+    const k = btn.dataset.topFmt;
+    const sp = activeSpace();
+    if (k === "all") {
+      if (state.fotoMode) setFotoMode(false, true);
+      sp.formatFilter = { include: [], exclude: [] };
+      persistSpacesLocal();
+      renderFormatPopover();
+      renderGrid();
+      if (state.drawerOpen) renderRecipeDrawer();
+      toast(T("Ansicht: Alle Formate", "View: All formats"));
+      return;
+    }
+    if (k === "foto") {
+      setFotoMode(!state.fotoMode, false);
+      renderFormatPopover();
+      return;
+    }
+    if (state.fotoMode) setFotoMode(false, true);
+    const ff = normalizeFormatFilter(sp.formatFilter);
+    ff.exclude = ff.exclude.filter((x) => x !== k);
+    ff.include = ff.include.includes(k) ? ff.include.filter((x) => x !== k) : [...ff.include, k];
+    sp.formatFilter = ff;
+    persistSpacesLocal();
+    renderFormatPopover();
+    renderGrid();
+    if (state.drawerOpen) renderRecipeDrawer();
+  });
   $("#btn-paper-toggle")?.addEventListener("click", (e) => {
     e.stopPropagation();
+    toggleFormatPopover(false);
     togglePaperPopover();
   });
   $("#btn-paper-close")?.addEventListener("click", () => togglePaperPopover(false));
@@ -14526,6 +14637,9 @@
   document.addEventListener("click", (e) => {
     if (state.paperOpen && !e.target.closest("#paper-popover") && !e.target.closest("#btn-paper-toggle")) {
       togglePaperPopover(false);
+    }
+    if (state.formatPopOpen && !e.target.closest("#format-popover") && !e.target.closest("#btn-format-pop-toggle")) {
+      toggleFormatPopover(false);
     }
   });
 
@@ -15202,9 +15316,23 @@
             const savedV = state.mediaProgressById && state.mediaProgressById[c.id] ? state.mediaProgressById[c.id] : null;
             const initPct = savedV ? Math.round(clamp(Number(savedV.ratio || 0), 0, 1) * 100) : 0;
             const initTime = `${ENG.fmtTime(savedV?.sec || 0)} / ${durLbl || ENG.fmtTime(savedV?.dur || 0)}`;
+            const isAudOnly = !!(state.videoAudioOnlyById && state.videoAudioOnlyById[c.id]);
+            const isCcOn = !!(state.videoCcOnById && state.videoCcOnById[c.id]);
+            const subList = Array.isArray(b.subtitles) ? b.subtitles.filter((s) => s && s.url) : [];
+            const tracksHtml = subList
+              .map((s, si) => `<track kind="subtitles" src="${esc(s.url)}" srclang="${esc(s.lang || "en")}" label="${esc(s.label || s.lang || "CC")}"${si === 0 && isCcOn ? " default" : ""} />`)
+              .join("");
+            const isCwHere = !!(state.cowatch && state.cowatch.room && state.cowatch.room.cardId === c.id);
             blkInner = `
-              <div class="cm-video-box is-native ${isVert ? "is-vertical" : ""}" style="--vid-ar:${arVal.toFixed(4)};">
-                <video class="cm-native-video" playsinline preload="metadata" data-video-card-id="${esc(c.id)}"${posterAttr} src="${esc(b.videoUrl)}"></video>
+              <div class="cm-video-box is-native ${isVert ? "is-vertical" : ""} ${isAudOnly ? "is-audio-only" : ""}" data-video-box-card="${esc(c.id)}" data-video-box-bi="${bi}" style="--vid-ar:${arVal.toFixed(4)};">
+                <div class="vid-stage-wrap">
+                  <video class="cm-native-video" playsinline preload="metadata" crossorigin="anonymous" data-video-card-id="${esc(c.id)}"${posterAttr} src="${esc(b.videoUrl)}">${tracksHtml}</video>
+                  <div class="vid-cc-overlay hidden" aria-live="polite"></div>
+                </div>
+                <div class="vid-audio-only-deck">
+                  <span class="mono sm">♪ ${T("Nur Ton", "Audio only")} · ${esc(shortLabel(b.label || c.title || "Video", 42))}</span>
+                  <button type="button" class="vid-btn" data-vid-act="audio-only">${T("Video zeigen", "Show video")}</button>
+                </div>
                 <div class="vid-scrub-track" data-vid-scrub="1" role="slider" aria-label="${T("Video-Timeline spulen", "Scrub video timeline")}" title="${T("Klicken oder ziehen zum Spulen", "Click or drag to scrub")}">
                   <div class="vid-scrub-fill" style="width:${initPct}%"></div>
                 </div>
@@ -15217,18 +15345,37 @@
                     <button type="button" class="vid-btn" data-vid-act="mute" title="${T("Stumm / Ton", "Mute / Unmute")}">🔊</button>
                   </div>
                   <span class="vid-time mono">${esc(initTime)}</span>
-                  <button type="button" class="vid-btn" data-vid-act="fs" title="${T("Vollbild", "Fullscreen")}">⛶</button>
+                  <div class="vid-ctrl-right">
+                    <button type="button" class="vid-btn ${isCcOn ? "is-on" : ""}" data-vid-act="cc" title="${subList.length ? T("Untertitel (CC) ein/aus", "Toggle subtitles (CC)") : T("Untertitel (.vtt / .srt) laden", "Load subtitles (.vtt / .srt)")}">CC${subList.length ? "" : "+"}</button>
+                    <button type="button" class="vid-btn ${isAudOnly ? "is-on" : ""}" data-vid-act="audio-only" title="${T("Nur Ton (Video ausblenden, spart Daten & Ruhe)", "Audio only (collapse video frame)")}">♪</button>
+                    <button type="button" class="vid-btn ${isCwHere ? "is-on" : ""}" data-vid-act="cowatch" title="${T("Gemeinsam schauen (Live Co-Watch Link teilen)", "Watch together (share Live Co-Watch link)")}">Co-Watch</button>
+                    <button type="button" class="vid-btn" data-vid-act="fs" title="${T("Vollbild", "Fullscreen")}">⛶</button>
+                  </div>
+                </div>
+                <div class="vid-cc-loader hidden">
+                  <label class="btn ghost sm" style="cursor:pointer;">${T(".vtt / .srt Datei", ".vtt / .srt file")}<input type="file" accept=".vtt,.srt,text/vtt,text/plain" class="hidden" data-vid-sub-file="${esc(c.id)}::${bi}" /></label>
+                  <input type="url" class="cm-add-source-inp vid-cc-url-inp" placeholder="${T("oder Untertitel-URL (.vtt / .srt)…", "or subtitle URL (.vtt / .srt)…")}" />
+                  <button type="button" class="btn sm" data-vid-sub-url="${esc(c.id)}::${bi}">${T("Laden", "Load")}</button>
                 </div>
                 ${b.label ? `<div class="cm-img-cap mono sm">${esc(b.label)}</div>` : ""}
               </div>`;
           } else if (b.embedUrl || (b.provider === "youtube" && b.videoId)) {
             const embUrl = b.embedUrl || `https://www.youtube-nocookie.com/embed/${b.videoId}?rel=0`;
             const poster = b.posterUrl || c.coverImage || (b.provider === "youtube" && b.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(b.videoId)}/hqdefault.jpg` : "");
+            const isAudOnly = !!(state.videoAudioOnlyById && state.videoAudioOnlyById[c.id]);
+            const isCwHere = !!(state.cowatch && state.cowatch.room && state.cowatch.room.cardId === c.id);
             blkInner = `
-              <div class="cm-video-box ${isVert ? "is-vertical" : ""}" data-yt-box="${esc(b.videoId || b.provider || "vid")}" style="--vid-ar:${arVal.toFixed(4)};">
+              <div class="cm-video-box ${isVert ? "is-vertical" : ""} ${isAudOnly ? "is-audio-only" : ""}" data-yt-box="${esc(b.videoId || b.provider || "vid")}" data-video-box-card="${esc(c.id)}" data-video-box-bi="${bi}" style="--vid-ar:${arVal.toFixed(4)};">
                 <div class="cm-video-yt-stage">
                   ${poster ? `<img src="${esc(poster)}" alt="${esc(b.label || c.title)}" loading="lazy" />` : ""}
                   <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" title="${T(`Video erst auf Klick laden (${provName}, null Tracking vorher)`, `Load video only on click (${provName}, zero tracking before)`)}">▶ ${T("Video laden", "Load video")} (${esc(provName)})${durLbl ? ` · ${esc(durLbl)}` : ""}</button>
+                </div>
+                <div class="vid-ctrl-bar is-embed-bar">
+                  <span class="mono sm muted">${esc(provName)}${durLbl ? ` · ${esc(durLbl)}` : ""}</span>
+                  <div class="vid-ctrl-right">
+                    <button type="button" class="vid-btn ${isAudOnly ? "is-on" : ""}" data-vid-act="audio-only" title="${T("Kompakt-Modus (Nur Ton / kleines Bild)", "Audio-only compact mode")}">${isAudOnly ? T("Video zeigen", "Show video") : T("♪ Nur Ton", "♪ Audio only")}</button>
+                    <button type="button" class="vid-btn ${isCwHere ? "is-on" : ""}" data-vid-act="cowatch" title="${T("Gemeinsam schauen (Live Co-Watch Link teilen)", "Watch together (share Live Co-Watch link)")}">Co-Watch</button>
+                  </div>
                 </div>
                 ${b.label ? `<div class="cm-img-cap mono sm">${esc(b.label)}</div>` : ""}
               </div>`;
@@ -15578,6 +15725,8 @@
               <button type="button" class="btn ghost sm" id="btn-cm-quick-comment">${T("+ Notiz", "+ Note")}${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-to-sheet">${T("→ Im Blatt zitieren", "→ Cite in Sheet")}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-dive">${T("Reinzoomen", "Zoom In")}</button>
+              <button type="button" class="btn ghost sm" id="btn-cm-share-card-recipe">${T("Als Rezept-Karte teilen ↗", "Share as recipe card ↗")}</button>
+              <button type="button" class="btn ghost sm" id="btn-cm-cowatch">${T("Co-Watch starten", "Start Co-Watch")}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-extract-feed">${T("Rezept extrahieren", "Extract Recipe")}</button>
               ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? T("Curator aktiv", "Curator active") : T("Curator folgen", "Follow curator")}</button>` : ""}
               ${c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-edit">${T("Bearbeiten", "Edit")}</button>` : ""}
@@ -16519,15 +16668,56 @@
     if (vidActBtn) {
       const box = vidActBtn.closest(".cm-video-box");
       const vid = box?.querySelector("video.cm-native-video");
+      const act = vidActBtn.dataset.vidAct;
+      const boxCardId = box?.dataset?.videoBoxCard || c.id;
+      const boxBi = Number(box?.dataset?.videoBoxBi || 0);
+      if (act === "audio-only") {
+        const next = !(state.videoAudioOnlyById && state.videoAudioOnlyById[boxCardId]);
+        state.videoAudioOnlyById[boxCardId] = next;
+        if (box) box.classList.toggle("is-audio-only", next);
+        box?.querySelectorAll('[data-vid-act="audio-only"]').forEach((b) => {
+          b.classList.toggle("is-on", next);
+          if (b.closest(".is-embed-bar")) b.textContent = next ? T("Video zeigen", "Show video") : T("♪ Nur Ton", "♪ Audio only");
+        });
+        if (state.cowatch && state.cowatch.roomId) syncCoWatchState({ audioOnly: next });
+        toast(next ? T("♪ Nur Ton aktiv — Video-Bild ausgeblendet", "♪ Audio-only active — video collapsed") : T("Video-Bild wieder eingeblendet", "Video frame restored"));
+        return true;
+      }
+      if (act === "cowatch") {
+        const blk = Array.isArray(c.blocks) ? c.blocks[boxBi] : null;
+        startCoWatchRoom(c, blk, vid);
+        return true;
+      }
+      if (act === "cc" && vid) {
+        const tracks = vid.textTracks ? Array.from(vid.textTracks) : [];
+        if (!tracks.length) {
+          const loader = box?.querySelector(".vid-cc-loader");
+          if (loader) {
+            loader.classList.toggle("hidden");
+            loader.querySelector("input[type='url']")?.focus();
+          }
+          return true;
+        }
+        const nextOn = !(state.videoCcOnById && state.videoCcOnById[boxCardId]);
+        state.videoCcOnById[boxCardId] = nextOn;
+        setVideoSubtitlesActive(box, vid, nextOn);
+        vidActBtn.classList.toggle("is-on", nextOn);
+        toast(nextOn ? T("Untertitel (CC) an", "Subtitles (CC) on") : T("Untertitel (CC) aus", "Subtitles (CC) off"));
+        return true;
+      }
       if (vid) {
-        const act = vidActBtn.dataset.vidAct;
         if (act === "toggle") {
           if (vid.paused) vid.play().catch(() => {});
           else vid.pause();
+          if (state.cowatch && state.cowatch.roomId) {
+            setTimeout(() => syncCoWatchState({ playing: !vid.paused, positionSec: vid.currentTime || 0 }), 60);
+          }
         } else if (act === "back10") {
           vid.currentTime = Math.max(0, (vid.currentTime || 0) - 10);
+          if (state.cowatch && state.cowatch.roomId) syncCoWatchState({ positionSec: vid.currentTime || 0 });
         } else if (act === "fwd10") {
           vid.currentTime = Math.min(vid.duration || (vid.currentTime || 0) + 10, (vid.currentTime || 0) + 10);
+          if (state.cowatch && state.cowatch.roomId) syncCoWatchState({ positionSec: vid.currentTime || 0 });
         } else if (act === "loop") {
           vid.loop = !vid.loop;
           vidActBtn.classList.toggle("is-on", vid.loop);
@@ -16542,6 +16732,22 @@
       }
       return true;
     }
+    const vidSubUrlBtn = e.target.closest("[data-vid-sub-url]");
+    if (vidSubUrlBtn) {
+      const box = vidSubUrlBtn.closest(".cm-video-box");
+      const vid = box?.querySelector("video.cm-native-video");
+      const inp = box?.querySelector(".vid-cc-url-inp");
+      const rawUrl = (inp && inp.value.trim()) || "";
+      if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+        toast(T("Bitte eine gültige .vtt oder .srt URL eingeben", "Please enter a valid .vtt or .srt URL"));
+        return true;
+      }
+      const [cid, biStr] = String(vidSubUrlBtn.dataset.vidSubUrl || "").split("::");
+      const proxySubUrl = `/api/video/subtitles?url=${encodeURIComponent(rawUrl)}`;
+      attachSubtitleTrackToCardVideo(cid, Number(biStr || 0), { lang: "de", label: "CC", url: proxySubUrl }, box, vid);
+      box?.querySelector(".vid-cc-loader")?.classList.add("hidden");
+      return true;
+    }
     const vidScrubEl = e.target.closest("[data-vid-scrub]");
     if (vidScrubEl) {
       const box = vidScrubEl.closest(".cm-video-box");
@@ -16552,6 +16758,7 @@
           const ratio = clamp((e.clientX - r.left) / r.width, 0, 1);
           vid.currentTime = ratio * vid.duration;
           syncNativeVideoControls(vid);
+          if (state.cowatch && state.cowatch.roomId) syncCoWatchState({ positionSec: vid.currentTime || 0 });
         }
       }
       return true;
@@ -16789,6 +16996,16 @@
     if (e.target.closest("#btn-cm-save-gal")) {
       toggleSaveGallery(c);
       if (hostKind === "modal") renderCardModal();
+      return true;
+    }
+    if (e.target.closest("#btn-cm-share-card-recipe")) {
+      shareCardAsIsolatedRecipe(c.baseId || c.id);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-cowatch")) {
+      const vidBlk = Array.isArray(c.blocks) ? c.blocks.find((b) => b && b.type === "video") : null;
+      const vidEl = hostEl ? hostEl.querySelector("video.cm-native-video") : null;
+      startCoWatchRoom(c, vidBlk, vidEl);
       return true;
     }
     if (e.target.closest("#btn-cm-extract-feed")) {
@@ -23930,8 +24147,548 @@
     toast("Artifact auf deinen Tisch gelegt");
   });
 
+  function sanitizeCardForRecipeShare(card) {
+    if (!card) return null;
+    const safeBlocks = (Array.isArray(card.blocks) ? card.blocks : [])
+      .filter((b) => b && !b.blobCid && !(b.audioUrl && String(b.audioUrl).includes("/api/local-media/")) && !(b.videoUrl && String(b.videoUrl).includes("/api/local-media/")))
+      .slice(0, 6)
+      .map((b) => {
+        if (b.type === "text") return { type: "text", text: String(b.text || "").slice(0, 420) };
+        if (b.type === "image" && b.imageUrl && !String(b.imageUrl).startsWith("data:")) return { type: "image", imageUrl: b.imageUrl, caption: String(b.caption || "").slice(0, 80) };
+        if (b.type === "audio" && b.audioUrl) return { type: "audio", label: String(b.label || "").slice(0, 64), audioUrl: b.audioUrl, adapterId: b.adapterId || "", sourceUrl: b.sourceUrl || "", durationSec: Number(b.durationSec || 0) };
+        if (b.type === "video" && (b.videoUrl || b.embedUrl)) return { type: "video", provider: b.provider || "native", videoId: b.videoId || "", videoUrl: b.videoUrl || "", embedUrl: b.embedUrl || "", posterUrl: b.posterUrl || "", label: String(b.label || "").slice(0, 64), durationSec: Number(b.durationSec || 0), subtitles: Array.isArray(b.subtitles) ? b.subtitles.slice(0, 3) : [] };
+        if (b.type === "quote") return { type: "quote", text: String(b.text || "").slice(0, 220), cite: String(b.cite || "").slice(0, 60) };
+        return null;
+      })
+      .filter(Boolean);
+    const links = (Array.isArray(card.outgoingLinks) ? card.outgoingLinks : [])
+      .filter((l) => l && l.url && /^https?:\/\//i.test(l.url))
+      .slice(0, 4)
+      .map((l) => ({ id: l.id || "lnk", label: String(l.label || "").slice(0, 64), url: l.url, status: "ok" }));
+    return {
+      title: String(card.title || T("Rezept-Karte", "Recipe Card")).slice(0, 120),
+      author: String(card.author || card.cluster || "Feed").slice(0, 56),
+      cluster: String(card.cluster || card.author || "Rezept").slice(0, 48),
+      color: card.color || "#368470",
+      format: card.format || "text",
+      body: String(card.body || "").slice(0, 320),
+      coverImage: card.coverImage && !String(card.coverImage).startsWith("data:") ? card.coverImage : "",
+      tags: (Array.isArray(card.tags) ? card.tags : []).slice(0, 8),
+      outgoingLinks: links,
+      blocks: safeBlocks.length ? safeBlocks : [{ type: "text", text: String(card.body || card.title || "").slice(0, 320) }],
+    };
+  }
+
+  function encodeCardRecipePayload(payload) {
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    let bin = "";
+    bytes.forEach((b) => (bin += String.fromCharCode(b)));
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function decodeCardRecipeHash(rawHash) {
+    const m = String(rawHash || "").match(/#card-recipe=([A-Za-z0-9_-]+)/);
+    if (!m) return null;
+    const tok = m[1];
+    const pad = tok.length % 4 ? "=".repeat(4 - (tok.length % 4)) : "";
+    const bin = atob(tok.replace(/-/g, "+").replace(/_/g, "/") + pad);
+    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+
+  async function shareCardAsIsolatedRecipe(baseId) {
+    const sp = activeSpace();
+    const card = DATA.cards.find((c) => c.id === baseId) || state.currentTiles.find((t) => t.baseId === baseId);
+    if (!card) return null;
+    const cover = sanitizeCardForRecipeShare(card);
+    if (!cover) return null;
+    const spTags = flattenedTags(sp);
+    const recTags = {};
+    for (const tg of cover.tags || []) {
+      const k = String(tg || "").trim();
+      if (!k) continue;
+      recTags[k] = Number.isFinite(spTags[k]) ? clamp(spTags[k], 0.4, 1.5) : 1.0;
+    }
+    // Collect up to 4 sub-layer depth cards living underneath this card (isolated!)
+    const directChildren = DATA.cards.filter((c) => c && c.isDepthChildOf === card.id).slice(0, 4);
+    let subPool = directChildren;
+    if (subPool.length < 3) {
+      const coverTagSet = new Set((cover.tags || []).map((x) => String(x).toLowerCase()));
+      const related = state.currentTiles
+        .filter((t) => t && !t.isToothGap && !t.isClearing && t.baseId !== card.id && !subPool.some((s) => s.id === t.baseId))
+        .map((t) => {
+          const base = DATA.cards.find((x) => x.id === t.baseId) || t;
+          const overlap = (base.tags || []).filter((tg) => coverTagSet.has(String(tg).toLowerCase())).length;
+          return { base, overlap };
+        })
+        .filter((x) => x.overlap > 0)
+        .sort((a, b) => b.overlap - a.overlap)
+        .slice(0, 4 - subPool.length)
+        .map((x) => x.base);
+      subPool = [...subPool, ...related];
+    }
+    const subCards = subPool.map((sc) => sanitizeCardForRecipeShare(sc)).filter(Boolean).slice(0, 4);
+    const payload = {
+      v: 1,
+      from: (window.FEED_SOCIAL?.getIdentitySync?.()?.name) || T("Freund", "Friend"),
+      cover,
+      recipe: {
+        tags: recTags,
+        adapters: activeSpaceAdapters(sp).slice(0, 5),
+        rssUrl: card.rssFeedUrl && /^https?:\/\//i.test(card.rssFeedUrl) ? card.rssFeedUrl : "",
+      },
+      subCards,
+    };
+    const hash = `#card-recipe=${encodeCardRecipePayload(payload)}`;
+    const fullUrl = `${location.origin}${location.pathname}${hash}`;
+    let copied = false;
+    try {
+      await navigator.clipboard?.writeText(fullUrl);
+      copied = true;
+    } catch {}
+    toast(
+      copied
+        ? T(`Rezept-Karte „${shortLabel(cover.title, 26)}“ kopiert (${subCards.length} Schichten dahinter)`, `Recipe card “${shortLabel(cover.title, 26)}” copied (${subCards.length} layers behind)`)
+        : T("Rezept-Karten-Link erstellt", "Recipe card link created")
+    );
+    return { hash, fullUrl, payload };
+  }
+
+  function openCardRecipeFromHash(rawHash) {
+    const obj = decodeCardRecipeHash(rawHash);
+    if (!obj || !obj.cover || !obj.cover.title) return false;
+    const spId = `cr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const coverId = `cr-cover-${Date.now().toString(36)}`;
+    const coverCard = {
+      id: coverId,
+      cid: makeCid(coverId + obj.cover.title),
+      pool: "freunde",
+      originSpaceId: spId,
+      isUserLocal: false,
+      isIsolatedRecipeCover: true,
+      cluster: obj.cover.cluster || obj.cover.author || T("Rezept-Karte", "Recipe Card"),
+      author: obj.cover.author || obj.from || T("Freund", "Friend"),
+      initials: String(obj.cover.author || "RK").slice(0, 2).toUpperCase(),
+      meta: `${T("Rezept-Karte", "Recipe card")}${obj.from ? ` · ${obj.from}` : ""}`,
+      color: obj.cover.color || "#368470",
+      format: obj.cover.format || "text",
+      title: obj.cover.title,
+      body: obj.cover.body || "",
+      coverImage: obj.cover.coverImage || null,
+      tags: Array.isArray(obj.cover.tags) ? obj.cover.tags : [],
+      outgoingLinks: Array.isArray(obj.cover.outgoingLinks) ? obj.cover.outgoingLinks : [],
+      blocks: Array.isArray(obj.cover.blocks) && obj.cover.blocks.length ? obj.cover.blocks : [{ type: "text", text: obj.cover.body || "" }],
+      minutesAgo: 1,
+      visibility: "public",
+      calmFriendly: true,
+    };
+    DATA.cards.unshift(coverCard);
+
+    const subIds = [];
+    const subObjs = [];
+    (Array.isArray(obj.subCards) ? obj.subCards : []).slice(0, 4).forEach((sc, idx) => {
+      if (!sc || !sc.title) return;
+      const sid = `cr-sub-${Date.now().toString(36)}-${idx}`;
+      const subCard = {
+        id: sid,
+        cid: makeCid(sid + sc.title),
+        pool: "freunde",
+        originSpaceId: spId,
+        isDepthChildOf: coverId,
+        cluster: sc.cluster || sc.author || T("Schicht", "Layer"),
+        author: sc.author || obj.from || "Feed",
+        initials: String(sc.author || "SC").slice(0, 2).toUpperCase(),
+        meta: `${T("Schicht unter", "Layer under")} ${shortLabel(coverCard.title, 20)}`,
+        color: sc.color || coverCard.color,
+        format: sc.format || "text",
+        title: sc.title,
+        body: sc.body || "",
+        coverImage: sc.coverImage || null,
+        tags: Array.isArray(sc.tags) ? sc.tags : [],
+        outgoingLinks: Array.isArray(sc.outgoingLinks) ? sc.outgoingLinks : [],
+        blocks: Array.isArray(sc.blocks) && sc.blocks.length ? sc.blocks : [{ type: "text", text: sc.body || "" }],
+        minutesAgo: 10 + idx * 5,
+        visibility: "public",
+        calmFriendly: true,
+      };
+      DATA.cards.unshift(subCard);
+      subIds.push(sid);
+      subObjs.push(subCard);
+    });
+    if (subObjs.length) coverCard.depthFloors = { "-1": subObjs };
+
+    const recTags = obj.recipe && obj.recipe.tags && typeof obj.recipe.tags === "object" ? obj.recipe.tags : {};
+    const sp = {
+      id: spId,
+      name: `◈ ${shortLabel(coverCard.title, 22)}`,
+      color: coverCard.color || "#368470",
+      mode: "adaptive",
+      socialRadius: 100,
+      freshness: 0.5,
+      substancePref: 0,
+      formatFilter: { include: [], exclude: [] },
+      curators: {},
+      sources: ["freunde"],
+      liveOnly: false,
+      collectionOnly: true,
+      isIsolatedCardRecipe: true,
+      curatedCardIds: [coverId],
+      pinnedHome: false,
+      lastUsedAt: Date.now(),
+      tagGroups: [{ name: shortLabel(coverCard.title, 24), tags: recTags }],
+    };
+    state.spaces.push(sp);
+    if (obj.recipe && Array.isArray(obj.recipe.adapters) && obj.recipe.adapters.length) {
+      setActiveSpaceAdapters(obj.recipe.adapters, sp);
+    }
+    state.activeSpaceId = spId;
+    state.pinsBySpace[spId] = [{
+      uid: `surf::${coverId}`,
+      baseId: coverId,
+      cid: coverCard.cid,
+      author: coverCard.author,
+      cluster: coverCard.cluster,
+      color: coverCard.color,
+      title: coverCard.title,
+      body: coverCard.body,
+      tags: coverCard.tags,
+    }];
+    state.placementsBySpace[spId] = { [coverId]: { gx: 0, gy: 0, neighbors: null } };
+    state.floorZ = 0;
+    state.dilationLevel = 0;
+    state.cam.x = state.target.x = 0;
+    state.cam.y = state.target.y = 0;
+    persistSpacesLocal();
+    persistPinsLocal();
+    renderSpacePills();
+    renderGrid();
+    toast(T(`Isolierte Rezept-Karte „${shortLabel(coverCard.title, 24)}“ geöffnet — Reinzoomen zeigt ${subIds.length} Schichten dahinter`, `Opened isolated recipe card “${shortLabel(coverCard.title, 24)}” — zoom in for ${subIds.length} layers behind`));
+    return true;
+  }
+
+  /* ==================== v77: VIDEO SUBTITLES (CC / SRT->VTT) & LIVE CO-WATCH ==================== */
+  function srtToVttClient(raw) {
+    const clean = String(raw || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/^\uFEFF/, "").trim();
+    if (!clean) return "WEBVTT\n\n";
+    if (/^WEBVTT/i.test(clean)) return `${clean}\n`;
+    const body = clean.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2 --> $3.$4");
+    return `WEBVTT\n\n${body}\n`;
+  }
+
+  function setVideoSubtitlesActive(box, vid, active) {
+    if (!vid) return;
+    const overlay = box?.querySelector(".vid-cc-overlay");
+    const tracks = vid.textTracks ? Array.from(vid.textTracks) : [];
+    tracks.forEach((tr, idx) => {
+      tr.mode = active && idx === 0 ? "hidden" : "disabled";
+      if (active && idx === 0 && !tr._feedCueBound) {
+        tr._feedCueBound = true;
+        tr.addEventListener("cuechange", () => {
+          const ov = box?.querySelector(".vid-cc-overlay");
+          if (!ov) return;
+          const cues = tr.activeCues ? Array.from(tr.activeCues) : [];
+          const txt = cues.map((q) => String(q.text || "").replace(/<[^>]+>/g, "").trim()).filter(Boolean).join("\n");
+          ov.textContent = txt;
+          ov.classList.toggle("hidden", !txt || !(state.videoCcOnById && state.videoCcOnById[box?.dataset?.videoBoxCard]));
+        });
+      }
+    });
+    if (overlay) {
+      if (!active) {
+        overlay.textContent = "";
+        overlay.classList.add("hidden");
+      } else if (tracks[0] && tracks[0].activeCues && tracks[0].activeCues.length) {
+        const txt = Array.from(tracks[0].activeCues).map((q) => String(q.text || "").replace(/<[^>]+>/g, "").trim()).filter(Boolean).join("\n");
+        overlay.textContent = txt;
+        overlay.classList.toggle("hidden", !txt);
+      }
+    }
+  }
+
+  function attachSubtitleTrackToCardVideo(cardId, bi, trackMeta, box, vid) {
+    const master = DATA.cards.find((x) => x.id === cardId);
+    if (master && Array.isArray(master.blocks) && master.blocks[bi]) {
+      const blk = master.blocks[bi];
+      blk.subtitles = Array.isArray(blk.subtitles) ? [trackMeta, ...blk.subtitles.filter((s) => s.url !== trackMeta.url)].slice(0, 4) : [trackMeta];
+    }
+    if (vid) {
+      const trEl = document.createElement("track");
+      trEl.kind = "subtitles";
+      trEl.src = trackMeta.url;
+      trEl.srclang = trackMeta.lang || "de";
+      trEl.label = trackMeta.label || "CC";
+      trEl.default = true;
+      vid.appendChild(trEl);
+      state.videoCcOnById[cardId] = true;
+      setTimeout(() => setVideoSubtitlesActive(box, vid, true), 40);
+      const ccBtn = box?.querySelector('[data-vid-act="cc"]');
+      if (ccBtn) {
+        ccBtn.textContent = "CC";
+        ccBtn.classList.add("is-on");
+      }
+    }
+    toast(T(`Untertitel geladen: ${trackMeta.label || "CC"}`, `Subtitles loaded: ${trackMeta.label || "CC"}`));
+  }
+
+  document.addEventListener("change", (e) => {
+    const subInp = e.target.closest("[data-vid-sub-file]");
+    if (!subInp || !subInp.files || !subInp.files[0]) return;
+    const f = subInp.files[0];
+    const [cid, biStr] = String(subInp.dataset.vidSubFile || "").split("::");
+    const box = subInp.closest(".cm-video-box");
+    const vid = box?.querySelector("video.cm-native-video");
+    const reader = new FileReader();
+    reader.onload = () => {
+      const vttText = srtToVttClient(String(reader.result || ""));
+      const blob = new Blob([vttText], { type: "text/vtt;charset=utf-8" });
+      const blobUrl = URL.createObjectURL(blob);
+      attachSubtitleTrackToCardVideo(cid, Number(biStr || 0), { lang: "de", label: f.name.replace(/\.(vtt|srt)$/i, "").slice(0, 20) || "CC", url: blobUrl }, box, vid);
+      box?.querySelector(".vid-cc-loader")?.classList.add("hidden");
+    };
+    reader.readAsText(f);
+  });
+
+  function currentCoWatchPeerName() {
+    const id = window.FEED_SOCIAL?.getIdentitySync?.();
+    return (id && id.name) || T("Du", "You");
+  }
+
+  function renderCoWatchBar() {
+    const bar = $("#cowatch-bar");
+    if (!bar) return;
+    const cw = state.cowatch;
+    if (!cw || !cw.room) {
+      bar.classList.add("hidden");
+      document.body.classList.remove("has-cowatch-bar");
+      bar.innerHTML = "";
+      return;
+    }
+    const r = cw.room;
+    const notes = Array.isArray(r.notes) ? r.notes.slice(-2) : [];
+    const notesHtml = notes.length
+      ? `<div class="cw-notes">${notes
+          .map((n) => `<span class="cw-note mono sm"><strong>${esc(n.peer)}</strong>${n.atSec != null ? ` (${ENG.fmtTime(n.atSec)})` : ""}: ${esc(n.text)}</span>`)
+          .join("")}</div>`
+      : "";
+    bar.innerHTML = `
+      <div class="cw-bar-row">
+        <div class="cw-bar-left">
+          <span class="cw-live-dot" aria-hidden="true"></span>
+          <strong class="mono sm">Co-Watch</strong>
+          <span class="mono sm muted">${esc(r.roomId)} · ${r.peerCount || 1} ${T("dabei", "watching")}</span>
+          ${r.cardTitle ? `<span class="cw-title">${esc(shortLabel(r.cardTitle, 34))}</span>` : ""}
+          <span class="mono sm muted">${r.playing ? "▶" : "❚❚"} ${ENG.fmtTime(Math.round(r.positionSec || 0))}</span>
+        </div>
+        <div class="cw-bar-right">
+          <input type="text" id="cw-note-inp" class="cw-note-inp" placeholder="${T("Kurze Notiz zum Zeitpunkt…", "Short timestamped note…")}" maxlength="200" />
+          <button type="button" class="btn sm" id="btn-cw-send-note">${T("Senden", "Send")}</button>
+          <button type="button" class="btn ghost sm" id="btn-cw-copy">${T("Link kopieren", "Copy link")}</button>
+          <button type="button" class="btn ghost sm" id="btn-cw-leave" title="${T("Co-Watch verlassen", "Leave Co-Watch")}">×</button>
+        </div>
+      </div>
+      ${notesHtml}`;
+    bar.classList.remove("hidden");
+    document.body.classList.add("has-cowatch-bar");
+  }
+
+  async function syncCoWatchState(patch = {}) {
+    const cw = state.cowatch;
+    if (!cw || !cw.roomId) return null;
+    try {
+      const r = await fetch(`/api/cowatch/${encodeURIComponent(cw.roomId)}/sync`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ peer: cw.peer, ...patch }),
+      });
+      if (!r.ok) return null;
+      const data = await r.json();
+      if (data && data.ok && data.room) {
+        cw.room = data.room;
+        renderCoWatchBar();
+        return data.room;
+      }
+    } catch {}
+    return null;
+  }
+
+  async function pollCoWatchRoom() {
+    const cw = state.cowatch;
+    if (!cw || !cw.roomId) return;
+    try {
+      const r = await fetch(`/api/cowatch/${encodeURIComponent(cw.roomId)}?peer=${encodeURIComponent(cw.peer)}`);
+      if (!r.ok) return;
+      const data = await r.json();
+      if (!data || !data.ok || !data.room) return;
+      cw.room = data.room;
+      renderCoWatchBar();
+      const vid = document.querySelector(".cm-video-box video.cm-native-video");
+      if (vid && Number.isFinite(data.room.positionSec)) {
+        const drift = Math.abs((vid.currentTime || 0) - data.room.positionSec);
+        if (drift > 2.0 && Number.isFinite(vid.duration) && data.room.positionSec < vid.duration) {
+          vid.currentTime = data.room.positionSec;
+        }
+        if (data.room.playing && vid.paused) vid.play().catch(() => {});
+        else if (!data.room.playing && !vid.paused) vid.pause();
+      }
+    } catch {}
+  }
+
+  async function startCoWatchRoom(card, vidBlk = null, vidEl = null) {
+    if (state.cowatch && state.cowatch.pollTimer) clearInterval(state.cowatch.pollTimer);
+    const peer = currentCoWatchPeerName();
+    const payload = {
+      peer,
+      mode: vidBlk ? "video" : "browse",
+      cardId: (card && (card.baseId || card.id)) || "",
+      cardTitle: (card && card.title) || activeSpace().name || "Co-Watch",
+      mediaUrl: (vidBlk && vidBlk.videoUrl) || "",
+      embedUrl: (vidBlk && vidBlk.embedUrl) || "",
+      posterUrl: (vidBlk && vidBlk.posterUrl) || (card && card.coverImage) || "",
+      provider: (vidBlk && vidBlk.provider) || "",
+      playing: vidEl ? !vidEl.paused : false,
+      positionSec: vidEl ? Number(vidEl.currentTime || 0) : 0,
+      audioOnly: !!(card && state.videoAudioOnlyById && state.videoAudioOnlyById[card.id]),
+    };
+    try {
+      const r = await fetch("/api/cowatch/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok || !data.room) throw new Error(data.error || `HTTP ${r.status}`);
+      state.cowatch = {
+        roomId: data.room.roomId,
+        peer,
+        room: data.room,
+        pollTimer: setInterval(pollCoWatchRoom, 2500),
+      };
+      renderCoWatchBar();
+      const shareUrl = `${location.origin}${location.pathname}#cowatch=${data.room.roomId}`;
+      try { await navigator.clipboard?.writeText(shareUrl); } catch {}
+      toast(T(`Co-Watch gestartet (${data.room.roomId}) — Link kopiert`, `Co-Watch started (${data.room.roomId}) — link copied`));
+      return data.room;
+    } catch (err) {
+      toast(T(`Co-Watch fehlgeschlagen: ${err.message || err}`, `Co-Watch failed: ${err.message || err}`));
+      return null;
+    }
+  }
+
+  async function joinCoWatchRoom(roomId) {
+    const rid = String(roomId || "").trim();
+    if (!rid) return false;
+    if (state.cowatch && state.cowatch.pollTimer) clearInterval(state.cowatch.pollTimer);
+    const peer = currentCoWatchPeerName();
+    try {
+      const r = await fetch(`/api/cowatch/${encodeURIComponent(rid)}?peer=${encodeURIComponent(peer)}`);
+      const data = await r.json();
+      if (!r.ok || !data.ok || !data.room) {
+        toast(T("Co-Watch-Raum nicht mehr aktiv", "Co-Watch room no longer active"));
+        return false;
+      }
+      state.cowatch = {
+        roomId: rid,
+        peer,
+        room: data.room,
+        pollTimer: setInterval(pollCoWatchRoom, 2500),
+      };
+      renderCoWatchBar();
+      // Open the shared card/video if present locally, or materialize a clean temporary Co-Watch card!
+      let targetCard = data.room.cardId ? DATA.cards.find((c) => c.id === data.room.cardId) : null;
+      if (!targetCard && (data.room.mediaUrl || data.room.embedUrl)) {
+        const cwCardId = `cw-card-${rid}`;
+        targetCard = {
+          id: cwCardId,
+          cid: makeCid(cwCardId),
+          pool: "freunde",
+          originSpaceId: activeSpace().id,
+          cluster: `Co-Watch · ${data.room.host}`,
+          author: data.room.host || "Co-Watch",
+          initials: "CW",
+          meta: `Co-Watch · ${rid}`,
+          color: "#368470",
+          format: "video",
+          title: data.room.cardTitle || `Co-Watch ${rid}`,
+          body: T("Gemeinsame Live-Wiedergabe im Co-Watch-Raum.", "Shared live playback in Co-Watch room."),
+          coverImage: data.room.posterUrl || null,
+          blocks: [
+            {
+              type: "video",
+              provider: data.room.provider || (data.room.mediaUrl ? "native" : "embed"),
+              videoUrl: data.room.mediaUrl || "",
+              embedUrl: data.room.embedUrl || "",
+              posterUrl: data.room.posterUrl || "",
+              label: data.room.cardTitle || "Co-Watch",
+            },
+          ],
+          tags: ["cowatch", "video"],
+          calmFriendly: true,
+        };
+        DATA.cards.unshift(targetCard);
+      }
+      if (targetCard) openCardModal(targetCard, "read");
+      toast(T(`Co-Watch beigetreten (${rid})`, `Joined Co-Watch (${rid})`));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function leaveCoWatchRoom() {
+    const cw = state.cowatch;
+    if (!cw) return;
+    if (cw.pollTimer) clearInterval(cw.pollTimer);
+    const rid = cw.roomId;
+    const peer = cw.peer;
+    state.cowatch = null;
+    renderCoWatchBar();
+    try {
+      await fetch(`/api/cowatch/${encodeURIComponent(rid)}/leave`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ peer }),
+      });
+    } catch {}
+    toast(T("Co-Watch verlassen", "Left Co-Watch"));
+  }
+
+  $("#cowatch-bar")?.addEventListener("click", async (e) => {
+    if (e.target.closest("#btn-cw-leave")) {
+      leaveCoWatchRoom();
+      return;
+    }
+    if (e.target.closest("#btn-cw-copy") && state.cowatch) {
+      const shareUrl = `${location.origin}${location.pathname}#cowatch=${state.cowatch.roomId}`;
+      try { await navigator.clipboard?.writeText(shareUrl); } catch {}
+      toast(T("Co-Watch-Link kopiert", "Co-Watch link copied"));
+      return;
+    }
+    if (e.target.closest("#btn-cw-send-note") && state.cowatch) {
+      const inp = $("#cw-note-inp");
+      const txt = (inp && inp.value.trim()) || "";
+      if (!txt) return;
+      const vid = document.querySelector(".cm-video-box video.cm-native-video");
+      const atSec = vid ? Math.floor(vid.currentTime || 0) : Math.floor((state.cowatch.room && state.cowatch.room.positionSec) || 0);
+      if (inp) inp.value = "";
+      await syncCoWatchState({ note: txt, atSec });
+    }
+  });
+  $("#cowatch-bar")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target && e.target.id === "cw-note-inp") {
+      e.preventDefault();
+      $("#btn-cw-send-note")?.click();
+    }
+  });
+
   function checkArtifactHashOpen() {
-    if (location.hash && location.hash.startsWith("#artifact=")) {
+    if (location.hash && location.hash.startsWith("#card-recipe=")) {
+      try {
+        openCardRecipeFromHash(location.hash);
+      } catch {}
+    } else if (location.hash && location.hash.startsWith("#cowatch=")) {
+      const rid = decodeURIComponent(location.hash.slice("#cowatch=".length)).replace(/[^a-z0-9_-]/gi, "").slice(0, 24);
+      if (rid) joinCoWatchRoom(rid);
+    } else if (location.hash && location.hash.startsWith("#artifact=")) {
       try {
         const shared = decodeArtifactHash(location.hash);
         if (shared) openArtifactSheet(shared, { isSharedImport: true });
