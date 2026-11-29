@@ -230,12 +230,20 @@
         <span class="shelf-caret" aria-hidden="true">▴</span>
       </button>
       <span class="hud-pill-sep" aria-hidden="true"></span>
+      <button type="button" class="hud-search-btn" id="btn-hud-focus" title="Faden-Fokus-Modus — eine Karte groß, gestrichelten Linien folgen (Taste F)">Fokus</button>
+      <span class="hud-pill-sep" aria-hidden="true"></span>
       <button type="button" class="hud-search-btn" id="btn-hud-search" title="Suchen (/)">/</button>
     </div>
     <div class="hud-pill hud-hint">
-      Ziehen · / Suche · N Kachel · R Rückseite · V Ansicht
+      Ziehen · F Fokus · / Suche · N Kachel · R Rückseite · V Ansicht
     </div>
   </footer>
+
+  <!-- Daumenkino / Buchschnitt Scrub Indicator (visible only while hold-scrubbing a card stack!) -->
+  <div id="scrub-hud" class="scrub-hud hidden" aria-live="polite"></div>
+
+  <!-- v64 Faden-Fokus-Modus (Single Focused Card + Dashed Thread Signposts with Diff #Hashtags!) -->
+  <section id="thread-focus-overlay" class="tf-overlay hidden" role="dialog" aria-label="Faden-Fokus-Modus"></section>
 
   <!-- Pull-Based Discussion & Interaction Trace Drawer (Zero Red-Dot Notifications!) -->
   <aside id="trace-drawer" class="recipe-drawer hidden" aria-label="Deine Spur &amp; Diskussionen">

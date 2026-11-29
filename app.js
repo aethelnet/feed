@@ -9503,15 +9503,20 @@
       <button type="button" class="island-nav-btn is-next" data-island-nav="${keyEsc}" data-island-dir="1" title="Nächstes Blatt in dieser Insel (›)" aria-label="Nächstes Blatt">›</button>
       <div class="island-dots" role="tablist" aria-label="Blätter in dieser Insel">${dotsHtml}</div>`
       : "";
+    const scrubEdgeHtml =
+      len >= 2
+        ? `<div class="island-scrub-edge" data-island-scrub="${keyEsc}" title="${T("Daumenkino: gedrückt halten & schieben zum schnellen Durchblättern", "Riffle scrub: hold & drag to flip rapidly through stack")}" aria-hidden="true"></div>`
+        : "";
     return `
       <div class="island-top-bar">
         ${dissolveBtn}
         ${peelBtn}
-        <button type="button" class="island-pill${t.islandKind === "duel" ? " is-duel" : ""}${isFinished ? " is-finished-pill" : ""}" data-island-step="${keyEsc}" title="Blättern: Klicken, ‹ ›, Zwei-Finger-Swipe oder Shift+Mausrad${t.islandExtraDepth ? ` · +${t.islandExtraDepth} tiefer beim Reinzoomen` : ""}">
+        <button type="button" class="island-pill${t.islandKind === "duel" ? " is-duel" : ""}${isFinished ? " is-finished-pill" : ""}" data-island-step="${keyEsc}" title="Blättern: Klicken, gedrückt halten &amp; schieben (Daumenkino), ‹ › oder Shift+Mausrad${t.islandExtraDepth ? ` · +${t.islandExtraDepth} tiefer beim Reinzoomen` : ""}">
           <span class="mono">${idx + 1}/${len}</span>${pillSuffix}
         </button>
       </div>
-      ${navHtml}`;
+      ${navHtml}
+      ${scrubEdgeHtml}`;
   }
 
   function jumpIslandStackTo(islandKey, targetIdx) {
@@ -15557,6 +15562,14 @@
       $("#privacy-modal")?.classList.add("hidden");
       return;
     }
+    if (e.key === "Escape" && state.threadFocus) {
+      closeThreadFocus();
+      return;
+    }
+    if (e.key === "Escape" && state.kreisDrawerOpen) {
+      setKreisDrawerOpen(false);
+      return;
+    }
     if (e.key === "Escape" && state.quickSearchOpen) {
       closeQuickSearch();
       return;
@@ -15603,7 +15616,22 @@
       closeUnfoldedCard(true);
       return;
     }
-    if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (e.target && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) return;
+    if (state.threadFocus) {
+      const dirVecs = {
+        ArrowUp: [0, -1],
+        ArrowDown: [0, 1],
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+      };
+      const dv = dirVecs[e.key];
+      if (dv) {
+        e.preventDefault();
+        followThreadFocusDirection(dv[0], dv[1]);
+        return;
+      }
+      return;
+    }
     if (state.appMode === "sheet") {
       if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
@@ -15611,6 +15639,11 @@
         const cur = order.includes(state.paperPreset) ? state.paperPreset : "vanilla";
         applyPaperPreset(order[(order.indexOf(cur) + 1) % order.length]);
       }
+      return;
+    }
+    if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.quickSearchOpen) {
+      e.preventDefault();
+      openThreadFocus();
       return;
     }
     if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -21220,6 +21253,527 @@
       syncSocialFeedCards();
     }
   });
+
+  // ==================== v64: DAUMENKINO / BUCHSCHNITT STACK SCRUB & FADEN-FOKUS-MODUS ====================
+  let activeStackScrub = null;
+  let swallowNextScrubClickUntil = 0;
+
+  function showScrubHud(tile, idx, len) {
+    const hud = $("#scrub-hud");
+    if (!hud || !tile) return;
+    const sheets = Array.isArray(tile.islandTiles) ? tile.islandTiles : [];
+    const curSheet = sheets[idx] || tile;
+    const pct = Math.max(4, Math.round(((idx + 1) / Math.max(1, len)) * 100));
+    hud.innerHTML = `
+      <div class="scrub-hud-row">
+        <span class="mono scrub-hud-cnt">${idx + 1} / ${len}</span>
+        <span class="scrub-hud-title">${esc(shortLabel(curSheet.title || "", 44))}</span>
+      </div>
+      <div class="scrub-hud-track"><div class="scrub-hud-fill" style="width:${pct}%"></div></div>`;
+    hud.classList.remove("hidden");
+  }
+
+  function hideScrubHud() {
+    $("#scrub-hud")?.classList.add("hidden");
+  }
+
+  // Capture-phase pointer handler on #grid-viewport so Hold & Drag on a stack's right edge or 1/N pill riffles cleanly without panning!
+  $("#grid-viewport")?.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (e.button !== 0 || state.unfoldedCard || state.threadFocus) return;
+      const edgeEl = e.target.closest("[data-island-scrub]");
+      const pillEl = e.target.closest("[data-island-step]");
+      const trigger = edgeEl || pillEl;
+      if (!trigger) return;
+      const islandKey = trigger.dataset.islandScrub || trigger.dataset.islandStep || "";
+      const tile = state.currentTiles.find((t) => t.islandKey === islandKey && Number(t.islandLen || 0) >= 2);
+      if (!tile) return;
+
+      const isEdge = !!edgeEl;
+      const startIdx = Number(tile.islandIdx || 0);
+      const len = Number(tile.islandLen || 1);
+      if (isEdge) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+      const scrub = {
+        pointerId: e.pointerId,
+        islandKey,
+        isEdge,
+        startX: e.clientX,
+        startY: e.clientY,
+        startIdx,
+        lastIdx: startIdx,
+        len,
+        active: isEdge,
+        moved: false,
+        holdTimer: null,
+      };
+      activeStackScrub = scrub;
+      if (isEdge) {
+        showScrubHud(tile, startIdx, len);
+      } else {
+        scrub.holdTimer = setTimeout(() => {
+          if (activeStackScrub === scrub && !scrub.active) {
+            scrub.active = true;
+            const curTile = state.currentTiles.find((t) => t.islandKey === scrub.islandKey);
+            if (curTile) showScrubHud(curTile, scrub.lastIdx, scrub.len);
+          }
+        }, 160);
+      }
+    },
+    true
+  );
+
+  window.addEventListener(
+    "pointermove",
+    (e) => {
+      const sc = activeStackScrub;
+      if (!sc || e.pointerId !== sc.pointerId) return;
+      const dx = e.clientX - sc.startX;
+      const dy = e.clientY - sc.startY;
+      const dist = Math.hypot(dx, dy);
+      if (!sc.active && dist >= 8) {
+        sc.active = true;
+        if (sc.holdTimer) { clearTimeout(sc.holdTimer); sc.holdTimer = null; }
+      }
+      if (!sc.active) return;
+      e.stopPropagation();
+      e.preventDefault();
+      sc.moved = sc.moved || dist >= 4;
+      const primaryDelta = Math.abs(dx) >= Math.abs(dy) ? dx : dy;
+      const stepPx = Math.max(5, Math.min(22, 220 / Math.max(2, sc.len)));
+      const targetIdx = clamp(sc.startIdx + Math.round(primaryDelta / stepPx), 0, sc.len - 1);
+      const tile = state.currentTiles.find((t) => t.islandKey === sc.islandKey);
+      if (targetIdx !== sc.lastIdx) {
+        sc.lastIdx = targetIdx;
+        jumpIslandStackTo(sc.islandKey, targetIdx);
+      }
+      const updatedTile = state.currentTiles.find((t) => t.islandKey === sc.islandKey) || tile;
+      if (updatedTile) showScrubHud(updatedTile, sc.lastIdx, sc.len);
+    },
+    true
+  );
+
+  const endStackScrub = (e) => {
+    const sc = activeStackScrub;
+    if (!sc || (e && e.pointerId !== sc.pointerId)) return;
+    if (sc.holdTimer) clearTimeout(sc.holdTimer);
+    if (sc.active && (sc.moved || sc.isEdge)) {
+      swallowNextScrubClickUntil = Date.now() + 260;
+    }
+    activeStackScrub = null;
+    hideScrubHud();
+  };
+  window.addEventListener("pointerup", endStackScrub, true);
+  window.addEventListener("pointercancel", endStackScrub, true);
+  $("#grid-viewport")?.addEventListener(
+    "click",
+    (e) => {
+      if (Date.now() < swallowNextScrubClickUntil && e.target.closest("[data-island-step], [data-island-scrub]")) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    },
+    true
+  );
+
+  // ---- FADEN-FOKUS-MODUS (Follow Actual Dashed Lines + Diff #Hashtags!) ----
+  state.threadFocus = null; // { card, tile, threads, armedIdx }
+
+  function resolveFocusThreadsForTile(tile, card) {
+    if (!card) return [];
+    const curTags = new Set((card.tags || []).map((t) => String(t).toLowerCase()));
+    const cx = tile ? Number(tile.wx || 0) : 0;
+    const cy = tile ? Number(tile.wy || 0) : 0;
+    const seenIds = new Set([card.id, tile?.baseId].filter(Boolean));
+    const candidates = [];
+
+    const pushCand = (targetTile, targetCard, reason, priority) => {
+      const cObj = targetCard || (targetTile ? DATA.cards.find((x) => x.id === targetTile.baseId) || targetTile : null);
+      if (!cObj || !cObj.id || seenIds.has(cObj.id)) return;
+      if (targetTile && (targetTile.isClearing || targetTile.isToothGap)) return;
+      seenIds.add(cObj.id);
+      const tx = targetTile ? Number(targetTile.wx || 0) : cx + (candidates.length % 2 === 0 ? 340 : -340);
+      const ty = targetTile ? Number(targetTile.wy || 0) : cy + (candidates.length < 2 ? -220 : 220);
+      const dx = tx - cx;
+      const dy = ty - cy;
+      const angle = Math.atan2(dy, dx);
+      // Compute 2-3 differentiating #hashtags that are NEW or DIFFERENT on the target!
+      const diffTags = (cObj.tags || [])
+        .map((t) => String(t).trim().replace(/^#/, ""))
+        .filter((t) => t && !curTags.has(t.toLowerCase()))
+        .slice(0, 3);
+      if (!diffTags.length) {
+        if (cObj.cluster && String(cObj.cluster).toLowerCase() !== String(card.cluster || "").toLowerCase()) {
+          diffTags.push(String(cObj.cluster).toLowerCase().replace(/\s+/g, "-"));
+        } else if (cObj.format && cObj.format !== card.format) {
+          diffTags.push(String(cObj.format));
+        } else if (Array.isArray(cObj.tags) && cObj.tags[0]) {
+          diffTags.push(String(cObj.tags[0]));
+        }
+      }
+      candidates.push({
+        card: cObj,
+        tile: targetTile || null,
+        reason,
+        priority,
+        dx,
+        dy,
+        angle,
+        diffTags,
+      });
+    };
+
+    // 1. Real dashed lines from #trail-svg (state.visibleThreadEdges: link / spoke / trail!)
+    for (const edge of state.visibleThreadEdges || []) {
+      if (!edge || !edge.a || !edge.b) continue;
+      let other = null;
+      if (edge.a.baseId === card.id || (tile && edge.a.uid === tile.uid)) other = edge.b;
+      else if (edge.b.baseId === card.id || (tile && edge.b.uid === tile.uid)) other = edge.a;
+      if (!other) continue;
+      const rLbl =
+        edge.kind === "link"
+          ? T("Verbindung", "Linked")
+          : edge.kind === "spoke"
+            ? T("Tiefe", "Depth")
+            : T("Spur", "Trail");
+      pushCand(other, null, rLbl, edge.kind === "link" ? 10 : 7);
+    }
+
+    // 2. Semantic provenance / replyTo / forkedFrom edges across DATA.cards (even if off-desk!)
+    const findTileForId = (bid) => (state.currentTiles || []).find((t) => t.baseId === bid) || null;
+    if (card.replyTo?.baseId) {
+      pushCand(findTileForId(card.replyTo.baseId), DATA.cards.find((x) => x.id === card.replyTo.baseId), T("Original", "Parent"), 9);
+    }
+    if (card.forkedFrom?.baseId) {
+      pushCand(findTileForId(card.forkedFrom.baseId), DATA.cards.find((x) => x.id === card.forkedFrom.baseId), T("Vorlage", "Origin"), 9);
+    }
+    if (Array.isArray(card.provenance)) {
+      for (const p of card.provenance) {
+        const pid = p?.originBaseId || p?.cardId;
+        if (pid) pushCand(findTileForId(pid), DATA.cards.find((x) => x.id === pid), T("Quelle", "Source"), 9);
+      }
+    }
+    for (const c2 of DATA.cards || []) {
+      if (!c2 || seenIds.has(c2.id)) continue;
+      const linksBack =
+        c2.replyTo?.baseId === card.id ||
+        c2.forkedFrom?.baseId === card.id ||
+        (Array.isArray(c2.provenance) && c2.provenance.some((p) => p && (p.originBaseId === card.id || p.cardId === card.id)));
+      if (linksBack) pushCand(findTileForId(c2.id), c2, T("Antwort", "Reply"), 8);
+    }
+
+    // 3. Only add thematic fallback threads if fewer than 2 real dashed lines exist (never pad into a rigid 4-way grid!)
+    if (candidates.length < 2) {
+      const deskScored = [];
+      for (const t2 of state.currentTiles || []) {
+        if (!t2 || t2.isClearing || t2.isToothGap || seenIds.has(t2.baseId)) continue;
+        const c2 = DATA.cards.find((x) => x.id === t2.baseId) || t2;
+        let sc = 0;
+        for (const tg of c2.tags || []) {
+          if (curTags.has(String(tg).toLowerCase())) sc += 2.5;
+        }
+        if (card.cluster && c2.cluster === card.cluster) sc += 1.5;
+        const dist = Math.hypot((t2.wx || 0) - cx, (t2.wy || 0) - cy);
+        sc += Math.max(0, 2.5 - dist / 450);
+        deskScored.push({ t2, c2, sc });
+      }
+      deskScored.sort((a, b) => b.sc - a.sc);
+      for (const it of deskScored) {
+        if (candidates.length >= 3) break;
+        pushCand(it.t2, it.c2, T("Faden", "Thread"), 4);
+      }
+    }
+
+    // Assign each dashed thread to its true 8-angle radial anchor matching its real 2D vector (dx, dy) on the desk!
+    const SLOTS = [
+      { id: "top", arrow: "↑", vx: 0, vy: -1, xPct: 50, yPct: 11 },
+      { id: "tr", arrow: "↗", vx: 0.707, vy: -0.707, xPct: 84, yPct: 16 },
+      { id: "right", arrow: "→", vx: 1, vy: 0, xPct: 87, yPct: 50 },
+      { id: "br", arrow: "↘", vx: 0.707, vy: 0.707, xPct: 84, yPct: 84 },
+      { id: "bottom", arrow: "↓", vx: 0, vy: 1, xPct: 50, yPct: 89 },
+      { id: "bl", arrow: "↙", vx: -0.707, vy: 0.707, xPct: 16, yPct: 84 },
+      { id: "left", arrow: "←", vx: -1, vy: 0, xPct: 13, yPct: 50 },
+      { id: "tl", arrow: "↖", vx: -0.707, vy: -0.707, xPct: 16, yPct: 16 },
+    ];
+    candidates.sort((a, b) => b.priority - a.priority);
+    const chosen = candidates.slice(0, 6);
+    const usedSlots = new Set();
+    return chosen.map((item) => {
+      const mag = Math.hypot(item.dx, item.dy) || 1;
+      const ux = item.dx / mag;
+      const uy = item.dy / mag;
+      let bestSlot = SLOTS[0];
+      let bestDot = -Infinity;
+      for (const s of SLOTS) {
+        if (usedSlots.has(s.id)) continue;
+        const dot = ux * s.vx + uy * s.vy;
+        if (dot > bestDot) {
+          bestDot = dot;
+          bestSlot = s;
+        }
+      }
+      usedSlots.add(bestSlot.id);
+      return { ...item, slot: bestSlot };
+    });
+  }
+
+  function openThreadFocus(explicitCardOrTile = null) {
+    if (state.appMode !== "feed") setAppMode("feed");
+    closeAllSideDrawers();
+    let tile = null;
+    let card = null;
+    if (explicitCardOrTile) {
+      const bid = explicitCardOrTile.baseId || explicitCardOrTile.id;
+      tile = (state.currentTiles || []).find((t) => t.baseId === bid) || null;
+      card = DATA.cards.find((x) => x.id === bid) || explicitCardOrTile;
+    } else if (state.unfoldedCard?.card) {
+      card = state.unfoldedCard.card;
+      tile = (state.currentTiles || []).find((t) => t.baseId === card.id) || null;
+    } else {
+      const nearest = nearestDiveableTile(state.cam.x, state.cam.y);
+      tile = nearest || (state.currentTiles || []).find((t) => !t.isClearing && !t.isToothGap) || null;
+      card = tile ? DATA.cards.find((x) => x.id === tile.baseId) || tile : DATA.cards[0];
+    }
+    if (!card) return;
+    if (state.unfoldedCard) closeUnfoldedCard(false);
+    recordVisit(tile || card);
+    if (tile) {
+      state.target.x = tile.wx;
+      state.target.y = tile.wy;
+      state.vel.x = 0;
+      state.vel.y = 0;
+    }
+    const threads = resolveFocusThreadsForTile(tile, card);
+    state.threadFocus = { card, tile, threads, armedIdx: -1 };
+    renderThreadFocus();
+  }
+
+  function closeThreadFocus() {
+    if (!state.threadFocus) return;
+    const t = state.threadFocus.tile;
+    state.threadFocus = null;
+    $("#thread-focus-overlay")?.classList.add("hidden");
+    if (t) {
+      state.target.x = t.wx;
+      state.target.y = t.wy;
+    }
+    renderGrid();
+  }
+
+  function followThreadFocusIndex(idx) {
+    const tf = state.threadFocus;
+    if (!tf || !tf.threads[idx]) return;
+    const next = tf.threads[idx];
+    openThreadFocus(next.tile || next.card);
+  }
+
+  function followThreadFocusDirection(vx, vy) {
+    const tf = state.threadFocus;
+    if (!tf || !tf.threads.length) return;
+    let bestIdx = -1;
+    let bestDot = 0.25;
+    tf.threads.forEach((th, i) => {
+      const dot = th.slot.vx * vx + th.slot.vy * vy;
+      if (dot > bestDot) {
+        bestDot = dot;
+        bestIdx = i;
+      }
+    });
+    if (bestIdx >= 0) followThreadFocusIndex(bestIdx);
+  }
+
+  function renderThreadFocus() {
+    const ov = $("#thread-focus-overlay");
+    if (!ov) return;
+    const tf = state.threadFocus;
+    if (!tf || !tf.card) {
+      ov.classList.add("hidden");
+      return;
+    }
+    const c = tf.card;
+    const isSaved = isCardSaved(c);
+    const isPinned = activePins(activeSpace()).some((p) => p.baseId === c.id);
+    const imgBlk = Array.isArray(c.blocks) ? c.blocks.find((b) => b && b.type === "image" && (b.imageUrl || b.blobCid)) : null;
+    const imgUrl = c.coverImage || c.imageUrl || imgBlk?.imageUrl || (imgBlk?.blobCid && state.blobUrls[imgBlk.blobCid]) || "";
+    const sceneHtml = !imgUrl && c.svgScene && ENG.renderBuiltInScene ? ENG.renderBuiltInScene(c.svgScene) : "";
+    const audBlks = getPlayableAudioBlocksForCard(c);
+    const audPlaying = audBlks.length && ENG.isAudioPlaying(`tf-aud::${c.id}`);
+
+    const linesSvg = tf.threads
+      .map(
+        (th, i) =>
+          `<line class="tf-dashed-line ${tf.armedIdx === i ? "is-armed" : ""}" data-tf-line="${i}" x1="50%" y1="50%" x2="${th.slot.xPct}%" y2="${th.slot.yPct}%"></line>`
+      )
+      .join("");
+
+    const nodesHtml = tf.threads
+      .map((th, i) => {
+        const diffHtml = th.diffTags
+          .map((tg) => `<span class="tf-diff-tag mono">+${esc(tg.startsWith("#") ? tg : `#${tg}`)}</span>`)
+          .join("");
+        return `
+          <button type="button" class="tf-node is-slot-${th.slot.id} ${tf.armedIdx === i ? "is-armed" : ""}" data-tf-go="${i}" title="${esc(th.card.title || "")}">
+            <div class="tf-node-head">
+              <span class="tf-node-arr mono">${th.slot.arrow}</span>
+              <span class="tf-node-reason mono">${esc(th.reason)}</span>
+            </div>
+            <div class="tf-node-title">${esc(shortLabel(th.card.title || "", 38))}</div>
+            ${diffHtml ? `<div class="tf-node-tags">${diffHtml}</div>` : ""}
+          </button>`;
+      })
+      .join("");
+
+    const bodyHtml = c.sheetBodyHtml
+      ? `<div class="tf-body cm-sheet-body">${c.sheetBodyHtml}</div>`
+      : `<div class="tf-body">${esc(c.body || "")}</div>`;
+
+    ov.innerHTML = `
+      <header class="tf-topbar">
+        <div class="tf-top-left">
+          <button type="button" class="btn ghost sm" id="btn-tf-close">← ${T("Tisch", "Desk")}</button>
+          <span class="mono sm muted">${T("FADEN-FOKUS", "THREAD FOCUS")} · ${esc(activeSpace().name)}</span>
+        </div>
+        <div class="tf-top-acts">
+          <button type="button" class="btn ghost sm ${isSaved ? "is-on" : ""}" id="btn-tf-save">${isSaved ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
+          <button type="button" class="btn ghost sm ${isPinned ? "is-on" : ""}" id="btn-tf-pin">${isPinned ? T("Gepinnt ✓", "Pinned ✓") : "Pin"}</button>
+          <button type="button" class="btn ghost sm" id="btn-tf-reader">${T("Reader", "Reader")}</button>
+          <button type="button" class="btn ghost sm" id="btn-tf-sheet">${T("→ Blatt", "→ Sheet")}</button>
+          <button type="button" class="btn ghost icon sm" id="btn-tf-x" title="Esc">×</button>
+        </div>
+      </header>
+      <div class="tf-stage">
+        <svg class="tf-lines-svg" aria-hidden="true">${linesSvg}</svg>
+        ${nodesHtml}
+        <article class="tf-card" id="tf-active-card">
+          <div class="tf-card-meta mono sm muted">
+            <span>${esc(c.author || c.cluster || "")}${c.cluster && c.author && c.cluster !== c.author ? ` · ${esc(c.cluster)}` : ""}</span>
+            <span>${esc(c.meta || "")}</span>
+          </div>
+          <h2 class="tf-card-title">${esc(c.title || "")}</h2>
+          ${imgUrl ? `<div class="tf-card-img-wrap"><img class="tf-card-img" src="${esc(imgUrl)}" alt="" /></div>` : sceneHtml ? `<div class="tf-card-img-wrap">${sceneHtml}</div>` : ""}
+          ${
+            audBlks.length
+              ? `<div class="tf-audio-row"><button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" id="btn-tf-audio">${audPlaying ? "■" : "▶"}</button><span class="mono sm">${esc(audBlks[0].label)}</span></div>`
+              : ""
+          }
+          ${bodyHtml}
+          <div class="tf-card-tags">
+            ${(c.tags || []).slice(0, 6).map((tg) => `<span class="tf-cur-tag mono">#${esc(tg)}</span>`).join("")}
+          </div>
+          <div class="tf-swipe-hint mono sm muted">${T("Wischen, Pfeiltasten oder gestrichelten Faden antippen", "Swipe card, arrow keys, or tap any dashed thread")}</div>
+        </article>
+      </div>`;
+    ov.classList.remove("hidden");
+    requestAnimationFrame(() => syncThreadFocusLines());
+  }
+
+  function syncThreadFocusLines() {
+    const stage = document.querySelector("#thread-focus-overlay .tf-stage");
+    const svg = stage?.querySelector(".tf-lines-svg");
+    const cardEl = stage?.querySelector("#tf-active-card");
+    if (!stage || !svg || !cardEl) return;
+    const sr = stage.getBoundingClientRect();
+    if (!sr.width || !sr.height) return;
+    const cr = cardEl.getBoundingClientRect();
+    const cx = cr.left + cr.width / 2 - sr.left;
+    const cy = cr.top + cr.height / 2 - sr.top;
+    svg.setAttribute("viewBox", `0 0 ${Math.round(sr.width)} ${Math.round(sr.height)}`);
+    stage.querySelectorAll(".tf-node[data-tf-go]").forEach((nodeEl) => {
+      const idx = nodeEl.dataset.tfGo;
+      const line = svg.querySelector(`.tf-dashed-line[data-tf-line="${idx}"]`);
+      if (!line) return;
+      const nr = nodeEl.getBoundingClientRect();
+      line.setAttribute("x1", String(Math.round(cx)));
+      line.setAttribute("y1", String(Math.round(cy)));
+      line.setAttribute("x2", String(Math.round(nr.left + nr.width / 2 - sr.left)));
+      line.setAttribute("y2", String(Math.round(nr.top + nr.height / 2 - sr.top)));
+    });
+  }
+  window.addEventListener("resize", () => {
+    if (state.threadFocus) syncThreadFocusLines();
+  });
+
+  let tfSwipe = null;
+  $("#thread-focus-overlay")?.addEventListener("pointerdown", (e) => {
+    const cardEl = e.target.closest("#tf-active-card");
+    if (!cardEl || e.target.closest("button, a, input, textarea")) return;
+    tfSwipe = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, armedIdx: -1, el: cardEl };
+    try { cardEl.setPointerCapture(e.pointerId); } catch {}
+  });
+  $("#thread-focus-overlay")?.addEventListener("pointermove", (e) => {
+    if (!tfSwipe || e.pointerId !== tfSwipe.pointerId || !state.threadFocus) return;
+    const dx = e.clientX - tfSwipe.startX;
+    const dy = e.clientY - tfSwipe.startY;
+    const dist = Math.hypot(dx, dy);
+    tfSwipe.el.style.transform = `translate3d(${Math.round(dx * 0.34)}px, ${Math.round(dy * 0.34)}px, 0)`;
+    // Swiping left pulls the right thread in -> pull vector = (-dx, -dy)!
+    let bestIdx = -1;
+    if (dist >= 34) {
+      const ux = -dx / dist;
+      const uy = -dy / dist;
+      let bestDot = 0.45;
+      state.threadFocus.threads.forEach((th, i) => {
+        const dot = th.slot.vx * ux + th.slot.vy * uy;
+        if (dot > bestDot) {
+          bestDot = dot;
+          bestIdx = i;
+        }
+      });
+    }
+    if (bestIdx !== tfSwipe.armedIdx) {
+      tfSwipe.armedIdx = bestIdx;
+      $$("#thread-focus-overlay .tf-node").forEach((n) => n.classList.toggle("is-armed", Number(n.dataset.tfGo) === bestIdx));
+      $$("#thread-focus-overlay .tf-dashed-line").forEach((l) => l.classList.toggle("is-armed", Number(l.dataset.tfLine) === bestIdx));
+    }
+  });
+  const endTfSwipe = (e) => {
+    if (!tfSwipe || (e && e.pointerId !== tfSwipe.pointerId)) return;
+    const dx = e ? e.clientX - tfSwipe.startX : 0;
+    const dy = e ? e.clientY - tfSwipe.startY : 0;
+    const armed = tfSwipe.armedIdx;
+    tfSwipe.el.style.transform = "";
+    tfSwipe = null;
+    if (armed >= 0 && Math.hypot(dx, dy) >= 62) {
+      followThreadFocusIndex(armed);
+    } else {
+      $$("#thread-focus-overlay .tf-node, #thread-focus-overlay .tf-dashed-line").forEach((el) => el.classList.remove("is-armed"));
+    }
+  };
+  $("#thread-focus-overlay")?.addEventListener("pointerup", endTfSwipe);
+  $("#thread-focus-overlay")?.addEventListener("pointercancel", endTfSwipe);
+
+  $("#thread-focus-overlay")?.addEventListener("click", (e) => {
+    if (e.target.closest("#btn-tf-close, #btn-tf-x")) { closeThreadFocus(); return; }
+    const go = e.target.closest("[data-tf-go]");
+    if (go) { followThreadFocusIndex(Number(go.dataset.tfGo)); return; }
+    const c = state.threadFocus?.card;
+    if (!c) return;
+    if (e.target.closest("#btn-tf-save")) { toggleSaveGallery(c); renderThreadFocus(); return; }
+    if (e.target.closest("#btn-tf-pin")) { togglePinTile(c); renderThreadFocus(); return; }
+    if (e.target.closest("#btn-tf-reader")) {
+      const target = state.threadFocus.tile || c;
+      closeThreadFocus();
+      openCardReader(target);
+      return;
+    }
+    if (e.target.closest("#btn-tf-sheet")) {
+      closeThreadFocus();
+      setAppMode("sheet");
+      if (window.FEED_SHEET) window.FEED_SHEET.citeCard(c);
+      return;
+    }
+    if (e.target.closest("#btn-tf-audio")) {
+      const key = `tf-aud::${c.id}`;
+      if (ENG.isAudioPlaying(key)) ENG.stopAudio(true, false);
+      else startCardAudioPlayback(c, 0, { keyOverride: key });
+      renderThreadFocus();
+    }
+  });
+
+  $("#btn-hud-focus")?.addEventListener("click", () => openThreadFocus());
 
   document.body.dataset.appMode = "feed";
 

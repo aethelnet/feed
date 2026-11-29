@@ -34,6 +34,7 @@
     "#kreis-drawer-title": "Circle",
     "#btn-src-open-kreis": "Circle →",
     "#src-kreis-hint": "Friends, requests & identity",
+    "#btn-hud-focus": "Focus",
     "#btn-edit-active": "Sources",
     "#btn-foto-toggle": "Photo",
     "#paper-toggle-lbl": "Paper",
