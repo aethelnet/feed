@@ -12716,7 +12716,8 @@ body.sh-is-resizing * {
 }
 .sh-page.is-board {
   max-width: none;
-  width: max(100%, var(--sh-board-minw, 960px));
+  width: var(--sh-board-minw, 880px);
+  min-width: min(100%, 740px);
   padding: 28px 30px 44px;
 }
 .sh-board-frame {
@@ -12898,6 +12899,7 @@ body.sh-is-resizing-v * {
   }
   .sh-page.is-board {
     width: 100%;
+    min-width: 0;
     padding: 18px 14px 36px;
   }
   .sh-row-splitter {
@@ -13395,4 +13397,40 @@ body.has-user-space-bar .compass-edge-labels {
   .anb-next-btn {
     max-width: 140px;
   }
+}
+
+/* ==================== v69: UNIFIED ADAPTIVE SHEET CANVAS + A4 PRINT REFLOW + RAIL DISMISS ==================== */
+.sh-page.is-a4-flow {
+  width: min(794px, 100%) !important;
+  max-width: 794px !important;
+  margin-left: auto;
+  margin-right: auto;
+}
+.sh-page.is-a4-flow .sh-row-grid,
+.sh-page.is-a4-flow .sh-colstack-grid,
+.sh-page.is-a4-flow .sh-row-view,
+.sh-page.is-a4-flow .sh-colstack-view {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 14px !important;
+  height: auto !important;
+}
+.sh-page.is-a4-flow .sh-col,
+.sh-page.is-a4-flow .sh-stack-pane,
+.sh-page.is-a4-flow .sh-row-col-view,
+.sh-page.is-a4-flow .sh-stack-item-view {
+  height: auto !important;
+  min-height: 0 !important;
+}
+.sh-page.is-a4-flow .sh-col-splitter,
+.sh-page.is-a4-flow .sh-row-splitter {
+  display: none !important;
+}
+.sh-page.is-a4-flow .sh-board-edge.is-left,
+.sh-page.is-a4-flow .sh-board-edge.is-right {
+  opacity: 0.35;
+}
+.sh-triage-btn.is-del:hover {
+  border-color: var(--text);
+  color: var(--text);
 }

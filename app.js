@@ -5289,7 +5289,8 @@
         <div class="cb-actions">
           <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}">${pinned ? T("Gepinnt", "Pinned") : T("Pinnen", "Pin")}</button>
           <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(t.uid)}">${spacesContainingCount ? `${T("Raum", "Space")} (${spacesContainingCount})` : T("+ Raum", "+ Space")}</button>
-          <button type="button" class="cb-act" data-back-remix="${esc(t.baseId)}" title="${T("Als eigene bearbeitbare 2-Zellen-Kachel auf den Tisch legen", "Spawn as editable 2-pane tile on your desk")}">⑂ Remix</button>
+          <button type="button" class="cb-act" data-back-remix="${esc(t.baseId)}" title="${T("Als eigene bearbeitbare Kachel (inkl. Audio/Bild) auf den Tisch legen", "Spawn as editable remix tile (incl. audio/image) on your desk")}">⑂ Remix</button>
+          ${!t.isUserLocal ? `<button type="button" class="cb-act" data-back-dismiss="${esc(t.baseId)}" title="${T("Ausblenden & im lokalen Space-Profil dämpfen", "Hide & downweight in local space profile")}">× ${T("Weg", "Hide")}</button>` : ""}
         </div>
         <div class="cb-foot">
           <span class="mono">${esc(cidShort)}${scoreTxt ? ` · ${esc(scoreTxt)}` : ""}</span>
@@ -12758,6 +12759,16 @@
       }
       return;
     }
+    const backDismissBtn = e.target.closest("[data-back-dismiss]");
+    if (backDismissBtn) {
+      e.stopPropagation();
+      const orig = DATA.cards.find((c) => c.id === backDismissBtn.dataset.backDismiss);
+      if (orig) {
+        flipCardOnTable(null, false);
+        dismissCardAndLearn(orig, activeSpace());
+      }
+      return;
+    }
     const backCardBgBtn = e.target.closest("[data-back-card-bg]");
     if (backCardBgBtn) {
       e.stopPropagation();
@@ -14836,6 +14847,9 @@
     const origVis = base.visibility || (base.pool === "freunde" ? "e2ee" : "public");
     const blks = buildBlocksFallback(base);
     const imgBlk = blks.find((b) => (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid));
+    const audioBlk = blks.find((b) => b && b.type === "audio");
+    const videoBlk = blks.find((b) => b && b.type === "video");
+    const extUrl = getCardPrimaryExternalUrl(base) || "";
     const coreTxt = shortLabel(
       String(base.body || (blks.find((b) => b.type === "text" || b.type === "quote") || {}).text || base.title || "").replace(/[*`>]/g, "").trim(),
       130
@@ -14864,6 +14878,7 @@
         originCluster: base.cluster || "",
         originColor: base.color || "#368470",
         originTitle: base.title || "",
+        originUrl: extUrl,
         originVisibility: origVis,
         sliceMode: "fork",
         sliceText: `Remix von „${shortLabel(base.title || author, 48)}“ (${author})`,
@@ -14872,10 +14887,12 @@
     newCard.isCollage = true;
     // Always keep fresh Remixes on clean white paper (never blindly inherit dark foreign cardStyle!)
     newCard.cardStyle = { bg: "", ink: "", accent: activeSpace().color || "#368470", font: "modern" };
+    if (videoBlk) newCard._remixedVideoBlock = { ...videoBlk };
 
     const srcLeafId = `p-${Date.now().toString(36)}-src`;
     const remixLeafId = `p-${Date.now().toString(36)}-rmx`;
     const imgLeafId = `p-${Date.now().toString(36)}-img`;
+    const audLeafId = `p-${Date.now().toString(36)}-aud`;
 
     const quoteLeaf = {
       id: srcLeafId,
@@ -14884,6 +14901,7 @@
       originBaseId: base.id,
       originAuthor: author,
       originTitle: base.title || "",
+      originUrl: extUrl,
       originCid: origCid,
       align: "left",
       valign: "top",
@@ -14895,18 +14913,70 @@
       align: "left",
       valign: "top",
     };
+    const imgLeaf = imgBlk
+      ? {
+          id: imgLeafId,
+          kind: "image",
+          imageUrl: imgBlk.imageUrl || null,
+          blobCid: imgBlk.blobCid || null,
+          fit: "cover",
+          text: imgBlk.caption || base.title || "",
+          originBaseId: base.id,
+          originAuthor: author,
+          originTitle: base.title || "",
+          originUrl: extUrl,
+          align: "left",
+          valign: "top",
+        }
+      : null;
+    const audioLeaf = audioBlk
+      ? {
+          id: audLeafId,
+          kind: "audio",
+          audioUrl: audioBlk.audioUrl || null,
+          blobCid: audioBlk.blobCid || null,
+          adapterId: audioBlk.adapterId || null,
+          trackId: audioBlk.trackId || null,
+          sourceUrl: audioBlk.sourceUrl || extUrl || null,
+          audioLabel: audioBlk.label || `${author} — ${base.title || "Audio"}`,
+          durationSec: Number(audioBlk.durationSec || 30),
+          startSec: Number(audioBlk.startSec || 0),
+          endSec: Number(audioBlk.endSec || audioBlk.durationSec || 30),
+          peaks: audioBlk.peaks || null,
+          synthPreset: audioBlk.synthPreset || "tape",
+          originBaseId: base.id,
+          originAuthor: author,
+          originTitle: base.title || "",
+          originUrl: extUrl,
+          originCid: origCid,
+          align: "left",
+          valign: "top",
+        }
+      : null;
 
-    if (imgBlk) {
-      const imgLeaf = {
-        id: imgLeafId,
-        kind: "image",
-        imageUrl: imgBlk.imageUrl || null,
-        blobCid: imgBlk.blobCid || null,
-        fit: "cover",
-        text: imgBlk.caption || base.title || "",
-        align: "left",
-        valign: "top",
+    if (audioLeaf && imgLeaf) {
+      newCard.layout.root = {
+        id: `sp-${Date.now().toString(36)}-a`,
+        dir: "v",
+        ratio: 0.52,
+        a: {
+          id: `sp-${Date.now().toString(36)}-b`,
+          dir: "h",
+          ratio: 0.42,
+          a: imgLeaf,
+          b: audioLeaf,
+        },
+        b: remixLeaf,
       };
+    } else if (audioLeaf) {
+      newCard.layout.root = {
+        id: `sp-${Date.now().toString(36)}-a`,
+        dir: "v",
+        ratio: 0.52,
+        a: audioLeaf,
+        b: remixLeaf,
+      };
+    } else if (imgLeaf) {
       newCard.layout.root = {
         id: `sp-${Date.now().toString(36)}-a`,
         dir: "v",
@@ -15071,13 +15141,42 @@
     if (compPlayBtn) {
       const key = compPlayBtn.dataset.compPlay;
       const paneId = compPlayBtn.dataset.compPaneId;
-      const pane = (c.layout && Array.isArray(c.layout.panes) ? c.layout.panes : []).find((p) => p.id === paneId);
+      const pane =
+        (c.layout && c.layout.root ? bspFindLeaf(c.layout.root, paneId) : null) ||
+        (c.layout && Array.isArray(c.layout.panes) ? c.layout.panes : []).find((p) => p.id === paneId);
       if (pane) {
-        const audioUrl = pane.blobCid ? state.blobUrls[pane.blobCid] : null;
+        const audioUrl = pane.audioUrl || (pane.blobCid ? state.blobUrls[pane.blobCid] : null) || null;
         if (ENG.isAudioPlaying(key)) {
           ENG.stopAudio(true);
         } else {
-          ENG.playAudioSlice({ key, audioUrl, startSec: 0, endSec: pane.durationSec || 30, synthPreset: "tape" }, () => refreshActiveReader());
+          state.audioNow = {
+            key,
+            cardId: c.baseId || c.id,
+            blockIdx: 0,
+            title: pane.audioLabel || c.title || "Audio",
+            author: pane.originAuthor || c.author || "",
+            artwork: c.coverImage || "",
+            next: findNextAudioTarget(c, 0),
+          };
+          ENG.playAudioSlice(
+            {
+              key,
+              audioUrl,
+              blobCid: pane.blobCid || null,
+              adapterId: pane.adapterId || null,
+              trackId: pane.trackId || null,
+              sourceUrl: pane.sourceUrl || null,
+              startSec: Number(pane.startSec || 0),
+              endSec: Number(pane.endSec || pane.durationSec || 30),
+              durationSec: Number(pane.durationSec || 30),
+              synthPreset: pane.synthPreset || "tape",
+            },
+            () => {
+              renderAudioNowBar();
+              refreshActiveReader();
+            }
+          );
+          renderAudioNowBar();
         }
         refreshActiveReader();
       }
@@ -18759,18 +18858,37 @@
     const leaves = bspCollectLeaves(card.layout.root);
     const hLeaf = leaves.find((p) => p.kind === "heading" && (p.text || "").trim());
     const tLeaf = leaves.find((p) => (p.kind === "text" || p.kind === "quote" || p.kind === "caption") && (p.text || "").trim());
-    const rawTitle = (hLeaf && hLeaf.text) || (tLeaf && tLeaf.text.split("\n")[0]) || "Kachel";
+    const aLeaf = leaves.find((p) => p.kind === "audio" && (p.audioLabel || p.originTitle));
+    const rawTitle = (hLeaf && hLeaf.text) || (tLeaf && tLeaf.text.split("\n")[0]) || (aLeaf && (aLeaf.audioLabel || aLeaf.originTitle)) || (card.forkedFrom && card.forkedFrom.title) || "Kachel";
     card.title = shortLabel(rawTitle.replace(/\s+/g, " ").trim(), 72) || "Kachel";
-    card.body = leaves.map((p) => (p.text || "").trim()).filter(Boolean).join("\n").slice(0, 260) || "Kachel-Komposition";
+    card.body = leaves.map((p) => (p.text || p.audioLabel || "").trim()).filter(Boolean).join("\n").slice(0, 260) || "Kachel-Komposition";
     card.blocks = leaves
       .map((p) => {
         if (p.kind === "image" && (p.blobCid || p.imageUrl)) return { type: "image", blobCid: p.blobCid || null, imageUrl: p.imageUrl || null, caption: p.text || "" };
-        if (p.kind === "audio" && (p.blobCid || p.audioLabel)) return { type: "audio", blobCid: p.blobCid || null, label: p.audioLabel || "Audio", durationSec: p.durationSec || 30, peaks: p.peaks || null };
+        if (p.kind === "audio" && (p.audioUrl || p.blobCid || p.audioLabel || p.sourceUrl)) {
+          return {
+            type: "audio",
+            audioUrl: p.audioUrl || null,
+            blobCid: p.blobCid || null,
+            adapterId: p.adapterId || null,
+            trackId: p.trackId || null,
+            sourceUrl: p.sourceUrl || null,
+            label: p.audioLabel || "Audio",
+            durationSec: Number(p.durationSec || 30),
+            startSec: Number(p.startSec || 0),
+            endSec: Number(p.endSec || p.durationSec || 30),
+            peaks: p.peaks || null,
+            synthPreset: p.synthPreset || "tape",
+          };
+        }
         if (p.kind === "quote" && (p.text || "").trim()) return { type: "quote", text: p.text.trim(), cite: p.originAuthor || "", originBaseId: p.originBaseId || null };
         if ((p.text || "").trim()) return { type: "text", text: p.kind === "heading" ? `**${p.text.trim()}**` : p.text.trim() };
         return null;
       })
       .filter(Boolean);
+    if (card._remixedVideoBlock) card.blocks.unshift({ ...card._remixedVideoBlock });
+    if (card.blocks.some((b) => b.type === "audio")) card.format = "audio";
+    else if (card.blocks.some((b) => b.type === "video")) card.format = "video";
     const prov = leaves
       .filter((p) => p.originBaseId)
       .map((p, idx) => ({
@@ -18856,7 +18974,7 @@
                    <span>Bild oder Karte reinziehen</span>
                  </button>`;
           } else if (p.kind === "audio") {
-            const hasAud = Boolean(p.blobCid || p.audioLabel);
+            const hasAud = Boolean(p.audioUrl || p.blobCid || p.audioLabel || p.sourceUrl);
             const playKey = `comp::${t.baseId}::${p.id}`;
             const playing = ENG.isAudioPlaying(playKey);
             const peaks = p.peaks || ENG.syntheticPeaks(t.baseId + p.id, 26);
@@ -18867,7 +18985,7 @@
                      <div class="wf-bars">${ENG.renderWaveformBars(peaks, p.durationSec || 30, 0, p.durationSec || 30)}</div>
                      <span class="wf-slice-lbl">${ENG.fmtTime(p.durationSec || 30)}</span>
                    </div>
-                   <div class="fe-pane-audio-meta">${esc(p.audioLabel || "Audio")}</div>
+                   <div class="fe-pane-audio-meta">${esc(p.audioLabel || "Audio")} <button type="button" class="cm-fmt-btn" data-ip-pick-audio="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" style="margin-left:6px;">${T("Tauschen", "Swap")}</button></div>
                  </div>`
               : `<button type="button" class="fe-pane-media-empty" data-ip-pick-audio="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">
                    <span style="font-size:18px;line-height:1;">♪</span>
@@ -19754,8 +19872,20 @@
           imageUrl = lf.imageUrl || null;
           blobCid = lf.blobCid || null;
         }
-        if (!audio && lf.kind === "audio" && (lf.blobCid || lf.audioLabel)) {
-          audio = { blobCid: lf.blobCid || null, audioLabel: lf.audioLabel || "Audio", durationSec: lf.durationSec || 30, peaks: lf.peaks || null };
+        if (!audio && lf.kind === "audio" && (lf.audioUrl || lf.blobCid || lf.audioLabel || lf.sourceUrl)) {
+          audio = {
+            audioUrl: lf.audioUrl || null,
+            blobCid: lf.blobCid || null,
+            adapterId: lf.adapterId || null,
+            trackId: lf.trackId || null,
+            sourceUrl: lf.sourceUrl || lf.originUrl || null,
+            audioLabel: lf.audioLabel || "Audio",
+            durationSec: Number(lf.durationSec || 30),
+            startSec: Number(lf.startSec || 0),
+            endSec: Number(lf.endSec || lf.durationSec || 30),
+            peaks: lf.peaks || null,
+            synthPreset: lf.synthPreset || "tape",
+          };
         }
         if ((lf.kind === "heading" || lf.kind === "text" || lf.kind === "quote") && (lf.text || "").trim()) {
           bspTextParts.push(lf.text.trim());
@@ -19774,7 +19904,21 @@
     }
     if (!audio && Array.isArray(srcCard.blocks)) {
       const ab = srcCard.blocks.find((b) => b && b.type === "audio");
-      if (ab) audio = { blobCid: ab.blobCid || null, audioLabel: ab.label || srcCard.title || "Audio", durationSec: ab.durationSec || 30, peaks: ab.peaks || null };
+      if (ab) {
+        audio = {
+          audioUrl: ab.audioUrl || null,
+          blobCid: ab.blobCid || null,
+          adapterId: ab.adapterId || null,
+          trackId: ab.trackId || null,
+          sourceUrl: ab.sourceUrl || getCardPrimaryExternalUrl(srcCard) || null,
+          audioLabel: ab.label || srcCard.title || "Audio",
+          durationSec: Number(ab.durationSec || 30),
+          startSec: Number(ab.startSec || 0),
+          endSec: Number(ab.endSec || ab.durationSec || 30),
+          peaks: ab.peaks || null,
+          synthPreset: ab.synthPreset || "tape",
+        };
+      }
     }
 
     const rawTitle = String(srcCard.title || "").trim();
@@ -19838,12 +19982,19 @@
     }
     if ((leaf.kind === "audio" && info.audio) || (info.kind === "audio" && info.audio)) {
       leaf.kind = "audio";
-      leaf.blobCid = info.audio.blobCid;
-      leaf.audioLabel = info.audio.audioLabel;
-      leaf.durationSec = info.audio.durationSec;
-      leaf.peaks = info.audio.peaks;
+      leaf.audioUrl = info.audio.audioUrl || null;
+      leaf.blobCid = info.audio.blobCid || null;
+      leaf.adapterId = info.audio.adapterId || null;
+      leaf.trackId = info.audio.trackId || null;
+      leaf.sourceUrl = info.audio.sourceUrl || info.originUrl || null;
+      leaf.audioLabel = info.audio.audioLabel || info.title || "Audio";
+      leaf.durationSec = Number(info.audio.durationSec || 30);
+      leaf.startSec = Number(info.audio.startSec || 0);
+      leaf.endSec = Number(info.audio.endSec || info.audio.durationSec || 30);
+      leaf.peaks = info.audio.peaks || null;
+      leaf.synthPreset = info.audio.synthPreset || "tape";
       syncBspCardSummary(targetCard, true);
-      toast(`Audio „${shortLabel(info.audio.audioLabel, 24)}“ in Zelle eingebettet`);
+      toast(`Audio „${shortLabel(leaf.audioLabel, 24)}“ in Zelle eingebettet`);
       return;
     }
     if (leaf.kind === "link") {
@@ -20187,6 +20338,22 @@
           leaf.fit = leaf.fit || "cover";
         } else if ((leaf.kind === "quote" || leaf.kind === "link") && !(leaf.text || "").trim() && leaf.originTitle) {
           leaf.text = leaf.originTitle;
+        } else if (leaf.kind === "audio" && !leaf.audioUrl && !leaf.blobCid && !leaf.audioLabel && card.forkedFrom && card.forkedFrom.baseId) {
+          const origCard = DATA.cards.find((x) => x.id === card.forkedFrom.baseId);
+          const origAudio = origCard ? buildBlocksFallback(origCard).find((b) => b && b.type === "audio") : null;
+          if (origAudio) {
+            leaf.audioUrl = origAudio.audioUrl || null;
+            leaf.blobCid = origAudio.blobCid || null;
+            leaf.adapterId = origAudio.adapterId || null;
+            leaf.trackId = origAudio.trackId || null;
+            leaf.sourceUrl = origAudio.sourceUrl || getCardPrimaryExternalUrl(origCard) || null;
+            leaf.audioLabel = origAudio.label || `${origCard.author || ""} — ${origCard.title || "Audio"}`.replace(/^ — /, "");
+            leaf.durationSec = Number(origAudio.durationSec || 30);
+            leaf.startSec = Number(origAudio.startSec || 0);
+            leaf.endSec = Number(origAudio.endSec || origAudio.durationSec || 30);
+            leaf.peaks = origAudio.peaks || null;
+            leaf.synthPreset = origAudio.synthPreset || "tape";
+          }
         }
         syncBspCardSummary(card, true);
         renderGrid();
@@ -20340,8 +20507,36 @@
       const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, playPane.dataset.ipPlayPane);
       if (leaf) {
         const key = `comp::${card.id}::${leaf.id}`;
-        if (ENG.isAudioPlaying(key)) ENG.stopAudio(true);
-        else ENG.playAudioSlice({ key, audioUrl: leaf.blobCid ? state.blobUrls[leaf.blobCid] : null, startSec: 0, endSec: leaf.durationSec || 30, synthPreset: "tape" }, () => renderGrid());
+        if (ENG.isAudioPlaying(key)) {
+          ENG.stopAudio(true);
+        } else {
+          const resolvedUrl = leaf.audioUrl || (leaf.blobCid ? state.blobUrls[leaf.blobCid] : null) || null;
+          state.audioNow = {
+            key,
+            cardId: card.id,
+            blockIdx: 0,
+            title: leaf.audioLabel || card.title || "Audio",
+            author: leaf.originAuthor || card.author || "",
+            artwork: card.coverImage || "",
+            next: findNextAudioTarget(card, 0),
+          };
+          ENG.playAudioSlice(
+            {
+              key,
+              audioUrl: resolvedUrl,
+              blobCid: leaf.blobCid || null,
+              adapterId: leaf.adapterId || null,
+              trackId: leaf.trackId || null,
+              sourceUrl: leaf.sourceUrl || null,
+              startSec: Number(leaf.startSec || 0),
+              endSec: Number(leaf.endSec || leaf.durationSec || 30),
+              durationSec: Number(leaf.durationSec || 30),
+              synthPreset: leaf.synthPreset || "tape",
+            },
+            () => { renderAudioNowBar(); renderGrid(); }
+          );
+          renderAudioNowBar();
+        }
         renderGrid();
       }
       return true;
@@ -21767,13 +21962,29 @@
 
   if (window.FEED_SHEET) {
     window.FEED_SHEET.init({
-      getContext: () => ({
-        cards: DATA.cards,
-        spaces: state.spaces,
-        activeSpaceId: state.activeSpaceId,
-        savedByBaseId: state.savedByBaseId,
-        pinsBySpace: state.pinsBySpace,
-      }),
+      getContext: () => {
+        const sp = activeSpace();
+        const dismissedSet = new Set((state.coreLoop?.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
+        const pinnedIds = new Set(Object.values(state.pinsBySpace || {}).flat().map((p) => p && p.baseId).filter(Boolean));
+        const curatedIds = new Set((state.spaces || []).flatMap((s) => (Array.isArray(s.curatedCardIds) ? s.curatedCardIds : [])));
+        const hasDemoSpace = (state.spaces || []).some((s) => !s.isUserSpace && !s.liveOnly && !s.collectionOnly);
+        const hideDemosNow = !!state.hideDemoCards || !hasDemoSpace;
+        const visibleCards = DATA.cards.filter((c) => {
+          if (!c || dismissedSet.has(c.id)) return false;
+          if (hideDemosNow && isBuiltInDemoCard(c)) {
+            if (state.savedByBaseId[c.id] || pinnedIds.has(c.id) || curatedIds.has(c.id)) return true;
+            return false;
+          }
+          return true;
+        });
+        return {
+          cards: visibleCards,
+          spaces: state.spaces,
+          activeSpaceId: state.activeSpaceId,
+          savedByBaseId: state.savedByBaseId,
+          pinsBySpace: state.pinsBySpace,
+        };
+      },
       getCardMedia: (card) => {
         const info = extractCardMediaAndRef(card);
         let resolvedImg = info.imageUrl || (info.blobCid && state.blobUrls[info.blobCid]) || "";
@@ -21847,6 +22058,10 @@
       toggleSaveCard: (cardId) => {
         const card = DATA.cards.find((c) => c.id === cardId);
         if (card) toggleSaveGallery(card);
+      },
+      dismissCard: (cardId) => {
+        const card = DATA.cards.find((c) => c.id === cardId);
+        if (card) dismissCardAndLearn(card, activeSpace());
       },
       addTagToCard: (cardId, tag) => {
         const card = DATA.cards.find((c) => c.id === cardId);

@@ -557,8 +557,13 @@
         origImageUrl: raw.origImageUrl,
         imageUrl,
         audioUrl,
+        blobCid: raw.blobCid || null,
+        adapterId: raw.adapterId || null,
+        trackId: raw.trackId || null,
+        sourceUrl: String(raw.sourceUrl || ""),
         audioLabel,
         durationSec,
+        synthPreset: raw.synthPreset || "tape",
         showImage: raw.showImage !== undefined ? !!raw.showImage : hasImg,
         showTitle: raw.showTitle !== undefined ? !!raw.showTitle : !!(raw.title || ""),
         showText: raw.showText !== undefined ? !!raw.showText : true,
@@ -735,7 +740,7 @@
       author: T("Du", "You"),
       tags: [],
       template: "editorial",
-      boardMode: "sheet", // "sheet" (Bogen 860px) | "board" (Reißbrett expandable in all 4 directions!)
+      boardMode: "auto", // "auto" (calm 740px Bogen -> organically widens per column) | "a4" (794px print reflow)
       replyTo: null, // { baseId, cid, author, title, passage }
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -754,7 +759,7 @@
             ...createBlankSheet(),
             ...d,
             kind: "sheet",
-            boardMode: d.boardMode === "board" ? "board" : "sheet",
+            boardMode: d.boardMode === "a4" ? "a4" : "auto",
             tags: Array.isArray(d.tags) ? d.tags : [],
             blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map((b) => normalizeBlock(b, 0)) : [makeBlockByType("text")],
           };
@@ -1198,7 +1203,7 @@
 
     const titleTxt = (doc.title || T("Ohne Titel", "Untitled")).trim();
     const boardCols = maxHorizontalCols(doc.blocks);
-    const mainMaxW = doc.boardMode === "board" || boardCols >= 3 ? `${Math.max(960, boardCols * 340)}px` : "760px";
+    const mainMaxW = doc.boardMode !== "a4" && boardCols >= 3 ? `${Math.max(960, boardCols * 340)}px` : "760px";
     return `<!doctype html>
 <html lang="${window.FEED_I18N ? window.FEED_I18N.getLang() : "de"}">
 <head>
@@ -1339,7 +1344,7 @@
       loc.list[loc.idx] = row;
     }
     healTree(doc);
-    if (maxHorizontalCols(doc.blocks) >= 3) doc.boardMode = "board";
+    if (doc.boardMode === "a4" && maxHorizontalCols(doc.blocks) >= 2) doc.boardMode = "auto";
     sheetState.activeBlockId = nb.id;
     touchDoc(doc);
     return nb.id;
@@ -1376,7 +1381,7 @@
     } else if (dir === "bottom") {
       doc.blocks.push(nb);
     } else if (dir === "left" || dir === "right") {
-      doc.boardMode = "board";
+      if (doc.boardMode === "a4") doc.boardMode = "auto";
       if (doc.blocks.length === 1 && doc.blocks[0].type === "row" && doc.blocks[0].cols.length < 12) {
         const rootRow = doc.blocks[0];
         const prevLen = rootRow.cols.length;
@@ -1744,6 +1749,33 @@
       if (!p) return makeBlockByType("text");
       if (p.kind === "heading") return { id: uid("blk"), type: "heading", level: 2, html: esc(p.text || "") };
       if (p.kind === "image" && (p.imageUrl || p.blobUrl)) return { id: uid("blk"), type: "image", url: p.imageUrl || p.blobUrl, caption: p.caption || p.text || "" };
+      if (p.kind === "audio" && (p.audioUrl || p.blobCid || p.audioLabel || p.sourceUrl)) {
+        return {
+          id: uid("blk"),
+          type: "quote",
+          cardId: p.originBaseId || card.id || "",
+          cid: p.originCid || card.cid || "",
+          author: p.originAuthor || card.author || "",
+          title: p.audioLabel || p.originTitle || card.title || "Audio",
+          origTitle: p.audioLabel || p.originTitle || card.title || "Audio",
+          url: p.originUrl || p.sourceUrl || "",
+          excerpt: "",
+          origExcerpt: "",
+          audioUrl: p.audioUrl || "",
+          blobCid: p.blobCid || null,
+          adapterId: p.adapterId || null,
+          trackId: p.trackId || null,
+          sourceUrl: p.sourceUrl || p.originUrl || "",
+          audioLabel: p.audioLabel || card.title || "Audio",
+          durationSec: Number(p.durationSec || 30),
+          synthPreset: p.synthPreset || "tape",
+          showImage: false,
+          showTitle: true,
+          showText: false,
+          showAudio: true,
+          noteHtml: "",
+        };
+      }
       if (p.kind === "quote") {
         return {
           id: uid("blk"), type: "quote", cardId: p.originBaseId || "", cid: p.originCid || "",
@@ -1756,8 +1788,7 @@
     if (card.layout && card.layout.root) {
       const bspToSheetNode = (n) => {
         if (!n) return makeBlockByType("text");
-        if (n.type === "leaf") return paneToBlock(n);
-        if (n.type === "split") {
+        if (n.dir && n.a && n.b) {
           const r = Math.max(0.18, Math.min(0.82, Number(n.ratio || 0.5)));
           const wA = Math.max(2, Math.min(10, Math.round(r * 12)));
           const wB = 12 - wA;
@@ -1768,14 +1799,39 @@
           }
           return { id: uid("stk"), type: "colstack", heights: [wA, wB], items: [childA, childB] };
         }
-        return makeBlockByType("text");
+        return paneToBlock(n);
       };
       const converted = bspToSheetNode(card.layout.root);
       if (converted.type === "colstack" && Array.isArray(converted.items)) blocks.push(...converted.items);
       else blocks.push(converted);
     } else if (Array.isArray(card.blocks) && card.blocks.length) {
       for (const b of card.blocks) {
-        if (b.type === "image" && b.imageUrl) blocks.push({ id: uid("blk"), type: "image", url: b.imageUrl, caption: b.caption || "" });
+        if (b.type === "audio") {
+          blocks.push({
+            id: uid("blk"),
+            type: "quote",
+            cardId: card.id || "",
+            cid: card.cid || "",
+            author: card.author || "",
+            title: b.label || card.title || "Audio",
+            origTitle: b.label || card.title || "Audio",
+            url: b.sourceUrl || "",
+            excerpt: "",
+            audioUrl: b.audioUrl || "",
+            blobCid: b.blobCid || null,
+            adapterId: b.adapterId || null,
+            trackId: b.trackId || null,
+            sourceUrl: b.sourceUrl || "",
+            audioLabel: b.label || card.title || "Audio",
+            durationSec: Number(b.durationSec || 30),
+            synthPreset: b.synthPreset || "tape",
+            showImage: false,
+            showTitle: true,
+            showText: false,
+            showAudio: true,
+            noteHtml: "",
+          });
+        } else if (b.type === "image" && b.imageUrl) blocks.push({ id: uid("blk"), type: "image", url: b.imageUrl, caption: b.caption || "" });
         else if (b.type === "quote") blocks.push({ id: uid("blk"), type: "quote", author: b.cite || "", title: "", excerpt: b.text || "", noteHtml: "" });
         else if (b.text) blocks.push({ id: uid("blk"), type: "text", html: legacyMarkdownToCleanHtml(b.text) });
       }
@@ -2042,6 +2098,7 @@
                   ${citeNum ? `<span class="is-in-sheet">[${citeNum}]</span>` : ""}
                   <button type="button" class="sh-triage-btn ${isPinned ? "is-on" : ""}" data-sh-toggle-pin="${esc(c.id)}" title="${isPinned ? T("Abpinnen", "Unpin") : T("Anpinnen", "Pin")}">Pin</button>
                   <button type="button" class="sh-triage-btn ${isSaved ? "is-on" : ""}" data-sh-toggle-save="${esc(c.id)}" title="${isSaved ? T("Aus Gemerkt entfernen", "Remove from Saved") : T("Merken", "Save")}">✓</button>
+                  ${!c.isUserLocal ? `<button type="button" class="sh-triage-btn is-del" data-sh-dismiss-card="${esc(c.id)}" title="${T("Ausblenden & im Raum-Profil dämpfen", "Hide & downweight in space profile")}">×</button>` : ""}
                 </span>
               </div>
               <div class="sh-db-card-row">
@@ -2504,8 +2561,10 @@
     const wc = countWords(doc);
     const isPreview = sheetState.viewMode === "preview";
     const hCols = maxHorizontalCols(doc.blocks);
-    const isBoard = doc.boardMode === "board";
-    const boardMinPx = Math.max(960, hCols * 340);
+    const isA4Flow = doc.boardMode === "a4";
+    // v69 Unified Adaptive Sheet Canvas: starts calm at 740px Bogen width, breathes to 880px at 2 cols, and grows organically per column (hCols * 340px) without filling ultrawide screens; A4 toggle cleanly reflows even wide boards into 794px!
+    const isBoard = !isA4Flow && hCols >= 2;
+    const boardMinPx = hCols >= 3 ? hCols * 340 : 880;
 
     const eqCounter = { n: 0 };
     const visibleBlocks = isPreview ? (doc.blocks || []).filter((b) => !isBlockEmpty(b)) : doc.blocks || [];
@@ -2596,10 +2655,7 @@
               <button type="button" class="sh-tb-btn ${!isPreview ? "active" : ""}" data-sh-view="write" role="tab">${T("Schreiben", "Write")}</button>
               <button type="button" class="sh-tb-btn ${isPreview ? "active" : ""}" data-sh-view="preview" role="tab">${T("Satz", "Preview")}</button>
             </div>
-            <div class="sh-mode-seg" role="group" aria-label="${T("Blatt-Format", "Board layout")}">
-              <button type="button" class="sh-tb-btn ${!isBoard ? "active" : ""}" id="btn-sh-board-sheet" data-sh-board-mode="sheet" title="${T("Klassischer ruhiger Bogen (860px)", "Calm classic sheet width (860px)")}">${T("Bogen", "Sheet")}</button>
-              <button type="button" class="sh-tb-btn ${isBoard ? "active" : ""}" id="btn-sh-board-canvas" data-sh-board-mode="board" title="${T("Reißbrett: wächst in alle 4 Richtungen (horizontal & vertikal kacheln)", "Drafting board: expands in all 4 directions (horizontal & vertical tiling)")}">${T("Reißbrett", "Board")}${hCols >= 3 ? ` · ${hCols}|` : ""}</button>
-            </div>
+            <button type="button" class="sh-tb-btn ${isA4Flow ? "active" : ""}" id="btn-sh-a4-toggle" data-sh-board-mode="${isA4Flow ? "auto" : "a4"}" title="${isA4Flow ? T("Zurück zur adaptiven Breite (wächst mit Spalten nach links/rechts)", "Back to adaptive width (grows horizontally with columns)") : T("A4-Umbruch: ordnet auch breite Spalten sauber auf 794px Druckbreite um", "A4 reflow: cleanly rearranges even wide columns into 794px print width")}">${isA4Flow ? "A4 ✓" : `A4${hCols >= 3 ? ` · ${hCols}|` : ""}`}</button>
             <span class="sh-tb-stats mono">${wc} ${T("Wörter", "words")} · ${cites.length} ${T("Quellen", "sources")}</span>
           </div>
           <div class="sh-tb-right">
@@ -2709,7 +2765,7 @@
             : ""
         }
         <div class="sh-scroll ${isBoard ? "is-board-scroll" : ""}">
-          <article class="sh-page ${isPreview ? "is-preview" : ""} ${isBoard ? "is-board" : ""}" style="${isBoard ? `--sh-board-minw:${boardMinPx}px;` : ""}">
+          <article class="sh-page ${isPreview ? "is-preview" : ""} ${isBoard ? "is-board" : ""} ${isA4Flow ? "is-a4-flow" : ""}" style="${isBoard ? `--sh-board-minw:${boardMinPx}px;` : ""}">
             ${replyBannerHtml}
             <header class="sh-page-head">
               ${
@@ -3011,7 +3067,7 @@
 
       const boardModeBtn = e.target.closest("[data-sh-board-mode]");
       if (boardModeBtn) {
-        doc.boardMode = boardModeBtn.dataset.shBoardMode === "board" ? "board" : "sheet";
+        doc.boardMode = boardModeBtn.dataset.shBoardMode === "a4" ? "a4" : "auto";
         touchDoc(doc);
         renderSheet();
         return;
@@ -3118,6 +3174,12 @@
       const saveToggle = e.target.closest("[data-sh-toggle-save]");
       if (saveToggle) {
         sheetState.bridge?.toggleSaveCard?.(saveToggle.dataset.shToggleSave);
+        renderSheet();
+        return;
+      }
+      const dismissCardBtn = e.target.closest("[data-sh-dismiss-card]");
+      if (dismissCardBtn) {
+        sheetState.bridge?.dismissCard?.(dismissCardBtn.dataset.shDismissCard);
         renderSheet();
         return;
       }
@@ -3848,6 +3910,21 @@
       } else if (b.type === "math" && (b.tex || "").trim()) {
         cardBlocks.push({ type: "text", text: `$$${b.tex.trim()}$$${b.caption ? `\n*${b.caption.trim()}*` : ""}` });
       } else if (b.type === "quote") {
+        if (b.showAudio && (b.audioUrl || b.blobCid || b.audioLabel || b.sourceUrl)) {
+          cardBlocks.push({
+            type: "audio",
+            audioUrl: b.audioUrl || null,
+            blobCid: b.blobCid || null,
+            adapterId: b.adapterId || null,
+            trackId: b.trackId || null,
+            sourceUrl: b.sourceUrl || b.url || null,
+            label: b.audioLabel || b.title || "Audio",
+            durationSec: Number(b.durationSec || 30),
+            startSec: 0,
+            endSec: Number(b.durationSec || 30),
+            synthPreset: b.synthPreset || "tape",
+          });
+        }
         if (b.showImage && b.imageUrl) {
           cardBlocks.push({ type: "image", imageUrl: b.imageUrl, caption: b.title || b.author || "" });
         }
