@@ -878,6 +878,89 @@ class TestFeedServer(unittest.TestCase):
         self.assertFalse(res["reports"][0]["ok"])
         self.assertIn("API-Key", res["reports"][0]["error"])
 
+    def test_v71_photo_gallery_and_video_adapters_and_distillers(self):
+        from feed_server import (
+            ADAPTER_CATALOG,
+            ADAPTER_HANDLERS,
+            extract_vimeo_video_id,
+            extract_dailymotion_video_id,
+        )
+
+        # 1. All 7 new zero-key visual & video adapters are registered cleanly
+        cat_ids = {a["id"]: a for a in ADAPTER_CATALOG}
+        for aid, mod in (
+            ("arena", "image"),
+            ("wikimedia", "image"),
+            ("artic", "image"),
+            ("openverse", "image"),
+            ("archive_video", "video"),
+            ("peertube", "video"),
+            ("dailymotion", "video"),
+        ):
+            self.assertIn(aid, cat_ids)
+            self.assertIn(aid, ADAPTER_HANDLERS)
+            self.assertEqual(cat_ids[aid]["modality"], mod)
+            self.assertFalse(cat_ids[aid]["requiresKey"])
+
+        # 2. Vimeo & Dailymotion & YouTube Shorts video distillation + honest aspect ratios
+        self.assertEqual(extract_vimeo_video_id("https://vimeo.com/76979871"), "76979871")
+        self.assertEqual(extract_dailymotion_video_id("https://www.dailymotion.com/video/x9j1vyy"), "x9j1vyy")
+
+        vm_card = distill_html_to_card(
+            '<html><head><meta property="og:title" content="Architectural Study" /><meta property="og:image" content="https://i.vimeocdn.com/video/123.jpg" /></head><body></body></html>',
+            "https://vimeo.com/76979871",
+        )["card"]
+        self.assertEqual(vm_card["format"], "video")
+        vm_blk = next((b for b in vm_card["blocks"] if b["type"] == "video"), None)
+        self.assertIsNotNone(vm_blk)
+        self.assertEqual(vm_blk["provider"], "vimeo")
+        self.assertIn("player.vimeo.com/video/76979871?dnt=1", vm_blk["embedUrl"])
+
+        dm_card = distill_html_to_card(
+            '<html><head><meta property="og:title" content="Concrete Monograph" /></head><body></body></html>',
+            "https://www.dailymotion.com/video/x9j1vyy",
+        )["card"]
+        self.assertEqual(dm_card["format"], "video")
+        self.assertEqual(dm_card["blocks"][0]["provider"], "dailymotion")
+
+        short_card = distill_html_to_card(
+            '<html><head><meta property="og:title" content="Vertical Study" /></head><body></body></html>',
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+        )["card"]
+        self.assertAlmostEqual(short_card["aspectRatio"], 0.5625, places=3)
+
+        # 3. Multi-image HTML page distills into a true gallery block (not discarding secondary images!)
+        gal_html = """
+        <html><head><title>Bauhaus Photo Essay</title></head><body>
+          <article>
+            <img src="https://example.org/p1.jpg" />
+            <img src="https://example.org/p2.jpg" />
+            <img src="https://example.org/p3.jpg" />
+            <p>Three crisp architectural frames from Dessau workshop archives.</p>
+          </article>
+        </body></html>
+        """
+        gal_card = distill_html_to_card(gal_html, "https://example.org/bauhaus-essay")["card"]
+        self.assertEqual(gal_card["format"], "image")
+        gal_blk = next((b for b in gal_card["blocks"] if b["type"] == "gallery"), None)
+        self.assertIsNotNone(gal_blk)
+        self.assertEqual(len(gal_blk["items"]), 3)
+
+        # 4. RSS with video enclosure + multi-image gallery
+        rss_vid = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><title>Open Film Feed</title>
+          <item>
+            <title>16mm Industrial Documentary</title>
+            <link>https://example.org/film-1</link>
+            <description>Archival 16mm scan in clean MP4.</description>
+            <enclosure url="https://example.org/scan.mp4" type="video/mp4" length="900000" />
+          </item>
+        </channel></rss>"""
+        parsed_vid = parse_rss_or_atom(rss_vid, "https://example.org/rss.xml")
+        self.assertEqual(parsed_vid["cards"][0]["format"], "video")
+        self.assertEqual(parsed_vid["cards"][0]["blocks"][0]["provider"], "native")
+        self.assertEqual(parsed_vid["cards"][0]["blocks"][0]["videoUrl"], "https://example.org/scan.mp4")
+
 
 if __name__ == "__main__":
     unittest.main()

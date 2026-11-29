@@ -207,16 +207,33 @@
     const gap = modOverride ? 16 : _tableGap;
     return gap === 0 ? th - 1 : th + gap;
   };
+  function numericRatioToAspectKey(r) {
+    const n = Number(r);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    if (n <= 0.66) return "9:16";
+    if (n <= 0.88) return "3:4";
+    if (n <= 1.15) return "1:1";
+    if (n <= 1.52) return "4:3";
+    return "16:9";
+  }
   function cardNativeAspect(card) {
     if (!card) return "1:1";
     if (card.aspectRatio && CARD_ASPECTS[card.aspectRatio]) return card.aspectRatio;
+    const fromNum = numericRatioToAspectKey(card.aspectRatio);
+    if (fromNum) return fromNum;
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    const blkWithAr = blocks.find((b) => b && (b.aspectRatio || b.ratio));
+    if (blkWithAr) {
+      const fromBlk = numericRatioToAspectKey(blkWithAr.aspectRatio || blkWithAr.ratio);
+      if (fromBlk) return fromBlk;
+    }
     const tags = (card.tags || []).map((t) => String(t).toLowerCase());
-    if (card.format === "video" || tags.some((t) => ["reel", "reels", "clip", "choreo", "short", "vertical"].includes(t))) return "9:16";
+    if (tags.some((t) => ["reel", "reels", "short", "shorts", "vertical"].includes(t))) return "9:16";
+    if (card.format === "video" || blocks.some((b) => b && b.type === "video")) return "16:9";
     if (tags.some((t) => ["anime", "cinema", "film", "trailer", "widescreen", "stage", "live-vocals"].includes(t))) return "16:9";
     if (card.isArchiveHarvest || card.format === "paper" || tags.some((t) => ["buch", "book", "magazin", "archiv", "poster", "fotografie"].includes(t))) return "3:4";
-    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
-    const hasImg = card.format === "image" || blocks.some((b) => b.type === "image" || b.type === "linked-photo");
-    if (hasImg && (card.isRssItem || card.isWebDistilled)) return "4:3";
+    const hasImg = card.format === "image" || blocks.some((b) => b.type === "image" || b.type === "linked-photo" || b.type === "gallery");
+    if (hasImg && (card.isRssItem || card.isWebDistilled || card.isLiveAdapter)) return "4:3";
     return "1:1";
   }
   function applyTableGeometry() {
@@ -514,7 +531,7 @@
     if (card.format === "audio" || blocks.some((b) => b.type === "audio")) set.add("audio");
     if (
       card.format === "image" ||
-      blocks.some((b) => b.type === "image") ||
+      blocks.some((b) => b.type === "image" || b.type === "gallery") ||
       Number(card.galleryFrameCount || 0) > 0 ||
       (card.cardStyle && (card.cardStyle.bgImageBlobCid || card.cardStyle.bgImageUrl))
     ) {
@@ -1990,16 +2007,23 @@
 
   // ==================== FORMAT-AGNOSTIC CORE LOOP (SIGNALS, ADAPTERS & PIN/SKIP LEARNING) ====================
   const CORE_ADAPTER_DEFS = [
-    { id: "deezer", label: "Deezer 30s", kind: "Audio", needsKey: false },
-    { id: "archive_audio", label: "Archive Audio", kind: "Audio", needsKey: false },
-    { id: "bandcamp", label: "Bandcamp", kind: "Audio", needsKey: false },
-    { id: "nina", label: "Nina Protocol", kind: "Audio", needsKey: false },
-    { id: "musicbrainz", label: "MusicBrainz", kind: "Katalog", needsKey: false },
-    { id: "discogs", label: "Discogs", kind: "Vinyl", needsKey: true, keyName: "discogs" },
-    { id: "youtube", label: "YouTube", kind: "Video", needsKey: true, keyName: "youtube" },
-    { id: "freesound", label: "Freesound", kind: "Samples", needsKey: true, keyName: "freesound" },
-    { id: "openlibrary", label: "OpenLibrary", kind: "Bücher", needsKey: false },
-    { id: "arxiv", label: "arXiv", kind: "Paper", needsKey: false },
+    { id: "deezer", label: "Deezer 30s", kind: "Audio", group: "audio", needsKey: false },
+    { id: "archive_audio", label: "Archive Audio", kind: "Audio", group: "audio", needsKey: false },
+    { id: "bandcamp", label: "Bandcamp", kind: "Audio", group: "audio", needsKey: false },
+    { id: "nina", label: "Nina Protocol", kind: "Audio", group: "audio", needsKey: false },
+    { id: "musicbrainz", label: "MusicBrainz", kind: "Katalog", group: "audio", needsKey: false },
+    { id: "discogs", label: "Discogs", kind: "Vinyl", group: "audio", needsKey: true, keyName: "discogs" },
+    { id: "freesound", label: "Freesound", kind: "Samples", group: "audio", needsKey: true, keyName: "freesound" },
+    { id: "arena", label: "Are.na", kind: "Galerie", group: "visual", needsKey: false },
+    { id: "wikimedia", label: "Wikimedia", kind: "Foto", group: "visual", needsKey: false },
+    { id: "artic", label: "Art Institute", kind: "Museum", group: "visual", needsKey: false },
+    { id: "openverse", label: "Openverse", kind: "CC-Foto", group: "visual", needsKey: false },
+    { id: "archive_video", label: "Archive Film", kind: "MP4", group: "video", needsKey: false },
+    { id: "peertube", label: "PeerTube", kind: "Video", group: "video", needsKey: false },
+    { id: "dailymotion", label: "Dailymotion", kind: "Video", group: "video", needsKey: false },
+    { id: "youtube", label: "YouTube", kind: "Video", group: "video", needsKey: true, keyName: "youtube" },
+    { id: "openlibrary", label: "OpenLibrary", kind: "Bücher", group: "read", needsKey: false },
+    { id: "arxiv", label: "arXiv", kind: "Paper", group: "read", needsKey: false },
   ];
 
   function persistCoreLoopState() {
@@ -7932,6 +7956,18 @@
     if (t.isCollage && t.provenance && t.provenance.length) return { kind: "collage", blk: null };
     const audioBlk = blocks.find((b) => b.type === "audio");
     if (audioBlk) return { kind: "audio", blk: audioBlk };
+    const vidBlk = blocks.find((b) => b.type === "video");
+    if (vidBlk) {
+      const poster = vidBlk.posterUrl || t.coverImage || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg` : "");
+      if (poster) {
+        return { kind: "image", blk: { imageUrl: poster, aspectRatio: vidBlk.aspectRatio }, isVideoPoster: true, durationSec: Number(vidBlk.durationSec || 0) };
+      }
+    }
+    const galBlk = blocks.find((b) => b.type === "gallery" && Array.isArray(b.items) && b.items.length);
+    if (galBlk) {
+      const first = galBlk.items.find((it) => it && (it.imageUrl || (it.blobCid && state.blobUrls[it.blobCid]) || it.svgScene));
+      if (first) return { kind: "image", blk: first, galleryCount: galBlk.items.length };
+    }
     const imgBlk = blocks.find((b) => b.type === "image" || b.type === "linked-photo");
     if (imgBlk && (imgBlk.imageUrl || (imgBlk.blobCid && state.blobUrls[imgBlk.blobCid]) || imgBlk.svgScene)) {
       return { kind: "image", blk: imgBlk };
@@ -9095,19 +9131,26 @@
           }
         }
         let heroMediaHtml = "";
+        const mediaBadgeHtml = visMeta?.isVideoPoster
+          ? `<span class="t-media-badge mono">▶${visMeta.durationSec ? ` ${ENG.fmtTime(visMeta.durationSec)}` : " Video"}</span>`
+          : (visMeta?.galleryCount || 0) >= 2
+            ? `<span class="t-media-badge mono">1 / ${visMeta.galleryCount}</span>`
+            : "";
         if (compLayout) {
           heroMediaHtml = `<div class="t-comp-stage-wrap" data-open-uid="${esc(t.uid)}">${renderCompositionStageHtml(compLayout, cs || t.cardStyle, { mode: "mini", cardUid: t.uid })}</div>`;
         } else if (isHeroImage && mediaImgs.length >= 2) {
+          const galBadge = mediaBadgeHtml || `<span class="t-media-badge mono">1 / ${mediaImgs.length}</span>`;
           heroMediaHtml = `<div class="t-hero-media is-duo" data-open-uid="${esc(t.uid)}">
             <img src="${esc(mediaImgs[0])}" alt="${esc(t.title)}" loading="lazy" onerror="this.style.display='none'" />
             <img src="${esc(mediaImgs[1])}" alt="${esc(t.title)}" loading="lazy" onerror="this.style.display='none'" />
+            ${galBadge}
           </div>`;
         } else if (isHeroImage) {
           const imgUrl = mediaImgs[0] || null;
           const visEl = imgUrl
             ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" onerror="this.closest('.t-hero-media')?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />`
             : ENG.renderBuiltInScene(visMeta.blk.svgScene || "canal");
-          heroMediaHtml = `<div class="t-hero-media" data-open-uid="${esc(t.uid)}">${visEl}</div>`;
+          heroMediaHtml = `<div class="t-hero-media" data-open-uid="${esc(t.uid)}">${visEl}${mediaBadgeHtml}</div>`;
         }
         const srcNormForTags = String(`${hMeta.label} ${t.cluster || ""} ${t.author || ""}`).toLowerCase().replace(/[^a-z0-9äöüß]+/g, "");
         const quietTagsHtml = (t.tags || [])
@@ -14241,30 +14284,91 @@
               </div>
             </div>`;
         } else if (b.type === "video") {
-          if (b.provider === "youtube" && b.videoId) {
-            const poster = b.posterUrl || c.coverImage || `https://i.ytimg.com/vi/${encodeURIComponent(b.videoId)}/hqdefault.jpg`;
+          const arVal = clamp(Number(b.aspectRatio || 1.7778), 0.52, 2.35);
+          const isVert = arVal < 0.85;
+          const durLbl = Number(b.durationSec || 0) > 0 ? ENG.fmtTime(b.durationSec) : "";
+          const provName =
+            b.provider === "youtube" ? "youtube-nocookie"
+            : b.provider === "vimeo" ? "Vimeo (DNT)"
+            : b.provider === "peertube" ? "PeerTube"
+            : b.provider === "dailymotion" ? "Dailymotion"
+            : b.provider || "Embed";
+          if (b.videoUrl) {
+            const posterAttr = b.posterUrl ? ` poster="${esc(b.posterUrl)}"` : "";
+            const savedV = state.mediaProgressById && state.mediaProgressById[c.id] ? state.mediaProgressById[c.id] : null;
+            const initPct = savedV ? Math.round(clamp(Number(savedV.ratio || 0), 0, 1) * 100) : 0;
+            const initTime = `${ENG.fmtTime(savedV?.sec || 0)} / ${durLbl || ENG.fmtTime(savedV?.dur || 0)}`;
             blkInner = `
-              <div class="cm-video-box" data-yt-box="${esc(b.videoId)}">
-                <div class="cm-video-yt-stage">
-                  ${poster ? `<img src="${esc(poster)}" alt="${esc(b.label || c.title)}" loading="lazy" />` : ""}
-                  <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(b.videoId)}" data-yt-embed-url="${esc(b.embedUrl || `https://www.youtube-nocookie.com/embed/${b.videoId}?rel=0`)}" title="${T("YouTube erst auf Klick laden (youtube-nocookie, null Tracking vorher)", "Load YouTube only on click (youtube-nocookie, zero tracking before)")}">▶ ${T("Video laden (youtube-nocookie)", "Load video (youtube-nocookie)")}</button>
+              <div class="cm-video-box is-native ${isVert ? "is-vertical" : ""}" style="--vid-ar:${arVal.toFixed(4)};">
+                <video class="cm-native-video" playsinline preload="metadata" data-video-card-id="${esc(c.id)}"${posterAttr} src="${esc(b.videoUrl)}"></video>
+                <div class="vid-scrub-track" data-vid-scrub="1" role="slider" aria-label="${T("Video-Timeline spulen", "Scrub video timeline")}" title="${T("Klicken oder ziehen zum Spulen", "Click or drag to scrub")}">
+                  <div class="vid-scrub-fill" style="width:${initPct}%"></div>
+                </div>
+                <div class="vid-ctrl-bar">
+                  <div class="vid-ctrl-left">
+                    <button type="button" class="vid-btn" data-vid-act="back10" title="-10s">−10</button>
+                    <button type="button" class="vid-btn is-play" data-vid-act="toggle" title="${T("Abspielen / Pause", "Play / Pause")}">▶</button>
+                    <button type="button" class="vid-btn" data-vid-act="fwd10" title="+10s">+10</button>
+                    <button type="button" class="vid-btn" data-vid-act="loop" title="${T("Wiederholen (Loop)", "Loop")}">↻</button>
+                    <button type="button" class="vid-btn" data-vid-act="mute" title="${T("Stumm / Ton", "Mute / Unmute")}">🔊</button>
+                  </div>
+                  <span class="vid-time mono">${esc(initTime)}</span>
+                  <button type="button" class="vid-btn" data-vid-act="fs" title="${T("Vollbild", "Fullscreen")}">⛶</button>
                 </div>
                 ${b.label ? `<div class="cm-img-cap mono sm">${esc(b.label)}</div>` : ""}
               </div>`;
-          } else if (b.videoUrl) {
-            const posterAttr = b.posterUrl ? ` poster="${esc(b.posterUrl)}"` : "";
+          } else if (b.embedUrl || (b.provider === "youtube" && b.videoId)) {
+            const embUrl = b.embedUrl || `https://www.youtube-nocookie.com/embed/${b.videoId}?rel=0`;
+            const poster = b.posterUrl || c.coverImage || (b.provider === "youtube" && b.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(b.videoId)}/hqdefault.jpg` : "");
             blkInner = `
-              <div class="cm-video-box">
-                <video class="cm-native-video" controls playsinline preload="metadata" data-video-card-id="${esc(c.id)}"${posterAttr} src="${esc(b.videoUrl)}"></video>
+              <div class="cm-video-box ${isVert ? "is-vertical" : ""}" data-yt-box="${esc(b.videoId || b.provider || "vid")}" style="--vid-ar:${arVal.toFixed(4)};">
+                <div class="cm-video-yt-stage">
+                  ${poster ? `<img src="${esc(poster)}" alt="${esc(b.label || c.title)}" loading="lazy" />` : ""}
+                  <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" title="${T(`Video erst auf Klick laden (${provName}, null Tracking vorher)`, `Load video only on click (${provName}, zero tracking before)`)}">▶ ${T("Video laden", "Load video")} (${esc(provName)})${durLbl ? ` · ${esc(durLbl)}` : ""}</button>
+                </div>
                 ${b.label ? `<div class="cm-img-cap mono sm">${esc(b.label)}</div>` : ""}
+              </div>`;
+          }
+        } else if (b.type === "gallery" && Array.isArray(b.items) && b.items.length) {
+          const gKey = `${c.id}::${bi}`;
+          const validItems = b.items.filter((it) => it && (it.imageUrl || (it.blobCid && state.blobUrls[it.blobCid]) || it.svgScene));
+          if (validItems.length) {
+            const gIdx = clamp(Number((state.galleryIdxByKey && state.galleryIdxByKey[gKey]) || 0), 0, validItems.length - 1);
+            const curIt = validItems[gIdx];
+            const curUrl = curIt.imageUrl || (curIt.blobCid ? state.blobUrls[curIt.blobCid] : null);
+            const curVis = curUrl
+              ? `<img src="${esc(curUrl)}" alt="${esc(curIt.caption || c.title)}" data-open-lightbox="${esc(c.id)}" data-lb-idx="${gIdx}" onerror="this.style.opacity='0.25'" />`
+              : ENG.renderBuiltInScene(curIt.svgScene || "canal");
+            const stripHtml = validItems.length >= 2
+              ? `<div class="cm-gal-strip" role="listbox" aria-label="${T("Kontaktbogen", "Contact sheet")}">${validItems
+                  .map((it, idx) => {
+                    const iu = it.imageUrl || (it.blobCid ? state.blobUrls[it.blobCid] : null);
+                    return `<button type="button" class="cm-gal-thumb ${idx === gIdx ? "is-active" : ""}" data-gal-pick="${esc(gKey)}::${idx}" title="${idx + 1} / ${validItems.length}">${iu ? `<img src="${esc(iu)}" alt="" loading="lazy" />` : `<span class="mono">${idx + 1}</span>`}</button>`;
+                  })
+                  .join("")}</div>`
+              : "";
+            blkInner = `
+              <div class="cm-gal-box" data-gal-key="${esc(gKey)}">
+                <div class="cm-gal-stage">
+                  ${curVis}
+                  ${validItems.length >= 2 ? `<button type="button" class="cm-gal-nav is-prev" data-gal-step="${esc(gKey)}::-1" title="${T("Vorheriges Bild", "Previous image")}">‹</button><button type="button" class="cm-gal-nav is-next" data-gal-step="${esc(gKey)}::1" title="${T("Nächstes Bild", "Next image")}">›</button>` : ""}
+                </div>
+                <div class="cm-gal-bar">
+                  <span class="mono sm">${gIdx + 1} / ${validItems.length}${curIt.caption ? ` · ${esc(shortLabel(curIt.caption, 42))}` : ""}</span>
+                  <div class="cm-gal-acts">
+                    <button type="button" class="cm-fmt-btn" data-gal-to-desk="${esc(c.id)}::${bi}::${gIdx}" title="${T("Genau dieses Bild als eigene Kachel auf den Tisch legen", "Drop this exact image onto your desk")}">${T("→ Bild", "→ Desk")}</button>
+                    <button type="button" class="cm-fmt-btn" data-open-lightbox="${esc(c.id)}" data-lb-idx="${gIdx}" title="${T("Ruhige Vollbild-Galerie öffnen (Taste G)", "Open calm gallery lightbox (key G)")}">⤢ ${T("Galerie", "Gallery")}</button>
+                  </div>
+                </div>
+                ${stripHtml}
               </div>`;
           }
         } else if (b.type === "image") {
           const url = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
           const visual = url
-            ? `<img src="${esc(url)}" alt="${esc(b.caption || c.title)}" onerror="this.style.display='none'" />`
+            ? `<img src="${esc(url)}" alt="${esc(b.caption || c.title)}" data-open-lightbox="${esc(c.id)}" data-lb-idx="0" style="cursor:zoom-in;" onerror="this.style.display='none'" />`
             : ENG.renderBuiltInScene(b.svgScene || "canal");
-          blkInner = `<div class="cm-img-box">${visual}${b.caption ? `<div class="cm-img-cap">${esc(b.caption)}</div>` : ""}</div>`;
+          blkInner = `<div class="cm-img-box">${visual}<div class="cm-img-bar"><span>${b.caption ? esc(b.caption) : ""}</span><button type="button" class="cm-fmt-btn" data-open-lightbox="${esc(c.id)}" data-lb-idx="0" title="${T("Ruhige Galerie-Ansicht öffnen (Taste G)", "Open calm gallery lightbox (key G)")}">⤢ ${T("Galerie", "Gallery")}</button></div></div>`;
         }
         if (!blkInner) return "";
 
@@ -14846,7 +14950,8 @@
     const origCid = base.cid || makeCid((base.id || "") + (base.title || ""));
     const origVis = base.visibility || (base.pool === "freunde" ? "e2ee" : "public");
     const blks = buildBlocksFallback(base);
-    const imgBlk = blks.find((b) => (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid));
+    const galFirst = blks.find((b) => b && b.type === "gallery" && Array.isArray(b.items) && b.items.length)?.items?.find((it) => it && (it.imageUrl || it.blobCid));
+    const imgBlk = blks.find((b) => (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid)) || galFirst || null;
     const audioBlk = blks.find((b) => b && b.type === "audio");
     const videoBlk = blks.find((b) => b && b.type === "video");
     const extUrl = getCardPrimaryExternalUrl(base) || "";
@@ -15306,12 +15411,100 @@
     }
     const ytBtn = e.target.closest("[data-load-yt-embed]");
     if (ytBtn) {
-      const vid = ytBtn.dataset.loadYtEmbed;
       const box = ytBtn.closest(".cm-video-box");
-      if (vid && box) {
-        const base = ytBtn.dataset.ytEmbedUrl || `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?rel=0`;
-        const sep = base.includes("?") ? "&" : "?";
-        box.innerHTML = `<div class="cm-video-iframe-wrap"><iframe src="${esc(base + sep + "autoplay=1")}" title="YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>`;
+      const rawEmbed = ytBtn.dataset.ytEmbedUrl || `https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytBtn.dataset.loadYtEmbed || "")}?rel=0`;
+      if (box && isSafeVideoEmbedUrl(rawEmbed)) {
+        pauseAllNativeVideos();
+        if (ENG.isAudioPlaying()) ENG.stopAudio(true, false);
+        const sep = rawEmbed.includes("?") ? "&" : "?";
+        const srcUrl = /autoplay=/i.test(rawEmbed) ? rawEmbed : rawEmbed + sep + "autoplay=1";
+        box.innerHTML = `<div class="cm-video-iframe-wrap"><iframe src="${esc(srcUrl)}" title="Video" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe></div>`;
+      }
+      return true;
+    }
+    const galStepBtn = e.target.closest("[data-gal-step]");
+    if (galStepBtn) {
+      const [gKey, deltaStr] = (galStepBtn.dataset.galStep || "").split("::");
+      const parts = gKey.split("::");
+      const bi = Number(parts[parts.length - 1]);
+      const gBlk = Array.isArray(c.blocks) ? c.blocks[bi] : null;
+      const len = Array.isArray(gBlk?.items) ? gBlk.items.length : 0;
+      if (len >= 2) {
+        state.galleryIdxByKey = state.galleryIdxByKey || {};
+        const cur = Number(state.galleryIdxByKey[gKey] || 0);
+        state.galleryIdxByKey[gKey] = (cur + Number(deltaStr || 1) + len) % len;
+        refreshActiveReader();
+      }
+      return true;
+    }
+    const galPickBtn = e.target.closest("[data-gal-pick]");
+    if (galPickBtn) {
+      const raw = galPickBtn.dataset.galPick || "";
+      const lastSep = raw.lastIndexOf("::");
+      if (lastSep > 0) {
+        const gKey = raw.slice(0, lastSep);
+        const idx = Number(raw.slice(lastSep + 2));
+        state.galleryIdxByKey = state.galleryIdxByKey || {};
+        state.galleryIdxByKey[gKey] = Math.max(0, idx);
+        refreshActiveReader();
+      }
+      return true;
+    }
+    const galToDeskBtn = e.target.closest("[data-gal-to-desk]");
+    if (galToDeskBtn) {
+      const [cid, biStr, idxStr] = (galToDeskBtn.dataset.galToDesk || "").split("::");
+      const targetC = DATA.cards.find((x) => x.id === cid) || c;
+      const gBlk = Array.isArray(targetC?.blocks) ? targetC.blocks[Number(biStr)] : null;
+      const it = Array.isArray(gBlk?.items) ? gBlk.items[Number(idxStr)] : null;
+      if (it) dropImageFrameOntoTable(targetC, it);
+      return true;
+    }
+    const lbOpenBtn = e.target.closest("[data-open-lightbox]");
+    if (lbOpenBtn) {
+      const cid = lbOpenBtn.dataset.openLightbox || c.id;
+      const fIdx = Number(lbOpenBtn.dataset.lbIdx || 0) || 0;
+      const targetC = DATA.cards.find((x) => x.id === cid) || c;
+      openGalleryLightbox(targetC, fIdx);
+      return true;
+    }
+    const vidActBtn = e.target.closest("[data-vid-act]");
+    if (vidActBtn) {
+      const box = vidActBtn.closest(".cm-video-box");
+      const vid = box?.querySelector("video.cm-native-video");
+      if (vid) {
+        const act = vidActBtn.dataset.vidAct;
+        if (act === "toggle") {
+          if (vid.paused) vid.play().catch(() => {});
+          else vid.pause();
+        } else if (act === "back10") {
+          vid.currentTime = Math.max(0, (vid.currentTime || 0) - 10);
+        } else if (act === "fwd10") {
+          vid.currentTime = Math.min(vid.duration || (vid.currentTime || 0) + 10, (vid.currentTime || 0) + 10);
+        } else if (act === "loop") {
+          vid.loop = !vid.loop;
+          vidActBtn.classList.toggle("is-on", vid.loop);
+        } else if (act === "mute") {
+          vid.muted = !vid.muted;
+          vidActBtn.textContent = vid.muted ? "🔇" : "🔊";
+          vidActBtn.classList.toggle("is-on", vid.muted);
+        } else if (act === "fs") {
+          if (vid.requestFullscreen) vid.requestFullscreen().catch(() => {});
+        }
+        syncNativeVideoControls(vid);
+      }
+      return true;
+    }
+    const vidScrubEl = e.target.closest("[data-vid-scrub]");
+    if (vidScrubEl) {
+      const box = vidScrubEl.closest(".cm-video-box");
+      const vid = box?.querySelector("video.cm-native-video");
+      if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+        const r = vidScrubEl.getBoundingClientRect();
+        if (r.width > 0) {
+          const ratio = clamp((e.clientX - r.left) / r.width, 0, 1);
+          vid.currentTime = ratio * vid.duration;
+          syncNativeVideoControls(vid);
+        }
       }
       return true;
     }
@@ -16024,6 +16217,7 @@
   }
 
   function registerExternalAudioNow({ key, card = null, label = "Audio" }) {
+    pauseAllNativeVideos();
     const base = card ? DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card : null;
     if (base) {
       state.audioRecentIds = [...(state.audioRecentIds || []).filter((id) => id !== base.id), base.id].slice(-12);
@@ -16121,6 +16315,7 @@
 
   function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false } = {}) {
     if (!card) return false;
+    pauseAllNativeVideos();
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
     const blks = getPlayableAudioBlocksForCard(base);
     if (!blks.length) return false;
@@ -16390,13 +16585,295 @@
     syncAudioNowBarProgress(ev?.detail);
   });
 
+  // v71: Safe Privacy Video Embed Allowlist + Native <video> Anti-Zombie Coordination + Swiss Editorial Gallery Lightbox!
+  function isSafeVideoEmbedUrl(url) {
+    try {
+      const u = new URL(String(url || "").trim());
+      if (u.protocol !== "https:") return false;
+      const h = u.hostname.toLowerCase();
+      if (h === "www.youtube-nocookie.com" || h === "youtube-nocookie.com") return u.pathname.startsWith("/embed/");
+      if (h === "player.vimeo.com") return u.pathname.startsWith("/video/");
+      if (h === "geo.dailymotion.com" || h === "www.dailymotion.com") return u.pathname.startsWith("/player.html") || u.pathname.startsWith("/embed/video/");
+      // Fediverse PeerTube instances use standard /videos/embed/<uuid>
+      if (u.pathname.startsWith("/videos/embed/")) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function pauseAllNativeVideos(exceptEl = null) {
+    document.querySelectorAll("video.cm-native-video").forEach((v) => {
+      if (v !== exceptEl && !v.paused) {
+        try { v.pause(); } catch {}
+      }
+    });
+  }
+
+  function syncNativeVideoControls(vid) {
+    if (!vid) return;
+    const box = vid.closest(".cm-video-box");
+    if (!box) return;
+    const playBtn = box.querySelector('[data-vid-act="toggle"]');
+    if (playBtn) playBtn.textContent = vid.paused ? "▶" : "❚❚";
+    const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
+    const cur = Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
+    const pct = dur > 0 ? Math.round(clamp(cur / dur, 0, 1) * 100) : 0;
+    const fill = box.querySelector(".vid-scrub-fill");
+    if (fill) fill.style.width = `${pct}%`;
+    const tm = box.querySelector(".vid-time");
+    if (tm) tm.textContent = `${ENG.fmtTime(cur)} / ${ENG.fmtTime(dur)}`;
+  }
+
+  document.addEventListener("play", (e) => {
+    const vid = e.target;
+    if (vid && vid.tagName === "VIDEO") {
+      pauseAllNativeVideos(vid);
+      if (ENG.isAudioPlaying()) ENG.stopAudio(true, false);
+      syncNativeVideoControls(vid);
+    }
+  }, true);
+
+  document.addEventListener("pause", (e) => {
+    if (e.target && e.target.tagName === "VIDEO") syncNativeVideoControls(e.target);
+  }, true);
+
+  document.addEventListener("loadedmetadata", (e) => {
+    const vid = e.target;
+    if (vid && vid.tagName === "VIDEO" && vid.dataset?.videoCardId && Number.isFinite(vid.duration) && vid.duration > 2) {
+      const saved = state.mediaProgressById && state.mediaProgressById[vid.dataset.videoCardId];
+      if (saved && saved.ratio > 0.04 && saved.ratio < 0.92 && vid.currentTime < 1) {
+        try { vid.currentTime = Math.min(vid.duration - 1, saved.sec); } catch {}
+      }
+      syncNativeVideoControls(vid);
+    }
+  }, true);
+
   // Track native HTML5 <video> progress cleanly too!
   document.addEventListener("timeupdate", (e) => {
     const vid = e.target;
-    if (vid && vid.tagName === "VIDEO" && vid.dataset?.videoCardId && Number.isFinite(vid.duration) && vid.duration > 1) {
-      recordMediaProgress(vid.dataset.videoCardId, vid.currentTime, vid.duration);
+    if (vid && vid.tagName === "VIDEO") {
+      syncNativeVideoControls(vid);
+      if (vid.dataset?.videoCardId && Number.isFinite(vid.duration) && vid.duration > 1) {
+        recordMediaProgress(vid.dataset.videoCardId, vid.currentTime, vid.duration);
+      }
     }
   }, true);
+
+  function getCardGalleryFrames(card) {
+    if (!card) return [];
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const frames = [];
+    const seen = new Set();
+    const pushFrame = (url, caption, svgScene = null) => {
+      const key = url || svgScene || "";
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      frames.push({ imageUrl: url || null, svgScene: svgScene || null, caption: caption || "" });
+    };
+    for (const b of base.blocks || []) {
+      if (!b) continue;
+      if (b.type === "gallery" && Array.isArray(b.items)) {
+        for (const it of b.items) {
+          if (!it) continue;
+          const u = it.imageUrl || (it.blobCid ? state.blobUrls[it.blobCid] : null);
+          pushFrame(u, it.caption || base.title || "", it.svgScene);
+        }
+      } else if (b.type === "image" || b.type === "linked-photo") {
+        const u = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
+        pushFrame(u, b.caption || base.title || "", b.svgScene);
+      }
+    }
+    for (const u of base.mediaImages || []) {
+      if (u) pushFrame(u, base.title || "");
+    }
+    if (!frames.length && base.coverImage) pushFrame(base.coverImage, base.title || "");
+    return frames;
+  }
+
+  function dropImageFrameOntoTable(card, frame) {
+    if (!card || !frame) return;
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const author = cleanCardSourceName(base.author || base.cluster || "Original");
+    const extUrl = getCardPrimaryExternalUrl(base) || "";
+    closeGalleryLightbox();
+    closeCardModal();
+    closeUnfoldedCard(false);
+    const newCard = spawnInPlaceTiledCardNearCamera();
+    if (newCard && newCard.layout && newCard.layout.root) {
+      const leaf = bspCollectLeaves(newCard.layout.root)[0];
+      if (leaf) {
+        leaf.kind = "image";
+        leaf.imageUrl = frame.imageUrl || null;
+        leaf.blobCid = frame.blobCid || null;
+        leaf.fit = "contain";
+        leaf.text = frame.caption || base.title || "";
+        leaf.originBaseId = base.id;
+        leaf.originAuthor = author;
+        leaf.originTitle = base.title || "";
+        leaf.originUrl = extUrl;
+        leaf.originCid = base.cid || "";
+        syncBspCardSummary(newCard, true);
+        renderGrid();
+      }
+    }
+    toast(T(`Bild aus „${shortLabel(author || base.title, 24)}“ auf den Tisch gelegt`, `Dropped image from "${shortLabel(author || base.title, 24)}" onto desk`));
+  }
+
+  function openGalleryLightbox(card, frameIdx = 0, { isBack = false } = {}) {
+    if (!card) return false;
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const frames = getCardGalleryFrames(base);
+    if (!frames.length) return false;
+    const prev = state.lightbox;
+    const hist = prev && Array.isArray(prev.history) ? prev.history.slice() : [];
+    if (!isBack && prev && prev.cardId && (prev.cardId !== base.id || prev.frameIdx !== frameIdx)) {
+      hist.push({ cardId: prev.cardId, frameIdx: prev.frameIdx });
+    }
+    state.lightbox = {
+      cardId: base.id,
+      frameIdx: clamp(Number(frameIdx || 0), 0, frames.length - 1),
+      history: hist.slice(-30),
+    };
+    renderGalleryLightbox();
+    return true;
+  }
+
+  function closeGalleryLightbox() {
+    if (!state.lightbox) return;
+    state.lightbox = null;
+    const host = $("#gallery-lightbox");
+    if (host) {
+      host.classList.add("hidden");
+      host.innerHTML = "";
+    }
+  }
+
+  function stepGalleryLightbox(delta = 1) {
+    const lb = state.lightbox;
+    if (!lb) return;
+    const curCard = DATA.cards.find((x) => x.id === lb.cardId);
+    const frames = getCardGalleryFrames(curCard);
+    const nextIdx = lb.frameIdx + delta;
+    if (nextIdx >= 0 && nextIdx < frames.length) {
+      lb.frameIdx = nextIdx;
+      renderGalleryLightbox();
+      return;
+    }
+    // Seamlessly glide to the previous / next visual card on the active desk!
+    const deskVisualCards = [];
+    const seen = new Set();
+    for (const t of state.currentTiles || []) {
+      const cid = t.baseId || t.id;
+      if (!cid || seen.has(cid)) continue;
+      const c = DATA.cards.find((x) => x.id === cid);
+      if (c && getCardGalleryFrames(c).length) {
+        seen.add(cid);
+        deskVisualCards.push(c);
+      }
+    }
+    if (deskVisualCards.length < 2) return;
+    const pos = deskVisualCards.findIndex((c) => c.id === lb.cardId);
+    const targetPos = pos >= 0 ? (pos + (delta >= 0 ? 1 : -1) + deskVisualCards.length) % deskVisualCards.length : 0;
+    const nextCard = deskVisualCards[targetPos];
+    const nextFrames = getCardGalleryFrames(nextCard);
+    openGalleryLightbox(nextCard, delta >= 0 ? 0 : Math.max(0, nextFrames.length - 1));
+  }
+
+  function goBackInGalleryLightbox() {
+    const lb = state.lightbox;
+    if (!lb || !Array.isArray(lb.history) || !lb.history.length) return false;
+    const prev = lb.history.pop();
+    const c = DATA.cards.find((x) => x.id === prev.cardId);
+    if (!c) return false;
+    openGalleryLightbox(c, prev.frameIdx, { isBack: true });
+    return true;
+  }
+
+  function renderGalleryLightbox() {
+    const host = $("#gallery-lightbox");
+    const lb = state.lightbox;
+    if (!host) return;
+    if (!lb) { host.classList.add("hidden"); host.innerHTML = ""; return; }
+    const card = DATA.cards.find((x) => x.id === lb.cardId);
+    const frames = getCardGalleryFrames(card);
+    if (!card || !frames.length) { closeGalleryLightbox(); return; }
+    const idx = clamp(lb.frameIdx, 0, frames.length - 1);
+    lb.frameIdx = idx;
+    const cur = frames[idx];
+    const author = cleanCardSourceName(card.author || card.cluster || "");
+    const extUrl = getCardPrimaryExternalUrl(card) || "";
+    const isSaved = !!state.savedByBaseId[card.id];
+    const hasBack = Array.isArray(lb.history) && lb.history.length > 0;
+    const stageMedia = cur.imageUrl
+      ? `<img class="glb-img" src="${esc(cur.imageUrl)}" alt="${esc(cur.caption || card.title || "")}" />`
+      : `<div class="glb-svg">${ENG.renderBuiltInScene(cur.svgScene || "canal")}</div>`;
+    const thumbsHtml = frames.length >= 2
+      ? `<div class="glb-strip">${frames
+          .map((f, i) => `<button type="button" class="glb-thumb ${i === idx ? "is-active" : ""}" data-glb-pick="${i}">${f.imageUrl ? `<img src="${esc(f.imageUrl)}" alt="" loading="lazy" />` : `<span class="mono">${i + 1}</span>`}</button>`)
+          .join("")}</div>`
+      : "";
+    host.innerHTML = `
+      <div class="glb-head">
+        <div class="glb-meta">
+          ${hasBack ? `<button type="button" class="glb-btn" id="btn-glb-back" title="${T("Vorherige Ansicht (Backspace)", "Previous view (Backspace)")}">←</button>` : ""}
+          <span class="glb-title">${esc(shortLabel(card.title || author || "Galerie", 56))}</span>
+          ${author ? `<span class="glb-src muted">· ${esc(shortLabel(author, 28))}</span>` : ""}
+          <span class="glb-count mono">${idx + 1} / ${frames.length}</span>
+        </div>
+        <div class="glb-acts">
+          <button type="button" class="glb-btn ${isSaved ? "is-on" : ""}" id="btn-glb-save">${isSaved ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
+          <button type="button" class="glb-btn" id="btn-glb-to-desk" title="${T("Dieses Bild als eigene Kachel auf den Tisch legen", "Drop this exact image onto your desk")}">${T("→ Tisch", "→ Desk")}</button>
+          ${extUrl ? `<a class="glb-btn" href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>` : ""}
+          <button type="button" class="glb-btn is-close" id="btn-glb-close" title="${T("Schließen (Esc)", "Close (Esc)")}">×</button>
+        </div>
+      </div>
+      <div class="glb-stage" id="glb-stage">
+        <button type="button" class="glb-arrow is-prev" id="btn-glb-prev" title="${T("Zurück (←)", "Previous (←)")}">‹</button>
+        <div class="glb-frame">${stageMedia}</div>
+        <button type="button" class="glb-arrow is-next" id="btn-glb-next" title="${T("Weiter (→)", "Next (→)")}">›</button>
+      </div>
+      <div class="glb-foot">
+        ${cur.caption && cur.caption !== card.title ? `<div class="glb-cap">${esc(shortLabel(cur.caption, 120))}</div>` : ""}
+        ${thumbsHtml}
+      </div>`;
+    host.classList.remove("hidden");
+  }
+
+  let _glbSwipeX = null;
+  $("#gallery-lightbox")?.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button, a")) return;
+    _glbSwipeX = e.clientX;
+  });
+  $("#gallery-lightbox")?.addEventListener("pointerup", (e) => {
+    if (_glbSwipeX == null) return;
+    const dx = e.clientX - _glbSwipeX;
+    _glbSwipeX = null;
+    if (Math.abs(dx) >= 48) stepGalleryLightbox(dx < 0 ? 1 : -1);
+  });
+  $("#gallery-lightbox")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget || e.target.closest("#btn-glb-close")) { closeGalleryLightbox(); return; }
+    if (e.target.closest("#btn-glb-prev")) { stepGalleryLightbox(-1); return; }
+    if (e.target.closest("#btn-glb-next")) { stepGalleryLightbox(1); return; }
+    if (e.target.closest("#btn-glb-back")) { goBackInGalleryLightbox(); return; }
+    const pick = e.target.closest("[data-glb-pick]");
+    if (pick && state.lightbox) {
+      state.lightbox.frameIdx = Number(pick.dataset.glbPick || 0);
+      renderGalleryLightbox();
+      return;
+    }
+    if (e.target.closest("#btn-glb-save") && state.lightbox) {
+      const c = DATA.cards.find((x) => x.id === state.lightbox.cardId);
+      if (c) { toggleSaveGallery(c); renderGalleryLightbox(); }
+      return;
+    }
+    if (e.target.closest("#btn-glb-to-desk") && state.lightbox) {
+      const c = DATA.cards.find((x) => x.id === state.lightbox.cardId);
+      const frames = getCardGalleryFrames(c);
+      const cur = frames[state.lightbox.frameIdx];
+      if (c && cur) dropImageFrameOntoTable(c, cur);
+    }
+  });
 
   window.addEventListener("feed-audio-state", (ev) => {
     const det = ev?.detail || {};
@@ -16430,6 +16907,10 @@
       e.preventDefault();
       if (state.quickSearchOpen) closeQuickSearch();
       else openQuickSearch();
+      return;
+    }
+    if (e.key === "Escape" && state.lightbox) {
+      closeGalleryLightbox();
       return;
     }
     if (e.key === "Escape" && !$("#privacy-modal")?.classList.contains("hidden")) {
@@ -16504,6 +16985,12 @@
         return;
       }
     }
+    if (state.lightbox) {
+      if (e.key === "ArrowRight") { e.preventDefault(); stepGalleryLightbox(1); return; }
+      if (e.key === "ArrowLeft") { e.preventDefault(); stepGalleryLightbox(-1); return; }
+      if (e.key === "Backspace") { e.preventDefault(); goBackInGalleryLightbox(); return; }
+      return;
+    }
     if (state.threadFocus) {
       if (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft")) {
         e.preventDefault();
@@ -16537,6 +17024,13 @@
         applyPaperPreset(order[(order.indexOf(cur) + 1) % order.length]);
       }
       return;
+    }
+    if (e.key.toLowerCase() === "g" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.focusEditorOpen && !state.quickSearchOpen && !state.editingTileId) {
+      const targetC = activeReaderCard() || nearestDiveableTile(state.cam.x, state.cam.y);
+      if (targetC && openGalleryLightbox(targetC, 0)) {
+        e.preventDefault();
+        return;
+      }
     }
     if (e.key.toLowerCase() === "f" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
       e.preventDefault();
@@ -17307,11 +17801,28 @@
     const chipsEl = $("#src-adapter-chips");
     if (chipsEl) {
       const activeSet = new Set(state.coreLoop.activeAdapters || []);
-      chipsEl.innerHTML = CORE_ADAPTER_DEFS.map((ad) => {
-        const on = activeSet.has(ad.id);
-        const hasKey = !ad.needsKey || !!(state.coreLoop.keys && state.coreLoop.keys[ad.keyName]);
-        return `<button type="button" class="src-ad-chip ${on ? "is-active" : ""} ${!hasKey ? "needs-key" : ""}" data-src-adapter="${esc(ad.id)}" title="${esc(ad.label)} (${esc(ad.kind)})${ad.needsKey ? (hasKey ? T(" · Key gesetzt", " · Key set") : T(" · optionaler API-Key nötig", " · optional API key needed")) : T(" · ohne Key", " · no key needed")}">${esc(ad.label)} <span class="mono">${esc(ad.kind)}</span></button>`;
-      }).join("");
+      const groups = [
+        ["audio", T("Audio & Musik", "Audio & Music")],
+        ["visual", T("Foto, Kunst & Galerien", "Photo, Art & Galleries")],
+        ["video", T("Video & Film", "Video & Film")],
+        ["read", T("Bücher & Paper", "Books & Papers")],
+      ];
+      chipsEl.innerHTML = groups
+        .map(([gKey, gLbl]) => {
+          const items = CORE_ADAPTER_DEFS.filter((ad) => ad.group === gKey);
+          if (!items.length) return "";
+          return `<div class="src-ad-group">
+            <div class="src-ad-group-lbl mono">${esc(gLbl)}</div>
+            <div class="src-ad-group-row">${items
+              .map((ad) => {
+                const on = activeSet.has(ad.id);
+                const hasKey = !ad.needsKey || !!(state.coreLoop.keys && state.coreLoop.keys[ad.keyName]);
+                return `<button type="button" class="src-ad-chip ${on ? "is-active" : ""} ${!hasKey ? "needs-key" : ""}" data-src-adapter="${esc(ad.id)}" title="${esc(ad.label)} (${esc(ad.kind)})${ad.needsKey ? (hasKey ? T(" · Key gesetzt", " · Key set") : T(" · optionaler API-Key nötig", " · optional API key needed")) : T(" · ohne Key", " · no key needed")}">${esc(ad.label)} <span class="mono">${esc(ad.kind)}</span></button>`;
+              })
+              .join("")}</div>
+          </div>`;
+        })
+        .join("");
     }
     const dgInp = $("#src-key-discogs");
     if (dgInp && document.activeElement !== dgInp) dgInp.value = (state.coreLoop.keys && state.coreLoop.keys.discogs) || "";
@@ -23202,25 +23713,27 @@
     const c = tf.card;
     const isSaved = isCardSaved(c);
     const isPinned = activePins(activeSpace()).some((p) => p.baseId === c.id);
+    const galBlkTf = Array.isArray(c.blocks) ? c.blocks.find((b) => b && b.type === "gallery" && Array.isArray(b.items) && b.items.length) : null;
     const imgBlk = Array.isArray(c.blocks) ? c.blocks.find((b) => b && b.type === "image" && (b.imageUrl || b.blobCid)) : null;
-    const imgUrl = c.coverImage || c.imageUrl || imgBlk?.imageUrl || (imgBlk?.blobCid && state.blobUrls[imgBlk.blobCid]) || "";
+    const imgUrl = c.coverImage || c.imageUrl || galBlkTf?.items?.[0]?.imageUrl || imgBlk?.imageUrl || (imgBlk?.blobCid && state.blobUrls[imgBlk.blobCid]) || "";
     const sceneHtml = !imgUrl && c.svgScene && ENG.renderBuiltInScene ? ENG.renderBuiltInScene(c.svgScene) : "";
     const audBlks = getPlayableAudioBlocksForCard(c);
     const audPlaying = audBlks.length && ENG.isAudioPlaying(`tf-aud::${c.id}`);
     const vidBlk = Array.isArray(c.blocks) ? c.blocks.find((b) => b && b.type === "video") : null;
     const canGoBackFocus = Array.isArray(state.focusHistory) && state.focusHistory.length > 0;
     let tfMediaHtml = "";
-    if (vidBlk && vidBlk.provider === "youtube" && vidBlk.videoId) {
-      const pUrl = vidBlk.posterUrl || imgUrl || `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg`;
+    if (vidBlk && vidBlk.videoUrl) {
+      tfMediaHtml = `<div class="cm-video-box is-native"><video class="cm-native-video" controls playsinline preload="metadata" data-video-card-id="${esc(c.id)}"${vidBlk.posterUrl ? ` poster="${esc(vidBlk.posterUrl)}"` : ""} src="${esc(vidBlk.videoUrl)}"></video></div>`;
+    } else if (vidBlk && (vidBlk.embedUrl || (vidBlk.provider === "youtube" && vidBlk.videoId))) {
+      const embUrl = vidBlk.embedUrl || `https://www.youtube-nocookie.com/embed/${vidBlk.videoId}?rel=0`;
+      const pUrl = vidBlk.posterUrl || imgUrl || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg` : "");
       tfMediaHtml = `
-        <div class="cm-video-box" data-yt-box="${esc(vidBlk.videoId)}">
+        <div class="cm-video-box" data-yt-box="${esc(vidBlk.videoId || "vid")}" style="--vid-ar:${clamp(Number(vidBlk.aspectRatio || 1.7778), 0.56, 2.2).toFixed(4)};">
           <div class="cm-video-yt-stage">
             ${pUrl ? `<img src="${esc(pUrl)}" alt="" />` : ""}
-            <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(vidBlk.videoId)}" data-yt-embed-url="${esc(vidBlk.embedUrl || `https://www.youtube-nocookie.com/embed/${vidBlk.videoId}?rel=0`)}">▶ ${T("Video laden", "Load video")}</button>
+            <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(vidBlk.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}">▶ ${T("Video laden", "Load video")}</button>
           </div>
         </div>`;
-    } else if (vidBlk && vidBlk.videoUrl) {
-      tfMediaHtml = `<div class="cm-video-box"><video class="cm-native-video" controls playsinline preload="metadata" data-video-card-id="${esc(c.id)}" src="${esc(vidBlk.videoUrl)}"></video></div>`;
     } else if (imgUrl) {
       tfMediaHtml = `<div class="tf-card-img-wrap"><img class="tf-card-img" src="${esc(imgUrl)}" alt="" /></div>`;
     } else if (sceneHtml) {
@@ -23376,12 +23889,14 @@
     if (e.target.closest("#btn-tf-back")) { goBackInThreadFocus(); return; }
     const ytBtn = e.target.closest("[data-load-yt-embed]");
     if (ytBtn) {
-      const vid = ytBtn.dataset.loadYtEmbed;
       const box = ytBtn.closest(".cm-video-box");
-      if (vid && box) {
-        const base = ytBtn.dataset.ytEmbedUrl || `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?rel=0`;
-        const sep = base.includes("?") ? "&" : "?";
-        box.innerHTML = `<div class="cm-video-iframe-wrap"><iframe src="${esc(base + sep + "autoplay=1")}" title="YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>`;
+      const rawEmbed = ytBtn.dataset.ytEmbedUrl || `https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytBtn.dataset.loadYtEmbed || "")}?rel=0`;
+      if (box && isSafeVideoEmbedUrl(rawEmbed)) {
+        pauseAllNativeVideos();
+        if (ENG.isAudioPlaying()) ENG.stopAudio(true, false);
+        const sep = rawEmbed.includes("?") ? "&" : "?";
+        const srcUrl = /autoplay=/i.test(rawEmbed) ? rawEmbed : rawEmbed + sep + "autoplay=1";
+        box.innerHTML = `<div class="cm-video-iframe-wrap"><iframe src="${esc(srcUrl)}" title="Video" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe></div>`;
       }
       return;
     }

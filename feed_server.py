@@ -621,6 +621,49 @@ def extract_youtube_video_id(url: str) -> str:
     return ""
 
 
+def extract_vimeo_video_id(url: str) -> str:
+    """Extract numeric Vimeo video ID from vimeo.com/<id> or player.vimeo.com/video/<id>."""
+    try:
+        p = urllib.parse.urlparse((url or "").strip())
+        host = (p.hostname or "").lower().replace("www.", "")
+        if host not in ("vimeo.com", "player.vimeo.com"):
+            return ""
+        parts = [x for x in p.path.split("/") if x]
+        for seg in reversed(parts):
+            if re.fullmatch(r"\d{6,12}", seg):
+                return seg
+    except Exception:
+        pass
+    return ""
+
+
+def extract_dailymotion_video_id(url: str) -> str:
+    """Extract Dailymotion video ID from dailymotion.com/video/<id> or dai.ly/<id>."""
+    try:
+        p = urllib.parse.urlparse((url or "").strip())
+        host = (p.hostname or "").lower().replace("www.", "")
+        parts = [x for x in p.path.split("/") if x]
+        if host == "dai.ly" and parts and re.fullmatch(r"[A-Za-z0-9]{5,12}", parts[0]):
+            return parts[0]
+        if host == "dailymotion.com" and len(parts) >= 2 and parts[0] == "video":
+            vid = parts[1].split("_")[0]
+            if re.fullmatch(r"[A-Za-z0-9]{5,12}", vid):
+                return vid
+    except Exception:
+        pass
+    return ""
+
+
+def _clamp_aspect_ratio(w: float, h: float, default: float = 1.5) -> float:
+    try:
+        wf, hf = float(w or 0), float(h or 0)
+        if wf > 0 and hf > 0:
+            return round(max(0.5, min(2.4, wf / hf)), 4)
+    except Exception:
+        pass
+    return default
+
+
 def _extract_json_ld_objects(html_text: str) -> list[dict]:
     objs: list[dict] = []
     for m in re.finditer(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', html_text or "", re.I | re.S):
@@ -816,6 +859,9 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     is_nina = domain == "ninaprotocol.com" or domain.endswith(".ninaprotocol.com")
     is_discogs = domain == "discogs.com" or domain.endswith(".discogs.com")
     yt_vid = extract_youtube_video_id(url)
+    vm_vid = extract_vimeo_video_id(url)
+    dm_vid = extract_dailymotion_video_id(url)
+    is_yt_short = bool(yt_vid and "/shorts/" in (parsed_url.path or "").lower())
 
     bc_meta = extract_bandcamp_metadata(html_text, url) if is_bandcamp else {}
     nina_meta = extract_nina_metadata(html_text, url) if is_nina else {}
@@ -869,21 +915,53 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
         prox = proxy_image_url(abs_u)
         if prox:
             media_images.append(prox)
-            if len(media_images) >= 3:
+            if len(media_images) >= 6:
                 break
     cover_proxied = media_images[0] if media_images else ""
-    if cover_proxied:
+    if len(media_images) >= 2 and not (yt_vid or vm_vid or dm_vid):
+        blocks.insert(0, {
+            "type": "gallery",
+            "items": [{"imageUrl": u, "caption": author or domain} for u in media_images],
+        })
+    elif cover_proxied:
         blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": author or domain})
 
     has_audio = False
     has_video = False
+    video_ar = None
     if yt_vid:
+        video_ar = 0.5625 if is_yt_short else 1.7778
         blocks.insert(0, {
             "type": "video",
             "provider": "youtube",
             "videoId": yt_vid,
             "embedUrl": f"https://www.youtube-nocookie.com/embed/{yt_vid}?rel=0",
             "posterUrl": cover_proxied or "",
+            "aspectRatio": video_ar,
+            "label": title[:64],
+        })
+        has_video = True
+    elif vm_vid:
+        video_ar = 1.7778
+        blocks.insert(0, {
+            "type": "video",
+            "provider": "vimeo",
+            "videoId": vm_vid,
+            "embedUrl": f"https://player.vimeo.com/video/{vm_vid}?dnt=1",
+            "posterUrl": cover_proxied or "",
+            "aspectRatio": video_ar,
+            "label": title[:64],
+        })
+        has_video = True
+    elif dm_vid:
+        video_ar = 1.7778
+        blocks.insert(0, {
+            "type": "video",
+            "provider": "dailymotion",
+            "videoId": dm_vid,
+            "embedUrl": f"https://geo.dailymotion.com/player.html?video={dm_vid}",
+            "posterUrl": cover_proxied or "",
+            "aspectRatio": video_ar,
             "label": title[:64],
         })
         has_video = True
@@ -978,6 +1056,8 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
         "Bandcamp" if is_bandcamp
         else "Nina Protocol" if is_nina
         else "YouTube" if yt_vid
+        else "Vimeo" if vm_vid
+        else "Dailymotion" if dm_vid
         else "Discogs" if is_discogs
         else domain
     )
@@ -1001,6 +1081,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "canLookupAudio": bool(is_discogs and not has_audio),
             "coverImage": cover_proxied or None,
             "mediaImages": media_images,
+            "aspectRatio": video_ar,
             "format": fmt,
             "title": title,
             "body": body,
@@ -1075,8 +1156,9 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
             pub = _child_text(it, "pubdate", "date", "updated")
             mins = _parse_minutes_ago(pub)
             cats = [clean_ws("".join(ch.itertext())).lower() for ch in it if _strip_ns(ch.tag) == "category"]
-            # Check for audio & multiple image enclosures / media:thumbnail / media:content / inline <img> + outgoing links
+            # Check for audio, video & multiple image enclosures / media:thumbnail / media:content / inline <img> + outgoing links
             audio_url = ""
+            video_url = ""
             raw_imgs: list[str] = []
             for ch in it.iter():
                 stag = _strip_ns(ch.tag)
@@ -1085,21 +1167,27 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                     eurl = ch.attrib.get("url", "").strip()
                     if "audio" in etype and eurl and not audio_url:
                         audio_url = eurl
+                    elif "video" in etype and eurl and not video_url:
+                        video_url = eurl
                     elif "image" in etype and eurl and eurl not in raw_imgs:
                         raw_imgs.append(eurl)
                 elif stag == "thumbnail" and ch.attrib.get("url"):
                     turl = ch.attrib.get("url", "").strip()
                     if turl and turl not in raw_imgs:
                         raw_imgs.append(turl)
-                elif stag == "content" and ch.attrib.get("url") and ("image" in ch.attrib.get("type", "").lower() or ch.attrib.get("medium") == "image"):
+                elif stag == "content" and ch.attrib.get("url"):
+                    ctype_attr = ch.attrib.get("type", "").lower()
+                    med_attr = ch.attrib.get("medium", "").lower()
                     curl = ch.attrib.get("url", "").strip()
-                    if curl and curl not in raw_imgs:
+                    if ("video" in ctype_attr or med_attr == "video") and curl and not video_url:
+                        video_url = curl
+                    elif ("image" in ctype_attr or med_attr == "image") and curl and curl not in raw_imgs:
                         raw_imgs.append(curl)
-            ref_links, desc_imgs = extract_html_links_and_images(desc_raw, link, max_images=3)
+            ref_links, desc_imgs = extract_html_links_and_images(desc_raw, link, max_images=6)
             for di in desc_imgs:
                 if di not in raw_imgs:
                     raw_imgs.append(di)
-            media_images = [p for p in (proxy_image_url(u) for u in raw_imgs[:3]) if p]
+            media_images = [p for p in (proxy_image_url(u) for u in raw_imgs[:6]) if p]
             cover_proxied = media_images[0] if media_images else ""
             paragraphs = [p.strip() for p in desc_plain.split("\n") if len(p.strip()) >= 16][:6]
             body_preview = (paragraphs[0] if paragraphs else title)[:240]
@@ -1111,8 +1199,12 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 has_audio=bool(audio_url),
             )
             blocks = [{"type": "text", "text": p[:900]} for p in paragraphs] or [{"type": "text", "text": title}]
-            if cover_proxied:
+            if len(media_images) >= 2:
+                blocks.insert(0, {"type": "gallery", "items": [{"imageUrl": u, "caption": feed_title} for u in media_images]})
+            elif cover_proxied:
                 blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": feed_title})
+            if video_url:
+                blocks.insert(0, {"type": "video", "provider": "native", "videoUrl": video_url, "posterUrl": cover_proxied or "", "label": title[:54]})
             if audio_url:
                 blocks.insert(0, {"type": "audio", "label": title[:48], "audioUrl": audio_url, "durationSec": 240, "startSec": 0, "endSec": 45})
             cid = make_cid(link + title)
@@ -1135,7 +1227,7 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 "rssFeedUrl": feed_url,
                 "coverImage": cover_proxied or None,
                 "mediaImages": media_images,
-                "format": "audio" if audio_url else ("image" if cover_proxied else "text"),
+                "format": "audio" if audio_url else ("video" if video_url else ("image" if cover_proxied else "text")),
                 "title": title,
                 "body": body_preview,
                 "blocks": blocks,
@@ -1296,6 +1388,13 @@ ADAPTER_CATALOG: list[dict] = [
     {"id": "nina", "label": "Nina Protocol", "modality": "audio", "requiresKey": False, "desc": "Unabhängige Releases & Streams (ohne Key)"},
     {"id": "musicbrainz", "label": "MusicBrainz", "modality": "audio", "requiresKey": False, "desc": "Offener Musik-Katalog (Labels, Jahre, Releases)"},
     {"id": "discogs", "label": "Discogs", "modality": "audio", "requiresKey": True, "keyName": "discogs", "desc": "Vinyl/Labels/Sub-Styles (eigener Personal Token)"},
+    {"id": "arena", "label": "Are.na", "modality": "image", "requiresKey": False, "desc": "Kuratierte Design-, Foto- & Referenz-Kanäle als Galerie (ohne Key)"},
+    {"id": "wikimedia", "label": "Wikimedia Commons", "modality": "image", "requiresKey": False, "desc": "Offenes Foto-, Architektur- & Zeitgeschichts-Archiv (ohne Key)"},
+    {"id": "artic", "label": "Art Institute Chicago", "modality": "image", "requiresKey": False, "desc": "Public-Domain-Kunst, Druckgrafik & Fotografie (ohne Key)"},
+    {"id": "openverse", "label": "Openverse Fotos", "modality": "image", "requiresKey": False, "desc": "Freie CC-Fotografie (Flickr, Museen, Archive — ohne Key)"},
+    {"id": "archive_video", "label": "Internet Archive Film", "modality": "video", "requiresKey": False, "desc": "Freie Filme, Dokus & 16mm-Archive als natives MP4 (ohne Key)"},
+    {"id": "peertube", "label": "PeerTube", "modality": "video", "requiresKey": False, "desc": "Unabhängiges Fediverse-Video & Langform-Vorträge (ohne Key)"},
+    {"id": "dailymotion", "label": "Dailymotion", "modality": "video", "requiresKey": False, "desc": "Freie Video- & Doku-Suche (ohne Key)"},
     {"id": "youtube", "label": "YouTube", "modality": "video", "requiresKey": True, "keyName": "youtube", "desc": "Video-Suche als Privacy-Embed (eigener API-Key)"},
     {"id": "freesound", "label": "Freesound", "modality": "audio", "requiresKey": True, "keyName": "freesound", "desc": "Samples & Field Recordings (eigener API-Key)"},
     {"id": "openlibrary", "label": "OpenLibrary", "modality": "book", "requiresKey": False, "desc": "Bücher, Cover & Themen (ohne Key)"},
@@ -1946,6 +2045,510 @@ def _adapter_youtube(query: str, limit: int, keys: dict, *, allow_local_test: bo
     return cards
 
 
+def _adapter_arena(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free Are.na curated channel search -> multi-image Gallery cards (up to 6 images per channel)."""
+    q = urllib.parse.quote(query)
+    url = f"https://api.are.na/v2/search/channels?q={q}&per={min(max(limit, 1), 6)}"
+    raw, ctype, _ = fetch_url_bytes(url, allow_local_test=allow_local_test)
+    payload = json.loads(decode_bytes(raw, ctype))
+    channels = payload.get("channels") if isinstance(payload, dict) else []
+    cards: list[dict] = []
+    for ch in (channels or [])[:limit]:
+        if not isinstance(ch, dict):
+            continue
+        slug = str(ch.get("slug") or "").strip()
+        title = clean_ws(str(ch.get("title") or ""))[:120]
+        if not slug or not title:
+            continue
+        user = ch.get("user") if isinstance(ch.get("user"), dict) else {}
+        curator = clean_ws(str(user.get("full_name") or user.get("username") or "Are.na"))[:60]
+        ch_len = int(ch.get("length") or 0)
+        ch_url = f"https://www.are.na/{urllib.parse.quote(str(user.get('slug') or 'channel'))}/{urllib.parse.quote(slug)}"
+        gallery_items: list[dict] = []
+        try:
+            c_raw, c_type, _ = fetch_url_bytes(
+                f"https://api.are.na/v2/channels/{urllib.parse.quote(slug)}/contents?per=10",
+                allow_local_test=allow_local_test,
+            )
+            c_data = json.loads(decode_bytes(c_raw, c_type))
+            for blk in (c_data.get("contents") or []):
+                if not isinstance(blk, dict):
+                    continue
+                img_obj = blk.get("image")
+                if not isinstance(img_obj, dict):
+                    continue
+                disp = (img_obj.get("display") or img_obj.get("large") or img_obj.get("original") or {})
+                img_u = str(disp.get("url") or "").strip() if isinstance(disp, dict) else ""
+                if not img_u:
+                    continue
+                prox = proxy_image_url(img_u)
+                if prox:
+                    b_cap = clean_ws(str(blk.get("title") or blk.get("generated_title") or ""))[:90]
+                    gallery_items.append({"imageUrl": prox, "caption": b_cap or title})
+                    if len(gallery_items) >= 6:
+                        break
+        except Exception:
+            pass
+        if not gallery_items:
+            continue
+        cover = gallery_items[0]["imageUrl"]
+        desc = clean_ws(str((ch.get("metadata") or {}).get("description") or ""))[:220] or f"Are.na Kanal von {curator} ({ch_len} Blöcke)"
+        tags, terms = extract_content_tags(title, desc, "are.na", existing_tags=["arena", "gallery", "design"])
+        cid = make_cid(f"arena:{slug}")
+        blocks: list[dict] = []
+        if len(gallery_items) >= 2:
+            blocks.append({"type": "gallery", "items": gallery_items})
+        else:
+            blocks.append({"type": "image", "imageUrl": cover, "caption": gallery_items[0].get("caption") or title})
+        blocks.append({"type": "text", "text": desc})
+        cards.append({
+            "id": f"ad-ar-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "arena",
+            "isLiveAdapter": True,
+            "format": "image",
+            "cluster": "Are.na",
+            "author": curator,
+            "initials": "AR",
+            "color": "#3d5a4c",
+            "title": title,
+            "body": desc,
+            "meta": f"Are.na · {len(gallery_items)} Bilder · {ch_len} Blöcke",
+            "tags": tags[:6],
+            "minutesAgo": 20,
+            "visibility": "public",
+            "coverImage": cover,
+            "mediaImages": [it["imageUrl"] for it in gallery_items],
+            "galleryFrameCount": len(gallery_items),
+            "blocks": blocks,
+            "outgoingLinks": _adapter_link(ch_url, f"Are.na · {title}"),
+            "signals": {"text": {"terms": terms, "era": None}},
+        })
+    return cards
+
+
+def _adapter_wikimedia(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free Wikimedia Commons open photography & architecture archive."""
+    q = urllib.parse.quote(query)
+    url = (
+        "https://commons.wikimedia.org/w/api.php?action=query&generator=search"
+        f"&gsrsearch={q}&gsrnamespace=6&gsrlimit={min(max(limit * 2, 4), 16)}"
+        "&prop=imageinfo&iiprop=url|extmetadata|size|mime&iiurlwidth=1200&format=json"
+    )
+    raw, ctype, _ = fetch_url_bytes(url, allow_local_test=allow_local_test)
+    payload = json.loads(decode_bytes(raw, ctype))
+    pages = list(((payload.get("query") or {}).get("pages") or {}).values()) if isinstance(payload, dict) else []
+    cards: list[dict] = []
+    for p in pages:
+        if len(cards) >= limit:
+            break
+        if not isinstance(p, dict):
+            continue
+        ii_list = p.get("imageinfo") or []
+        if not ii_list or not isinstance(ii_list[0], dict):
+            continue
+        ii = ii_list[0]
+        mime = str(ii.get("mime") or "").lower()
+        if mime not in ("image/jpeg", "image/png", "image/webp"):
+            continue
+        img_raw = str(ii.get("thumburl") or ii.get("url") or "").strip()
+        if not img_raw:
+            continue
+        cover = proxy_image_url(img_raw)
+        if not cover:
+            continue
+        raw_title = re.sub(r"^File:", "", str(p.get("title") or ""), flags=re.I)
+        title = clean_ws(re.sub(r"\.[a-z0-9]{2,5}$", "", raw_title, flags=re.I).replace("_", " "))[:120] or "Wikimedia Foto"
+        ext = ii.get("extmetadata") if isinstance(ii.get("extmetadata"), dict) else {}
+        artist = clean_ws(strip_html_tags(str((ext.get("Artist") or {}).get("value") or "")))[:60] or "Wikimedia Commons"
+        lic = clean_ws(strip_html_tags(str((ext.get("LicenseShortName") or {}).get("value") or "")))[:32]
+        desc = clean_ws(strip_html_tags(str((ext.get("ImageDescription") or {}).get("value") or "")))[:220] or f"{title} ({artist})"
+        ar = _clamp_aspect_ratio(ii.get("width"), ii.get("height"), 1.5)
+        page_url = str(ii.get("descriptionurl") or f"https://commons.wikimedia.org/wiki/{urllib.parse.quote(str(p.get('title') or ''))}")
+        tags, terms = extract_content_tags(title, desc, "commons.wikimedia.org", existing_tags=["wikimedia", "foto"])
+        cid = make_cid(f"wikimedia:{p.get('pageid') or title}")
+        cards.append({
+            "id": f"ad-wm-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "wikimedia",
+            "isLiveAdapter": True,
+            "format": "image",
+            "cluster": "Wikimedia Commons",
+            "author": artist,
+            "initials": "WM",
+            "color": "#506478",
+            "title": title,
+            "body": desc,
+            "meta": f"Wikimedia{(' · ' + lic) if lic else ''}",
+            "tags": tags[:6],
+            "minutesAgo": 30,
+            "visibility": "public",
+            "coverImage": cover,
+            "mediaImages": [cover],
+            "aspectRatio": ar,
+            "blocks": [
+                {"type": "image", "imageUrl": cover, "caption": f"{artist}{(' · ' + lic) if lic else ''}", "aspectRatio": ar},
+                {"type": "text", "text": desc},
+            ],
+            "outgoingLinks": _adapter_link(page_url, f"Wikimedia · {title}"),
+            "signals": {"text": {"terms": terms, "era": None}},
+        })
+    return cards
+
+
+def _adapter_artic(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free Art Institute of Chicago public-domain IIIF art, design & photography archive."""
+    q = urllib.parse.quote(query)
+    url = (
+        f"https://api.artic.edu/api/v1/artworks/search?q={q}&limit={min(max(limit * 2, 4), 16)}"
+        "&fields=id,title,artist_display,date_display,image_id,thumbnail,medium_display,term_titles"
+    )
+    raw, ctype, _ = fetch_url_bytes(url, allow_local_test=allow_local_test)
+    payload = json.loads(decode_bytes(raw, ctype))
+    iiif_base = str(((payload.get("config") or {}).get("iiif_url")) or "https://www.artic.edu/iiif/2").rstrip("/")
+    rows = payload.get("data") if isinstance(payload, dict) else []
+    cards: list[dict] = []
+    for r in (rows or []):
+        if len(cards) >= limit:
+            break
+        if not isinstance(r, dict):
+            continue
+        img_id = str(r.get("image_id") or "").strip()
+        if not img_id:
+            continue
+        img_raw = f"{iiif_base}/{img_id}/full/843,/0/default.jpg"
+        cover = proxy_image_url(img_raw)
+        if not cover:
+            continue
+        aid = r.get("id")
+        title = clean_ws(str(r.get("title") or "Artwork"))[:120]
+        artist_full = clean_ws(str(r.get("artist_display") or "").split("\n")[0])[:68] or "Art Institute of Chicago"
+        date_disp = clean_ws(str(r.get("date_display") or ""))[:28]
+        medium = clean_ws(str(r.get("medium_display") or ""))[:140]
+        thumb = r.get("thumbnail") if isinstance(r.get("thumbnail"), dict) else {}
+        ar = _clamp_aspect_ratio(thumb.get("width"), thumb.get("height"), 1.25)
+        raw_terms = [str(x).lower() for x in (r.get("term_titles") or []) if x]
+        body = " · ".join(x for x in (artist_full, date_disp, medium) if x)[:220]
+        tags, terms = extract_content_tags(title, body, "artic.edu", existing_tags=[*raw_terms[:4], "museum", "archiv"])
+        era_m = re.search(r"\b(1[5-9]\d\d|20\d\d)\b", date_disp)
+        era = int(era_m.group(1)) if era_m else None
+        cid = make_cid(f"artic:{aid}")
+        art_url = f"https://www.artic.edu/artworks/{aid}"
+        cards.append({
+            "id": f"ad-ai-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "artic",
+            "isLiveAdapter": True,
+            "isArchiveHarvest": True,
+            "format": "image",
+            "cluster": "Art Institute Chicago",
+            "author": artist_full,
+            "initials": "AI",
+            "color": "#7a4e3b",
+            "title": title,
+            "body": body,
+            "meta": f"AIC{(' · ' + date_disp) if date_disp else ''}",
+            "tags": tags[:6],
+            "minutesAgo": 60,
+            "visibility": "public",
+            "coverImage": cover,
+            "mediaImages": [cover],
+            "aspectRatio": ar,
+            "blocks": [
+                {"type": "image", "imageUrl": cover, "caption": f"{artist_full}{(' · ' + date_disp) if date_disp else ''}", "aspectRatio": ar},
+                {"type": "text", "text": body},
+            ],
+            "outgoingLinks": _adapter_link(art_url, f"Art Institute · {title}"),
+            "signals": {"text": {"terms": terms, "era": era}},
+        })
+    return cards
+
+
+def _adapter_openverse(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free Openverse CC-licensed photography search (Flickr, museums, open archives)."""
+    q = urllib.parse.quote(query)
+    url = f"https://api.openverse.org/v1/images/?q={q}&page_size={min(max(limit * 2, 4), 16)}"
+    raw, ctype, _ = fetch_url_bytes(url, allow_local_test=allow_local_test)
+    payload = json.loads(decode_bytes(raw, ctype))
+    rows = payload.get("results") if isinstance(payload, dict) else []
+    cards: list[dict] = []
+    for r in (rows or []):
+        if len(cards) >= limit:
+            break
+        if not isinstance(r, dict):
+            continue
+        img_raw = str(r.get("url") or r.get("thumbnail") or "").strip()
+        if not img_raw:
+            continue
+        cover = proxy_image_url(img_raw)
+        if not cover:
+            continue
+        oid = str(r.get("id") or "")
+        title = clean_ws(str(r.get("title") or "Openverse Foto"))[:120]
+        creator = clean_ws(str(r.get("creator") or r.get("source") or "Openverse"))[:60]
+        lic = str(r.get("license") or "").upper()
+        ar = _clamp_aspect_ratio(r.get("width"), r.get("height"), 1.5)
+        landing = str(r.get("foreign_landing_url") or img_raw)
+        raw_tags = [str(t.get("name") or "").lower() for t in (r.get("tags") or []) if isinstance(t, dict) and t.get("name")]
+        body = f"{creator} · CC {lic}" if lic else creator
+        tags, terms = extract_content_tags(title, body, "openverse.org", existing_tags=[*raw_tags[:3], "foto"])
+        cid = make_cid(f"openverse:{oid or img_raw}")
+        cards.append({
+            "id": f"ad-ov-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "openverse",
+            "isLiveAdapter": True,
+            "format": "image",
+            "cluster": "Openverse",
+            "author": creator,
+            "initials": "OV",
+            "color": "#5c6652",
+            "title": title,
+            "body": body,
+            "meta": f"Openverse{(' · CC ' + lic) if lic else ''}",
+            "tags": tags[:6],
+            "minutesAgo": 25,
+            "visibility": "public",
+            "coverImage": cover,
+            "mediaImages": [cover],
+            "aspectRatio": ar,
+            "blocks": [
+                {"type": "image", "imageUrl": cover, "caption": body, "aspectRatio": ar},
+                {"type": "text", "text": body},
+            ],
+            "outgoingLinks": _adapter_link(landing, f"Openverse · {title}"),
+            "signals": {"text": {"terms": terms, "era": None}},
+        })
+    return cards
+
+
+def _adapter_archive_video(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free Internet Archive Movies/Prelinger/Film archive -> true native <video> MP4 cards!"""
+    q = urllib.parse.quote(f"mediatype:movies AND ({query})")
+    url = (
+        f"https://archive.org/advancedsearch.php?q={q}"
+        "&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=description&fl[]=subject&fl[]=year"
+        f"&rows={min(max(limit * 2, 4), 10)}&output=json"
+    )
+    raw, ctype, _ = fetch_url_bytes(url, allow_local_test=allow_local_test)
+    payload = json.loads(decode_bytes(raw, ctype))
+    docs = ((payload.get("response") or {}).get("docs") or []) if isinstance(payload, dict) else []
+    cards: list[dict] = []
+    for doc in docs:
+        if len(cards) >= limit:
+            break
+        if not isinstance(doc, dict):
+            continue
+        ident = str(doc.get("identifier") or "").strip()
+        if not ident:
+            continue
+        mp4_name = ""
+        dur_sec = 0
+        try:
+            f_raw, f_type, _ = fetch_url_bytes(f"https://archive.org/metadata/{urllib.parse.quote(ident)}/files", allow_local_test=allow_local_test)
+            f_data = json.loads(decode_bytes(f_raw, f_type))
+            files = f_data.get("result") if isinstance(f_data, dict) else []
+            mp4_cands = [f for f in (files or []) if isinstance(f, dict) and str(f.get("name") or "").lower().endswith(".mp4")]
+            # Prefer standard H.264 derivative or smallest clean mp4
+            mp4_cands.sort(key=lambda f: (0 if "h.264" in str(f.get("format") or "").lower() else 1, int(str(f.get("size") or "999999999") or 999999999)))
+            if mp4_cands:
+                mp4_name = str(mp4_cands[0].get("name") or "")
+                try:
+                    dur_sec = int(float(mp4_cands[0].get("length") or 0))
+                except Exception:
+                    dur_sec = 0
+        except Exception:
+            pass
+        if not mp4_name:
+            continue
+        video_url = f"https://archive.org/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(mp4_name)}"
+        poster = proxy_image_url(f"https://archive.org/services/img/{urllib.parse.quote(ident)}")
+        title = clean_ws(str(doc.get("title") or ident))[:120]
+        creator_raw = doc.get("creator")
+        creator = clean_ws(creator_raw[0] if isinstance(creator_raw, list) and creator_raw else str(creator_raw or "Internet Archive"))[:60]
+        desc_raw = doc.get("description")
+        desc = clean_ws(strip_html_tags(desc_raw[0] if isinstance(desc_raw, list) and desc_raw else str(desc_raw or "")))[:220] or f"Archivfilm · {creator}"
+        yr_raw = str(doc.get("year") or "")
+        era = int(yr_raw) if re.fullmatch(r"(18|19|20)\d\d", yr_raw) else None
+        subj = doc.get("subject")
+        subj_list = [str(s).lower() for s in (subj if isinstance(subj, list) else ([subj] if subj else []))][:4]
+        tags, terms = extract_content_tags(title, desc, "archive.org", existing_tags=[*subj_list, "film", "archiv"])
+        cid = make_cid(f"archive_video:{ident}")
+        page_url = f"https://archive.org/details/{urllib.parse.quote(ident)}"
+        cards.append({
+            "id": f"ad-iv-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "archive_video",
+            "isLiveAdapter": True,
+            "isArchiveHarvest": True,
+            "format": "video",
+            "cluster": "Internet Archive Film",
+            "author": creator,
+            "initials": "IA",
+            "color": "#4f5d73",
+            "title": title,
+            "body": desc,
+            "meta": f"Archive Film{(' · ' + str(era)) if era else ''}",
+            "tags": tags[:6],
+            "minutesAgo": 45,
+            "visibility": "public",
+            "coverImage": poster or None,
+            "aspectRatio": 1.3333 if (era and era < 1995) else 1.7778,
+            "blocks": [
+                {
+                    "type": "video",
+                    "provider": "native",
+                    "videoUrl": video_url,
+                    "posterUrl": poster or "",
+                    "durationSec": dur_sec,
+                    "aspectRatio": 1.3333 if (era and era < 1995) else 1.7778,
+                    "label": title[:64],
+                },
+                {"type": "text", "text": desc},
+            ],
+            "outgoingLinks": _adapter_link(page_url, f"Internet Archive · {title}"),
+            "signals": {"text": {"terms": terms, "era": era}},
+        })
+    return cards
+
+
+def _adapter_peertube(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free PeerTube / SepiaSearch Fediverse independent video search."""
+    q = urllib.parse.quote(query)
+    url = f"https://sepiasearch.org/api/v1/search/videos?search={q}&count={min(max(limit, 1), 10)}"
+    raw, ctype, _ = fetch_url_bytes(url, allow_local_test=allow_local_test)
+    payload = json.loads(decode_bytes(raw, ctype))
+    rows = payload.get("data") if isinstance(payload, dict) else []
+    cards: list[dict] = []
+    for v in (rows or [])[:limit]:
+        if not isinstance(v, dict):
+            continue
+        uuid = str(v.get("uuid") or "").strip()
+        embed_url = str(v.get("embedUrl") or "").strip()
+        watch_url = str(v.get("url") or "").strip()
+        if not embed_url or not re.match(r"^https://", embed_url, re.I):
+            continue
+        title = clean_ws(str(v.get("name") or "PeerTube Video"))[:120]
+        chan = v.get("channel") if isinstance(v.get("channel"), dict) else {}
+        acct = v.get("account") if isinstance(v.get("account"), dict) else {}
+        author = clean_ws(str(chan.get("displayName") or acct.get("displayName") or acct.get("host") or "PeerTube"))[:60]
+        dur = int(v.get("duration") or 0)
+        thumb_raw = str(v.get("previewUrl") or v.get("thumbnailUrl") or "").strip()
+        poster = proxy_image_url(thumb_raw) if thumb_raw else ""
+        desc = clean_ws(str(v.get("truncatedDescription") or v.get("description") or ""))[:220] or f"PeerTube · {author}"
+        raw_tags = [str(t).lower() for t in (v.get("tags") or []) if t][:4]
+        tags, terms = extract_content_tags(title, desc, "peertube", existing_tags=[*raw_tags, "video", "peertube"])
+        cid = make_cid(f"peertube:{uuid or embed_url}")
+        cards.append({
+            "id": f"ad-pt-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "peertube",
+            "isLiveAdapter": True,
+            "format": "video",
+            "cluster": "PeerTube",
+            "author": author,
+            "initials": "PT",
+            "color": "#a85c34",
+            "title": title,
+            "body": desc,
+            "meta": f"PeerTube · {author}",
+            "tags": tags[:6],
+            "minutesAgo": 20,
+            "visibility": "public",
+            "coverImage": poster or None,
+            "aspectRatio": 1.7778,
+            "blocks": [
+                {
+                    "type": "video",
+                    "provider": "peertube",
+                    "videoId": uuid or cid.split(":")[1],
+                    "embedUrl": embed_url,
+                    "posterUrl": poster or "",
+                    "durationSec": dur,
+                    "aspectRatio": 1.7778,
+                    "label": title[:64],
+                },
+                {"type": "text", "text": desc},
+            ],
+            "outgoingLinks": _adapter_link(watch_url or embed_url, f"PeerTube · {title}"),
+            "signals": {"text": {"terms": terms, "era": None}},
+        })
+    return cards
+
+
+def _adapter_dailymotion(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free Dailymotion open public API video search."""
+    q = urllib.parse.quote(query)
+    url = (
+        f"https://api.dailymotion.com/videos?search={q}"
+        "&fields=id,title,owner.screenname,duration,thumbnail_720_url,url,tags,aspect_ratio"
+        f"&limit={min(max(limit, 1), 10)}"
+    )
+    raw, ctype, _ = fetch_url_bytes(url, allow_local_test=allow_local_test)
+    payload = json.loads(decode_bytes(raw, ctype))
+    rows = payload.get("list") if isinstance(payload, dict) else []
+    cards: list[dict] = []
+    for v in (rows or [])[:limit]:
+        if not isinstance(v, dict):
+            continue
+        vid = str(v.get("id") or "").strip()
+        if not vid:
+            continue
+        title = clean_ws(str(v.get("title") or "Dailymotion Video"))[:120]
+        owner = clean_ws(str(v.get("owner.screenname") or "Dailymotion"))[:60]
+        dur = int(v.get("duration") or 0)
+        ar = _clamp_aspect_ratio(v.get("aspect_ratio") or 1.7778, 1.0, 1.7778)
+        thumb_raw = str(v.get("thumbnail_720_url") or "").strip()
+        poster = proxy_image_url(thumb_raw) if thumb_raw else ""
+        watch_url = str(v.get("url") or f"https://www.dailymotion.com/video/{vid}")
+        embed_url = f"https://geo.dailymotion.com/player.html?video={urllib.parse.quote(vid)}"
+        raw_tags = [str(t).lower() for t in (v.get("tags") or []) if t][:4]
+        tags, terms = extract_content_tags(title, owner, "dailymotion.com", existing_tags=[*raw_tags, "video"])
+        cid = make_cid(f"dailymotion:{vid}")
+        cards.append({
+            "id": f"ad-dm-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "dailymotion",
+            "isLiveAdapter": True,
+            "format": "video",
+            "cluster": "Dailymotion",
+            "author": owner,
+            "initials": "DM",
+            "color": "#3d5e7a",
+            "title": title,
+            "body": f"{owner} · Dailymotion",
+            "meta": f"Dailymotion · {owner}",
+            "tags": tags[:6],
+            "minutesAgo": 20,
+            "visibility": "public",
+            "coverImage": poster or None,
+            "aspectRatio": ar,
+            "blocks": [
+                {
+                    "type": "video",
+                    "provider": "dailymotion",
+                    "videoId": vid,
+                    "embedUrl": embed_url,
+                    "posterUrl": poster or "",
+                    "durationSec": dur,
+                    "aspectRatio": ar,
+                    "label": title[:64],
+                },
+                {"type": "text", "text": f"{owner} · Dailymotion"},
+            ],
+            "outgoingLinks": _adapter_link(watch_url, f"Dailymotion · {title}"),
+            "signals": {"text": {"terms": terms, "era": None}},
+        })
+    return cards
+
+
 def refresh_adapter_audio_url(adapter: str, track_id: str = "", source_url: str = "", *, allow_local_test: bool = False) -> dict:
     """Self-healing audio URL resolver for expiring signed preview URLs (Deezer 30s, Bandcamp mp3-128)."""
     aid = (adapter or "").strip().lower()
@@ -2009,6 +2612,13 @@ ADAPTER_HANDLERS = {
     "nina": _adapter_nina,
     "musicbrainz": _adapter_musicbrainz,
     "discogs": _adapter_discogs,
+    "arena": _adapter_arena,
+    "wikimedia": _adapter_wikimedia,
+    "artic": _adapter_artic,
+    "openverse": _adapter_openverse,
+    "archive_video": _adapter_archive_video,
+    "peertube": _adapter_peertube,
+    "dailymotion": _adapter_dailymotion,
     "youtube": _adapter_youtube,
     "freesound": _adapter_freesound,
     "openlibrary": _adapter_openlibrary,
@@ -3572,6 +4182,118 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 return
             if parsed.path == "/api/web/distill":
                 url = str(body.get("url") or "").strip()
+                # Fast-path structured API distill for Are.na channel URLs (multi-image gallery card) & Vimeo oEmbed
+                p_in = urllib.parse.urlparse(url)
+                h_in = (p_in.hostname or "").lower().replace("www.", "")
+                if h_in == "are.na":
+                    segs = [s for s in p_in.path.split("/") if s]
+                    if len(segs) >= 2 and segs[0] not in ("search", "explore", "about", "block"):
+                        slug = segs[1]
+                        c_raw, c_type, _ = fetch_url_bytes(f"https://api.are.na/v2/channels/{urllib.parse.quote(slug)}?per=8", allow_local_test=self.allow_local_test)
+                        ch = json.loads(decode_bytes(c_raw, c_type))
+                        if isinstance(ch, dict) and ch.get("title"):
+                            imgs = []
+                            for blk in (ch.get("contents") or []):
+                                img_obj = blk.get("image") if isinstance(blk, dict) else None
+                                disp = (img_obj.get("display") or img_obj.get("large") or {}) if isinstance(img_obj, dict) else {}
+                                u_i = str(disp.get("url") or "").strip()
+                                if u_i:
+                                    prox = proxy_image_url(u_i)
+                                    if prox:
+                                        imgs.append({"imageUrl": prox, "caption": clean_ws(str(blk.get("title") or blk.get("generated_title") or ch["title"]))[:90]})
+                                        if len(imgs) >= 6:
+                                            break
+                            if imgs:
+                                curator = clean_ws(str((ch.get("user") or {}).get("full_name") or (ch.get("user") or {}).get("username") or "Are.na"))[:60]
+                                title_ch = clean_ws(str(ch.get("title") or slug))[:120]
+                                cid_ch = make_cid(f"arena:{slug}")
+                                desc_ch = clean_ws(str((ch.get("metadata") or {}).get("description") or ""))[:220] or f"Are.na Kanal von {curator} ({len(imgs)} Bilder)"
+                                tags_ch, terms_ch = extract_content_tags(title_ch, desc_ch, "are.na", existing_tags=["arena", "gallery", "design"])
+                                blks_ch = [{"type": "gallery", "items": imgs} if len(imgs) >= 2 else {"type": "image", "imageUrl": imgs[0]["imageUrl"], "caption": title_ch}, {"type": "text", "text": desc_ch}]
+                                self._send_json({
+                                    "ok": True,
+                                    "card": {
+                                        "id": f"web-{cid_ch.split(':')[1]}",
+                                        "cid": cid_ch,
+                                        "pool": "offen",
+                                        "cluster": "Are.na",
+                                        "minutesAgo": 1,
+                                        "author": curator,
+                                        "initials": "AR",
+                                        "meta": f"Are.na · {len(imgs)} Bilder",
+                                        "source": "Web · Are.na",
+                                        "color": "#3d5a4c",
+                                        "visibility": "local",
+                                        "isUserLocal": True,
+                                        "isWebDistilled": True,
+                                        "coverImage": imgs[0]["imageUrl"],
+                                        "mediaImages": [x["imageUrl"] for x in imgs],
+                                        "galleryFrameCount": len(imgs),
+                                        "format": "image",
+                                        "title": title_ch,
+                                        "body": desc_ch,
+                                        "blocks": blks_ch,
+                                        "artifact": f"Are.na · {len(imgs)} Bilder · {cid_ch}",
+                                        "tags": tags_ch[:6],
+                                        "signals": {"text": {"terms": terms_ch, "era": None}},
+                                        "calmFriendly": True,
+                                        "outgoingLinks": _adapter_link(url, f"Are.na · {title_ch}"),
+                                        "depthFloors": {},
+                                    },
+                                    "discoveredFeeds": [],
+                                })
+                                return
+                vm_id = extract_vimeo_video_id(url)
+                if vm_id:
+                    try:
+                        oe_raw, oe_type, _ = fetch_url_bytes(f"https://vimeo.com/api/oembed.json?url={urllib.parse.quote(url, safe='')}", allow_local_test=self.allow_local_test)
+                        oe = json.loads(decode_bytes(oe_raw, oe_type))
+                        if isinstance(oe, dict) and oe.get("title"):
+                            v_title = clean_ws(str(oe.get("title") or "Vimeo Video"))[:120]
+                            v_auth = clean_ws(str(oe.get("author_name") or "Vimeo"))[:60]
+                            v_poster = proxy_image_url(str(oe.get("thumbnail_url") or "")) or ""
+                            v_ar = _clamp_aspect_ratio(oe.get("width"), oe.get("height"), 1.7778)
+                            v_dur = int(oe.get("duration") or 0)
+                            v_desc = clean_ws(str(oe.get("description") or ""))[:220] or f"Vimeo · {v_auth}"
+                            v_tags, v_terms = extract_content_tags(v_title, v_desc, "vimeo.com", existing_tags=["vimeo", "video", "film"])
+                            v_cid = make_cid(f"vimeo:{vm_id}")
+                            self._send_json({
+                                "ok": True,
+                                "card": {
+                                    "id": f"web-{v_cid.split(':')[1]}",
+                                    "cid": v_cid,
+                                    "pool": "offen",
+                                    "cluster": "Vimeo",
+                                    "minutesAgo": 1,
+                                    "author": v_auth,
+                                    "initials": "VM",
+                                    "meta": f"Vimeo · {v_auth}",
+                                    "source": "Web · Vimeo",
+                                    "color": "#3d6b7d",
+                                    "visibility": "local",
+                                    "isUserLocal": True,
+                                    "isWebDistilled": True,
+                                    "coverImage": v_poster or None,
+                                    "aspectRatio": v_ar,
+                                    "format": "video",
+                                    "title": v_title,
+                                    "body": v_desc,
+                                    "blocks": [
+                                        {"type": "video", "provider": "vimeo", "videoId": vm_id, "embedUrl": f"https://player.vimeo.com/video/{vm_id}?dnt=1", "posterUrl": v_poster, "durationSec": v_dur, "aspectRatio": v_ar, "label": v_title[:64]},
+                                        {"type": "text", "text": v_desc},
+                                    ],
+                                    "artifact": f"Vimeo · {v_cid}",
+                                    "tags": v_tags[:6],
+                                    "signals": {"text": {"terms": v_terms, "era": None}},
+                                    "calmFriendly": True,
+                                    "outgoingLinks": _adapter_link(url, f"Vimeo · {v_title}"),
+                                    "depthFloors": {},
+                                },
+                                "discoveredFeeds": [],
+                            })
+                            return
+                    except Exception:
+                        pass
                 raw, ctype, final_url = fetch_url_bytes(url, allow_local_test=self.allow_local_test)
                 res = distill_html_to_card(decode_bytes(raw, ctype), final_url)
                 self._send_json({"ok": True, **res})

@@ -199,7 +199,7 @@
 
     // Sources sub-headings & toggles (matches v66b top-down order: Catalogs -> Archive -> RSS -> Web Link)
     const srcHeads = document.querySelectorAll("#sources-drawer .rd-section .rd-lbl");
-    if (srcHeads[0]) srcHeads[0].textContent = en ? "Catalogs & Audio" : "Kataloge & Audio";
+    if (srcHeads[0]) srcHeads[0].textContent = en ? "Catalogs & Media" : "Kataloge & Medien";
     if (srcHeads[1]) srcHeads[1].textContent = en ? "Internet Archive" : "Internet Archive";
     if (srcHeads[2]) srcHeads[2].textContent = en ? "RSS / Atom / YouTube" : "RSS / Atom / YouTube abonnieren";
     if (srcHeads[3]) srcHeads[3].textContent = en ? "Fetch Web / Bandcamp Link" : "Einzelnen Web- / Bandcamp-Link holen";

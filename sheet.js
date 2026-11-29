@@ -2065,7 +2065,10 @@
               ${citeNum ? `<span class="sh-lb-cite mono">[${citeNum}]</span>` : ""}
               <div class="sh-lb-bar">
                 <span class="sh-lb-src">${esc(c.author || c.cluster || "")}</span>
-                <button type="button" class="sh-lb-add" data-sh-cite-card="${esc(c.id)}" data-sh-cite-preset="image" title="${T("Als Bild-Ausschnitt mit Quelle einfügen", "Insert as image clip with source")}">+</button>
+                <span style="display:inline-flex;gap:3px;">
+                  <button type="button" class="sh-lb-add" data-sh-cite-card="${esc(c.id)}" data-sh-cite-preset="image" title="${T("Als Bild-Ausschnitt mit Quelle einfügen", "Insert as image clip with source")}">+</button>
+                  <button type="button" class="sh-lb-add" data-sh-open-card="${esc(c.id)}" title="${T("Im Feed öffnen", "Open in Feed")}">↗</button>
+                </span>
               </div>
             </div>`;
           })
