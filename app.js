@@ -336,7 +336,13 @@
   const DEFAULT_CHANNEL_SUGGESTIONS = ["Werkstatt", "Musik", "Alltag", "Studio", "Familie"];
 
   function allKnownChannels() {
-    const set = new Set(DEFAULT_CHANNEL_SUGGESTIONS);
+    const set = new Set();
+    if (window.FEED_SOCIAL?.getFriendGroups) {
+      for (const gName of Object.keys(window.FEED_SOCIAL.getFriendGroups() || {})) {
+        if (gName) set.add(gName);
+      }
+    }
+    for (const g of DEFAULT_CHANNEL_SUGGESTIONS) set.add(g);
     for (const c of DATA.cards || []) {
       const ch = String((c && c.channel) || "").trim();
       if (ch) set.add(ch);
@@ -1808,7 +1814,9 @@
   }
 
   function evaluateCardRecipeMatch(card, tw) {
-    const cardTagSet = new Set((card.tags || []).map((t) => String(t || "").toLowerCase().trim()).filter(Boolean));
+    const rawCardTags = (card.tags || []).map((t) => String(t || "").trim()).filter(Boolean);
+    const cardTagExactSet = new Set(rawCardTags);
+    const cardTagSet = new Set(rawCardTags.map((t) => t.toLowerCase()));
     const signalTermSet = new Set(((card.signals && card.signals.text && card.signals.text.terms) || []).map((t) => String(t || "").toLowerCase()));
     const learnedTags = (state.spatialTagsByCard && state.spatialTagsByCard[card.id]) || null;
     const hay = getCardSearchHaystack(card);
@@ -1820,21 +1828,26 @@
     for (const [rawTag, rawW] of Object.entries(tw || {})) {
       const w = Number(rawW || 0);
       if (Math.abs(w) <= 0.01) continue;
-      const tg = String(rawTag || "").toLowerCase().trim();
+      const cleanRaw = String(rawTag || "").trim();
+      const tg = cleanRaw.toLowerCase();
       if (!tg) continue;
+      const isCasePrecise = /[A-ZÄÖÜ]/.test(cleanRaw);
       let hitVia = null;
       let effW = 0;
-      if (cardTagSet.has(tg)) {
-        hitVia = "tag";
+      if (isCasePrecise && cardTagExactSet.has(cleanRaw)) {
+        hitVia = "exact-tag";
         effW = w;
+      } else if (cardTagSet.has(tg)) {
+        hitVia = "tag";
+        effW = isCasePrecise ? w * 0.35 : w;
       } else if (signalTermSet.has(tg)) {
         hitVia = "text";
-        effW = w * 0.9;
+        effW = w * (isCasePrecise ? 0.3 : 0.9);
       } else {
         const synRe = RECIPE_TAG_SYNONYMS[tg];
         if ((synRe && synRe.test(hay)) || (tg.length >= 3 && getRecipePhraseRegex(tg).test(hay))) {
           hitVia = "text";
-          effW = w * 0.85;
+          effW = w * (isCasePrecise ? 0.3 : 0.85);
         }
       }
       if (hitVia) {
@@ -5553,8 +5566,13 @@
               : ""
           }
           <div class="cb-bsp-row">
-            <span class="cb-lbl">Papier</span>
-            <div style="display:flex;gap:5px;align-items:center;">${toneBtns}</div>
+            <span class="cb-lbl">${T("Papier", "Tone")}</span>
+            <div style="display:flex;gap:5px;align-items:center;">${toneBtns}
+              <label class="ip-tone-picker-wrap" title="${T("Eigenen Karten-Farbton wählen", "Pick custom card tone")}">
+                <input type="color" data-back-card-custom-bg="${esc(t.baseId)}" value="${/^#[0-9a-f]{6}$/i.test(st.bg || "") ? esc(st.bg) : "#fbf9f5"}" aria-label="${T("Eigener Karten-Ton", "Custom card tone")}" />
+                <span>${T("Frei", "Pick")}</span>
+              </label>
+            </div>
           </div>
         </div>
         <div class="cb-foot">
@@ -9227,7 +9245,7 @@
           traceChips.push(`<span class="t-trace-chip is-world-deg">Offene Welt</span>`);
         }
         if (t.ramTotalPins >= 2 && t.ramMatchCount >= 2) {
-          traceChips.push(`<span class="t-trace-chip is-ram-hit">${t.ramMatchCount}/${t.ramTotalPins} Schnitt</span>`);
+          traceChips.push(`<span class="t-trace-chip is-ram-hit" title="${T(`Überschneidet sich thematisch mit ${t.ramMatchCount} von ${t.ramTotalPins} deiner gepinnten Karten`, `Matches ${t.ramMatchCount} of ${t.ramTotalPins} pinned cards`)}">${t.ramMatchCount}/${t.ramTotalPins} Pins</span>`);
         }
         if (t.isUserLocal && t.visibility === "public" && t.stripStyleForPublic) {
           traceChips.push(`<span class="t-trace-chip">Public · neutral</span>`);
@@ -9308,6 +9326,7 @@
             : mediaProg && Number(mediaProg.sec || 0) >= 2
               ? `<span class="t-vpill is-heard">${esc(ENG.fmtTime(mediaProg.sec))}</span>`
               : "";
+        const isAudioPlayingThis = !!(ENG.isAudioPlaying() && state.audioNow && state.audioNow.cardId === t.baseId);
         const vHeadHtml = `
           <div class="t-vhead">
             <span class="t-vsrc">
@@ -9320,8 +9339,12 @@
               ${hMeta.timePart ? `<span class="t-vtime">· ${esc(hMeta.timePart)}</span>` : ""}
             </span>
             <span class="t-vstate">
+              ${isAudioPlayingThis ? `<span class="t-vpill is-playing" title="${T("Spielt gerade", "Now playing")}">♪ ${T("Läuft", "Playing")}</span>` : ""}
               ${hasVideoBlk ? `<span class="t-vpill is-vid">▶ Video</span>` : ""}
-              ${mediaHeardBadge || (pinned ? `<span class="t-vpill is-pin">${T("Gepinnt", "Pinned")}</span>` : seen ? `<span class="t-vpill">${T("Gesehen", "Seen")}</span>` : t.visibility === "e2ee" ? `<span class="t-vpill is-e2ee">E2EE</span>` : "")}
+              ${pinned ? `<span class="t-vpill is-pin">${T("Gepinnt", "Pinned")}</span>` : ""}
+              ${saved ? `<span class="t-vpill is-saved" title="${T("Dauerhaft gemerkt", "Saved")}">${T("Gemerkt ✓", "Saved ✓")}</span>` : ""}
+              ${!isAudioPlayingThis && mediaHeardBadge ? mediaHeardBadge : !pinned && !saved && seen ? `<span class="t-vpill">${T("Gesehen", "Seen")}</span>` : ""}
+              ${t.visibility === "e2ee" || t.visibility === "friends" ? `<span class="t-vpill is-e2ee">${esc(t.channel ? `${T("Freunde", "Friends")} · ${t.channel}` : T("Freunde", "Friends"))}</span>` : ""}
             </span>
           </div>`;
         const cleanMidHtml = compLayout || isHeroImage ? "" : renderTileMidHtml(t, hMeta.label);
@@ -13592,7 +13615,8 @@
   $("#rd-add-tag-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const sp = activeSpace();
-    const raw = $("#rd-new-tag").value.trim().toLowerCase().replace(/^#/, "");
+    // v74: Preserve intentional human/subculture casing (e.g. #SOUNDS, #IDM, #soundz) while trimming whitespace!
+    const raw = $("#rd-new-tag").value.trim().replace(/^#/, "").replace(/\s+/g, "-").slice(0, 28);
     if (!raw) return;
     const gi = Number($("#rd-new-tag-group").value || 0);
     if (!sp.tagGroups[gi]) sp.tagGroups.push({ name: "Fokus", tags: {} });
@@ -14395,29 +14419,37 @@
         } else if (b.type === "audio") {
           const playKey = `modal::${c.id}::${bi}`;
           const playing = ENG.isAudioPlaying(playKey);
-          const dur = Math.max(1, Number(b.durationSec || 60));
-          const sSec = clamp(Number(b.startSec || 0), 0, dur - 1);
-          const eSec = clamp(Number(b.endSec || dur), sSec + 1, dur);
+          const isLive = !!b.isLiveStream || String(b.audioUrl || "").includes("live=1");
+          const rawDur = Number(b.durationSec || 0);
+          const hasKnownDur = !isLive && rawDur > 0;
+          const dur = hasKnownDur ? Math.max(1, rawDur) : 60;
+          const sSec = hasKnownDur ? clamp(Number(b.startSec || 0), 0, Math.max(0, dur - 1)) : 0;
+          const eSec = hasKnownDur ? clamp(Number(b.endSec || dur), sSec + 1, dur) : dur;
           const peaks = b.peaks || ENG.syntheticPeaks(c.id + b.label, 44);
+          const durMeta = isLive
+            ? T("LIVE · Radiostream", "LIVE · Radio stream")
+            : hasKnownDur
+              ? `${ENG.fmtTime(sSec)} – ${ENG.fmtTime(eSec)} (${T("Gesamt", "Total")} ${ENG.fmtTime(dur)})`
+              : T("Voller Stream · Länge lädt beim Abspielen", "Full stream · duration loads on play");
           blkInner = `
             <div class="cm-audio-box" data-audio-bi="${bi}">
               <div class="cm-audio-top">
                 <div>
                   <strong style="font-size:13px;">${esc(b.label || T("Audio-Spur", "Audio track"))}</strong>
-                  <div class="mono sm muted">${ENG.fmtTime(sSec)} – ${ENG.fmtTime(eSec)} (${T("Gesamt", "Total")} ${ENG.fmtTime(dur)})</div>
+                  <div class="mono sm muted">${durMeta}</div>
                 </div>
                 <div style="display:flex;gap:5px;">
-                  <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-modal-play="${bi}">${playing ? "Stop" : T("Play Ausschnitt", "Play clip")}</button>
-                  <button type="button" class="btn sm" data-clip-audio="${bi}" title="${T("Exakt diesen Zeit-Ausschnitt als Provenienz-Clip mitnehmen", "Take this exact audio slice as a provenance clip")}">${T("+ Audio-Clip", "+ Audio clip")}</button>
+                  <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-modal-play="${bi}">${playing ? "Stop" : isLive ? T("Live hören", "Listen live") : hasKnownDur ? T("Play Ausschnitt", "Play clip") : T("Abspielen", "Play")}</button>
+                  ${!isLive ? `<button type="button" class="btn sm" data-clip-audio="${bi}" title="${T("Exakt diesen Zeit-Ausschnitt als Provenienz-Clip mitnehmen", "Take this exact audio slice as a provenance clip")}">${T("+ Audio-Clip", "+ Audio clip")}</button>` : ""}
                 </div>
               </div>
               <div class="cm-audio-bars" id="cm-wf-${bi}">${ENG.renderWaveformBars(peaks, dur, sSec, eSec)}</div>
-              <div class="cm-slice-row">
+              ${hasKnownDur ? `<div class="cm-slice-row">
                 <span>Start ${ENG.fmtTime(sSec)}</span>
-                <input type="range" min="0" max="${dur - 1}" step="1" value="${sSec}" data-slice-start="${bi}" />
+                <input type="range" min="0" max="${Math.max(1, dur - 1)}" step="1" value="${sSec}" data-slice-start="${bi}" />
                 <span>${T("Ende", "End")} ${ENG.fmtTime(eSec)}</span>
                 <input type="range" min="1" max="${dur}" step="1" value="${eSec}" data-slice-end="${bi}" />
-              </div>
+              </div>` : ""}
             </div>`;
         } else if (b.type === "video") {
           const arVal = clamp(Number(b.aspectRatio || 1.7778), 0.52, 2.35);
@@ -14673,27 +14705,51 @@
         : c.copyrightRefOnly
         ? `<div class="muted sm" style="margin-top:6px;font-size:11px;">${T("Verweis-Modus aktiv: lokale Datei bleibt rein privat auf deinem Gerät, geteilt werden nur Metadaten & offizielle Links.", "Reference-only mode active: local file stays strictly on your device; only metadata & official links are shared.")}</div>`
         : "";
+    const readScopeHint =
+      c.visibility === "e2ee" || c.visibility === "friends"
+        ? T("Nur für deinen 1. Grad (Freunde) — optional auf eine Freundesgruppe begrenzen.", "1st degree (Friends) only — optionally narrow to a named friend group.")
+        : c.visibility === "anon"
+          ? T("Öffentlich sichtbar, aber mit einmaliger Wegwerf-ID ohne Verbindung zu deinem Namen.", "Publicly visible under a disposable burner ID with zero link to your name.")
+          : c.visibility === "public"
+            ? T("Offen sichtbar unter deinem Namen (im Feed & Portfolio).", "Publicly visible under your name (on desk & portfolio).")
+            : T("Bleibt 100 % lokal auf deinem Gerät — nichts wird geteilt.", "Stays 100% private on your device — nothing is shared.");
+    const readGroupOpts = allKnownChannels()
+      .map((g) => `<option value="${esc(g)}" ${String(c.channel || "") === g ? "selected" : ""}>${esc(g)}</option>`)
+      .join("");
     const visBarHtml = c.isUserLocal
       ? `<div class="rd-section">
           <div class="rd-row-between">
-            <span class="rd-lbl">${T("Sichtbarkeit (lokal gespeichert)", "Visibility (stored locally)")}</span>
+            <span class="rd-lbl">${T("Sichtbarkeit (Scope)", "Visibility (Scope)")}</span>
             <div class="seg-switch" id="cm-read-vis" role="group">
-              <button type="button" class="seg-btn ${c.visibility === "local" ? "active" : ""}" data-read-vis="local">${T("Lokal", "Local")}</button>
-              <button type="button" class="seg-btn ${c.visibility === "e2ee" ? "active" : ""}" data-read-vis="e2ee">E2EE</button>
-              <button type="button" class="seg-btn ${c.visibility === "public" ? "active" : ""}" data-read-vis="public" ${guard.allowed ? "" : "disabled"}>${T("Öffentlich erlaubt", "Public allowed")}</button>
+              <button type="button" class="seg-btn ${c.visibility === "local" || !c.visibility ? "active" : ""}" data-read-vis="local">${T("Privat", "Private")}</button>
+              <button type="button" class="seg-btn ${c.visibility === "e2ee" || c.visibility === "friends" ? "active" : ""}" data-read-vis="e2ee">${T("Freunde", "Friends")}</button>
+              <button type="button" class="seg-btn ${c.visibility === "anon" ? "active" : ""}" data-read-vis="anon" ${guard.allowed ? "" : "disabled"}>${T("Anonym", "Anon")}</button>
+              <button type="button" class="seg-btn ${c.visibility === "public" ? "active" : ""}" data-read-vis="public" ${guard.allowed ? "" : "disabled"}>${T("Offen", "Public")}</button>
             </div>
           </div>
+          <div class="cm-scope-hint muted sm">${esc(readScopeHint)}</div>
+          ${
+            c.visibility === "e2ee" || c.visibility === "friends"
+              ? `<div class="rd-row-between" style="margin-top:6px;">
+                   <span class="rd-lbl">${T("Freundesgruppe", "Friend group")}</span>
+                   <select class="sp-kind-select" data-read-channel="${esc(c.id)}" aria-label="${T("Freundesgruppe", "Friend group")}">
+                     <option value="">${T("Alle Freunde (1. Grad)", "All friends (1st deg)")}</option>
+                     ${readGroupOpts}
+                   </select>
+                 </div>`
+              : ""
+          }
           ${cpGuardHtml}
           ${c.cardStyle ? `
           <div class="rd-row-between" style="margin-top:6px;">
-            <span class="rd-lbl">Karten-Stil bei „Öffentlich“</span>
+            <span class="rd-lbl">${T("Karten-Stil bei „Offen“", "Card style when Public")}</span>
             <div class="seg-switch" role="group">
-              <button type="button" class="seg-btn ${!c.stripStyleForPublic ? "active" : ""}" data-read-strip-style="0">Mit Stil</button>
-              <button type="button" class="seg-btn ${c.stripStyleForPublic ? "active" : ""}" data-read-strip-style="1">Neutral (Stil privat)</button>
+              <button type="button" class="seg-btn ${!c.stripStyleForPublic ? "active" : ""}" data-read-strip-style="0">${T("Mit Stil", "Styled")}</button>
+              <button type="button" class="seg-btn ${c.stripStyleForPublic ? "active" : ""}" data-read-strip-style="1">${T("Neutral (Stil privat)", "Neutral (style private)")}</button>
             </div>
           </div>
-          ${c.visibility === "public" && c.stripStyleForPublic ? `<div class="muted sm" style="margin-top:4px;font-size:11px;">Öffentlich wird nur neutraler Inhalt gezeigt — dein Design${c.cardStyle.bgImageBlobCid ? " &amp; privates Hintergrundfoto" : ""} bleiben lokal/E2EE.</div>` : ""}` : ""}
-          ${!guard.allowed ? `<div class="vis-guard-note">Öffentlich gesperrt: enthält privaten Schnipsel (${esc(guard.blockedBy.join(", "))}).</div>` : ""}
+          ${c.visibility === "public" && c.stripStyleForPublic ? `<div class="muted sm" style="margin-top:4px;font-size:11px;">${T("Öffentlich wird nur neutraler Inhalt gezeigt — dein Design bleibt privat.", "Publicly shows neutral content only — your styling stays private.")}</div>` : ""}` : ""}
+          ${!guard.allowed ? `<div class="vis-guard-note">${T("Offen gesperrt: enthält privaten Schnipsel", "Public locked: contains private snippet")} (${esc(guard.blockedBy.join(", "))}).</div>` : ""}
         </div>`
       : "";
 
@@ -14914,22 +14970,25 @@
 
       <div class="rd-section">
         <div class="rd-row-between">
-          <span class="rd-lbl">Sichtbarkeit</span>
+          <span class="rd-lbl">${T("Sichtbarkeit (Scope)", "Visibility (Scope)")}</span>
           <div class="seg-switch" id="cm-ed-vis" role="group">
-            <button type="button" class="seg-btn ${d.visibility === "local" ? "active" : ""}" data-ed-vis="local">Lokal</button>
-            <button type="button" class="seg-btn ${d.visibility === "e2ee" ? "active" : ""}" data-ed-vis="e2ee">E2EE</button>
-            <button type="button" class="seg-btn ${d.visibility === "public" ? "active" : ""}" data-ed-vis="public" ${guard.allowed ? "" : "disabled"}>Öffentlich erlaubt</button>
+            <button type="button" class="seg-btn ${d.visibility === "local" || !d.visibility ? "active" : ""}" data-ed-vis="local">${T("Privat", "Private")}</button>
+            <button type="button" class="seg-btn ${d.visibility === "e2ee" ? "active" : ""}" data-ed-vis="e2ee">${T("Freunde", "Friends")}</button>
+            <button type="button" class="seg-btn ${d.visibility === "anon" ? "active" : ""}" data-ed-vis="anon" ${guard.allowed ? "" : "disabled"}>${T("Anonym", "Anon")}</button>
+            <button type="button" class="seg-btn ${d.visibility === "public" ? "active" : ""}" data-ed-vis="public" ${guard.allowed ? "" : "disabled"}>${T("Offen", "Public")}</button>
           </div>
         </div>
         <div class="muted sm">${
           d.visibility === "local"
-            ? "Nur auf deinem Gerät (IndexedDB) — perfekter lokaler Entwurf."
+            ? T("Bleibt 100 % privat auf deinem Gerät (IndexedDB).", "Stays 100% private on your device (IndexedDB).")
             : d.visibility === "e2ee"
-            ? "Nur für dein verschlüsseltes Wohnzimmer (AES-256-GCM)."
-            : "Explizit freigegeben: darf öffentlich im Feed / Aethelnet gefunden und zitiert werden."
+            ? T("Nur für deinen 1. Grad (Freunde / gewählte Freundesgruppe).", "1st degree only (Friends / selected friend group).")
+            : d.visibility === "anon"
+            ? T("Öffentlich sichtbar mit Wegwerf-ID ohne Verbindung zu deinem Namen.", "Publicly visible under a burner ID with zero link to your name.")
+            : T("Offen sichtbar unter deinem Namen im Feed & Portfolio.", "Publicly visible under your name on Feed & Portfolio.")
         }</div>
-        ${!guard.allowed ? `<div class="vis-guard-note">Öffentlich gesperrt: enthält privaten Schnipsel (${esc(guard.blockedBy.join(", "))}).</div>` : ""}
-        ${d.visibility === "public" && ENG.detectCopyrightPublishRisk?.(d)?.risky ? `<div class="cp-guard-banner" style="margin-top:6px;"><div class="cp-guard-txt"><strong>${T("Urheberrechts-Hinweis:", "Copyright notice:")}</strong> ${T("Dieser Entwurf enthält lokale Audio-/Videodateien. Lade urheberrechtlich geschützte Dateien nicht öffentlich hoch — verlinke stattdessen lieber Bandcamp/Discogs oder bleib auf Lokal/E2EE.", "This draft contains local audio/video files. Do not upload copyrighted files publicly — link Bandcamp/Discogs instead or keep it Local/E2EE.")}</div></div>` : ""}
+        ${!guard.allowed ? `<div class="vis-guard-note">${T("Offen gesperrt: enthält privaten Schnipsel", "Public locked: contains private snippet")} (${esc(guard.blockedBy.join(", "))}).</div>` : ""}
+        ${(d.visibility === "public" || d.visibility === "anon") && ENG.detectCopyrightPublishRisk?.(d)?.risky ? `<div class="cp-guard-banner" style="margin-top:6px;"><div class="cp-guard-txt"><strong>${T("Urheberrechts-Hinweis:", "Copyright notice:")}</strong> ${T("Dieser Entwurf enthält lokale Audio-/Videodateien. Lade urheberrechtlich geschützte Dateien nicht öffentlich hoch — verlinke stattdessen lieber Bandcamp/Discogs oder bleib auf Privat/Freunde.", "This draft contains local audio/video files. Do not upload copyrighted files publicly — link Bandcamp/Discogs instead or keep it Private/Friends.")}</div></div>` : ""}
       </div>
 
       <div class="rd-section">
@@ -15948,26 +16007,31 @@
     if (rVis && c.isUserLocal) {
       const nextVis = rVis.dataset.readVis;
       const guard = ENG.checkPublicAllowed(c.provenance, DATA.cards);
-      if (nextVis === "public" && !guard.allowed) {
-        toast("Öffentlich gesperrt: enthält privaten E2EE-Schnipsel");
+      if ((nextVis === "public" || nextVis === "anon") && !guard.allowed) {
+        toast(T("Offen gesperrt: enthält privaten Schnipsel", "Public locked: contains private snippet"));
         return true;
       }
       c.visibility = nextVis;
-      c.author = `Du · ${ENG.visibilityShort(nextVis)}`;
-      c.meta = `lokal · ${ENG.visibilityShort(nextVis)}`;
+      if (nextVis === "local") c.channel = "";
+      c.author = cardAuthorForVisibility(nextVis, c.channel || "");
+      c.meta = `${c.adapterId === "local_media" ? "Lokal" : "Notiz"} · ${ENG.visibilityShort(nextVis, c.channel || "")}`;
       const idx = DATA.cards.findIndex((x) => x.id === c.id);
       if (idx >= 0) {
         DATA.cards[idx].visibility = nextVis;
+        DATA.cards[idx].channel = c.channel;
         DATA.cards[idx].author = c.author;
         DATA.cards[idx].meta = c.meta;
         await ENG.saveLocalCard(DATA.cards[idx]);
       }
+      if (state.unfoldedCard && state.unfoldedCard.baseId === c.id) {
+        state.unfoldedCard.card = { ...state.unfoldedCard.card, visibility: nextVis, channel: c.channel, author: c.author, meta: c.meta };
+      }
       if (hostKind === "modal") renderCardModal();
       renderGrid();
-      if (nextVis === "public" && ENG.detectCopyrightPublishRisk?.(c)?.risky) {
+      if ((nextVis === "public" || nextVis === "anon") && ENG.detectCopyrightPublishRisk?.(c)?.risky) {
         toast(T("Hinweis: Lokale Medien erkannt — lieber nur als Verweis mit offiziellem Link teilen", "Notice: Local media detected — share as reference with an official link instead"));
       } else {
-        toast(`Sichtbarkeit geändert: ${ENG.visibilityLabel(nextVis)}`);
+        toast(`${T("Sichtbarkeit", "Visibility")}: ${ENG.visibilityLabel(nextVis, c.channel || "")}`);
       }
       return true;
     }
@@ -16647,6 +16711,11 @@
   function renderAudioNowBar() {
     const bar = $("#audio-now-bar");
     if (!bar) return;
+    const activeAudioCardId = ENG.isAudioPlaying() && state.audioNow ? state.audioNow.cardId : null;
+    document.querySelectorAll("#grid-tiles .tile").forEach((el) => {
+      const isAct = !!activeAudioCardId && el.dataset.baseId === activeAudioCardId;
+      el.classList.toggle("is-audio-active", isAct);
+    });
     if (!ENG.isAudioPlaying()) {
       bar.classList.add("hidden");
       return;
@@ -17807,26 +17876,56 @@
         .join("");
 
     const atomUrl = id ? S.atomFeedUrl(id.pubId) : "";
+    const friendGroups = S.getFriendGroups ? S.getFriendGroups() : {};
+    const groupNames = Object.keys(friendGroups);
+    const groupsBarHtml = `
+      <div class="soc-groups-wrap">
+        <div class="soc-groups-row">
+          ${groupNames
+            .map((gn) => {
+              const cnt = (friendGroups[gn] || []).length;
+              return `<span class="soc-grp-pill mono">${esc(gn)} <span class="muted">${cnt}</span><button type="button" class="soc-grp-del" data-soc-del-group="${esc(gn)}" title="${T("Gruppe entfernen", "Remove group")}">×</button></span>`;
+            })
+            .join("")}
+        </div>
+        <div class="soc-inline-form">
+          <input type="text" id="inp-soc-new-group" class="soc-inp" placeholder="${T("Neue Freundesgruppe (z. B. Studio, Familie)…", "New friend group (e.g. Studio, Family)…")}" maxlength="28" />
+          <button type="button" class="btn sm" id="btn-soc-add-group">+ ${T("Gruppe", "Group")}</button>
+        </div>
+      </div>`;
     const peerHtml = peerList.length
       ? peerList
           .map(
-            (p) =>
-              `<div class="soc-peer-row ${p.mutual ? "is-mutual" : ""}">
-                 <span class="soc-peer-lbl">
-                   <strong>${esc(p.name)}</strong>
-                   ${p.mutual ? `<span class="soc-badge is-fol mono">${T("↔ Freunde", "↔ Mutual")}</span>` : ""}
-                   <span class="mono sm muted">${esc(S.formatShortId(p.pubId))}</span>
-                 </span>
-                 <div class="soc-peer-ctrls">
-                   <button type="button" class="soc-micro-btn" data-soc-open-space="${esc(p.pubId)}" title="${T("Nutzer-Tisch & Portfolio öffnen", "Open user desk & portfolio")}">${T("Tisch ↗", "Desk ↗")}</button>
-                   <div class="soc-seg" role="group">
-                     <button type="button" class="soc-seg-btn ${p.weight === 0 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="0" title="${T("Privat still folgen (nicht im öffentlichen Graphen)", "Silent local follow only")}">${T("Still", "Silent")}</button>
-                     <button type="button" class="soc-seg-btn ${p.weight === 1 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="1" title="${T("Öffentlich bürgen (1× Bekannt/Kurator)", "Public vouch (1× known/curator)")}">1×</button>
-                     <button type="button" class="soc-seg-btn ${p.weight === 2 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="2" title="${T("Eng bürgen (2× Freund / innerer Zirkel)", "Close vouch (2× inner circle)")}">${T("2× Eng", "2× Close")}</button>
+            (p) => {
+              const pGroups = new Set(S.getGroupsForPeer ? S.getGroupsForPeer(p.pubId) : []);
+              const grpChips = groupNames.length
+                ? `<div class="soc-peer-groups">${groupNames
+                    .map(
+                      (gn) =>
+                        `<button type="button" class="soc-grp-chip ${pGroups.has(gn) ? "is-on" : ""}" data-soc-peer-group="${esc(p.pubId)}" data-soc-group-name="${esc(gn)}" title="${T(`Zu Freundesgruppe „${gn}“ zuordnen`, `Assign to friend group "${gn}"`)}">${esc(gn)}</button>`
+                    )
+                    .join("")}</div>`
+                : "";
+              return `<div class="soc-peer-row is-col ${p.mutual ? "is-mutual" : ""}">
+                 <div class="soc-peer-top">
+                   <span class="soc-peer-lbl">
+                     <strong>${esc(p.name)}</strong>
+                     ${p.mutual ? `<span class="soc-badge is-fol mono">${T("↔ Freunde", "↔ Mutual")}</span>` : ""}
+                     <span class="mono sm muted">${esc(S.formatShortId(p.pubId))}</span>
+                   </span>
+                   <div class="soc-peer-ctrls">
+                     <button type="button" class="soc-micro-btn" data-soc-open-space="${esc(p.pubId)}" title="${T("Nutzer-Tisch & Portfolio öffnen", "Open user desk & portfolio")}">${T("Tisch ↗", "Desk ↗")}</button>
+                     <div class="soc-seg" role="group">
+                       <button type="button" class="soc-seg-btn ${p.weight === 0 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="0" title="${T("Privat still folgen (nicht im öffentlichen Graphen)", "Silent local follow only")}">${T("Still", "Silent")}</button>
+                       <button type="button" class="soc-seg-btn ${p.weight === 1 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="1" title="${T("Öffentlich bürgen (1× Bekannt/Kurator)", "Public vouch (1× known/curator)")}">1×</button>
+                       <button type="button" class="soc-seg-btn ${p.weight === 2 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="2" title="${T("Eng bürgen (2× Freund / innerer Zirkel)", "Close vouch (2× inner circle)")}">${T("2× Eng", "2× Close")}</button>
+                     </div>
+                     <button type="button" class="soc-micro-btn is-del" data-soc-unfollow="${esc(p.pubId)}" title="${T("Entfernen & Bürgschaft widerrufen", "Remove & revoke vouch")}">×</button>
                    </div>
-                   <button type="button" class="soc-micro-btn is-del" data-soc-unfollow="${esc(p.pubId)}" title="${T("Entfernen & Bürgschaft widerrufen", "Remove & revoke vouch")}">×</button>
                  </div>
-               </div>`
+                 ${grpChips}
+               </div>`;
+            }
           )
           .join("")
       : `<div class="muted sm">${T("Noch niemand im Kreis — Folge-Link einfügen oder im Reader auf „Still“ / „Bürgen“ klicken.", "No contacts yet — paste a follow link or click Silent / Vouch in Reader.")}</div>`;
@@ -17875,46 +17974,52 @@
       subtitle: T("Verdeckte Karte", "Locked card"),
     });
 
+    const relayBase = S.getRelayBase ? S.getRelayBase() : "";
+    const relayHost = (() => {
+      try { return relayBase ? new URL(relayBase).host : ""; } catch { return relayBase; }
+    })();
+    const customCbHex = /^#[0-9a-f]{6}$/i.test(cb.bg || "") ? cb.bg : "#ece6d8";
     body.innerHTML = `
       ${reqHtml}
 
-      <div class="soc-sub-blk">
+      <div class="soc-sub-blk soc-net-card">
         <div class="soc-row-between">
-          <span class="mono sm">${T("EMPFANGS-GRAD (WAS DU SIEHST)", "RECEIVER DEGREE (WHAT YOU SEE)")}</span>
-          <button type="button" class="btn ghost sm ${prefs.enabled ? "is-on" : ""}" id="btn-soc-toggle-enabled">${prefs.enabled ? T("Relay aktiv", "Relay active") : T("Nur lokal", "Local-only")}</button>
+          <span class="mono sm">${T("NETZ & DEIN SCHLÜSSEL", "NETWORK & YOUR KEY")}</span>
+          <button type="button" class="btn ghost sm ${prefs.enabled ? "is-on" : ""}" id="btn-soc-toggle-enabled">${prefs.enabled ? T(`Verbunden · ${relayHost || "Relay"}`, `Connected · ${relayHost || "Relay"}`) : T("Nur lokal", "Local-only")}</button>
         </div>
-        <div class="soc-seg is-full" role="group">${filterBtns}</div>
-        <div class="muted sm">${esc(filterHint)}</div>
-      </div>
-
-      <div class="soc-sub-blk">
-        <div class="mono sm">${T("STANDARD-SCHUTZ BEIM POSTEN (WER WAS SIEHT)", "DEFAULT POST PRIVACY (WHO SEES WHAT)")}</div>
-        <div class="soc-vis-grid">
-          <span class="mono sm muted">${T("Inhalt", "Content")}</span>
-          <div class="soc-seg" role="group">${visSegHtml("data-soc-def-cvis", prefs.defaultContentVis)}</div>
-          <span class="mono sm muted">${T("Fotos", "Photos")}</span>
-          <div class="soc-seg" role="group">${visSegHtml("data-soc-def-mvis", prefs.defaultMediaVis)}</div>
-          <span class="mono sm muted">${T("Name", "Name")}</span>
-          <div class="soc-seg" role="group">${visSegHtml("data-soc-def-nvis", prefs.defaultNameVis)}</div>
-        </div>
-        <div class="muted sm">${T("Serverseitig erzwungen: z. B. 3. Grad liest Text, Fotos & Name erst ab 2. Grad oder ↔ Freunde.", "Enforced by relay: e.g. 3rd deg reads text, photos & name only for ≤ 2nd deg or ↔ Mutual.")}</div>
-      </div>
-
-      <div class="soc-sub-blk">
-        <div class="soc-row-between">
-          <span class="mono sm">${T("DEINE SIGNIERTE IDENTITÄT", "YOUR SIGNED IDENTITY")}</span>
-          <span class="mono sm muted">${id ? esc(S.formatShortId(id.pubId)) : T("wird beim 1. Post erzeugt", "created on 1st post")}</span>
-        </div>
+        <div class="muted sm">${T("Kein Server-Konto wie bei Mastodon: dein Schlüssel liegt lokal auf diesem Gerät. Relays sind austauschbare Briefkästen — Freunde & Karten bleiben beim Wechsel erhalten.", "No Mastodon-style server lock-in: your key lives on this device. Relays are swappable mailboxes — your friends and cards stay with you.")}</div>
         <div class="soc-inline-form">
           <input type="text" id="inp-soc-name" class="soc-inp" value="${esc(id?.name || "")}" placeholder="${T("Anzeigename (z. B. Niklas)…", "Display name…")}" maxlength="48" />
           <button type="button" class="btn sm" id="btn-soc-save-name">${T("Speichern", "Save")}</button>
         </div>
-        <div class="soc-btn-row">
+        <div class="soc-btn-row" style="align-items:center;">
           <button type="button" class="btn primary sm" id="btn-soc-open-my-space" title="${T("Deinen eigenen Nutzer-Tisch / dein Portfolio öffnen & per Grid-Lock anordnen", "Open your own User-Space / Portfolio & arrange with Grid-Lock")}">${T("Mein Portfolio ↗", "My Portfolio ↗")}</button>
           <button type="button" class="btn ghost sm" id="btn-soc-copy-portfolio" title="${T("Teile deinen #u=-Link als öffentlichen Tisch & Portfolio", "Copy your #u= portfolio link")}">${T("Portfolio-Link", "Portfolio link")}</button>
           <button type="button" class="btn ghost sm" id="btn-soc-copy-follow">${T("Folge-Link", "Follow link")}</button>
           ${atomUrl ? `<a class="btn ghost sm" href="${esc(atomUrl)}" target="_blank" rel="noopener noreferrer">Atom ↗</a>` : ""}
+          <span class="mono sm muted" style="margin-left:auto;">${id ? esc(S.formatShortId(id.pubId)) : T("Schlüssel beim 1. Post", "Key on 1st post")}</span>
         </div>
+      </div>
+
+      <div class="soc-sub-blk">
+        <div class="soc-row-between">
+          <span class="mono sm">${T("FREUNDE & GRUPPEN", "FRIENDS & GROUPS")} (${peerList.length})</span>
+          <span class="mono sm muted">${wotSum.mutualCount}↔ · ${wotSum.deg1}·1° / ${wotSum.deg2}·2° / ${wotSum.deg3}·3°</span>
+        </div>
+        ${groupsBarHtml}
+        <div class="soc-inline-form">
+          <input type="text" id="inp-soc-follow" class="soc-inp mono" placeholder="${T("Folge-Link (#follow=…) oder ID…", "Follow link (#follow=…) or ID…")}" />
+          <button type="button" class="btn sm" id="btn-soc-add-follow">${T("Hinzufügen", "Add")}</button>
+        </div>
+        <div class="soc-peer-list">${peerHtml}</div>
+      </div>
+
+      <div class="soc-sub-blk">
+        <div class="soc-row-between">
+          <span class="mono sm">${T("EMPFANGS-GRAD (MAX. 3 GRADE)", "RECEIVER DEGREE (MAX 3 DEGREES)")}</span>
+        </div>
+        <div class="soc-seg is-full" role="group">${filterBtns}</div>
+        <div class="muted sm">${esc(filterHint)}</div>
       </div>
 
       <div class="soc-sub-blk soc-cb-studio">
@@ -17926,7 +18031,12 @@
           <div id="soc-cb-preview" class="soc-cb-preview" aria-label="${T("Kartenrücken-Vorschau", "Card-back preview")}">${cbPreviewHtml}</div>
           <div class="soc-cb-controls">
             <div class="soc-seg is-full" role="group" aria-label="${T("Rücken-Muster", "Card-back pattern")}">${patBtnsHtml}</div>
-            <div class="soc-cb-swatches" role="group" aria-label="${T("Farbton", "Tone")}">${toneBtnsHtml}</div>
+            <div class="soc-cb-swatches" role="group" aria-label="${T("Farbton", "Tone")}">${toneBtnsHtml}
+              <label class="ip-tone-picker-wrap" title="${T("Eigenen Farbton für deinen Kartenrücken wählen", "Pick custom color for your card-back")}">
+                <input type="color" id="inp-soc-cb-custom-tone" value="${esc(customCbHex)}" aria-label="${T("Eigener Rücken-Ton", "Custom card-back tone")}" />
+                <span>${T("Frei", "Pick")}</span>
+              </label>
+            </div>
             <div class="soc-inline-form">
               <input type="text" id="inp-soc-cb-mono" class="soc-inp mono" value="${esc(cb.monogram || "")}" placeholder="${T("Monogramm (z. B. NH)", "Monogram (e.g. NH)")}" maxlength="6" />
             </div>
@@ -17946,27 +18056,27 @@
         </div>
       </div>
 
-      <div class="soc-sub-blk">
-        <div class="soc-row-between">
-          <span class="mono sm">${T("MEINE LEUTE & NETZWERK", "PEOPLE & NETWORK")} (${peerList.length})</span>
-          <span class="mono sm muted">${wotSum.mutualCount}↔ · ${wotSum.deg1}·1° / ${wotSum.deg2}·2° / ${wotSum.deg3}·3°</span>
-        </div>
-        <div class="soc-inline-form">
-          <input type="text" id="inp-soc-follow" class="soc-inp mono" placeholder="${T("Folge-Link (#follow=…) oder ID…", "Follow link (#follow=…) or ID…")}" />
-          <button type="button" class="btn sm" id="btn-soc-add-follow">${T("Hinzufügen", "Add")}</button>
-        </div>
-        <div class="soc-peer-list">${peerHtml}</div>
-      </div>
-
       ${muteHtml}
 
-      <div class="soc-sub-blk">
-        <div class="mono sm muted">${T("RELAY-SERVER (OFFEN / SELBST HOSTBAR)", "RELAY SERVER (OPEN / SELF-HOSTABLE)")}</div>
-        <div class="soc-inline-form">
-          <input type="url" id="inp-soc-relay" class="soc-inp mono" value="${esc(prefs.relayUrl || "")}" placeholder="${T("Standard (dieser Server)", "Default (this server)")}" />
-          <button type="button" class="btn ghost sm" id="btn-soc-save-relay">OK</button>
+      <details class="soc-sub-blk soc-adv-details" id="soc-privacy-details">
+        <summary class="mono sm muted" style="cursor:pointer;">${T("Standard-Schutz beim Posten & Relay-Adresse", "Default post privacy & relay address")}</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+          <div class="soc-vis-grid">
+            <span class="mono sm muted">${T("Inhalt", "Content")}</span>
+            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-cvis", prefs.defaultContentVis)}</div>
+            <span class="mono sm muted">${T("Fotos", "Photos")}</span>
+            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-mvis", prefs.defaultMediaVis)}</div>
+            <span class="mono sm muted">${T("Name", "Name")}</span>
+            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-nvis", prefs.defaultNameVis)}</div>
+          </div>
+          <div class="muted sm">${T("Serverseitig erzwungen: z. B. 3. Grad liest Text, Fotos & Name erst ab 2. Grad oder ↔ Freunde.", "Enforced by relay: e.g. 3rd deg reads text, photos & name only for ≤ 2nd deg or ↔ Mutual.")}</div>
+          <div class="mono sm muted" style="margin-top:4px;">${T("RELAY-ADRESSE (AUSTAUSCHBARER BRIEFKASTEN)", "RELAY ADDRESS (SWAPPABLE MAILBOX)")}</div>
+          <div class="soc-inline-form">
+            <input type="url" id="inp-soc-relay" class="soc-inp mono" value="${esc(prefs.relayUrl || "")}" placeholder="${T("Standard (dieser Server)", "Default (this server)")}" />
+            <button type="button" class="btn ghost sm" id="btn-soc-save-relay">OK</button>
+          </div>
         </div>
-      </div>`;
+      </details>`;
   }
 
   async function syncSocialFeedCards() {
@@ -19410,6 +19520,17 @@
     { bg: "#3d221c", ink: "#f7ece8", label: "Ton" },
   ];
 
+  function autoContrastInk(hex) {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+    if (!m) return "";
+    const n = parseInt(m[1], 16);
+    const r = (n >> 16) & 255;
+    const g = (n >> 8) & 255;
+    const b = n & 255;
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return lum < 0.52 ? "#f2f1ec" : "#181715";
+  }
+
   function feNextPaneId(layout) {
     let n = (layout && layout.panes ? layout.panes.length : 0) + 1;
     const used = new Set((layout && layout.panes ? layout.panes : []).map((p) => p.id));
@@ -20079,6 +20200,8 @@
           <button type="button" class="ip-mb-btn is-done" data-ip-done="${esc(t.baseId)}" title="Fertig (Esc)">✓</button>
         </div>`;
 
+      const popTileScreenX = (t.wx || 0) - state.cam.x + window.innerWidth / 2;
+      const popSideCls = popTileScreenX > window.innerWidth * 0.56 ? " is-pop-left" : "";
       if (state.inPlaceStyleOpen) {
         const tints = FE_PANE_TINTS.map((tt) => {
           const isOn = String(activeLeaf.bg || "").toLowerCase() === tt.bg.toLowerCase();
@@ -20092,7 +20215,7 @@
         const dl = $("#ip-channel-list");
         if (dl) dl.innerHTML = allKnownChannels().map((ch) => `<option value="${esc(ch)}"></option>`).join("");
         stylePopHtml = `
-          <div class="ip-style-pop">
+          <div class="ip-style-pop${popSideCls}">
             <div class="ip-sp-section-lbl mono">${T("ZELLE", "PANE")}</div>
             <div class="ip-sp-row">
               ${
@@ -20120,7 +20243,12 @@
             </div>
             <div class="ip-sp-row">
               <span class="ip-sp-lbl">${T("Ton", "Tone")}</span>
-              <div class="ip-mb-group" style="gap:4px;">${tints}</div>
+              <div class="ip-mb-group" style="gap:4px;">${tints}
+                <label class="ip-tone-picker-wrap" title="${T("Eigenen Farbton frei wählen (Kontrastschrift automatisch)", "Pick any custom tone (auto contrast text)")}">
+                  <input type="color" data-ip-custom-tint="${esc(t.baseId)}" value="${/^#[0-9a-f]{6}$/i.test(activeLeaf.bg || "") ? esc(activeLeaf.bg) : "#f3ead8"}" aria-label="${T("Eigener Ton", "Custom tone")}" />
+                  <span>${T("Frei", "Pick")}</span>
+                </label>
+              </div>
               <button type="button" class="ip-mb-btn ${activeLeaf.kind === "caption" ? "is-on" : ""}" style="margin-left:auto;" data-ip-kind="caption" data-ip-card="${esc(t.baseId)}" title="${T("Als leise Bild-/Text-Unterschrift setzen", "Set as quiet caption")}">Cap</button>
             </div>
             <div class="ip-sp-section-lbl mono is-card-sec">${T("KARTE · AUCH AUF RÜCKSEITE ↻", "CARD · ALSO ON BACK ↻")}</div>
@@ -21466,7 +21594,7 @@
       return true;
     }
 
-    if (e.target.closest("[data-ip-channel], [data-ip-link-url]")) return true;
+    if (e.target.closest("[data-ip-channel], [data-ip-link-url], [data-ip-custom-tint], [data-back-card-custom-bg], .ip-tone-picker-wrap")) return true;
 
     const visBtn = e.target.closest("[data-ip-vis]");
     if (visBtn) {
@@ -21626,8 +21754,39 @@
     return false;
   }
 
-  // Live typing + channel/role input + file drag-and-drop directly onto any BSP pane on the 2D table!
+  // Live typing + channel/role input + custom tone pickers + file drag-and-drop directly onto any BSP pane on the 2D table!
   $("#grid-tiles")?.addEventListener("input", (e) => {
+    const customTintInp = e.target.closest("[data-ip-custom-tint]");
+    if (customTintInp) {
+      const card = DATA.cards.find((c) => c.id === customTintInp.dataset.ipCustomTint);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, state.editingPaneId);
+      const hex = String(customTintInp.value || "").trim();
+      if (leaf && /^#[0-9a-f]{6}$/i.test(hex)) {
+        leaf.bg = hex;
+        leaf.ink = autoContrastInk(hex);
+        syncBspCardSummary(card, true);
+        const paneEl = customTintInp.closest(".tile")?.querySelector(`.ip-pane[data-ip-pane="${CSS.escape(leaf.id)}"]`);
+        if (paneEl) {
+          paneEl.style.background = leaf.bg;
+          paneEl.style.color = leaf.ink;
+        }
+      }
+      return;
+    }
+    const backBgInp = e.target.closest("[data-back-card-custom-bg]");
+    if (backBgInp) {
+      const card = DATA.cards.find((c) => c.id === backBgInp.dataset.backCardCustomBg);
+      const hex = String(backBgInp.value || "").trim();
+      if (card && /^#[0-9a-f]{6}$/i.test(hex)) {
+        card.cardStyle = {
+          ...normalizeCardStyle(card.cardStyle),
+          bg: hex,
+          ink: autoContrastInk(hex),
+        };
+        syncBspCardSummary(card, true);
+      }
+      return;
+    }
     const chInp = e.target.closest("[data-ip-channel]");
     if (chInp) {
       const card = DATA.cards.find((c) => c.id === chInp.dataset.ipChannel);
@@ -23451,6 +23610,36 @@
       if (state.appMode === "feed") renderGrid();
       return;
     }
+    if (e.target.closest("#btn-soc-add-group")) {
+      const inp = $("#inp-soc-new-group");
+      const name = String(inp?.value || "").trim().slice(0, 28);
+      if (!name) return;
+      if (S.createFriendGroup?.(name)) {
+        renderSocialSourcesSection();
+        toast(T(`Freundesgruppe „${name}“ angelegt`, `Friend group "${name}" created`));
+      } else {
+        toast(T(`Gruppe „${name}“ existiert bereits`, `Group "${name}" already exists`));
+      }
+      return;
+    }
+    const delGrpBtn = e.target.closest("[data-soc-del-group]");
+    if (delGrpBtn) {
+      const name = delGrpBtn.dataset.socDelGroup;
+      if (S.deleteFriendGroup?.(name)) {
+        renderSocialSourcesSection();
+        toast(T(`Freundesgruppe „${name}“ entfernt`, `Friend group "${name}" removed`));
+      }
+      return;
+    }
+    const peerGrpBtn = e.target.closest("[data-soc-peer-group]");
+    if (peerGrpBtn) {
+      const pid = peerGrpBtn.dataset.socPeerGroup;
+      const gn = peerGrpBtn.dataset.socGroupName;
+      const added = S.togglePeerInGroup?.(pid, gn);
+      renderSocialSourcesSection();
+      toast(added ? T(`Zu „${gn}“ hinzugefügt`, `Added to "${gn}"`) : T(`Aus „${gn}“ entfernt`, `Removed from "${gn}"`));
+      return;
+    }
     const cbToneBtn = e.target.closest("[data-soc-cb-tone]");
     if (cbToneBtn) {
       const tn = (S.CARD_BACK_TONES || []).find((x) => x.id === cbToneBtn.dataset.socCbTone);
@@ -23499,9 +23688,40 @@
           subtitle: T("Verdeckte Karte", "Locked card"),
         });
       }
+    } else if (e.target.id === "inp-soc-cb-custom-tone") {
+      const hex = String(e.target.value || "").trim();
+      if (/^#[0-9a-f]{6}$/i.test(hex)) {
+        const prof = S.saveLocalProfile({ cardBack: { bg: hex, ink: autoContrastInk(hex) } });
+        const prev = $("#soc-cb-preview");
+        if (prev) {
+          prev.innerHTML = S.renderCardBackHtml(prof.cardBack, {
+            badgeText: T("≤ 2. Grad", "≤ 2nd deg"),
+            subtitle: T("Verdeckte Karte", "Locked card"),
+          });
+        }
+        if (state.appMode === "feed") renderGrid();
+      }
     } else if (e.target.id === "inp-soc-bio") {
       S.saveLocalProfile({ bio: e.target.value });
     }
+  });
+
+  document.addEventListener("change", async (e) => {
+    const chSel = e.target.closest("[data-read-channel]");
+    if (!chSel) return;
+    const cid = chSel.dataset.readChannel;
+    const card = DATA.cards.find((x) => x.id === cid);
+    if (!card) return;
+    card.channel = String(chSel.value || "").trim().slice(0, 32);
+    card.author = cardAuthorForVisibility(card.visibility || "e2ee", card.channel);
+    card.meta = `${card.adapterId === "local_media" ? "Lokal" : "Notiz"} · ${ENG.visibilityShort(card.visibility || "e2ee", card.channel)}`;
+    await ENG.saveLocalCard(card).catch(() => {});
+    if (state.unfoldedCard && state.unfoldedCard.baseId === card.id) {
+      state.unfoldedCard.card = { ...state.unfoldedCard.card, channel: card.channel, author: card.author, meta: card.meta };
+    }
+    if (state.modal && state.modal.mode === "read" && state.modal.card?.id === card.id) renderCardModal();
+    renderGrid();
+    toast(card.channel ? T(`Freundesgruppe: ${card.channel}`, `Friend group: ${card.channel}`) : T("Alle Freunde (1. Grad)", "All friends (1st deg)"));
   });
 
   $("#kreis-drawer-body")?.addEventListener("change", (e) => {

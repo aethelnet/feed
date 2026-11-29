@@ -1150,6 +1150,74 @@ class TestFeedServer(unittest.TestCase):
                     "createdAt": int(time.time()),
                 })
 
+    def test_v74_tag_quality_control_and_exact_audio_durations(self):
+        import struct
+        from feed_server import (
+            _canonicalize_auto_tag,
+            _parse_duration_str,
+            _read_local_audio_duration,
+            extract_content_tags,
+            parse_rss_or_atom,
+        )
+
+        # 1. Automated tag quality control: canonicalizes variants & never splits #hip + #hop
+        self.assertEqual(_canonicalize_auto_tag("hiphop"), "hip-hop")
+        self.assertEqual(_canonicalize_auto_tag("Hip Hop"), "hip-hop")
+        self.assertEqual(_canonicalize_auto_tag("lofi"), "lo-fi")
+        self.assertEqual(_canonicalize_auto_tag("dnb"), "drum-and-bass")
+        self.assertEqual(_canonicalize_auto_tag("hip"), "")
+        self.assertEqual(_canonicalize_auto_tag("hop"), "")
+        tags, _ = extract_content_tags("Underground Hip Hop Tape", "Lo-Fi beats & HipHop vinyl session", "example.org", existing_tags=["hiphop", "hip", "hop", "lo fi"])
+        self.assertIn("hip-hop", tags)
+        self.assertIn("lo-fi", tags)
+        self.assertNotIn("hip", tags)
+        self.assertNotIn("hop", tags)
+        self.assertEqual(tags.count("hip-hop"), 1)
+
+        # 2. Honest duration parser for RSS podcasts & local FLAC / WAV files (zero fake 3:00/4:00!)
+        self.assertEqual(_parse_duration_str("1:04:22"), 3862)
+        self.assertEqual(_parse_duration_str("04:15"), 255)
+        self.assertEqual(_parse_duration_str("185"), 185)
+        self.assertEqual(_parse_duration_str(""), 0)
+
+        rss_pod = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Radio</title>
+          <item>
+            <title>Deep Tape Episode</title>
+            <link>https://example.org/ep1</link>
+            <itunes:duration>42:18</itunes:duration>
+            <enclosure url="https://example.org/ep1.mp3" type="audio/mpeg" length="5000000" />
+          </item>
+          <item>
+            <title>No Duration Episode</title>
+            <link>https://example.org/ep2</link>
+            <enclosure url="https://example.org/ep2.mp3" type="audio/mpeg" length="1000000" />
+          </item>
+        </channel></rss>"""
+        parsed = parse_rss_or_atom(rss_pod, "https://example.org/rss.xml")
+        self.assertEqual(parsed["cards"][0]["blocks"][0]["durationSec"], 2538)
+        self.assertEqual(parsed["cards"][1]["blocks"][0]["durationSec"], 0)
+
+        # 3. Exact pure-Python WAV & FLAC STREAMINFO duration parsing
+        with tempfile.TemporaryDirectory() as td:
+            # 10-second 44100 Hz 16-bit stereo WAV header (byte_rate = 176400, data = 1764000)
+            wav_p = Path(td) / "test.wav"
+            fmt_chunk = struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 2, 44100, 176400, 4, 16)
+            data_chunk = struct.pack("<4sI", b"data", 1764000) + b"\x00" * 32
+            wav_bytes = b"RIFF" + struct.pack("<I", 4 + len(fmt_chunk) + len(data_chunk)) + b"WAVE" + fmt_chunk + data_chunk
+            wav_p.write_bytes(wav_bytes)
+            self.assertEqual(_read_local_audio_duration(wav_p, len(wav_bytes)), 10)
+
+            # 123-second 44100 Hz FLAC STREAMINFO header (total_samples = 123 * 44100 = 5424300)
+            flac_p = Path(td) / "test.flac"
+            sr = 44100
+            total_samples = 123 * sr
+            val64 = (sr << 44) | (1 << 41) | (15 << 36) | total_samples
+            si = b"\x00" * 10 + val64.to_bytes(8, "big") + b"\x00" * 16
+            flac_bytes = b"fLaC" + bytes([0x80]) + (34).to_bytes(3, "big") + si
+            flac_p.write_bytes(flac_bytes)
+            self.assertEqual(_read_local_audio_duration(flac_p, len(flac_bytes)), 123)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -73,6 +73,21 @@
   }
 
   /* ==================== 1. PREFS & PERSISTENCE ==================== */
+  const DEFAULT_FRIEND_GROUPS = ["Studio", "Musik", "Familie"];
+
+  function normalizeFriendGroups(raw) {
+    if (!raw || typeof raw !== "object") {
+      return Object.fromEntries(DEFAULT_FRIEND_GROUPS.map((g) => [g, []]));
+    }
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      const name = String(k || "").trim().slice(0, 28);
+      if (!name) continue;
+      out[name] = Array.isArray(v) ? Array.from(new Set(v.map((x) => String(x || "").trim()).filter(Boolean))) : [];
+    }
+    return out;
+  }
+
   function defaultPrefs() {
     return {
       enabled: true,
@@ -83,6 +98,7 @@
       defaultMediaVis: "all",
       following: {}, // Silent local follows: { [pubId]: { pubId, name, pubKey, addedAt } }
       vouches: {}, // Public signed vouches: { [pubId]: { pubId, name, weight: 1|2, updatedAt } }
+      groups: normalizeFriendGroups(null), // Named friend groups / circles: { [groupName]: pubId[] }
       muted: {},
       dismissedRequests: {}, // { [pubId]: dismissedAt }
     };
@@ -102,6 +118,7 @@
         defaultMediaVis: normalizeVis(parsed?.defaultMediaVis),
         following: parsed?.following && typeof parsed.following === "object" ? parsed.following : {},
         vouches: parsed?.vouches && typeof parsed.vouches === "object" ? parsed.vouches : {},
+        groups: normalizeFriendGroups(parsed?.groups),
         muted: parsed?.muted && typeof parsed.muted === "object" ? parsed.muted : {},
         dismissedRequests: parsed?.dismissedRequests && typeof parsed.dismissedRequests === "object" ? parsed.dismissedRequests : {},
       };
@@ -1250,6 +1267,57 @@
     };
   }
 
+  function getFriendGroups() {
+    prefs.groups = normalizeFriendGroups(prefs.groups);
+    return Object.fromEntries(Object.entries(prefs.groups).map(([k, v]) => [k, [...v]]));
+  }
+
+  function createFriendGroup(rawName) {
+    const name = String(rawName || "").trim().slice(0, 28);
+    if (!name) return false;
+    prefs.groups = normalizeFriendGroups(prefs.groups);
+    if (!prefs.groups[name]) {
+      prefs.groups[name] = [];
+      savePrefs();
+      return true;
+    }
+    return false;
+  }
+
+  function deleteFriendGroup(rawName) {
+    const name = String(rawName || "").trim();
+    if (!name || !prefs.groups || !(name in prefs.groups)) return false;
+    delete prefs.groups[name];
+    savePrefs();
+    return true;
+  }
+
+  function togglePeerInGroup(pubId, rawName) {
+    const pid = String(pubId || "").trim();
+    const name = String(rawName || "").trim().slice(0, 28);
+    if (!pid || !name) return false;
+    prefs.groups = normalizeFriendGroups(prefs.groups);
+    const list = prefs.groups[name] || (prefs.groups[name] = []);
+    const idx = list.indexOf(pid);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+      savePrefs();
+      return false;
+    }
+    list.push(pid);
+    savePrefs();
+    return true;
+  }
+
+  function getGroupsForPeer(pubId) {
+    const pid = String(pubId || "").trim();
+    if (!pid) return [];
+    const groups = normalizeFriendGroups(prefs.groups);
+    return Object.entries(groups)
+      .filter(([, members]) => members.includes(pid))
+      .map(([name]) => name);
+  }
+
   function importBackupState(data) {
     if (!data || typeof data !== "object") return;
     if (data.identity && data.identity.pubKey && data.identity.pubId && data.identity.jwkPrivate) {
@@ -1268,6 +1336,7 @@
         defaultMediaVis: normalizeVis(data.prefs.defaultMediaVis),
         following: data.prefs.following && typeof data.prefs.following === "object" ? data.prefs.following : {},
         vouches: data.prefs.vouches && typeof data.prefs.vouches === "object" ? data.prefs.vouches : {},
+        groups: normalizeFriendGroups(data.prefs.groups),
         muted: data.prefs.muted && typeof data.prefs.muted === "object" ? data.prefs.muted : {},
         dismissedRequests: data.prefs.dismissedRequests && typeof data.prefs.dismissedRequests === "object" ? data.prefs.dismissedRequests : {},
       };
@@ -1305,10 +1374,16 @@
     fetchUserSpace,
     buildUserSpaceLink,
     renderCardBackHtml,
+    getFriendGroups,
+    createFriendGroup,
+    deleteFriendGroup,
+    togglePeerInGroup,
+    getGroupsForPeer,
     getPrefs: () => ({
       ...prefs,
       following: { ...prefs.following },
       vouches: { ...prefs.vouches },
+      groups: getFriendGroups(),
       muted: { ...prefs.muted },
       dismissedRequests: { ...prefs.dismissedRequests },
     }),

@@ -1595,11 +1595,14 @@
 
     const blk = block || {};
     const startSec = Math.max(0, Number(blk.startSec || 0));
-    const dur = Math.max(1, Number(blk.durationSec || 60));
-    const endSec = Math.min(dur, Math.max(startSec + 1, Number(blk.endSec || dur)));
+    const rawDur = Number(blk.durationSec || 0);
+    const hasKnownDur = rawDur > 0;
+    const dur = hasKnownDur ? rawDur : 60;
+    const rawEnd = Number(blk.endSec || 0);
+    const endSec = hasKnownDur ? Math.min(dur, Math.max(startSec + 1, rawEnd > 0 ? rawEnd : dur)) : Number.POSITIVE_INFINITY;
     const resumeSecRaw = Number(blk.resumeSec);
     const initialSec =
-      Number.isFinite(resumeSecRaw) && resumeSecRaw > startSec + 1 && resumeSecRaw < endSec - 1.5
+      Number.isFinite(resumeSecRaw) && resumeSecRaw > startSec + 1 && (!Number.isFinite(endSec) || resumeSecRaw < endSec - 1.5)
         ? resumeSecRaw
         : startSec;
 
@@ -1656,7 +1659,12 @@
         if (isStale()) return;
         if (!isLive && Number.isFinite(el.duration) && el.duration > 1) {
           dynDur = el.duration;
-          if (!blk.endSec || Math.abs(blk.endSec - dur) < 1) dynEnd = el.duration;
+          const rounded = Math.round(el.duration);
+          if (!blk.durationSec || blk.durationSec <= 0) blk.durationSec = rounded;
+          if (!blk.endSec || blk.endSec <= 0 || !Number.isFinite(dynEnd) || Math.abs(blk.endSec - dur) < 1) {
+            dynEnd = el.duration;
+            if (!blk.endSec || blk.endSec <= 0) blk.endSec = rounded;
+          }
         }
         if (!isLive && initialSec > 0 && initialSec < dynEnd - 0.5) {
           try { el.currentTime = initialSec; } catch {}

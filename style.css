@@ -7024,14 +7024,67 @@ body.table-contact-sheet .tile.is-in-place-edit {
   border-color: var(--text);
 }
 
-/* Crisp Instrument Dials inside the collapsible ⋯ Popover (anchored cleanly below micro-bar so NEVER clipped by topbar!) */
+/* v74: Non-obstructing ⋯ Style Popover docked cleanly BESIDE the active tile (auto-flips left near right screen edge!) */
 .ip-style-pop {
-  top: 6px;
+  top: 0;
   bottom: auto;
-  z-index: 22;
+  left: calc(100% + 12px);
+  right: auto;
+  transform: none;
+  z-index: 24;
   gap: 7px;
   padding: 9px 11px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08) !important;
+}
+.ip-style-pop.is-pop-left {
+  left: auto;
+  right: calc(100% + 12px);
+}
+.t-vpill.is-saved {
+  color: var(--text);
+  font-weight: 500;
+}
+.t-vpill.is-playing {
+  color: var(--text);
+  font-weight: 700;
+  border-bottom: 1px solid var(--text);
+}
+.tile.is-audio-active {
+  border-color: var(--text) !important;
+  box-shadow: inset 0 0 0 1px var(--text);
+}
+@media (max-width: 720px) {
+  .ip-style-pop {
+    top: calc(100% + 10px);
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
+    white-space: normal;
+  }
+}
+.ip-tone-picker-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 1px solid var(--border-strong);
+  padding: 1px 4px;
+  height: 20px;
+  cursor: pointer;
+  background: var(--surface);
+  font-size: 10px;
+  color: var(--muted);
+}
+.ip-tone-picker-wrap:hover {
+  border-color: var(--text);
+  color: var(--text);
+}
+.ip-tone-picker-wrap input[type="color"] {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
 }
 .ip-sp-lbl {
   font-family: var(--mono);
@@ -13970,4 +14023,88 @@ body.dark .cp-guard-banner {
 }
 .cp-guard-txt strong {
   font-weight: 600;
+}
+
+/* ==================== v74: KREIS NETWORK CARD, FRIEND GROUPS & UNIFIED SCOPE ==================== */
+.soc-net-card {
+  border-left: 2px solid var(--text);
+  padding-left: 10px;
+}
+.soc-groups-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.soc-groups-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.soc-grp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  padding: 2px 6px;
+  font-size: 11px;
+  color: var(--text);
+}
+.soc-grp-del {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1;
+}
+.soc-grp-del:hover {
+  color: var(--text);
+}
+.soc-peer-row.is-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+.soc-peer-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.soc-peer-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.soc-grp-chip {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font: 500 10.5px/1.2 var(--mono);
+  padding: 2px 6px;
+  cursor: pointer;
+  border-radius: 0;
+}
+.soc-grp-chip:hover {
+  border-color: var(--text);
+  color: var(--text);
+}
+.soc-grp-chip.is-on {
+  border-color: var(--text);
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+.soc-adv-details {
+  padding-top: 4px;
+}
+.cm-scope-hint {
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.4;
 }

@@ -341,7 +341,58 @@ EDITORIAL_TAG_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("cyberpunk-90s", re.compile(r"\b(?:serial\s+experiments\s+lain|ghost\s+in\s+the\s+shell|texhnolyze|ergo\s+proxy|akira|angel['’]s\s+egg|mamoru\s+oshii|yoshitoshi\s+abe|cyberpunk)\b", re.I)),
     ("anime", re.compile(r"\b(?:anime|ova|sakuga|studio\s+ghibli|madhouse|production\s+i\.g|gainax|cel\s+animation)\b", re.I)),
     ("manga", re.compile(r"\b(?:manga|seinen|tankobon|kodansha|shonen|mangaka)\b", re.I)),
+    ("hip-hop", re.compile(r"\b(?:hip[\s_-]?hop|boom[\s_-]?bap|rap\s+album|beatsmith)\b", re.I)),
+    ("lo-fi", re.compile(r"\b(?:lo[\s_-]?fi)\b", re.I)),
+    ("post-punk", re.compile(r"\b(?:post[\s_-]?punk)\b", re.I)),
+    ("dub-techno", re.compile(r"\b(?:dub[\s_-]?techno)\b", re.I)),
+    ("trip-hop", re.compile(r"\b(?:trip[\s_-]?hop)\b", re.I)),
+    ("drum-and-bass", re.compile(r"\b(?:drum\s*(?:and|&|n)\s*bass|dnb|jungle)\b", re.I)),
+    ("sci-fi", re.compile(r"\b(?:sci[\s_-]?fi|science\s+fiction)\b", re.I)),
 ]
+
+# v74: Automated Tag Quality Control (canonicalizes noisy variants from external feeds/APIs without ever breaking human subculture casing)
+TAG_CANONICAL_ALIASES: dict[str, str] = {
+    "hiphop": "hip-hop",
+    "hip-hop": "hip-hop",
+    "hip_hop": "hip-hop",
+    "lofi": "lo-fi",
+    "lo-fi": "lo-fi",
+    "lo_fi": "lo-fi",
+    "postpunk": "post-punk",
+    "post-punk": "post-punk",
+    "dubtechno": "dub-techno",
+    "dub-techno": "dub-techno",
+    "triphop": "trip-hop",
+    "trip-hop": "trip-hop",
+    "synthpop": "synth-pop",
+    "synth-pop": "synth-pop",
+    "dnb": "drum-and-bass",
+    "drum-n-bass": "drum-and-bass",
+    "drum-and-bass": "drum-and-bass",
+    "scifi": "sci-fi",
+    "sci-fi": "sci-fi",
+    "k-pop": "kpop",
+    "shoegazing": "shoegaze",
+    "ambient-music": "ambient",
+    "electronic-music": "electronic",
+    "experimental-music": "experimental",
+    "hip-hop-rap": "hip-hop",
+    "hiphop-rap": "hip-hop",
+}
+
+TAG_NOISE_FRAGMENTS = {"hip", "hop", "lo", "fi", "sci", "sub", "pre", "non", "pro", "music", "track", "song", "album", "video"}
+
+
+def _canonicalize_auto_tag(raw: str) -> str:
+    """Clean & canonicalize machine-extracted tags (prevents #hip + #hop splits and #hiphop/#hip-hop duplicates)."""
+    s = re.sub(r"[^a-z0-9äöüß-]+", "-", clean_ws(raw or "").lower()).strip("-")
+    s = re.sub(r"-{2,}", "-", s)
+    if not s:
+        return ""
+    s = TAG_CANONICAL_ALIASES.get(s, s)
+    if len(s) < 2 or len(s) > 24 or s in TAG_NOISE_FRAGMENTS or s.isdigit():
+        return ""
+    return s
 
 
 def extract_content_tags(
@@ -361,14 +412,14 @@ def extract_content_tags(
     generic_skip = {"rss", "atom", "web", "feed", "news", "general", "uncategorized", "home", "blog", "post"}
 
     def add_tag(raw: str) -> None:
-        slug = re.sub(r"[^a-z0-9äöüß-]+", "-", (raw or "").lower().strip()).strip("-")
-        if 2 <= len(slug) <= 22 and slug not in tags:
+        slug = _canonicalize_auto_tag(raw)
+        if slug and slug not in tags:
             tags.append(slug)
 
     # 1. Explicit feed/meta categories first (skip empty/generic boilerplate)
     for raw in existing_tags or []:
-        slug = re.sub(r"[^a-z0-9äöüß-]+", "-", (raw or "").lower().strip()).strip("-")
-        if 2 <= len(slug) <= 22 and slug not in generic_skip and slug not in tags:
+        slug = _canonicalize_auto_tag(raw)
+        if slug and slug not in generic_skip and slug not in tags:
             tags.append(slug)
 
     # 2. Honest media format signals
@@ -792,9 +843,25 @@ def extract_bandcamp_metadata(html_text: str, url: str) -> dict:
     return out
 
 
+def _parse_duration_str(raw: str) -> int:
+    """Parse podcast/media durations ('1:04:22', '04:15', '255') into honest whole seconds (0 if unknown)."""
+    s = clean_ws(raw or "")
+    if not s:
+        return 0
+    if re.fullmatch(r"\d+(?:\.\d+)?", s):
+        return max(0, int(round(float(s))))
+    parts = s.split(":")
+    if 2 <= len(parts) <= 3 and all(re.fullmatch(r"\d+(?:\.\d+)?", p.strip()) for p in parts):
+        nums = [float(p.strip()) for p in parts]
+        if len(nums) == 2:
+            return max(0, int(round(nums[0] * 60 + nums[1])))
+        return max(0, int(round(nums[0] * 3600 + nums[1] * 60 + nums[2])))
+    return 0
+
+
 def extract_nina_metadata(html_text: str, url: str) -> dict:
     """Extract Nina Protocol release title, artist, tags, cover, and audio stream from __NEXT_DATA__ or JSON-LD."""
-    out: dict = {"artist": "", "title": "", "tags": [], "audioUrl": "", "durationSec": 240, "cover": ""}
+    out: dict = {"artist": "", "title": "", "tags": [], "audioUrl": "", "durationSec": 0, "cover": ""}
     seen_tags: set[str] = set()
 
     def add_tag(raw_t: str):
@@ -1039,7 +1106,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             })
         has_audio = True
     elif nina_meta.get("audioUrl"):
-        dur = int(nina_meta.get("durationSec") or 240)
+        dur = int(nina_meta.get("durationSec") or 0)
         blocks.insert(0, {
             "type": "audio",
             "label": title[:54],
@@ -1052,7 +1119,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
         })
         has_audio = True
     elif parser.audio_urls:
-        blocks.insert(0, {"type": "audio", "label": title[:48], "audioUrl": parser.audio_urls[0], "durationSec": 240, "startSec": 0, "endSec": 240})
+        blocks.insert(0, {"type": "audio", "label": title[:48], "audioUrl": parser.audio_urls[0], "durationSec": 0, "startSec": 0, "endSec": 0})
         has_audio = True
 
     lead_text = next((b["text"] for b in blocks if b["type"] == "text" and not b["text"].startswith("**")), desc)
@@ -1255,7 +1322,8 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
             if video_url:
                 blocks.insert(0, {"type": "video", "provider": "native", "videoUrl": video_url, "posterUrl": cover_proxied or "", "label": title[:54]})
             if audio_url:
-                blocks.insert(0, {"type": "audio", "label": title[:48], "audioUrl": audio_url, "durationSec": 240, "startSec": 0, "endSec": 45})
+                it_dur = _parse_duration_str(_child_text(it, "duration"))
+                blocks.insert(0, {"type": "audio", "label": title[:48], "audioUrl": audio_url, "durationSec": it_dur, "startSec": 0, "endSec": it_dur})
             cid = make_cid(link + title)
             card_id = f"rss-{cid.split(':')[1]}"
             initials = "".join(w[0] for w in re.split(r"[\s.-]+", feed_title) if w)[:2].upper() or "RS"
@@ -1457,8 +1525,7 @@ ADAPTER_CATALOG: list[dict] = [
 
 
 def _slug_tag(raw: str) -> str:
-    s = re.sub(r"[^a-z0-9äöüß_-]+", "", (raw or "").strip().lower().replace(" ", "-"))
-    return s[:24]
+    return _canonicalize_auto_tag(raw)
 
 
 def _adapter_link(url: str, label: str) -> list[dict]:
@@ -1491,6 +1558,83 @@ LOCAL_MEDIA_MIMES = {
     ".ogv": "video/ogg",
     ".mov": "video/quicktime",
 }
+
+
+def _read_local_audio_duration(path: Path, file_size: int) -> int:
+    """Zero-dependency pure-Python exact duration reader for FLAC, WAV, and MP3 (returns 0 if unknown — never invents fake length)."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(65536)
+    except Exception:
+        return 0
+    if len(head) < 16:
+        return 0
+    # 1. FLAC STREAMINFO (block type 0, 34 bytes: sample rate 20 bits + channels 3 + bps 5 + total samples 36 bits)
+    if head[:4] == b"fLaC" and len(head) >= 42:
+        btype = head[4] & 0x7F
+        blen = int.from_bytes(head[5:8], "big")
+        if btype == 0 and blen >= 34 and len(head) >= 8 + 34:
+            si = head[8:42]
+            val64 = int.from_bytes(si[10:18], "big")
+            sample_rate = (val64 >> 44) & 0xFFFFF
+            total_samples = val64 & 0xFFFFFFFFF
+            if sample_rate > 0 and total_samples > 0:
+                return max(1, int(round(total_samples / sample_rate)))
+        return 0
+    # 2. WAV RIFF/WAVE header (fmt byte_rate + data chunk size)
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        pos = 12
+        byte_rate = 0
+        data_sz = 0
+        while pos + 8 <= len(head):
+            cid = head[pos:pos + 4]
+            csz = struct.unpack_from("<I", head, pos + 4)[0]
+            pos += 8
+            if cid == b"fmt " and pos + 16 <= len(head):
+                byte_rate = struct.unpack_from("<I", head, pos + 8)[0]
+            elif cid == b"data":
+                data_sz = csz
+                break
+            pos += csz + (csz & 1)
+        if byte_rate > 0 and data_sz > 0:
+            return max(1, int(round(data_sz / byte_rate)))
+        return 0
+    # 3. MP3 (skip ID3v2 header, locate MPEG1/2 Layer III sync frame -> Xing VBR frames or CBR bitrate)
+    pos = 0
+    if head[:3] == b"ID3" and len(head) >= 10:
+        sz = head[6:10]
+        pos = 10 + (((sz[0] & 0x7F) << 21) | ((sz[1] & 0x7F) << 14) | ((sz[2] & 0x7F) << 7) | (sz[3] & 0x7F))
+    mpeg1_l3_br = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
+    mpeg2_l3_br = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]
+    mpeg1_sr = [44100, 48000, 32000, 0]
+    mpeg2_sr = [22050, 24000, 16000, 0]
+    scan_end = min(len(head) - 4, pos + 8192)
+    while pos < scan_end:
+        if head[pos] == 0xFF and (head[pos + 1] & 0xE0) == 0xE0:
+            ver_id = (head[pos + 1] >> 3) & 0x03
+            layer = (head[pos + 1] >> 1) & 0x03
+            br_idx = (head[pos + 2] >> 4) & 0x0F
+            sr_idx = (head[pos + 2] >> 2) & 0x03
+            if ver_id in (2, 3) and layer == 1 and 1 <= br_idx <= 14 and sr_idx <= 2:
+                sr = mpeg1_sr[sr_idx] if ver_id == 3 else mpeg2_sr[sr_idx]
+                br_kbps = mpeg1_l3_br[br_idx] if ver_id == 3 else mpeg2_l3_br[br_idx]
+                spf = 1152 if ver_id == 3 else 576
+                # Check Xing / Info VBR header inside first frame
+                frame_slice = head[pos:pos + 200]
+                for tag in (b"Xing", b"Info"):
+                    ti = frame_slice.find(tag)
+                    if ti >= 0 and ti + 12 <= len(frame_slice):
+                        flags = struct.unpack_from(">I", frame_slice, ti + 4)[0]
+                        if flags & 0x01:
+                            frames = struct.unpack_from(">I", frame_slice, ti + 8)[0]
+                            if frames > 0 and sr > 0:
+                                return max(1, int(round((frames * spf) / sr)))
+                audio_bytes = max(0, file_size - pos)
+                if br_kbps > 0 and audio_bytes > 512:
+                    return max(1, int(round((audio_bytes * 8) / (br_kbps * 1000))))
+                break
+        pos += 1
+    return 0
 
 
 def _read_local_audio_tags(path: Path) -> dict[str, str]:
@@ -1692,6 +1836,7 @@ class LocalMediaLibrary:
                     token = hashlib.sha256(str(fpath).encode("utf-8")).hexdigest()[:16]
                     kind = "video" if ext in LOCAL_VIDEO_EXTS else "audio"
                     meta = _read_local_audio_tags(fpath) if kind == "audio" else {}
+                    dur_sec = _read_local_audio_duration(fpath, int(st.st_size)) if kind == "audio" else 0
                     fb_artist, fb_title, fb_album = _parse_local_media_filename(fpath)
                     artist = meta.get("artist") or fb_artist or "Lokal"
                     title = meta.get("title") or fb_title or fpath.stem
@@ -1711,6 +1856,7 @@ class LocalMediaLibrary:
                         "kind": kind,
                         "size": int(st.st_size),
                         "mtime": int(st.st_mtime),
+                        "durationSec": dur_sec,
                         "artist": artist,
                         "title": title,
                         "album": album,
@@ -1805,6 +1951,7 @@ class LocalMediaLibrary:
                     "label": f"{artist} — {title}"[:72],
                 })
             else:
+                dur_loc = int(it.get("durationSec") or 0)
                 blocks.append({
                     "type": "audio",
                     "adapterId": "local_media",
@@ -1812,9 +1959,9 @@ class LocalMediaLibrary:
                     "isLocalMediaFile": True,
                     "label": f"{artist} — {title}"[:72],
                     "audioUrl": stream_url,
-                    "durationSec": 240,
+                    "durationSec": dur_loc,
                     "startSec": 0,
-                    "endSec": 240,
+                    "endSec": dur_loc,
                 })
             body = f"{artist}{f' · {album}' if album and album.lower() != title.lower() else ''} ({ext_lbl} · {size_mb} MB · nur lokal)"
             blocks.append({"type": "text", "text": body})
@@ -2252,9 +2399,9 @@ def _adapter_archive_audio(query: str, limit: int, keys: dict, *, allow_local_te
                 "type": "audio",
                 "label": title[:54],
                 "archiveIdentifier": ident,
-                "durationSec": 180,
+                "durationSec": 0,
                 "startSec": 0,
-                "endSec": 180,
+                "endSec": 0,
             },
             {"type": "image", "imageUrl": cover, "caption": f"archive.org · {ident}"},
         ]
@@ -2598,9 +2745,9 @@ def _adapter_bandcamp(query: str, limit: int, keys: dict, *, allow_local_test: b
                 "audioUrl": None,
                 "adapterId": "bandcamp",
                 "sourceUrl": item_url,
-                "durationSec": 180,
+                "durationSec": 0,
                 "startSec": 0,
-                "endSec": 180,
+                "endSec": 0,
             }
         ]
         if cover:
