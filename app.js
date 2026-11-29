@@ -13733,7 +13733,7 @@
       "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor]"
     );
     if (moved || (!isDirectActionBtn && Date.now() < (state.suppressClickUntil || 0))) return;
-    if (state.unfoldedCard && !e.target.closest(".tile")) {
+    if (state.unfoldedCard && e.target.isConnected && !e.target.closest(".tile")) {
       closeUnfoldedCard(true);
     }
   });
@@ -13743,6 +13743,7 @@
     if (e.target.closest("a[href]")) return;
     // Always let clicks inside an unfolded Reader card execute immediately (never swallowed by prior board pan!)
     if (e.target.closest(".tile.is-unfolded") && state.unfoldedCard) {
+      e.stopPropagation();
       await handleReaderClick(e, state.unfoldedCard.card, "board");
       return;
     }
@@ -15651,6 +15652,21 @@
             const poster = b.posterUrl || c.coverImage || (b.provider === "youtube" && b.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(b.videoId)}/hqdefault.jpg` : "");
             const isAudOnly = !!(state.videoAudioOnlyById && state.videoAudioOnlyById[c.id]);
             const isCwHere = !!(state.cowatch && state.cowatch.room && state.cowatch.room.cardId === c.id);
+            const trackPillsHtml = Array.isArray(b.tracks) && b.tracks.length > 1
+              ? `<div class="cm-yt-tracks" role="list" aria-label="${T("Tracks", "Tracks")}">${b.tracks
+                  .slice(0, 12)
+                  .map((tr, ti) => {
+                    const tvId = String(tr.videoId || "").trim();
+                    const tvEmb = tr.embedUrl || (tvId ? `https://www.youtube-nocookie.com/embed/${tvId}?rel=0` : "");
+                    const td = Number(tr.durationSec || 0);
+                    const tdLbl = td > 0 ? ` · ${ENG.fmtTime(td)}` : "";
+                    const isAct = tvId && tvId === b.videoId;
+                    return tvId
+                      ? `<button type="button" class="cm-yt-track-btn ${isAct ? "is-active" : ""}" data-load-yt-track="${esc(tvId)}" data-yt-embed-url="${esc(tvEmb)}" data-yt-label="${esc(tr.label || "")}" data-yt-dur="${td > 0 ? esc(ENG.fmtTime(td)) : ""}" title="${esc(tr.label || `Track ${ti + 1}`)}"><span class="mono">${ti + 1}.</span> ${esc(shortLabel(tr.label || `Track ${ti + 1}`, 34))}${tdLbl ? `<span class="mono muted">${esc(tdLbl)}</span>` : ""}</button>`
+                      : "";
+                  })
+                  .join("")}</div>`
+              : "";
             blkInner = `
               <div class="cm-video-box ${isVert ? "is-vertical" : ""} ${isAudOnly ? "is-audio-only" : ""}" data-yt-box="${esc(b.videoId || b.provider || "vid")}" data-video-box-card="${esc(c.id)}" data-video-box-bi="${bi}" style="--vid-ar:${arVal.toFixed(4)};">
                 <div class="cm-video-yt-stage">
@@ -15664,6 +15680,7 @@
                     <button type="button" class="vid-btn ${isCwHere ? "is-on" : ""}" data-vid-act="cowatch" title="${T("Gemeinsam schauen (Live Co-Watch Link teilen)", "Watch together (share Live Co-Watch link)")}">Co-Watch</button>
                   </div>
                 </div>
+                ${trackPillsHtml}
                 ${b.label ? `<div class="cm-img-cap mono sm">${esc(b.label)}</div>` : ""}
               </div>`;
           }
@@ -15965,8 +15982,18 @@
       window.FEED_SOCIAL && socTarget
         ? `<section class="cm-social-sec" id="cm-social-sec" data-soc-target="${esc(socTarget)}"></section>`
         : "";
+    const hasAudioNow = getPlayableAudioBlocksForCard(c).length > 0;
+    const hasPlayableVideoNow = (c.blocks || []).some((b) => b && b.type === "video" && (b.videoUrl || b.embedUrl || b.videoId));
+    const canMatchAudio = !hasAudioNow && !hasPlayableVideoNow && (c.canLookupAudio || c.adapterId === "discogs" || c.adapterId === "musicbrainz");
+    const audioLookupBarHtml = canMatchAudio
+      ? `<div class="cm-audio-lookup-bar">
+          <span class="mono sm muted">${T("Release-Eintrag ohne eingebetteten Stream", "Release entry without embedded stream")}</span>
+          <button type="button" class="btn sm" id="btn-cm-match-audio" data-match-audio-card="${esc(c.id)}" title="${T("Abspielbaren Track für dieses Release holen (Lokal / Discogs-Tracks / Audius / YouTube / Archive)", "Find playable track for this release (Local / Discogs Tracks / Audius / YouTube / Archive)")}">♪ ${T("Audio finden", "Find Audio")}</button>
+        </div>`
+      : "";
     const bodyContent = `
       ${hasCompHeading ? "" : `<h2 class="cm-title">${esc(c.title)}</h2>`}
+      ${audioLookupBarHtml}
       ${hasSheetBody ? `<div class="cm-sheet-body">${c.sheetBodyHtml}</div>` : `${compStageHtml}${hasCompLayout ? "" : `<div class="cm-blocks">${blocksHtml}</div>`}`}
       ${outLinksHtml}
       ${provHtml}
@@ -15984,8 +16011,6 @@
       const readerExtUrl = getCardPrimaryExternalUrl(c);
       const isSavedNow = isCardSaved(c);
       const isPinnedNow = isTilePinned(c, sp);
-      const hasAudioNow = getPlayableAudioBlocksForCard(c).length > 0;
-      const canMatchAudio = !hasAudioNow && (c.canLookupAudio || c.adapterId === "discogs" || c.adapterId === "musicbrainz");
       const canGoBackReader = Array.isArray(state.readerHistory) && state.readerHistory.length > 0;
 
       return `
@@ -15998,7 +16023,6 @@
           </div>
         </div>
         <div class="cm-head-acts">
-          ${canMatchAudio ? `<button type="button" class="btn sm" id="btn-cm-match-audio" data-match-audio-card="${esc(c.id)}" title="${T("Vollen Audio-Stream (Lokal / Audius / Bandcamp / Archive Audio) für dieses Release direkt auf die Karte holen", "Find full-length playable audio (Local / Audius / Bandcamp / Archive Audio) for this release")}">♪ ${T("Audio finden", "Find Audio")}</button>` : ""}
           ${readerExtUrl ? `<a class="btn ghost sm cm-ext-origin-btn" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Originalartikel direkt im offenen Web öffnen", "Open original article on the open web")}">Original ↗</a>` : ""}
           ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="${T("Direkt als Zelle in deine Fokus-Karte einbauen", "Absorb directly into your focus card")}">${T("↑ Auf Karte", "↑ Absorb")}</button>` : ""}
           <button type="button" class="btn ghost sm ${isSavedNow ? "is-on" : ""}" id="btn-cm-save-gal" title="${T("Dauerhaft merken", "Save permanently")}">${isSavedNow ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
@@ -16893,16 +16917,30 @@
       goBackInReader();
       return true;
     }
-    const ytBtn = e.target.closest("[data-load-yt-embed]");
+    const ytBtn = e.target.closest("[data-load-yt-embed], [data-load-yt-track]");
     if (ytBtn) {
       const box = ytBtn.closest(".cm-video-box");
-      const rawEmbed = ytBtn.dataset.ytEmbedUrl || `https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytBtn.dataset.loadYtEmbed || "")}?rel=0`;
+      const vidId = ytBtn.dataset.loadYtTrack || ytBtn.dataset.loadYtEmbed || "";
+      const rawEmbed = ytBtn.dataset.ytEmbedUrl || `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vidId)}?rel=0`;
       if (box && isSafeVideoEmbedUrl(rawEmbed)) {
         pauseAllNativeVideos();
         if (ENG.isAudioPlaying()) ENG.stopAudio(true, false);
         const sep = rawEmbed.includes("?") ? "&" : "?";
         const srcUrl = /autoplay=/i.test(rawEmbed) ? rawEmbed : rawEmbed + sep + "autoplay=1";
-        box.innerHTML = `<div class="cm-video-iframe-wrap"><iframe src="${esc(srcUrl)}" title="Video" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe></div>`;
+        const iframeHtml = `<div class="cm-video-iframe-wrap"><iframe src="${esc(srcUrl)}" title="Video" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe></div>`;
+        const stage = box.querySelector(".cm-video-yt-stage, .cm-video-iframe-wrap");
+        if (stage) {
+          stage.outerHTML = iframeHtml;
+        } else {
+          box.insertAdjacentHTML("afterbegin", iframeHtml);
+        }
+        if (ytBtn.hasAttribute("data-load-yt-track")) {
+          box.querySelectorAll(".cm-yt-track-btn").forEach((bEl) => bEl.classList.toggle("is-active", bEl === ytBtn));
+          const cap = box.querySelector(".cm-img-cap");
+          if (cap && ytBtn.dataset.ytLabel) cap.textContent = ytBtn.dataset.ytLabel;
+          const durMeta = box.querySelector(".vid-ctrl-bar > span");
+          if (durMeta && ytBtn.dataset.ytDur) durMeta.textContent = `youtube-nocookie · ${ytBtn.dataset.ytDur}`;
+        }
       }
       return true;
     }
@@ -17919,34 +17957,71 @@
   }
 
   async function matchAudioForCard(cardId, btnEl = null) {
-    const card = DATA.cards.find((x) => x.id === cardId);
+    const card =
+      DATA.cards.find((x) => x.id === cardId || x.baseId === cardId) ||
+      (state.unfoldedCard && (state.unfoldedCard.baseId === cardId || state.unfoldedCard.card?.id === cardId) ? state.unfoldedCard.card : null) ||
+      (state.modal && state.modal.card?.id === cardId ? state.modal.card : null);
     if (!card) return false;
     const rawAuth = cleanCardSourceName(card.author || "");
     const rawTitle = String(card.title || "").trim();
     const skipAuth = !rawAuth || /^(discogs|musicbrainz|web|rss|archive)$/i.test(rawAuth) || rawTitle.toLowerCase().includes(rawAuth.toLowerCase());
     const q = (skipAuth ? rawTitle : `${rawAuth} - ${rawTitle}`).replace(/\s+/g, " ").trim();
     if (!q) return false;
+    const sourceUrl = getCardPrimaryExternalUrl(card) || "";
     if (btnEl) {
       btnEl.disabled = true;
       btnEl.textContent = T("Suche…", "Finding…");
     }
     try {
-      const r = await fetch(`/api/adapters/match-audio?q=${encodeURIComponent(q)}`);
+      const r = await fetch("/api/adapters/match-audio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          q,
+          sourceUrl,
+          keys: state.coreLoop?.keys || {},
+        }),
+      });
       const j = await r.json();
-      if (!r.ok || !j.ok || !j.audioBlock) {
-        throw new Error(j.error || T("Keine Hörprobe gefunden", "No audio match found"));
+      const matchedBlock = j.audioBlock || j.videoBlock || null;
+      if (!r.ok || !j.ok || !matchedBlock) {
+        throw new Error(j.error || T("Kein abspielbarer Track gefunden", "No playable track found"));
       }
-      card.blocks = Array.isArray(card.blocks) ? [j.audioBlock, ...card.blocks] : [j.audioBlock];
-      card.format = "audio";
+      card.blocks = Array.isArray(card.blocks) ? [matchedBlock, ...card.blocks] : [matchedBlock];
+      if (j.audioBlock) card.format = "audio";
       card.canLookupAudio = false;
       ENG.saveLocalCard(card).catch(() => {});
-      if (state.unfoldedCard && state.unfoldedCard.baseId === card.id) {
-        state.unfoldedCard.card = { ...state.unfoldedCard.card, blocks: card.blocks, format: "audio", canLookupAudio: false };
+      if (state.unfoldedCard && (state.unfoldedCard.baseId === card.id || state.unfoldedCard.card?.id === card.id)) {
+        state.unfoldedCard.card = {
+          ...state.unfoldedCard.card,
+          blocks: card.blocks,
+          ...(j.audioBlock ? { format: "audio" } : {}),
+          canLookupAudio: false,
+        };
+      }
+      if (state.modal && state.modal.card && state.modal.card.id === card.id) {
+        state.modal.card = {
+          ...state.modal.card,
+          blocks: card.blocks,
+          ...(j.audioBlock ? { format: "audio" } : {}),
+          canLookupAudio: false,
+        };
       }
       renderGrid();
       if (state.modal && state.modal.mode === "read") renderCardModal();
-      startCardAudioPlayback(card, 0);
-      toast(T(`Hörprobe verbunden (${j.adapter}): ${shortLabel(j.matchedTitle || card.title, 34)}`, `Audio matched (${j.adapter}): ${shortLabel(j.matchedTitle || card.title, 34)}`));
+      if (j.audioBlock) {
+        startCardAudioPlayback(card, 0);
+      } else if (j.videoBlock) {
+        // Immediately load the matched YouTube embed inside the open Reader/Unfolded card so playback begins right away!
+        setTimeout(() => {
+          const host = document.querySelector(".tile.is-unfolded, #card-modal");
+          const loadBtn = host && host.querySelector(`[data-video-box-card="${CSS.escape(card.id)}"] [data-load-yt-embed]`);
+          if (loadBtn) loadBtn.click();
+        }, 40);
+      }
+      const trSuffix = Number(j.trackCount || 0) > 1 ? ` · ${j.trackCount} Tracks` : "";
+      const srcLabel = j.adapter === "discogs" ? "Discogs → YouTube" : j.adapter === "youtube" ? "YouTube" : j.adapter === "local_media" ? T("Lokal", "Local") : (j.adapter || "Audio");
+      toast(T(`Track gefunden (${srcLabel}${trSuffix}): ${shortLabel(j.matchedTitle || card.title, 34)}`, `Track matched (${srcLabel}${trSuffix}): ${shortLabel(j.matchedTitle || card.title, 34)}`));
       return true;
     } catch (err) {
       toast(err.message || String(err));
@@ -26694,7 +26769,7 @@
         if (ENG.isAudioPlaying()) ENG.stopAudio(true, false);
         const sep = rawEmbed.includes("?") ? "&" : "?";
         const srcUrl = /autoplay=/i.test(rawEmbed) ? rawEmbed : rawEmbed + sep + "autoplay=1";
-        box.innerHTML = `<div class="cm-video-iframe-wrap"><iframe src="${esc(srcUrl)}" title="Video" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe></div>`;
+        box.innerHTML = `<div class="cm-video-iframe-wrap"><iframe src="${esc(srcUrl)}" title="Video" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe></div>`;
       }
       return;
     }

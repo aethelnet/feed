@@ -3626,11 +3626,97 @@ def _build_audio_match_queries(query: str) -> list[str]:
     return cands[:4]
 
 
-def match_audio_for_query(query: str, *, allow_local_test: bool = False) -> dict:
-    """1-click full-length audio bridge: Local Media Library -> Audius -> Bandcamp -> Nina -> Archive Audio (zero 30s previews)."""
+def _query_tokens_overlap(query: str, text: str) -> bool:
+    """Ensure fuzzy audio fallback matches share meaningful artist/title tokens (avoid unrelated hits)."""
+    stop = {"the", "and", "feat", "with", "from", "remaster", "remastered", "deluxe", "edition", "album", "single", "vinyl", "audio", "official", "video", "track", "mix", "original"}
+    q_toks = [t for t in re.findall(r"[a-z0-9äöüß]{2,}", (query or "").lower()) if t not in stop]
+    if not q_toks:
+        return True
+    hay = (text or "").lower()
+    hits = sum(1 for t in set(q_toks) if t in hay)
+    return hits >= (2 if len(set(q_toks)) >= 3 else 1)
+
+
+def _fetch_discogs_release_videos(
+    source_url: str,
+    keys: dict | None = None,
+    *,
+    allow_local_test: bool = False,
+) -> list[dict]:
+    """Fetch curated YouTube tracks from a Discogs release (with automatic fallback to its master release)."""
+    m = re.search(r"discogs\.com/(?:[a-z]{2}/)?(release|master)s?/(\d+)", str(source_url or ""), re.I)
+    if not m:
+        return []
+    kind = m.group(1).lower()
+    rec_id = m.group(2)
+    token = str((keys or {}).get("discogs") or "").strip()
+    headers = {"Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Discogs token={token}"
+
+    def _extract_tracks(payload: dict) -> list[dict]:
+        tracks: list[dict] = []
+        seen: set[str] = set()
+        for v in (payload.get("videos") or []):
+            if not isinstance(v, dict) or v.get("embed") is False:
+                continue
+            vid = extract_youtube_video_id(str(v.get("uri") or ""))
+            if not vid or vid in seen:
+                continue
+            seen.add(vid)
+            title = clean_ws(str(v.get("title") or ""))[:84] or "Track"
+            dur = max(0, int(v.get("duration") or 0))
+            tracks.append({
+                "videoId": vid,
+                "label": title,
+                "durationSec": dur,
+                "embedUrl": f"https://www.youtube-nocookie.com/embed/{vid}?rel=0",
+                "posterUrl": proxy_image_url(f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
+            })
+            if len(tracks) >= 12:
+                break
+        return tracks
+
+    try:
+        raw, ctype, _ = fetch_url_bytes(
+            f"https://api.discogs.com/{kind}s/{rec_id}",
+            allow_local_test=allow_local_test,
+            extra_headers=headers,
+        )
+        data = json.loads(decode_bytes(raw, ctype))
+        if not isinstance(data, dict):
+            return []
+        tracks = _extract_tracks(data)
+        if tracks:
+            return tracks
+        master_id = data.get("master_id")
+        if kind == "release" and master_id:
+            raw_m, ctype_m, _ = fetch_url_bytes(
+                f"https://api.discogs.com/masters/{master_id}",
+                allow_local_test=allow_local_test,
+                extra_headers=headers,
+            )
+            mdata = json.loads(decode_bytes(raw_m, ctype_m))
+            if isinstance(mdata, dict):
+                return _extract_tracks(mdata)
+    except Exception:
+        return []
+    return []
+
+
+def match_audio_for_query(
+    query: str,
+    *,
+    source_url: str = "",
+    keys: dict | None = None,
+    allow_local_test: bool = False,
+) -> dict:
+    """1-click full-length audio/track bridge: Local Media -> Discogs Release Videos -> Audius -> YouTube API -> Archive Audio."""
     cands = _build_audio_match_queries(query)
     if not cands:
         raise ValueError("Suchbegriff fehlt")
+    keys_map = keys if isinstance(keys, dict) else {}
+
     # 1. Instant local match in user's own local media library (if configured — 100% private, 0ms latency)
     for cq in cands[:2]:
         try:
@@ -3648,11 +3734,40 @@ def match_audio_for_query(query: str, *, allow_local_test: bool = False) -> dict
                     }
         except Exception:
             continue
-    # 2. Try Audius (fast JSON API, full-length MP3 streams, zero key) across progressively cleaner queries
-    for cq in cands[:3]:
+
+    # 2. Exact curated tracks directly from Discogs release/master API (uses Discogs token if present, zero YT quota!)
+    if source_url and "discogs.com" in source_url.lower():
+        dg_tracks = _fetch_discogs_release_videos(source_url, keys_map, allow_local_test=allow_local_test)
+        if dg_tracks:
+            primary = next((t for t in dg_tracks if int(t.get("durationSec") or 0) >= 45), dg_tracks[0])
+            vblk = {
+                "type": "video",
+                "provider": "youtube",
+                "videoId": primary["videoId"],
+                "embedUrl": primary["embedUrl"],
+                "posterUrl": primary.get("posterUrl") or "",
+                "durationSec": primary.get("durationSec") or 0,
+                "label": primary["label"],
+                "sourceAdapter": "discogs",
+            }
+            if len(dg_tracks) > 1:
+                vblk["tracks"] = dg_tracks
+            return {
+                "ok": True,
+                "adapter": "discogs",
+                "matchedTitle": primary["label"],
+                "matchedAuthor": "",
+                "trackCount": len(dg_tracks),
+                "videoBlock": vblk,
+            }
+
+    # 3. Try Audius (fast JSON API, full-length MP3 streams, zero key) with token-overlap verification
+    for cq in cands[:2]:
         try:
-            cards = _adapter_audius(cq, 2, {}, allow_local_test=allow_local_test)
+            cards = _adapter_audius(cq, 3, {}, allow_local_test=allow_local_test)
             for c in cards:
+                if not _query_tokens_overlap(cq, f"{c.get('author', '')} {c.get('title', '')}"):
+                    continue
                 ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and b.get("audioUrl")), None)
                 if ab:
                     return {
@@ -3664,23 +3779,106 @@ def match_audio_for_query(query: str, *, allow_local_test: bool = False) -> dict
                     }
         except Exception:
             continue
-    # 3. Fallback to Bandcamp, Nina Protocol & Internet Archive Audio (all full-length)
-    for aid, fn in (("bandcamp", _adapter_bandcamp), ("nina", _adapter_nina), ("archive_audio", _adapter_archive_audio)):
-        try:
-            cards = fn(cands[0], 2, {}, allow_local_test=allow_local_test)
-            for c in cards:
-                ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and (b.get("audioUrl") or b.get("archiveIdentifier"))), None)
-                if ab:
+
+    # 4. YouTube Data API v3 (uses user's optional YouTube API key -> full-length track/album via youtube-nocookie)
+    if str(keys_map.get("youtube") or "").strip():
+        for cq in cands[:2]:
+            try:
+                yt_cards = _adapter_youtube(cq, 4, keys_map, allow_local_test=allow_local_test)
+                yt_tracks: list[dict] = []
+                for c in yt_cards:
+                    vb = next((b for b in (c.get("blocks") or []) if b.get("type") == "video" and b.get("videoId")), None)
+                    if vb:
+                        yt_tracks.append({
+                            "videoId": vb["videoId"],
+                            "label": clean_ws(str(c.get("title") or vb.get("label") or ""))[:84],
+                            "durationSec": int(vb.get("durationSec") or 0),
+                            "embedUrl": vb.get("embedUrl") or f"https://www.youtube-nocookie.com/embed/{vb['videoId']}?rel=0",
+                            "posterUrl": vb.get("posterUrl") or c.get("coverImage") or "",
+                        })
+                if yt_tracks:
+                    primary = yt_tracks[0]
+                    vblk = {
+                        "type": "video",
+                        "provider": "youtube",
+                        "videoId": primary["videoId"],
+                        "embedUrl": primary["embedUrl"],
+                        "posterUrl": primary.get("posterUrl") or "",
+                        "durationSec": primary.get("durationSec") or 0,
+                        "label": primary["label"],
+                        "sourceAdapter": "youtube",
+                    }
+                    if len(yt_tracks) > 1:
+                        vblk["tracks"] = yt_tracks
                     return {
                         "ok": True,
-                        "adapter": aid,
-                        "matchedTitle": c.get("title", ""),
-                        "matchedAuthor": c.get("author", ""),
-                        "audioBlock": ab,
+                        "adapter": "youtube",
+                        "matchedTitle": primary["label"],
+                        "matchedAuthor": yt_cards[0].get("author", "") if yt_cards else "",
+                        "trackCount": len(yt_tracks),
+                        "videoBlock": vblk,
                     }
+            except Exception:
+                continue
+
+    # 5. Internet Archive Audio (public domain / full uploads, verified token overlap)
+    try:
+        cards = _adapter_archive_audio(cands[0], 3, {}, allow_local_test=allow_local_test)
+        for c in cards:
+            if not _query_tokens_overlap(cands[0], f"{c.get('author', '')} {c.get('title', '')}"):
+                continue
+            ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and (b.get("audioUrl") or b.get("archiveIdentifier"))), None)
+            if ab:
+                return {
+                    "ok": True,
+                    "adapter": "archive_audio",
+                    "matchedTitle": c.get("title", ""),
+                    "matchedAuthor": c.get("author", ""),
+                    "audioBlock": ab,
+                }
+    except Exception:
+        pass
+
+    # 6. If user has Discogs token and card wasn't already from Discogs (e.g. MusicBrainz), resolve via Discogs search -> release videos
+    if str(keys_map.get("discogs") or "").strip() and "discogs.com" not in (source_url or "").lower():
+        try:
+            dg_cards = _adapter_discogs(cands[0], 2, keys_map, allow_local_test=allow_local_test)
+            for dc in dg_cards:
+                d_url = next((l.get("url") for l in (dc.get("outgoingLinks") or []) if isinstance(l, dict) and l.get("url")), "")
+                if d_url:
+                    dg_tracks = _fetch_discogs_release_videos(d_url, keys_map, allow_local_test=allow_local_test)
+                    if dg_tracks:
+                        primary = next((t for t in dg_tracks if int(t.get("durationSec") or 0) >= 45), dg_tracks[0])
+                        vblk = {
+                            "type": "video",
+                            "provider": "youtube",
+                            "videoId": primary["videoId"],
+                            "embedUrl": primary["embedUrl"],
+                            "posterUrl": primary.get("posterUrl") or "",
+                            "durationSec": primary.get("durationSec") or 0,
+                            "label": primary["label"],
+                            "sourceAdapter": "discogs",
+                        }
+                        if len(dg_tracks) > 1:
+                            vblk["tracks"] = dg_tracks
+                        return {
+                            "ok": True,
+                            "adapter": "discogs",
+                            "matchedTitle": primary["label"],
+                            "matchedAuthor": dc.get("author", ""),
+                            "trackCount": len(dg_tracks),
+                            "videoBlock": vblk,
+                        }
         except Exception:
-            continue
-    return {"ok": False, "error": "Kein voller Audio-Stream gefunden"}
+            pass
+
+    has_yt = bool(str(keys_map.get("youtube") or "").strip())
+    err_msg = (
+        "Kein passender Stream bei Lokal / Discogs / Audius / YouTube / Archive gefunden"
+        if has_yt
+        else "Kein direkter Stream gefunden (Tipp: YouTube API-Key unter Quellen → API-Keys eintragen)"
+    )
+    return {"ok": False, "error": err_msg}
 
 
 def check_copyright_reference(query: str, *, allow_local_test: bool = False) -> dict:
@@ -5608,8 +5806,9 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 return
             qs = urllib.parse.parse_qs(parsed.query)
             q = (qs.get("q") or [""])[0].strip()
+            surl = (qs.get("sourceUrl") or [""])[0].strip()
             try:
-                res = match_audio_for_query(q, allow_local_test=self.allow_local_test)
+                res = match_audio_for_query(q, source_url=surl, allow_local_test=self.allow_local_test)
                 self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.NOT_FOUND)
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
@@ -6159,6 +6358,18 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     allow_local_test=self.allow_local_test,
                 )
                 self._send_json({"ok": True, **res})
+                return
+            if parsed.path == "/api/adapters/match-audio":
+                q = str(body.get("q") or "").strip()
+                surl = str(body.get("sourceUrl") or "").strip()
+                keys = body.get("keys") if isinstance(body.get("keys"), dict) else {}
+                res = match_audio_for_query(
+                    q,
+                    source_url=surl,
+                    keys=keys,
+                    allow_local_test=self.allow_local_test,
+                )
+                self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.NOT_FOUND)
                 return
             self._send_json({"ok": False, "error": "Unbekannter API-Endpunkt"}, status=HTTPStatus.NOT_FOUND)
         except PermissionError as exc:

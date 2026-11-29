@@ -1355,6 +1355,65 @@ class TestFeedServer(unittest.TestCase):
         self.assertEqual(u_gh, "https://github.com/aethelnet/aethelnet-node")
         self.assertEqual(fb_gh, "https://github.com/aethelnet/aethelnet-node/releases.atom")
 
+    def test_v80c_match_audio_discogs_and_youtube(self):
+        from unittest import mock
+        import feed_server as fs
+
+        # 1. Token-overlap guard rejects unrelated audio hits and accepts genuine matches
+        self.assertTrue(fs._query_tokens_overlap("Burial Untrue", "Burial - Untrue (Full Album)"))
+        self.assertFalse(fs._query_tokens_overlap("Burial Untrue", "Lo-Fi Beats Study Mix"))
+
+        # 2. Discogs release with empty videos falls back cleanly to master_id videos and returns multi-track videoBlock
+        def fake_fetch(url, **kwargs):
+            if "/releases/999001" in url:
+                return json.dumps({"id": 999001, "master_id": 11772, "videos": []}).encode("utf-8"), "application/json", url
+            if "/masters/11772" in url:
+                self.assertIn("Discogs token=dg_test_tok", (kwargs.get("extra_headers") or {}).get("Authorization", ""))
+                return json.dumps({
+                    "id": 11772,
+                    "videos": [
+                        {"uri": "https://www.youtube.com/watch?v=RLuep5Iwf0U", "title": "Untitled", "duration": 40, "embed": True},
+                        {"uri": "https://www.youtube.com/watch?v=PzYrr7K1dvU", "title": "Archangel", "duration": 241, "embed": True},
+                    ],
+                }).encode("utf-8"), "application/json", url
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with mock.patch.object(fs, "_adapter_local_media", return_value=[]), \
+             mock.patch.object(fs, "fetch_url_bytes", side_effect=fake_fetch):
+            res = fs.match_audio_for_query(
+                "Burial - Untrue",
+                source_url="https://www.discogs.com/release/999001-Burial-Untrue",
+                keys={"discogs": "dg_test_tok"},
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["adapter"], "discogs")
+            self.assertEqual(res["trackCount"], 2)
+            vb = res["videoBlock"]
+            self.assertEqual(vb["provider"], "youtube")
+            # Prefers full-length track (>=45s) as primary track
+            self.assertEqual(vb["videoId"], "PzYrr7K1dvU")
+            self.assertEqual(len(vb["tracks"]), 2)
+
+        # 3. Non-Discogs card falls back cleanly to YouTube Data API v3 when keys.youtube is supplied
+        fake_yt_cards = [{
+            "title": "The The - Uncertain Smile",
+            "author": "The The",
+            "coverImage": "/api/proxy/image?url=x",
+            "blocks": [{"type": "video", "provider": "youtube", "videoId": "5bErFXjUGvQ", "embedUrl": "https://www.youtube-nocookie.com/embed/5bErFXjUGvQ?rel=0", "label": "Uncertain Smile"}],
+        }]
+        with mock.patch.object(fs, "_adapter_local_media", return_value=[]), \
+             mock.patch.object(fs, "_adapter_audius", return_value=[]), \
+             mock.patch.object(fs, "_adapter_youtube", return_value=fake_yt_cards) as m_yt:
+            res_yt = fs.match_audio_for_query(
+                "The The - Uncertain Smile",
+                source_url="https://musicbrainz.org/release/abc",
+                keys={"youtube": "yt_test_key"},
+            )
+            self.assertTrue(res_yt["ok"])
+            self.assertEqual(res_yt["adapter"], "youtube")
+            self.assertEqual(res_yt["videoBlock"]["videoId"], "5bErFXjUGvQ")
+            self.assertTrue(m_yt.called)
+
 
 if __name__ == "__main__":
     unittest.main()

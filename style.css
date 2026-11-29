@@ -15179,3 +15179,76 @@ body.dark .audio-now-bar {
 .audio-now-bar .anb-prog-fill {
   background: var(--aud-ink) !important;
 }
+
+/* Discogs / YouTube matched release tracklist strip inside .cm-video-box */
+.cm-yt-tracks {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 6px 8px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+  scrollbar-width: thin;
+}
+.cm-yt-track-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.cm-yt-track-btn:hover {
+  border-color: var(--ink);
+}
+.cm-yt-track-btn.is-active {
+  background: #111111;
+  color: #f5f3ee;
+  border-color: #111111;
+}
+.cm-yt-track-btn.is-active .muted {
+  color: rgba(245, 243, 238, 0.72);
+}
+
+/* Reader header collision guard + calm inline audio lookup bar */
+.cm-who {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.cm-who > div {
+  min-width: 0;
+}
+.cm-who .t-author,
+.cm-who .t-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cm-head-acts {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.cm-audio-lookup-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  margin: 2px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+.cm-audio-lookup-bar .btn {
+  flex-shrink: 0;
+}
