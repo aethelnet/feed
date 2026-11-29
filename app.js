@@ -13976,7 +13976,7 @@
     state.modalReplyBlockIdx = null;
     state.modalReplyCustomPassage = null;
     state.unfoldedCard = null;
-    ENG.stopAudio(true);
+    // v70: Keep active audio playing seamlessly when closing a note — transport bar (■ / ❚❚) owns stop/pause!
     renderGrid(null, { animateLabyrinth: animate });
     if (state.inlineForgeOpen && state.floorZ === 0) {
       state.target.x = 0;
@@ -13991,7 +13991,7 @@
     state.modalReplyBlockIdx = null;
     state.modalReplyCustomPassage = null;
     state.modal = null;
-    ENG.stopAudio(true);
+    // v70: Never kill active audio when dismissing the reader overlay!
     $("#card-modal-backdrop").classList.add("hidden");
   }
 
@@ -15906,27 +15906,47 @@
       };
     }
 
+    const sp = activeSpace();
+    const dismissedSet = new Set((state.coreLoop?.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
+    const pinnedIds = new Set(Object.values(state.pinsBySpace || {}).flat().map((p) => p && p.baseId).filter(Boolean));
+    const curatedIds = new Set((state.spaces || []).flatMap((s) => (Array.isArray(s.curatedCardIds) ? s.curatedCardIds : [])));
+    const hasDemoSpace = (state.spaces || []).some((s) => !s.isUserSpace && !s.liveOnly && !s.collectionOnly);
+    const hideDemosNow = !!state.hideDemoCards || !hasDemoSpace;
+    const isEligibleAudioCard = (c) => {
+      if (!c || c.id === currentCard.id) return false;
+      if (dismissedSet.has(c.id)) return false;
+      if (hideDemosNow && isBuiltInDemoCard(c)) {
+        if (state.savedByBaseId[c.id] || pinnedIds.has(c.id) || curatedIds.has(c.id)) return true;
+        return false;
+      }
+      return true;
+    };
+
     const recentSet = new Set(state.audioRecentIds || []);
     recentSet.add(currentCard.id);
 
-    // 1. Directly CONNECTED audio cards (provenance sources, reply parent, or cards referencing currentCard!)
+    // 1. Directly CONNECTED audio cards (provenance sources via originBaseId/cardId, forkedFrom, reply parent, or cards referencing currentCard!)
     const connectedIds = new Set();
     if (Array.isArray(currentCard.provenance)) {
       currentCard.provenance.forEach((p) => {
         if (p?.cardId) connectedIds.add(p.cardId);
+        if (p?.originBaseId) connectedIds.add(p.originBaseId);
       });
     }
+    if (currentCard.forkedFrom?.baseId) connectedIds.add(currentCard.forkedFrom.baseId);
     if (currentCard.replyTo?.baseId) connectedIds.add(currentCard.replyTo.baseId);
     for (const c of DATA.cards || []) {
-      if (!c || c.id === currentCard.id) continue;
+      if (!isEligibleAudioCard(c)) continue;
       const citesMe =
-        (Array.isArray(c.provenance) && c.provenance.some((p) => p?.cardId === currentCard.id)) ||
+        (Array.isArray(c.provenance) && c.provenance.some((p) => p?.cardId === currentCard.id || p?.originBaseId === currentCard.id)) ||
+        c.forkedFrom?.baseId === currentCard.id ||
         c.replyTo?.baseId === currentCard.id;
       if (citesMe) connectedIds.add(c.id);
     }
     for (const cid of connectedIds) {
       if (recentSet.has(cid)) continue;
       const cand = DATA.cards.find((x) => x.id === cid);
+      if (!isEligibleAudioCard(cand)) continue;
       const blks = getPlayableAudioBlocksForCard(cand);
       if (cand && blks.length) {
         return {
@@ -15939,8 +15959,18 @@
       }
     }
 
-    // 2. RELATED audio cards (audio signals BPM/warmth + shared tags + cluster + active desk preference!)
-    const deskIds = new Set((state.currentTiles || []).map((t) => t.baseId || t.id));
+    // 2. RELATED audio cards — strongly prioritizes playable cards on the active desk (incl. stacks) and NEVER leaks hidden demos or dismissed cards!
+    const deskIds = new Set();
+    for (const t of state.currentTiles || []) {
+      if (t?.baseId) deskIds.add(t.baseId);
+      if (t?.id) deskIds.add(t.id);
+      if (Array.isArray(t?.stackCards)) {
+        for (const sc of t.stackCards) {
+          if (sc?.baseId) deskIds.add(sc.baseId);
+          if (sc?.id) deskIds.add(sc.id);
+        }
+      }
+    }
     const curTags = new Set((currentCard.tags || []).map((t) => String(t).toLowerCase()));
     const curCl = String(currentCard.cluster || "").toLowerCase();
     const curAudSig =
@@ -15952,12 +15982,13 @@
       let best = null;
       let bestScore = -1;
       for (const c of DATA.cards || []) {
-        if (!c || c.id === currentCard.id) continue;
+        if (!isEligibleAudioCard(c)) continue;
         if (!ignoreRecent && recentSet.has(c.id)) continue;
         const blks = getPlayableAudioBlocksForCard(c);
         if (!blks.length) continue;
+        const onThisDesk = deskIds.has(c.id);
         let sc = 0.5;
-        if (deskIds.has(c.id)) sc += 2.0;
+        if (onThisDesk) sc += 8.0;
         if (curCl && String(c.cluster || "").toLowerCase() === curCl) sc += 3.0;
         for (const tg of c.tags || []) {
           if (curTags.has(String(tg).toLowerCase())) sc += 2.2;
@@ -15981,8 +16012,8 @@
             card: c,
             blockIdx: 0,
             label: c.title || blks[0].label,
-            reason: T("Verwandt", "Related"),
-            kind: "related",
+            reason: onThisDesk ? T("Tisch", "Desk") : T("Verwandt", "Related"),
+            kind: onThisDesk ? "desk" : "related",
           };
         }
       }
@@ -16206,7 +16237,7 @@
           <button type="button" class="anb-btn ${st.loop ? "is-on" : ""}" id="btn-anb-loop" title="${T("Wiederholen (Loop) umschalten", "Toggle Loop")}">↻</button>
           <button type="button" class="anb-btn is-stop" id="btn-anb-stop" title="${T("Audio stoppen", "Stop audio")}">■</button>
         </div>
-        <button type="button" class="anb-cur-btn" id="btn-anb-open" title="${T("Aktuelle Karte öffnen", "Open current audio card")}">${esc(shortLabel(cur.title, 28))}</button>
+        <button type="button" class="anb-cur-btn" id="btn-anb-open" title="${T("Zur Note dieses Tracks springen (Tisch & gepinnte Karten bleiben offen)", "Jump to this track's note context (keeps desk & pinned cards open)")}">${esc(shortLabel(cur.title, 26))}${cur.author ? `<span class="anb-cur-src"> · ${esc(shortLabel(cleanCardSourceName(cur.author), 16))}</span>` : ""}</button>
         <span class="anb-time mono" id="anb-time">${ENG.fmtTime(st.currentTime)} / ${ENG.fmtTime(st.endSec || st.duration || 0)}</span>
         ${nextHtml}
         <button type="button" class="anb-btn mono ${state.audioAutoContinue ? "is-on" : ""}" id="btn-anb-auto" title="${T("Automatisch nächste verbundene/verwandte Audio-Karte abspielen", "Auto-advance to next connected or related audio card")}">${T("Auto", "Auto")}: ${state.audioAutoContinue ? T("An", "On") : T("Aus", "Off")}</button>
@@ -16283,14 +16314,77 @@
       return;
     }
     if (e.target.closest("#btn-anb-open") && state.audioNow?.cardId) {
-      const target = DATA.cards.find((x) => x.id === state.audioNow.cardId);
-      if (target) {
-        if (state.appMode !== "feed") setAppMode("feed");
-        const onDesk = state.currentTiles.find((x) => x.baseId === target.id);
-        openCardReader(onDesk || target);
-      }
+      jumpToCardInContext(state.audioNow.cardId);
     }
   });
+
+  function findBestSpaceForCard(card) {
+    if (!card) return null;
+    if ((state.currentTiles || []).some((t) => t.baseId === card.id || (Array.isArray(t.stackCards) && t.stackCards.some((sc) => sc && (sc.baseId || sc.id) === card.id)))) {
+      return activeSpace();
+    }
+    for (const sp of state.spaces || []) {
+      const pins = (state.pinsBySpace && state.pinsBySpace[sp.id]) || [];
+      if (pins.some((p) => p && p.baseId === card.id)) return sp;
+      if (Array.isArray(sp.curatedCardIds) && sp.curatedCardIds.includes(card.id)) return sp;
+      if (card.spaceId && card.spaceId === sp.id) return sp;
+    }
+    const cCl = String(card.cluster || "").toLowerCase();
+    const cTags = new Set((card.tags || []).map((t) => String(t).toLowerCase()));
+    let bestSp = null;
+    let bestSc = 0;
+    for (const sp of state.spaces || []) {
+      if (sp.isUserSpace || sp.collectionOnly) continue;
+      if (sp.liveOnly && isBuiltInDemoCard(card)) continue;
+      let sc = 0;
+      if (cCl && String(sp.name || "").toLowerCase().includes(cCl)) sc += 3;
+      const wMap = (sp.recipe && sp.recipe.weights) || {};
+      for (const tg of cTags) {
+        if (wMap[tg] && Number(wMap[tg]) > 0) sc += Number(wMap[tg]);
+      }
+      if (sc > bestSc) { bestSc = sc; bestSp = sp; }
+    }
+    return bestSp;
+  }
+
+  function findOrSurfaceTileOnDesk(cardId) {
+    const direct = (state.currentTiles || []).find((x) => x.baseId === cardId);
+    if (direct) return direct;
+    const parentStack = (state.currentTiles || []).find(
+      (x) => Array.isArray(x.stackCards) && x.stackCards.some((sc) => sc && (sc.baseId || sc.id) === cardId)
+    );
+    if (parentStack && parentStack.stackKey) {
+      const idx = parentStack.stackCards.findIndex((sc) => sc && (sc.baseId || sc.id) === cardId);
+      if (idx >= 0) {
+        state.stackFaceIdxByKey[parentStack.stackKey] = idx;
+        renderGrid();
+        return (state.currentTiles || []).find((x) => x.baseId === cardId) || parentStack;
+      }
+    }
+    return null;
+  }
+
+  function jumpToCardInContext(cardId) {
+    const target = DATA.cards.find((x) => x.id === cardId);
+    if (!target) return false;
+    if (state.appMode !== "feed") setAppMode("feed");
+    // 1. Stay on active desk if card is already here (even tucked inside a stack!) — keeps all pinned cards intact!
+    let onDesk = findOrSurfaceTileOnDesk(target.id);
+    if (!onDesk) {
+      // 2. Otherwise switch smoothly into the owning space where this note lives so you land in its real context!
+      const ownerSp = findBestSpaceForCard(target);
+      if (ownerSp && ownerSp.id !== state.activeSpaceId) {
+        selectSpaceById(ownerSp.id);
+        onDesk = findOrSurfaceTileOnDesk(target.id);
+      }
+    }
+    if (onDesk) {
+      openCardReader(onDesk);
+      return true;
+    }
+    openCardReader(target);
+    return true;
+  }
 
   window.addEventListener("feed-audio-progress", (ev) => {
     syncAudioNowBarProgress(ev?.detail);
@@ -22085,12 +22179,7 @@
         ENG.saveLocalCard(card).catch(() => {});
       },
       openCardInFeed: (cardId) => {
-        setAppMode("feed");
-        const target = DATA.cards.find((c) => c.id === cardId);
-        if (target) {
-          const onDesk = state.currentTiles.find((x) => x.baseId === cardId);
-          openCardReader(onDesk || target);
-        }
+        jumpToCardInContext(cardId);
       },
       openKreisDrawer: () => setKreisDrawerOpen(true),
       publishSheetCard: ({ existingCardId, sheetDocId, title, body, tags, blocks, provenance, sheetBodyHtml, replyTo, silent = false, stayInSheet = false }) => {

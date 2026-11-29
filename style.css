@@ -12390,6 +12390,7 @@ body.sh-is-resizing * {
   text-overflow: ellipsis;
 }
 .anb-cur-btn { font-weight: 600; }
+.anb-cur-src { font-weight: 400; color: var(--muted); }
 .anb-cur-btn:hover,
 .anb-next-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
 .anb-sep,
