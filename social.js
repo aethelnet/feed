@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Niklas Herlyn
-/* Feed — v61 Social Layer: WebCrypto ECDSA P-256 Identity, Web of Trust (1st–3rd Degree), Signed Vouches, Salted Degree Gates & Disposable Burner ("Wegwerfkamera") */
+/* Feed — v63 Social Layer: WebCrypto ECDSA P-256 Identity, Mutual Friends & Requests, 1st–3rd Degree Web of Trust, Separate Content/Photo/Name Gates (v3 Commitments) & Wegwerf-ID */
 (function () {
   "use strict";
 
@@ -9,8 +9,8 @@
 
   const T = (de, en) => (window.FEED_I18N ? window.FEED_I18N.t(de, en) : de);
 
-  const VALID_FILTERS = new Set(["all", "named", "deg3", "deg2", "deg1"]);
-  const VALID_VIS = new Set(["all", "deg3", "deg2", "deg1"]);
+  const VALID_FILTERS = new Set(["all", "named", "deg3", "deg2", "deg1", "mutual"]);
+  const VALID_VIS = new Set(["all", "deg3", "deg2", "deg1", "mutual"]);
 
   function normalizeReadFilter(raw) {
     if (raw === "following") return "deg1";
@@ -65,6 +65,7 @@
 
   function formatVisLabel(vis, compact = false) {
     const v = normalizeVis(vis);
+    if (v === "mutual") return compact ? T("Freunde ↔", "Mutual ↔") : T("Gegenseitig (Freunde)", "Mutual friends");
     if (v === "deg1") return compact ? T("1. Grad", "1st deg") : T("Nur 1. Grad", "1st deg only");
     if (v === "deg2") return compact ? T("≤ 2. Grad", "≤ 2nd deg") : T("Bis 2. Grad", "Up to 2nd deg");
     if (v === "deg3") return compact ? T("≤ 3. Grad", "≤ 3rd deg") : T("Bis 3. Grad", "Up to 3rd deg");
@@ -75,13 +76,15 @@
   function defaultPrefs() {
     return {
       enabled: true,
-      relayUrl: "", // "" -> same-origin /api/social/*
-      readFilter: "all", // "all" | "named" | "deg3" | "deg2" | "deg1"
-      defaultNameVis: "all", // "all" | "deg3" | "deg2" | "deg1"
-      defaultContentVis: "all", // "all" | "deg3" | "deg2" | "deg1"
+      relayUrl: "",
+      readFilter: "all", // "mutual" | "deg1" | "deg2" | "deg3" | "named" | "all"
+      defaultNameVis: "all", // "mutual" | "deg1" | "deg2" | "deg3" | "all"
+      defaultContentVis: "all",
+      defaultMediaVis: "all",
       following: {}, // Silent local follows: { [pubId]: { pubId, name, pubKey, addedAt } }
       vouches: {}, // Public signed vouches: { [pubId]: { pubId, name, weight: 1|2, updatedAt } }
-      muted: {}, // { [pubId]: { pubId, name, mutedAt } }
+      muted: {},
+      dismissedRequests: {}, // { [pubId]: dismissedAt }
     };
   }
 
@@ -96,9 +99,11 @@
         readFilter: normalizeReadFilter(parsed?.readFilter),
         defaultNameVis: normalizeVis(parsed?.defaultNameVis),
         defaultContentVis: normalizeVis(parsed?.defaultContentVis),
+        defaultMediaVis: normalizeVis(parsed?.defaultMediaVis),
         following: parsed?.following && typeof parsed.following === "object" ? parsed.following : {},
         vouches: parsed?.vouches && typeof parsed.vouches === "object" ? parsed.vouches : {},
         muted: parsed?.muted && typeof parsed.muted === "object" ? parsed.muted : {},
+        dismissedRequests: parsed?.dismissedRequests && typeof parsed.dismissedRequests === "object" ? parsed.dismissedRequests : {},
       };
     } catch {
       return defaultPrefs();
@@ -123,8 +128,8 @@
 
   /* ==================== 2. WEBCRYPTO ECDSA P-256 IDENTITY + BURNER ==================== */
   let cachedIdentity = null;
-  let cachedAuthToken = null; // { pubId, windowTs, header }
-  let wotCache = { root: "", nodes: {}, myVouches: [], fetchedAt: 0 };
+  let cachedAuthToken = null;
+  let wotCache = { root: "", nodes: {}, myVouches: [], mutualIds: [], incomingRequests: [], fetchedAt: 0 };
 
   function loadStoredIdentity() {
     try {
@@ -188,7 +193,6 @@
     return next;
   }
 
-  // "Wegwerfkamera": fresh single-use ECDSA P-256 keypair, never stored, cryptographically signed, zero linkability!
   async function generateBurnerIdentity() {
     if (!window.crypto?.subtle) {
       throw new Error(T("WebCrypto nicht verfügbar", "WebCrypto unavailable"));
@@ -230,7 +234,6 @@
     );
   }
 
-  // Signed 5-minute viewer auth header so Relay can enforce degree gates for name & content!
   async function getAuthHeaders() {
     const id = getIdentitySync();
     if (!id || !id.jwkPrivate || !window.crypto?.subtle) return {};
@@ -331,6 +334,39 @@
     ].join("\n");
   }
 
+  function buildSignMessageV3({
+    kind,
+    targetUrl,
+    nameHash,
+    burner,
+    nameVisibility,
+    contentVisibility,
+    mediaVisibility,
+    title,
+    bodyText,
+    htmlFullHash,
+    htmlTextHash,
+    createdAt,
+    pubKey,
+  }) {
+    return [
+      "feed-social-v3",
+      kind,
+      targetUrl,
+      nameHash,
+      burner ? "1" : "0",
+      normalizeVis(nameVisibility),
+      normalizeVis(contentVisibility),
+      normalizeVis(mediaVisibility),
+      title,
+      bodyText,
+      htmlFullHash,
+      htmlTextHash,
+      String(Math.floor(createdAt)),
+      pubKey,
+    ].join("\n");
+  }
+
   async function verifyPostSignature(post) {
     if (!post || !post.pubKey || !post.sig || !window.crypto?.subtle) return false;
     try {
@@ -346,11 +382,37 @@
         false,
         ["verify"]
       );
-      const sigVer = Number(post.sigVersion || (post.nameHash ? 2 : 1));
+      const sigVer = Number(post.sigVersion || (post.htmlFullHash ? 3 : post.nameHash ? 2 : 1));
       let msg;
-      if (sigVer === 2) {
+      if (sigVer === 3) {
+        if (!post.nameHash || !post.htmlFullHash || !post.htmlTextHash) return false;
+        if (!post.nameMasked) {
+          if (!post.nameSalt || !post.authorName) return false;
+          const expectedNameHash = await computeNameHash(post.authorName, post.nameSalt);
+          if (expectedNameHash !== String(post.nameHash).toLowerCase()) return false;
+        }
+        const actualHtmlHash = await sha256Hex(String(post.bodyHtml || ""));
+        const expectedHtmlHash = post.mediaMasked
+          ? String(post.htmlTextHash).toLowerCase()
+          : String(post.htmlFullHash).toLowerCase();
+        if (actualHtmlHash !== expectedHtmlHash) return false;
+        msg = buildSignMessageV3({
+          kind: post.kind || "comment",
+          targetUrl: post.targetUrl || "",
+          nameHash: String(post.nameHash).toLowerCase(),
+          burner: !!post.burner,
+          nameVisibility: normalizeVis(post.nameVisibility),
+          contentVisibility: normalizeVis(post.contentVisibility),
+          mediaVisibility: normalizeVis(post.mediaVisibility),
+          title: post.title || "",
+          bodyText: post.bodyText || "",
+          htmlFullHash: String(post.htmlFullHash).toLowerCase(),
+          htmlTextHash: String(post.htmlTextHash).toLowerCase(),
+          createdAt: Number(post.createdAt || 0),
+          pubKey: post.pubKey,
+        });
+      } else if (sigVer === 2) {
         if (!post.nameHash) return false;
-        // If Relay revealed the author's name, cryptographically verify it against the signed salted commitment!
         if (!post.nameMasked) {
           if (!post.nameSalt || !post.authorName) return false;
           const expectedHash = await computeNameHash(post.authorName, post.nameSalt);
@@ -393,7 +455,7 @@
     }
   }
 
-  /* ==================== 3. DEFENSE-IN-DEPTH CLIENT HTML5 SANITIZER ==================== */
+  /* ==================== 3. DEFENSE-IN-DEPTH CLIENT HTML5 SANITIZER & MEDIA STRIPPER ==================== */
   const ALLOWED_TAGS = new Set([
     "P", "BR", "STRONG", "B", "EM", "I", "U", "S", "CODE", "A", "UL", "OL", "LI",
     "BLOCKQUOTE", "ASIDE", "FIGURE", "FIGCAPTION", "H2", "H3", "H4", "HR", "DIV", "SPAN", "IMG",
@@ -475,8 +537,30 @@
     }
   }
 
-  /* ==================== 4. RELAY API, VOUCHES & WOT FILTERING ==================== */
-  const threadCache = new Map(); // targetUrl -> { fetchedAt, rawPosts }
+  // Produces the signed text-only HTML variant (zero <img> tags!) for viewers outside mediaVisibility!
+  function stripMediaFromSocialHtml(cleanHtml) {
+    if (!cleanHtml) return "";
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(`<div>${cleanHtml}</div>`, "text/html");
+      const root = doc.body.firstElementChild;
+      if (!root) return "";
+      root.querySelectorAll("img").forEach((img) => {
+        const parentBtn = img.closest(".sh-clip-img-btn, .sh-clip-img-link");
+        const parentFig = img.closest(".sh-img-figure");
+        img.remove();
+        if (parentBtn && !parentBtn.textContent.trim()) parentBtn.remove();
+        if (parentFig && !parentFig.textContent.trim()) parentFig.remove();
+      });
+      root.querySelectorAll(".is-img-only").forEach((el) => el.classList.remove("is-img-only"));
+      return root.innerHTML;
+    } catch {
+      return "";
+    }
+  }
+
+  /* ==================== 4. RELAY API, VOUCHES, MUTUAL REQUESTS & WOT FILTERING ==================== */
+  const threadCache = new Map();
 
   async function postToRelay({
     kind = "comment",
@@ -488,6 +572,7 @@
     burner = false,
     nameVisibility = null,
     contentVisibility = null,
+    mediaVisibility = null,
   }) {
     if (!prefs.enabled) throw new Error(T("Social ist auf „Nur lokal“ gestellt", "Social is set to local-only"));
     const base = getRelayBase();
@@ -506,36 +591,41 @@
 
     const canonTarget = canonicalizeTargetUrl(targetUrl);
     const cleanHtml = bodyHtml ? sanitizeSocialHtml(bodyHtml) : "";
+    const cleanHtmlText = cleanHtml ? stripMediaFromSocialHtml(cleanHtml) : "";
     const cleanText = String(bodyText || "").trim().slice(0, 8000);
     const cleanTitle = String(title || "").trim().slice(0, 180);
     const createdAt = Math.floor(Date.now() / 1000);
     const nameVis = signer.burner ? "all" : normalizeVis(nameVisibility || prefs.defaultNameVis);
     const contentVis = signer.burner ? "all" : normalizeVis(contentVisibility || prefs.defaultContentVis);
+    const mediaVis = signer.burner ? "all" : normalizeVis(mediaVisibility || prefs.defaultMediaVis);
     const nameSalt = randomSaltHex();
     const nameHash = await computeNameHash(signer.name, nameSalt);
+    const htmlFullHash = await sha256Hex(cleanHtml);
+    const htmlTextHash = await sha256Hex(cleanHtmlText);
 
-    const msg = buildSignMessageV2({
+    const msg = buildSignMessageV3({
       kind,
       targetUrl: canonTarget,
       nameHash,
       burner: !!signer.burner,
       nameVisibility: nameVis,
       contentVisibility: contentVis,
+      mediaVisibility: mediaVis,
       title: cleanTitle,
       bodyText: cleanText,
-      bodyHtml: cleanHtml,
+      htmlFullHash,
+      htmlTextHash,
       createdAt,
       pubKey: signer.pubKey,
     });
     const sig = await signMessage(privKey, msg);
-    // Discard burner private key immediately after signing!
     privKey = null;
 
     const resp = await fetch(`${base}/api/social/post`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        sigVersion: 2,
+        sigVersion: 3,
         kind,
         targetUrl: canonTarget,
         authorName: signer.name,
@@ -543,10 +633,14 @@
         nameHash,
         nameVisibility: nameVis,
         contentVisibility: contentVis,
+        mediaVisibility: mediaVis,
         burner: !!signer.burner,
         title: cleanTitle,
         bodyText: cleanText,
         bodyHtml: cleanHtml,
+        bodyHtmlText: cleanHtmlText,
+        htmlFullHash,
+        htmlTextHash,
         tags: Array.isArray(tags) ? tags.slice(0, 8) : [],
         createdAt,
         pubKey: signer.pubKey,
@@ -580,7 +674,6 @@
     return !!data.deleted;
   }
 
-  // Signed public vouch ("Bürgen": 1 = Bekannt/Kurator, 2 = Eng/Freund, 0 = Widerrufen)
   async function vouchPerson({ pubId, name = "", weight = 1 }) {
     if (!prefs.enabled) throw new Error(T("Social ist auf „Nur lokal“ gestellt", "Social is set to local-only"));
     const base = getRelayBase();
@@ -617,6 +710,7 @@
       delete prefs.vouches[cleanId];
     } else {
       delete prefs.muted[cleanId];
+      delete prefs.dismissedRequests[cleanId];
       prefs.vouches[cleanId] = { pubId: cleanId, name: cleanName, weight: w, updatedAt: Date.now() };
       if (!prefs.following[cleanId]) {
         prefs.following[cleanId] = { pubId: cleanId, name: cleanName, pubKey: "", addedAt: Date.now() };
@@ -625,8 +719,16 @@
     savePrefs();
     threadCache.clear();
     wotCache.fetchedAt = 0;
-    fetchWotGraph({ force: true }).catch(() => {});
+    await fetchWotGraph({ force: true });
     return data.vouch;
+  }
+
+  function dismissIncomingRequest(pubId) {
+    const cleanId = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    if (cleanId.length < 8) return false;
+    prefs.dismissedRequests[cleanId] = Date.now();
+    savePrefs();
+    return true;
   }
 
   async function fetchWotGraph({ force = false } = {}) {
@@ -646,12 +748,19 @@
           root: data.root || id.pubId,
           nodes: data.nodes || {},
           myVouches: Array.isArray(data.myVouches) ? data.myVouches : [],
+          mutualIds: Array.isArray(data.mutualIds) ? data.mutualIds : [],
+          incomingRequests: Array.isArray(data.incomingRequests) ? data.incomingRequests : [],
           fetchedAt: Date.now(),
         };
-        // Reconcile server-stored vouches into local prefs (without deleting silent follows)
         const nextVouches = {};
         for (const v of wotCache.myVouches) {
-          nextVouches[v.pubId] = { pubId: v.pubId, name: v.name || formatShortId(v.pubId), weight: v.weight || 1, updatedAt: Date.now() };
+          nextVouches[v.pubId] = {
+            pubId: v.pubId,
+            name: v.name || formatShortId(v.pubId),
+            weight: v.weight || 1,
+            mutual: !!v.mutual,
+            updatedAt: Date.now(),
+          };
         }
         prefs.vouches = nextVouches;
         savePrefs();
@@ -670,7 +779,20 @@
       else if (info?.degree === 2) deg2++;
       else if (info?.degree === 3) deg3++;
     }
-    return { deg1, deg2, deg3, nodes, myVouches: wotCache.myVouches || [] };
+    const mutualSet = new Set(wotCache.mutualIds || []);
+    const incomingRequests = (wotCache.incomingRequests || []).filter(
+      (req) => !prefs.muted[req.pubId] && !prefs.dismissedRequests[req.pubId] && !prefs.vouches[req.pubId]
+    );
+    return {
+      deg1,
+      deg2,
+      deg3,
+      mutualCount: mutualSet.size,
+      mutualSet,
+      incomingRequests,
+      nodes,
+      myVouches: wotCache.myVouches || [],
+    };
   }
 
   async function filterAndVerifyPosts(rawPosts) {
@@ -701,10 +823,12 @@
       let wotVia = [];
       let wotViaCount = 0;
       let directWeight = localVouch ? Number(localVouch.weight || 1) : 0;
+      let isMutual = !!(serverWot?.mutual || localVouch?.mutual || (wotCache.mutualIds || []).includes(p.pubId));
 
       if (isSelf) {
         effectiveDegree = 0;
         wotScore = 99;
+        isMutual = true;
       } else if (serverWot && typeof serverWot.degree === "number") {
         effectiveDegree = serverWot.degree;
         wotScore = Number(serverWot.score || 0);
@@ -724,6 +848,16 @@
       if (rf === "named" && p.burner) {
         hiddenBurners++;
         continue;
+      }
+      if (rf === "mutual") {
+        if (p.burner) {
+          hiddenBurners++;
+          continue;
+        }
+        if (!isSelf && !isMutual) {
+          hiddenOutside++;
+          continue;
+        }
       }
       if (rf === "deg1" || rf === "deg2" || rf === "deg3") {
         const maxDeg = rf === "deg1" ? 1 : rf === "deg2" ? 2 : 3;
@@ -746,6 +880,7 @@
         displayAuthor,
         verified: true,
         isSelf,
+        isMutual,
         isFollowed: isSilentFollowed || directWeight > 0,
         isSilentOnly: isSilentFollowed && directWeight === 0,
         directWeight,
@@ -757,10 +892,9 @@
       });
     }
 
-    // Weight-aware order: own + 1st-deg circle first, then 2nd-deg, 3rd-deg, public named, then burners; newest within same tier!
     const tierOf = (x) => {
       if (x.burner) return 5;
-      if (x.degree === 0 || x.degree === 1) return 1;
+      if (x.isSelf || x.isMutual || x.degree === 1) return 1;
       if (x.degree === 2) return 2;
       if (x.degree === 3) return 3;
       return 4;
@@ -867,9 +1001,10 @@
     savePrefs();
   }
 
-  function setDefaultVisibility({ nameVisibility, contentVisibility }) {
+  function setDefaultVisibility({ nameVisibility, contentVisibility, mediaVisibility }) {
     if (nameVisibility !== undefined) prefs.defaultNameVis = normalizeVis(nameVisibility);
     if (contentVisibility !== undefined) prefs.defaultContentVis = normalizeVis(contentVisibility);
+    if (mediaVisibility !== undefined) prefs.defaultMediaVis = normalizeVis(mediaVisibility);
     savePrefs();
   }
 
@@ -935,9 +1070,11 @@
         readFilter: normalizeReadFilter(data.prefs.readFilter),
         defaultNameVis: normalizeVis(data.prefs.defaultNameVis),
         defaultContentVis: normalizeVis(data.prefs.defaultContentVis),
+        defaultMediaVis: normalizeVis(data.prefs.defaultMediaVis),
         following: data.prefs.following && typeof data.prefs.following === "object" ? data.prefs.following : {},
         vouches: data.prefs.vouches && typeof data.prefs.vouches === "object" ? data.prefs.vouches : {},
         muted: data.prefs.muted && typeof data.prefs.muted === "object" ? data.prefs.muted : {},
+        dismissedRequests: data.prefs.dismissedRequests && typeof data.prefs.dismissedRequests === "object" ? data.prefs.dismissedRequests : {},
       };
       savePrefs();
       threadCache.clear();
@@ -955,10 +1092,12 @@
     canonicalizeTargetUrl,
     canonicalTargetForCard,
     sanitizeSocialHtml,
+    stripMediaFromSocialHtml,
     verifyPostSignature,
     postToRelay,
     deleteFromRelay,
     vouchPerson,
+    dismissIncomingRequest,
     fetchWotGraph,
     getWotSummarySync,
     fetchThread,
@@ -968,6 +1107,7 @@
       following: { ...prefs.following },
       vouches: { ...prefs.vouches },
       muted: { ...prefs.muted },
+      dismissedRequests: { ...prefs.dismissedRequests },
     }),
     getRelayBase,
     setReadFilter,

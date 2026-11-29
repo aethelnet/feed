@@ -19,8 +19,10 @@ from feed_server import (
     build_social_delete_payload,
     build_social_sign_payload,
     build_social_sign_payload_v2,
+    build_social_sign_payload_v3,
     build_social_vouch_payload,
     clean_source_title,
+    compute_social_html_hash,
     compute_social_name_hash,
     distill_html_to_card,
     extract_content_tags,
@@ -573,6 +575,106 @@ class TestFeedServer(unittest.TestCase):
             t_clara_after = store.list_thread(target, viewer_pub_id=clara[2])
             self.assertEqual(len(t_clara_after), 1)
             self.assertTrue(t_clara_after[0]["nameMasked"])
+
+    def test_v63_mutual_requests_and_media_photo_gate(self):
+        def b64u(raw: bytes) -> str:
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        def make_keypair(priv: int) -> tuple[int, str, str]:
+            pt = _p256_mul(priv, (P256_GX, P256_GY))
+            assert pt is not None
+            raw = b"\x04" + pt[0].to_bytes(32, "big") + pt[1].to_bytes(32, "big")
+            pub = b64u(raw)
+            return priv, pub, p256_pub_id(pub)
+
+        def sign_msg(priv: int, msg: bytes, nonce: int) -> str:
+            z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+            pt = _p256_mul(nonce, (P256_GX, P256_GY))
+            assert pt is not None
+            r = pt[0] % P256_N
+            s = (pow(nonce, -1, P256_N) * (z + r * priv)) % P256_N
+            return b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+        alice = make_keypair(0x6010101010101010101010101010101)
+        bob = make_keypair(0x7020202020202020202020202020202)
+        clara = make_keypair(0x8030303030303030303030303030303)
+        dana = make_keypair(0x9040404040404040404040404040404)
+        now = int(time.time())
+
+        def do_vouch(store, src, dst_id, dst_name, weight, nonce):
+            msg = build_social_vouch_payload(
+                target_pub_id=dst_id, weight=weight, target_name=dst_name, created_at=now, pub_key=src[1]
+            )
+            return store.upsert_vouch({
+                "targetPubId": dst_id, "weight": weight, "targetName": dst_name,
+                "createdAt": now, "pubKey": src[1], "sig": sign_msg(src[0], msg, nonce),
+            })
+
+        with tempfile.TemporaryDirectory() as td:
+            store = SocialStore(Path(td) / "v63.sqlite3")
+            # Bob vouches for Alice first -> shows up in Alice's incomingRequests!
+            do_vouch(store, bob, alice[2], "Alice", 2, 0xC001)
+            wot_before = store.compute_wot(alice[2])
+            self.assertEqual([r["pubId"] for r in wot_before["incomingRequests"]], [bob[2]])
+            self.assertEqual(wot_before["mutualIds"], [])
+
+            # Alice accepts Bob -> Bob leaves incomingRequests & becomes mutual!
+            do_vouch(store, alice, bob[2], "Bob", 2, 0xC002)
+            do_vouch(store, bob, clara[2], "Clara", 1, 0xC003)
+            do_vouch(store, clara, dana[2], "Dana", 1, 0xC004)
+            wot_after = store.compute_wot(alice[2])
+            self.assertEqual(wot_after["incomingRequests"], [])
+            self.assertIn(bob[2], wot_after["mutualIds"])
+            self.assertTrue(wot_after["nodes"][bob[2]]["mutual"])
+
+            # Alice publishes v3 Sheet: Content <=3rd deg, Photos <=2nd deg, Name = mutual only!
+            target = "https://example.org/photo-essay"
+            html_full = '<p>Field note text.</p><figure class="sh-img-figure"><img src="https://example.org/private-photo.jpg" alt="Studio" /></figure>'
+            html_text = '<p>Field note text.</p>'
+            salt = "abcdef0123456789abcdef0123456789"
+            nh = compute_social_name_hash("Alice Studio", salt)
+            hf = compute_social_html_hash(html_full)
+            ht = compute_social_html_hash(html_text)
+            msg_v3 = build_social_sign_payload_v3(
+                kind="sheet", target_url=target, name_hash=nh, burner=False,
+                name_visibility="mutual", content_visibility="deg3", media_visibility="deg2",
+                title="Studio Notes", body_text="Field note text.",
+                html_full_hash=hf, html_text_hash=ht, created_at=now + 1, pub_key=alice[1],
+            )
+            store.create_post({
+                "sigVersion": 3, "kind": "sheet", "targetUrl": target, "authorName": "Alice Studio",
+                "nameSalt": salt, "nameHash": nh, "nameVisibility": "mutual", "contentVisibility": "deg3",
+                "mediaVisibility": "deg2", "burner": False, "title": "Studio Notes",
+                "bodyText": "Field note text.", "bodyHtml": html_full, "bodyHtmlText": html_text,
+                "htmlFullHash": hf, "htmlTextHash": ht, "createdAt": now + 1,
+                "pubKey": alice[1], "sig": sign_msg(alice[0], msg_v3, 0xD001),
+            })
+
+            # 1. Bob (mutual friend) gets FULL photo HTML + real name!
+            p_bob = store.list_thread(target, viewer_pub_id=bob[2])[0]
+            self.assertEqual(p_bob["authorName"], "Alice Studio")
+            self.assertFalse(p_bob["nameMasked"])
+            self.assertFalse(p_bob["mediaMasked"])
+            self.assertIn("private-photo.jpg", p_bob["bodyHtml"])
+
+            # 2. Clara (2nd deg, NOT mutual) gets FULL photo HTML, but NAME MASKED!
+            p_clara = store.list_thread(target, viewer_pub_id=clara[2])[0]
+            self.assertEqual(p_clara["authorName"], "")
+            self.assertTrue(p_clara["nameMasked"])
+            self.assertFalse(p_clara["mediaMasked"])
+            self.assertIn("private-photo.jpg", p_clara["bodyHtml"])
+
+            # 3. Dana (3rd deg) gets TEXT ONLY (photo stripped!) + NAME MASKED, with v3 P-256 sig & htmlTextHash 100% valid!
+            p_dana = store.list_thread(target, viewer_pub_id=dana[2])[0]
+            self.assertEqual(p_dana["authorName"], "")
+            self.assertTrue(p_dana["nameMasked"])
+            self.assertTrue(p_dana["mediaMasked"])
+            self.assertNotIn("<img", p_dana["bodyHtml"])
+            self.assertEqual(p_dana["bodyHtml"], html_text)
+            self.assertEqual(compute_social_html_hash(p_dana["bodyHtml"]), p_dana["htmlTextHash"])
+
+            # 4. Anonymous / outsider gets NOTHING (content gated <=3rd deg)!
+            self.assertEqual(store.list_thread(target, viewer_pub_id=None), [])
 
 
 if __name__ == "__main__":

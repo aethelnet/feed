@@ -1636,8 +1636,8 @@ def validate_safe_social_html(raw_html: str) -> None:
         raise ValueError(parser.unsafe_reason)
 
 
-SOCIAL_VIS_MODES = ("all", "deg3", "deg2", "deg1")
-_VIS_MAX_HOPS: dict[str, int | None] = {"all": None, "deg3": 3, "deg2": 2, "deg1": 1}
+SOCIAL_VIS_MODES = ("all", "deg3", "deg2", "deg1", "mutual")
+_VIS_MAX_HOPS: dict[str, int | None] = {"all": None, "deg3": 3, "deg2": 2, "deg1": 1, "mutual": 0}
 
 
 def normalize_social_vis(raw: str | None) -> str:
@@ -1647,6 +1647,10 @@ def normalize_social_vis(raw: str | None) -> str:
 
 def compute_social_name_hash(author_name: str, name_salt: str) -> str:
     return hashlib.sha256(f"{author_name}\n{name_salt}".encode("utf-8")).hexdigest()
+
+
+def compute_social_html_hash(raw_html: str) -> str:
+    return hashlib.sha256(str(raw_html or "").encode("utf-8")).hexdigest()
 
 
 def build_social_sign_payload(
@@ -1703,6 +1707,42 @@ def build_social_sign_payload_v2(
             title,
             body_text,
             body_html,
+            str(int(created_at)),
+            pub_key,
+        ]
+    ).encode("utf-8")
+
+
+def build_social_sign_payload_v3(
+    *,
+    kind: str,
+    target_url: str,
+    name_hash: str,
+    burner: bool,
+    name_visibility: str,
+    content_visibility: str,
+    media_visibility: str,
+    title: str,
+    body_text: str,
+    html_full_hash: str,
+    html_text_hash: str,
+    created_at: int,
+    pub_key: str,
+) -> bytes:
+    return "\n".join(
+        [
+            "feed-social-v3",
+            kind,
+            target_url,
+            name_hash,
+            "1" if burner else "0",
+            name_visibility,
+            content_visibility,
+            media_visibility,
+            title,
+            body_text,
+            html_full_hash,
+            html_text_hash,
             str(int(created_at)),
             pub_key,
         ]
@@ -1811,7 +1851,11 @@ class SocialStore:
                         name_salt TEXT NOT NULL DEFAULT '',
                         name_hash TEXT NOT NULL DEFAULT '',
                         name_visibility TEXT NOT NULL DEFAULT 'all',
-                        content_visibility TEXT NOT NULL DEFAULT 'all'
+                        content_visibility TEXT NOT NULL DEFAULT 'all',
+                        media_visibility TEXT NOT NULL DEFAULT 'all',
+                        body_html_text TEXT NOT NULL DEFAULT '',
+                        html_full_hash TEXT NOT NULL DEFAULT '',
+                        html_text_hash TEXT NOT NULL DEFAULT ''
                     )
                     """
                 )
@@ -1824,6 +1868,10 @@ class SocialStore:
                     ("name_hash", "TEXT NOT NULL DEFAULT ''"),
                     ("name_visibility", "TEXT NOT NULL DEFAULT 'all'"),
                     ("content_visibility", "TEXT NOT NULL DEFAULT 'all'"),
+                    ("media_visibility", "TEXT NOT NULL DEFAULT 'all'"),
+                    ("body_html_text", "TEXT NOT NULL DEFAULT ''"),
+                    ("html_full_hash", "TEXT NOT NULL DEFAULT ''"),
+                    ("html_text_hash", "TEXT NOT NULL DEFAULT ''"),
                 ]
                 for col, ddl in migrations:
                     if col not in existing_cols:
@@ -1872,7 +1920,12 @@ class SocialStore:
             "nameHash": row["name_hash"] or "",
             "nameVisibility": normalize_social_vis(row["name_visibility"]),
             "contentVisibility": normalize_social_vis(row["content_visibility"]),
+            "mediaVisibility": normalize_social_vis(row["media_visibility"]),
+            "bodyHtmlText": row["body_html_text"] or "",
+            "htmlFullHash": row["html_full_hash"] or "",
+            "htmlTextHash": row["html_text_hash"] or "",
             "nameMasked": False,
+            "mediaMasked": False,
         }
 
     def create_post(self, payload: dict) -> dict:
@@ -1898,18 +1951,56 @@ class SocialStore:
             raise ValueError("Zeitstempel außerhalb des erlaubten Fensters (±10 Min.)")
         pub_id = p256_pub_id(pub_key)
 
-        sig_version = int(payload.get("sigVersion") or (2 if payload.get("nameHash") else 1))
+        sig_version = int(
+            payload.get("sigVersion")
+            or (3 if payload.get("htmlFullHash") else 2 if payload.get("nameHash") else 1)
+        )
         name_vis = "all" if burner else normalize_social_vis(payload.get("nameVisibility"))
         content_vis = "all" if burner else normalize_social_vis(payload.get("contentVisibility"))
+        media_vis = "all" if burner else normalize_social_vis(payload.get("mediaVisibility"))
         name_salt = str(payload.get("nameSalt") or "").strip()[:64]
         name_hash = str(payload.get("nameHash") or "").strip().lower()[:64]
+        body_html_text = str(payload.get("bodyHtmlText") or "")
+        html_full_hash = str(payload.get("htmlFullHash") or "").strip().lower()[:64]
+        html_text_hash = str(payload.get("htmlTextHash") or "").strip().lower()[:64]
 
-        if sig_version == 2:
+        if sig_version == 3:
+            if len(name_salt) < 8:
+                raise ValueError("nameSalt fehlt oder zu kurz")
+            if name_hash != compute_social_name_hash(author_name, name_salt):
+                raise ValueError("Ungültiger nameHash für authorName")
+            validate_safe_social_html(body_html_text)
+            if media_vis != "all" and re.search(r"<img\b", body_html_text, re.I):
+                raise ValueError("Text-Variante darf bei Foto-Gate keine <img>-Tags enthalten")
+            if html_full_hash != compute_social_html_hash(body_html):
+                raise ValueError("Ungültiger htmlFullHash")
+            if html_text_hash != compute_social_html_hash(body_html_text):
+                raise ValueError("Ungültiger htmlTextHash")
+            msg = build_social_sign_payload_v3(
+                kind=kind,
+                target_url=target_url,
+                name_hash=name_hash,
+                burner=burner,
+                name_visibility=name_vis,
+                content_visibility=content_vis,
+                media_visibility=media_vis,
+                title=title,
+                body_text=body_text,
+                html_full_hash=html_full_hash,
+                html_text_hash=html_text_hash,
+                created_at=created_at,
+                pub_key=pub_key,
+            )
+        elif sig_version == 2:
             if len(name_salt) < 8:
                 raise ValueError("nameSalt fehlt oder zu kurz")
             expected_hash = compute_social_name_hash(author_name, name_salt)
             if name_hash != expected_hash:
                 raise ValueError("Ungültiger nameHash für authorName")
+            media_vis = "all"
+            body_html_text = ""
+            html_full_hash = ""
+            html_text_hash = ""
             msg = build_social_sign_payload_v2(
                 kind=kind,
                 target_url=target_url,
@@ -1924,10 +2015,13 @@ class SocialStore:
                 pub_key=pub_key,
             )
         elif sig_version == 1:
-            if name_vis != "all" or content_vis != "all":
-                raise ValueError("Grad-Sichtbarkeit erfordert Signatur-Version 2")
+            if name_vis != "all" or content_vis != "all" or media_vis != "all":
+                raise ValueError("Grad-Sichtbarkeit erfordert Signatur-Version 2 oder 3")
             name_salt = ""
             name_hash = ""
+            body_html_text = ""
+            html_full_hash = ""
+            html_text_hash = ""
             msg = build_social_sign_payload(
                 kind=kind,
                 target_url=target_url,
@@ -1959,14 +2053,16 @@ class SocialStore:
                     """
                     INSERT OR REPLACE INTO social_posts
                     (id, kind, target_url, author_name, pub_id, pub_key, burner, title, body_text, body_html,
-                     tags_json, created_at, sig, sig_version, name_salt, name_hash, name_visibility, content_visibility)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     tags_json, created_at, sig, sig_version, name_salt, name_hash, name_visibility, content_visibility,
+                     media_visibility, body_html_text, html_full_hash, html_text_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         post_id, kind, target_url, author_name, pub_id, pub_key,
                         1 if burner else 0, title, body_text, body_html,
                         json.dumps(clean_tags, ensure_ascii=False), created_at, sig,
                         sig_version, name_salt, name_hash, name_vis, content_vis,
+                        media_vis, body_html_text, html_full_hash, html_text_hash,
                     ),
                 )
                 row = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()
@@ -2039,15 +2135,20 @@ class SocialStore:
             "createdAt": created_at,
         }
 
-    def _load_vouch_graph_unlocked(self, conn: sqlite3.Connection) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, str]]:
-        adj: dict[str, list[tuple[str, int, str]]] = {}
+    def _load_vouch_graph_unlocked(
+        self, conn: sqlite3.Connection
+    ) -> tuple[dict[str, list[tuple[str, int, str, int]]], dict[str, str]]:
+        adj: dict[str, list[tuple[str, int, str, int]]] = {}
         names: dict[str, str] = {}
-        for r in conn.execute("SELECT voucher_pub_id, target_pub_id, weight, target_name FROM social_vouches WHERE weight > 0"):
+        for r in conn.execute(
+            "SELECT voucher_pub_id, target_pub_id, weight, target_name, created_at FROM social_vouches WHERE weight > 0"
+        ):
             v_id = r["voucher_pub_id"]
             t_id = r["target_pub_id"]
             w = int(r["weight"])
             t_name = str(r["target_name"] or "").strip()
-            adj.setdefault(v_id, []).append((t_id, w, t_name))
+            c_at = int(r["created_at"] or 0)
+            adj.setdefault(v_id, []).append((t_id, w, t_name, c_at))
             if t_name and t_id not in names:
                 names[t_id] = t_name
         # Enrich bridge display names strictly from public (name_visibility='all', non-burner) posts only!
@@ -2061,46 +2162,71 @@ class SocialStore:
     @staticmethod
     def _compute_wot_from_adj(
         root_pub_id: str,
-        adj: dict[str, list[tuple[str, int, str]]],
+        adj: dict[str, list[tuple[str, int, str, int]]],
         names: dict[str, str],
         max_hops: int = 3,
     ) -> dict:
         clean_root = re.sub(r"[^a-f0-9]", "", str(root_pub_id or "").lower())
         if not clean_root:
-            return {"root": "", "nodes": {}, "myVouches": []}
+            return {"root": "", "nodes": {}, "myVouches": [], "mutualIds": [], "incomingRequests": []}
+
+        # Incoming vouches targeting root_pub_id -> powers Mutual Friends & Incoming Requests!
+        incoming_by_src: dict[str, tuple[int, int]] = {}
+        for src_id, edges in adj.items():
+            if src_id == clean_root:
+                continue
+            for tgt_id, w, _tn, c_at in edges:
+                if tgt_id == clean_root:
+                    incoming_by_src[src_id] = (w, c_at)
+                    break
 
         # Strictly directed outgoing expansion from root_pub_id (Sybil-resistant!)
         direct_edges = adj.get(clean_root, [])
         deg1: dict[str, dict] = {}
         my_vouches: list[dict] = []
-        for t1, w1, t1_name in direct_edges:
+        mutual_ids: list[str] = []
+        for t1, w1, t1_name, _c_at in direct_edges:
             if t1 == clean_root:
                 continue
             label = t1_name or names.get(t1) or f"{t1[:4]}·{t1[4:8]}"
+            is_mut = t1 in incoming_by_src
+            if is_mut:
+                mutual_ids.append(t1)
             deg1[t1] = {
                 "degree": 1,
-                "score": 2.0 if w1 >= 2 else 1.0,
+                "score": (2.3 if is_mut else 2.0) if w1 >= 2 else (1.3 if is_mut else 1.0),
                 "directWeight": w1,
+                "mutual": is_mut,
                 "name": label,
                 "viaMap": {},
             }
-            my_vouches.append({"pubId": t1, "weight": w1, "name": label})
+            my_vouches.append({"pubId": t1, "weight": w1, "name": label, "mutual": is_mut})
+
+        incoming_requests: list[dict] = []
+        for src_id, (w_in, c_at) in sorted(incoming_by_src.items(), key=lambda kv: -kv[1][1]):
+            if src_id in deg1:
+                continue
+            incoming_requests.append({
+                "pubId": src_id,
+                "name": names.get(src_id) or f"{src_id[:4]}·{src_id[4:8]}",
+                "weight": w_in,
+                "createdAt": c_at,
+            })
 
         deg2: dict[str, dict] = {}
         if max_hops >= 2:
             for t1, d1 in deg1.items():
                 w1 = d1["directWeight"]
-                for t2, w2, _t2_name in adj.get(t1, []):
+                for t2, w2, _t2_name, _c2 in adj.get(t1, []):
                     if t2 == clean_root:
                         continue
                     contrib = (0.55 if w1 >= 2 else 0.32) * (1.25 if w2 >= 2 else 1.0)
                     if t2 in deg1:
-                        # Mutual circle confirmation lifts score cleanly
                         deg1[t2]["score"] += 0.25 * contrib
                         continue
                     ent = deg2.get(t2)
                     if ent is None:
-                        ent = {"degree": 2, "score": 0.0, "directWeight": 0, "viaMap": {}}
+                        ent = {"degree": 2, "score": 0.0, "directWeight": 0, "mutual": False, "viaMap": {}}
                         deg2[t2] = ent
                     ent["score"] += contrib
                     ent["viaMap"][t1] = ent["viaMap"].get(t1, 0.0) + contrib
@@ -2110,13 +2236,13 @@ class SocialStore:
             for t2, d2 in deg2.items():
                 parent_strength = min(1.5, d2["score"])
                 top_bridges = sorted(d2["viaMap"].items(), key=lambda kv: -kv[1])[:2]
-                for t3, w3, _t3_name in adj.get(t2, []):
+                for t3, w3, _t3_name, _c3 in adj.get(t2, []):
                     if t3 == clean_root or t3 in deg1 or t3 in deg2:
                         continue
                     contrib = parent_strength * (0.28 if w3 >= 2 else 0.16)
                     ent = deg3.get(t3)
                     if ent is None:
-                        ent = {"degree": 3, "score": 0.0, "directWeight": 0, "viaMap": {}}
+                        ent = {"degree": 3, "score": 0.0, "directWeight": 0, "mutual": False, "viaMap": {}}
                         deg3[t3] = ent
                     ent["score"] += contrib
                     for b_id, b_w in top_bridges:
@@ -2134,10 +2260,17 @@ class SocialStore:
                     "degree": info["degree"],
                     "score": round(info["score"], 2),
                     "directWeight": info["directWeight"],
+                    "mutual": bool(info.get("mutual")),
                     "via": via_list,
                     "viaCount": len(bridges),
                 }
-        return {"root": clean_root, "nodes": nodes, "myVouches": my_vouches}
+        return {
+            "root": clean_root,
+            "nodes": nodes,
+            "myVouches": my_vouches,
+            "mutualIds": mutual_ids,
+            "incomingRequests": incoming_requests,
+        }
 
     def compute_wot(self, root_pub_id: str, max_hops: int = 3) -> dict:
         with self._lock:
@@ -2149,9 +2282,10 @@ class SocialStore:
         if not raw_posts:
             return []
         need_graph = bool(viewer_pub_id) or any(
-            p["contentVisibility"] != "all" or p["nameVisibility"] != "all" for p in raw_posts
+            p["contentVisibility"] != "all" or p["nameVisibility"] != "all" or p["mediaVisibility"] != "all"
+            for p in raw_posts
         )
-        adj: dict[str, list[tuple[str, int, str]]] = {}
+        adj: dict[str, list[tuple[str, int, str, int]]] = {}
         names: dict[str, str] = {}
         if need_graph:
             adj, names = self._load_vouch_graph_unlocked(conn)
@@ -2162,39 +2296,47 @@ class SocialStore:
 
         author_wot_cache: dict[str, dict[str, dict]] = {}
 
-        def viewer_degree_from_author(author_id: str) -> int | None:
+        def viewer_passes_vis(vis_mode: str, author_id: str) -> bool:
+            vm = normalize_social_vis(vis_mode)
+            if vm == "all":
+                return True
             if not viewer_pub_id:
-                return None
+                return False
             if viewer_pub_id == author_id:
-                return 0
+                return True
             nodes = author_wot_cache.get(author_id)
             if nodes is None:
                 nodes = self._compute_wot_from_adj(author_id, adj, names, max_hops=3)["nodes"]
                 author_wot_cache[author_id] = nodes
             hit = nodes.get(viewer_pub_id)
-            return hit["degree"] if hit else None
+            if not hit:
+                return False
+            if vm == "mutual":
+                return bool(hit.get("mutual"))
+            max_h = _VIS_MAX_HOPS.get(vm)
+            return max_h is not None and hit["degree"] <= max_h
 
         visible: list[dict] = []
         for p in raw_posts:
-            # 1. Server-enforced CONTENT degree gate (completely withhold out-of-degree content!)
-            c_hops = _VIS_MAX_HOPS.get(p["contentVisibility"])
-            if c_hops is not None:
-                v_deg = viewer_degree_from_author(p["pubId"])
-                if v_deg is None or v_deg > c_hops:
-                    continue
-            # 2. Server-enforced NAME degree gate (strip authorName + nameSalt, keep nameHash so P-256 sig stays valid!)
+            # 1. Server-enforced CONTENT gate (withhold post completely outside allowed degree/mutual circle!)
+            if not viewer_passes_vis(p["contentVisibility"], p["pubId"]):
+                continue
             out = dict(p)
-            n_hops = _VIS_MAX_HOPS.get(p["nameVisibility"])
-            if n_hops is not None:
-                v_deg = viewer_degree_from_author(p["pubId"])
-                if v_deg is None or v_deg > n_hops:
-                    out["authorName"] = ""
-                    out["nameSalt"] = ""
-                    out["nameMasked"] = True
-            # 3. Attach viewer's own Web-of-Trust provenance (degree, weighted score, via bridges!)
+            # Never leak internal text-only duplicate column raw to wire unnecessarily
+            text_only_html = out.pop("bodyHtmlText", "")
+            # 2. Server-enforced NAME gate (strip authorName + nameSalt, keep nameHash so P-256 sig stays valid!)
+            if not viewer_passes_vis(p["nameVisibility"], p["pubId"]):
+                out["authorName"] = ""
+                out["nameSalt"] = ""
+                out["nameMasked"] = True
+            # 3. Server-enforced MEDIA/PHOTO gate (swap full HTML to signed text-only variant without <img>!)
+            if p["mediaVisibility"] != "all" and not viewer_passes_vis(p["mediaVisibility"], p["pubId"]):
+                out["bodyHtml"] = text_only_html
+                out["mediaMasked"] = True
+            # 4. Attach viewer's own Web-of-Trust provenance (degree, mutual flag, weighted score, via bridges!)
             if viewer_pub_id:
                 if p["pubId"] == viewer_pub_id:
-                    out["wot"] = {"degree": 0, "score": 99.0, "directWeight": 0, "via": [], "viaCount": 0}
+                    out["wot"] = {"degree": 0, "score": 99.0, "directWeight": 0, "mutual": True, "via": [], "viaCount": 0}
                 else:
                     out["wot"] = viewer_wot_nodes.get(p["pubId"])
             visible.append(out)

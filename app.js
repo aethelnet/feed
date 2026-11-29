@@ -4723,6 +4723,7 @@
     if (except !== "recipe" && state.drawerOpen) { state.drawerOpen = false; $("#recipe-drawer").classList.add("hidden"); }
     if (except !== "archive" && state.archiveDrawerOpen) { state.archiveDrawerOpen = false; $("#archive-drawer").classList.add("hidden"); }
     if (except !== "sources" && state.sourcesDrawerOpen) { state.sourcesDrawerOpen = false; $("#sources-drawer")?.classList.add("hidden"); }
+    if (except !== "kreis" && state.kreisDrawerOpen) { state.kreisDrawerOpen = false; $("#kreis-drawer")?.classList.add("hidden"); }
     if (except !== "spaces" && state.spacesDrawerOpen) { state.spacesDrawerOpen = false; $("#spaces-drawer")?.classList.add("hidden"); }
     if (except !== "paper" && state.paperOpen) togglePaperPopover(false);
     if (except !== "trail" && state.trailOpen) toggleTrailPopover(false);
@@ -12033,6 +12034,9 @@
   });
 
   $("#btn-edit-active").addEventListener("click", () => setSourcesDrawerOpen(!state.sourcesDrawerOpen));
+  $("#btn-kreis-open")?.addEventListener("click", () => setKreisDrawerOpen(!state.kreisDrawerOpen));
+  $("#btn-kreis-close")?.addEventListener("click", () => setKreisDrawerOpen(false));
+  $("#btn-src-open-kreis")?.addEventListener("click", () => setKreisDrawerOpen(true));
   $("#btn-rd-close").addEventListener("click", () => setDrawerOpen(false));
   $("#btn-share-recipe").addEventListener("click", shareActiveRecipe);
   $("#btn-export-space-bundle")?.addEventListener("click", () => exportSpaceBundleJson(activeSpace()));
@@ -15762,7 +15766,22 @@
     }
   }
 
-  // ==================== v60: SOCIAL RELAY UI (READER THREAD, SOURCES DRAWER & HUMAN-OVER-RSS SYNC) ====================
+  function setKreisDrawerOpen(open) {
+    state.kreisDrawerOpen = !!open;
+    if (state.kreisDrawerOpen) closeAllSideDrawers("kreis");
+    const el = $("#kreis-drawer");
+    if (el) el.classList.toggle("hidden", !state.kreisDrawerOpen);
+    if (state.kreisDrawerOpen) {
+      renderSocialSourcesSection();
+      if (window.FEED_SOCIAL) {
+        window.FEED_SOCIAL.fetchWotGraph({ force: true }).then(() => {
+          if (state.kreisDrawerOpen) renderSocialSourcesSection();
+        }).catch(() => {});
+      }
+    }
+  }
+
+  // ==================== v60–v63: SOCIAL RELAY UI (READER THREAD, KREIS DRAWER & HUMAN-OVER-RSS SYNC) ====================
   function formatSocialAge(tsSec) {
     const diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(tsSec || 0));
     if (diff < 60) return T("gerade eben", "just now");
@@ -15777,6 +15796,9 @@
     }
     if (p.isSelf) {
       return `<span class="soc-badge is-self mono" title="${T("Deine eigene P-256 Signatur", "Your signed P-256 identity")}">✓ ${T("Du", "You")} · ${esc(S.formatShortId(p.pubId))}</span>`;
+    }
+    if (p.isMutual) {
+      return `<span class="soc-badge is-fol mono" title="${T("Gegenseitig bestätigt (ihr bürgt füreinander)", "Mutually confirmed friends (both vouched)")}">${T("↔ Freunde", "↔ Mutual")}</span>`;
     }
     if (p.degree === 1) {
       if (p.directWeight >= 2) {
@@ -15820,6 +15842,7 @@
         ["deg3", T("≤ 3. Grad", "≤ 3rd deg")],
         ["deg2", T("≤ 2. Grad", "≤ 2nd deg")],
         ["deg1", T("Nur 1. Grad", "1st deg")],
+        ["mutual", T("Freunde ↔", "Mutual ↔")],
       ]
         .map(([k, lbl]) => `<option value="${k}" ${selVal === k ? "selected" : ""}>${esc(lbl)}</option>`)
         .join("");
@@ -15827,9 +15850,10 @@
     const renderBody = (res, errMsg = "") => {
       if (!sec.isConnected) return;
       const filterBtns = [
-        ["deg1", T("1. Grad", "1st")],
-        ["deg2", T("2. Grad", "2nd")],
-        ["deg3", T("3. Grad", "3rd")],
+        ["mutual", T("Freunde", "Mutual")],
+        ["deg1", T("1.", "1st")],
+        ["deg2", T("2.", "2nd")],
+        ["deg3", T("3.", "3rd")],
         ["named", T("Ohne Anonyme", "No Burners")],
         ["all", T("Alle", "All")],
       ]
@@ -15843,7 +15867,7 @@
         sec.innerHTML = `
           <div class="soc-head">
             <span class="mono sm">${T("STIMMEN AM RELAY", "RELAY VOICES")}</span>
-            <span class="mono sm muted">${T("Nur lokal (in Quellen aktivierbar)", "Local-only (enable in Sources)")}</span>
+            <span class="mono sm muted">${T("Nur lokal (in Kreis aktivierbar)", "Local-only (enable in Circle)")}</span>
           </div>`;
         return;
       }
@@ -15860,11 +15884,13 @@
       }
       if (res?.hiddenOutside) {
         const degTxt =
-          prefs.readFilter === "deg1"
-            ? T("1. Grad", "1st deg")
-            : prefs.readFilter === "deg2"
-              ? T("2. Grad", "2nd deg")
-              : T("3. Grad", "3rd deg");
+          prefs.readFilter === "mutual"
+            ? T("Freunde", "Mutual")
+            : prefs.readFilter === "deg1"
+              ? T("1. Grad", "1st deg")
+              : prefs.readFilter === "deg2"
+                ? T("2. Grad", "2nd deg")
+                : T("3. Grad", "3rd deg");
         hiddenNotes.push(
           T(
             `${res.hiddenOutside} außerhalb ${degTxt} ausgeblendet`,
@@ -15888,6 +15914,9 @@
                 const nameMaskHtml = p.nameMasked
                   ? `<span class="soc-badge is-gate mono" title="${T("Der echte Name wird nur innerhalb des eingestellten Vertrauens-Grads ausgeliefert", "Real name is only revealed within the author's degree threshold")}">${T("Name", "Name")}: ${esc(S.formatVisLabel(p.nameVisibility, true))}</span>`
                   : "";
+                const mediaMaskHtml = p.mediaMasked
+                  ? `<span class="soc-badge is-gate mono" title="${T("Fotos/Medien dieses Beitrags sind nur für einen engeren Grad freigegeben", "Photos/media of this post are restricted to a closer degree")}">${T("Fotos", "Photos")}: ${esc(S.formatVisLabel(p.mediaVisibility, true))}</span>`
+                  : "";
                 const contentGateHtml =
                   p.contentVisibility && p.contentVisibility !== "all"
                     ? `<span class="soc-badge is-gate mono" title="${T("Inhalt nur für diesen Vertrauens-Grad am Relay freigegeben", "Content restricted to this trust degree on the relay")}">${T("Kreis", "Circle")}: ${esc(S.formatVisLabel(p.contentVisibility, true))}</span>`
@@ -15901,7 +15930,7 @@
                 const contentHtml = p.safeHtml
                   ? `<div class="soc-post-html cm-sheet-body">${p.safeHtml}</div>`
                   : `<div class="soc-post-text">${esc(p.bodyText || "")}</div>`;
-                const degClass = p.degree === 1 ? "is-followed" : p.degree === 2 ? "is-deg2" : p.degree === 3 ? "is-deg3" : "";
+                const degClass = p.degree === 1 || p.isMutual ? "is-followed" : p.degree === 2 ? "is-deg2" : p.degree === 3 ? "is-deg3" : "";
                 return `
                   <article class="soc-post ${degClass} ${p.burner ? "is-burner" : ""}" data-soc-post-id="${esc(p.id)}" data-soc-degree="${p.degree === null || p.degree === undefined ? "inf" : p.degree}">
                     <div class="soc-post-head">
@@ -15909,6 +15938,7 @@
                         <strong>${esc(p.displayAuthor || "")}</strong>
                         ${badgeHtml}
                         ${nameMaskHtml}
+                        ${mediaMaskHtml}
                         ${contentGateHtml}
                         <span class="mono sm muted">${esc(formatSocialAge(p.createdAt))}</span>
                       </span>
@@ -15961,17 +15991,29 @@
   }
 
   function renderSocialSourcesSection() {
-    const body = $("#src-social-body");
-    const sumMeta = $("#src-social-sum-meta");
-    const sumTitle = $("#src-social-title");
-    if (!body || !window.FEED_SOCIAL) return;
+    const body = $("#kreis-drawer-body");
+    const sumMeta = $("#kreis-drawer-meta");
+    const reqBadge = $("#kreis-req-badge");
+    if (!window.FEED_SOCIAL) return;
     const S = window.FEED_SOCIAL;
     const prefs = S.getPrefs();
     const id = S.getIdentitySync();
     const wotSum = S.getWotSummarySync();
+    const reqList = wotSum.incomingRequests || [];
+    if (reqBadge) {
+      reqBadge.textContent = reqList.length ? ` (${reqList.length})` : "";
+    }
+    if (!body) return;
+
     const peerMap = new Map();
     for (const p of Object.values(prefs.following || {})) {
-      peerMap.set(p.pubId, { pubId: p.pubId, name: p.name || S.formatShortId(p.pubId), silent: true, weight: 0 });
+      peerMap.set(p.pubId, {
+        pubId: p.pubId,
+        name: p.name || S.formatShortId(p.pubId),
+        silent: true,
+        weight: 0,
+        mutual: wotSum.mutualSet.has(p.pubId),
+      });
     }
     for (const v of Object.values(prefs.vouches || {})) {
       const prev = peerMap.get(v.pubId);
@@ -15980,32 +16022,56 @@
         name: v.name || prev?.name || S.formatShortId(v.pubId),
         silent: !!prev?.silent,
         weight: Number(v.weight || 1),
+        mutual: !!(v.mutual || wotSum.mutualSet.has(v.pubId)),
       });
     }
-    const peerList = Array.from(peerMap.values()).sort((a, b) => b.weight - a.weight || a.name.localeCompare(b.name));
+    const peerList = Array.from(peerMap.values()).sort(
+      (a, b) => Number(b.mutual) - Number(a.mutual) || b.weight - a.weight || a.name.localeCompare(b.name)
+    );
     const muteList = Object.values(prefs.muted || {});
-    if (sumTitle) sumTitle.textContent = T("Social & Identität", "Social & Identity");
     if (sumMeta) {
       const fLbl =
         !prefs.enabled
           ? T("Nur lokal", "Local-only")
-          : prefs.readFilter === "deg1"
-            ? T("1. Grad", "1st deg")
-            : prefs.readFilter === "deg2"
-              ? T("≤ 2. Grad", "≤ 2nd deg")
-              : prefs.readFilter === "deg3"
-                ? T("≤ 3. Grad", "≤ 3rd deg")
-                : prefs.readFilter === "named"
-                  ? T("Ohne Anonyme", "No Burners")
-                  : T("Alle aktiv", "All active");
+          : prefs.readFilter === "mutual"
+            ? T("Freunde ↔", "Mutual ↔")
+            : prefs.readFilter === "deg1"
+              ? T("1. Grad", "1st deg")
+              : prefs.readFilter === "deg2"
+                ? T("≤ 2. Grad", "≤ 2nd deg")
+                : prefs.readFilter === "deg3"
+                  ? T("≤ 3. Grad", "≤ 3rd deg")
+                  : prefs.readFilter === "named"
+                    ? T("Ohne Anonyme", "No Burners")
+                    : T("Alle aktiv", "All active");
       sumMeta.textContent = `${fLbl}${peerList.length ? ` · ${peerList.length}` : ""}`;
     }
 
+    const reqHtml = reqList.length
+      ? `<div class="soc-sub-blk soc-req-blk">
+           <div class="mono sm">${T("ANFRAGEN (EINGEHENDE BÜRGSCHAFTEN)", "INCOMING FRIEND REQUESTS")} (${reqList.length})</div>
+           ${reqList
+             .map(
+               (r) =>
+                 `<div class="soc-peer-row is-req">
+                    <span class="soc-peer-lbl"><strong>${esc(r.name)}</strong> <span class="mono sm muted">${esc(S.formatShortId(r.pubId))}</span></span>
+                    <div class="soc-peer-ctrls">
+                      <button type="button" class="btn primary sm" data-soc-req-accept="${esc(r.pubId)}" data-soc-req-name="${esc(r.name)}" title="${T("Gegenbürgen → wird sofort gegenseitig (Freunde ↔)", "Vouch back → becomes mutual friends ↔")}">${T("Annehmen ↔", "Accept ↔")}</button>
+                      <button type="button" class="btn ghost sm" data-soc-req-dismiss="${esc(r.pubId)}" title="${T("Anfrage ignorieren", "Ignore request")}">${T("Ignorieren", "Ignore")}</button>
+                      <button type="button" class="soc-micro-btn" data-soc-req-mute="${esc(r.pubId)}" data-soc-req-name="${esc(r.name)}" title="${T("Stummschalten", "Mute")}">×</button>
+                    </div>
+                  </div>`
+             )
+             .join("")}
+         </div>`
+      : "";
+
     const filterBtns = [
-      ["deg1", T("1. Grad", "1st")],
-      ["deg2", T("2. Grad", "2nd")],
-      ["deg3", T("3. Grad", "3rd")],
-      ["named", T("Ohne Anonyme", "No Burners")],
+      ["mutual", T("Freunde", "Mutual")],
+      ["deg1", T("1.", "1st")],
+      ["deg2", T("2.", "2nd")],
+      ["deg3", T("3.", "3rd")],
+      ["named", T("Ohne Anon.", "No Burners")],
       ["all", T("Alle", "All")],
     ]
       .map(
@@ -16019,11 +16085,12 @@
         ["all", T("Alle", "All")],
         ["deg3", T("≤ 3.", "≤ 3rd")],
         ["deg2", T("≤ 2.", "≤ 2nd")],
-        ["deg1", T("1. Grad", "1st")],
+        ["deg1", T("1.", "1st")],
+        ["mutual", T("↔", "↔")],
       ]
         .map(
           ([k, lbl]) =>
-            `<button type="button" class="soc-seg-btn ${curVal === k ? "active" : ""}" ${attrName}="${k}">${esc(lbl)}</button>`
+            `<button type="button" class="soc-seg-btn ${curVal === k ? "active" : ""}" ${attrName}="${k}" title="${esc(S.formatVisLabel(k, false))}">${esc(lbl)}</button>`
         )
         .join("");
 
@@ -16032,8 +16099,12 @@
       ? peerList
           .map(
             (p) =>
-              `<div class="soc-peer-row">
-                 <span class="soc-peer-lbl"><strong>${esc(p.name)}</strong> <span class="mono sm muted">${esc(S.formatShortId(p.pubId))}</span></span>
+              `<div class="soc-peer-row ${p.mutual ? "is-mutual" : ""}">
+                 <span class="soc-peer-lbl">
+                   <strong>${esc(p.name)}</strong>
+                   ${p.mutual ? `<span class="soc-badge is-fol mono">${T("↔ Freunde", "↔ Mutual")}</span>` : ""}
+                   <span class="mono sm muted">${esc(S.formatShortId(p.pubId))}</span>
+                 </span>
                  <div class="soc-peer-ctrls">
                    <div class="soc-seg" role="group">
                      <button type="button" class="soc-seg-btn ${p.weight === 0 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="0" title="${T("Privat still folgen (nicht im öffentlichen Graphen)", "Silent local follow only")}">${T("Still", "Silent")}</button>
@@ -16045,7 +16116,7 @@
                </div>`
           )
           .join("")
-      : `<div class="muted sm">${T("Noch niemand im Netz — Folge-Link einfügen oder im Reader auf „Still“ / „Bürgen“ klicken.", "No contacts yet — paste a follow link or click Silent / Vouch in Reader.")}</div>`;
+      : `<div class="muted sm">${T("Noch niemand im Kreis — Folge-Link einfügen oder im Reader auf „Still“ / „Bürgen“ klicken.", "No contacts yet — paste a follow link or click Silent / Vouch in Reader.")}</div>`;
 
     const muteHtml = muteList.length
       ? `<div class="soc-sub-blk">
@@ -16060,17 +16131,21 @@
       : "";
 
     const filterHint =
-      prefs.readFilter === "deg1"
-        ? T("Nur direkte Kontakte (1. Grad: gebürgt oder still gefolgt).", "Direct contacts only (1st degree: vouched or silently followed).")
-        : prefs.readFilter === "deg2"
-          ? T("Direkte Kontakte + Kontakte deiner gebürgten Kontakte (bis 2. Grad, mit Bürge-Pfad).", "Direct contacts + friends of your vouched contacts (up to 2nd degree, with bridge path).")
-          : prefs.readFilter === "deg3"
-            ? T("Dein erweitertes Vertrauens-Netz bis 3. Grad (Sybil-sicher über ausgehende Bürgschaften).", "Your extended trust network up to 3rd degree (Sybil-safe outgoing vouches).")
-            : prefs.readFilter === "named"
-              ? T("Wegwerf-IDs (anonyme Einmal-Kommentare) werden vollständig ausgeblendet.", "Disposable burner IDs are completely hidden.")
-              : T("Zeigt alle Stimmen am Relay; dein Netzwerk steht oben mit Bürge-Pfad.", "Shows all voices on the relay; your network ranks first with bridge paths.");
+      prefs.readFilter === "mutual"
+        ? T("Nur gegenseitig bestätigte Freunde (beide haben füreinander gebürgt).", "Mutually confirmed friends only (both vouched for each other).")
+        : prefs.readFilter === "deg1"
+          ? T("Nur direkte Kontakte (1. Grad: gebürgt oder still gefolgt).", "Direct contacts only (1st degree: vouched or silently followed).")
+          : prefs.readFilter === "deg2"
+            ? T("Direkte Kontakte + Kontakte deiner gebürgten Kontakte (bis 2. Grad, mit Bürge-Pfad).", "Direct contacts + friends of your vouched contacts (up to 2nd degree, with bridge path).")
+            : prefs.readFilter === "deg3"
+              ? T("Dein erweitertes Vertrauens-Netz bis 3. Grad (Sybil-sicher über ausgehende Bürgschaften).", "Your extended trust network up to 3rd degree (Sybil-safe outgoing vouches).")
+              : prefs.readFilter === "named"
+                ? T("Wegwerf-IDs (anonyme Einmal-Kommentare) werden vollständig ausgeblendet.", "Disposable burner IDs are completely hidden.")
+                : T("Zeigt alle Stimmen am Relay; dein Netzwerk steht oben mit Bürge-Pfad.", "Shows all voices on the relay; your network ranks first with bridge paths.");
 
     body.innerHTML = `
+      ${reqHtml}
+
       <div class="soc-sub-blk">
         <div class="soc-row-between">
           <span class="mono sm">${T("EMPFANGS-GRAD (WAS DU SIEHST)", "RECEIVER DEGREE (WHAT YOU SEE)")}</span>
@@ -16081,14 +16156,16 @@
       </div>
 
       <div class="soc-sub-blk">
-        <div class="mono sm">${T("STANDARD-SCHUTZ BEIM POSTEN (WER DICH SIEHT)", "DEFAULT POST PRIVACY (WHO SEES YOU)")}</div>
+        <div class="mono sm">${T("STANDARD-SCHUTZ BEIM POSTEN (WER WAS SIEHT)", "DEFAULT POST PRIVACY (WHO SEES WHAT)")}</div>
         <div class="soc-vis-grid">
           <span class="mono sm muted">${T("Inhalt", "Content")}</span>
           <div class="soc-seg" role="group">${visSegHtml("data-soc-def-cvis", prefs.defaultContentVis)}</div>
+          <span class="mono sm muted">${T("Fotos", "Photos")}</span>
+          <div class="soc-seg" role="group">${visSegHtml("data-soc-def-mvis", prefs.defaultMediaVis)}</div>
           <span class="mono sm muted">${T("Name", "Name")}</span>
           <div class="soc-seg" role="group">${visSegHtml("data-soc-def-nvis", prefs.defaultNameVis)}</div>
         </div>
-        <div class="muted sm">${T("Serverseitig erzwungen: außerhalb deines Grads bleibt der Name maskiert bzw. der Inhalt verborgen.", "Enforced by relay: outside your degree your name stays masked or content stays hidden.")}</div>
+        <div class="muted sm">${T("Serverseitig erzwungen: z. B. 3. Grad liest Text, Fotos & Name erst ab 2. Grad oder ↔ Freunde.", "Enforced by relay: e.g. 3rd deg reads text, photos & name only for ≤ 2nd deg or ↔ Mutual.")}</div>
       </div>
 
       <div class="soc-sub-blk">
@@ -16108,12 +16185,12 @@
 
       <div class="soc-sub-blk">
         <div class="soc-row-between">
-          <span class="mono sm">${T("NETZWERK & BÜRGSCHAFTEN", "NETWORK & VOUCHES")} (${peerList.length})</span>
-          <span class="mono sm muted">${wotSum.deg1}·1° / ${wotSum.deg2}·2° / ${wotSum.deg3}·3°</span>
+          <span class="mono sm">${T("MEINE LEUTE & NETZWERK", "PEOPLE & NETWORK")} (${peerList.length})</span>
+          <span class="mono sm muted">${wotSum.mutualCount}↔ · ${wotSum.deg1}·1° / ${wotSum.deg2}·2° / ${wotSum.deg3}·3°</span>
         </div>
         <div class="soc-inline-form">
           <input type="text" id="inp-soc-follow" class="soc-inp mono" placeholder="${T("Folge-Link (#follow=…) oder ID…", "Follow link (#follow=…) or ID…")}" />
-          <button type="button" class="btn sm" id="btn-soc-add-follow">${T("Folgen", "Follow")}</button>
+          <button type="button" class="btn sm" id="btn-soc-add-follow">${T("Hinzufügen", "Add")}</button>
         </div>
         <div class="soc-peer-list">${peerHtml}</div>
       </div>
@@ -20903,6 +20980,7 @@
           openCardReader(onDesk || target);
         }
       },
+      openKreisDrawer: () => setKreisDrawerOpen(true),
       publishSheetCard: ({ existingCardId, sheetDocId, title, body, tags, blocks, provenance, sheetBodyHtml, replyTo }) => {
         const sp = activeSpace();
         let card = existingCardId ? DATA.cards.find((c) => c.id === existingCardId) : null;
@@ -20980,10 +21058,42 @@
     });
   }
 
-  // Sources Drawer -> Social & Identity handlers
-  $("#src-social-body")?.addEventListener("click", async (e) => {
+  // Dedicated Kreis Drawer -> Requests, Mutual Friends, Vouches & Identity handlers
+  $("#kreis-drawer-body")?.addEventListener("click", async (e) => {
     if (!window.FEED_SOCIAL) return;
     const S = window.FEED_SOCIAL;
+    const reqAccept = e.target.closest("[data-soc-req-accept]");
+    if (reqAccept) {
+      const pid = reqAccept.dataset.socReqAccept;
+      const pname = reqAccept.dataset.socReqName || "";
+      try {
+        await S.vouchPerson({ pubId: pid, name: pname, weight: 2 });
+        renderSocialSourcesSection();
+        if (state.unfoldedCard) {
+          const ufEl = $("#grid-tiles .tile.is-unfolded");
+          if (ufEl) hydrateSocialThreadInHost(ufEl, state.unfoldedCard.card, { force: true });
+        }
+        syncSocialFeedCards();
+        toast(T(`Bestätigt — jetzt gegenseitig Freunde ↔: ${pname}`, `Accepted — now mutual friends ↔: ${pname}`));
+      } catch (err) {
+        toast(T(`Annehmen fehlgeschlagen: ${err.message || err}`, `Accept failed: ${err.message || err}`));
+      }
+      return;
+    }
+    const reqDismiss = e.target.closest("[data-soc-req-dismiss]");
+    if (reqDismiss) {
+      S.dismissIncomingRequest(reqDismiss.dataset.socReqDismiss);
+      renderSocialSourcesSection();
+      toast(T("Anfrage ignoriert", "Request ignored"));
+      return;
+    }
+    const reqMute = e.target.closest("[data-soc-req-mute]");
+    if (reqMute) {
+      S.mutePerson({ pubId: reqMute.dataset.socReqMute, name: reqMute.dataset.socReqName || "" });
+      renderSocialSourcesSection();
+      toast(T("Schlüssel stummgeschaltet", "Key muted"));
+      return;
+    }
     if (e.target.closest("#btn-soc-toggle-enabled")) {
       const next = !S.getPrefs().enabled;
       S.setEnabled(next);
@@ -21043,6 +21153,12 @@
     if (defCVis) {
       S.setDefaultVisibility({ contentVisibility: defCVis.dataset.socDefCvis });
       state.readerSocialContentVis = defCVis.dataset.socDefCvis;
+      renderSocialSourcesSection();
+      return;
+    }
+    const defMVis = e.target.closest("[data-soc-def-mvis]");
+    if (defMVis) {
+      S.setDefaultVisibility({ mediaVisibility: defMVis.dataset.socDefMvis });
       renderSocialSourcesSection();
       return;
     }

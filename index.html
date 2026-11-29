@@ -26,6 +26,7 @@
     <button type="button" class="btn ghost sm spaces-all-btn" id="btn-spaces-overview" title="Alle Räume &amp; Sammlungen verwalten">Räume (<span class="count-pill" id="spaces-total-count">0</span>)</button>
 
     <div class="top-actions">
+      <button type="button" class="btn ghost sm" id="btn-kreis-open" title="Kreis — Freunde, Anfragen, Bürgschaften &amp; Identität"><span id="kreis-btn-lbl">Kreis</span><span id="kreis-req-badge" class="mono sm"></span></button>
       <button type="button" class="btn sm" id="btn-edit-active" title="RSS/Atom-Feeds, Web-Links &amp; Archiv-Quellen verwalten">Quellen</button>
       <button type="button" class="btn ghost sm top-foto-btn" id="btn-foto-toggle" aria-pressed="false" title="Stiller Leuchttisch — Text aus, Bilder unbeschnitten (funktioniert auf jedem Papier)">Foto</button>
       <button type="button" class="btn ghost sm top-paper-btn" id="btn-paper-toggle" aria-expanded="false" title="Papier, Presets, Nacht &amp; eigener Papier-Builder (Taste V)">
@@ -371,13 +372,12 @@
         </details>
       </div>
     </details>
-    <details class="rd-section src-collapse" id="src-social-details">
-      <summary class="src-collapse-sum">
-        <span class="rd-lbl" id="src-social-title">Social &amp; Identität</span>
-        <span class="mono sm muted" id="src-social-sum-meta">Lokal</span>
-      </summary>
-      <div id="src-social-body" class="soc-drawer-body"></div>
-    </details>
+    <div class="rd-section" style="padding:8px 14px;">
+      <div class="soc-row-between">
+        <span class="mono sm muted" id="src-kreis-hint">Freunde, Anfragen &amp; Identität</span>
+        <button type="button" class="btn ghost sm" id="btn-src-open-kreis">Kreis →</button>
+      </div>
+    </div>
     <div class="src-legal-foot">
       <button type="button" class="btn ghost sm" id="btn-src-privacy" title="Datenschutz (DSGVO) &amp; Impressum">Datenschutz &amp; Impressum</button>
       <div style="display:flex;align-items:center;gap:8px;">
@@ -389,6 +389,18 @@
         <span class="mono sm muted">AGPL-3.0</span>
       </div>
     </div>
+  </aside>
+
+  <!-- Dedicated Calm Kreis Drawer (Friends, Mutual Requests, Vouches, Trust Rules & Signed Identity — out of the way while writing!) -->
+  <aside id="kreis-drawer" class="recipe-drawer hidden" aria-label="Kreis — Freunde, Anfragen &amp; Identität">
+    <div class="rd-head">
+      <div class="rd-head-title">
+        <span class="rd-lbl" id="kreis-drawer-title" style="font-size:14px;">Kreis</span>
+        <span class="mono sm muted" id="kreis-drawer-meta">Lokal</span>
+      </div>
+      <button type="button" class="btn ghost icon" id="btn-kreis-close" title="Schließen">×</button>
+    </div>
+    <div id="kreis-drawer-body" class="rd-section soc-drawer-body" style="border-bottom:none;"></div>
   </aside>
 
   <!-- Compact Floating Card -> Space / Collection Picker -->

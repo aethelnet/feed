@@ -2222,7 +2222,21 @@
           </div>
           <div class="sh-tb-right">
             <button type="button" class="sh-tb-btn is-primary" id="btn-sh-to-feed" title="${doc.replyTo ? T("Als belegte Antwort-Karte lokal an den Ausgangs-Post im Feed hängen", "Save locally as illustrated reply card on Feed desk") : T("Fertiges Blatt lokal auf den Feed-Tisch legen", "Place sheet locally onto Feed desk")}">${doc.replyTo ? T("→ Antwort lokal", "→ Local Reply") : T("→ Auf Feed", "→ To Feed")}</button>
-            ${window.FEED_SOCIAL && window.FEED_SOCIAL.getPrefs().enabled ? `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Blatt signiert oder per Wegwerf-ID öffentlich am Relay teilen", "Publish sheet signed or with disposable ID on Relay")}">${T("Relay ↑", "Relay ↑")}</button>` : ""}
+            ${
+              window.FEED_SOCIAL
+                ? (() => {
+                    const S = window.FEED_SOCIAL;
+                    const sprefs = S.getPrefs();
+                    const cMode = sheetState.relayContentVis || sprefs.defaultContentVis || "all";
+                    const shortTarget = sheetState.relayBurner
+                      ? T("Wegwerf", "Burner")
+                      : cMode === "private"
+                        ? T("Privat", "Private")
+                        : S.formatVisLabel(cMode, true);
+                    return `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Ziel-Kreis, Foto- & Namens-Schutz für dieses Blatt wählen", "Choose audience, photo & name visibility for this sheet")}">${T("Teilen", "Share")}: ${esc(shortTarget)} ▾</button>`;
+                  })()
+                : ""
+            }
             <button type="button" class="sh-tb-btn" id="btn-sh-export-html" title="${T("Eigenständige 1-Datei-HTML5-Webseite laden", "Download standalone 1-file HTML5 page")}">HTML5 ↓</button>
             <button type="button" class="sh-tb-btn" id="btn-sh-export-md" title="${T("Als Markdown (.md) kopieren", "Copy as Markdown (.md)")}">MD</button>
           </div>
@@ -2234,33 +2248,80 @@
                 const sprefs = S.getPrefs();
                 const myName = S.getIdentitySync()?.name || T("Feste ID", "Fixed ID");
                 const cVis = sheetState.relayContentVis || sprefs.defaultContentVis || "all";
+                const mVis = sheetState.relayMediaVis || sprefs.defaultMediaVis || "same";
                 const nVis = sheetState.relayNameVis || sprefs.defaultNameVis || "all";
-                const visOpts = (sel) =>
-                  [
-                    ["all", T("Alle", "All")],
-                    ["deg3", T("≤ 3. Grad", "≤ 3rd deg")],
-                    ["deg2", T("≤ 2. Grad", "≤ 2nd deg")],
-                    ["deg1", T("Nur 1. Grad", "1st deg")],
-                  ]
-                    .map(([k, lbl]) => `<option value="${k}" ${sel === k ? "selected" : ""}>${esc(lbl)}</option>`)
+                const isPrivate = !sheetState.relayBurner && cVis === "private";
+                const seg = (attr, cur, items) =>
+                  items
+                    .map(
+                      ([k, lbl, tip]) =>
+                        `<button type="button" class="soc-seg-btn ${cur === k ? "active" : ""}" ${attr}="${k}" title="${esc(tip || lbl)}">${esc(lbl)}</button>`
+                    )
                     .join("");
-                const targetHint = doc.replyTo
-                  ? `${T("Antwort auf", "Reply to")} ${doc.replyTo.author || ""}`
-                  : T("Eigenständiges Blatt am Relay", "Standalone sheet on Relay");
-                return `<div class="sh-relay-bar">
-                  <span class="mono sm">${esc(targetHint)}</span>
-                  <div class="soc-seg" role="group">
-                    <button type="button" class="soc-seg-btn ${!sheetState.relayBurner ? "active" : ""}" data-sh-relay-burner="0">${T("Als", "As")} ${esc(myName)}</button>
-                    <button type="button" class="soc-seg-btn ${sheetState.relayBurner ? "active" : ""}" data-sh-relay-burner="1" title="${T("Wegwerfkamera: einmaliger Schlüssel ohne Verbindung zu deiner ID", "Disposable camera: one-time key with zero link to your ID")}">${T("Wegwerf-ID", "Burner ID")}</button>
+                const contentItems = [
+                  ["private", T("Privat", "Private"), T("Bleibt rein lokal auf deinem Gerät", "Stays local on your device")],
+                  ["mutual", T("↔ Freunde", "↔ Mutual"), T("Nur gegenseitig bestätigte Freunde", "Mutually confirmed friends only")],
+                  ["deg1", T("1. Grad", "1st"), T("Nur deine direkten Bürgschaften", "Your direct vouches only")],
+                  ["deg2", T("≤ 2.", "≤ 2nd"), T("Bis 2. Grad (Freunde von Freunden)", "Up to 2nd degree")],
+                  ["deg3", T("≤ 3.", "≤ 3rd"), T("Bis 3. Grad (Netzwerk)", "Up to 3rd degree")],
+                  ["all", T("Alle", "All"), T("Öffentlich für alle", "Public for everyone")],
+                ];
+                const mediaItems = [
+                  ["same", T("Wie Inhalt", "Same"), T("Gleicher Kreis wie Inhalt", "Same audience as content")],
+                  ["mutual", T("↔", "↔"), T("Fotos nur für gegenseitige Freunde", "Photos for mutual friends only")],
+                  ["deg1", T("1.", "1st"), T("Fotos nur für 1. Grad", "Photos for 1st deg only")],
+                  ["deg2", T("≤ 2.", "≤ 2nd"), T("Fotos nur bis 2. Grad (3. Grad sieht nur Text)", "Photos up to 2nd deg only (3rd deg sees text only)")],
+                  ["deg3", T("≤ 3.", "≤ 3rd"), T("Fotos bis 3. Grad", "Photos up to 3rd deg")],
+                  ["all", T("Alle", "All"), T("Fotos öffentlich", "Photos public")],
+                ];
+                const nameItems = [
+                  ["mutual", T("↔ Freunde", "↔ Mutual"), T("Name nur für gegenseitige Freunde", "Name for mutual friends only")],
+                  ["deg1", T("1. Grad", "1st"), T("Name nur für 1. Grad", "Name for 1st deg only")],
+                  ["deg2", T("≤ 2.", "≤ 2nd"), T("Name bis 2. Grad", "Name up to 2nd deg")],
+                  ["deg3", T("≤ 3.", "≤ 3rd"), T("Name bis 3. Grad", "Name up to 3rd deg")],
+                  ["all", T("Alle", "All"), T("Name öffentlich", "Name public")],
+                ];
+                const effMedia = mVis === "same" ? cVis : mVis;
+                const summaryTxt = sheetState.relayBurner
+                  ? T("Wegwerfkamera: ein frischer Einweg-Schlüssel ohne Verbindung zu deiner ID — öffentlich am Relay.", "Disposable camera: fresh one-time key with zero link to your ID — public on relay.")
+                  : isPrivate
+                    ? T("Bleibt rein privat auf deinem Gerät — nichts geht ans Relay.", "Stays strictly private on your device — nothing sent to relay.")
+                    : T(
+                        `Text für ${S.formatVisLabel(cVis, true)} · Fotos für ${S.formatVisLabel(effMedia, true)} · Name für ${S.formatVisLabel(nVis, true)}.`,
+                        `Text for ${S.formatVisLabel(cVis, true)} · Photos for ${S.formatVisLabel(effMedia, true)} · Name for ${S.formatVisLabel(nVis, true)}.`
+                      );
+                return `<div class="sh-relay-bar is-share-pop">
+                  <div class="sh-share-head">
+                    <span class="mono sm">${doc.replyTo ? `${T("ANTWORT AUF", "REPLY TO")} ${esc(doc.replyTo.author || "")}` : T("WER SIEHT DIESES BLATT?", "WHO SEES THIS SHEET?")}</span>
+                    <div class="soc-seg" role="group">
+                      <button type="button" class="soc-seg-btn ${!sheetState.relayBurner ? "active" : ""}" data-sh-relay-burner="0">${T("Als", "As")} ${esc(myName)}</button>
+                      <button type="button" class="soc-seg-btn ${sheetState.relayBurner ? "active" : ""}" data-sh-relay-burner="1" title="${T("Wegwerfkamera: einmaliger Schlüssel ohne Verbindung zu deiner ID", "Disposable camera: one-time key with zero link to your ID")}">${T("Wegwerf-ID", "Burner ID")}</button>
+                    </div>
+                    <button type="button" class="sh-tb-btn" id="btn-sh-relay-cancel" title="${T("Schließen", "Close")}">×</button>
                   </div>
                   ${
                     sheetState.relayBurner
                       ? ""
-                      : `<label class="soc-gate-lbl mono sm">${T("Inhalt", "Content")} <select id="sh-relay-cvis" class="soc-sel">${visOpts(cVis)}</select></label>
-                         <label class="soc-gate-lbl mono sm">${T("Name", "Name")} <select id="sh-relay-nvis" class="soc-sel">${visOpts(nVis)}</select></label>`
+                      : `<div class="sh-share-grid">
+                           <span class="mono sm muted">${T("Inhalt", "Content")}</span>
+                           <div class="soc-seg" role="group">${seg("data-sh-cvis", cVis, contentItems)}</div>
+                           ${
+                             isPrivate
+                               ? ""
+                               : `<span class="mono sm muted">${T("Fotos", "Photos")}</span>
+                                  <div class="soc-seg" role="group">${seg("data-sh-mvis", mVis, mediaItems)}</div>
+                                  <span class="mono sm muted">${T("Name", "Name")}</span>
+                                  <div class="soc-seg" role="group">${seg("data-sh-nvis", nVis, nameItems)}</div>`
+                           }
+                         </div>`
                   }
-                  <button type="button" class="sh-tb-btn is-primary" id="btn-sh-relay-send">${T("Senden", "Post")}</button>
-                  <button type="button" class="sh-tb-btn" id="btn-sh-relay-cancel">×</button>
+                  <div class="sh-share-foot">
+                    <span class="sh-share-summary sm muted">${esc(summaryTxt)}</span>
+                    <div class="sh-share-acts">
+                      <button type="button" class="sh-tb-btn" id="btn-sh-open-kreis" title="${T("Freunde, Anfragen & Bürgschaften im Kreis-Drawer verwalten", "Manage friends, requests & vouches in Circle drawer")}">${T("Kreis verwalten ↗", "Manage Circle ↗")}</button>
+                      <button type="button" class="sh-tb-btn is-primary" id="btn-sh-relay-send">${isPrivate ? T("Lokal ablegen", "Save locally") : T("Senden", "Post")}</button>
+                    </div>
+                  </div>
                 </div>`;
               })()
             : ""
@@ -2878,10 +2939,38 @@
         renderSheet();
         return;
       }
+      const shCVis = e.target.closest("[data-sh-cvis]");
+      if (shCVis) {
+        sheetState.relayContentVis = shCVis.dataset.shCvis;
+        renderSheet();
+        return;
+      }
+      const shMVis = e.target.closest("[data-sh-mvis]");
+      if (shMVis) {
+        sheetState.relayMediaVis = shMVis.dataset.shMvis;
+        renderSheet();
+        return;
+      }
+      const shNVis = e.target.closest("[data-sh-nvis]");
+      if (shNVis) {
+        sheetState.relayNameVis = shNVis.dataset.shNvis;
+        renderSheet();
+        return;
+      }
+      if (e.target.closest("#btn-sh-open-kreis")) {
+        sheetState.bridge?.openKreisDrawer?.();
+        return;
+      }
       if (e.target.closest("#btn-sh-relay-send") && window.FEED_SOCIAL) {
+        const S = window.FEED_SOCIAL;
+        const cVis = sheetState.relayContentVis || S.getPrefs().defaultContentVis || "all";
+        if (!sheetState.relayBurner && cVis === "private") {
+          sheetState.relayBarOpen = false;
+          publishSheetToFeed(doc);
+          return;
+        }
         const sendBtn = document.getElementById("btn-sh-relay-send");
         if (sendBtn) sendBtn.disabled = true;
-        const S = window.FEED_SOCIAL;
         let targetUrl = "";
         if (doc.replyTo?.baseId) {
           const origCard = sheetState.bridge?.getContext()?.cards?.find((c) => c.id === doc.replyTo.baseId);
@@ -2890,10 +2979,9 @@
         const title = (doc.title || "").trim() || (doc.replyTo ? `${T("Antwort auf", "Reply to")} ${doc.replyTo.author}` : T("Öffentliches Blatt", "Public Sheet"));
         const bodyHtml = renderSheetBodyHtml(doc, false);
         const bodyText = buildSheetMarkdown(doc).slice(0, 7500);
-        const cVis = document.getElementById("sh-relay-cvis")?.value || sheetState.relayContentVis || S.getPrefs().defaultContentVis || "all";
-        const nVis = document.getElementById("sh-relay-nvis")?.value || sheetState.relayNameVis || S.getPrefs().defaultNameVis || "all";
-        sheetState.relayContentVis = cVis;
-        sheetState.relayNameVis = nVis;
+        const rawMVis = sheetState.relayMediaVis || S.getPrefs().defaultMediaVis || "same";
+        const mVis = rawMVis === "same" ? cVis : rawMVis;
+        const nVis = sheetState.relayNameVis || S.getPrefs().defaultNameVis || "all";
         S.postToRelay({
           kind: "sheet",
           targetUrl,
@@ -2904,6 +2992,7 @@
           burner: !!sheetState.relayBurner,
           nameVisibility: nVis,
           contentVisibility: cVis,
+          mediaVisibility: mVis,
         })
           .then((posted) => {
             sheetState.relayBarOpen = false;

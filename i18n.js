@@ -30,6 +30,10 @@
 
   // Exact static HTML element translations (DE originals are preserved on first run for instant DE <-> EN toggle!)
   const STATIC_TEXT = {
+    "#kreis-btn-lbl": "Circle",
+    "#kreis-drawer-title": "Circle",
+    "#btn-src-open-kreis": "Circle →",
+    "#src-kreis-hint": "Friends, requests & identity",
     "#btn-edit-active": "Sources",
     "#btn-foto-toggle": "Photo",
     "#paper-toggle-lbl": "Paper",
