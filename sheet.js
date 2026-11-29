@@ -751,10 +751,30 @@
     return { font, density, bg, ink };
   }
 
-  function createBlankSheet(title = "", folder = "") {
+  function getActiveFeedSpaceId() {
+    try {
+      const ctx = sheetState.bridge?.getContext?.();
+      return String(ctx?.activeSpaceId || ctx?.spaces?.[0]?.id || "");
+    } catch {
+      return "";
+    }
+  }
+
+  function docBelongsToSpace(d, spId) {
+    if (!d) return false;
+    if (!spId || spId === "all") return true;
+    const dSp = String(d.spaceId || "").trim();
+    if (dSp) return dSp === spId;
+    const homeId = String(sheetState.bridge?.getContext?.()?.spaces?.[0]?.id || "");
+    return !homeId || spId === homeId;
+  }
+
+  function createBlankSheet(title = "", folder = "", spaceId = "") {
+    const spId = String(spaceId || getActiveFeedSpaceId() || "").trim();
     return {
       id: uid("sheet"),
       kind: "sheet",
+      spaceId: spId,
       title,
       subtitle: "",
       folder: String(folder || "").trim().slice(0, 32),
@@ -778,9 +798,10 @@
       if (Array.isArray(arr) && arr.length) {
         return arr.map((d) => {
           const doc = {
-            ...createBlankSheet(),
+            ...createBlankSheet("", "", String(d.spaceId || "")),
             ...d,
             kind: "sheet",
+            spaceId: String(d.spaceId || "").trim(),
             folder: String(d.folder || "").trim().slice(0, 32),
             sheetStyle: normalizeSheetStyle(d.sheetStyle),
             boardMode: d.boardMode === "a4" ? "a4" : "auto",
@@ -809,6 +830,7 @@
     styleBarOpen: false, // v76: calm editorial Sheet Style bar (Font, Rhythm, Paper Tone)
     docsSearch: "",      // left-rail Sheets search filter
     docsFolderFilter: "all", // "all" | "__none__" | <folder name>
+    docsSpaceScope: "active", // "active" (strict Space isolation) | "all"
     savedRange: null,
     fmtPromptMode: null,
     q: "",
@@ -977,19 +999,36 @@
       if (selSpace) {
         const curated = new Set(selSpace.curatedCardIds || []);
         const inCurated = curated.has(c.id);
-        const spaceTagKeys = new Set();
-        for (const g of selSpace.tagGroups || []) {
-          for (const [k, v] of Object.entries(g.tags || {})) {
-            if (Number(v) > 0) spaceTagKeys.add(k.toLowerCase());
-          }
-        }
-        const cardTags = (c.tags || []).map((t) => String(t).toLowerCase());
-        const matchesSpaceTags = cardTags.some((t) => spaceTagKeys.has(t));
         const inPinnedForSpace = (ctx.pinsBySpace?.[selSpace.id] || []).some((p) => p.baseId === c.id);
         if (selSpace.collectionOnly) {
           if (!inCurated && !inPinnedForSpace) return false;
         } else {
-          if (!inCurated && !inPinnedForSpace && !matchesSpaceTags && !(c.spaceId && c.spaceId === selSpace.id)) return false;
+          // Strict Space isolation: cards explicitly owned by or dug for another Space never leak via tag overlap!
+          const dugList = Array.isArray(c.dugForSpaceIds) ? c.dugForSpaceIds : (c.dugForSpaceId ? [c.dugForSpaceId] : []);
+          const ownedByThisSpace =
+            (c.originSpaceId && c.originSpaceId === selSpace.id) ||
+            (c.spaceId && c.spaceId === selSpace.id) ||
+            dugList.includes(selSpace.id);
+          const ownedByOtherSpace =
+            !inCurated &&
+            !inPinnedForSpace &&
+            ((c.originSpaceId && c.originSpaceId !== selSpace.id) ||
+              (c.spaceId && c.spaceId !== selSpace.id) ||
+              (dugList.length > 0 && !dugList.includes(selSpace.id)));
+          if (ownedByOtherSpace) return false;
+          if ((c.isUserLocal || c.isForgeDoc || c.sheetDocId) && !c.originSpaceId && !c.spaceId && !inCurated && !inPinnedForSpace) {
+            const homeId = ctx.spaces?.[0]?.id;
+            if (homeId && selSpace.id !== homeId) return false;
+          }
+          const spaceTagKeys = new Set();
+          for (const g of selSpace.tagGroups || []) {
+            for (const [k, v] of Object.entries(g.tags || {})) {
+              if (Number(v) > 0) spaceTagKeys.add(k.toLowerCase());
+            }
+          }
+          const cardTags = (c.tags || []).map((t) => String(t).toLowerCase());
+          const matchesSpaceTags = cardTags.some((t) => spaceTagKeys.has(t));
+          if (!inCurated && !inPinnedForSpace && !ownedByThisSpace && !matchesSpaceTags) return false;
         }
       }
       if (qLower) {
@@ -2280,9 +2319,12 @@
           <span>${cites.length} ${T("im Blatt", "cited")}</span>
         </div>`;
     } else {
+      const curSpId = getActiveFeedSpaceId();
+      const scopeActiveOnly = sheetState.docsSpaceScope !== "all" && !!curSpId;
+      const scopedDocs = scopeActiveOnly ? sheetState.docs.filter((d) => docBelongsToSpace(d, curSpId)) : sheetState.docs;
       const folderCounts = new Map();
       let noFolderCount = 0;
-      for (const d of sheetState.docs) {
+      for (const d of scopedDocs) {
         const fn = String(d.folder || "").trim();
         if (fn) folderCounts.set(fn, (folderCounts.get(fn) || 0) + 1);
         else noFolderCount++;
@@ -2290,7 +2332,7 @@
       const foldersSorted = Array.from(folderCounts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
       const docsQ = String(sheetState.docsSearch || "").trim().toLowerCase();
       const folderFilter = sheetState.docsFolderFilter || "all";
-      const filteredDocs = sheetState.docs
+      const filteredDocs = scopedDocs
         .slice()
         .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
         .filter((d) => {
@@ -2306,7 +2348,7 @@
 
       const folderPillsHtml = foldersSorted.length
         ? `<div class="sh-doc-folders">
-            <button type="button" class="sh-db-tag ${folderFilter === "all" ? "active" : ""}" data-sh-docs-folder="all">${T("Alle", "All")} <span>${sheetState.docs.length}</span></button>
+            <button type="button" class="sh-db-tag ${folderFilter === "all" ? "active" : ""}" data-sh-docs-folder="all">${T("Alle", "All")} <span>${scopedDocs.length}</span></button>
             ${foldersSorted
               .map(
                 ([fn, cnt]) =>
@@ -2332,7 +2374,7 @@
               <div class="sh-doc-row-meta mono">${fn ? `<span class="sh-doc-folder-pill">${esc(fn)}</span> ` : ""}${wc} ${T("Wörter", "words")}${cc ? ` · ${cc} ${T("Quellen", "sources")}` : ""}${dTags.length ? ` · ${dTags.map((t) => `#${esc(t)}`).join(" ")}` : ""}</div>
             </div>
             ${
-              sheetState.docs.length > 1
+              scopedDocs.length > 1 || sheetState.docs.length > 1
                 ? `<button type="button" class="sh-mini-btn is-del" data-sh-del-doc="${esc(d.id)}" title="${T("Blatt löschen", "Delete sheet")}">×</button>`
                 : ""
             }
@@ -2367,8 +2409,11 @@
       bodyHtml = `
         <div class="sh-rail-sec">
           <div class="sh-rail-head-row">
-            <span class="sh-rail-lbl mono">${T("BLÄTTER", "SHEETS")} (${sheetState.docs.length})</span>
-            <button type="button" class="sh-mini-btn is-primary" id="btn-sh-new-doc">${T("+ Neues Blatt", "+ New sheet")}</button>
+            <span class="sh-rail-lbl mono">${T("BLÄTTER", "SHEETS")} (${scopedDocs.length})</span>
+            <span style="display:inline-flex;gap:4px;">
+              ${sheetState.docs.length > scopedDocs.length || !scopeActiveOnly ? `<button type="button" class="sh-mini-btn" id="btn-sh-toggle-docs-scope" title="${T("Zwischen Blättern dieses Raums und allen Räumen umschalten", "Switch between sheets in this space and all spaces")}">${scopeActiveOnly ? T("Alle Räume", "All spaces") : T("Dieser Raum", "This space")}</button>` : ""}
+              <button type="button" class="sh-mini-btn is-primary" id="btn-sh-new-doc">${T("+ Neues Blatt", "+ New sheet")}</button>
+            </span>
           </div>
           <input type="search" id="sh-docs-search" class="sh-db-search sh-docs-search" value="${esc(sheetState.docsSearch || "")}" placeholder="${T("Blätter filtern (Titel, Ordner, #Tag)…", "Filter sheets (title, folder, #tag)…")}" autocomplete="off" />
           ${folderPillsHtml}
@@ -2382,11 +2427,15 @@
         ${citesHtml}`;
     }
 
+    const curSpIdTab = getActiveFeedSpaceId();
+    const tabDocCount = sheetState.docsSpaceScope === "all" || !curSpIdTab
+      ? sheetState.docs.length
+      : sheetState.docs.filter((d) => docBelongsToSpace(d, curSpIdTab)).length;
     return `
       <aside class="sh-rail ${sheetState.railCollapsed ? "is-collapsed" : ""} ${sheetState.mobileRailOpen ? "is-mobile-open" : ""}" aria-label="${T("Karten-Datenbank & Blätter", "Card Database & Sheets")}">
         <div class="sh-rail-tabs" role="tablist">
           <button type="button" class="sh-rail-tab ${sheetState.railTab === "cards" ? "active" : ""}" data-sh-rail-tab="cards" role="tab">${T("Karten", "Cards")}</button>
-          <button type="button" class="sh-rail-tab ${sheetState.railTab === "docs" ? "active" : ""}" data-sh-rail-tab="docs" role="tab">${T("Blätter", "Sheets")} <span class="mono">${sheetState.docs.length}</span></button>
+          <button type="button" class="sh-rail-tab ${sheetState.railTab === "docs" ? "active" : ""}" data-sh-rail-tab="docs" role="tab">${T("Blätter", "Sheets")} <span class="mono">${tabDocCount}</span></button>
           <button type="button" class="sh-rail-close-mob" id="btn-sh-mob-rail-close" title="${T("Schließen", "Close")}">×</button>
         </div>
         <div class="sh-rail-body">${bodyHtml}</div>
@@ -3536,8 +3585,15 @@
         return;
       }
 
+      if (e.target.closest("#btn-sh-toggle-docs-scope")) {
+        sheetState.docsSpaceScope = sheetState.docsSpaceScope === "all" ? "active" : "all";
+        sheetState.docsFolderFilter = "all";
+        renderSheet();
+        return;
+      }
+
       if (e.target.closest("#btn-sh-new-doc")) {
-        const nd = createBlankSheet("");
+        const nd = createBlankSheet("", "", getActiveFeedSpaceId());
         sheetState.docs.unshift(nd);
         sheetState.activeId = nd.id;
         sheetState.activeBlockId = nd.blocks[0].id;
@@ -3553,9 +3609,19 @@
       if (delDocBtn) {
         e.stopPropagation();
         const did = delDocBtn.dataset.shDelDoc;
+        const curSpId = getActiveFeedSpaceId();
         if (sheetState.docs.length > 1) {
           sheetState.docs = sheetState.docs.filter((d) => d.id !== did);
-          if (sheetState.activeId === did) sheetState.activeId = sheetState.docs[0].id;
+          if (sheetState.activeId === did) {
+            const sameSp = sheetState.docs.find((d) => docBelongsToSpace(d, curSpId));
+            if (sameSp) {
+              sheetState.activeId = sameSp.id;
+            } else {
+              const blank = createBlankSheet("", "", curSpId);
+              sheetState.docs.unshift(blank);
+              sheetState.activeId = blank.id;
+            }
+          }
           persistSheets();
           renderSheet();
         }
@@ -4388,6 +4454,7 @@
     const cardId = sheetState.bridge.publishSheetCard({
       existingCardId: doc.publishedCardId || null,
       sheetDocId: doc.id,
+      spaceId: doc.spaceId || getActiveFeedSpaceId(),
       title,
       body: firstTxt,
       tags: [...(doc.tags || [])],
@@ -4424,10 +4491,42 @@
     return false;
   }
 
+  function setActiveSpace(spId) {
+    const sid = String(spId || "").trim();
+    if (!sid) return;
+    sheetState.spaceId = sid;
+    sheetState.docsSpaceScope = "active";
+    sheetState.docsFolderFilter = "all";
+    sheetState.tagFilter = "";
+    const cur = sheetState.docs.find((d) => d.id === sheetState.activeId);
+    if (!cur || !docBelongsToSpace(cur, sid)) {
+      const spDocs = sheetState.docs
+        .filter((d) => docBelongsToSpace(d, sid))
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      if (spDocs.length) {
+        sheetState.activeId = spDocs[0].id;
+      } else {
+        const fresh = createBlankSheet("", "", sid);
+        sheetState.docs.unshift(fresh);
+        sheetState.activeId = fresh.id;
+      }
+      sheetState.activeMathBlockId = null;
+      sheetState.relayBarOpen = false;
+      persistSheets();
+    }
+    if (document.body.dataset.appMode === "sheet") renderSheet();
+  }
+
   /* ==================== 10. PUBLIC API ==================== */
   window.FEED_SHEET = {
-    init(bridge) { sheetState.bridge = bridge; bindEvents(); },
+    init(bridge) {
+      sheetState.bridge = bridge;
+      const curSpId = getActiveFeedSpaceId();
+      if (curSpId) sheetState.spaceId = curSpId;
+      bindEvents();
+    },
     render() { bindEvents(); renderSheet(); },
+    setActiveSpace,
     openDoc(docId) {
       if (docId && sheetState.docs.some((d) => d.id === docId)) {
         sheetState.activeId = docId;

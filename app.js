@@ -1064,7 +1064,7 @@
         cl.lastUsedAt = Number(sp.lastUsedAt || Date.now() - idx * 60000);
         cl.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
         cl.collectionOnly = !!sp.collectionOnly;
-        cl.liveOnly = !!sp.liveOnly;
+        cl.liveOnly = IS_DEMO_BOOT ? !!sp.liveOnly : true;
         cl.gradualUnfold = !!sp.gradualUnfold;
         cl.unfoldAll = !!sp.unfoldAll;
         return cl;
@@ -1961,12 +1961,26 @@
     ) || null;
   }
 
+  function cardMatchesDugSpace(card, spId) {
+    if (!card || !spId) return false;
+    if (Array.isArray(card.dugForSpaceIds) && card.dugForSpaceIds.length) {
+      return card.dugForSpaceIds.includes(spId);
+    }
+    return !!card.dugForSpaceId && card.dugForSpaceId === spId;
+  }
+
+  function cardHasExplicitDugScope(card) {
+    return !!(card && (card.dugForSpaceId || (Array.isArray(card.dugForSpaceIds) && card.dugForSpaceIds.length)));
+  }
+
   function isLiveWebCardInSpace(card, sp, tw, pinnedIds, isWeitwinkel, precomputedMatch = null) {
     if (!card || !sp) return false;
     if (pinnedIds && pinnedIds.has(card.id)) return true;
     if (isWeitwinkel) return true;
-    // v76 Strict Space Isolation: dug/fetched items belong ONLY to their originating Space!
-    if (card.dugForSpaceId) return card.dugForSpaceId === sp.id;
+    // Strict Space Isolation: dug/fetched items belong ONLY to their originating Space(s)!
+    if (cardHasExplicitDugScope(card)) return cardMatchesDugSpace(card, sp.id);
+    if (card.originSpaceId) return card.originSpaceId === sp.id;
+    const homeId = state.spaces[0]?.id;
     const spaceAllowsOpen = (sp.sources || []).includes("offen") || !!sp.liveOnly;
     if (card.isRssItem) {
       const sub = findSubForRssCard(card);
@@ -1977,11 +1991,14 @@
         return bound.includes(sp.id);
       }
       if (sp.isCreatorChannel) return false;
+      // Only let explicitly global ("Alle Räume") or demo-boot feeds span all spaces; legacy unscoped subs stay in home Space!
+      if (!IS_DEMO_BOOT && !sub?.globalAllSpaces && homeId && sp.id !== homeId) return false;
       if (spaceAllowsOpen) return true;
       const m = precomputedMatch || evaluateCardRecipeMatch(card, tw);
       return m.posTagSum >= 0.45;
     }
     if (card.isWebDistilled || card.isWebLinkStub) {
+      if (!IS_DEMO_BOOT && homeId && sp.id !== homeId) return false;
       if (spaceAllowsOpen) return true;
       const m = precomputedMatch || evaluateCardRecipeMatch(card, tw);
       return m.posTagSum >= 0.45;
@@ -2078,8 +2095,33 @@
       if (!directPin) score += sigRes.bonus;
       matchReasons = sigRes.reasons || [];
     }
-    if (card.isLiveAdapter && card.dugForSpaceId === sp.id) {
-      score += 0.95;
+    // Distinguish real playable/readable content from pure database/catalog metadata stubs:
+    // Playable audio/video & full works stay upfront; un-matched MusicBrainz/catalog stubs sit calmly at the back
+    // (unless pinned or enriched with a playable track via Find Audio!).
+    const hasPlayableMedia =
+      Array.isArray(card.blocks) &&
+      card.blocks.some(
+        (b) =>
+          b &&
+          ((b.type === "audio" && (b.audioUrl || b.archiveIdentifier || b.blobCid)) ||
+            (b.type === "video" && (b.videoUrl || b.embedUrl || b.videoId)))
+      );
+    const isCatalogStub =
+      !directPin &&
+      !hasPlayableMedia &&
+      (card.adapterId === "musicbrainz" ||
+        card.adapterId === "discogs" ||
+        (card.adapterId === "openlibrary" && !card.isArchiveHarvest));
+    if (card.isLiveAdapter && cardMatchesDugSpace(card, sp.id)) {
+      if (card.adapterId === "musicbrainz" && !hasPlayableMedia) {
+        score -= 1.35;
+      } else if (isCatalogStub) {
+        score += 0.15;
+      } else {
+        score += 0.95;
+      }
+    } else if (isCatalogStub) {
+      score -= card.adapterId === "musicbrainz" ? 1.35 : 0.45;
     }
 
     return {
@@ -2833,6 +2875,7 @@
         const enriched = {
           ...raw,
           dugForSpaceId: sp.id,
+          dugForSpaceIds: [sp.id],
           dugQuery: finalQuery,
           signals: {
             ...(raw.signals || {}),
@@ -2845,6 +2888,13 @@
           : dkeys.map((k) => dedupeIndex.get(k)).find(Boolean);
         if (dupHit) {
           mergeDuplicateIntoExistingCard(dupHit, enriched);
+          const prevSpIds = Array.isArray(dupHit.dugForSpaceIds)
+            ? dupHit.dugForSpaceIds
+            : dupHit.dugForSpaceId
+              ? [dupHit.dugForSpaceId]
+              : [];
+          if (!prevSpIds.includes(sp.id)) dupHit.dugForSpaceIds = [...prevSpIds, sp.id];
+          if (!dupHit.dugForSpaceId) dupHit.dugForSpaceId = sp.id;
           dkeys.forEach((k) => dedupeIndex.set(k, dupHit));
           ENG.saveLocalCard(dupHit).catch(() => {});
           merged += 1;
@@ -3492,22 +3542,24 @@
           return false;
         }
         if (curatedSet.has(c.id)) return true;
-        // v76 Strict Space Isolation (1 Space = 1 independent Feed — zero cross-pollination!):
-        if (c.dugForSpaceId && c.dugForSpaceId !== sp.id && !pinnedIds.has(c.id)) return false;
-        if (c.isLiveAdapter && c.dugForSpaceId !== sp.id && !pinnedIds.has(c.id)) return false;
+        // Strict Space Isolation (1 Space = 1 independent Feed — zero cross-pollination!):
+        if (cardHasExplicitDugScope(c) && !cardMatchesDugSpace(c, sp.id) && !pinnedIds.has(c.id)) return false;
+        if (c.isLiveAdapter && !cardMatchesDugSpace(c, sp.id) && !pinnedIds.has(c.id)) return false;
         if (sp.liveOnly && !isWeitwinkel && isBuiltInDemoCard(c) && !pinnedIds.has(c.id)) return false;
         if (isCardFromMutedFeed(c) && !pinnedIds.has(c.id)) return false;
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
         if (!cardMatchesSocialRadius(c, sp, tw, pinnedIds)) return false;
         const sm = cardSocialMeta(c);
-        if (c.isLiveAdapter && c.dugForSpaceId === sp.id) return true;
+        if (c.isLiveAdapter && cardMatchesDugSpace(c, sp.id)) return true;
         if (c.isRssItem || c.isWebDistilled || c.isWebLinkStub) {
           return isLiveWebCardInSpace(c, sp, tw, pinnedIds, isWeitwinkel);
         }
-        if (c.isUserLocal || c.isForgeDoc) {
+        if (c.isUserLocal || c.isForgeDoc || c.sheetDocId) {
           if (pinnedIds.has(c.id)) return true;
           if (c.originSpaceId) return c.originSpaceId === sp.id;
-          return isWeitwinkel || (sp.sources || []).includes(c.pool);
+          if (c.spaceId) return c.spaceId === sp.id;
+          const homeId = state.spaces[0]?.id;
+          return !!homeId && sp.id === homeId;
         }
         // When pulling toward Freunde/Bekannte (1..62%), bring friends & 2nd-degree acquaintances into the candidate pool so they glide inward!
         if (radPct <= 62 && sm.degree <= 2) return true;
@@ -3554,7 +3606,7 @@
         if (c._dist === 0) return true; // Your own anchor cards, local files & starter cards always stay anchored
         if (pinnedIds.has(c.id)) return true;
         if (c._isCuratedInSpace && !c.isLiveAdapter) return true;
-        if (radPct >= 50 && c.isLiveAdapter && c.dugForSpaceId === sp.id) return true;
+        if (radPct >= 50 && c.isLiveAdapter && cardMatchesDugSpace(c, sp.id)) return true;
         if (radPct >= 50 && (c.isWebDistilled || c.isWebLinkStub)) return true;
         if (radPct >= 50 && c.isRssItem && findSubForRssCard(c)) return true;
         return c._dist <= distCeiling;
@@ -7840,6 +7892,13 @@
     if (!svg) return;
     const edges = [];
     const seenEdgeKeys = new Set();
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    const expandBox = (x, y, pad = 0) => {
+      if (x - pad < minX) minX = x - pad;
+      if (x + pad > maxX) maxX = x + pad;
+      if (y - pad < minY) minY = y - pad;
+      if (y + pad > maxY) maxY = y + pad;
+    };
     const addEdge = (a, b, kind) => {
       if (!a || !b || a.uid === b.uid) return;
       const k = a.uid < b.uid ? `${a.uid}::${b.uid}` : `${b.uid}::${a.uid}`;
@@ -7850,15 +7909,15 @@
 
     let depthSpokes = "";
     if (state.floorZ < 0) {
-      const cx = 3000;
-      const cy = 3000;
       const rHalo = Math.round(Math.min(cellW(), cellH()) * 0.66);
-      depthSpokes += `<circle class="depth-halo" cx="${cx}" cy="${cy}" r="${rHalo}"></circle>`;
+      expandBox(0, 0, rHalo + 8);
+      depthSpokes += `<circle class="depth-halo" cx="0" cy="0" r="${rHalo}"></circle>`;
       const anchorTile = state.currentTiles.find((t) => t.isAnchorTile) || null;
       for (const t of state.currentTiles) {
         if (t.isAnchorTile || t.isClearing || t.isToothGap) continue;
         if (Math.abs(t.gx) <= 1 && Math.abs(t.gy) <= 1) {
-          depthSpokes += `<line class="depth-spoke" x1="${cx}" y1="${cy}" x2="${t.wx + 3000}" y2="${t.wy + 3000}"></line>`;
+          expandBox(t.wx, t.wy, 10);
+          depthSpokes += `<line class="depth-spoke" x1="0" y1="0" x2="${t.wx}" y2="${t.wy}"></line>`;
           if (anchorTile) addEdge(anchorTile, t, "spoke");
         }
       }
@@ -7883,7 +7942,9 @@
       const prevLen = edges.length;
       addEdge(fromTile, toTile, "link");
       if (edges.length > prevLen) {
-        linkLines += `<line class="trail-link-path" data-edge-a="${esc(fromTile.uid)}" data-edge-b="${esc(toTile.uid)}" x1="${fromTile.wx + 3000}" y1="${fromTile.wy + 3000}" x2="${toTile.wx + 3000}" y2="${toTile.wy + 3000}"></line>`;
+        expandBox(fromTile.wx, fromTile.wy, 10);
+        expandBox(toTile.wx, toTile.wy, 10);
+        linkLines += `<line class="trail-link-path" data-edge-a="${esc(fromTile.uid)}" data-edge-b="${esc(toTile.uid)}" x1="${fromTile.wx}" y1="${fromTile.wy}" x2="${toTile.wx}" y2="${toTile.wy}"></line>`;
       }
     };
     for (const t of state.currentTiles) {
@@ -7899,25 +7960,46 @@
       .filter((t) => !t.isClearing && !t.isAnchorTile && !t.isToothGap && isCardSeen(t))
       .map((t) => {
         const rec = state.seenByCid[t.cid] || Object.values(state.seenByCid).find((v) => v.baseId === t.baseId);
-        return { tile: t, wx: t.wx + 3000, wy: t.wy + 3000, ts: rec ? rec.seenAt : 0 };
+        return { tile: t, wx: t.wx, wy: t.wy, ts: rec ? rec.seenAt : 0 };
       })
       .sort((a, b) => a.ts - b.ts);
     let trailSegs = "";
     for (let i = 0; i + 1 < walked.length; i++) {
       addEdge(walked[i].tile, walked[i + 1].tile, "trail");
+      expandBox(walked[i].wx, walked[i].wy, 10);
+      expandBox(walked[i + 1].wx, walked[i + 1].wy, 10);
       trailSegs += `<line class="trail-path" data-edge-a="${esc(walked[i].tile.uid)}" data-edge-b="${esc(walked[i + 1].tile.uid)}" x1="${walked[i].wx}" y1="${walked[i].wy}" x2="${walked[i + 1].wx}" y2="${walked[i + 1].wy}"></line>`;
     }
+    if (walked.length === 1) expandBox(walked[0].wx, walked[0].wy, 10);
     state.visibleThreadEdges = edges;
 
+    let markup = "";
     if (walked.length < 2) {
       const singleDot = walked.length === 1
         ? `<circle class="trail-pebble" cx="${walked[0].wx}" cy="${walked[0].wy}" r="5"></circle>`
         : "";
-      svg.innerHTML = depthSpokes + linkLines + singleDot;
+      markup = depthSpokes + linkLines + singleDot;
+    } else {
+      const dots = walked.map((p) => `<circle class="trail-pebble" cx="${p.wx}" cy="${p.wy}" r="4.5"></circle>`).join("");
+      markup = `${depthSpokes}${linkLines}${trailSegs}${dots}`;
+    }
+
+    if (!markup || !Number.isFinite(minX)) {
+      svg.style.display = "none";
+      svg.innerHTML = "";
       return;
     }
-    const dots = walked.map((p) => `<circle class="trail-pebble" cx="${p.wx}" cy="${p.wy}" r="4.5"></circle>`).join("");
-    svg.innerHTML = `${depthSpokes}${linkLines}${trailSegs}${dots}`;
+    const bx = Math.floor(minX - 24);
+    const by = Math.floor(minY - 24);
+    const bw = Math.max(48, Math.ceil(maxX - minX + 48));
+    const bh = Math.max(48, Math.ceil(maxY - minY + 48));
+    svg.style.display = "block";
+    svg.style.left = `${bx}px`;
+    svg.style.top = `${by}px`;
+    svg.style.width = `${bw}px`;
+    svg.style.height = `${bh}px`;
+    svg.setAttribute("viewBox", `${bx} ${by} ${bw} ${bh}`);
+    svg.innerHTML = markup;
   }
 
   // ==================== PER-SPACE RAM-MIXER / FEED COMPOSITES (2.2x CRAFTED VS 1.0x RAW) ====================
@@ -8660,6 +8742,9 @@
     state.target.y = state.cam.y = 0;
     state.vel.x = state.vel.y = 0;
     state.zoom = state.targetZoom = 1.0;
+    if (window.FEED_SHEET && typeof window.FEED_SHEET.setActiveSpace === "function") {
+      window.FEED_SHEET.setActiveSpace(sp.id);
+    }
     renderGrid();
     if (state.drawerOpen) renderRecipeDrawer();
     if (state.spacesDrawerOpen) renderSpacesOverview();
@@ -10124,14 +10209,14 @@
         } else if (isHeroImage && mediaImgs.length >= 2) {
           const galBadge = mediaBadgeHtml || `<span class="t-media-badge mono">1 / ${mediaImgs.length}</span>`;
           heroMediaHtml = `<div class="t-hero-media is-duo" data-open-uid="${esc(t.uid)}">
-            <img src="${esc(mediaImgs[0])}" alt="${esc(t.title)}" loading="lazy" onerror="this.style.display='none'" />
-            <img src="${esc(mediaImgs[1])}" alt="${esc(t.title)}" loading="lazy" onerror="this.style.display='none'" />
+            <img src="${esc(mediaImgs[0])}" alt="${esc(t.title)}" loading="lazy" decoding="async" onerror="this.style.display='none'" />
+            <img src="${esc(mediaImgs[1])}" alt="${esc(t.title)}" loading="lazy" decoding="async" onerror="this.style.display='none'" />
             ${galBadge}
           </div>`;
         } else if (isHeroImage) {
           const imgUrl = mediaImgs[0] || null;
           const visEl = imgUrl
-            ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" onerror="this.closest('.t-hero-media')?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />`
+            ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" onerror="this.closest('.t-hero-media')?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />`
             : ENG.renderBuiltInScene(visMeta.blk.svgScene || "canal");
           heroMediaHtml = `<div class="t-hero-media" data-open-uid="${esc(t.uid)}">${visEl}${mediaBadgeHtml}</div>`;
         }
@@ -10335,6 +10420,8 @@
         .join("");
     }
     $("#grid-tiles").innerHTML = tilesHtml + frontierHtml;
+    rebuildTileDomCache();
+    updateViewportCulling(true);
     if (state.shelfOpen) renderShelfPopover();
 
     // Apply inline passage highlights & restore scroll inside unfolded in-board card or unfolded Forge!
@@ -11172,6 +11259,94 @@
     return nearest;
   }
 
+  let _cachedTileDomList = [];
+  let _cachedTileByUid = new Map();
+  let _lastCenterEl = null;
+  let _lastZoomTargetEl = null;
+  let _lastCullX = NaN;
+  let _lastCullY = NaN;
+  let _lastCullZ = NaN;
+
+  function rebuildTileDomCache() {
+    const tileByUid = new Map();
+    for (const t of state.currentTiles || []) {
+      if (t && t.uid) tileByUid.set(t.uid, t);
+    }
+    _cachedTileDomList = [];
+    _cachedTileByUid = new Map();
+    _lastCenterEl = null;
+    _lastZoomTargetEl = null;
+    _lastCullX = NaN;
+    _lastCullY = NaN;
+    _lastCullZ = NaN;
+    const host = $("#grid-tiles");
+    if (!host) return;
+    const children = host.children;
+    for (let i = 0; i < children.length; i++) {
+      const el = children[i];
+      if (!el.classList || !el.classList.contains("tile")) continue;
+      const uid = el.dataset.uid || "";
+      if (uid) _cachedTileByUid.set(uid, el);
+      const t = tileByUid.get(uid);
+      const wx = t && Number.isFinite(t.wx) ? t.wx : parseFloat(el.style.left) || 0;
+      const wy = t && Number.isFinite(t.wy) ? t.wy : parseFloat(el.style.top) || 0;
+      const lockVisible =
+        el.classList.contains("is-unfolded") ||
+        el.classList.contains("is-in-place-edit") ||
+        el.classList.contains("is-inline-forging") ||
+        el.classList.contains("is-flipped") ||
+        el.classList.contains("is-labyrinth-dragging") ||
+        el.classList.contains("is-box-moving") ||
+        el.classList.contains("is-stack-card") ||
+        el.classList.contains("is-audio-active");
+      _cachedTileDomList.push({ el, uid, wx, wy, lockVisible, culled: false });
+    }
+  }
+
+  function updateViewportCulling(force = false) {
+    const n = _cachedTileDomList.length;
+    if (!n) return;
+    if (n <= 24) {
+      if (force) {
+        for (let i = 0; i < n; i++) {
+          if (_cachedTileDomList[i].culled) {
+            _cachedTileDomList[i].culled = false;
+            _cachedTileDomList[i].el.classList.remove("is-culled");
+          }
+        }
+      }
+      return;
+    }
+    const z = Math.max(0.25, state.zoom || 1);
+    const cx = state.cam.x;
+    const cy = state.cam.y;
+    if (
+      !force &&
+      Math.abs(cx - _lastCullX) < 110 / z &&
+      Math.abs(cy - _lastCullY) < 110 / z &&
+      Math.abs(z - _lastCullZ) < 0.08
+    ) {
+      return;
+    }
+    _lastCullX = cx;
+    _lastCullY = cy;
+    _lastCullZ = z;
+    const halfW = (_vpW * 0.5) / z + 420;
+    const halfH = (_vpH * 0.5) / z + 420;
+    const minX = cx - halfW;
+    const maxX = cx + halfW;
+    const minY = cy - halfH;
+    const maxY = cy + halfH;
+    for (let i = 0; i < n; i++) {
+      const it = _cachedTileDomList[i];
+      const far = !it.lockVisible && (it.wx < minX || it.wx > maxX || it.wy < minY || it.wy > maxY);
+      if (far !== it.culled) {
+        it.culled = far;
+        it.el.classList.toggle("is-culled", far);
+      }
+    }
+  }
+
   function updateHudNow() {
     const sp = activeSpace();
     const spRing = buildSpaceRing(sp);
@@ -11215,12 +11390,24 @@
     if (sectorSep) sectorSep.classList.add("hidden");
     updateShelfToggleLabel(sp);
 
+    const nextCenterEl = nearest ? _cachedTileByUid.get(nearest.uid) || null : null;
+    if (_lastCenterEl && _lastCenterEl !== nextCenterEl) {
+      _lastCenterEl.classList.remove("is-center-tile");
+    }
+    if (nextCenterEl && nextCenterEl !== _lastCenterEl) {
+      nextCenterEl.classList.add("is-center-tile");
+    }
+    _lastCenterEl = nextCenterEl;
+
     const zTargetUid = state.zoom > 1.08 && state.zoomTargetTile ? state.zoomTargetTile.uid : null;
-    $$("#grid-tiles .tile").forEach((el) => {
-      const isC = nearest && el.dataset.uid === nearest.uid;
-      el.classList.toggle("is-center-tile", !!isC);
-      el.classList.toggle("is-zoom-target", !!(zTargetUid && el.dataset.uid === zTargetUid));
-    });
+    const nextZoomEl = zTargetUid ? _cachedTileByUid.get(zTargetUid) || null : null;
+    if (_lastZoomTargetEl && _lastZoomTargetEl !== nextZoomEl) {
+      _lastZoomTargetEl.classList.remove("is-zoom-target");
+    }
+    if (nextZoomEl && nextZoomEl !== _lastZoomTargetEl) {
+      nextZoomEl.classList.add("is-zoom-target");
+    }
+    _lastZoomTargetEl = nextZoomEl;
   }
 
   function findNativeSpaceForCard(card, currentSp) {
@@ -11842,11 +12029,10 @@
 
   function applyOpticalZoomFactor(factor, clientX, clientY, autoSpring = true) {
     if (Date.now() < state.zoomLockUntil) return;
-    const rect = viewport.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
-    const vw = rect.width;
-    const vh = rect.height;
+    const sx = clientX - _vpLeft;
+    const sy = clientY - _vpTop;
+    const vw = _vpW;
+    const vh = _vpH;
 
     const oldZ = state.targetZoom;
     const minZ = state.floorZ >= 1 ? 0.88 : 0.42;
@@ -12283,30 +12469,42 @@
     updateLabyrinthGhost(w.wx, w.wy);
   }
 
+  let _vpLeft = 0;
+  let _vpTop = 0;
   let _vpW = viewport.clientWidth || window.innerWidth || 1280;
   let _vpH = viewport.clientHeight || window.innerHeight || 820;
-  const syncCachedViewportSize = () => {
-    const nw = viewport.clientWidth || window.innerWidth || 1280;
-    const nh = viewport.clientHeight || window.innerHeight || 820;
-    if (nw !== _vpW || nh !== _vpH) {
-      _vpW = nw;
-      _vpH = nh;
-      _lastPlaneTx = NaN; // force immediate transform re-center on resize!
-    }
-  };
-  window.addEventListener("resize", syncCachedViewportSize, { passive: true });
-  if (typeof ResizeObserver !== "undefined") {
-    try { new ResizeObserver(syncCachedViewportSize).observe(viewport); } catch {}
-  }
   let _lastPlaneTx = NaN;
   let _lastPlaneTy = NaN;
   let _lastPlaneZ = NaN;
   let _lastHudAt = 0;
   let _hudDirtyAfterPan = false;
+  let _movingCssOn = false;
+  let _movingStopAt = 0;
+  const syncCachedViewportSize = () => {
+    const r = viewport.getBoundingClientRect();
+    const nl = r.left || 0;
+    const nt = r.top || 0;
+    const nw = r.width || viewport.clientWidth || window.innerWidth || 1280;
+    const nh = r.height || viewport.clientHeight || window.innerHeight || 820;
+    if (nl !== _vpLeft || nt !== _vpTop || nw !== _vpW || nh !== _vpH) {
+      _vpLeft = nl;
+      _vpTop = nt;
+      _vpW = nw;
+      _vpH = nh;
+      _lastPlaneTx = NaN; // force immediate transform re-center on resize!
+      _lastCullX = NaN;
+    }
+  };
+  syncCachedViewportSize();
+  window.addEventListener("resize", syncCachedViewportSize, { passive: true });
+  if (typeof ResizeObserver !== "undefined") {
+    try { new ResizeObserver(syncCachedViewportSize).observe(viewport); } catch {}
+  }
 
   function tick() {
+    let speed = 0;
     if (!isPanning && activePointers.size === 0) {
-      const speed = Math.hypot(state.vel.x, state.vel.y);
+      speed = Math.hypot(state.vel.x, state.vel.y);
       if (speed > 0.55) {
         state.target.x += state.vel.x;
         state.target.y += state.vel.y;
@@ -12358,6 +12556,7 @@
       _lastPlaneTy = ty;
       _lastPlaneZ = z;
       plane.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${z.toFixed(4)})`;
+      updateViewportCulling(false);
 
       // Only shift background-position when a patterned room/lens texture is actually rendered (zero full-viewport repaints on flat paper!)
       if (viewport.classList.contains("has-custom-room-style") || document.body.classList.contains("dlens-custom")) {
@@ -12367,31 +12566,42 @@
       }
     }
 
-    const camMoved = Math.hypot(state.cam.x - prevX, state.cam.y - prevY) > 0.7 || Math.abs(state.zoom - prevZ) > 0.005;
-    if (camMoved) {
+    const camDelta = Math.hypot(state.cam.x - prevX, state.cam.y - prevY);
+    const zoomDelta = Math.abs(state.zoom - prevZ);
+    const camMoved = camDelta > 0.7 || zoomDelta > 0.005;
+    if (camMoved || isPanning) {
       _hudDirtyAfterPan = true;
-      if (now - _lastHudAt >= 95) {
+      _movingStopAt = now + 110;
+      if (!_movingCssOn) {
+        _movingCssOn = true;
+        viewport.classList.add("is-moving");
+      }
+      if (zoomDelta > 0.004 && now - _lastHudAt >= 90) {
+        _lastHudAt = now;
+        updateZoomPortalHud();
+      }
+    } else {
+      if (_movingCssOn && now >= _movingStopAt) {
+        _movingCssOn = false;
+        viewport.classList.remove("is-moving");
+      }
+      if (_hudDirtyAfterPan) {
+        _hudDirtyAfterPan = false;
         _lastHudAt = now;
         updateHudNow();
         updateZoomPortalHud();
       }
-    } else if (_hudDirtyAfterPan) {
-      _hudDirtyAfterPan = false;
-      _lastHudAt = now;
-      updateHudNow();
-      updateZoomPortalHud();
     }
     requestAnimationFrame(tick);
   }
 
   // ==================== POINTER EVENTS: CARD SLIDE-PUSH + SNAPPY CARD SWIPE + 2-FINGER PINCH ====================
   function screenToWorld(clientX, clientY) {
-    const rect = viewport.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+    const sx = clientX - _vpLeft;
+    const sy = clientY - _vpTop;
     return {
-      wx: state.cam.x + (sx - rect.width * 0.5) / state.zoom,
-      wy: state.cam.y + (sy - rect.height * 0.5) / state.zoom,
+      wx: state.cam.x + (sx - _vpW * 0.5) / state.zoom,
+      wy: state.cam.y + (sy - _vpH * 0.5) / state.zoom,
     };
   }
 
@@ -13343,7 +13553,8 @@
       socialRadius: 67,
       freshness: 0.5,
       substancePref: 0,
-      sources: isCol ? [] : ["archive", "werkstatt"],
+      sources: isCol ? [] : ["offen"],
+      liveOnly: !IS_DEMO_BOOT,
       tagGroups: [{ name: "Fokus", tags: {} }],
       curatedCardIds: [],
       collectionOnly: isCol,
@@ -13380,7 +13591,10 @@
       const sp = state.spaces.find((s) => s.id === kindBtn.dataset.spToggleKind);
       if (!sp) return;
       sp.collectionOnly = !sp.collectionOnly;
-      if (!sp.collectionOnly && (!sp.sources || !sp.sources.length)) sp.sources = ["archive", "werkstatt"];
+      if (!sp.collectionOnly && (!sp.sources || !sp.sources.length)) {
+        sp.sources = ["offen"];
+        if (!IS_DEMO_BOOT) sp.liveOnly = true;
+      }
       persistSpacesLocal();
       renderSpacePills();
       renderSpacesOverview();
@@ -16284,7 +16498,8 @@
       publicCardStyle: d.stripStyleForPublic ? null : d.cardStyle || null,
       forkedFrom: d.forkedFrom || null,
       isCollage: !!d.isCollage,
-      originSpaceId: activeSpace().id,
+      originSpaceId: d.originSpaceId || activeSpace().id,
+      spaceId: d.originSpaceId || activeSpace().id,
       isUserLocal: true,
       visibility: vis,
       provenance: d.provenance || null,
@@ -20654,9 +20869,11 @@
         const bound = Array.isArray(sub.spaceIds) ? sub.spaceIds.filter(Boolean) : [];
         if (bound.length && bound.includes(curSp.id)) {
           sub.spaceIds = [];
+          sub.globalAllSpaces = true;
           toast(`„${shortLabel(sub.title, 24)}“ läuft jetzt in allen offenen Räumen`);
         } else {
           sub.spaceIds = [curSp.id];
+          sub.globalAllSpaces = false;
           toast(`„${shortLabel(sub.title, 24)}“ fest an „${curSp.name}“ gebunden`);
         }
         persistRssSubs();
@@ -25338,7 +25555,12 @@
       toggleTrailPopover(false);
       $("#toast")?.classList.add("hidden");
       if (state.unfoldedCard) closeUnfoldedCard(true);
-      if (window.FEED_SHEET) window.FEED_SHEET.render();
+      if (window.FEED_SHEET) {
+        if (typeof window.FEED_SHEET.setActiveSpace === "function") {
+          window.FEED_SHEET.setActiveSpace(activeSpace().id);
+        }
+        window.FEED_SHEET.render();
+      }
     } else {
       // v68: Automatically flush any edits made to a linked Sheet back onto its Feed card!
       if (window.FEED_SHEET && typeof window.FEED_SHEET.syncActiveLinkedDocToFeed === "function") {
@@ -25504,12 +25726,13 @@
         jumpToCardInContext(cardId);
       },
       openKreisDrawer: () => setKreisDrawerOpen(true),
-      publishSheetCard: ({ existingCardId, sheetDocId, title, body, tags, blocks, provenance, sheetBodyHtml, replyTo, silent = false, stayInSheet = false }) => {
-        const sp = activeSpace();
+      publishSheetCard: ({ existingCardId, sheetDocId, spaceId, title, body, tags, blocks, provenance, sheetBodyHtml, replyTo, silent = false, stayInSheet = false }) => {
         let card = existingCardId ? DATA.cards.find((c) => c.id === existingCardId) : null;
         if (!card && sheetDocId) {
           card = DATA.cards.find((c) => c.sheetDocId === sheetDocId) || null;
         }
+        const targetSpId = spaceId || card?.originSpaceId || card?.spaceId || activeSpace().id;
+        const sp = state.spaces.find((s) => s.id === targetSpId) || activeSpace();
         const isNew = !card;
         const firstImgBlk = Array.isArray(blocks) ? blocks.find((b) => b && b.type === "image" && b.imageUrl) : null;
         if (!card) {
@@ -25518,6 +25741,7 @@
             id,
             cid: makeCid(id + title),
             originSpaceId: sp.id,
+            spaceId: sp.id,
             isUserLocal: true,
             isCollage: provenance.length > 0,
             sheetDocId,
@@ -25547,6 +25771,8 @@
             card.layout = null;
           }
           card.sheetDocId = sheetDocId;
+          if (!card.originSpaceId) card.originSpaceId = sp.id;
+          card.spaceId = card.originSpaceId;
           card.isCollage = provenance.length > 0;
           card.sheetBodyHtml = sheetBodyHtml || "";
           card.replyTo = replyTo || null;

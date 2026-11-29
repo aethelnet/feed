@@ -228,11 +228,12 @@ html, body {
   will-change: transform, opacity;
 }
 .trail-svg {
+  display: none;
   position: absolute;
-  left: -3000px;
-  top: -3000px;
-  width: 6000px;
-  height: 6000px;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
   pointer-events: none;
   overflow: visible;
 }
@@ -15221,7 +15222,7 @@ body.dark .audio-now-bar {
 
 /* Reader header collision guard + calm inline audio lookup bar */
 .cm-who {
-  flex: 1 1 120px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 .cm-who > div {
@@ -15251,4 +15252,33 @@ body.dark .audio-now-bar {
 }
 .cm-audio-lookup-bar .btn {
   flex-shrink: 0;
+}
+
+/* ==================== V80D: REAL 60FPS VIEWPORT CULLING & COMPOSITOR FAST-PATH ==================== */
+.grid-viewport.is-moving .tile {
+  transition: none !important;
+}
+.tile.is-culled {
+  visibility: hidden !important;
+  content-visibility: hidden !important;
+  pointer-events: none !important;
+}
+/* Eliminate per-frame Gaussian blur readback on fixed HUD bars over the moving 2D canvas */
+.topbar,
+.zoom-portal-hud,
+.zoom-dock,
+.hud-bar,
+.hud-crumb-pill,
+.social-radius-bar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.topbar {
+  background: var(--surface) !important;
+}
+.zoom-portal-hud,
+.zoom-dock,
+.hud-crumb-pill,
+.social-radius-bar {
+  background: color-mix(in srgb, var(--surface) 97%, transparent) !important;
 }
