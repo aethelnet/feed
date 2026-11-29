@@ -14703,6 +14703,12 @@
         return true;
       }
       const targetUrl = window.FEED_SOCIAL.canonicalTargetForCard(c);
+      const cVisSel = hostEl.querySelector("#cm-soc-content-vis");
+      const nVisSel = hostEl.querySelector("#cm-soc-name-vis");
+      const contentVisibility = cVisSel ? cVisSel.value : (state.readerSocialContentVis || window.FEED_SOCIAL.getPrefs().defaultContentVis);
+      const nameVisibility = nVisSel ? nVisSel.value : (state.readerSocialNameVis || window.FEED_SOCIAL.getPrefs().defaultNameVis);
+      state.readerSocialContentVis = contentVisibility;
+      state.readerSocialNameVis = nameVisibility;
       const sendBtn = hostEl.querySelector("#btn-cm-soc-send");
       if (sendBtn) sendBtn.disabled = true;
       try {
@@ -14712,6 +14718,8 @@
           bodyText: txt,
           tags: (c.tags || []).slice(0, 4),
           burner: !!state.readerSocialBurner,
+          nameVisibility,
+          contentVisibility,
         });
         if (ta) ta.value = "";
         toast(
@@ -14736,15 +14744,39 @@
       const p = window.FEED_SOCIAL.getPrefs();
       if (p.following[pid]) {
         window.FEED_SOCIAL.unfollowPerson(pid);
-        toast(T(`Entfolgt: ${pname || pid}`, `Unfollowed: ${pname || pid}`));
+        toast(T(`Still entfolgt: ${pname || pid}`, `Unfollowed silently: ${pname || pid}`));
       } else {
         window.FEED_SOCIAL.followPerson({ pubId: pid, name: pname, pubKey: pkey });
-        toast(T(`Folgt jetzt: ${pname || pid}`, `Now following: ${pname || pid}`));
+        toast(T(`Folgt still: ${pname || pid}`, `Following silently: ${pname || pid}`));
         syncSocialFeedCards();
       }
       const hostEl = e.target.closest(".tile.is-unfolded, #card-modal") || document;
       hydrateSocialThreadInHost(hostEl, c, { force: false });
       renderSocialSourcesSection();
+      return true;
+    }
+    const socVouchBtn = e.target.closest("[data-soc-vouch-pub]");
+    if (socVouchBtn && window.FEED_SOCIAL) {
+      const pid = socVouchBtn.dataset.socVouchPub;
+      const pname = socVouchBtn.dataset.socVouchName || "";
+      const curW = Number(socVouchBtn.dataset.socVouchCur || 0);
+      const nextW = curW === 0 ? 1 : curW === 1 ? 2 : 0;
+      try {
+        await window.FEED_SOCIAL.vouchPerson({ pubId: pid, name: pname, weight: nextW });
+        toast(
+          nextW === 2
+            ? T(`Eng gebürgt (2×): ${pname || pid}`, `Vouched closely (2×): ${pname || pid}`)
+            : nextW === 1
+              ? T(`Öffentlich gebürgt (1×): ${pname || pid}`, `Vouched publicly (1×): ${pname || pid}`)
+              : T(`Bürgschaft widerrufen: ${pname || pid}`, `Vouch revoked: ${pname || pid}`)
+        );
+        const hostEl = e.target.closest(".tile.is-unfolded, #card-modal") || document;
+        await hydrateSocialThreadInHost(hostEl, c, { force: true });
+        renderSocialSourcesSection();
+        syncSocialFeedCards();
+      } catch (err) {
+        toast(T(`Bürgschaft fehlgeschlagen: ${err.message || err}`, `Vouch failed: ${err.message || err}`));
+      }
       return true;
     }
     const socMuteBtn = e.target.closest("[data-soc-mute-pub]");
@@ -15469,6 +15501,34 @@
     return `${Math.floor(diff / 86400)}d`;
   }
 
+  function formatWotProvenanceBadge(p, S) {
+    if (p.burner) {
+      return `<span class="soc-badge is-burner mono">${T("Wegwerf-ID", "Burner")}</span>`;
+    }
+    if (p.isSelf) {
+      return `<span class="soc-badge is-self mono" title="${T("Deine eigene P-256 Signatur", "Your signed P-256 identity")}">✓ ${T("Du", "You")} · ${esc(S.formatShortId(p.pubId))}</span>`;
+    }
+    if (p.degree === 1) {
+      if (p.directWeight >= 2) {
+        return `<span class="soc-badge is-fol mono" title="${T("Direkt eng gebürgt (1. Grad · Gewicht 2×)", "Directly vouched closely (1st degree · 2×)")}">${T("1. Grad · Eng", "1st deg · Close")}</span>`;
+      }
+      if (p.directWeight === 1) {
+        return `<span class="soc-badge is-fol mono" title="${T("Direkt öffentlich gebürgt (1. Grad)", "Directly vouched (1st degree)")}">${T("1. Grad · Gebürgt", "1st deg · Vouched")}</span>`;
+      }
+      return `<span class="soc-badge mono" title="${T("Privat still gefolgt (lokal im 1. Grad)", "Silently followed locally (1st degree)")}">${T("✓ still gefolgt", "✓ silent follow")}</span>`;
+    }
+    if (p.degree === 2 || p.degree === 3) {
+      const viaNames = (p.wotVia || []).slice(0, 2).map((v) => v.name || S.formatShortId(v.pubId)).filter(Boolean);
+      const extra = Math.max(0, (p.wotViaCount || viaNames.length) - viaNames.length);
+      const viaTxt = viaNames.length
+        ? ` · ${T("über", "via")} ${viaNames.join(", ")}${extra ? ` +${extra}` : ""}`
+        : "";
+      const degLbl = p.degree === 2 ? T("2. Grad", "2nd deg") : T("3. Grad", "3rd deg");
+      return `<span class="soc-badge is-wot mono" title="${T(`Verifiziert im ${p.degree}. Grad (Score ${p.wotScore || 0})`, `Verified at degree ${p.degree} (score ${p.wotScore || 0})`)}">${esc(degLbl + viaTxt)}</span>`;
+    }
+    return `<span class="soc-badge mono" title="${T("Verifizierte P-256 Signatur außerhalb deines 3.-Grad-Netzwerks", "Verified P-256 signature outside your 3rd-degree network")}">✓ ${esc(S.formatShortId(p.pubId))}</span>`;
+  }
+
   async function hydrateSocialThreadInHost(hostEl, card, { force = false } = {}) {
     if (!hostEl || !card || !window.FEED_SOCIAL) return;
     const sec = hostEl.querySelector("#cm-social-sec");
@@ -15481,13 +15541,27 @@
     const myName = myId?.name || T("Feste ID", "Fixed ID");
     const isBurner = !!state.readerSocialBurner;
     const prevDraft = sec.querySelector("#cm-soc-ta")?.value || "";
+    const curContentVis = sec.querySelector("#cm-soc-content-vis")?.value || state.readerSocialContentVis || prefs.defaultContentVis || "all";
+    const curNameVis = sec.querySelector("#cm-soc-name-vis")?.value || state.readerSocialNameVis || prefs.defaultNameVis || "all";
+
+    const visOptionsHtml = (selVal) =>
+      [
+        ["all", T("Alle", "All")],
+        ["deg3", T("≤ 3. Grad", "≤ 3rd deg")],
+        ["deg2", T("≤ 2. Grad", "≤ 2nd deg")],
+        ["deg1", T("Nur 1. Grad", "1st deg")],
+      ]
+        .map(([k, lbl]) => `<option value="${k}" ${selVal === k ? "selected" : ""}>${esc(lbl)}</option>`)
+        .join("");
 
     const renderBody = (res, errMsg = "") => {
       if (!sec.isConnected) return;
       const filterBtns = [
-        ["all", T("Alle", "All")],
+        ["deg1", T("1. Grad", "1st")],
+        ["deg2", T("2. Grad", "2nd")],
+        ["deg3", T("3. Grad", "3rd")],
         ["named", T("Ohne Anonyme", "No Burners")],
-        ["following", T("Gefolgte", "Following")],
+        ["all", T("Alle", "All")],
       ]
         .map(
           ([k, lbl]) =>
@@ -15514,8 +15588,19 @@
           )
         );
       }
-      if (res?.hiddenUnfollowed) {
-        hiddenNotes.push(T(`${res.hiddenUnfollowed} von Ungefolgten ausgeblendet`, `${res.hiddenUnfollowed} from unfollowed hidden`));
+      if (res?.hiddenOutside) {
+        const degTxt =
+          prefs.readFilter === "deg1"
+            ? T("1. Grad", "1st deg")
+            : prefs.readFilter === "deg2"
+              ? T("2. Grad", "2nd deg")
+              : T("3. Grad", "3rd deg");
+        hiddenNotes.push(
+          T(
+            `${res.hiddenOutside} außerhalb ${degTxt} ausgeblendet`,
+            `${res.hiddenOutside} outside ${degTxt} hidden`
+          )
+        );
       }
       if (res?.hiddenMuted) {
         hiddenNotes.push(T(`${res.hiddenMuted} stumm`, `${res.hiddenMuted} muted`));
@@ -15528,25 +15613,33 @@
               .map((p) => {
                 const isFol = !!p.isFollowed;
                 const isSelf = !!p.isSelf;
-                const badgeHtml = p.burner
-                  ? `<span class="soc-badge is-burner mono">${T("Wegwerf-ID", "Burner")}</span>`
-                  : isFol
-                    ? `<span class="soc-badge is-fol mono">${T("✓ gefolgt", "✓ followed")}</span>`
-                    : `<span class="soc-badge mono" title="${T("Kryptografisch verifizierte P-256 Signatur", "Cryptographically verified P-256 signature")}">✓ ${esc(S.formatShortId(p.pubId))}</span>`;
+                const curW = Number(p.directWeight || 0);
+                const badgeHtml = formatWotProvenanceBadge(p, S);
+                const nameMaskHtml = p.nameMasked
+                  ? `<span class="soc-badge is-gate mono" title="${T("Der echte Name wird nur innerhalb des eingestellten Vertrauens-Grads ausgeliefert", "Real name is only revealed within the author's degree threshold")}">${T("Name", "Name")}: ${esc(S.formatVisLabel(p.nameVisibility, true))}</span>`
+                  : "";
+                const contentGateHtml =
+                  p.contentVisibility && p.contentVisibility !== "all"
+                    ? `<span class="soc-badge is-gate mono" title="${T("Inhalt nur für diesen Vertrauens-Grad am Relay freigegeben", "Content restricted to this trust degree on the relay")}">${T("Kreis", "Circle")}: ${esc(S.formatVisLabel(p.contentVisibility, true))}</span>`
+                    : "";
+                const vouchLbl = curW === 2 ? T("Eng 2×", "Close 2×") : curW === 1 ? T("Gebürgt 1×", "Vouched 1×") : T("Bürgen", "Vouch");
                 const actHtml = isSelf && !p.burner
                   ? `<button type="button" class="soc-micro-btn is-del" data-soc-del-post="${esc(p.id)}" title="${T("Signiert vom Relay löschen", "Delete signed post from relay")}">×</button>`
                   : !isSelf
-                    ? `${!p.burner ? `<button type="button" class="soc-micro-btn ${isFol ? "is-on" : ""}" data-soc-follow-pub="${esc(p.pubId)}" data-soc-follow-name="${esc(p.authorName)}" data-soc-follow-key="${esc(p.pubKey)}">${isFol ? T("Gefolgt", "Following") : T("Folgen", "Follow")}</button>` : ""}<button type="button" class="soc-micro-btn" data-soc-mute-pub="${esc(p.pubId)}" data-soc-mute-name="${esc(p.authorName)}" title="${T("Diesen Schlüssel künftig ausblenden", "Mute this key")}">${T("Stumm", "Mute")}</button>`
+                    ? `${!p.burner ? `<button type="button" class="soc-micro-btn ${curW > 0 ? "is-on" : ""}" data-soc-vouch-pub="${esc(p.pubId)}" data-soc-vouch-name="${esc(p.displayAuthor)}" data-soc-vouch-cur="${curW}" title="${T("Öffentlich bürgen (Klick wechselt: Bürgen 1× → Eng 2× → Widerrufen)", "Publicly vouch (click cycles: Vouch 1× → Close 2× → Revoke)")}">${vouchLbl}</button><button type="button" class="soc-micro-btn ${isFol && curW === 0 ? "is-on" : ""}" data-soc-follow-pub="${esc(p.pubId)}" data-soc-follow-name="${esc(p.displayAuthor)}" data-soc-follow-key="${esc(p.pubKey)}" title="${T("Privat still folgen (rein lokal, nicht öffentlich sichtbar)", "Follow silently (local-only, never published)")}">${isFol && curW === 0 ? T("Still ✓", "Silent ✓") : T("Still", "Silent")}</button>` : ""}<button type="button" class="soc-micro-btn" data-soc-mute-pub="${esc(p.pubId)}" data-soc-mute-name="${esc(p.displayAuthor)}" title="${T("Diesen Schlüssel künftig ausblenden", "Mute this key")}">${T("Stumm", "Mute")}</button>`
                     : "";
                 const contentHtml = p.safeHtml
                   ? `<div class="soc-post-html cm-sheet-body">${p.safeHtml}</div>`
                   : `<div class="soc-post-text">${esc(p.bodyText || "")}</div>`;
+                const degClass = p.degree === 1 ? "is-followed" : p.degree === 2 ? "is-deg2" : p.degree === 3 ? "is-deg3" : "";
                 return `
-                  <article class="soc-post ${isFol ? "is-followed" : ""} ${p.burner ? "is-burner" : ""}" data-soc-post-id="${esc(p.id)}">
+                  <article class="soc-post ${degClass} ${p.burner ? "is-burner" : ""}" data-soc-post-id="${esc(p.id)}" data-soc-degree="${p.degree === null || p.degree === undefined ? "inf" : p.degree}">
                     <div class="soc-post-head">
                       <span class="soc-post-who">
-                        <strong>${esc(p.authorName || "")}</strong>
+                        <strong>${esc(p.displayAuthor || "")}</strong>
                         ${badgeHtml}
+                        ${nameMaskHtml}
+                        ${contentGateHtml}
                         <span class="mono sm muted">${esc(formatSocialAge(p.createdAt))}</span>
                       </span>
                       <span class="soc-post-acts">${actHtml}</span>
@@ -15556,7 +15649,18 @@
                   </article>`;
               })
               .join("")
-          : `<div class="soc-empty">${T("Noch keine sichtbaren öffentlichen Stimmen zu diesem Beitrag.", "No visible public voices on this post yet.")}</div>`;
+          : `<div class="soc-empty">${T("Noch keine sichtbaren Stimmen zu diesem Beitrag.", "No visible voices on this post yet.")}</div>`;
+
+      const gatesHtml = isBurner
+        ? `<span class="mono sm muted">${T("Einweg-Schlüssel · öffentlich ohne ID-Bezug", "One-time key · public without ID link")}</span>`
+        : `<div class="soc-gate-row">
+             <label class="soc-gate-lbl mono sm">${T("Inhalt", "Content")}
+               <select id="cm-soc-content-vis" class="soc-sel">${visOptionsHtml(curContentVis)}</select>
+             </label>
+             <label class="soc-gate-lbl mono sm">${T("Name", "Name")}
+               <select id="cm-soc-name-vis" class="soc-sel">${visOptionsHtml(curNameVis)}</select>
+             </label>
+           </div>`;
 
       sec.innerHTML = `
         <div class="soc-head">
@@ -15566,13 +15670,14 @@
         ${hiddenNotes.length ? `<div class="soc-hidden-note mono sm">${esc(hiddenNotes.join(" · "))}</div>` : ""}
         <div class="soc-list">${listHtml}</div>
         <div class="soc-composer">
-          <textarea id="cm-soc-ta" class="soc-ta" rows="2" placeholder="${isBurner ? T("Öffentliche Antwort mit Einweg-Schlüssel (Wegwerfkamera — nicht mit deiner ID verknüpft)…", "Public reply with one-time disposable key (unlinked to your main ID)…") : T("Öffentliche, signierte Antwort auf diesen Beitrag…", "Public signed reply to this post…")}">${esc(prevDraft)}</textarea>
+          <textarea id="cm-soc-ta" class="soc-ta" rows="2" placeholder="${isBurner ? T("Öffentliche Antwort mit Einweg-Schlüssel (Wegwerfkamera — nicht mit deiner ID verknüpft)…", "Public reply with one-time disposable key (unlinked to your main ID)…") : T("Signierte Antwort auf diesen Beitrag…", "Signed reply to this post…")}">${esc(prevDraft)}</textarea>
           <div class="soc-comp-bar">
             <div class="soc-seg" role="group" aria-label="${T("Absender-Modus", "Sender identity mode")}">
               <button type="button" class="soc-seg-btn ${!isBurner ? "active" : ""}" data-soc-burner-mode="0" title="${T("Mit deiner festen, signierten Identität posten", "Post with your persistent signed identity")}">${T("Als", "As")} ${esc(myName)}</button>
               <button type="button" class="soc-seg-btn ${isBurner ? "active" : ""}" data-soc-burner-mode="1" title="${T("Wegwerfkamera: erzeugt für diesen einen Post einen frischen Einweg-Schlüssel ohne Verbindung zu dir", "Disposable camera: generates a one-time keypair for this single post with zero link to you")}">${T("Wegwerf-ID", "Burner ID")}</button>
             </div>
-            <button type="button" class="btn primary sm" id="btn-cm-soc-send">${T("Öffentlich senden", "Post publicly")}</button>
+            ${gatesHtml}
+            <button type="button" class="btn primary sm" id="btn-cm-soc-send">${T("Senden", "Post")}</button>
           </div>
         </div>`;
     };
@@ -15593,25 +15698,45 @@
     const S = window.FEED_SOCIAL;
     const prefs = S.getPrefs();
     const id = S.getIdentitySync();
-    const folList = Object.values(prefs.following || {});
+    const wotSum = S.getWotSummarySync();
+    const peerMap = new Map();
+    for (const p of Object.values(prefs.following || {})) {
+      peerMap.set(p.pubId, { pubId: p.pubId, name: p.name || S.formatShortId(p.pubId), silent: true, weight: 0 });
+    }
+    for (const v of Object.values(prefs.vouches || {})) {
+      const prev = peerMap.get(v.pubId);
+      peerMap.set(v.pubId, {
+        pubId: v.pubId,
+        name: v.name || prev?.name || S.formatShortId(v.pubId),
+        silent: !!prev?.silent,
+        weight: Number(v.weight || 1),
+      });
+    }
+    const peerList = Array.from(peerMap.values()).sort((a, b) => b.weight - a.weight || a.name.localeCompare(b.name));
     const muteList = Object.values(prefs.muted || {});
     if (sumTitle) sumTitle.textContent = T("Social & Identität", "Social & Identity");
     if (sumMeta) {
       const fLbl =
         !prefs.enabled
           ? T("Nur lokal", "Local-only")
-          : prefs.readFilter === "named"
-            ? T("Ohne Anonyme", "No Burners")
-            : prefs.readFilter === "following"
-              ? T("Nur Gefolgte", "Following only")
-              : T("Alle aktiv", "All active");
-      sumMeta.textContent = `${fLbl}${folList.length ? ` · ${folList.length}` : ""}`;
+          : prefs.readFilter === "deg1"
+            ? T("1. Grad", "1st deg")
+            : prefs.readFilter === "deg2"
+              ? T("≤ 2. Grad", "≤ 2nd deg")
+              : prefs.readFilter === "deg3"
+                ? T("≤ 3. Grad", "≤ 3rd deg")
+                : prefs.readFilter === "named"
+                  ? T("Ohne Anonyme", "No Burners")
+                  : T("Alle aktiv", "All active");
+      sumMeta.textContent = `${fLbl}${peerList.length ? ` · ${peerList.length}` : ""}`;
     }
 
     const filterBtns = [
-      ["all", T("Alle", "All")],
+      ["deg1", T("1. Grad", "1st")],
+      ["deg2", T("2. Grad", "2nd")],
+      ["deg3", T("3. Grad", "3rd")],
       ["named", T("Ohne Anonyme", "No Burners")],
-      ["following", T("Nur Gefolgte", "Following")],
+      ["all", T("Alle", "All")],
     ]
       .map(
         ([k, lbl]) =>
@@ -15619,15 +15744,38 @@
       )
       .join("");
 
+    const visSegHtml = (attrName, curVal) =>
+      [
+        ["all", T("Alle", "All")],
+        ["deg3", T("≤ 3.", "≤ 3rd")],
+        ["deg2", T("≤ 2.", "≤ 2nd")],
+        ["deg1", T("1. Grad", "1st")],
+      ]
+        .map(
+          ([k, lbl]) =>
+            `<button type="button" class="soc-seg-btn ${curVal === k ? "active" : ""}" ${attrName}="${k}">${esc(lbl)}</button>`
+        )
+        .join("");
+
     const atomUrl = id ? S.atomFeedUrl(id.pubId) : "";
-    const folHtml = folList.length
-      ? folList
+    const peerHtml = peerList.length
+      ? peerList
           .map(
             (p) =>
-              `<div class="soc-peer-row"><span><strong>${esc(p.name)}</strong> <span class="mono sm muted">${esc(S.formatShortId(p.pubId))}</span></span><button type="button" class="btn ghost sm" data-soc-unfollow="${esc(p.pubId)}">${T("Entfolgen", "Unfollow")}</button></div>`
+              `<div class="soc-peer-row">
+                 <span class="soc-peer-lbl"><strong>${esc(p.name)}</strong> <span class="mono sm muted">${esc(S.formatShortId(p.pubId))}</span></span>
+                 <div class="soc-peer-ctrls">
+                   <div class="soc-seg" role="group">
+                     <button type="button" class="soc-seg-btn ${p.weight === 0 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="0" title="${T("Privat still folgen (nicht im öffentlichen Graphen)", "Silent local follow only")}">${T("Still", "Silent")}</button>
+                     <button type="button" class="soc-seg-btn ${p.weight === 1 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="1" title="${T("Öffentlich bürgen (1× Bekannt/Kurator)", "Public vouch (1× known/curator)")}">1×</button>
+                     <button type="button" class="soc-seg-btn ${p.weight === 2 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="2" title="${T("Eng bürgen (2× Freund / innerer Zirkel)", "Close vouch (2× inner circle)")}">${T("2× Eng", "2× Close")}</button>
+                   </div>
+                   <button type="button" class="soc-micro-btn is-del" data-soc-unfollow="${esc(p.pubId)}" title="${T("Entfernen & Bürgschaft widerrufen", "Remove & revoke vouch")}">×</button>
+                 </div>
+               </div>`
           )
           .join("")
-      : `<div class="muted sm">${T("Noch niemandem gefolgt — Folge-Link einfügen oder im Reader auf „Folgen“ klicken.", "Not following anyone yet — paste a follow link or click Follow in Reader.")}</div>`;
+      : `<div class="muted sm">${T("Noch niemand im Netz — Folge-Link einfügen oder im Reader auf „Still“ / „Bürgen“ klicken.", "No contacts yet — paste a follow link or click Silent / Vouch in Reader.")}</div>`;
 
     const muteHtml = muteList.length
       ? `<div class="soc-sub-blk">
@@ -15641,20 +15789,36 @@
          </div>`
       : "";
 
+    const filterHint =
+      prefs.readFilter === "deg1"
+        ? T("Nur direkte Kontakte (1. Grad: gebürgt oder still gefolgt).", "Direct contacts only (1st degree: vouched or silently followed).")
+        : prefs.readFilter === "deg2"
+          ? T("Direkte Kontakte + Kontakte deiner gebürgten Kontakte (bis 2. Grad, mit Bürge-Pfad).", "Direct contacts + friends of your vouched contacts (up to 2nd degree, with bridge path).")
+          : prefs.readFilter === "deg3"
+            ? T("Dein erweitertes Vertrauens-Netz bis 3. Grad (Sybil-sicher über ausgehende Bürgschaften).", "Your extended trust network up to 3rd degree (Sybil-safe outgoing vouches).")
+            : prefs.readFilter === "named"
+              ? T("Wegwerf-IDs (anonyme Einmal-Kommentare) werden vollständig ausgeblendet.", "Disposable burner IDs are completely hidden.")
+              : T("Zeigt alle Stimmen am Relay; dein Netzwerk steht oben mit Bürge-Pfad.", "Shows all voices on the relay; your network ranks first with bridge paths.");
+
     body.innerHTML = `
       <div class="soc-sub-blk">
         <div class="soc-row-between">
-          <span class="mono sm">${T("EMPFANGS-MODUS", "RECEIVER MODE")}</span>
+          <span class="mono sm">${T("EMPFANGS-GRAD (WAS DU SIEHST)", "RECEIVER DEGREE (WHAT YOU SEE)")}</span>
           <button type="button" class="btn ghost sm ${prefs.enabled ? "is-on" : ""}" id="btn-soc-toggle-enabled">${prefs.enabled ? T("Relay aktiv", "Relay active") : T("Nur lokal", "Local-only")}</button>
         </div>
         <div class="soc-seg is-full" role="group">${filterBtns}</div>
-        <div class="muted sm">${
-          prefs.readFilter === "named"
-            ? T("Wegwerf-IDs (anonyme Einmal-Kommentare) werden vollständig ausgeblendet.", "Disposable burner IDs are completely hidden.")
-            : prefs.readFilter === "following"
-              ? T("Du siehst ausschließlich Beiträge von Personen, denen du explizit folgst.", "Only showing posts from people you explicitly follow.")
-              : T("Zeigt feste Identitäten und Wegwerf-IDs am gewählten Relay.", "Shows persistent identities and disposable burner IDs on the chosen relay.")
-        }</div>
+        <div class="muted sm">${esc(filterHint)}</div>
+      </div>
+
+      <div class="soc-sub-blk">
+        <div class="mono sm">${T("STANDARD-SCHUTZ BEIM POSTEN (WER DICH SIEHT)", "DEFAULT POST PRIVACY (WHO SEES YOU)")}</div>
+        <div class="soc-vis-grid">
+          <span class="mono sm muted">${T("Inhalt", "Content")}</span>
+          <div class="soc-seg" role="group">${visSegHtml("data-soc-def-cvis", prefs.defaultContentVis)}</div>
+          <span class="mono sm muted">${T("Name", "Name")}</span>
+          <div class="soc-seg" role="group">${visSegHtml("data-soc-def-nvis", prefs.defaultNameVis)}</div>
+        </div>
+        <div class="muted sm">${T("Serverseitig erzwungen: außerhalb deines Grads bleibt der Name maskiert bzw. der Inhalt verborgen.", "Enforced by relay: outside your degree your name stays masked or content stays hidden.")}</div>
       </div>
 
       <div class="soc-sub-blk">
@@ -15673,12 +15837,15 @@
       </div>
 
       <div class="soc-sub-blk">
-        <div class="mono sm">${T("GEFOLGTE PERSONEN", "FOLLOWING")} (${folList.length})</div>
+        <div class="soc-row-between">
+          <span class="mono sm">${T("NETZWERK & BÜRGSCHAFTEN", "NETWORK & VOUCHES")} (${peerList.length})</span>
+          <span class="mono sm muted">${wotSum.deg1}·1° / ${wotSum.deg2}·2° / ${wotSum.deg3}·3°</span>
+        </div>
         <div class="soc-inline-form">
           <input type="text" id="inp-soc-follow" class="soc-inp mono" placeholder="${T("Folge-Link (#follow=…) oder ID…", "Follow link (#follow=…) or ID…")}" />
           <button type="button" class="btn sm" id="btn-soc-add-follow">${T("Folgen", "Follow")}</button>
         </div>
-        <div class="soc-peer-list">${folHtml}</div>
+        <div class="soc-peer-list">${peerHtml}</div>
       </div>
 
       ${muteHtml}
@@ -15699,23 +15866,36 @@
     if (!prefs.enabled) return;
     try {
       const posts = await S.fetchSocialFeed();
+      renderSocialSourcesSection();
       let changed = false;
       for (const p of posts) {
-        if (p.kind !== "sheet" && !p.isFollowed) continue;
+        if (p.kind !== "sheet" && !p.isFollowed && (p.degree === null || p.degree > 3)) continue;
         const cid = `soc-${p.id}`;
         if (DATA.cards.some((x) => x.id === cid)) continue;
+        const viaStr = (p.wotVia || []).slice(0, 2).map((v) => v.name).filter(Boolean).join(", ");
+        const metaLbl = p.burner
+          ? T("Relay · Wegwerf-ID", "Relay · Burner ID")
+          : p.degree === 1
+            ? p.directWeight >= 2
+              ? T("1. Grad · Eng", "1st deg · Close")
+              : p.directWeight === 1
+                ? T("1. Grad · Gebürgt", "1st deg · Vouched")
+                : T("1. Grad · still", "1st deg · silent")
+            : p.degree === 2 || p.degree === 3
+              ? `${p.degree}. ${T("Grad", "deg")}${viaStr ? ` · ${T("über", "via")} ${viaStr}` : ""}`
+              : T("Relay · signiert", "Relay · signed");
         const card = {
           id: cid,
           cid: `blake3:${p.id}`,
           isSocialRelayPost: true,
           socialPubId: p.pubId,
           socialBurner: !!p.burner,
-          pool: p.isFollowed ? "freunde" : "bekannte",
-          socialDegree: p.isFollowed ? 0 : 1,
-          visibility: "public",
-          author: p.burner ? `${p.authorName}` : `${p.authorName} · ✓`,
-          meta: p.burner ? T("Relay · Wegwerf-ID", "Relay · Burner ID") : T("Relay · signiert", "Relay · signed"),
-          cluster: p.isFollowed ? T("Gefolgt", "Following") : T("Relay", "Relay"),
+          pool: p.degree !== null && p.degree <= 1 ? "freunde" : "bekannte",
+          socialDegree: p.degree === 0 || p.degree === 1 ? 0 : p.degree === 2 ? 1 : 2,
+          visibility: p.contentVisibility && p.contentVisibility !== "all" ? "friends" : "public",
+          author: p.burner ? `${p.displayAuthor}` : `${p.displayAuthor} · ✓`,
+          meta: metaLbl,
+          cluster: p.degree === 1 ? T("1. Grad", "1st deg") : p.degree === 2 ? T("2. Grad", "2nd deg") : p.degree === 3 ? T("3. Grad", "3rd deg") : T("Relay", "Relay"),
           color: "#368470",
           title: p.title || (p.bodyText || "").slice(0, 72) || T("Öffentliches Blatt", "Public Sheet"),
           body: (p.bodyText || "").slice(0, 240),
@@ -20587,10 +20767,56 @@
       toast(T(`Folgt jetzt: ${parsed.name || parsed.pubId}`, `Now following: ${parsed.name || parsed.pubId}`));
       return;
     }
+    const defCVis = e.target.closest("[data-soc-def-cvis]");
+    if (defCVis) {
+      S.setDefaultVisibility({ contentVisibility: defCVis.dataset.socDefCvis });
+      state.readerSocialContentVis = defCVis.dataset.socDefCvis;
+      renderSocialSourcesSection();
+      return;
+    }
+    const defNVis = e.target.closest("[data-soc-def-nvis]");
+    if (defNVis) {
+      S.setDefaultVisibility({ nameVisibility: defNVis.dataset.socDefNvis });
+      state.readerSocialNameVis = defNVis.dataset.socDefNvis;
+      renderSocialSourcesSection();
+      return;
+    }
+    const peerTrust = e.target.closest("[data-soc-peer-trust]");
+    if (peerTrust) {
+      const pid = peerTrust.dataset.socPeerTrust;
+      const pname = peerTrust.dataset.socPeerName || "";
+      const w = Number(peerTrust.dataset.socPeerWeight || 0);
+      try {
+        await S.vouchPerson({ pubId: pid, name: pname, weight: w });
+        renderSocialSourcesSection();
+        if (state.unfoldedCard) {
+          const ufEl = $("#grid-tiles .tile.is-unfolded");
+          if (ufEl) hydrateSocialThreadInHost(ufEl, state.unfoldedCard.card, { force: true });
+        }
+        toast(
+          w === 2
+            ? T(`Eng gebürgt (2×): ${pname}`, `Vouched closely (2×): ${pname}`)
+            : w === 1
+              ? T(`Öffentlich gebürgt (1×): ${pname}`, `Vouched publicly (1×): ${pname}`)
+              : T(`Nur noch still gefolgt: ${pname}`, `Switched to silent follow: ${pname}`)
+        );
+      } catch (err) {
+        toast(T(`Bürgschaft fehlgeschlagen: ${err.message || err}`, `Vouch failed: ${err.message || err}`));
+      }
+      return;
+    }
     const unfol = e.target.closest("[data-soc-unfollow]");
     if (unfol) {
-      S.unfollowPerson(unfol.dataset.socUnfollow);
+      const pid = unfol.dataset.socUnfollow;
+      if (S.getPrefs().vouches?.[pid]) {
+        try { await S.vouchPerson({ pubId: pid, weight: 0 }); } catch {}
+      }
+      S.unfollowPerson(pid);
       renderSocialSourcesSection();
+      if (state.unfoldedCard) {
+        const ufEl = $("#grid-tiles .tile.is-unfolded");
+        if (ufEl) hydrateSocialThreadInHost(ufEl, state.unfoldedCard.card, { force: true });
+      }
       return;
     }
     const unmute = e.target.closest("[data-soc-unmute]");

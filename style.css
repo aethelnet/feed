@@ -11987,6 +11987,12 @@ body.sh-is-resizing * {
 .soc-post.is-followed {
   border-left: 2px solid var(--text);
 }
+.soc-post.is-deg2 {
+  border-left: 2px solid var(--border-strong);
+}
+.soc-post.is-deg3 {
+  border-left: 1px dashed var(--border-strong);
+}
 .soc-post.is-burner {
   border-style: dashed;
   border-color: var(--border-strong);
@@ -12025,6 +12031,22 @@ body.sh-is-resizing * {
   background: var(--text);
   color: var(--surface);
   border-color: var(--text);
+}
+.soc-badge.is-wot {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--text);
+}
+.soc-badge.is-gate {
+  background: transparent;
+  color: var(--text-2);
+  border-style: dotted;
+  border-color: var(--border-strong);
+}
+.soc-badge.is-self {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border-strong);
 }
 .soc-badge.is-burner {
   border-style: dashed;
@@ -12148,12 +12170,60 @@ body.sh-is-resizing * {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   padding: 5px 7px;
   border: 1px solid var(--border);
   background: var(--surface);
   font-size: 12px;
 }
+.soc-peer-lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.soc-peer-ctrls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.soc-vis-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 6px 8px;
+}
+.soc-vis-grid .soc-seg {
+  display: flex;
+  width: 100%;
+}
+.soc-vis-grid .soc-seg .soc-seg-btn {
+  flex: 1;
+  text-align: center;
+  padding: 3px 4px;
+}
+.soc-gate-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.soc-gate-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+}
+.soc-sel {
+  border: 1px solid var(--border-strong);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--text);
+  font: 500 11px/1.2 var(--mono);
+  padding: 3px 5px;
+  cursor: pointer;
+}
+.soc-sel:focus { outline: none; border-color: var(--text); }
 
 /* Sheet Inline Relay Publish Confirmation Strip */
 .sh-relay-bar {

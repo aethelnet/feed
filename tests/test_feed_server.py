@@ -15,9 +15,13 @@ from feed_server import (
     SocialStore,
     TokenBucketLimiter,
     _p256_mul,
+    build_social_auth_payload,
     build_social_delete_payload,
     build_social_sign_payload,
+    build_social_sign_payload_v2,
+    build_social_vouch_payload,
     clean_source_title,
+    compute_social_name_hash,
     distill_html_to_card,
     extract_content_tags,
     is_same_origin_request,
@@ -29,6 +33,7 @@ from feed_server import (
     validate_public_http_url,
     validate_safe_social_html,
     verify_p256_signature,
+    verify_viewer_auth_header,
 )
 
 
@@ -421,6 +426,153 @@ class TestFeedServer(unittest.TestCase):
                 "sig": del_sig_ok,
             }))
             self.assertEqual(len(store.list_thread("https://example.org/open-web", include_burners=False)), 0)
+
+    def test_v61_wot_sybil_immunity_name_and_content_degree_gates(self):
+        def b64u(raw: bytes) -> str:
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        def make_keypair(priv: int) -> tuple[int, str, str]:
+            pt = _p256_mul(priv, (P256_GX, P256_GY))
+            assert pt is not None
+            raw = b"\x04" + pt[0].to_bytes(32, "big") + pt[1].to_bytes(32, "big")
+            pub = b64u(raw)
+            return priv, pub, p256_pub_id(pub)
+
+        def sign_msg(priv: int, msg: bytes, nonce: int) -> str:
+            z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+            pt = _p256_mul(nonce, (P256_GX, P256_GY))
+            assert pt is not None
+            r = pt[0] % P256_N
+            s = (pow(nonce, -1, P256_N) * (z + r * priv)) % P256_N
+            return b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+        alice = make_keypair(0x1010101010101010101010101010101)
+        bob = make_keypair(0x2020202020202020202020202020202)
+        clara = make_keypair(0x3030303030303030303030303030303)
+        dana = make_keypair(0x4040404040404040404040404040404)
+        sybil = make_keypair(0x5050505050505050505050505050505)
+        now = int(time.time())
+
+        def do_vouch(store, src, dst_id, dst_name, weight, nonce):
+            msg = build_social_vouch_payload(
+                target_pub_id=dst_id, weight=weight, target_name=dst_name, created_at=now, pub_key=src[1]
+            )
+            return store.upsert_vouch({
+                "targetPubId": dst_id,
+                "weight": weight,
+                "targetName": dst_name,
+                "createdAt": now,
+                "pubKey": src[1],
+                "sig": sign_msg(src[0], msg, nonce),
+            })
+
+        def do_post_v2(store, author, author_name, salt, target, text, name_vis, content_vis, nonce, offset=0):
+            nh = compute_social_name_hash(author_name, salt)
+            msg = build_social_sign_payload_v2(
+                kind="comment",
+                target_url=target,
+                name_hash=nh,
+                burner=False,
+                name_visibility=name_vis,
+                content_visibility=content_vis,
+                title="",
+                body_text=text,
+                body_html="",
+                created_at=now + offset,
+                pub_key=author[1],
+            )
+            return store.create_post({
+                "sigVersion": 2,
+                "kind": "comment",
+                "targetUrl": target,
+                "authorName": author_name,
+                "nameSalt": salt,
+                "nameHash": nh,
+                "nameVisibility": name_vis,
+                "contentVisibility": content_vis,
+                "burner": False,
+                "title": "",
+                "bodyText": text,
+                "bodyHtml": "",
+                "createdAt": now + offset,
+                "pubKey": author[1],
+                "sig": sign_msg(author[0], msg, nonce),
+            })
+
+        # Verify X-Feed-Auth header validation + tamper rejection
+        win_ts = (now // 300) * 300
+        auth_sig = sign_msg(dana[0], build_social_auth_payload(window_ts=win_ts, pub_key=dana[1]), 0x7777771)
+        self.assertEqual(verify_viewer_auth_header(f"v1.{win_ts}.{dana[1]}.{auth_sig}"), dana[2])
+        self.assertIsNone(verify_viewer_auth_header(f"v1.{win_ts}.{dana[1]}.AAAA"))
+
+        with tempfile.TemporaryDirectory() as td:
+            store = SocialStore(Path(td) / "wot.sqlite3")
+            # Directed chain: Alice -> Bob (2x) -> Clara (1x) -> Dana (1x)
+            do_vouch(store, alice, bob[2], "Bob", 2, 0xA001)
+            do_vouch(store, bob, clara[2], "Clara", 1, 0xA002)
+            do_vouch(store, clara, dana[2], "Dana", 1, 0xA003)
+            # Attacker Sybil vouches for Alice & Bob — must NOT gain any degree from Alice!
+            do_vouch(store, sybil, alice[2], "Alice", 2, 0xA004)
+            do_vouch(store, sybil, bob[2], "Bob", 2, 0xA005)
+
+            wot_a = store.compute_wot(alice[2])
+            self.assertEqual(wot_a["nodes"][bob[2]]["degree"], 1)
+            self.assertEqual(wot_a["nodes"][clara[2]]["degree"], 2)
+            self.assertEqual(wot_a["nodes"][clara[2]]["via"][0]["name"], "Bob")
+            self.assertEqual(wot_a["nodes"][dana[2]]["degree"], 3)
+            self.assertEqual(wot_a["nodes"][dana[2]]["via"][0]["name"], "Bob")
+            self.assertNotIn(sybil[2], wot_a["nodes"])
+
+            target = "https://example.org/circle-post"
+            # Post 1: Public content, NAME gated to <= 3rd degree
+            do_post_v2(store, alice, "Alice Real", "salt1234567890aa", target, "Public note, guarded name", "deg3", "all", 0xB001, 1)
+            # Post 2: CONTENT + NAME gated to <= 2nd degree
+            do_post_v2(store, alice, "Alice Real", "salt1234567890bb", target, "Inner circle <=2nd only", "deg2", "deg2", 0xB002, 2)
+
+            # Clara (2nd deg from Alice) sees BOTH posts with real name + valid salt
+            t_clara = store.list_thread(target, viewer_pub_id=clara[2])
+            self.assertEqual(len(t_clara), 2)
+            self.assertTrue(all(p["authorName"] == "Alice Real" and not p["nameMasked"] for p in t_clara))
+
+            # Dana (3rd deg from Alice) sees ONLY Post 1 (Post 2 hidden!) with Alice's real name revealed
+            t_dana = store.list_thread(target, viewer_pub_id=dana[2])
+            self.assertEqual(len(t_dana), 1)
+            self.assertEqual(t_dana[0]["bodyText"], "Public note, guarded name")
+            self.assertEqual(t_dana[0]["authorName"], "Alice Real")
+            self.assertFalse(t_dana[0]["nameMasked"])
+
+            # Sybil (outside graph) & anonymous (None) see ONLY Post 1 with NAME MASKED & signature STILL valid!
+            for viewer in (sybil[2], None):
+                t_out = store.list_thread(target, viewer_pub_id=viewer)
+                self.assertEqual(len(t_out), 1)
+                p = t_out[0]
+                self.assertEqual(p["authorName"], "")
+                self.assertEqual(p["nameSalt"], "")
+                self.assertTrue(p["nameMasked"])
+                # P-256 v2 signature stays 100% verifiable using nameHash even while name is masked!
+                msg_check = build_social_sign_payload_v2(
+                    kind=p["kind"], target_url=p["targetUrl"], name_hash=p["nameHash"], burner=p["burner"],
+                    name_visibility=p["nameVisibility"], content_visibility=p["contentVisibility"],
+                    title=p["title"], body_text=p["bodyText"], body_html=p["bodyHtml"],
+                    created_at=p["createdAt"], pub_key=p["pubKey"],
+                )
+                self.assertTrue(verify_p256_signature(p["pubKey"], p["sig"], msg_check))
+
+            # Public Atom XML must NEVER leak Alice's gated name OR 2nd-degree gated content!
+            atom = store.build_atom_xml(alice[2], "https://feed.example")
+            self.assertIn("Public note, guarded name", atom)
+            self.assertNotIn("Inner circle", atom)
+            self.assertNotIn("Alice Real", atom)
+
+            # Revoking Bob cuts the entire downstream chain (Clara & Dana immediately lose access!)
+            do_vouch(store, alice, bob[2], "Bob", 0, 0xA009)
+            t_dana_after = store.list_thread(target, viewer_pub_id=dana[2])
+            self.assertEqual(len(t_dana_after), 1)
+            self.assertTrue(t_dana_after[0]["nameMasked"])
+            self.assertEqual(t_dana_after[0]["authorName"], "")
+            t_clara_after = store.list_thread(target, viewer_pub_id=clara[2])
+            self.assertEqual(len(t_clara_after), 1)
+            self.assertTrue(t_clara_after[0]["nameMasked"])
 
 
 if __name__ == "__main__":

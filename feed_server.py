@@ -1636,6 +1636,19 @@ def validate_safe_social_html(raw_html: str) -> None:
         raise ValueError(parser.unsafe_reason)
 
 
+SOCIAL_VIS_MODES = ("all", "deg3", "deg2", "deg1")
+_VIS_MAX_HOPS: dict[str, int | None] = {"all": None, "deg3": 3, "deg2": 2, "deg1": 1}
+
+
+def normalize_social_vis(raw: str | None) -> str:
+    v = str(raw or "all").strip().lower()
+    return v if v in _VIS_MAX_HOPS else "all"
+
+
+def compute_social_name_hash(author_name: str, name_salt: str) -> str:
+    return hashlib.sha256(f"{author_name}\n{name_salt}".encode("utf-8")).hexdigest()
+
+
 def build_social_sign_payload(
     *,
     kind: str,
@@ -1664,8 +1677,101 @@ def build_social_sign_payload(
     ).encode("utf-8")
 
 
+def build_social_sign_payload_v2(
+    *,
+    kind: str,
+    target_url: str,
+    name_hash: str,
+    burner: bool,
+    name_visibility: str,
+    content_visibility: str,
+    title: str,
+    body_text: str,
+    body_html: str,
+    created_at: int,
+    pub_key: str,
+) -> bytes:
+    return "\n".join(
+        [
+            "feed-social-v2",
+            kind,
+            target_url,
+            name_hash,
+            "1" if burner else "0",
+            name_visibility,
+            content_visibility,
+            title,
+            body_text,
+            body_html,
+            str(int(created_at)),
+            pub_key,
+        ]
+    ).encode("utf-8")
+
+
 def build_social_delete_payload(*, post_id: str, created_at: int, pub_key: str) -> bytes:
     return "\n".join(["feed-social-delete-v1", post_id, str(int(created_at)), pub_key]).encode("utf-8")
+
+
+def build_social_vouch_payload(
+    *,
+    target_pub_id: str,
+    weight: int,
+    target_name: str,
+    created_at: int,
+    pub_key: str,
+) -> bytes:
+    return "\n".join(
+        ["feed-social-vouch-v1", target_pub_id, str(int(weight)), target_name, str(int(created_at)), pub_key]
+    ).encode("utf-8")
+
+
+def build_social_auth_payload(*, window_ts: int, pub_key: str) -> bytes:
+    return "\n".join(["feed-social-auth-v1", str(int(window_ts)), pub_key]).encode("utf-8")
+
+
+_AUTH_CACHE_LOCK = threading.Lock()
+_AUTH_HEADER_CACHE: dict[tuple[str, int, str], tuple[str, float]] = {}
+
+
+def verify_viewer_auth_header(raw_header: str | None) -> str | None:
+    """Verify optional X-Feed-Auth: v1.<window_ts>.<pub_key>.<sig> header with 5-min caching."""
+    s = str(raw_header or "").strip()
+    if not s:
+        return None
+    parts = s.split(".")
+    if len(parts) != 4 or parts[0] != "v1":
+        return None
+    try:
+        window_ts = int(parts[1])
+    except ValueError:
+        return None
+    pub_key, sig = parts[2].strip(), parts[3].strip()
+    now_s = int(time.time())
+    if abs(now_s - window_ts) > 600 or not pub_key or not sig:
+        return None
+    cache_key = (pub_key, window_ts, sig)
+    with _AUTH_CACHE_LOCK:
+        cached = _AUTH_HEADER_CACHE.get(cache_key)
+        if cached and cached[1] > time.time():
+            return cached[0]
+    try:
+        pub_id = p256_pub_id(pub_key)
+    except ValueError:
+        return None
+    msg = build_social_auth_payload(window_ts=window_ts, pub_key=pub_key)
+    if not verify_p256_signature(pub_key, sig, msg):
+        return None
+    with _AUTH_CACHE_LOCK:
+        if len(_AUTH_HEADER_CACHE) > 512:
+            now_t = time.time()
+            stale = [k for k, v in _AUTH_HEADER_CACHE.items() if v[1] <= now_t]
+            for k in stale[:256]:
+                _AUTH_HEADER_CACHE.pop(k, None)
+            if len(_AUTH_HEADER_CACHE) > 512:
+                _AUTH_HEADER_CACHE.clear()
+        _AUTH_HEADER_CACHE[cache_key] = (pub_id, time.time() + 360.0)
+    return pub_id
 
 
 class SocialStore:
@@ -1700,13 +1806,46 @@ class SocialStore:
                         body_html TEXT NOT NULL DEFAULT '',
                         tags_json TEXT NOT NULL DEFAULT '[]',
                         created_at INTEGER NOT NULL,
-                        sig TEXT NOT NULL
+                        sig TEXT NOT NULL,
+                        sig_version INTEGER NOT NULL DEFAULT 1,
+                        name_salt TEXT NOT NULL DEFAULT '',
+                        name_hash TEXT NOT NULL DEFAULT '',
+                        name_visibility TEXT NOT NULL DEFAULT 'all',
+                        content_visibility TEXT NOT NULL DEFAULT 'all'
                     )
                     """
                 )
+                existing_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(social_posts)").fetchall()
+                }
+                migrations = [
+                    ("sig_version", "INTEGER NOT NULL DEFAULT 1"),
+                    ("name_salt", "TEXT NOT NULL DEFAULT ''"),
+                    ("name_hash", "TEXT NOT NULL DEFAULT ''"),
+                    ("name_visibility", "TEXT NOT NULL DEFAULT 'all'"),
+                    ("content_visibility", "TEXT NOT NULL DEFAULT 'all'"),
+                ]
+                for col, ddl in migrations:
+                    if col not in existing_cols:
+                        conn.execute(f"ALTER TABLE social_posts ADD COLUMN {col} {ddl}")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_social_target ON social_posts(target_url, created_at DESC)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_social_pub ON social_posts(pub_id, created_at DESC)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_social_time ON social_posts(created_at DESC)")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS social_vouches (
+                        voucher_pub_id TEXT NOT NULL,
+                        target_pub_id TEXT NOT NULL,
+                        weight INTEGER NOT NULL DEFAULT 1,
+                        target_name TEXT NOT NULL DEFAULT '',
+                        created_at INTEGER NOT NULL,
+                        voucher_pub_key TEXT NOT NULL,
+                        sig TEXT NOT NULL,
+                        PRIMARY KEY (voucher_pub_id, target_pub_id)
+                    )
+                    """
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_social_vouch_target ON social_vouches(target_pub_id)")
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict:
@@ -1728,6 +1867,12 @@ class SocialStore:
             "tags": tags if isinstance(tags, list) else [],
             "createdAt": int(row["created_at"]),
             "sig": row["sig"],
+            "sigVersion": int(row["sig_version"] or 1),
+            "nameSalt": row["name_salt"] or "",
+            "nameHash": row["name_hash"] or "",
+            "nameVisibility": normalize_social_vis(row["name_visibility"]),
+            "contentVisibility": normalize_social_vis(row["content_visibility"]),
+            "nameMasked": False,
         }
 
     def create_post(self, payload: dict) -> dict:
@@ -1752,17 +1897,51 @@ class SocialStore:
         if abs(now_s - created_at) > 600:
             raise ValueError("Zeitstempel außerhalb des erlaubten Fensters (±10 Min.)")
         pub_id = p256_pub_id(pub_key)
-        msg = build_social_sign_payload(
-            kind=kind,
-            target_url=target_url,
-            author_name=author_name,
-            burner=burner,
-            title=title,
-            body_text=body_text,
-            body_html=body_html,
-            created_at=created_at,
-            pub_key=pub_key,
-        )
+
+        sig_version = int(payload.get("sigVersion") or (2 if payload.get("nameHash") else 1))
+        name_vis = "all" if burner else normalize_social_vis(payload.get("nameVisibility"))
+        content_vis = "all" if burner else normalize_social_vis(payload.get("contentVisibility"))
+        name_salt = str(payload.get("nameSalt") or "").strip()[:64]
+        name_hash = str(payload.get("nameHash") or "").strip().lower()[:64]
+
+        if sig_version == 2:
+            if len(name_salt) < 8:
+                raise ValueError("nameSalt fehlt oder zu kurz")
+            expected_hash = compute_social_name_hash(author_name, name_salt)
+            if name_hash != expected_hash:
+                raise ValueError("Ungültiger nameHash für authorName")
+            msg = build_social_sign_payload_v2(
+                kind=kind,
+                target_url=target_url,
+                name_hash=name_hash,
+                burner=burner,
+                name_visibility=name_vis,
+                content_visibility=content_vis,
+                title=title,
+                body_text=body_text,
+                body_html=body_html,
+                created_at=created_at,
+                pub_key=pub_key,
+            )
+        elif sig_version == 1:
+            if name_vis != "all" or content_vis != "all":
+                raise ValueError("Grad-Sichtbarkeit erfordert Signatur-Version 2")
+            name_salt = ""
+            name_hash = ""
+            msg = build_social_sign_payload(
+                kind=kind,
+                target_url=target_url,
+                author_name=author_name,
+                burner=burner,
+                title=title,
+                body_text=body_text,
+                body_html=body_html,
+                created_at=created_at,
+                pub_key=pub_key,
+            )
+        else:
+            raise ValueError("Unbekannte Signatur-Version")
+
         if not verify_p256_signature(pub_key, sig, msg):
             raise PermissionError("Ungültige kryptografische Signatur")
 
@@ -1779,13 +1958,15 @@ class SocialStore:
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO social_posts
-                    (id, kind, target_url, author_name, pub_id, pub_key, burner, title, body_text, body_html, tags_json, created_at, sig)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (id, kind, target_url, author_name, pub_id, pub_key, burner, title, body_text, body_html,
+                     tags_json, created_at, sig, sig_version, name_salt, name_hash, name_visibility, content_visibility)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         post_id, kind, target_url, author_name, pub_id, pub_key,
                         1 if burner else 0, title, body_text, body_html,
                         json.dumps(clean_tags, ensure_ascii=False), created_at, sig,
+                        sig_version, name_salt, name_hash, name_vis, content_vis,
                     ),
                 )
                 row = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()
@@ -1809,7 +1990,224 @@ class SocialStore:
                 cur = conn.execute("DELETE FROM social_posts WHERE id = ? AND pub_id = ?", (post_id, pub_id))
                 return cur.rowcount > 0
 
-    def list_thread(self, target_url: str, *, include_burners: bool = True, limit: int = 50) -> list[dict]:
+    def upsert_vouch(self, payload: dict) -> dict:
+        target_pub_id = re.sub(r"[^a-f0-9]", "", str(payload.get("targetPubId") or "").lower())[:16]
+        if len(target_pub_id) < 8:
+            raise ValueError("Ungültige Ziel-ID für Bürgschaft")
+        weight = int(payload.get("weight") if payload.get("weight") is not None else 1)
+        if weight not in (0, 1, 2):
+            raise ValueError("Bürgschafts-Gewicht muss 0 (widerrufen), 1 (Bekannt) oder 2 (Eng) sein")
+        target_name = str(payload.get("targetName") or "").strip()[:48]
+        pub_key = str(payload.get("pubKey") or "").strip()
+        sig = str(payload.get("sig") or "").strip()
+        created_at = int(payload.get("createdAt") or 0)
+        if abs(int(time.time()) - created_at) > 600:
+            raise ValueError("Zeitstempel abgelaufen")
+        voucher_pub_id = p256_pub_id(pub_key)
+        if voucher_pub_id == target_pub_id:
+            raise ValueError("Du kannst nicht für dich selbst bürgen")
+        msg = build_social_vouch_payload(
+            target_pub_id=target_pub_id,
+            weight=weight,
+            target_name=target_name,
+            created_at=created_at,
+            pub_key=pub_key,
+        )
+        if not verify_p256_signature(pub_key, sig, msg):
+            raise PermissionError("Ungültige Signatur für Bürgschaft")
+        with self._lock:
+            with self._connect() as conn:
+                if weight == 0:
+                    conn.execute(
+                        "DELETE FROM social_vouches WHERE voucher_pub_id = ? AND target_pub_id = ?",
+                        (voucher_pub_id, target_pub_id),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO social_vouches
+                        (voucher_pub_id, target_pub_id, weight, target_name, created_at, voucher_pub_key, sig)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (voucher_pub_id, target_pub_id, weight, target_name, created_at, pub_key, sig),
+                    )
+        return {
+            "voucherPubId": voucher_pub_id,
+            "targetPubId": target_pub_id,
+            "weight": weight,
+            "targetName": target_name,
+            "createdAt": created_at,
+        }
+
+    def _load_vouch_graph_unlocked(self, conn: sqlite3.Connection) -> tuple[dict[str, list[tuple[str, int, str]]], dict[str, str]]:
+        adj: dict[str, list[tuple[str, int, str]]] = {}
+        names: dict[str, str] = {}
+        for r in conn.execute("SELECT voucher_pub_id, target_pub_id, weight, target_name FROM social_vouches WHERE weight > 0"):
+            v_id = r["voucher_pub_id"]
+            t_id = r["target_pub_id"]
+            w = int(r["weight"])
+            t_name = str(r["target_name"] or "").strip()
+            adj.setdefault(v_id, []).append((t_id, w, t_name))
+            if t_name and t_id not in names:
+                names[t_id] = t_name
+        # Enrich bridge display names strictly from public (name_visibility='all', non-burner) posts only!
+        for r in conn.execute(
+            "SELECT pub_id, author_name FROM social_posts WHERE burner = 0 AND name_visibility = 'all' ORDER BY created_at DESC LIMIT 400"
+        ):
+            if r["pub_id"] not in names and r["author_name"]:
+                names[r["pub_id"]] = r["author_name"]
+        return adj, names
+
+    @staticmethod
+    def _compute_wot_from_adj(
+        root_pub_id: str,
+        adj: dict[str, list[tuple[str, int, str]]],
+        names: dict[str, str],
+        max_hops: int = 3,
+    ) -> dict:
+        clean_root = re.sub(r"[^a-f0-9]", "", str(root_pub_id or "").lower())
+        if not clean_root:
+            return {"root": "", "nodes": {}, "myVouches": []}
+
+        # Strictly directed outgoing expansion from root_pub_id (Sybil-resistant!)
+        direct_edges = adj.get(clean_root, [])
+        deg1: dict[str, dict] = {}
+        my_vouches: list[dict] = []
+        for t1, w1, t1_name in direct_edges:
+            if t1 == clean_root:
+                continue
+            label = t1_name or names.get(t1) or f"{t1[:4]}·{t1[4:8]}"
+            deg1[t1] = {
+                "degree": 1,
+                "score": 2.0 if w1 >= 2 else 1.0,
+                "directWeight": w1,
+                "name": label,
+                "viaMap": {},
+            }
+            my_vouches.append({"pubId": t1, "weight": w1, "name": label})
+
+        deg2: dict[str, dict] = {}
+        if max_hops >= 2:
+            for t1, d1 in deg1.items():
+                w1 = d1["directWeight"]
+                for t2, w2, _t2_name in adj.get(t1, []):
+                    if t2 == clean_root:
+                        continue
+                    contrib = (0.55 if w1 >= 2 else 0.32) * (1.25 if w2 >= 2 else 1.0)
+                    if t2 in deg1:
+                        # Mutual circle confirmation lifts score cleanly
+                        deg1[t2]["score"] += 0.25 * contrib
+                        continue
+                    ent = deg2.get(t2)
+                    if ent is None:
+                        ent = {"degree": 2, "score": 0.0, "directWeight": 0, "viaMap": {}}
+                        deg2[t2] = ent
+                    ent["score"] += contrib
+                    ent["viaMap"][t1] = ent["viaMap"].get(t1, 0.0) + contrib
+
+        deg3: dict[str, dict] = {}
+        if max_hops >= 3:
+            for t2, d2 in deg2.items():
+                parent_strength = min(1.5, d2["score"])
+                top_bridges = sorted(d2["viaMap"].items(), key=lambda kv: -kv[1])[:2]
+                for t3, w3, _t3_name in adj.get(t2, []):
+                    if t3 == clean_root or t3 in deg1 or t3 in deg2:
+                        continue
+                    contrib = parent_strength * (0.28 if w3 >= 2 else 0.16)
+                    ent = deg3.get(t3)
+                    if ent is None:
+                        ent = {"degree": 3, "score": 0.0, "directWeight": 0, "viaMap": {}}
+                        deg3[t3] = ent
+                    ent["score"] += contrib
+                    for b_id, b_w in top_bridges:
+                        ent["viaMap"][b_id] = ent["viaMap"].get(b_id, 0.0) + contrib * (b_w / max(0.01, d2["score"]))
+
+        nodes: dict[str, dict] = {}
+        for bucket in (deg1, deg2, deg3):
+            for pid, info in bucket.items():
+                bridges = sorted(info["viaMap"].items(), key=lambda kv: -kv[1])
+                via_list = [
+                    {"pubId": b_id, "name": deg1[b_id]["name"] if b_id in deg1 else names.get(b_id, f"{b_id[:4]}·{b_id[4:8]}")}
+                    for b_id, _bw in bridges[:3]
+                ]
+                nodes[pid] = {
+                    "degree": info["degree"],
+                    "score": round(info["score"], 2),
+                    "directWeight": info["directWeight"],
+                    "via": via_list,
+                    "viaCount": len(bridges),
+                }
+        return {"root": clean_root, "nodes": nodes, "myVouches": my_vouches}
+
+    def compute_wot(self, root_pub_id: str, max_hops: int = 3) -> dict:
+        with self._lock:
+            with self._connect() as conn:
+                adj, names = self._load_vouch_graph_unlocked(conn)
+        return self._compute_wot_from_adj(root_pub_id, adj, names, max_hops=max_hops)
+
+    def _apply_gates_and_wot(self, raw_posts: list[dict], viewer_pub_id: str | None, conn: sqlite3.Connection) -> list[dict]:
+        if not raw_posts:
+            return []
+        need_graph = bool(viewer_pub_id) or any(
+            p["contentVisibility"] != "all" or p["nameVisibility"] != "all" for p in raw_posts
+        )
+        adj: dict[str, list[tuple[str, int, str]]] = {}
+        names: dict[str, str] = {}
+        if need_graph:
+            adj, names = self._load_vouch_graph_unlocked(conn)
+
+        viewer_wot_nodes: dict[str, dict] = {}
+        if viewer_pub_id:
+            viewer_wot_nodes = self._compute_wot_from_adj(viewer_pub_id, adj, names, max_hops=3)["nodes"]
+
+        author_wot_cache: dict[str, dict[str, dict]] = {}
+
+        def viewer_degree_from_author(author_id: str) -> int | None:
+            if not viewer_pub_id:
+                return None
+            if viewer_pub_id == author_id:
+                return 0
+            nodes = author_wot_cache.get(author_id)
+            if nodes is None:
+                nodes = self._compute_wot_from_adj(author_id, adj, names, max_hops=3)["nodes"]
+                author_wot_cache[author_id] = nodes
+            hit = nodes.get(viewer_pub_id)
+            return hit["degree"] if hit else None
+
+        visible: list[dict] = []
+        for p in raw_posts:
+            # 1. Server-enforced CONTENT degree gate (completely withhold out-of-degree content!)
+            c_hops = _VIS_MAX_HOPS.get(p["contentVisibility"])
+            if c_hops is not None:
+                v_deg = viewer_degree_from_author(p["pubId"])
+                if v_deg is None or v_deg > c_hops:
+                    continue
+            # 2. Server-enforced NAME degree gate (strip authorName + nameSalt, keep nameHash so P-256 sig stays valid!)
+            out = dict(p)
+            n_hops = _VIS_MAX_HOPS.get(p["nameVisibility"])
+            if n_hops is not None:
+                v_deg = viewer_degree_from_author(p["pubId"])
+                if v_deg is None or v_deg > n_hops:
+                    out["authorName"] = ""
+                    out["nameSalt"] = ""
+                    out["nameMasked"] = True
+            # 3. Attach viewer's own Web-of-Trust provenance (degree, weighted score, via bridges!)
+            if viewer_pub_id:
+                if p["pubId"] == viewer_pub_id:
+                    out["wot"] = {"degree": 0, "score": 99.0, "directWeight": 0, "via": [], "viaCount": 0}
+                else:
+                    out["wot"] = viewer_wot_nodes.get(p["pubId"])
+            visible.append(out)
+        return visible
+
+    def list_thread(
+        self,
+        target_url: str,
+        *,
+        include_burners: bool = True,
+        limit: int = 50,
+        viewer_pub_id: str | None = None,
+    ) -> list[dict]:
         canon = canonicalize_social_target(target_url)
         if not canon:
             return []
@@ -1826,7 +2224,8 @@ class SocialStore:
                         "SELECT * FROM social_posts WHERE target_url = ? AND burner = 0 ORDER BY created_at DESC LIMIT ?",
                         (canon, lim),
                     ).fetchall()
-        return [self._row_to_dict(r) for r in rows]
+                raw = [self._row_to_dict(r) for r in rows]
+                return self._apply_gates_and_wot(raw, viewer_pub_id, conn)
 
     def list_feed(
         self,
@@ -1834,6 +2233,7 @@ class SocialStore:
         authors: list[str] | None = None,
         include_burners: bool = True,
         limit: int = 50,
+        viewer_pub_id: str | None = None,
     ) -> list[dict]:
         lim = max(1, min(100, int(limit)))
         clean_authors = [re.sub(r"[^a-f0-9]", "", a.lower()) for a in (authors or []) if a]
@@ -1854,12 +2254,15 @@ class SocialStore:
         with self._lock:
             with self._connect() as conn:
                 rows = conn.execute(sql, params).fetchall()
-        return [self._row_to_dict(r) for r in rows]
+                raw = [self._row_to_dict(r) for r in rows]
+                return self._apply_gates_and_wot(raw, viewer_pub_id, conn)
 
     def build_atom_xml(self, pub_id: str, base_url: str) -> str:
         clean_id = re.sub(r"[^a-f0-9]", "", str(pub_id or "").lower())
-        posts = self.list_feed(authors=[clean_id], include_burners=False, limit=30) if clean_id else []
-        author_name = posts[0]["authorName"] if posts else f"Feed User {clean_id[:6]}"
+        # Public Atom feed strictly enforces viewer_pub_id=None (excludes content-gated posts, masks gated names!)
+        posts = self.list_feed(authors=[clean_id], include_burners=False, limit=30, viewer_pub_id=None) if clean_id else []
+        first_public_name = next((p["authorName"] for p in posts if p.get("authorName")), "")
+        author_name = first_public_name or f"{clean_id[:4]}·{clean_id[4:8]}" if len(clean_id) >= 8 else f"Feed User {clean_id[:6]}"
         updated_ts = posts[0]["createdAt"] if posts else int(time.time())
         updated_iso = datetime.fromtimestamp(updated_ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         feed_self = f"{base_url.rstrip('/')}/api/social/atom/{clean_id}.xml"
@@ -1869,13 +2272,14 @@ class SocialStore:
             e_title = p["title"] or (f"Re: {p['targetUrl']}" if p["targetUrl"] else p["bodyText"][:72])
             e_link = p["targetUrl"] if p["targetUrl"].startswith(("http://", "https://")) else feed_self
             e_content = p["bodyHtml"] or f"<p>{html.escape(p['bodyText'])}</p>"
+            e_author = p["authorName"] or f"{p['pubId'][:4]}·{p['pubId'][4:8]}"
             entries.append(
                 "  <entry>\n"
                 f"    <id>urn:feed:social:{html.escape(p['id'])}</id>\n"
                 f"    <title>{html.escape(e_title)}</title>\n"
                 f"    <updated>{ts_iso}</updated>\n"
                 f"    <link href=\"{html.escape(e_link)}\" />\n"
-                f"    <author><name>{html.escape(p['authorName'])}</name></author>\n"
+                f"    <author><name>{html.escape(e_author)}</name></author>\n"
                 f"    <content type=\"html\">{html.escape(e_content)}</content>\n"
                 "  </entry>"
             )
@@ -1959,7 +2363,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if cors:
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1969,7 +2373,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth")
             self.send_header("Access-Control-Max-Age", "3600")
             self.end_headers()
             return
@@ -1992,9 +2396,10 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             raw_u = (qs.get("url") or [""])[0].strip()
             inc_b = (qs.get("include_burners") or ["1"])[0].strip() != "0"
             lim = int((qs.get("limit") or ["50"])[0] or 50)
+            viewer_id = verify_viewer_auth_header(self.headers.get("X-Feed-Auth"))
             try:
-                posts = self._get_social_store().list_thread(raw_u, include_burners=inc_b, limit=lim)
-                self._send_json({"ok": True, "targetUrl": canonicalize_social_target(raw_u), "posts": posts}, cors=True)
+                posts = self._get_social_store().list_thread(raw_u, include_burners=inc_b, limit=lim, viewer_pub_id=viewer_id)
+                self._send_json({"ok": True, "targetUrl": canonicalize_social_target(raw_u), "viewerPubId": viewer_id, "posts": posts}, cors=True)
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST, cors=True)
             return
@@ -2004,8 +2409,16 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             authors = [a.strip() for a in raw_authors.split(",") if a.strip()] if raw_authors else None
             inc_b = (qs.get("include_burners") or ["1"])[0].strip() != "0"
             lim = int((qs.get("limit") or ["40"])[0] or 40)
-            posts = self._get_social_store().list_feed(authors=authors, include_burners=inc_b, limit=lim)
-            self._send_json({"ok": True, "posts": posts}, cors=True)
+            viewer_id = verify_viewer_auth_header(self.headers.get("X-Feed-Auth"))
+            posts = self._get_social_store().list_feed(authors=authors, include_burners=inc_b, limit=lim, viewer_pub_id=viewer_id)
+            self._send_json({"ok": True, "viewerPubId": viewer_id, "posts": posts}, cors=True)
+            return
+        if parsed.path == "/api/social/wot":
+            qs = urllib.parse.parse_qs(parsed.query)
+            viewer_id = verify_viewer_auth_header(self.headers.get("X-Feed-Auth"))
+            root_id = (qs.get("root") or [""])[0].strip() or viewer_id or ""
+            wot = self._get_social_store().compute_wot(root_id, max_hops=3)
+            self._send_json({"ok": True, **wot}, cors=True)
             return
         if parsed.path.startswith("/api/social/atom/") and parsed.path.endswith(".xml"):
             pub_id = parsed.path[len("/api/social/atom/"):-4]
@@ -2091,7 +2504,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
-        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete")
+        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/vouch")
         # Signed social endpoints are cryptographically authenticated by ECDSA P-256 (not cookies), so cross-relay POST is safe!
         if not is_social_post and not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
             self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
@@ -2107,6 +2520,10 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/social/delete":
                 deleted = self._get_social_store().delete_post(body)
                 self._send_json({"ok": True, "deleted": deleted}, cors=True)
+                return
+            if parsed.path == "/api/social/vouch":
+                vouch = self._get_social_store().upsert_vouch(body)
+                self._send_json({"ok": True, "vouch": vouch}, status=HTTPStatus.CREATED, cors=True)
                 return
             if parsed.path == "/api/rss/fetch":
                 url = str(body.get("url") or "").strip()
