@@ -532,20 +532,49 @@
     return { include: inc, exclude: exc };
   }
 
+  function cardHasRealAudio(card) {
+    if (!card) return false;
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    if (blocks.some((b) => b && b.type === "audio")) return true;
+    if (card.layout && card.layout.root) {
+      const leaves = bspCollectLeaves(card.layout.root);
+      if (leaves.some((lf) => lf && lf.kind === "audio" && (lf.audioUrl || lf.audioBlobCid || lf.blobCid || lf.audioLabel || lf.sourceUrl))) {
+        return true;
+      }
+    }
+    return card.format === "audio";
+  }
+
+  function cardHasRealImage(card) {
+    if (!card) return false;
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    if (
+      blocks.some(
+        (b) =>
+          b &&
+          (b.type === "image" || b.type === "linked-photo" || b.type === "gallery") &&
+          (b.imageUrl || b.blobCid || b.svgScene || (Array.isArray(b.items) && b.items.length > 0))
+      )
+    ) {
+      return true;
+    }
+    if (Array.isArray(card.mediaImages) && card.mediaImages.length > 0) return true;
+    if (Number(card.galleryFrameCount || 0) > 0) return true;
+    if (card.cardStyle && (card.cardStyle.bgImageBlobCid || card.cardStyle.bgImageUrl)) return true;
+    if (card.layout && card.layout.root) {
+      const leaves = bspCollectLeaves(card.layout.root);
+      if (leaves.some((lf) => lf && lf.kind === "image" && (lf.imageUrl || lf.imageBlobCid || lf.blobCid))) return true;
+    }
+    return card.format === "image";
+  }
+
   function detectCardFormats(card) {
     if (!card) return ["text"];
     const set = new Set();
     const blocks = Array.isArray(card.blocks) ? card.blocks : [];
     const tags = card.tags || [];
-    if (card.format === "audio" || blocks.some((b) => b.type === "audio")) set.add("audio");
-    if (
-      card.format === "image" ||
-      blocks.some((b) => b.type === "image" || b.type === "gallery") ||
-      Number(card.galleryFrameCount || 0) > 0 ||
-      (card.cardStyle && (card.cardStyle.bgImageBlobCid || card.cardStyle.bgImageUrl))
-    ) {
-      set.add("image");
-    }
+    if (cardHasRealAudio(card)) set.add("audio");
+    if (cardHasRealImage(card)) set.add("image");
     if (card.format === "paper" || blocks.some((b) => b.type === "formula")) set.add("paper");
     if (card.format === "forum" || (blocks.some((b) => b.type === "quote") && blocks.some((b) => b.type === "code"))) set.add("forum");
     if (card.isArchiveHarvest) set.add("archive");
@@ -557,6 +586,9 @@
   }
 
   function cardMatchesFormatFilter(card, sp) {
+    if (state && state.fotoMode) {
+      if (!cardHasRealImage(card)) return false;
+    }
     const ff = normalizeFormatFilter(sp && sp.formatFilter);
     if (!ff.include.length && !ff.exclude.length) return true;
     const fmts = detectCardFormats(card);
@@ -3446,6 +3478,9 @@
       .filter((c) => {
         if (dismissedSet.has(c.id) && !pinnedIds.has(c.id)) return false;
         if (c.isDepthChildOf && !curatedSet.has(c.id) && !pinnedIds.has(c.id)) return false;
+        // Strict honest media filter: when Foto or a format lens (Audio/Video/Bild/…) is active,
+        // sort out every card that does not actually contain that medium (zero fake covers!).
+        if (!cardMatchesFormatFilter(c, sp)) return false;
         if (isCollectionOnly) {
           return curatedSet.has(c.id) || pinnedIds.has(c.id);
         }
@@ -3463,7 +3498,6 @@
         if (sp.liveOnly && !isWeitwinkel && isBuiltInDemoCard(c) && !pinnedIds.has(c.id)) return false;
         if (isCardFromMutedFeed(c) && !pinnedIds.has(c.id)) return false;
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
-        if (!cardMatchesFormatFilter(c, sp)) return false;
         if (!cardMatchesSocialRadius(c, sp, tw, pinnedIds)) return false;
         const sm = cardSocialMeta(c);
         if (c.isLiveAdapter && c.dugForSpaceId === sp.id) return true;
@@ -4626,6 +4660,7 @@
         if (dismissedSet.has(c.id)) return false;
         if (isCardFromMutedFeed(c)) return false;
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
+        if (!cardMatchesFormatFilter(c, sp)) return false;
         return true;
       });
 
@@ -5984,13 +6019,15 @@
     const scoreTxt = Number.isFinite(t.score) ? `${t.score >= 0 ? "+" : ""}${Number(t.score).toFixed(1)}` : "";
     const cidShort = String(t.cid || makeCid(t.baseId || t.title || "")).replace(/^blake3:/i, "").slice(0, 8);
     const cardView = getCardViewOverride(t, sp);
+    const hasImgView = cardHasRealImage(t) || cardView === "image";
+    const hasAudView = cardHasRealAudio(t) || cardView === "audio";
     const viewRowHtml = !t.isUserLocal
       ? `<div class="cb-row is-view-mode">
            <span class="cb-lbl" title="${T("Darstellung dieser einzelnen Karte auf deinem Tisch", "Display style of this individual card on your desk")}">${T("Ansicht", "View")}</span>
            <div class="cb-seg" role="group" aria-label="${T("Karten-Ansicht", "Card view")}">
              <button type="button" class="cb-btn ${cardView === "auto" ? "is-on" : ""}" data-back-card-view="auto" data-back-card-id="${esc(t.baseId)}">${T("Auto", "Auto")}</button>
-             <button type="button" class="cb-btn ${cardView === "image" ? "is-on" : ""}" data-back-card-view="image" data-back-card-id="${esc(t.baseId)}">${T("Bild", "Image")}</button>
-             <button type="button" class="cb-btn ${cardView === "audio" ? "is-on" : ""}" data-back-card-view="audio" data-back-card-id="${esc(t.baseId)}">${T("Audio", "Audio")}</button>
+             ${hasImgView ? `<button type="button" class="cb-btn ${cardView === "image" ? "is-on" : ""}" data-back-card-view="image" data-back-card-id="${esc(t.baseId)}">${T("Bild", "Image")}</button>` : ""}
+             ${hasAudView ? `<button type="button" class="cb-btn ${cardView === "audio" ? "is-on" : ""}" data-back-card-view="audio" data-back-card-id="${esc(t.baseId)}">${T("Audio", "Audio")}</button>` : ""}
              <button type="button" class="cb-btn ${cardView === "text" ? "is-on" : ""}" data-back-card-view="text" data-back-card-id="${esc(t.baseId)}">${T("Text", "Text")}</button>
            </div>
          </div>`
@@ -6993,7 +7030,7 @@
   function applyRoomStyle(sp) {
     const vp = $("#grid-viewport");
     if (!vp) return;
-    vp.classList.remove("has-room-style", "has-room-bg-img", "roomfit-repeat", "pat-none", "pat-grain", "pat-halftone", "pat-grid", "pat-stripes", "pat-crt");
+    vp.classList.remove("has-room-style", "has-custom-room-style", "has-room-bg-img", "roomfit-repeat", "pat-none", "pat-grain", "pat-halftone", "pat-grid", "pat-stripes", "pat-crt");
     const rs = sp && sp.roomStyle;
     const roomImg = rs && rs.bgImageBlobCid && state.blobUrls[rs.bgImageBlobCid];
     if (!rs || (!rs.bg && (!rs.pattern || rs.pattern === "none") && !roomImg)) {
@@ -7004,6 +7041,7 @@
       return;
     }
     vp.classList.add("has-room-style");
+    if (rs.userCustom || roomImg) vp.classList.add("has-custom-room-style");
     const isDarkTheme = document.body.classList.contains("dark");
     if (rs.bg && !(isDarkTheme && !isDarkHex(rs.bg))) {
       vp.style.setProperty("--room-bg", rs.bg);
@@ -8102,29 +8140,166 @@
     return node;
   }
 
-  function bspAppendPaneToLayout(layout, newLeaf) {
-    if (!layout) return 0;
-    if (!layout.root) {
-      layout.root = newLeaf;
-      return 1;
+  function bspTileDimsPx(cardOrLayout) {
+    const layout = cardOrLayout && cardOrLayout.layout ? cardOrLayout.layout : cardOrLayout || {};
+    const sx = Math.max(1, Math.min(4, Math.round(Number(layout.spanX || 1))));
+    const sy = Math.max(1, Math.min(4, Math.round(Number(layout.spanY || 1))));
+    const ar = (cardOrLayout && cardOrLayout.aspectRatio) || layout.aspectRatio || null;
+    const dims = tilePixelDims({ spanX: sx, spanY: sy, aspectRatio: sx === 1 && sy === 1 ? ar : null });
+    const gapPx = Math.max(0, Number(layout.gap ?? 6));
+    return { w: dims.w, h: dims.h, sx, sy, gapPx };
+  }
+
+  function bspCanSplitLeafPx(card, paneId, splitDir) {
+    if (!card || !card.layout || !card.layout.root) return { ok: true };
+    const dims = bspTileDimsPx(card);
+    const geo = [];
+    bspCollectGeometry(card.layout.root, { x: 0, y: 0, w: 1, h: 1 }, geo, []);
+    const hit = geo.find((g) => g.leaf.id === paneId);
+    if (!hit) return { ok: true };
+    const cellW = hit.rect.w * dims.w - dims.gapPx;
+    const cellH = hit.rect.h * dims.h - dims.gapPx;
+    const resW = splitDir === "h" ? (cellW - dims.gapPx) / 2 : cellW;
+    const resH = splitDir === "v" ? (cellH - dims.gapPx) / 2 : cellH;
+    const minW = 50;
+    const minH = 40;
+    return { ok: resW >= minW && resH >= minH, resW, resH, cellW, cellH };
+  }
+
+  // Non-disruptive collision-free auto-grow: expands spanX or spanY by +1 (up to 2x2) ONLY when the
+  // adjacent Level-0 grid slot(s) are completely unoccupied — never nudges or explodes neighboring cards!
+  function bspTryFreeAutoGrow(card, sp, preferAxis = "x") {
+    if (!card || !card.layout || !sp) return false;
+    const curSx = Math.max(1, Number(card.layout.spanX || 1));
+    const curSy = Math.max(1, Number(card.layout.spanY || 1));
+    const posMap = spacePlacements(sp);
+    const placed = posMap[card.id];
+    const tileNow = state.currentTiles.find((x) => x.baseId === card.id);
+    const stride = state.dilationLevel > 0 ? (1 << state.dilationLevel) : 1;
+    const baseGx = placed && Number.isFinite(placed.gx)
+      ? placed.gx
+      : tileNow
+      ? (typeof tileNow.origGx === "number" ? tileNow.origGx : Math.round(tileNow.gx / stride))
+      : null;
+    const baseGy = placed && Number.isFinite(placed.gy)
+      ? placed.gy
+      : tileNow
+      ? (typeof tileNow.origGy === "number" ? tileNow.origGy : Math.round(tileNow.gy / stride))
+      : null;
+    if (!Number.isFinite(baseGx) || !Number.isFinite(baseGy)) return false;
+
+    const occupied = new Set();
+    for (const [id, p] of Object.entries(posMap)) {
+      if (id === card.id || !p || !Number.isFinite(p.gx) || !Number.isFinite(p.gy)) continue;
+      const other = DATA.cards.find((x) => x.id === id);
+      const spn = cardGridSpan(other);
+      for (let ox = 0; ox < spn.sx; ox++) {
+        for (let oy = 0; oy < spn.sy; oy++) occupied.add(`${p.gx + ox},${p.gy + oy}`);
+      }
     }
+    for (const ct of state.currentTiles || []) {
+      if (!ct || ct.baseId === card.id || ct.isInterstitial || ct.isQuietEmptySlot) continue;
+      const ogx = typeof ct.origGx === "number" ? ct.origGx : Math.round(Number(ct.gx || 0) / stride);
+      const ogy = typeof ct.origGy === "number" ? ct.origGy : Math.round(Number(ct.gy || 0) / stride);
+      const osX = Math.max(1, Number(ct.spanX || 1));
+      const osY = Math.max(1, Number(ct.spanY || 1));
+      for (let ox = 0; ox < osX; ox++) {
+        for (let oy = 0; oy < osY; oy++) occupied.add(`${ogx + ox},${ogy + oy}`);
+      }
+    }
+
+    const candidates = preferAxis === "y"
+      ? [{ sx: curSx, sy: curSy + 1 }, { sx: curSx + 1, sy: curSy }]
+      : [{ sx: curSx + 1, sy: curSy }, { sx: curSx, sy: curSy + 1 }];
+    for (const cand of candidates) {
+      if (cand.sx > 2 || cand.sy > 2) continue;
+      let free = true;
+      for (let dx = 0; dx < cand.sx && free; dx++) {
+        for (let dy = 0; dy < cand.sy; dy++) {
+          if (dx < curSx && dy < curSy) continue;
+          if (occupied.has(`${baseGx + dx},${baseGy + dy}`)) {
+            free = false;
+            break;
+          }
+        }
+      }
+      if (free) {
+        card.layout.spanX = cand.sx;
+        card.layout.spanY = cand.sy;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function bspChooseBestAppendTarget(layout, newLeaf, cardDims) {
+    const dims = cardDims || bspTileDimsPx(layout);
     const geo = [];
     bspCollectGeometry(layout.root, { x: 0, y: 0, w: 1, h: 1 }, geo, []);
-    if (!geo.length) {
+    if (!geo.length) return null;
+    const isAudioNew = newLeaf && newLeaf.kind === "audio";
+    const gapPx = dims.gapPx;
+
+    const evalCell = (entry, idx) => {
+      const cellW = Math.max(1, entry.rect.w * dims.w - gapPx);
+      const cellH = Math.max(1, entry.rect.h * dims.h - gapPx);
+      const isAudioTarget = entry.leaf && entry.leaf.kind === "audio";
+      const audioInvolved = isAudioNew || isAudioTarget;
+      let dir;
+      if (audioInvolved) {
+        // Audio waveforms need horizontal width — stack vertically (top/bottom) unless very wide & shallow!
+        if (cellW > 320 && cellW > cellH * 1.65) dir = "h";
+        else if (cellH >= 96) dir = "v";
+        else dir = cellW >= cellH * 1.15 ? "h" : "v";
+      } else if (geo.length === 1) {
+        dir = cellW > cellH * 1.18 ? "h" : "v";
+      } else {
+        dir = cellW >= cellH * 1.06 ? "h" : "v";
+      }
+      let resW = dir === "h" ? (cellW - gapPx) / 2 : cellW;
+      let resH = dir === "v" ? (cellH - gapPx) / 2 : cellH;
+      // Fallback flip if preferred axis would violate floor while alternate axis stays legible
+      if (resW < 54 || resH < 44) {
+        const altDir = dir === "h" ? "v" : "h";
+        const altW = altDir === "h" ? (cellW - gapPx) / 2 : cellW;
+        const altH = altDir === "v" ? (cellH - gapPx) / 2 : cellH;
+        if (Math.min(altW, altH) > Math.min(resW, resH)) {
+          dir = altDir;
+          resW = altW;
+          resH = altH;
+        }
+      }
+      let score = cellW * cellH;
+      // Keep original anchor cell calm on 2-pane splits when pane 2 has plenty of room
+      if (geo.length === 2 && idx === 1 && resW >= 100 && resH >= 72) score *= 1.18;
+      // Protect already-narrow audio panes from being split horizontally unless unavoidable
+      if (isAudioTarget && dir === "h" && resW < 155) score *= 0.45;
+      if (isAudioNew && resW < 145) score *= 0.65;
+      return { entry, dir, cellW, cellH, resW, resH, score };
+    };
+
+    const scored = geo.map(evalCell).sort((a, b) => b.score - a.score);
+    return { best: scored[0], total: geo.length };
+  }
+
+  function bspAppendPaneToLayout(layout, newLeaf, cardDims = null) {
+    if (!layout) return { added: false, total: 0, reason: "missing" };
+    if (!layout.root) {
       layout.root = newLeaf;
-      return 1;
+      return { added: true, total: 1 };
     }
-    let chosen = geo[0];
-    if (geo.length === 2) {
-      // Keep Pane 1 (original anchor content) calm on top/left; split Pane 2 harmoniously!
-      chosen = geo[1];
-    } else if (geo.length >= 3) {
-      // Pick the largest-area cell so every harvested item gets balanced Swiss proportions!
-      chosen = geo.reduce((best, cur) => (cur.rect.w * cur.rect.h > best.rect.w * best.rect.h ? cur : best), geo[0]);
+    const pick = bspChooseBestAppendTarget(layout, newLeaf, cardDims);
+    if (!pick || !pick.best) {
+      layout.root = newLeaf;
+      return { added: true, total: 1 };
     }
-    const dir = geo.length === 1 ? "v" : geo.length === 2 ? "h" : chosen.rect.w >= chosen.rect.h ? "h" : "v";
-    layout.root = bspReplaceLeafWithSplit(layout.root, chosen.leaf.id, dir, newLeaf, 0.5);
-    return geo.length + 1;
+    const { best, total } = pick;
+    // Hard minimum legible cell floor — prevents microscopic clipped slivers when absorbing too many cards!
+    if (best.resW < 54 || best.resH < 44) {
+      return { added: false, total, reason: "full", resW: best.resW, resH: best.resH };
+    }
+    layout.root = bspReplaceLeafWithSplit(layout.root, best.entry.leaf.id, best.dir, newLeaf, 0.5);
+    return { added: true, total: total + 1, dir: best.dir, resW: best.resW, resH: best.resH };
   }
 
   // Pull a depth card directly INTO the focal anchor card's Vanilla BSP Baukasten!
@@ -8164,11 +8339,13 @@
       const origCid = anchorBase.cid || makeCid((anchorBase.id || "") + (anchorBase.title || ""));
       const aBlks = buildBlocksFallback(anchorBase);
       const aImg = aBlks.find((b) => (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid));
+      const aAud = aBlks.find((b) => b.type === "audio");
       const aTxt = shortLabel(
         String(anchorBase.title || anchorBase.body || "").trim(),
         130
       );
-      const baseLeaf = aImg
+      const aExtUrl = getCardPrimaryExternalUrl(anchorBase) || "";
+      const baseLeaf = aImg && anchorBase.format !== "audio"
         ? {
             id: `p-${Date.now().toString(36)}-aimg`,
             kind: "image",
@@ -8176,8 +8353,36 @@
             blobCid: aImg.blobCid || null,
             fit: "cover",
             text: aTxt,
+            originBaseId: anchorBase.id,
+            originAuthor: origAuthor,
+            originTitle: anchorBase.title || "",
+            originCid: origCid,
+            originUrl: aExtUrl,
             align: "left",
             valign: "top",
+          }
+        : aAud
+        ? {
+            id: `p-${Date.now().toString(36)}-aaud`,
+            kind: "audio",
+            audioUrl: aAud.audioUrl || null,
+            blobCid: aAud.blobCid || null,
+            adapterId: aAud.adapterId || anchorBase.adapterId || null,
+            trackId: aAud.trackId || null,
+            sourceUrl: aAud.sourceUrl || aExtUrl || null,
+            audioLabel: aAud.label || anchorBase.title || "Audio",
+            durationSec: Number(aAud.durationSec || 0),
+            startSec: Number(aAud.startSec || 0),
+            endSec: Number(aAud.endSec || aAud.durationSec || 0),
+            peaks: aAud.peaks || ENG.syntheticPeaks(anchorBase.id, 26),
+            synthPreset: aAud.synthPreset || "tape",
+            originBaseId: anchorBase.id,
+            originAuthor: origAuthor,
+            originTitle: anchorBase.title || "",
+            originCid: origCid,
+            originUrl: aExtUrl,
+            align: "left",
+            valign: "center",
           }
         : {
             id: `p-${Date.now().toString(36)}-abase`,
@@ -8187,6 +8392,7 @@
             originAuthor: origAuthor,
             originTitle: anchorBase.title || "",
             originCid: origCid,
+            originUrl: aExtUrl,
             align: "left",
             valign: "top",
           };
@@ -8214,15 +8420,39 @@
       };
     }
 
-    // 3. Build a clean BSP pane leaf for the harvested depth card!
+    // 3. Build a clean BSP pane leaf for the harvested depth card (preserving full audio/image provenance!)
     const dAuthor = cleanCardSourceName(depthBase.author || depthBase.cluster || "Tiefe");
     const dCid = depthBase.cid || makeCid((depthBase.id || "") + (depthBase.title || ""));
     const dBlks = buildBlocksFallback(depthBase);
     const dImg = dBlks.find((b) => (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid));
     const dAud = dBlks.find((b) => b.type === "audio");
+    const dExtUrl = getCardPrimaryExternalUrl(depthBase) || "";
     const leafId = `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     let newLeaf;
-    if (dImg) {
+    if (dAud && (!dImg || depthBase.format === "audio")) {
+      newLeaf = {
+        id: leafId,
+        kind: "audio",
+        audioUrl: dAud.audioUrl || null,
+        blobCid: dAud.blobCid || null,
+        adapterId: dAud.adapterId || depthBase.adapterId || null,
+        trackId: dAud.trackId || null,
+        sourceUrl: dAud.sourceUrl || dExtUrl || null,
+        audioLabel: dAud.label || depthBase.title || "Audio",
+        durationSec: Number(dAud.durationSec || 0),
+        startSec: Number(dAud.startSec || 0),
+        endSec: Number(dAud.endSec || dAud.durationSec || 0),
+        peaks: dAud.peaks || ENG.syntheticPeaks(depthBase.id, 26),
+        synthPreset: dAud.synthPreset || "tape",
+        originBaseId: depthBase.id,
+        originAuthor: dAuthor,
+        originTitle: depthBase.title || "",
+        originCid: dCid,
+        originUrl: dExtUrl,
+        align: "left",
+        valign: "center",
+      };
+    } else if (dImg) {
       newLeaf = {
         id: leafId,
         kind: "image",
@@ -8234,20 +8464,7 @@
         originAuthor: dAuthor,
         originTitle: depthBase.title || "",
         originCid: dCid,
-        align: "left",
-        valign: "top",
-      };
-    } else if (dAud) {
-      newLeaf = {
-        id: leafId,
-        kind: "audio",
-        audioLabel: dAud.label || depthBase.title || "Audio",
-        durationSec: dAud.durationSec || 30,
-        peaks: dAud.peaks || ENG.syntheticPeaks(depthBase.id, 26),
-        originBaseId: depthBase.id,
-        originAuthor: dAuthor,
-        originTitle: depthBase.title || "",
-        originCid: dCid,
+        originUrl: dExtUrl,
         align: "left",
         valign: "top",
       };
@@ -8266,12 +8483,29 @@
         originAuthor: dAuthor,
         originTitle: depthBase.title || "",
         originCid: dCid,
+        originUrl: dExtUrl,
         align: "left",
         valign: "top",
       };
     }
 
-    const totalPanes = bspAppendPaneToLayout(anchorBase.layout, newLeaf);
+    // 4. Gently auto-grow onto a genuinely free adjacent slot if adding this leaf would squeeze cells too tight
+    let autoGrew = false;
+    const preCheck = bspChooseBestAppendTarget(anchorBase.layout, newLeaf, bspTileDimsPx(anchorBase));
+    const comfortW = newLeaf.kind === "audio" ? 148 : 108;
+    const comfortH = 72;
+    if (preCheck && preCheck.best && (preCheck.best.resW < comfortW || preCheck.best.resH < comfortH)) {
+      const preferAxis = preCheck.best.resW < comfortW ? "x" : "y";
+      autoGrew = bspTryFreeAutoGrow(anchorBase, sp, preferAxis);
+    }
+
+    const appendRes = bspAppendPaneToLayout(anchorBase.layout, newLeaf, bspTileDimsPx(anchorBase));
+    if (!appendRes.added) {
+      state.undoStack.pop();
+      toast(T("Kachel ist voll — erst über + vergrößern oder zweite Karte anlegen", "Tile is full — expand with + first or use a second card"));
+      return false;
+    }
+    const totalPanes = appendRes.total;
     anchorBase._absorbedIds = Array.from(new Set([...(anchorBase._absorbedIds || []), depthBase.id]));
     anchorBase.provenance = [
       ...(Array.isArray(anchorBase.provenance) ? anchorBase.provenance : []),
@@ -8290,7 +8524,7 @@
     promoteCardToSurface(anchorBase.id);
     syncBspCardSummary(anchorBase, true);
     renderGrid(null, { animateLabyrinth: true });
-    toast(`In „${shortLabel(anchorBase.title || dAuthor, 22)}“ eingebaut (${totalPanes} Zellen)`);
+    toast(`In „${shortLabel(anchorBase.title || dAuthor, 22)}“ eingebaut (${totalPanes} Zellen${autoGrew ? " · Platz erweitert" : ""})`);
     return true;
   }
 
@@ -9649,12 +9883,12 @@
         const ring = buildTileRing(t, tw);
         const csVars = cs ? buildTileCustomCssVars(cs) : "";
 
-        // ==================== FORMAT-LENS MODE (SPACE LENS OR PER-CARD DECORATION VIEW!) ====================
+        // ==================== FORMAT-LENS MODE (STRICTLY HONEST MEDIA — NEVER FAKE AUDIO/IMAGE COVERS!) ====================
         const isFlippedNow = state.flippedCardId === t.baseId && !t.isDeep && !t.isAnchorTile;
         const perCardView = !t.isUserLocal ? getCardViewOverride(t, sp) : "auto";
         const tileLens = isFlippedNow ? null : (perCardView !== "auto" ? perCardView : activeLens);
-        if (tileLens === "audio") {
-          const audioBlk = (Array.isArray(t.blocks) && t.blocks.find((b) => b.type === "audio")) || {
+        if (tileLens === "audio" && cardHasRealAudio(t)) {
+          const audioBlk = (Array.isArray(t.blocks) && t.blocks.find((b) => b && b.type === "audio")) || {
             label: t.title,
             durationSec: 0,
             startSec: 0,
@@ -9663,7 +9897,7 @@
           };
           const playKey = `tile::${t.uid}`;
           const playing = ENG.isAudioPlaying(playKey);
-          const peaks = audioBlk.peaks || ENG.syntheticPeaks(t.baseId + (audioBlk.label || t.title), 42);
+          const peaks = audioBlk.peaks || ENG.syntheticPeaks(t.baseId + (audioBlk.label || t.title), 40);
           const rawDur = Number(audioBlk.durationSec || 0);
           const startS = Number(audioBlk.startSec || 0);
           const endS = Number(audioBlk.endSec || rawDur || 0);
@@ -9674,32 +9908,22 @@
             : T("Stream", "Stream");
           const wfDur = rawDur > 0 ? rawDur : 1;
           const wfEnd = rawDur > 0 ? (endS > startS ? endS : rawDur) : 1;
+          const capTitle = (t.title || audioBlk.label || "Audio").trim();
+          const capSub = cleanCardSourceName(t.author || t.cluster || "");
           return `
           <article class="${cls} lens-audio" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="audio" data-sub-tier="${sub.tier}">
-            <div class="t-top">
-              <div class="t-who">
-                <span class="t-av" style="--ring:${esc(ring.css)}" title="${esc(ring.tooltip)}"><span class="t-av-inner">${esc(t.initials)}</span></span>
-                <div style="min-width:0;">
-                  <div class="t-author">${esc(t.author)}</div>
-                  <div class="t-meta">${esc(shortLabel(audioBlk.label || t.cluster, 26))}</div>
-                </div>
-              </div>
-              <div class="t-top-right">
-                ${gripHtml}
-                <button type="button" class="t-open-btn" data-open-uid="${esc(t.uid)}" title="Vollständiges gestaltetes Dokument öffnen">Dokument</button>
-              </div>
-            </div>
             <div class="lens-wave-deck">
               <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, wfDur, startS, wfEnd)}</div>
               <div class="lens-wave-foot">
                 <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-play-tile="${esc(t.uid)}">${playing ? "Stop" : "Play"}</button>
-                <span class="mono sm">${esc(sliceLbl)}</span>
-                <span class="mono sm muted">${esc(t.cluster)}</span>
+                <span class="lens-wave-cap-title" title="${esc(capTitle)}">${esc(capTitle)}</span>
+                <span class="mono sm muted lens-wave-dur">${esc(sliceLbl)}</span>
               </div>
             </div>
-            <div class="t-foot">
-              <span class="t-coord" style="max-width:165px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.title)}</span>
+            <div class="lens-wave-subbar">
+              <span class="lens-wave-sub-author">${esc(shortLabel(capSub, 28))}</span>
               <div class="t-actions">
+                <button type="button" class="t-open-btn" data-open-uid="${esc(t.uid)}" title="Vollständiges gestaltetes Dokument öffnen">Dokument</button>
                 <button type="button" class="t-act ${saved ? "collected" : ""}" data-save-uid="${esc(t.uid)}">${saved ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
                 <button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}">${T("Rein", "Zoom")}</button>
               </div>
@@ -9707,11 +9931,11 @@
           </article>`;
         }
 
-        if (tileLens === "image") {
+        if (tileLens === "image" && cardHasRealImage(t)) {
           const blocks = Array.isArray(t.blocks) ? t.blocks : [];
           const galFrames = Array.isArray(t.galleryPreviewItems) && t.galleryPreviewItems.length >= 2
             ? t.galleryPreviewItems.slice(0, 4)
-            : blocks.filter((b) => b.type === "image").slice(0, 4);
+            : blocks.filter((b) => (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid || b.svgScene)).slice(0, 4);
           const renderFrameVis = (im) => {
             const url = im.imageUrl || (im.blobCid ? state.blobUrls[im.blobCid] : null);
             return url
@@ -9723,9 +9947,11 @@
             visualHtml = `<div class="lens-contact-grid">${galFrames.map((im) => `<div class="lens-contact-cell">${renderFrameVis(im)}</div>`).join("")}</div>`;
           } else if (galFrames.length === 1) {
             visualHtml = `<div class="lens-full-visual">${renderFrameVis(galFrames[0])}</div>`;
+          } else if (Array.isArray(t.mediaImages) && t.mediaImages[0]) {
+            visualHtml = `<div class="lens-full-visual"><img src="${esc(t.mediaImages[0])}" alt="${esc(t.title)}" loading="lazy" /></div>`;
           } else {
             const bgU = cs ? resolveBgImageUrl(cs) : "";
-            visualHtml = `<div class="lens-full-visual">${bgU ? `<img src="${esc(bgU)}" alt="${esc(t.title)}" />` : ENG.renderBuiltInScene("final-cover")}</div>`;
+            visualHtml = `<div class="lens-full-visual">${bgU ? `<img src="${esc(bgU)}" alt="${esc(t.title)}" />` : ""}</div>`;
           }
           const cntLbl = t.galleryFrameCount > 1 ? `${t.galleryFrameCount} Bilder` : t.isArchiveHarvest ? "Archiv-Cover" : "Bild";
           return `
@@ -14158,7 +14384,7 @@
 
   $("#rd-room-bg").addEventListener("input", (e) => {
     const sp = activeSpace();
-    sp.roomStyle = { ...(sp.roomStyle || { pattern: "none" }), bg: e.target.value };
+    sp.roomStyle = { ...(sp.roomStyle || { pattern: "none" }), bg: e.target.value, userCustom: true };
     $("#rd-room-bg-wrap").style.background = e.target.value;
     persistRoomStyles();
     applyRoomStyle(sp);
@@ -14167,7 +14393,7 @@
     const btn = e.target.closest("[data-room-pat]");
     if (!btn) return;
     const sp = activeSpace();
-    sp.roomStyle = { ...(sp.roomStyle || { bg: "" }), pattern: btn.dataset.roomPat };
+    sp.roomStyle = { ...(sp.roomStyle || { bg: "" }), pattern: btn.dataset.roomPat, userCustom: true };
     persistRoomStyles();
     renderRecipeDrawer();
     applyRoomStyle(sp);
@@ -14179,7 +14405,7 @@
     const cid = makeCid("roombg:" + file.name + file.size + Date.now() + Math.random());
     const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
     state.blobUrls[cid] = url;
-    sp.roomStyle = { ...(sp.roomStyle || { bg: "#141414", pattern: "none" }), bgImageBlobCid: cid, bgImageFit: (sp.roomStyle && sp.roomStyle.bgImageFit) || "cover" };
+    sp.roomStyle = { ...(sp.roomStyle || { bg: "#141414", pattern: "none" }), bgImageBlobCid: cid, bgImageFit: (sp.roomStyle && sp.roomStyle.bgImageFit) || "cover", userCustom: true };
     persistRoomStyles();
     renderRecipeDrawer();
     applyRoomStyle(sp);
@@ -14412,12 +14638,11 @@
     state.fotoMode = !!on;
     try { localStorage.setItem("feed_foto_mode_v1", state.fotoMode ? "1" : "0"); } catch {}
     document.body.classList.toggle("mode-foto", state.fotoMode);
-    const btn = $("#btn-foto-toggle");
-    if (btn) {
-      btn.classList.toggle("is-active", state.fotoMode);
-      btn.setAttribute("aria-pressed", state.fotoMode ? "true" : "false");
+    syncTopFormatButton();
+    if (!silent) {
+      renderGrid();
+      toast(state.fotoMode ? T("Foto-Ansicht an — nur Bilder mit kleinem Titel", "Photo view on — images only with quiet caption") : T("Foto-Ansicht aus", "Photo view off"));
     }
-    if (!silent) toast(state.fotoMode ? "Foto-Leuchttisch an — Text ausgeblendet" : "Foto-Leuchttisch aus");
   }
 
   function renderPaperPopover() {
@@ -14529,18 +14754,22 @@
     const inc = ff.include || [];
     const lblEl = $("#top-fmt-active-lbl");
     const caretBtn = $("#btn-format-pop-toggle");
+    const hasFilter = !!state.fotoMode || inc.length > 0;
     if (lblEl) {
-      if (!inc.length) {
-        lblEl.textContent = "";
+      if (state.fotoMode) {
+        lblEl.textContent = T("Foto", "Photo");
+      } else if (!inc.length) {
+        lblEl.textContent = T("Format", "Format");
       } else if (inc.length === 1) {
         const def = FORMAT_DEFS.find((f) => f.id === inc[0]);
         lblEl.textContent = def ? def.label : inc[0];
       } else {
-        lblEl.textContent = `${inc.length}`;
+        lblEl.textContent = `${T("Format", "Format")} · ${inc.length}`;
       }
     }
     if (caretBtn) {
-      caretBtn.classList.toggle("is-active", inc.length > 0);
+      caretBtn.classList.toggle("is-active", hasFilter);
+      caretBtn.setAttribute("aria-pressed", hasFilter ? "true" : "false");
     }
   }
 
@@ -14608,8 +14837,14 @@
       return;
     }
     if (k === "foto") {
-      setFotoMode(!state.fotoMode, false);
+      const nextFoto = !state.fotoMode;
+      if (nextFoto) {
+        sp.formatFilter = { include: [], exclude: [] };
+        persistSpacesLocal();
+      }
+      setFotoMode(nextFoto, false);
       renderFormatPopover();
+      if (state.drawerOpen) renderRecipeDrawer();
       return;
     }
     if (state.fotoMode) setFotoMode(false, true);
@@ -15057,22 +15292,24 @@
 
   async function hydrateBlobsForBlocks(blocks) {
     let changed = false;
-    for (const b of blocks || []) {
-      if (b.blobCid && !state.blobUrls[b.blobCid]) {
-        const url = await ENG.getBlobUrl(b.blobCid);
+    const ensureCid = async (cid) => {
+      if (cid && !state.blobUrls[cid]) {
+        const url = await ENG.getBlobUrl(cid);
         if (url) {
-          state.blobUrls[b.blobCid] = url;
+          state.blobUrls[cid] = url;
           changed = true;
         }
       }
+    };
+    for (const b of blocks || []) {
+      if (!b) continue;
+      await ensureCid(b.blobCid);
+      await ensureCid(b.audioBlobCid);
+      await ensureCid(b.imageBlobCid);
+      if (b._audioStash) await ensureCid(b._audioStash.audioBlobCid);
+      if (b._imageStash) await ensureCid(b._imageStash.imageBlobCid);
       for (const im of b.items || []) {
-        if (im.blobCid && !state.blobUrls[im.blobCid]) {
-          const url = await ENG.getBlobUrl(im.blobCid);
-          if (url) {
-            state.blobUrls[im.blobCid] = url;
-            changed = true;
-          }
-        }
+        if (im) await ensureCid(im.blobCid);
       }
     }
     return changed;
@@ -15137,7 +15374,8 @@
         state.vel.x = state.vel.y = 0;
       }
     }
-    hydrateBlobsForBlocks([...(merged.blocks || []), ...((merged.layout && merged.layout.panes) || [])]).then((ch) => { if (ch && state.unfoldedCard) renderGrid(); });
+    const bspLeaves = merged.layout && merged.layout.root ? bspCollectLeaves(merged.layout.root) : [];
+    hydrateBlobsForBlocks([...(merged.blocks || []), ...((merged.layout && merged.layout.panes) || []), ...bspLeaves]).then((ch) => { if (ch && state.unfoldedCard) renderGrid(); });
   }
 
   function openCardEditor(existingCard = null) {
@@ -20722,16 +20960,19 @@
         } else if (p.kind === "audio") {
           const playKey = `comp::${opts.cardUid || "c"}::${p.id}`;
           const playing = ENG.isAudioPlaying(playKey);
-          const peaks = p.peaks || ENG.syntheticPeaks((opts.cardUid || "") + (p.audioLabel || p.id), isMini ? 18 : 34);
+          const peaks = p.peaks || ENG.syntheticPeaks((opts.cardUid || "") + (p.audioLabel || p.id), isMini ? 16 : 24);
+          const rawDur = Number(p.durationSec || 0);
+          const durLbl = rawDur > 0 ? ENG.fmtTime(rawDur) : "♪";
+          const wfDur = rawDur > 0 ? rawDur : 1;
           inner = isMini
-            ? `<div class="t-wave-strip" style="padding:3px 5px;"><div class="wf-bars">${ENG.renderWaveformBars(peaks, p.durationSec || 30, 0, p.durationSec || 30)}</div></div>`
+            ? `<div class="t-wave-strip" style="padding:3px 5px;"><div class="wf-bars">${ENG.renderWaveformBars(peaks, wfDur, 0, wfDur)}</div></div>`
             : `<div class="fe-pane-audio-box">
                  <div class="t-wave-strip">
                    <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-comp-play="${esc(playKey)}" data-comp-pane-id="${esc(p.id)}">${playing ? "Stop" : "Play"}</button>
-                   <div class="wf-bars">${ENG.renderWaveformBars(peaks, p.durationSec || 30, 0, p.durationSec || 30)}</div>
-                   <span class="wf-slice-lbl">${ENG.fmtTime(p.durationSec || 30)}</span>
+                   <div class="wf-bars">${ENG.renderWaveformBars(peaks, wfDur, 0, wfDur)}</div>
+                   <span class="wf-slice-lbl">${esc(durLbl)}</span>
                  </div>
-                 <div class="fe-pane-audio-meta">${esc(p.audioLabel || "Audio")}</div>
+                 <div class="fe-pane-audio-meta"><span class="fe-pane-audio-lbl">${esc(p.audioLabel || "Audio")}</span>${rawDur > 0 ? `<span class="fe-pane-audio-dur">${esc(durLbl)}</span>` : ""}</div>
                </div>`;
         } else if (p.kind === "heading") {
           inner = `<h3 class="comp-h">${esc(p.text || "")}</h3>`;
@@ -20986,7 +21227,8 @@
       (p.originUrl && /^https?:\/\//i.test(p.originUrl) ? p.originUrl : "") ||
       (p.originBaseId ? getCardPrimaryExternalUrl({ baseId: p.originBaseId }) : "");
     if (p.kind === "image") {
-      const url = p.imageUrl || (p.blobCid ? state.blobUrls[p.blobCid] : null);
+      const imgCid = p.imageBlobCid || p.blobCid || null;
+      const url = p.imageUrl || (imgCid ? state.blobUrls[imgCid] : null);
       const refHtml = !isMini && (leafExtUrl || p.originBaseId)
         ? leafExtUrl
           ? `<a class="comp-img-ref" href="${esc(leafExtUrl)}" target="_blank" rel="noopener noreferrer" title="Originalquelle im neuen Tab öffnen">${esc(shortLabel(p.originAuthor || "Quelle", 16))} ↗</a>`
@@ -20999,14 +21241,17 @@
     if (p.kind === "audio") {
       const playKey = `comp::${opts.cardUid || "c"}::${p.id}`;
       const playing = ENG.isAudioPlaying(playKey);
-      const peaks = p.peaks || ENG.syntheticPeaks((opts.cardUid || "") + (p.audioLabel || p.id), isMini ? 18 : 32);
+      const peaks = p.peaks || ENG.syntheticPeaks((opts.cardUid || "") + (p.audioLabel || p.id), isMini ? 16 : 24);
+      const rawDur = Number(p.durationSec || 0);
+      const durLbl = rawDur > 0 ? ENG.fmtTime(rawDur) : "♪";
+      const wfDur = rawDur > 0 ? rawDur : 1;
       return `<div class="fe-pane-audio-box">
         <div class="t-wave-strip">
           <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(opts.cardUid || "")}" data-comp-play="${esc(playKey)}" data-comp-pane-id="${esc(p.id)}">${playing ? "Stop" : "Play"}</button>
-          <div class="wf-bars">${ENG.renderWaveformBars(peaks, p.durationSec || 30, 0, p.durationSec || 30)}</div>
-          <span class="wf-slice-lbl">${ENG.fmtTime(p.durationSec || 30)}</span>
+          <div class="wf-bars">${ENG.renderWaveformBars(peaks, wfDur, 0, wfDur)}</div>
+          <span class="wf-slice-lbl">${esc(durLbl)}</span>
         </div>
-        <div class="fe-pane-audio-meta">${esc(p.audioLabel || "Audio")}</div>
+        <div class="fe-pane-audio-meta"><span class="fe-pane-audio-lbl">${esc(p.audioLabel || "Audio")}</span>${rawDur > 0 ? `<span class="fe-pane-audio-dur">${esc(durLbl)}</span>` : ""}</div>
       </div>`;
     }
     if (p.kind === "link") {
@@ -21060,19 +21305,21 @@
     card.body = leaves.map((p) => (p.text || p.audioLabel || "").trim()).filter(Boolean).join("\n").slice(0, 260) || "Kachel-Komposition";
     card.blocks = leaves
       .map((p) => {
-        if (p.kind === "image" && (p.blobCid || p.imageUrl)) return { type: "image", blobCid: p.blobCid || null, imageUrl: p.imageUrl || null, caption: p.text || "" };
-        if (p.kind === "audio" && (p.audioUrl || p.blobCid || p.audioLabel || p.sourceUrl)) {
+        const imgCid = p.imageBlobCid || (p.kind === "image" ? p.blobCid : null);
+        const audCid = p.audioBlobCid || (p.kind === "audio" ? p.blobCid : null);
+        if (p.kind === "image" && (imgCid || p.imageUrl)) return { type: "image", blobCid: imgCid || null, imageUrl: p.imageUrl || null, caption: p.text || "" };
+        if (p.kind === "audio" && (p.audioUrl || audCid || p.audioLabel || p.sourceUrl)) {
           return {
             type: "audio",
             audioUrl: p.audioUrl || null,
-            blobCid: p.blobCid || null,
+            blobCid: audCid || null,
             adapterId: p.adapterId || null,
             trackId: p.trackId || null,
             sourceUrl: p.sourceUrl || null,
             label: p.audioLabel || "Audio",
-            durationSec: Number(p.durationSec || 30),
+            durationSec: Number(p.durationSec || 0),
             startSec: Number(p.startSec || 0),
-            endSec: Number(p.endSec || p.durationSec || 30),
+            endSec: Number(p.endSec || p.durationSec || 0),
             peaks: p.peaks || null,
             synthPreset: p.synthPreset || "tape",
           };
@@ -21159,7 +21406,8 @@
         let innerHtml = "";
         if (isEditing) {
           if (p.kind === "image") {
-            const url = p.imageUrl || (p.blobCid ? state.blobUrls[p.blobCid] : null);
+            const imgCid = p.imageBlobCid || p.blobCid || null;
+            const url = p.imageUrl || (imgCid ? state.blobUrls[imgCid] : null);
             innerHtml = url
               ? `<div class="fe-pane-img-wrap">
                    <img src="${esc(url)}" alt="${esc(p.text || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />
@@ -21170,18 +21418,22 @@
                    <span>Bild oder Karte reinziehen</span>
                  </button>`;
           } else if (p.kind === "audio") {
-            const hasAud = Boolean(p.audioUrl || p.blobCid || p.audioLabel || p.sourceUrl);
+            const audCid = p.audioBlobCid || p.blobCid || null;
+            const hasAud = Boolean(p.audioUrl || audCid || p.audioLabel || p.sourceUrl);
             const playKey = `comp::${t.baseId}::${p.id}`;
             const playing = ENG.isAudioPlaying(playKey);
-            const peaks = p.peaks || ENG.syntheticPeaks(t.baseId + p.id, 26);
+            const peaks = p.peaks || ENG.syntheticPeaks(t.baseId + p.id, 24);
+            const rawDur = Number(p.durationSec || 0);
+            const durLbl = rawDur > 0 ? ENG.fmtTime(rawDur) : "♪";
+            const wfDur = rawDur > 0 ? rawDur : 1;
             innerHtml = hasAud
               ? `<div class="fe-pane-audio-box">
                    <div class="t-wave-strip">
                      <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">${playing ? "Stop" : "Play"}</button>
-                     <div class="wf-bars">${ENG.renderWaveformBars(peaks, p.durationSec || 30, 0, p.durationSec || 30)}</div>
-                     <span class="wf-slice-lbl">${ENG.fmtTime(p.durationSec || 30)}</span>
+                     <div class="wf-bars">${ENG.renderWaveformBars(peaks, wfDur, 0, wfDur)}</div>
+                     <span class="wf-slice-lbl">${esc(durLbl)}</span>
                    </div>
-                   <div class="fe-pane-audio-meta">${esc(p.audioLabel || "Audio")} <button type="button" class="cm-fmt-btn" data-ip-pick-audio="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" style="margin-left:6px;">${T("Tauschen", "Swap")}</button></div>
+                   <div class="fe-pane-audio-meta"><span class="fe-pane-audio-lbl">${esc(p.audioLabel || "Audio")}</span>${rawDur > 0 ? `<span class="fe-pane-audio-dur">${esc(durLbl)}</span>` : ""}<button type="button" class="cm-fmt-btn" data-ip-pick-audio="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" style="flex-shrink:0;">${T("Tauschen", "Swap")}</button></div>
                  </div>`
               : `<button type="button" class="fe-pane-media-empty" data-ip-pick-audio="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">
                    <span style="font-size:18px;line-height:1;">♪</span>
@@ -21817,11 +22069,26 @@
       const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
       state.blobUrls[cid] = url;
       leaf.kind = "audio";
+      leaf.audioBlobCid = cid;
       leaf.blobCid = cid;
       leaf.audioLabel = file.name.replace(/\.[^.]+$/, "");
       leaf.durationSec = meta.durationSec;
       leaf.peaks = meta.peaks;
       leaf.audioSignals = meta.audioSignals || null;
+      leaf._audioStash = {
+        audioUrl: leaf.audioUrl || null,
+        audioBlobCid: cid,
+        adapterId: leaf.adapterId || null,
+        trackId: leaf.trackId || null,
+        sourceUrl: leaf.sourceUrl || null,
+        audioLabel: leaf.audioLabel,
+        durationSec: leaf.durationSec,
+        startSec: Number(leaf.startSec || 0),
+        endSec: Number(leaf.endSec || leaf.durationSec || 0),
+        peaks: leaf.peaks || null,
+        synthPreset: leaf.synthPreset || "tape",
+        audioSignals: leaf.audioSignals || null,
+      };
       syncBspCardSummary(card, true);
       renderGrid();
       toast(`Audio geladen: ${shortLabel(leaf.audioLabel, 24)}`);
@@ -21829,11 +22096,30 @@
       const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
       state.blobUrls[cid] = url;
       const vis = ENG.analyzeImageVisual ? await ENG.analyzeImageVisual(url) : null;
+      // Preserve any existing audio on this pane in _audioStash before switching to image!
+      if (leaf.kind === "audio" && (leaf.audioUrl || leaf.audioBlobCid || leaf.blobCid || leaf.audioLabel)) {
+        leaf._audioStash = {
+          audioUrl: leaf.audioUrl || null,
+          audioBlobCid: leaf.audioBlobCid || leaf.blobCid || null,
+          adapterId: leaf.adapterId || null,
+          trackId: leaf.trackId || null,
+          sourceUrl: leaf.sourceUrl || null,
+          audioLabel: leaf.audioLabel || "Audio",
+          durationSec: Number(leaf.durationSec || 0),
+          startSec: Number(leaf.startSec || 0),
+          endSec: Number(leaf.endSec || leaf.durationSec || 0),
+          peaks: leaf.peaks || null,
+          synthPreset: leaf.synthPreset || "tape",
+          audioSignals: leaf.audioSignals || null,
+        };
+      }
       leaf.kind = "image";
+      leaf.imageBlobCid = cid;
       leaf.blobCid = cid;
       leaf.imageUrl = null;
       leaf.text = leaf.text || file.name.replace(/\.[^.]+$/, "");
       leaf.visualSignals = vis || null;
+      leaf._imageStash = { imageUrl: null, imageBlobCid: cid, fit: leaf.fit || "cover" };
       syncBspCardSummary(card, true);
       renderGrid();
       toast("Bild in Zelle gelegt");
@@ -21933,10 +22219,17 @@
       return {
         id,
         kind: "audio",
-        blobCid: info.audio.blobCid,
+        audioUrl: info.audio.audioUrl || null,
+        blobCid: info.audio.blobCid || null,
+        adapterId: info.audio.adapterId || null,
+        trackId: info.audio.trackId || null,
+        sourceUrl: info.audio.sourceUrl || info.originUrl || null,
         audioLabel: info.audio.audioLabel,
-        durationSec: info.audio.durationSec,
+        durationSec: Number(info.audio.durationSec || 0),
+        startSec: Number(info.audio.startSec || 0),
+        endSec: Number(info.audio.endSec || info.audio.durationSec || 0),
         peaks: info.audio.peaks,
+        synthPreset: info.audio.synthPreset || "tape",
         text: info.cleanTitle || "",
         align: "left",
         valign: "center",
@@ -21972,6 +22265,11 @@
       }
       // Edge drop on an existing BSP cell -> Split & Tile cleanly along that exact edge!
       if (dstCard.layout && dstCard.layout.root) {
+        const chk = bspCanSplitLeafPx(dstCard, target.paneId, splitDir);
+        if (!chk.ok) {
+          toast(T("Zelle zu schmal zum Teilen — erst Kachel mit + breiter ziehen", "Pane too narrow to split — widen tile with + first"));
+          return false;
+        }
         pushBoardUndo("Zelle geteilt");
         const newLeaf = buildBspLeafFromCard(srcCard);
         dstCard.layout.root = bspReplaceLeafWithSplit(dstCard.layout.root, target.paneId, splitDir, newLeaf, 0.5, putNewFirst);
@@ -22256,7 +22554,9 @@
       ? (norm - d.rect.x) / Math.max(0.01, d.rect.w)
       : (norm - d.rect.y) / Math.max(0.01, d.rect.h);
     const snapped = snapHarmonicSplit(localRaw, 0, 1, 0.12);
-    const nextRatio = clamp(snapped.pos, 0.125, 0.875);
+    const splitPx = isV ? sr.width * d.rect.w : sr.height * d.rect.h;
+    const minRatio = Math.min(0.42, Math.max(0.125, 44 / Math.max(1, splitPx)));
+    const nextRatio = clamp(snapped.pos, minRatio, 1 - minRatio);
     if (Math.abs(nextRatio - d.splitNode.ratio) > FE_EPS) {
       d.splitNode.ratio = nextRatio;
       // Live DOM update of all leaves + seams inside this card without losing pointer capture
@@ -22528,6 +22828,11 @@
     if (splitBtn) {
       const card = DATA.cards.find((c) => c.id === splitBtn.dataset.ipCard);
       if (card && card.layout && card.layout.root && state.editingPaneId) {
+        const chk = bspCanSplitLeafPx(card, state.editingPaneId, splitBtn.dataset.ipSplit);
+        if (!chk.ok) {
+          toast(T("Zelle zu schmal zum Teilen — erst Kachel mit + breiter ziehen", "Pane too narrow to split — widen tile with + first"));
+          return true;
+        }
         const res = bspSplitLeaf(card.layout.root, state.editingPaneId, splitBtn.dataset.ipSplit);
         if (res.newLeafId) {
           card.layout.root = res.root;
@@ -22562,30 +22867,94 @@
       const card = DATA.cards.find((c) => c.id === kindBtn.dataset.ipCard);
       const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, state.editingPaneId);
       if (leaf) {
-        leaf.kind = kindBtn.dataset.ipKind;
+        // Non-destructive media snapshot BEFORE switching pane kind so toggling Audio <-> Text/Image <-> Audio NEVER loses files!
+        if (leaf.kind === "audio" && (leaf.audioUrl || leaf.audioBlobCid || leaf.blobCid || leaf.audioLabel || leaf.sourceUrl)) {
+          const audCid = leaf.audioBlobCid || leaf.blobCid || null;
+          if (audCid) leaf.audioBlobCid = audCid;
+          leaf._audioStash = {
+            audioUrl: leaf.audioUrl || null,
+            audioBlobCid: audCid,
+            adapterId: leaf.adapterId || null,
+            trackId: leaf.trackId || null,
+            sourceUrl: leaf.sourceUrl || null,
+            audioLabel: leaf.audioLabel || "",
+            durationSec: Number(leaf.durationSec || 0),
+            startSec: Number(leaf.startSec || 0),
+            endSec: Number(leaf.endSec || leaf.durationSec || 0),
+            peaks: leaf.peaks || null,
+            synthPreset: leaf.synthPreset || "tape",
+            audioSignals: leaf.audioSignals || null,
+          };
+        } else if (leaf.kind === "image" && (leaf.imageUrl || leaf.imageBlobCid || leaf.blobCid)) {
+          const imgCid = leaf.imageBlobCid || leaf.blobCid || null;
+          if (imgCid) leaf.imageBlobCid = imgCid;
+          leaf._imageStash = {
+            imageUrl: leaf.imageUrl || null,
+            imageBlobCid: imgCid,
+            fit: leaf.fit || "cover",
+          };
+        }
+
+        const nextKind = kindBtn.dataset.ipKind;
+        leaf.kind = nextKind;
         if (leaf.kind === "heading") leaf.valign = "center";
         else if (leaf.kind === "caption") leaf.valign = "bottom";
-        else if (leaf.kind === "image" && !leaf.imageUrl && !leaf.blobCid && (leaf.originImageUrl || leaf.originBlobCid)) {
-          leaf.imageUrl = leaf.originImageUrl || null;
-          leaf.blobCid = leaf.originBlobCid || null;
-          leaf.fit = leaf.fit || "cover";
+        else if (leaf.kind === "image") {
+          if (leaf._imageStash) {
+            leaf.imageUrl = leaf._imageStash.imageUrl || null;
+            leaf.imageBlobCid = leaf._imageStash.imageBlobCid || null;
+            leaf.blobCid = leaf.imageBlobCid || null;
+            leaf.fit = leaf._imageStash.fit || leaf.fit || "cover";
+          } else {
+            // Never accidentally render an audio blobCid as an <img>!
+            if (leaf.blobCid && leaf.audioBlobCid && leaf.blobCid === leaf.audioBlobCid) leaf.blobCid = null;
+            if (!leaf.imageUrl && !leaf.imageBlobCid && !leaf.blobCid && (leaf.originImageUrl || leaf.originBlobCid)) {
+              leaf.imageUrl = leaf.originImageUrl || null;
+              leaf.imageBlobCid = leaf.originBlobCid || null;
+              leaf.blobCid = leaf.imageBlobCid || null;
+              leaf.fit = leaf.fit || "cover";
+            }
+          }
         } else if ((leaf.kind === "quote" || leaf.kind === "link") && !(leaf.text || "").trim() && leaf.originTitle) {
           leaf.text = leaf.originTitle;
-        } else if (leaf.kind === "audio" && !leaf.audioUrl && !leaf.blobCid && !leaf.audioLabel && card.forkedFrom && card.forkedFrom.baseId) {
-          const origCard = DATA.cards.find((x) => x.id === card.forkedFrom.baseId);
-          const origAudio = origCard ? buildBlocksFallback(origCard).find((b) => b && b.type === "audio") : null;
-          if (origAudio) {
-            leaf.audioUrl = origAudio.audioUrl || null;
-            leaf.blobCid = origAudio.blobCid || null;
-            leaf.adapterId = origAudio.adapterId || null;
-            leaf.trackId = origAudio.trackId || null;
-            leaf.sourceUrl = origAudio.sourceUrl || getCardPrimaryExternalUrl(origCard) || null;
-            leaf.audioLabel = origAudio.label || `${origCard.author || ""} — ${origCard.title || "Audio"}`.replace(/^ — /, "");
-            leaf.durationSec = Number(origAudio.durationSec || 30);
-            leaf.startSec = Number(origAudio.startSec || 0);
-            leaf.endSec = Number(origAudio.endSec || origAudio.durationSec || 30);
-            leaf.peaks = origAudio.peaks || null;
-            leaf.synthPreset = origAudio.synthPreset || "tape";
+        } else if (leaf.kind === "audio") {
+          if (leaf._audioStash) {
+            const st = leaf._audioStash;
+            leaf.audioUrl = st.audioUrl || null;
+            leaf.audioBlobCid = st.audioBlobCid || null;
+            leaf.blobCid = st.audioBlobCid || null;
+            leaf.adapterId = st.adapterId || null;
+            leaf.trackId = st.trackId || null;
+            leaf.sourceUrl = st.sourceUrl || null;
+            leaf.audioLabel = st.audioLabel || leaf.audioLabel || "";
+            leaf.durationSec = Number(st.durationSec || 0);
+            leaf.startSec = Number(st.startSec || 0);
+            leaf.endSec = Number(st.endSec || st.durationSec || 0);
+            leaf.peaks = st.peaks || leaf.peaks || null;
+            leaf.synthPreset = st.synthPreset || "tape";
+            if (st.audioSignals) leaf.audioSignals = st.audioSignals;
+          } else {
+            // Never accidentally play an image blobCid as audio!
+            if (leaf.blobCid && leaf.imageBlobCid && leaf.blobCid === leaf.imageBlobCid) leaf.blobCid = null;
+            const srcId = leaf.originBaseId || (card.forkedFrom && card.forkedFrom.baseId) || null;
+            if (!leaf.audioUrl && !leaf.audioBlobCid && !leaf.blobCid && !leaf.audioLabel && srcId) {
+              const origCard = DATA.cards.find((x) => x.id === srcId);
+              const origAudio = origCard ? buildBlocksFallback(origCard).find((b) => b && b.type === "audio") : null;
+              if (origAudio) {
+                leaf.audioUrl = origAudio.audioUrl || null;
+                leaf.audioBlobCid = origAudio.blobCid || null;
+                leaf.blobCid = origAudio.blobCid || null;
+                leaf.adapterId = origAudio.adapterId || null;
+                leaf.trackId = origAudio.trackId || null;
+                leaf.sourceUrl = origAudio.sourceUrl || getCardPrimaryExternalUrl(origCard) || null;
+                leaf.audioLabel = origAudio.label || `${origCard.author || ""} — ${origCard.title || "Audio"}`.replace(/^ — /, "");
+                leaf.durationSec = Number(origAudio.durationSec || 0);
+                leaf.startSec = Number(origAudio.startSec || 0);
+                leaf.endSec = Number(origAudio.endSec || origAudio.durationSec || 0);
+                leaf.peaks = origAudio.peaks || null;
+                leaf.synthPreset = origAudio.synthPreset || "tape";
+              }
+            }
           }
         }
         syncBspCardSummary(card, true);
@@ -22743,7 +23112,8 @@
         if (ENG.isAudioPlaying(key)) {
           ENG.stopAudio(true);
         } else {
-          const resolvedUrl = leaf.audioUrl || (leaf.blobCid ? state.blobUrls[leaf.blobCid] : null) || null;
+          const audCid = leaf.audioBlobCid || (leaf.kind === "audio" ? leaf.blobCid : null) || null;
+          const resolvedUrl = leaf.audioUrl || (audCid ? state.blobUrls[audCid] : null) || null;
           state.audioNow = {
             key,
             cardId: card.id,
@@ -22759,13 +23129,13 @@
             {
               key,
               audioUrl: resolvedUrl,
-              blobCid: leaf.blobCid || null,
+              blobCid: audCid,
               adapterId: leaf.adapterId || null,
               trackId: leaf.trackId || null,
               sourceUrl: leaf.sourceUrl || null,
               startSec: Number(leaf.startSec || 0),
-              endSec: Number(leaf.endSec || leaf.durationSec || 30),
-              durationSec: Number(leaf.durationSec || 30),
+              endSec: Number(leaf.endSec || leaf.durationSec || 0),
+              durationSec: Number(leaf.durationSec || 0),
               synthPreset: leaf.synthPreset || "tape",
             },
             () => { renderAudioNowBar(); renderGrid(); }

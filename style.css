@@ -1090,6 +1090,11 @@ body.has-pins .zoom-portal-hud { top: 104px; }
   border-radius: 8px;
   background: var(--bg);
   border: 1px solid var(--border);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 .wf-play-btn {
   border: 1px solid var(--border-strong);
@@ -1114,12 +1119,13 @@ body.has-pins .zoom-portal-hud { top: 104px; }
   align-items: center;
   gap: 2px;
   height: 26px;
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
+  overflow: hidden;
 }
 .wf-bar {
-  flex: 1;
-  min-width: 2px;
+  flex: 1 1 0;
+  min-width: 1px;
   border-radius: 2px;
   background: color-mix(in srgb, var(--muted) 35%, transparent);
   transition: background 0.14s;
@@ -2003,32 +2009,88 @@ input[type="range"]::-moz-range-thumb {
 
 /* Format-Lens Tiles (Audio Waveform Deck · Image Full-Bleed/Contact-Sheet · Reading Zettelkasten) */
 .tile.lens-audio {
+  display: flex;
+  flex-direction: column;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  padding: 10px 11px 8px;
 }
 .lens-wave-deck {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 8px;
+  gap: 9px;
   padding: 10px 11px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--card-col, var(--accent)) 9%, var(--bg));
-  border: 1px solid color-mix(in srgb, var(--card-col, var(--accent)) 28%, var(--border));
+  border-radius: 0;
+  background: color-mix(in srgb, var(--card-col, var(--accent)) 6%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--card-col, var(--accent)) 22%, var(--border));
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 .lens-wave-bars {
   display: flex;
   align-items: flex-end;
   gap: 2.5px;
-  height: 62px;
+  height: 68px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
-.lens-wave-bars .wf-bar { flex: 1; border-radius: 2px; }
+.lens-wave-bars .wf-bar { flex: 1 1 0; min-width: 0; border-radius: 2px; }
 .lens-wave-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 7px;
+  min-width: 0;
+  width: 100%;
+}
+.lens-wave-cap-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lens-wave-dur {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 10px;
+}
+.lens-wave-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 6px;
+  min-width: 0;
+  min-height: 20px;
+}
+.lens-wave-sub-author {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tile.lens-audio .lens-wave-subbar .t-actions {
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  flex-shrink: 0;
+}
+.tile.lens-audio:hover .lens-wave-subbar .t-actions,
+.tile.lens-audio:focus-within .lens-wave-subbar .t-actions {
+  opacity: 1;
 }
 
 .tile.lens-image {
@@ -5205,16 +5267,134 @@ body[data-floor-depth="3"] .grid-viewport {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 8px;
+  gap: clamp(2px, 4cqh, 8px);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   height: 100%;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.fe-pane-audio-box .wf-bar {
+  min-width: 0;
+  max-width: 4px;
 }
 .fe-pane-audio-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: clamp(8.5px, min(4.2cqw, 14cqh), 10.5px);
   opacity: 0.78;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.fe-pane-audio-lbl {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fe-pane-audio-dur {
+  flex-shrink: 0;
+  opacity: 0.72;
+  display: none;
+}
+.fe-pane-inner > *,
+.comp-pane-in > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* Container-aware tiling WM scaling: audio & link panes adapt smoothly down to micro cells (zero right-edge clipping) */
+@container (max-width: 215px) {
+  .fe-pane.kind-audio .fe-pane-inner,
+  .comp-pane.kind-audio .comp-pane-in {
+    padding: clamp(2px, 4cqh, 8px) 6px;
+  }
+  .fe-pane-audio-box .t-wave-strip {
+    gap: 5px;
+    padding: 4px 5px;
+  }
+  .fe-pane-audio-box .wf-bars {
+    gap: 1.5px;
+    height: clamp(14px, 28cqh, 24px);
+  }
+  .fe-pane-audio-box .wf-bar:nth-child(even) {
+    display: none;
+  }
+  .fe-pane-audio-box .wf-play-btn {
+    padding: 2px 5px;
+    font-size: 9.5px;
+  }
+  .fe-pane-audio-box .wf-slice-lbl {
+    font-size: 8.5px;
+  }
+}
+@container (max-width: 158px) {
+  .fe-pane-audio-box .wf-slice-lbl {
+    display: none;
+  }
+  .fe-pane-audio-box .fe-pane-audio-dur {
+    display: inline;
+  }
+  .fe-pane-audio-box .wf-bar:nth-child(even) {
+    display: block;
+  }
+  .fe-pane-audio-box .wf-bar:not(:nth-child(3n+1)) {
+    display: none;
+  }
+  .fe-pane-audio-box .wf-play-btn {
+    padding: 2px 5px;
+    font-size: 9px;
+  }
+  .comp-link-thumb {
+    display: none;
+  }
+}
+@container (max-width: 106px) {
+  .fe-pane-audio-box .wf-bars {
+    display: none;
+  }
+  .fe-pane-audio-box .fe-pane-audio-dur {
+    display: none;
+  }
+  .fe-pane-audio-box .t-wave-strip {
+    justify-content: center;
+    padding: 3px 4px;
+    gap: 0;
+  }
+  .fe-pane-audio-meta {
+    justify-content: center;
+    text-align: center;
+  }
+}
+@container (max-height: 76px) {
+  .fe-pane.kind-audio .fe-pane-inner,
+  .comp-pane.kind-audio .comp-pane-in {
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+  .fe-pane-audio-box {
+    gap: 2px;
+  }
+  .fe-pane-audio-box .t-wave-strip {
+    padding: 2px 4px;
+  }
+  .fe-pane-audio-box .wf-bars {
+    height: 15px;
+  }
+}
+@container (max-height: 54px) {
+  .fe-pane-audio-meta {
+    display: none;
+  }
 }
 
 .fe-seam-handle {
@@ -6171,8 +6351,8 @@ html, body {
   font-family: var(--grotesk);
 }
 
-/* Bare flat paper canvas */
-.grid-viewport {
+/* Bare flat paper canvas (respects explicit user Space Atmosphere when set!) */
+.grid-viewport:not(.has-custom-room-style) {
   background: var(--bg) !important;
   background-image: none !important;
 }
@@ -7650,19 +7830,23 @@ body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero
   border-color: color-mix(in srgb, var(--border) 55%, transparent);
   background: var(--surface);
   position: absolute;
+  display: flex;
+  flex-direction: column;
 }
 body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media {
-  height: 100% !important;
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto !important;
   width: 100%;
   border-bottom: none;
   background: var(--surface);
-  padding: 14px;
+  padding: 12px 12px 4px;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 body.mode-foto.table-contact-sheet .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media {
-  padding: 8px;
+  padding: 8px 8px 3px;
 }
 body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media img,
 body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media svg {
@@ -7672,15 +7856,13 @@ body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero
   transform: none !important;
 }
 body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-vinner {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  padding: 6px 12px;
-  background: color-mix(in srgb, var(--surface) 92%, transparent);
-  border-top: 1px solid var(--border);
-  opacity: 0;
-  pointer-events: none;
+  position: static;
+  flex: 0 0 auto !important;
+  padding: 2px 12px 9px;
+  background: transparent;
+  border-top: none;
+  opacity: 0.78;
+  pointer-events: auto;
   transition: opacity 0.16s ease;
 }
 body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken):hover .t-vinner {
@@ -7691,8 +7873,9 @@ body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero
   display: none !important;
 }
 body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-title {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 450;
+  line-height: 1.25;
   color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
@@ -9839,8 +10022,8 @@ body.mode-light .csp-row.is-in {
   border-radius: 0 !important;
 }
 
-/* ==================== v43: UNIFIED PAPIER POPOVER, BUILDER & STANDALONE FOTO TOGGLE ==================== */
-.top-foto-btn,
+/* ==================== v43/v78: UNIFIED FORMAT & PAPIER TOPBAR POPOVERS ==================== */
+.top-fmt-btn,
 .top-paper-btn {
   display: inline-flex;
   align-items: center;
@@ -9853,12 +10036,13 @@ body.mode-light .csp-row.is-in {
   background: transparent !important;
   padding: 2px 3px !important;
 }
-.top-foto-btn:hover,
+.top-fmt-btn:hover,
+.top-fmt-btn[aria-expanded="true"],
 .top-paper-btn:hover,
 .top-paper-btn[aria-expanded="true"] {
   color: var(--text) !important;
 }
-.top-foto-btn.is-active {
+.top-fmt-btn.is-active {
   color: var(--text) !important;
   font-weight: 600;
   border-bottom-color: var(--text) !important;
