@@ -813,9 +813,22 @@
     } catch {}
   }
 
-  function touchDoc(doc) {
+  let _autoSyncTimer = null;
+  function scheduleLinkedFeedSync(doc) {
+    if (!doc || !doc.publishedCardId) return;
+    if (_autoSyncTimer) clearTimeout(_autoSyncTimer);
+    _autoSyncTimer = setTimeout(() => {
+      _autoSyncTimer = null;
+      if (doc && doc.publishedCardId) publishSheetToFeed(doc, { silent: true, stayInSheet: true });
+    }, 550);
+  }
+
+  function touchDoc(doc, { skipFeedSync = false } = {}) {
     doc.updatedAt = Date.now();
     persistSheets();
+    if (!skipFeedSync && doc && doc.publishedCardId) {
+      scheduleLinkedFeedSync(doc);
+    }
   }
 
   function countWords(doc) {
@@ -3805,7 +3818,7 @@
     });
   }
 
-  function publishSheetToFeed(doc) {
+  function publishSheetToFeed(doc, { silent = false, stayInSheet = false } = {}) {
     if (!sheetState.bridge?.publishSheetCard) return;
     const cites = collectCitations(doc);
     const title =
@@ -3872,6 +3885,8 @@
       blocks: cardBlocks,
       provenance,
       sheetBodyHtml,
+      silent,
+      stayInSheet,
       replyTo: doc.replyTo
         ? {
             baseId: doc.replyTo.baseId,
@@ -3881,10 +3896,23 @@
           }
         : null,
     });
-    if (cardId) {
+    if (cardId && doc.publishedCardId !== cardId) {
       doc.publishedCardId = cardId;
-      touchDoc(doc);
+      touchDoc(doc, { skipFeedSync: true });
     }
+  }
+
+  function syncActiveLinkedDocToFeed() {
+    if (_autoSyncTimer) {
+      clearTimeout(_autoSyncTimer);
+      _autoSyncTimer = null;
+    }
+    const doc = activeDoc();
+    if (doc && doc.publishedCardId) {
+      publishSheetToFeed(doc, { silent: true, stayInSheet: true });
+      return true;
+    }
+    return false;
   }
 
   /* ==================== 10. PUBLIC API ==================== */
@@ -3902,6 +3930,7 @@
     citeCard(card) { citeCardIntoActiveSheet(card); },
     replyToCard(card) { startReplySheetForCard(card); },
     openFromCanvasCard(card) { openCanvasCardInSheet(card); },
+    syncActiveLinkedDocToFeed,
     exportDocs() { return sheetState.docs.map((d) => JSON.parse(JSON.stringify(d))); },
     importDocs(arr) {
       if (!Array.isArray(arr) || !arr.length) return;

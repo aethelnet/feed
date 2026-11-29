@@ -787,6 +787,97 @@ class TestFeedServer(unittest.TestCase):
             self.assertEqual(sp_stranger2["lockedCount"], 0)
             self.assertEqual(len(sp_stranger2["posts"]), 1)
 
+    def test_v68_media_distillers_and_music_adapters(self):
+        # 1. Bandcamp HTML distillation: authentic <a class="tag"> tags + data-tralbum mp3-128 stream!
+        tralbum = json.dumps({
+            "artist": "Alva Noto",
+            "current": {"title": "Xerrox Vol. 2"},
+            "trackinfo": [
+                {"title": "Xerrox Phaser Acat 1", "duration": 214.4, "file": {"mp3-128": "https://t4.bcbits.com/stream/abc/mp3-128/1"}}
+            ],
+        }).replace('"', "&quot;")
+        bc_html = f"""
+        <html><head>
+          <meta property="og:title" content="Xerrox Vol. 2, by Alva Noto" />
+          <meta property="og:image" content="https://f4.bcbits.com/img/a12345_10.jpg" />
+        </head><body>
+          <div data-tralbum="{tralbum}"></div>
+          <a class="tag" href="/tag/glitch">glitch</a>
+          <a class="tag" href="/tag/minimal-electronic">minimal electronic</a>
+          <a class="tag" href="/tag/raster-noton">raster-noton</a>
+        </body></html>
+        """
+        bc_res = distill_html_to_card(bc_html, "https://noton.bandcamp.com/album/xerrox-vol-2")
+        bc_card = bc_res["card"]
+        self.assertEqual(bc_card["format"], "audio")
+        self.assertEqual(bc_card["author"], "Alva Noto")
+        self.assertEqual(bc_card["title"], "Xerrox Vol. 2")
+        self.assertIn("glitch", bc_card["tags"])
+        self.assertIn("raster-noton", bc_card["tags"])
+        bc_audio = next((b for b in bc_card["blocks"] if b["type"] == "audio"), None)
+        self.assertIsNotNone(bc_audio)
+        self.assertEqual(bc_audio["adapterId"], "bandcamp")
+        self.assertIn("/api/proxy/audio?url=", bc_audio["audioUrl"])
+
+        # 2. Nina Protocol HTML (__NEXT_DATA__) distillation: audio stream + cover + tags!
+        nina_next = json.dumps({
+            "props": {
+                "pageProps": {
+                    "release": {
+                        "metadata": {
+                            "name": "Dub Study 04",
+                            "image": "https://arweave.net/cover-nina.jpg",
+                            "animation_url": "https://arweave.net/audio-nina.mp3",
+                            "properties": {
+                                "artist": "Klangwerk",
+                                "title": "Dub Study 04",
+                                "tags": ["dub-techno", "tape-loops"],
+                            },
+                        }
+                    }
+                }
+            }
+        })
+        nina_html = f'<html><head><title>Nina</title></head><body><script id="__NEXT_DATA__" type="application/json">{nina_next}</script></body></html>'
+        nina_card = distill_html_to_card(nina_html, "https://www.ninaprotocol.com/releases/dub-study-04")["card"]
+        self.assertEqual(nina_card["format"], "audio")
+        self.assertEqual(nina_card["author"], "Klangwerk")
+        self.assertIn("dub-techno", nina_card["tags"])
+        self.assertIn("nina-protocol", nina_card["tags"])
+        self.assertTrue(any(b["type"] == "audio" and "/api/proxy/audio?url=" in (b.get("audioUrl") or "") for b in nina_card["blocks"]))
+
+        # 3. YouTube watch URL + YouTube Atom <yt:videoId> -> privacy-enhanced youtube-nocookie video block!
+        yt_html = '<html><head><meta property="og:title" content="Frank Bretschneider Live Set" /><meta name="keywords" content="modular, glitch, berlin" /></head><body></body></html>'
+        yt_card = distill_html_to_card(yt_html, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")["card"]
+        self.assertEqual(yt_card["format"], "video")
+        yt_vid_blk = next((b for b in yt_card["blocks"] if b["type"] == "video"), None)
+        self.assertIsNotNone(yt_vid_blk)
+        self.assertEqual(yt_vid_blk["provider"], "youtube")
+        self.assertEqual(yt_vid_blk["videoId"], "dQw4w9WgXcQ")
+        self.assertIn("youtube-nocookie.com/embed/dQw4w9WgXcQ", yt_vid_blk["embedUrl"])
+
+        # 4. Discogs release HTML -> vinyl/style/year tags + canLookupAudio flag!
+        dg_ld = json.dumps({
+            "@type": "MusicRelease",
+            "name": "Kippschwingung",
+            "byArtist": {"name": "Frank Bretschneider"},
+            "recordLabel": {"name": "Raster-Noton"},
+            "datePublished": "2012",
+            "genre": ["Electronic", "Minimal"],
+        })
+        dg_html = f'<html><head><script type="application/ld+json">{dg_ld}</script></head><body><a href="/style/Glitch">Glitch</a></body></html>'
+        dg_card = distill_html_to_card(dg_html, "https://www.discogs.com/release/3649123")["card"]
+        self.assertTrue(dg_card["canLookupAudio"])
+        self.assertIn("vinyl", dg_card["tags"])
+        self.assertIn("glitch", dg_card["tags"])
+        self.assertEqual(dg_card["signals"]["text"]["era"], 2012)
+
+        # 5. Adapter registry includes bandcamp, nina, youtube; youtube key guard reports clean error without key
+        res = query_source_adapters(["youtube"], "dub techno", keys={})
+        self.assertEqual(res["reports"][0]["adapter"], "youtube")
+        self.assertFalse(res["reports"][0]["ok"])
+        self.assertIn("API-Key", res["reports"][0]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

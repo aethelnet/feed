@@ -1484,23 +1484,102 @@
       .join("");
   }
 
-  // ==================== PLAYABLE WEB-AUDIO + DIRECT STREAM ENGINE ====================
+  // ==================== PLAYABLE WEB-AUDIO + DIRECT STREAM ENGINE (v68: ANTI-ZOMBIE, SCRUB, PAUSE, LOOP, PROGRESS, MEDIA SESSION) ====================
   let activeAudio = null;
+  let audioLoopEnabled = false;
+  let playGeneration = 0; // Monotonic token — guarantees stale async fetches/retries can NEVER spawn zombie audio!
+  const liveAudioElements = new Set();
+  const liveAudioContexts = new Set();
+
+  function silenceAllTrackedAudio(includeDomMedia = false) {
+    for (const el of Array.from(liveAudioElements)) {
+      liveAudioElements.delete(el);
+      try {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      } catch {}
+    }
+    for (const ctx of Array.from(liveAudioContexts)) {
+      liveAudioContexts.delete(ctx);
+      try {
+        if (ctx.state !== "closed") ctx.close().catch(() => {});
+      } catch {}
+    }
+    if (includeDomMedia && typeof document !== "undefined") {
+      try {
+        document.querySelectorAll("audio, video").forEach((m) => {
+          try { m.pause(); } catch {}
+        });
+      } catch {}
+    }
+  }
+
+  function emitAudioProgress() {
+    if (!activeAudio) return;
+    const st = getAudioState();
+    window.dispatchEvent(new CustomEvent("feed-audio-progress", { detail: st }));
+  }
+
+  function updateMediaSession({ title = "", artist = "", artwork = "", onPrev = null, onNext = null, onSeekBy = null, onSeekTo = null } = {}) {
+    try {
+      if (!("mediaSession" in navigator)) return;
+      if (typeof MediaMetadata !== "undefined") {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: String(title || "Feed Audio"),
+          artist: String(artist || "Feed"),
+          artwork: artwork ? [{ src: String(artwork), sizes: "512x512", type: "image/jpeg" }] : [],
+        });
+      }
+      navigator.mediaSession.playbackState = activeAudio ? (activeAudio.isPaused() ? "paused" : "playing") : "none";
+      const safeSet = (act, fn) => {
+        try { navigator.mediaSession.setActionHandler(act, fn); } catch {}
+      };
+      safeSet("play", () => { if (activeAudio && activeAudio.isPaused()) togglePauseAudio(); });
+      safeSet("pause", () => { if (activeAudio && !activeAudio.isPaused()) togglePauseAudio(); });
+      safeSet("stop", () => { stopAudio(true, false, false); });
+      safeSet("previoustrack", typeof onPrev === "function" ? onPrev : null);
+      safeSet("nexttrack", typeof onNext === "function" ? onNext : null);
+      safeSet("seekbackward", (d) => {
+        const step = Number(d?.seekOffset || 10);
+        if (typeof onSeekBy === "function") onSeekBy(-step);
+        else seekAudioBy(-step);
+      });
+      safeSet("seekforward", (d) => {
+        const step = Number(d?.seekOffset || 10);
+        if (typeof onSeekBy === "function") onSeekBy(step);
+        else seekAudioBy(step);
+      });
+      safeSet("seekto", (d) => {
+        if (typeof d?.seekTime === "number") {
+          if (typeof onSeekTo === "function") onSeekTo(d.seekTime);
+          else seekAudio(d.seekTime);
+        }
+      });
+    } catch {}
+  }
 
   function stopAudio(notify = true, endedNaturally = false, switching = false) {
-    if (!activeAudio) return;
-    const prevKey = activeAudio.key;
-    const prevCb = activeAudio.onStateChange;
-    const prevStop = activeAudio.stop;
+    // Always bump generation FIRST so any in-flight async fetch/retry immediately self-aborts!
+    if (!switching) playGeneration += 1;
+    const hadActive = !!activeAudio;
+    const prevKey = activeAudio ? activeAudio.key : null;
+    const prevCb = activeAudio ? activeAudio.onStateChange : null;
+    const prevStop = activeAudio ? activeAudio.stop : null;
+    const lastState = hadActive ? getAudioState() : null;
     activeAudio = null;
-    try { prevStop(); } catch {}
+    try { if (prevStop) prevStop(); } catch {}
+    silenceAllTrackedAudio(!switching);
+    try {
+      if ("mediaSession" in navigator && !switching) navigator.mediaSession.playbackState = "none";
+    } catch {}
     if (typeof prevCb === "function") {
       try { prevCb({ playing: false, key: prevKey, endedNaturally: !!endedNaturally, switching: !!switching }); } catch {}
     }
-    if (notify) {
+    if (hadActive && notify) {
       window.dispatchEvent(
         new CustomEvent("feed-audio-state", {
-          detail: { key: null, prevKey, endedNaturally: !!endedNaturally, switching: !!switching },
+          detail: { key: null, prevKey, endedNaturally: !!endedNaturally, switching: !!switching, lastState },
         })
       );
     }
@@ -1511,90 +1590,223 @@
       stopAudio(true, false, false);
       return false;
     }
+    const myGen = ++playGeneration;
     stopAudio(true, false, true);
 
     const blk = block || {};
     const startSec = Math.max(0, Number(blk.startSec || 0));
     const dur = Math.max(1, Number(blk.durationSec || 60));
     const endSec = Math.min(dur, Math.max(startSec + 1, Number(blk.endSec || dur)));
+    const resumeSecRaw = Number(blk.resumeSec);
+    const initialSec =
+      Number.isFinite(resumeSecRaw) && resumeSecRaw > startSec + 1 && resumeSecRaw < endSec - 1.5
+        ? resumeSecRaw
+        : startSec;
 
-    // 1. Direct Audio Stream URL (e.g. Internet Archive public audio track!) or local IndexedDB Blob!
+    // 1. Direct Audio Stream URL (Bandcamp, Nina, Deezer, Internet Archive, Podcast, local IndexedDB Blob!)
     let streamUrl = blk.audioUrl || null;
-    if (!streamUrl && blk.blobCid) streamUrl = await getBlobUrl(blk.blobCid);
+    if (!streamUrl && blk.blobCid) {
+      streamUrl = await getBlobUrl(blk.blobCid);
+      if (myGen !== playGeneration) return false;
+    }
+    if (!streamUrl && blk.adapterId === "bandcamp" && blk.sourceUrl) {
+      try {
+        const r = await fetch(`/api/adapters/audio-refresh?adapter=bandcamp&url=${encodeURIComponent(blk.sourceUrl)}`);
+        if (myGen !== playGeneration) return false;
+        const j = await r.json();
+        if (myGen !== playGeneration) return false;
+        if (r.ok && j && j.ok && j.audioUrl) {
+          streamUrl = j.audioUrl;
+          blk.audioUrl = streamUrl;
+          if (j.durationSec) blk.durationSec = j.durationSec;
+        }
+      } catch {}
+      if (myGen !== playGeneration) return false;
+    }
     if (!streamUrl && blk.archiveIdentifier) {
       try {
         const meta = await fetchArchiveDetails(blk.archiveIdentifier);
+        if (myGen !== playGeneration) return false;
         if (meta && meta.audioTracks && meta.audioTracks.length) {
           streamUrl = meta.audioTracks[0].audioUrl;
           blk.audioUrl = streamUrl;
           blk.durationSec = meta.audioTracks[0].durationSec;
         }
       } catch {}
+      if (myGen !== playGeneration) return false;
     }
+
+    if (myGen !== playGeneration) return false;
 
     if (streamUrl) {
       const el = new Audio(streamUrl);
+      liveAudioElements.add(el);
       if (streamUrl.startsWith("/") || streamUrl.startsWith("blob:")) el.crossOrigin = "anonymous";
-      el.currentTime = startSec;
+      el.preload = "metadata";
+      let dynEnd = endSec;
+      let dynDur = dur;
+      let paused = false;
+      let stopped = false;
       let retriedRefresh = false;
+
+      const isStale = () => stopped || myGen !== playGeneration;
+
+      const onLoadedMeta = () => {
+        if (isStale()) return;
+        if (Number.isFinite(el.duration) && el.duration > 1) {
+          dynDur = el.duration;
+          if (!blk.endSec || Math.abs(blk.endSec - dur) < 1) dynEnd = el.duration;
+        }
+        if (initialSec > 0 && initialSec < dynEnd - 0.5) {
+          try { el.currentTime = initialSec; } catch {}
+        }
+        emitAudioProgress();
+      };
+
       const trySelfHealAudio = async () => {
-        if (retriedRefresh) { stopAudio(true, false); return; }
+        if (isStale()) return;
+        if (retriedRefresh) { if (!isStale()) stopAudio(true, false); return; }
         retriedRefresh = true;
-        // 1. Self-heal expired signed adapter preview URLs (e.g. Deezer 30s previews after reload/hours)
         if (blk.adapterId === "deezer" && blk.trackId) {
           try {
             const r = await fetch(`/api/adapters/audio-refresh?adapter=deezer&id=${encodeURIComponent(blk.trackId)}`);
+            if (isStale()) return;
             const j = await r.json();
+            if (isStale()) return;
             if (r.ok && j && j.ok && j.audioUrl) {
               blk.audioUrl = j.audioUrl;
               el.src = j.audioUrl;
-              el.currentTime = startSec;
-              el.play().catch(() => stopAudio(true, false));
+              el.currentTime = initialSec;
+              el.play().catch(() => { if (!isStale()) stopAudio(true, false); });
               return;
             }
           } catch {}
+          if (isStale()) return;
         }
-        // 2. Fallback through local companion audio proxy if direct CORS/hotlink blocked
+        if (blk.adapterId === "bandcamp" && blk.sourceUrl) {
+          try {
+            const r = await fetch(`/api/adapters/audio-refresh?adapter=bandcamp&url=${encodeURIComponent(blk.sourceUrl)}`);
+            if (isStale()) return;
+            const j = await r.json();
+            if (isStale()) return;
+            if (r.ok && j && j.ok && j.audioUrl) {
+              blk.audioUrl = j.audioUrl;
+              el.src = j.audioUrl;
+              el.currentTime = initialSec;
+              el.play().catch(() => { if (!isStale()) stopAudio(true, false); });
+              return;
+            }
+          } catch {}
+          if (isStale()) return;
+        }
         if (/^https?:\/\//i.test(streamUrl) && !streamUrl.includes("/api/proxy/audio")) {
+          if (isStale()) return;
           el.src = `/api/proxy/audio?url=${encodeURIComponent(streamUrl)}`;
-          el.currentTime = startSec;
-          el.play().catch(() => stopAudio(true, false));
+          el.currentTime = initialSec;
+          el.play().catch(() => { if (!isStale()) stopAudio(true, false); });
           return;
         }
-        stopAudio(true, false);
+        if (!isStale()) stopAudio(true, false);
       };
+
       const onTime = () => {
-        if (el.currentTime >= endSec) stopAudio(true, true);
+        if (isStale()) return;
+        if (el.currentTime >= dynEnd) {
+          if (audioLoopEnabled) {
+            el.currentTime = startSec;
+            el.play().catch(() => {});
+          } else {
+            stopAudio(true, true);
+            return;
+          }
+        }
+        emitAudioProgress();
       };
-      const onEnded = () => stopAudio(true, true);
+      const onEnded = () => {
+        if (isStale()) return;
+        if (audioLoopEnabled) {
+          el.currentTime = startSec;
+          el.play().catch(() => {});
+          emitAudioProgress();
+        } else {
+          stopAudio(true, true);
+        }
+      };
+      const onErr = () => {
+        if (!isStale()) trySelfHealAudio();
+      };
+
+      el.addEventListener("loadedmetadata", onLoadedMeta);
       el.addEventListener("timeupdate", onTime);
       el.addEventListener("ended", onEnded);
-      el.addEventListener("error", () => { trySelfHealAudio(); });
-      el.play().catch(() => { trySelfHealAudio(); });
+      el.addEventListener("error", onErr);
+      if (initialSec > 0) {
+        try { el.currentTime = initialSec; } catch {}
+      }
+      el.play().catch(() => { if (!isStale()) trySelfHealAudio(); });
+
+      const progTimer = setInterval(() => {
+        if (isStale()) { clearInterval(progTimer); return; }
+        if (activeAudio && activeAudio.key === key && !paused) emitAudioProgress();
+      }, 260);
+
       activeAudio = {
         key,
+        isSynth: false,
         onStateChange,
-        getProgress() {
-          const span = Math.max(1, endSec - startSec);
-          return clamp01((el.currentTime - startSec) / span);
+        isPaused: () => paused,
+        getTime: () => Math.max(startSec, Math.min(dynEnd, Number(el.currentTime || startSec))),
+        getBounds: () => ({ startSec, endSec: dynEnd, duration: dynDur }),
+        getProgress: () => clamp01((Number(el.currentTime || startSec) - startSec) / Math.max(1, dynEnd - startSec)),
+        seek(sec) {
+          if (isStale()) return;
+          const target = Math.max(startSec, Math.min(dynEnd - 0.1, Number(sec || 0)));
+          try { el.currentTime = target; } catch {}
+          emitAudioProgress();
+        },
+        togglePause() {
+          if (isStale()) return false;
+          if (paused) {
+            paused = false;
+            el.play().catch(() => {});
+          } else {
+            paused = true;
+            el.pause();
+          }
+          try {
+            if ("mediaSession" in navigator) navigator.mediaSession.playbackState = paused ? "paused" : "playing";
+          } catch {}
+          emitAudioProgress();
+          return !paused;
         },
         stop() {
+          stopped = true;
+          clearInterval(progTimer);
+          el.removeEventListener("loadedmetadata", onLoadedMeta);
           el.removeEventListener("timeupdate", onTime);
           el.removeEventListener("ended", onEnded);
-          el.pause();
+          el.removeEventListener("error", onErr);
+          liveAudioElements.delete(el);
+          try {
+            el.pause();
+            el.removeAttribute("src");
+            el.load();
+          } catch {}
         },
       };
       if (typeof onStateChange === "function") {
         try { onStateChange({ playing: true, key }); } catch {}
       }
       window.dispatchEvent(new CustomEvent("feed-audio-state", { detail: { key, endedNaturally: false } }));
+      emitAudioProgress();
       return true;
     }
 
-    // 2. Built-in calm Web-Audio synthesizer preview for demo audio cards / clips without remote MP3
+    // 2. Built-in calm Web-Audio synthesizer preview for demo audio cards / clips without remote MP3 (with real pause, scrub & loop!)
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return false;
     const ctx = new AudioCtx();
+    liveAudioContexts.add(ctx);
     if (ctx.state === "suspended") ctx.resume().catch(() => {});
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.001, ctx.currentTime);
@@ -1628,31 +1840,139 @@
       return o;
     });
 
+    const spanSec = Math.max(1, endSec - startSec);
     const playMs = Number(blk.previewMs) > 100
       ? Number(blk.previewMs)
-      : Math.min(4200, Math.max(1800, (endSec - startSec) * 140));
-    const timer = setTimeout(() => stopAudio(true, true), playMs);
+      : Math.min(8000, Math.max(2400, spanSec * 180));
+    const speedRatio = spanSec / (playMs / 1000);
+    let synthElapsedSec = Math.max(0, initialSec - startSec);
+    let lastTickMs = Date.now();
+    let paused = false;
+    let stopped = false;
+
+    const tick = setInterval(() => {
+      if (stopped || myGen !== playGeneration || !activeAudio || activeAudio.key !== key) {
+        clearInterval(tick);
+        return;
+      }
+      const now = Date.now();
+      if (!paused) {
+        synthElapsedSec += ((now - lastTickMs) / 1000) * speedRatio;
+        if (synthElapsedSec >= spanSec) {
+          if (audioLoopEnabled) {
+            synthElapsedSec = 0;
+          } else {
+            stopAudio(true, true);
+            return;
+          }
+        }
+        emitAudioProgress();
+      }
+      lastTickMs = now;
+    }, 140);
 
     activeAudio = {
       key,
+      isSynth: true,
       onStateChange,
+      isPaused: () => paused,
+      getTime: () => Math.min(endSec, startSec + synthElapsedSec),
+      getBounds: () => ({ startSec, endSec, duration: dur }),
+      getProgress: () => clamp01(synthElapsedSec / spanSec),
+      seek(sec) {
+        if (stopped || myGen !== playGeneration) return;
+        const clamped = Math.max(startSec, Math.min(endSec - 0.1, Number(sec || 0)));
+        synthElapsedSec = clamped - startSec;
+        lastTickMs = Date.now();
+        emitAudioProgress();
+      },
+      togglePause() {
+        if (stopped || myGen !== playGeneration) return false;
+        paused = !paused;
+        lastTickMs = Date.now();
+        try {
+          if (paused) ctx.suspend().catch(() => {});
+          else ctx.resume().catch(() => {});
+          if ("mediaSession" in navigator) navigator.mediaSession.playbackState = paused ? "paused" : "playing";
+        } catch {}
+        emitAudioProgress();
+        return !paused;
+      },
       stop() {
-        clearTimeout(timer);
+        stopped = true;
+        clearInterval(tick);
+        liveAudioContexts.delete(ctx);
         try {
           master.gain.cancelScheduledValues(ctx.currentTime);
-          master.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.05);
+          master.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.03);
+          oscs.forEach((o) => { try { o.stop(ctx.currentTime + 0.05); } catch {} });
           setTimeout(() => {
             oscs.forEach((o) => { try { o.stop(); } catch {} });
-            ctx.close().catch(() => {});
-          }, 120);
-        } catch {}
+            try { if (ctx.state !== "closed") ctx.close().catch(() => {}); } catch {}
+          }, 80);
+        } catch {
+          try { if (ctx.state !== "closed") ctx.close().catch(() => {}); } catch {}
+        }
       },
     };
     if (typeof onStateChange === "function") {
       try { onStateChange({ playing: true, key }); } catch {}
     }
     window.dispatchEvent(new CustomEvent("feed-audio-state", { detail: { key, endedNaturally: false } }));
+    emitAudioProgress();
     return true;
+  }
+
+  function togglePauseAudio() {
+    if (!activeAudio || typeof activeAudio.togglePause !== "function") return false;
+    return activeAudio.togglePause();
+  }
+
+  function seekAudio(sec) {
+    if (!activeAudio || typeof activeAudio.seek !== "function") return false;
+    activeAudio.seek(sec);
+    return true;
+  }
+
+  function seekAudioRatio(ratio) {
+    if (!activeAudio || typeof activeAudio.getBounds !== "function") return false;
+    const b = activeAudio.getBounds();
+    const target = b.startSec + clamp01(ratio) * Math.max(1, b.endSec - b.startSec);
+    return seekAudio(target);
+  }
+
+  function seekAudioBy(deltaSec) {
+    if (!activeAudio || typeof activeAudio.getTime !== "function") return false;
+    return seekAudio(activeAudio.getTime() + Number(deltaSec || 0));
+  }
+
+  function setAudioLoop(flag) {
+    audioLoopEnabled = !!flag;
+    emitAudioProgress();
+    return audioLoopEnabled;
+  }
+
+  function getAudioLoop() {
+    return audioLoopEnabled;
+  }
+
+  function getAudioState() {
+    if (!activeAudio) {
+      return { playing: false, paused: false, key: null, currentTime: 0, duration: 0, startSec: 0, endSec: 0, progress: 0, loop: audioLoopEnabled, isSynth: false };
+    }
+    const b = activeAudio.getBounds ? activeAudio.getBounds() : { startSec: 0, endSec: 60, duration: 60 };
+    return {
+      playing: true,
+      paused: activeAudio.isPaused ? activeAudio.isPaused() : false,
+      key: activeAudio.key,
+      currentTime: activeAudio.getTime ? activeAudio.getTime() : b.startSec,
+      duration: b.duration,
+      startSec: b.startSec,
+      endSec: b.endSec,
+      progress: activeAudio.getProgress ? activeAudio.getProgress() : 0,
+      loop: audioLoopEnabled,
+      isSynth: !!activeAudio.isSynth,
+    };
   }
 
   // Unified slice playback helper used by Sheet clips, Reader sheets & BSP audio panes!
@@ -1662,6 +1982,7 @@
       key,
       {
         audioUrl: opts.audioUrl || null,
+        sourceUrl: opts.sourceUrl || null,
         blobCid: opts.blobCid || null,
         archiveIdentifier: opts.archiveIdentifier || null,
         adapterId: opts.adapterId || null,
@@ -1669,6 +1990,7 @@
         startSec: Number(opts.startSec || 0),
         endSec: Number(opts.endSec || opts.durationSec || 30),
         durationSec: Number(opts.durationSec || opts.endSec || 30),
+        resumeSec: opts.resumeSec,
         synthPreset: opts.synthPreset || "tape",
         previewMs: opts.previewMs,
       },
@@ -1763,6 +2085,14 @@
     togglePlayAudio,
     playAudioSlice,
     stopAudio,
+    togglePauseAudio,
+    seekAudio,
+    seekAudioRatio,
+    seekAudioBy,
+    setAudioLoop,
+    getAudioLoop,
+    getAudioState,
+    updateMediaSession,
     isAudioPlaying,
     getActiveAudioKey,
     renderBuiltInScene,

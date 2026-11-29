@@ -525,7 +525,7 @@
     if (card.isArchiveHarvest) set.add("archive");
     if (card.isCollage || card.isForgeDoc) set.add("collage");
     if (card.replyTo || card.isCuratorReaction) set.add("reply");
-    if (card.format === "video" || tags.some((t) => ["video", "reel", "reels", "choreo", "clip"].includes(t))) set.add("video");
+    if (card.format === "video" || blocks.some((b) => b.type === "video") || tags.some((t) => ["video", "reel", "reels", "choreo", "clip"].includes(t))) set.add("video");
     if (!set.size || blocks.some((b) => b.type === "text")) set.add("text");
     return Array.from(set);
   }
@@ -1079,7 +1079,7 @@
         if (raw && typeof raw === "object") {
           return {
             activeAdapters: Array.isArray(raw.activeAdapters) && raw.activeAdapters.length ? raw.activeAdapters : ["deezer", "archive_audio"],
-            keys: raw.keys && typeof raw.keys === "object" ? raw.keys : { discogs: "", freesound: "" },
+            keys: raw.keys && typeof raw.keys === "object" ? { discogs: "", freesound: "", youtube: "", ...raw.keys } : { discogs: "", freesound: "", youtube: "" },
             dismissedBySpace: raw.dismissedBySpace && typeof raw.dismissedBySpace === "object" ? raw.dismissedBySpace : {},
             negSignalsBySpace: raw.negSignalsBySpace && typeof raw.negSignalsBySpace === "object" ? raw.negSignalsBySpace : {},
           };
@@ -1087,11 +1087,22 @@
       } catch {}
       return {
         activeAdapters: ["deezer", "archive_audio"],
-        keys: { discogs: "", freesound: "" },
+        keys: { discogs: "", freesound: "", youtube: "" },
         dismissedBySpace: {},
         negSignalsBySpace: {},
       };
     })(),
+    mediaProgressById: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_media_progress_v1") || "{}");
+        return raw && typeof raw === "object" ? raw : {};
+      } catch {
+        return {};
+      }
+    })(),
+    audioHistory: [],
+    readerHistory: [],
+    focusHistory: [],
     rssSubs: loadRssSubsLocal(),
     userSpaceData: {}, // v67: pubId -> { profile, viewerPubId, viewerWot, cards, lockedCount, fetchedAt }
     faceDownStacks: (() => {
@@ -1981,8 +1992,11 @@
   const CORE_ADAPTER_DEFS = [
     { id: "deezer", label: "Deezer 30s", kind: "Audio", needsKey: false },
     { id: "archive_audio", label: "Archive Audio", kind: "Audio", needsKey: false },
+    { id: "bandcamp", label: "Bandcamp", kind: "Audio", needsKey: false },
+    { id: "nina", label: "Nina Protocol", kind: "Audio", needsKey: false },
     { id: "musicbrainz", label: "MusicBrainz", kind: "Katalog", needsKey: false },
     { id: "discogs", label: "Discogs", kind: "Vinyl", needsKey: true, keyName: "discogs" },
+    { id: "youtube", label: "YouTube", kind: "Video", needsKey: true, keyName: "youtube" },
     { id: "freesound", label: "Freesound", kind: "Samples", needsKey: true, keyName: "freesound" },
     { id: "openlibrary", label: "OpenLibrary", kind: "Bücher", needsKey: false },
     { id: "arxiv", label: "arXiv", kind: "Paper", needsKey: false },
@@ -9106,6 +9120,14 @@
           .map((tg) => `<span class="t-vtag">#${esc(tg)}</span>`)
           .join("");
         const cardExtUrl = getCardPrimaryExternalUrl(t);
+        const mediaProg = state.mediaProgressById && state.mediaProgressById[t.baseId] ? state.mediaProgressById[t.baseId] : null;
+        const hasVideoBlk = Array.isArray(t.blocks) && t.blocks.some((b) => b && b.type === "video");
+        const mediaHeardBadge =
+          mediaProg && Number(mediaProg.ratio || 0) >= 0.85
+            ? `<span class="t-vpill is-heard">${T("Gehört ✓", "Played ✓")}</span>`
+            : mediaProg && Number(mediaProg.sec || 0) >= 2
+              ? `<span class="t-vpill is-heard">${esc(ENG.fmtTime(mediaProg.sec))}</span>`
+              : "";
         const vHeadHtml = `
           <div class="t-vhead">
             <span class="t-vsrc">
@@ -9118,7 +9140,8 @@
               ${hMeta.timePart ? `<span class="t-vtime">· ${esc(hMeta.timePart)}</span>` : ""}
             </span>
             <span class="t-vstate">
-              ${pinned ? `<span class="t-vpill is-pin">${T("Gepinnt", "Pinned")}</span>` : seen ? `<span class="t-vpill">${T("Gesehen", "Seen")}</span>` : t.visibility === "e2ee" ? `<span class="t-vpill is-e2ee">E2EE</span>` : ""}
+              ${hasVideoBlk ? `<span class="t-vpill is-vid">▶ Video</span>` : ""}
+              ${mediaHeardBadge || (pinned ? `<span class="t-vpill is-pin">${T("Gepinnt", "Pinned")}</span>` : seen ? `<span class="t-vpill">${T("Gesehen", "Seen")}</span>` : t.visibility === "e2ee" ? `<span class="t-vpill is-e2ee">E2EE</span>` : "")}
             </span>
           </div>`;
         const cleanMidHtml = compLayout || isHeroImage ? "" : renderTileMidHtml(t, hMeta.label);
@@ -9257,6 +9280,7 @@
               </div>
             </div>
           </div>
+          ${mediaProg && Number(mediaProg.ratio || 0) > 0.02 ? `<div class="t-media-progress" title="${esc(T(`Fortschritt: ${ENG.fmtTime(mediaProg.sec)} / ${ENG.fmtTime(mediaProg.dur)}`, `Progress: ${ENG.fmtTime(mediaProg.sec)} / ${ENG.fmtTime(mediaProg.dur)}`))}" aria-hidden="true"><div class="t-media-progress-fill" style="width:${Math.min(100, Math.round(mediaProg.ratio * 100))}%"></div></div>` : ""}
         </article>`;
       })
       .join("");
@@ -13990,7 +14014,7 @@
     return changed;
   }
 
-  function openCardReader(tile) {
+  function openCardReader(tile, { isBack = false } = {}) {
     hideSelectionPopover();
     const keepForgeOpen = !!(state.inlineForgeOpen && state.floorZ === 0);
     if (!keepForgeOpen) {
@@ -14002,6 +14026,11 @@
     if (state.modal) {
       state.modal = null;
       $("#card-modal-backdrop").classList.add("hidden");
+    }
+    const prevOpenId = state.unfoldedCard?.baseId || null;
+    const nextBaseId = tile?.baseId || tile?.id || null;
+    if (!isBack && prevOpenId && nextBaseId && prevOpenId !== nextBaseId) {
+      state.readerHistory = [...(state.readerHistory || []), prevOpenId].slice(-24);
     }
     recordVisit(tile);
     const base = DATA.cards.find((c) => c.id === tile.baseId) || tile;
@@ -14200,6 +14229,25 @@
                 <input type="range" min="1" max="${dur}" step="1" value="${eSec}" data-slice-end="${bi}" />
               </div>
             </div>`;
+        } else if (b.type === "video") {
+          if (b.provider === "youtube" && b.videoId) {
+            const poster = b.posterUrl || c.coverImage || `https://i.ytimg.com/vi/${encodeURIComponent(b.videoId)}/hqdefault.jpg`;
+            blkInner = `
+              <div class="cm-video-box" data-yt-box="${esc(b.videoId)}">
+                <div class="cm-video-yt-stage">
+                  ${poster ? `<img src="${esc(poster)}" alt="${esc(b.label || c.title)}" loading="lazy" />` : ""}
+                  <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(b.videoId)}" data-yt-embed-url="${esc(b.embedUrl || `https://www.youtube-nocookie.com/embed/${b.videoId}?rel=0`)}" title="${T("YouTube erst auf Klick laden (youtube-nocookie, null Tracking vorher)", "Load YouTube only on click (youtube-nocookie, zero tracking before)")}">▶ ${T("Video laden (youtube-nocookie)", "Load video (youtube-nocookie)")}</button>
+                </div>
+                ${b.label ? `<div class="cm-img-cap mono sm">${esc(b.label)}</div>` : ""}
+              </div>`;
+          } else if (b.videoUrl) {
+            const posterAttr = b.posterUrl ? ` poster="${esc(b.posterUrl)}"` : "";
+            blkInner = `
+              <div class="cm-video-box">
+                <video class="cm-native-video" controls playsinline preload="metadata" data-video-card-id="${esc(c.id)}"${posterAttr} src="${esc(b.videoUrl)}"></video>
+                ${b.label ? `<div class="cm-img-cap mono sm">${esc(b.label)}</div>` : ""}
+              </div>`;
+          }
         } else if (b.type === "image") {
           const url = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
           const visual = url
@@ -14414,16 +14462,21 @@
       const readerExtUrl = getCardPrimaryExternalUrl(c);
       const isSavedNow = isCardSaved(c);
       const isPinnedNow = isTilePinned(c, sp);
+      const hasAudioNow = getPlayableAudioBlocksForCard(c).length > 0;
+      const canMatchAudio = !hasAudioNow && (c.canLookupAudio || c.adapterId === "discogs" || c.adapterId === "musicbrainz");
+      const canGoBackReader = Array.isArray(state.readerHistory) && state.readerHistory.length > 0;
 
       return `
       <div class="cm-head">
         <div class="cm-who">
+          ${canGoBackReader ? `<button type="button" class="btn ghost sm" id="btn-cm-back" title="${T("Zur vorherigen Karte zurück (Backspace)", "Back to previous card (Backspace)")}">← ${T("Zurück", "Back")}</button>` : ""}
           <div>
             <div class="t-author">${esc(cleanCardSourceName(c.author || c.cluster || ""))}</div>
             <div class="t-meta">${esc(c.cluster)} · ${esc(shortCid)} · ${esc(ENG.visibilityShort(effVis, c.channel))}</div>
           </div>
         </div>
         <div class="cm-head-acts">
+          ${canMatchAudio ? `<button type="button" class="btn sm" id="btn-cm-match-audio" data-match-audio-card="${esc(c.id)}" title="${T("Passende Hörprobe (Deezer / Archive Audio) für dieses Release direkt auf die Karte holen", "Find playable audio preview (Deezer / Archive Audio) for this release")}">♪ ${T("Hörprobe", "Find Audio")}</button>` : ""}
           ${readerExtUrl ? `<a class="btn ghost sm cm-ext-origin-btn" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Originalartikel direkt im offenen Web öffnen", "Open original article on the open web")}">Original ↗</a>` : ""}
           ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="${T("Direkt als Zelle in deine Fokus-Karte einbauen", "Absorb directly into your focus card")}">${T("↑ Auf Karte", "↑ Absorb")}</button>` : ""}
           <button type="button" class="btn ghost sm ${isSavedNow ? "is-on" : ""}" id="btn-cm-save-gal" title="${T("Dauerhaft merken", "Save permanently")}">${isSavedNow ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
@@ -14528,6 +14581,8 @@
               <span>Ende ${ENG.fmtTime(eSec)}</span>
               <input type="range" min="1" max="${dur}" step="1" value="${eSec}" data-ed-slice-end="${bi}" />
             </div>`;
+        } else if (b.type === "video") {
+          inner = `<div class="mono sm muted">${T("Video-Block", "Video block")}: ${esc(b.label || b.videoId || b.videoUrl || "")}</div>`;
         } else if (b.type === "image") {
           const url = b.blobCid ? state.blobUrls[b.blobCid] : null;
           inner = `
@@ -15144,6 +15199,26 @@
       const hostEl = e.target.closest(".tile.is-unfolded, #card-modal") || document;
       hydrateSocialThreadInHost(hostEl, c, { force: false });
       renderSocialSourcesSection();
+      return true;
+    }
+    if (e.target.closest("#btn-cm-back")) {
+      goBackInReader();
+      return true;
+    }
+    const ytBtn = e.target.closest("[data-load-yt-embed]");
+    if (ytBtn) {
+      const vid = ytBtn.dataset.loadYtEmbed;
+      const box = ytBtn.closest(".cm-video-box");
+      if (vid && box) {
+        const base = ytBtn.dataset.ytEmbedUrl || `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?rel=0`;
+        const sep = base.includes("?") ? "&" : "?";
+        box.innerHTML = `<div class="cm-video-iframe-wrap"><iframe src="${esc(base + sep + "autoplay=1")}" title="YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>`;
+      }
+      return true;
+    }
+    const matchBtn = e.target.closest("[data-match-audio-card]");
+    if (matchBtn) {
+      matchAudioForCard(matchBtn.dataset.matchAudioCard, matchBtn);
       return true;
     }
     const socOpenSpaceBtn = e.target.closest("[data-soc-open-space]");
@@ -15835,7 +15910,86 @@
     renderAudioNowBar();
   }
 
-  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null } = {}) {
+  let _mediaProgPersistTimer = null;
+  function recordMediaProgress(cardId, sec, dur) {
+    if (!cardId) return;
+    const d = Math.max(1, Number(dur || 1));
+    const s = Math.max(0, Math.min(d, Number(sec || 0)));
+    const ratio = clamp(s / d, 0, 1);
+    state.mediaProgressById[cardId] = { sec: s, dur: d, ratio, updatedAt: Date.now() };
+    // Live hairline update on desk card without full grid re-render!
+    const tileEl = document.querySelector(`#grid-tiles .tile[data-base-id="${CSS.escape(cardId)}"]`);
+    if (tileEl) {
+      let bar = tileEl.querySelector(".t-media-progress");
+      if (!bar && ratio > 0.02) {
+        bar = document.createElement("div");
+        bar.className = "t-media-progress";
+        bar.setAttribute("aria-hidden", "true");
+        bar.innerHTML = `<div class="t-media-progress-fill"></div>`;
+        tileEl.appendChild(bar);
+      }
+      const fill = bar?.querySelector(".t-media-progress-fill");
+      if (fill) fill.style.width = `${Math.min(100, Math.round(ratio * 100))}%`;
+    }
+    if (!_mediaProgPersistTimer) {
+      _mediaProgPersistTimer = setTimeout(() => {
+        _mediaProgPersistTimer = null;
+        try { localStorage.setItem("feed_media_progress_v1", JSON.stringify(state.mediaProgressById || {})); } catch {}
+      }, 900);
+    }
+  }
+
+  function goBackInReader() {
+    if (!Array.isArray(state.readerHistory) || !state.readerHistory.length) return false;
+    const prevId = state.readerHistory.pop();
+    if (!prevId) return false;
+    const onDesk = (state.currentTiles || []).find((t) => t.baseId === prevId);
+    const card = DATA.cards.find((x) => x.id === prevId);
+    if (onDesk || card) {
+      openCardReader(onDesk || card, { isBack: true });
+      return true;
+    }
+    return false;
+  }
+
+  async function matchAudioForCard(cardId, btnEl = null) {
+    const card = DATA.cards.find((x) => x.id === cardId);
+    if (!card) return false;
+    const q = `${card.author || ""} ${card.title || ""}`.replace(/\s+/g, " ").trim();
+    if (!q) return false;
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = T("Suche…", "Finding…");
+    }
+    try {
+      const r = await fetch(`/api/adapters/match-audio?q=${encodeURIComponent(q)}`);
+      const j = await r.json();
+      if (!r.ok || !j.ok || !j.audioBlock) {
+        throw new Error(j.error || T("Keine Hörprobe gefunden", "No audio match found"));
+      }
+      card.blocks = Array.isArray(card.blocks) ? [j.audioBlock, ...card.blocks] : [j.audioBlock];
+      card.format = "audio";
+      card.canLookupAudio = false;
+      ENG.saveLocalCard(card).catch(() => {});
+      if (state.unfoldedCard && state.unfoldedCard.baseId === card.id) {
+        state.unfoldedCard.card = { ...state.unfoldedCard.card, blocks: card.blocks, format: "audio", canLookupAudio: false };
+      }
+      renderGrid();
+      if (state.modal && state.modal.mode === "read") renderCardModal();
+      startCardAudioPlayback(card, 0);
+      toast(T(`Hörprobe verbunden (${j.adapter}): ${shortLabel(j.matchedTitle || card.title, 34)}`, `Audio matched (${j.adapter}): ${shortLabel(j.matchedTitle || card.title, 34)}`));
+      return true;
+    } catch (err) {
+      toast(err.message || String(err));
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = `♪ ${T("Hörprobe", "Find Audio")}`;
+      }
+      return false;
+    }
+  }
+
+  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false } = {}) {
     if (!card) return false;
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
     const blks = getPlayableAudioBlocksForCard(base);
@@ -15844,45 +15998,172 @@
     const entry = blks[safeIdx];
     const deskTile = (state.currentTiles || []).find((t) => (t.baseId || t.id) === base.id);
     const key = keyOverride || (deskTile && safeIdx === 0 ? `tile::${deskTile.uid}` : `card-audio::${base.id}::${safeIdx}`);
+    // Push currently playing track onto real Previous (⏮) history stack!
+    if (!isBack && state.audioNow && state.audioNow.cardId && state.audioNow.cardId !== base.id) {
+      state.audioHistory = [
+        ...(state.audioHistory || []),
+        { cardId: state.audioNow.cardId, blockIdx: Number(state.audioNow.blockIdx || 0) },
+      ].slice(-30);
+    }
     state.audioRecentIds = [...(state.audioRecentIds || []).filter((id) => id !== base.id), base.id].slice(-12);
     const next = findNextAudioTarget(base, safeIdx);
+    const savedProg = !fromStart && state.mediaProgressById ? state.mediaProgressById[base.id] : null;
+    const resumeSec = savedProg && savedProg.ratio > 0.04 && savedProg.ratio < 0.9 ? savedProg.sec : undefined;
     state.audioNow = {
       key,
       cardId: base.id,
       blockIdx: safeIdx,
       title: base.title || entry.label || "Audio",
       author: base.author || "",
+      artwork: base.coverImage || "",
       next,
       previewMs,
     };
-    const blkToPlay = previewMs ? { ...entry.block, previewMs } : entry.block;
+    const blkToPlay = {
+      ...entry.block,
+      ...(previewMs ? { previewMs } : {}),
+      ...(resumeSec !== undefined ? { resumeSec } : {}),
+    };
     ENG.togglePlayAudio(key, blkToPlay);
+    if (ENG.updateMediaSession) {
+      ENG.updateMediaSession({
+        title: state.audioNow.title,
+        artist: state.audioNow.author || "Feed",
+        artwork: state.audioNow.artwork || "",
+        onPrev: () => playPreviousAudio(),
+        onNext: () => {
+          const nxt = state.audioNow?.next;
+          if (nxt) startCardAudioPlayback(nxt.card, nxt.blockIdx, { previewMs: state.audioNow?.previewMs || null });
+        },
+      });
+    }
     renderAudioNowBar();
     return true;
+  }
+
+  function playPreviousAudio() {
+    if (!Array.isArray(state.audioHistory) || !state.audioHistory.length) {
+      // If at start of session, restart current track cleanly at 0:00!
+      if (ENG.isAudioPlaying()) {
+        ENG.seekAudio(0);
+        toast(T("Track neu gestartet (0:00)", "Restarted track (0:00)"));
+        return true;
+      }
+      return false;
+    }
+    const prev = state.audioHistory.pop();
+    if (!prev) return false;
+    const card = DATA.cards.find((x) => x.id === prev.cardId);
+    if (!card) return false;
+    return startCardAudioPlayback(card, prev.blockIdx || 0, {
+      previewMs: state.audioNow?.previewMs || null,
+      isBack: true,
+    });
+  }
+
+  function syncAudioNowBarProgress(st) {
+    const bar = $("#audio-now-bar");
+    if (!bar || bar.classList.contains("hidden") || !st) return;
+    const fill = bar.querySelector("#anb-scrub-fill");
+    if (fill) fill.style.width = `${Math.round(clamp(Number(st.progress || 0), 0, 1) * 100)}%`;
+    const tm = bar.querySelector("#anb-time");
+    if (tm) tm.textContent = `${ENG.fmtTime(st.currentTime)} / ${ENG.fmtTime(st.endSec || st.duration || 0)}`;
+    const pBtn = bar.querySelector("#btn-anb-pause");
+    if (pBtn) pBtn.textContent = st.paused ? "▶" : "❚❚";
+    const lBtn = bar.querySelector("#btn-anb-loop");
+    if (lBtn) lBtn.classList.toggle("is-on", !!st.loop);
+    if (state.audioNow?.cardId && st.playing) {
+      recordMediaProgress(state.audioNow.cardId, st.currentTime, st.endSec || st.duration || 60);
+    }
   }
 
   function renderAudioNowBar() {
     const bar = $("#audio-now-bar");
     if (!bar) return;
-    if (!ENG.isAudioPlaying() || !state.audioNow) {
+    if (!ENG.isAudioPlaying()) {
       bar.classList.add("hidden");
       return;
     }
-    const cur = state.audioNow;
+    // Never allow orphaned audio without a visible Stop/Transport bar!
+    const cur = state.audioNow || {
+      key: ENG.getActiveAudioKey?.() || "audio",
+      cardId: null,
+      title: T("Aktive Wiedergabe", "Active playback"),
+      next: null,
+    };
+    const st = ENG.getAudioState ? ENG.getAudioState() : { paused: false, currentTime: 0, endSec: 30, progress: 0, loop: false };
+    const hasPrev = Array.isArray(state.audioHistory) && state.audioHistory.length > 0;
+    const pct = Math.round(clamp(Number(st.progress || 0), 0, 1) * 100);
     const nextHtml = cur.next
-      ? `<span class="anb-sep mono">·</span>
-         <span class="anb-next-lbl mono">${T("Danach", "Next")}:</span>
-         <button type="button" class="anb-next-btn" id="btn-anb-skip" title="${T(`Direkt weiter zu: ${cur.next.label} (${cur.next.reason})`, `Skip to: ${cur.next.label} (${cur.next.reason})`)}">${esc(shortLabel(cur.next.label, 28))} <span class="anb-tag mono">${esc(cur.next.reason)}</span> ⏭</button>`
+      ? `<button type="button" class="anb-next-btn" id="btn-anb-skip" title="${T(`Direkt weiter zu: ${cur.next.label} (${cur.next.reason}) · Taste ]`, `Skip to: ${cur.next.label} (${cur.next.reason}) · key ]`)}">${esc(shortLabel(cur.next.label, 24))} <span class="anb-tag mono">${esc(cur.next.reason)}</span> ⏭</button>`
       : "";
     bar.innerHTML = `
-      <button type="button" class="anb-btn is-stop" id="btn-anb-stop" title="${T("Audio stoppen", "Stop audio")}">■</button>
-      <button type="button" class="anb-cur-btn" id="btn-anb-open" title="${T("Aktuelle Karte öffnen", "Open current audio card")}">${esc(shortLabel(cur.title, 30))}</button>
-      ${nextHtml}
-      <button type="button" class="anb-btn mono ${state.audioAutoContinue ? "is-on" : ""}" id="btn-anb-auto" title="${T("Automatisch nächste verbundene/verwandte Audio-Karte abspielen", "Auto-advance to next connected or related audio card")}">${T("Auto", "Auto")}: ${state.audioAutoContinue ? T("An", "On") : T("Aus", "Off")}</button>`;
+      <div class="anb-row">
+        <div class="anb-transport">
+          <button type="button" class="anb-btn" id="btn-anb-prev" title="${hasPrev ? T("Vorheriger Track (Taste [)", "Previous track (key [)") : T("An den Anfang (0:00)", "Restart track (0:00)")}">⏮</button>
+          <button type="button" class="anb-btn" id="btn-anb-back10" title="${T("10s zurück (Taste J)", "Back 10s (key J)")}">−10</button>
+          <button type="button" class="anb-btn is-playpause" id="btn-anb-pause" title="${st.paused ? T("Fortsetzen (Taste K)", "Resume (key K)") : T("Pausieren (Taste K)", "Pause (key K)")}">${st.paused ? "▶" : "❚❚"}</button>
+          <button type="button" class="anb-btn" id="btn-anb-fwd10" title="${T("10s vor (Taste L)", "Forward 10s (key L)")}">+10</button>
+          <button type="button" class="anb-btn ${st.loop ? "is-on" : ""}" id="btn-anb-loop" title="${T("Wiederholen (Loop) umschalten", "Toggle Loop")}">↻</button>
+          <button type="button" class="anb-btn is-stop" id="btn-anb-stop" title="${T("Audio stoppen", "Stop audio")}">■</button>
+        </div>
+        <button type="button" class="anb-cur-btn" id="btn-anb-open" title="${T("Aktuelle Karte öffnen", "Open current audio card")}">${esc(shortLabel(cur.title, 28))}</button>
+        <span class="anb-time mono" id="anb-time">${ENG.fmtTime(st.currentTime)} / ${ENG.fmtTime(st.endSec || st.duration || 0)}</span>
+        ${nextHtml}
+        <button type="button" class="anb-btn mono ${state.audioAutoContinue ? "is-on" : ""}" id="btn-anb-auto" title="${T("Automatisch nächste verbundene/verwandte Audio-Karte abspielen", "Auto-advance to next connected or related audio card")}">${T("Auto", "Auto")}: ${state.audioAutoContinue ? T("An", "On") : T("Aus", "Off")}</button>
+      </div>
+      <div class="anb-scrub-track" id="anb-scrub-track" role="slider" aria-label="${T("Wiedergabe-Timeline spulen", "Scrub playback timeline")}" title="${T("Klicken oder ziehen zum Spulen", "Click or drag to scrub")}">
+        <div class="anb-scrub-fill" id="anb-scrub-fill" style="width:${pct}%"></div>
+      </div>`;
     bar.classList.remove("hidden");
   }
 
+  let _anbScrubbing = false;
+  const scrubAnbFromEvent = (e) => {
+    const track = $("#anb-scrub-track");
+    if (!track || !ENG.seekAudioRatio) return;
+    const r = track.getBoundingClientRect();
+    if (!r.width) return;
+    const ratio = clamp((e.clientX - r.left) / r.width, 0, 1);
+    ENG.seekAudioRatio(ratio);
+  };
+  $("#audio-now-bar")?.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("#anb-scrub-track")) {
+      _anbScrubbing = true;
+      e.preventDefault();
+      scrubAnbFromEvent(e);
+    }
+  });
+  window.addEventListener("pointermove", (e) => {
+    if (_anbScrubbing) scrubAnbFromEvent(e);
+  });
+  window.addEventListener("pointerup", () => { _anbScrubbing = false; });
+
   $("#audio-now-bar")?.addEventListener("click", (e) => {
+    if (e.target.closest("#btn-anb-prev")) {
+      playPreviousAudio();
+      return;
+    }
+    if (e.target.closest("#btn-anb-pause")) {
+      ENG.togglePauseAudio?.();
+      renderAudioNowBar();
+      return;
+    }
+    if (e.target.closest("#btn-anb-back10")) {
+      ENG.seekAudioBy?.(-10);
+      return;
+    }
+    if (e.target.closest("#btn-anb-fwd10")) {
+      ENG.seekAudioBy?.(10);
+      return;
+    }
+    if (e.target.closest("#btn-anb-loop")) {
+      const nextLoop = !ENG.getAudioLoop?.();
+      ENG.setAudioLoop?.(nextLoop);
+      renderAudioNowBar();
+      toast(nextLoop ? T("Loop aktiviert ↻", "Loop enabled ↻") : T("Loop aus", "Loop off"));
+      return;
+    }
     if (e.target.closest("#btn-anb-stop")) {
       state.audioNow = null;
       ENG.stopAudio(true, false);
@@ -15912,8 +16193,27 @@
     }
   });
 
+  window.addEventListener("feed-audio-progress", (ev) => {
+    syncAudioNowBarProgress(ev?.detail);
+  });
+
+  // Track native HTML5 <video> progress cleanly too!
+  document.addEventListener("timeupdate", (e) => {
+    const vid = e.target;
+    if (vid && vid.tagName === "VIDEO" && vid.dataset?.videoCardId && Number.isFinite(vid.duration) && vid.duration > 1) {
+      recordMediaProgress(vid.dataset.videoCardId, vid.currentTime, vid.duration);
+    }
+  }, true);
+
   window.addEventListener("feed-audio-state", (ev) => {
     const det = ev?.detail || {};
+    if (det.lastState && state.audioNow?.cardId) {
+      recordMediaProgress(
+        state.audioNow.cardId,
+        det.endedNaturally ? (det.lastState.endSec || det.lastState.duration || 60) : det.lastState.currentTime,
+        det.lastState.endSec || det.lastState.duration || 60
+      );
+    }
     if (!det.key && det.endedNaturally && state.audioAutoContinue && state.audioNow?.next) {
       const nxt = state.audioNow.next;
       const pMs = state.audioNow.previewMs || null;
@@ -15998,7 +16298,25 @@
       return;
     }
     if (e.target && (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName))) return;
+    // v68 Global media transport shortcuts (J = -10s, K = pause/resume, L = +10s, [ = prev track, ] = next track)
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && ENG.isAudioPlaying()) {
+      const lk = e.key.toLowerCase();
+      if (lk === "j") { e.preventDefault(); ENG.seekAudioBy?.(-10); return; }
+      if (lk === "l") { e.preventDefault(); ENG.seekAudioBy?.(10); return; }
+      if (lk === "k") { e.preventDefault(); ENG.togglePauseAudio?.(); renderAudioNowBar(); return; }
+      if (e.key === "[") { e.preventDefault(); playPreviousAudio(); return; }
+      if (e.key === "]") {
+        const nxt = state.audioNow?.next;
+        if (nxt) { e.preventDefault(); startCardAudioPlayback(nxt.card, nxt.blockIdx, { previewMs: state.audioNow?.previewMs || null }); }
+        return;
+      }
+    }
     if (state.threadFocus) {
+      if (e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft")) {
+        e.preventDefault();
+        goBackInThreadFocus();
+        return;
+      }
       const dirVecs = {
         ArrowUp: [0, -1],
         ArrowDown: [0, 1],
@@ -16011,6 +16329,11 @@
         followThreadFocusDirection(dv[0], dv[1]);
         return;
       }
+      return;
+    }
+    if ((e.key === "Backspace" || (e.altKey && e.key === "ArrowLeft")) && state.unfoldedCard && state.readerHistory?.length) {
+      e.preventDefault();
+      goBackInReader();
       return;
     }
     if (state.appMode === "sheet") {
@@ -16799,6 +17122,8 @@
     }
     const dgInp = $("#src-key-discogs");
     if (dgInp && document.activeElement !== dgInp) dgInp.value = (state.coreLoop.keys && state.coreLoop.keys.discogs) || "";
+    const ytInp = $("#src-key-youtube");
+    if (ytInp && document.activeElement !== ytInp) ytInp.value = (state.coreLoop.keys && state.coreLoop.keys.youtube) || "";
     const fsInp = $("#src-key-freesound");
     if (fsInp && document.activeElement !== fsInp) fsInp.value = (state.coreLoop.keys && state.coreLoop.keys.freesound) || "";
     const demoCb = $("#toggle-hide-demos");
@@ -17517,6 +17842,11 @@
   });
   $("#src-key-discogs")?.addEventListener("input", (e) => {
     state.coreLoop.keys.discogs = e.target.value.trim();
+    persistCoreLoopState();
+    renderSourcesDrawer();
+  });
+  $("#src-key-youtube")?.addEventListener("input", (e) => {
+    state.coreLoop.keys.youtube = e.target.value.trim();
     persistCoreLoopState();
     renderSourcesDrawer();
   });
@@ -21399,6 +21729,10 @@
       if (state.unfoldedCard) closeUnfoldedCard(true);
       if (window.FEED_SHEET) window.FEED_SHEET.render();
     } else {
+      // v68: Automatically flush any edits made to a linked Sheet back onto its Feed card!
+      if (window.FEED_SHEET && typeof window.FEED_SHEET.syncActiveLinkedDocToFeed === "function") {
+        window.FEED_SHEET.syncActiveLinkedDocToFeed();
+      }
       renderGrid();
     }
   }
@@ -21544,10 +21878,14 @@
         }
       },
       openKreisDrawer: () => setKreisDrawerOpen(true),
-      publishSheetCard: ({ existingCardId, sheetDocId, title, body, tags, blocks, provenance, sheetBodyHtml, replyTo }) => {
+      publishSheetCard: ({ existingCardId, sheetDocId, title, body, tags, blocks, provenance, sheetBodyHtml, replyTo, silent = false, stayInSheet = false }) => {
         const sp = activeSpace();
         let card = existingCardId ? DATA.cards.find((c) => c.id === existingCardId) : null;
+        if (!card && sheetDocId) {
+          card = DATA.cards.find((c) => c.sheetDocId === sheetDocId) || null;
+        }
         const isNew = !card;
+        const firstImgBlk = Array.isArray(blocks) ? blocks.find((b) => b && b.type === "image" && b.imageUrl) : null;
         if (!card) {
           const id = `sheet-card-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
           card = {
@@ -21566,6 +21904,7 @@
             color: sp.color || "#368470",
             title,
             body,
+            coverImage: firstImgBlk ? firstImgBlk.imageUrl : null,
             artifact: `${replyTo ? T("Antwort-Blatt", "Reply Sheet") : T("Blatt", "Sheet")}${provenance.length ? ` · ${provenance.length} ${T("Quellen", "sources")}` : ""}`,
             tags: tags.length ? tags : ["blatt"],
             blocks,
@@ -21575,12 +21914,18 @@
           };
           DATA.cards.unshift(card);
         } else {
+          // v68 fix: If this card originated as an In-Place BSP tile, clear its stale BSP layout so the updated Sheet content actually displays on the Feed desk!
+          if (card.layout && card.layout.root) {
+            card._prevBspLayout = card.layout;
+            card.layout = null;
+          }
           card.sheetDocId = sheetDocId;
           card.isCollage = provenance.length > 0;
           card.sheetBodyHtml = sheetBodyHtml || "";
           card.replyTo = replyTo || null;
           card.title = title;
           card.body = body;
+          if (firstImgBlk) card.coverImage = firstImgBlk.imageUrl;
           card.tags = tags.length ? tags : card.tags || ["blatt"];
           card.blocks = blocks;
           card.provenance = provenance;
@@ -21591,6 +21936,10 @@
         if (!sp.curatedCardIds.includes(card.id)) sp.curatedCardIds.unshift(card.id);
         persistSpacesLocal();
         ENG.saveLocalCard(card).catch(() => {});
+        if (stayInSheet) {
+          if (state.appMode === "feed") renderGrid();
+          return card.id;
+        }
         setAppMode("feed");
         if (isNew) {
           const sm = spacePlacements(sp);
@@ -21611,11 +21960,13 @@
           state.target.x = landed.wx;
           state.target.y = landed.wy;
         }
-        toast(
-          isNew
-            ? T(`Blatt „${shortLabel(title, 26)}“ auf dem Feed-Tisch abgelegt`, `Sheet "${shortLabel(title, 26)}" placed on Feed desk`)
-            : T(`Blatt „${shortLabel(title, 26)}“ auf dem Tisch aktualisiert`, `Sheet "${shortLabel(title, 26)}" updated on desk`)
-        );
+        if (!silent) {
+          toast(
+            isNew
+              ? T(`Blatt „${shortLabel(title, 26)}“ auf dem Feed-Tisch abgelegt`, `Sheet "${shortLabel(title, 26)}" placed on Feed desk`)
+              : T(`Blatt „${shortLabel(title, 26)}“ auf dem Tisch aktualisiert`, `Sheet "${shortLabel(title, 26)}" updated on desk`)
+          );
+        }
         return card.id;
       },
     });
@@ -22450,7 +22801,7 @@
     });
   }
 
-  function openThreadFocus(explicitCardOrTile = null) {
+  function openThreadFocus(explicitCardOrTile = null, { isBack = false } = {}) {
     if (state.appMode !== "feed") setAppMode("feed");
     closeAllSideDrawers();
     let tile = null;
@@ -22468,6 +22819,11 @@
       card = tile ? DATA.cards.find((x) => x.id === tile.baseId) || tile : DATA.cards[0];
     }
     if (!card) return;
+    if (!isBack && state.threadFocus?.card?.id && state.threadFocus.card.id !== card.id) {
+      state.focusHistory = [...(state.focusHistory || []), state.threadFocus.card.id].slice(-30);
+    } else if (!state.threadFocus && !isBack) {
+      state.focusHistory = [];
+    }
     if (state.unfoldedCard) closeUnfoldedCard(false);
     recordVisit(tile || card);
     if (tile) {
@@ -22481,10 +22837,26 @@
     renderThreadFocus();
   }
 
+  function goBackInThreadFocus() {
+    if (!Array.isArray(state.focusHistory) || !state.focusHistory.length) {
+      toast(T("Kein vorheriger Post im Fokus-Verlauf", "No previous post in focus history"));
+      return false;
+    }
+    const prevId = state.focusHistory.pop();
+    const prevTile = (state.currentTiles || []).find((t) => t.baseId === prevId);
+    const prevCard = DATA.cards.find((x) => x.id === prevId);
+    if (prevTile || prevCard) {
+      openThreadFocus(prevTile || prevCard, { isBack: true });
+      return true;
+    }
+    return false;
+  }
+
   function closeThreadFocus() {
     if (!state.threadFocus) return;
     const t = state.threadFocus.tile;
     state.threadFocus = null;
+    state.focusHistory = [];
     $("#thread-focus-overlay")?.classList.add("hidden");
     if (t) {
       state.target.x = t.wx;
@@ -22531,6 +22903,25 @@
     const sceneHtml = !imgUrl && c.svgScene && ENG.renderBuiltInScene ? ENG.renderBuiltInScene(c.svgScene) : "";
     const audBlks = getPlayableAudioBlocksForCard(c);
     const audPlaying = audBlks.length && ENG.isAudioPlaying(`tf-aud::${c.id}`);
+    const vidBlk = Array.isArray(c.blocks) ? c.blocks.find((b) => b && b.type === "video") : null;
+    const canGoBackFocus = Array.isArray(state.focusHistory) && state.focusHistory.length > 0;
+    let tfMediaHtml = "";
+    if (vidBlk && vidBlk.provider === "youtube" && vidBlk.videoId) {
+      const pUrl = vidBlk.posterUrl || imgUrl || `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg`;
+      tfMediaHtml = `
+        <div class="cm-video-box" data-yt-box="${esc(vidBlk.videoId)}">
+          <div class="cm-video-yt-stage">
+            ${pUrl ? `<img src="${esc(pUrl)}" alt="" />` : ""}
+            <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(vidBlk.videoId)}" data-yt-embed-url="${esc(vidBlk.embedUrl || `https://www.youtube-nocookie.com/embed/${vidBlk.videoId}?rel=0`)}">▶ ${T("Video laden", "Load video")}</button>
+          </div>
+        </div>`;
+    } else if (vidBlk && vidBlk.videoUrl) {
+      tfMediaHtml = `<div class="cm-video-box"><video class="cm-native-video" controls playsinline preload="metadata" data-video-card-id="${esc(c.id)}" src="${esc(vidBlk.videoUrl)}"></video></div>`;
+    } else if (imgUrl) {
+      tfMediaHtml = `<div class="tf-card-img-wrap"><img class="tf-card-img" src="${esc(imgUrl)}" alt="" /></div>`;
+    } else if (sceneHtml) {
+      tfMediaHtml = `<div class="tf-card-img-wrap">${sceneHtml}</div>`;
+    }
 
     const linesSvg = tf.threads
       .map(
@@ -22564,6 +22955,7 @@
       <header class="tf-topbar">
         <div class="tf-top-left">
           <button type="button" class="btn ghost sm" id="btn-tf-close">← ${T("Tisch", "Desk")}</button>
+          ${canGoBackFocus ? `<button type="button" class="btn sm" id="btn-tf-back" title="${T("Zum vorherigen Post zurück (Backspace)", "Back to previous post (Backspace)")}">⏮ ${T("Zurück", "Back")} (${state.focusHistory.length})</button>` : ""}
           <span class="mono sm muted">${T("FADEN-FOKUS", "THREAD FOCUS")} · ${esc(activeSpace().name)}</span>
         </div>
         <div class="tf-top-acts">
@@ -22583,7 +22975,7 @@
             <span>${esc(c.meta || "")}</span>
           </div>
           <h2 class="tf-card-title">${esc(c.title || "")}</h2>
-          ${imgUrl ? `<div class="tf-card-img-wrap"><img class="tf-card-img" src="${esc(imgUrl)}" alt="" /></div>` : sceneHtml ? `<div class="tf-card-img-wrap">${sceneHtml}</div>` : ""}
+          ${tfMediaHtml}
           ${
             audBlks.length
               ? `<div class="tf-audio-row"><button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" id="btn-tf-audio">${audPlaying ? "■" : "▶"}</button><span class="mono sm">${esc(audBlks[0].label)}</span></div>`
@@ -22593,7 +22985,7 @@
           <div class="tf-card-tags">
             ${(c.tags || []).slice(0, 6).map((tg) => `<span class="tf-cur-tag mono">#${esc(tg)}</span>`).join("")}
           </div>
-          <div class="tf-swipe-hint mono sm muted">${T("Wischen, Pfeiltasten oder gestrichelten Faden antippen", "Swipe card, arrow keys, or tap any dashed thread")}</div>
+          <div class="tf-swipe-hint mono sm muted">${T("Wischen, Pfeiltasten, Backspace (Zurück) oder Faden antippen", "Swipe card, arrows, Backspace (Back), or tap thread")}</div>
         </article>
       </div>`;
     ov.classList.remove("hidden");
@@ -22677,6 +23069,18 @@
 
   $("#thread-focus-overlay")?.addEventListener("click", (e) => {
     if (e.target.closest("#btn-tf-close, #btn-tf-x")) { closeThreadFocus(); return; }
+    if (e.target.closest("#btn-tf-back")) { goBackInThreadFocus(); return; }
+    const ytBtn = e.target.closest("[data-load-yt-embed]");
+    if (ytBtn) {
+      const vid = ytBtn.dataset.loadYtEmbed;
+      const box = ytBtn.closest(".cm-video-box");
+      if (vid && box) {
+        const base = ytBtn.dataset.ytEmbedUrl || `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vid)}?rel=0`;
+        const sep = base.includes("?") ? "&" : "?";
+        box.innerHTML = `<div class="cm-video-iframe-wrap"><iframe src="${esc(base + sep + "autoplay=1")}" title="YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>`;
+      }
+      return;
+    }
     const go = e.target.closest("[data-tf-go]");
     if (go) { followThreadFocusIndex(Number(go.dataset.tfGo)); return; }
     const c = state.threadFocus?.card;

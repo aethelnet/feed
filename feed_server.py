@@ -450,6 +450,7 @@ class ArticleDistiller(HTMLParser):
         self.blocks_all: list[dict] = []
         self.images: list[str] = []
         self.audio_urls: list[str] = []
+        self.video_urls: list[str] = []
         self.active_link_href: str | None = None
         self.active_link_buf: list[str] = []
         self.links_main: list[dict[str, str]] = []
@@ -519,6 +520,13 @@ class ArticleDistiller(HTMLParser):
                 full_a = urllib.parse.urljoin(self.base_url, src)
                 if full_a not in self.audio_urls:
                     self.audio_urls.append(full_a)
+        if t in ("video", "source"):
+            src = attr.get("src") or ""
+            stype = attr.get("type", "").lower()
+            if src and (t == "video" or "video" in stype or re.search(r"\.(mp4|webm|ogv|m4v)(\?|$)", src, re.I)):
+                full_v = urllib.parse.urljoin(self.base_url, src)
+                if full_v not in self.video_urls:
+                    self.video_urls.append(full_v)
         if t == "a":
             href = (attr.get("href") or "").strip()
             if href and not href.startswith(("#", "mailto:", "javascript:", "tel:")):
@@ -592,19 +600,241 @@ class ArticleDistiller(HTMLParser):
             self.buf.append(data)
 
 
+def extract_youtube_video_id(url: str) -> str:
+    """Extract canonical 11-char YouTube video ID from watch, shorts, embed, or youtu.be URLs."""
+    try:
+        p = urllib.parse.urlparse((url or "").strip())
+        host = (p.hostname or "").lower().replace("www.", "").replace("m.", "")
+        if host == "youtu.be":
+            seg = p.path.strip("/").split("/")[0]
+            return seg if re.fullmatch(r"[A-Za-z0-9_-]{11}", seg) else ""
+        if host in ("youtube.com", "youtube-nocookie.com", "music.youtube.com"):
+            qs = urllib.parse.parse_qs(p.query)
+            v = (qs.get("v") or [""])[0]
+            if re.fullmatch(r"[A-Za-z0-9_-]{11}", v):
+                return v
+            m = re.match(r"^/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})", p.path or "")
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+
+def _extract_json_ld_objects(html_text: str) -> list[dict]:
+    objs: list[dict] = []
+    for m in re.finditer(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', html_text or "", re.I | re.S):
+        raw = html.unescape(m.group(1).strip())
+        if not raw:
+            continue
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                objs.append(parsed)
+            elif isinstance(parsed, list):
+                objs.extend(x for x in parsed if isinstance(x, dict))
+        except Exception:
+            continue
+    return objs
+
+
+def extract_bandcamp_metadata(html_text: str, url: str) -> dict:
+    """Extract authentic Bandcamp tags, artist, cover, and embedded track stream URLs (data-tralbum / JSON-LD)."""
+    out: dict = {"artist": "", "title": "", "tags": [], "tracks": [], "cover": ""}
+    seen_tags: set[str] = set()
+
+    def add_tag(raw_t: str):
+        t = _slug_tag(html.unescape(str(raw_t or "")))
+        if t and len(t) >= 2 and t not in seen_tags:
+            seen_tags.add(t)
+            out["tags"].append(t)
+
+    # 1. Authentic Bandcamp page tags (<a class="tag" ...>ambient</a>)
+    for m in re.finditer(r'<a[^>]+class=["\'][^"\']*\btag\b[^"\']*["\'][^>]*>(.*?)</a>', html_text or "", re.I | re.S):
+        add_tag(strip_html_tags(m.group(1)))
+
+    # 2. Embedded data-tralbum JSON (contains real artist, album title & direct mp3-128 stream URLs!)
+    m_tr = re.search(r'data-tralbum=(["\'])(.*?)\1', html_text or "", re.I | re.S)
+    if m_tr:
+        try:
+            tr = json.loads(html.unescape(m_tr.group(2)))
+            if isinstance(tr, dict):
+                out["artist"] = clean_ws(str(tr.get("artist") or ""))[:60]
+                cur = tr.get("current") if isinstance(tr.get("current"), dict) else {}
+                out["title"] = clean_ws(str(cur.get("title") or ""))[:140]
+                for ti in (tr.get("trackinfo") or [])[:6]:
+                    if not isinstance(ti, dict):
+                        continue
+                    fmap = ti.get("file") if isinstance(ti.get("file"), dict) else {}
+                    mp3 = str(fmap.get("mp3-128") or fmap.get("mp3-v0") or "").strip()
+                    if mp3.startswith("//"):
+                        mp3 = "https:" + mp3
+                    if mp3 and re.match(r"^https?://", mp3, re.I):
+                        dur = max(10, int(round(float(ti.get("duration") or 180))))
+                        out["tracks"].append({
+                            "title": clean_ws(str(ti.get("title") or out["title"] or "Track"))[:80],
+                            "audioUrl": proxy_audio_url(mp3),
+                            "durationSec": dur,
+                        })
+        except Exception:
+            pass
+
+    # 3. JSON-LD fallback for keywords, artist, cover
+    for obj in _extract_json_ld_objects(html_text):
+        kws = obj.get("keywords")
+        if isinstance(kws, list):
+            for k in kws:
+                add_tag(k)
+        elif isinstance(kws, str):
+            for k in re.split(r"[,;/#]+", kws):
+                add_tag(k)
+        if not out["artist"]:
+            by = obj.get("byArtist")
+            if isinstance(by, dict) and by.get("name"):
+                out["artist"] = clean_ws(str(by["name"]))[:60]
+        if not out["title"] and obj.get("name"):
+            out["title"] = clean_ws(str(obj["name"]))[:140]
+        if not out["cover"] and isinstance(obj.get("image"), str):
+            out["cover"] = obj["image"]
+
+    return out
+
+
+def extract_nina_metadata(html_text: str, url: str) -> dict:
+    """Extract Nina Protocol release title, artist, tags, cover, and audio stream from __NEXT_DATA__ or JSON-LD."""
+    out: dict = {"artist": "", "title": "", "tags": [], "audioUrl": "", "durationSec": 240, "cover": ""}
+    seen_tags: set[str] = set()
+
+    def add_tag(raw_t: str):
+        t = _slug_tag(str(raw_t or ""))
+        if t and len(t) >= 2 and t not in seen_tags:
+            seen_tags.add(t)
+            out["tags"].append(t)
+
+    m_nd = re.search(r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>', html_text or "", re.I | re.S)
+    if m_nd:
+        try:
+            nd = json.loads(m_nd.group(1).strip())
+            stack = [nd]
+            steps = 0
+            while stack and steps < 400:
+                steps += 1
+                cur = stack.pop()
+                if isinstance(cur, dict):
+                    meta = cur.get("metadata") if isinstance(cur.get("metadata"), dict) else cur
+                    if isinstance(meta, dict):
+                        props = meta.get("properties") if isinstance(meta.get("properties"), dict) else {}
+                        if not out["artist"] and isinstance(props.get("artist"), str):
+                            out["artist"] = clean_ws(props["artist"])[:60]
+                        if not out["title"] and isinstance(props.get("title"), str):
+                            out["title"] = clean_ws(props["title"])[:140]
+                        if not out["title"] and isinstance(meta.get("name"), str) and ("animation_url" in meta or "properties" in meta):
+                            out["title"] = clean_ws(meta["name"])[:140]
+                        if not out["cover"] and isinstance(meta.get("image"), str) and meta["image"].startswith("http"):
+                            out["cover"] = meta["image"]
+                        anim = meta.get("animation_url")
+                        if not out["audioUrl"] and isinstance(anim, str) and anim.startswith("http"):
+                            out["audioUrl"] = proxy_audio_url(anim)
+                        for fitem in (props.get("files") or []):
+                            if isinstance(fitem, dict):
+                                u = str(fitem.get("uri") or "")
+                                ftype = str(fitem.get("type") or "").lower()
+                                if u.startswith("http") and ("audio" in ftype or re.search(r"\.(mp3|wav|flac|ogg|m4a)(\?|$)", u, re.I)):
+                                    if not out["audioUrl"]:
+                                        out["audioUrl"] = proxy_audio_url(u)
+                                if fitem.get("duration"):
+                                    try:
+                                        out["durationSec"] = max(10, int(round(float(fitem["duration"]))))
+                                    except Exception:
+                                        pass
+                        for tg in (props.get("tags") or cur.get("tags") or []):
+                            if isinstance(tg, str):
+                                add_tag(tg)
+                            elif isinstance(tg, dict) and tg.get("value"):
+                                add_tag(tg["value"])
+                    for v in cur.values():
+                        if isinstance(v, (dict, list)):
+                            stack.append(v)
+                elif isinstance(cur, list):
+                    for v in cur[:30]:
+                        if isinstance(v, (dict, list)):
+                            stack.append(v)
+        except Exception:
+            pass
+
+    add_tag("nina-protocol")
+    return out
+
+
+def extract_discogs_metadata(html_text: str, url: str) -> dict:
+    """Extract Discogs release artist, title, label, year, genres & styles as tags from JSON-LD / page HTML."""
+    out: dict = {"artist": "", "title": "", "tags": [], "era": None, "label": ""}
+    seen: set[str] = set()
+
+    def add_tag(raw_t: str):
+        t = _slug_tag(html.unescape(str(raw_t or "")))
+        if t and len(t) >= 2 and t not in seen:
+            seen.add(t)
+            out["tags"].append(t)
+
+    for obj in _extract_json_ld_objects(html_text):
+        if obj.get("name") and not out["title"]:
+            out["title"] = clean_ws(str(obj["name"]))[:140]
+        by = obj.get("byArtist") or obj.get("releaseOf", {}).get("byArtist")
+        if isinstance(by, dict) and by.get("name") and not out["artist"]:
+            out["artist"] = clean_ws(str(by["name"]))[:60]
+        elif isinstance(by, list) and by and isinstance(by[0], dict) and by[0].get("name") and not out["artist"]:
+            out["artist"] = clean_ws(str(by[0]["name"]))[:60]
+        lbl = obj.get("recordLabel")
+        if isinstance(lbl, dict) and lbl.get("name") and not out["label"]:
+            out["label"] = clean_ws(str(lbl["name"]))[:48]
+        elif isinstance(lbl, list) and lbl and isinstance(lbl[0], dict) and lbl[0].get("name") and not out["label"]:
+            out["label"] = clean_ws(str(lbl[0]["name"]))[:48]
+        dp = str(obj.get("datePublished") or "")
+        ym = re.search(r"\b(19\d\d|20\d\d)\b", dp)
+        if ym and not out["era"]:
+            out["era"] = int(ym.group(1))
+        genres = obj.get("genre")
+        if isinstance(genres, list):
+            for g in genres:
+                add_tag(g)
+        elif isinstance(genres, str):
+            for g in re.split(r"[,;/]+", genres):
+                add_tag(g)
+    for m in re.finditer(r'href=["\'][^"\']*/style/([^"\'/?#]+)', html_text or "", re.I):
+        add_tag(urllib.parse.unquote(m.group(1)))
+    add_tag("vinyl")
+    return out
+
+
 def distill_html_to_card(html_text: str, url: str) -> dict:
     parser = ArticleDistiller(url)
     parser.feed(html_text)
     parsed_url = urllib.parse.urlparse(url)
     domain = (parsed_url.hostname or "web").replace("www.", "")
+    is_bandcamp = domain == "bandcamp.com" or domain.endswith(".bandcamp.com")
+    is_nina = domain == "ninaprotocol.com" or domain.endswith(".ninaprotocol.com")
+    is_discogs = domain == "discogs.com" or domain.endswith(".discogs.com")
+    yt_vid = extract_youtube_video_id(url)
+
+    bc_meta = extract_bandcamp_metadata(html_text, url) if is_bandcamp else {}
+    nina_meta = extract_nina_metadata(html_text, url) if is_nina else {}
+    dg_meta = extract_discogs_metadata(html_text, url) if is_discogs else {}
+
     title = clean_ws(
-        parser.meta.get("og:title")
+        bc_meta.get("title")
+        or nina_meta.get("title")
+        or dg_meta.get("title")
+        or parser.meta.get("og:title")
         or parser.meta.get("twitter:title")
         or parser.page_title
         or domain
     )[:140]
     author = clean_ws(
-        parser.meta.get("author")
+        bc_meta.get("artist")
+        or nina_meta.get("artist")
+        or dg_meta.get("artist")
+        or parser.meta.get("author")
         or parser.meta.get("article:author")
         or parser.meta.get("og:site_name")
         or domain
@@ -618,8 +848,11 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     if not blocks:
         blocks = [{"type": "text", "text": f"Entschlackter Web-Fund von {domain}."}]
 
-    # Prepend crisp cover + up to 2 secondary images (proxied with zero third-party tracking!) & playable audio if found
+    # Prepend crisp cover + up to 2 secondary images (proxied with zero third-party tracking!) & playable audio/video if found
     raw_img_cands = [
+        bc_meta.get("cover") or "",
+        nina_meta.get("cover") or "",
+        (f"https://i.ytimg.com/vi/{yt_vid}/hqdefault.jpg" if yt_vid else ""),
         parser.meta.get("og:image") or "",
         parser.meta.get("twitter:image") or "",
         *(parser.images[:6] if parser.images else []),
@@ -640,21 +873,79 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
                 break
     cover_proxied = media_images[0] if media_images else ""
     if cover_proxied:
-        blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": domain})
-    if parser.audio_urls:
-        blocks.insert(0, {"type": "audio", "label": title[:48], "audioUrl": parser.audio_urls[0], "durationSec": 240, "startSec": 0, "endSec": 45})
+        blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": author or domain})
+
+    has_audio = False
+    has_video = False
+    if yt_vid:
+        blocks.insert(0, {
+            "type": "video",
+            "provider": "youtube",
+            "videoId": yt_vid,
+            "embedUrl": f"https://www.youtube-nocookie.com/embed/{yt_vid}?rel=0",
+            "posterUrl": cover_proxied or "",
+            "label": title[:64],
+        })
+        has_video = True
+    elif parser.video_urls or (parser.meta.get("og:video") and re.search(r"\.(mp4|webm|ogv)(\?|$)", parser.meta.get("og:video", ""), re.I)):
+        vurl = parser.video_urls[0] if parser.video_urls else parser.meta.get("og:video", "")
+        blocks.insert(0, {
+            "type": "video",
+            "provider": "native",
+            "videoUrl": vurl,
+            "posterUrl": cover_proxied or "",
+            "label": title[:64],
+        })
+        has_video = True
+
+    if bc_meta.get("tracks"):
+        for tr in reversed(bc_meta["tracks"][:5]):
+            blocks.insert(0, {
+                "type": "audio",
+                "label": tr["title"][:54],
+                "audioUrl": tr["audioUrl"],
+                "adapterId": "bandcamp",
+                "sourceUrl": url,
+                "durationSec": tr["durationSec"],
+                "startSec": 0,
+                "endSec": tr["durationSec"],
+            })
+        has_audio = True
+    elif nina_meta.get("audioUrl"):
+        dur = int(nina_meta.get("durationSec") or 240)
+        blocks.insert(0, {
+            "type": "audio",
+            "label": title[:54],
+            "audioUrl": nina_meta["audioUrl"],
+            "adapterId": "nina",
+            "sourceUrl": url,
+            "durationSec": dur,
+            "startSec": 0,
+            "endSec": dur,
+        })
+        has_audio = True
+    elif parser.audio_urls:
+        blocks.insert(0, {"type": "audio", "label": title[:48], "audioUrl": parser.audio_urls[0], "durationSec": 240, "startSec": 0, "endSec": 240})
+        has_audio = True
 
     lead_text = next((b["text"] for b in blocks if b["type"] == "text" and not b["text"].startswith("**")), desc)
     body = clean_ws(re.sub(r"\*\*", "", lead_text or desc or title))[:260]
     tags_raw = [t.strip().lower() for t in re.split(r"[,;/#]+", parser.meta.get("keywords", "")) if t.strip()]
+    if is_bandcamp:
+        tags_raw = [*bc_meta.get("tags", []), "bandcamp", *tags_raw]
+    elif is_nina:
+        tags_raw = [*nina_meta.get("tags", []), *tags_raw]
+    elif is_discogs:
+        tags_raw = [*dg_meta.get("tags", []), "discogs", *tags_raw]
     tags, text_terms = extract_content_tags(
         title,
         body,
         domain,
         existing_tags=tags_raw,
-        has_audio=bool(parser.audio_urls),
+        has_audio=has_audio,
+        is_youtube=bool(yt_vid),
     )
-    if not tags_raw and "essay" not in tags and len(tags) < 6:
+    if not tags_raw and not has_audio and not has_video and "essay" not in tags and len(tags) < 6:
         tags.append("essay")
 
     cid = make_cid(url + title)
@@ -666,7 +957,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     outgoing_links = [
         {
             "id": f"lnk-{card_id}",
-            "label": f"Original-Artikel ({domain})",
+            "label": f"Original ({domain})",
             "url": url,
             "status": "ok",
             "archiveFallback": wayback,
@@ -683,30 +974,40 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "isReferencedLink": True,
         })
 
+    src_label = (
+        "Bandcamp" if is_bandcamp
+        else "Nina Protocol" if is_nina
+        else "YouTube" if yt_vid
+        else "Discogs" if is_discogs
+        else domain
+    )
+    fmt = "video" if has_video else ("audio" if has_audio else ("image" if cover_proxied else "text"))
+
     return {
         "card": {
             "id": card_id,
             "cid": cid,
             "pool": "offen",
-            "cluster": domain,
+            "cluster": src_label,
             "minutesAgo": 1,
             "author": author,
             "initials": initials,
-            "meta": f"{domain} · entschlackt",
-            "source": f"Web · {domain}",
-            "color": "#3d6b7d",
+            "meta": f"{src_label} · {dg_meta.get('era') or 'importiert'}",
+            "source": f"Web · {src_label}",
+            "color": "#2b7a68" if (is_bandcamp or is_nina) else ("#b4783c" if is_discogs else "#3d6b7d"),
             "visibility": "local",
             "isUserLocal": True,
             "isWebDistilled": True,
+            "canLookupAudio": bool(is_discogs and not has_audio),
             "coverImage": cover_proxied or None,
             "mediaImages": media_images,
-            "format": "audio" if parser.audio_urls else ("image" if cover_proxied else "text"),
+            "format": fmt,
             "title": title,
             "body": body,
             "blocks": blocks,
-            "artifact": f"{domain} · {len(blocks)} Bausteine · {cid}",
-            "tags": tags[:6],
-            "signals": {"text": {"terms": text_terms, "era": None}},
+            "artifact": f"{src_label} · {len(blocks)} Bausteine · {cid}",
+            "tags": tags[:8],
+            "signals": {"text": {"terms": text_terms, "era": dg_meta.get("era")}},
             "calmFriendly": True,
             "outgoingLinks": outgoing_links,
             "depthFloors": {},
@@ -915,6 +1216,15 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
             blocks = [{"type": "text", "text": p[:900]} for p in paragraphs] or [{"type": "text", "text": title}]
             if cover_proxied:
                 blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": feed_title})
+            if yt_vid:
+                blocks.insert(0, {
+                    "type": "video",
+                    "provider": "youtube",
+                    "videoId": yt_vid,
+                    "embedUrl": f"https://www.youtube-nocookie.com/embed/{yt_vid}?rel=0",
+                    "posterUrl": cover_proxied or "",
+                    "label": title[:64],
+                })
             cid = make_cid(link + title)
             card_id = f"rss-{cid.split(':')[1]}"
             initials = "".join(w[0] for w in re.split(r"[\s.-]+", feed_title) if w)[:2].upper() or "AT"
@@ -935,7 +1245,7 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 "rssFeedUrl": feed_url,
                 "coverImage": cover_proxied or None,
                 "mediaImages": media_images,
-                "format": "image" if cover_proxied else "text",
+                "format": "video" if yt_vid else ("image" if cover_proxied else "text"),
                 "title": title,
                 "body": body_preview,
                 "blocks": blocks,
@@ -982,8 +1292,11 @@ def fetch_rss_with_autodiscovery(url: str, max_items: int = 12, *, allow_local_t
 ADAPTER_CATALOG: list[dict] = [
     {"id": "deezer", "label": "Deezer Previews", "modality": "audio", "requiresKey": False, "desc": "30s-Hörproben + Cover (ohne Key)"},
     {"id": "archive_audio", "label": "Internet Archive Audio", "modality": "audio", "requiresKey": False, "desc": "Volle freie Audio-Aufnahmen & Sessions"},
+    {"id": "bandcamp", "label": "Bandcamp", "modality": "audio", "requiresKey": False, "desc": "Alben, Tracks & echte Bandcamp-Tags (ohne Key)"},
+    {"id": "nina", "label": "Nina Protocol", "modality": "audio", "requiresKey": False, "desc": "Unabhängige Releases & Streams (ohne Key)"},
     {"id": "musicbrainz", "label": "MusicBrainz", "modality": "audio", "requiresKey": False, "desc": "Offener Musik-Katalog (Labels, Jahre, Releases)"},
     {"id": "discogs", "label": "Discogs", "modality": "audio", "requiresKey": True, "keyName": "discogs", "desc": "Vinyl/Labels/Sub-Styles (eigener Personal Token)"},
+    {"id": "youtube", "label": "YouTube", "modality": "video", "requiresKey": True, "keyName": "youtube", "desc": "Video-Suche als Privacy-Embed (eigener API-Key)"},
     {"id": "freesound", "label": "Freesound", "modality": "audio", "requiresKey": True, "keyName": "freesound", "desc": "Samples & Field Recordings (eigener API-Key)"},
     {"id": "openlibrary", "label": "OpenLibrary", "modality": "book", "requiresKey": False, "desc": "Bücher, Cover & Themen (ohne Key)"},
     {"id": "arxiv", "label": "arXiv", "modality": "paper", "requiresKey": False, "desc": "Forschungspapiere & Abstracts (ohne Key)"},
@@ -1176,6 +1489,7 @@ def _adapter_musicbrainz(query: str, limit: int, keys: dict, *, allow_local_test
             "pool": "adapter",
             "adapterId": "musicbrainz",
             "isLiveAdapter": True,
+            "canLookupAudio": True,
             "cluster": "MusicBrainz",
             "author": artist[:48],
             "initials": "MB",
@@ -1240,6 +1554,7 @@ def _adapter_discogs(query: str, limit: int, keys: dict, *, allow_local_test: bo
             "pool": "adapter",
             "adapterId": "discogs",
             "isLiveAdapter": True,
+            "canLookupAudio": True,
             "cluster": "Discogs",
             "author": author[:48],
             "initials": "DG",
@@ -1415,27 +1730,286 @@ def _adapter_arxiv(query: str, limit: int, keys: dict, *, allow_local_test: bool
     return cards
 
 
-def refresh_adapter_audio_url(adapter: str, track_id: str, *, allow_local_test: bool = False) -> dict:
-    """Self-healing audio URL resolver for expiring signed preview URLs (e.g. Deezer 30s previews)."""
+def _adapter_bandcamp(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free Bandcamp public catalog search -> standard FeedCards with real tags & lazy playable stream."""
+    qs = urllib.parse.urlencode({"q": query, "item_type": "a"})
+    raw, ctype, _ = fetch_url_bytes(f"https://bandcamp.com/search?{qs}", allow_local_test=allow_local_test)
+    page = decode_bytes(raw, ctype)
+    cards: list[dict] = []
+    for blk in re.findall(r'<li[^>]+class=["\'][^"\']*searchresult[^"\']*["\'][^>]*>(.*?)</li>', page, re.I | re.S):
+        m_head = re.search(r'<div[^>]+class=["\'][^"\']*heading[^"\']*["\'][^>]*>.*?<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', blk, re.I | re.S)
+        if not m_head:
+            continue
+        item_url = html.unescape(m_head.group(1)).split("?", 1)[0].strip()
+        title = clean_ws(strip_html_tags(m_head.group(2)))[:140]
+        if not title or not re.match(r"^https?://", item_url, re.I):
+            continue
+        m_sub = re.search(r'<div[^>]+class=["\'][^"\']*subhead[^"\']*["\'][^>]*>(.*?)</div>', blk, re.I | re.S)
+        sub_txt = clean_ws(strip_html_tags(m_sub.group(1))) if m_sub else ""
+        artist = re.sub(r"^by\s+", "", sub_txt, flags=re.I)[:54] or "Bandcamp"
+        m_img = re.search(r'<div[^>]+class=["\'][^"\']*art[^"\']*["\'][^>]*>.*?<img[^>]+src=["\']([^"\']+)["\']', blk, re.I | re.S)
+        cover = proxy_image_url(html.unescape(m_img.group(1))) if m_img else ""
+        m_tags = re.search(r'<div[^>]+class=["\'][^"\']*tags[^"\']*["\'][^>]*>(.*?)</div>', blk, re.I | re.S)
+        raw_tags = re.sub(r"^tags:\s*", "", clean_ws(strip_html_tags(m_tags.group(1))), flags=re.I) if m_tags else ""
+        tags = ["bandcamp"] + [t for t in (_slug_tag(x) for x in re.split(r"[,;/]+", raw_tags)) if t][:5]
+        m_rel = re.search(r"\b(19\d\d|20\d\d)\b", blk)
+        era = int(m_rel.group(1)) if m_rel else None
+        cid = make_cid(f"bandcamp:{item_url}")
+        blocks: list[dict] = [
+            {
+                "type": "audio",
+                "label": f"{artist} — {title}"[:64],
+                "audioUrl": None,
+                "adapterId": "bandcamp",
+                "sourceUrl": item_url,
+                "durationSec": 180,
+                "startSec": 0,
+                "endSec": 180,
+            }
+        ]
+        if cover:
+            blocks.append({"type": "image", "imageUrl": cover, "caption": f"Bandcamp · {artist}"})
+        blocks.append({"type": "text", "text": f"{artist} · {raw_tags or 'Bandcamp Release'}"})
+        cards.append({
+            "id": f"ad-bc-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "bandcamp",
+            "isLiveAdapter": True,
+            "format": "audio",
+            "cluster": "Bandcamp",
+            "author": artist,
+            "initials": "BC",
+            "color": "#2b7a68",
+            "title": title,
+            "body": f"{artist}{f' · {raw_tags[:120]}' if raw_tags else ''}",
+            "meta": f"Bandcamp{f' · {era}' if era else ''}",
+            "tags": tags,
+            "minutesAgo": 12,
+            "visibility": "public",
+            "coverImage": cover or None,
+            "blocks": blocks,
+            "outgoingLinks": _adapter_link(item_url, f"Bandcamp · {title}"),
+            "signals": {"text": {"terms": tags, "era": era}},
+        })
+        if len(cards) >= limit:
+            break
+    return cards
+
+
+def _adapter_nina(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free Nina Protocol public API search -> playable independent releases with cover & tags."""
+    payload_bytes = json.dumps({"query": query}).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.ninaprotocol.com/v1/search",
+        data=payload_bytes,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Feed-LocalFirst/1.0 (+https://github.com/nhrlyn/substrate-feed)",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    releases = (data.get("releases") or []) if isinstance(data, dict) else []
+    cards: list[dict] = []
+    for rel in releases[:limit]:
+        if not isinstance(rel, dict):
+            continue
+        meta = rel.get("metadata") if isinstance(rel.get("metadata"), dict) else {}
+        props = meta.get("properties") if isinstance(meta.get("properties"), dict) else {}
+        slug = str(rel.get("slug") or rel.get("publicKey") or "").strip()
+        title = clean_ws(str(props.get("title") or meta.get("name") or rel.get("title") or ""))[:140]
+        if not title:
+            continue
+        artist = clean_ws(str(props.get("artist") or rel.get("artist") or "Nina Protocol"))[:54]
+        cover_raw = str(meta.get("image") or rel.get("image") or "").strip()
+        cover = proxy_image_url(cover_raw) if cover_raw.startswith("http") else ""
+        audio_raw = str(meta.get("animation_url") or "").strip()
+        if not audio_raw:
+            for fi in (props.get("files") or []):
+                if isinstance(fi, dict) and str(fi.get("uri") or "").startswith("http"):
+                    audio_raw = str(fi["uri"])
+                    break
+        audio_u = proxy_audio_url(audio_raw) if audio_raw.startswith("http") else ""
+        dur = 210
+        raw_tags = [t for t in (_slug_tag(x) for x in (props.get("tags") or [])) if t][:4]
+        tags = ["nina-protocol", *raw_tags]
+        rel_url = f"https://www.ninaprotocol.com/releases/{urllib.parse.quote(slug)}" if slug else "https://www.ninaprotocol.com"
+        cid = make_cid(f"nina:{slug or title}")
+        blocks: list[dict] = []
+        if audio_u:
+            blocks.append({
+                "type": "audio",
+                "label": f"{artist} — {title}"[:64],
+                "audioUrl": audio_u,
+                "adapterId": "nina",
+                "sourceUrl": rel_url,
+                "durationSec": dur,
+                "startSec": 0,
+                "endSec": dur,
+            })
+        if cover:
+            blocks.append({"type": "image", "imageUrl": cover, "caption": f"Nina Protocol · {artist}"})
+        desc = clean_ws(str(meta.get("description") or f"{artist} · Nina Protocol"))[:220]
+        blocks.append({"type": "text", "text": desc})
+        cards.append({
+            "id": f"ad-nn-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "nina",
+            "isLiveAdapter": True,
+            "format": "audio" if audio_u else ("image" if cover else "text"),
+            "cluster": "Nina Protocol",
+            "author": artist,
+            "initials": "NP",
+            "color": "#1a1a1a",
+            "title": title,
+            "body": desc,
+            "meta": "Nina Protocol",
+            "tags": tags,
+            "minutesAgo": 15,
+            "visibility": "public",
+            "coverImage": cover or None,
+            "blocks": blocks,
+            "outgoingLinks": _adapter_link(rel_url, f"Nina · {title}"),
+            "signals": {"text": {"terms": tags, "era": None}},
+        })
+    return cards
+
+
+def _adapter_youtube(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """YouTube Data API v3 search using user's optional API key -> privacy-enhanced youtube-nocookie cards."""
+    api_key = str((keys or {}).get("youtube") or "").strip()
+    if not api_key:
+        raise ValueError("YouTube API-Key fehlt (in Quellen -> API-Keys eintragen; einzelne YouTube-Links & Kanal-Feeds gehen auch ohne Key)")
+    qs = urllib.parse.urlencode({
+        "part": "snippet",
+        "type": "video",
+        "maxResults": str(limit),
+        "q": query,
+        "key": api_key,
+    })
+    raw, ctype, _ = fetch_url_bytes(f"https://www.googleapis.com/youtube/v3/search?{qs}", allow_local_test=allow_local_test)
+    payload = json.loads(decode_bytes(raw, ctype))
+    cards: list[dict] = []
+    for item in (payload.get("items") or [])[:limit]:
+        vid = str((item.get("id") or {}).get("videoId") or "").strip()
+        sn = item.get("snippet") or {}
+        if not vid or not sn:
+            continue
+        title = clean_ws(html.unescape(str(sn.get("title") or "")))[:140]
+        chan = clean_ws(html.unescape(str(sn.get("channelTitle") or "YouTube")))[:48]
+        desc = clean_ws(html.unescape(str(sn.get("description") or "")))[:240]
+        thumbs = sn.get("thumbnails") or {}
+        thumb_raw = (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        cover = proxy_image_url(thumb_raw)
+        watch_url = f"https://www.youtube.com/watch?v={vid}"
+        tags, terms = extract_content_tags(title, desc, "youtube.com", is_youtube=True)
+        cid = make_cid(f"youtube:{vid}")
+        blocks = [
+            {
+                "type": "video",
+                "provider": "youtube",
+                "videoId": vid,
+                "embedUrl": f"https://www.youtube-nocookie.com/embed/{vid}?rel=0",
+                "posterUrl": cover or "",
+                "label": title[:64],
+            },
+            {"type": "text", "text": desc or f"{chan} · YouTube"},
+        ]
+        if cover:
+            blocks.insert(1, {"type": "image", "imageUrl": cover, "caption": chan})
+        cards.append({
+            "id": f"ad-yt-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": "youtube",
+            "isLiveAdapter": True,
+            "format": "video",
+            "cluster": "YouTube",
+            "author": chan,
+            "initials": "YT",
+            "color": "#3d6b7d",
+            "title": title,
+            "body": desc or chan,
+            "meta": f"YouTube · {chan}",
+            "tags": tags[:6],
+            "minutesAgo": 15,
+            "visibility": "public",
+            "coverImage": cover or None,
+            "blocks": blocks,
+            "outgoingLinks": _adapter_link(watch_url, f"YouTube · {title}"),
+            "signals": {"text": {"terms": terms, "era": None}},
+        })
+    return cards
+
+
+def refresh_adapter_audio_url(adapter: str, track_id: str = "", source_url: str = "", *, allow_local_test: bool = False) -> dict:
+    """Self-healing audio URL resolver for expiring signed preview URLs (Deezer 30s, Bandcamp mp3-128)."""
     aid = (adapter or "").strip().lower()
-    tid = re.sub(r"[^a-zA-Z0-9_-]+", "", (track_id or "").strip())
-    if not tid:
-        raise ValueError("Track-ID fehlt")
     if aid == "deezer":
+        tid = re.sub(r"[^a-zA-Z0-9_-]+", "", (track_id or "").strip())
+        if not tid:
+            raise ValueError("Track-ID fehlt")
         raw, ctype, _ = fetch_url_bytes(f"https://api.deezer.com/track/{tid}", allow_local_test=allow_local_test)
         payload = json.loads(decode_bytes(raw, ctype))
         prev = str(payload.get("preview") or "").strip()
         if not prev:
             raise ValueError("Keine frische Hörprobe für diesen Track verfügbar")
         return {"ok": True, "adapter": "deezer", "trackId": tid, "audioUrl": proxy_audio_url(prev), "durationSec": 30}
+    if aid == "bandcamp":
+        u = (source_url or "").strip()
+        if not re.match(r"^https?://", u, re.I):
+            raise ValueError("Bandcamp-URL fehlt")
+        raw, ctype, final_u = fetch_url_bytes(u, allow_local_test=allow_local_test)
+        meta = extract_bandcamp_metadata(decode_bytes(raw, ctype), final_u)
+        if not meta.get("tracks"):
+            raise ValueError("Kein direkter Bandcamp-Stream auf dieser Seite gefunden")
+        t0 = meta["tracks"][0]
+        return {
+            "ok": True,
+            "adapter": "bandcamp",
+            "audioUrl": t0["audioUrl"],
+            "durationSec": t0["durationSec"],
+            "label": t0["title"],
+            "tags": meta.get("tags", []),
+        }
     raise ValueError(f"Audio-Refresh für Adapter '{aid}' nicht unterstützt")
+
+
+def match_audio_for_query(query: str, *, allow_local_test: bool = False) -> dict:
+    """1-click audio bridge for metadata-only releases (Discogs, MusicBrainz): matches Deezer 30s or Archive Audio."""
+    clean_q = clean_ws(query)[:120]
+    if not clean_q:
+        raise ValueError("Suchbegriff fehlt")
+    for aid, fn in (("deezer", _adapter_deezer), ("archive_audio", _adapter_archive_audio)):
+        try:
+            cards = fn(clean_q, 2, {}, allow_local_test=allow_local_test)
+            for c in cards:
+                ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and b.get("audioUrl")), None)
+                if ab:
+                    return {
+                        "ok": True,
+                        "adapter": aid,
+                        "matchedTitle": c.get("title", ""),
+                        "matchedAuthor": c.get("author", ""),
+                        "audioBlock": ab,
+                    }
+        except Exception:
+            continue
+    return {"ok": False, "error": "Keine passende Hörprobe gefunden"}
 
 
 ADAPTER_HANDLERS = {
     "deezer": _adapter_deezer,
     "archive_audio": _adapter_archive_audio,
+    "bandcamp": _adapter_bandcamp,
+    "nina": _adapter_nina,
     "musicbrainz": _adapter_musicbrainz,
     "discogs": _adapter_discogs,
+    "youtube": _adapter_youtube,
     "freesound": _adapter_freesound,
     "openlibrary": _adapter_openlibrary,
     "arxiv": _adapter_arxiv,
@@ -2889,13 +3463,27 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             aid = (qs.get("adapter") or [""])[0].strip()
             tid = (qs.get("id") or [""])[0].strip()
+            surl = (qs.get("url") or [""])[0].strip()
             try:
-                res = refresh_adapter_audio_url(aid, tid, allow_local_test=self.allow_local_test)
+                res = refresh_adapter_audio_url(aid, tid, surl, allow_local_test=self.allow_local_test)
                 self._send_json(res)
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             except Exception as exc:
                 self._send_json({"ok": False, "error": f"Audio-Refresh fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
+            return
+        if parsed.path == "/api/adapters/match-audio":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = (qs.get("q") or [""])[0].strip()
+            try:
+                res = match_audio_for_query(q, allow_local_test=self.allow_local_test)
+                self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.NOT_FOUND)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"Hörproben-Suche fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
             return
         if parsed.path == "/api/proxy/image":
             if not self._check_rate(PROXY_RATE_LIMITER):

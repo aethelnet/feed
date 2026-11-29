@@ -297,11 +297,15 @@
           <button type="button" class="btn primary sm" id="btn-src-adapter-dig">Suchen</button>
         </div>
         <details style="margin-top:8px;">
-          <summary class="mono sm muted" style="cursor:pointer;">API-Keys (Discogs, Freesound · lokal)</summary>
+          <summary class="mono sm muted" style="cursor:pointer;">API-Keys (Discogs, YouTube, Freesound · lokal)</summary>
           <div class="src-keys-grid">
             <label class="src-key-field">
               <span class="mono sm muted">Discogs Personal Token</span>
               <input type="password" id="src-key-discogs" placeholder="Optional · Vinyl/Labels/Sub-Styles" autocomplete="off" />
+            </label>
+            <label class="src-key-field">
+              <span class="mono sm muted">YouTube Data API v3 Key</span>
+              <input type="password" id="src-key-youtube" placeholder="Optional · Video-Suche (Links gehen ohne Key)" autocomplete="off" />
             </label>
             <label class="src-key-field">
               <span class="mono sm muted">Freesound API-Key</span>
@@ -350,10 +354,10 @@
 
     <div class="rd-section">
       <div class="rd-row-between" style="margin-bottom:6px;">
-        <span class="rd-lbl">Einzelnen Web- / Bandcamp-Link holen</span>
+        <span class="rd-lbl">Link holen (Bandcamp, YouTube, Nina, Discogs, Web)</span>
       </div>
       <div class="rmp-collab-row">
-        <input type="url" id="src-web-url" placeholder="https://artist.bandcamp.com/album/… oder Artikel" />
+        <input type="url" id="src-web-url" placeholder="https://… Bandcamp, YouTube, Nina, Discogs oder Artikel" />
         <button type="button" class="btn sm" id="btn-src-distill">Laden</button>
       </div>
       <div id="src-discovered-rss" class="hidden" style="margin-top:6px;"></div>
@@ -371,7 +375,7 @@
           <span>Tag-Schärfen teilen <span class="muted sm" id="src-spatial-sig-lbl">(Opt-in · öffentlich)</span></span>
         </label>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
-          <button type="button" class="btn sm" id="btn-src-fresh-start" title="Zurück zum ruhigen Erststart: nur 2 Räume (Mein Tisch + Niklas · Updates), ohne Demo-Karten oder vorab abonnierte News-Feeds">Alles auf Anfang</button>
+          <button type="button" class="btn sm" id="btn-src-fresh-start" title="Zurück zum ruhigen Erststart: 1 sauberer Raum (Mein Tisch), ohne Demo-Karten oder vorab abonnierte News-Feeds">Alles auf Anfang</button>
           <button type="button" class="btn ghost sm" id="btn-src-load-demos" title="Beispiel-Räume (Live-Netz, Fashion, Anime, K-Pop, Werkstatt) zum Ausprobieren laden">Demo-Räume laden</button>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
