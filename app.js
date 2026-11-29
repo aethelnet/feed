@@ -12283,6 +12283,27 @@
     updateLabyrinthGhost(w.wx, w.wy);
   }
 
+  let _vpW = viewport.clientWidth || window.innerWidth || 1280;
+  let _vpH = viewport.clientHeight || window.innerHeight || 820;
+  const syncCachedViewportSize = () => {
+    const nw = viewport.clientWidth || window.innerWidth || 1280;
+    const nh = viewport.clientHeight || window.innerHeight || 820;
+    if (nw !== _vpW || nh !== _vpH) {
+      _vpW = nw;
+      _vpH = nh;
+      _lastPlaneTx = NaN; // force immediate transform re-center on resize!
+    }
+  };
+  window.addEventListener("resize", syncCachedViewportSize, { passive: true });
+  if (typeof ResizeObserver !== "undefined") {
+    try { new ResizeObserver(syncCachedViewportSize).observe(viewport); } catch {}
+  }
+  let _lastPlaneTx = NaN;
+  let _lastPlaneTy = NaN;
+  let _lastPlaneZ = NaN;
+  let _lastHudAt = 0;
+  let _hudDirtyAfterPan = false;
+
   function tick() {
     if (!isPanning && activePointers.size === 0) {
       const speed = Math.hypot(state.vel.x, state.vel.y);
@@ -12301,12 +12322,13 @@
     const prevX = state.cam.x;
     const prevY = state.cam.y;
     const prevZ = state.zoom;
-    const lerpSpeed = Date.now() < state.snappySnapUntil ? 0.42 : state.autoZoom ? 0.25 : 0.26;
+    const now = Date.now();
+    const lerpSpeed = now < state.snappySnapUntil ? 0.42 : state.autoZoom ? 0.25 : 0.26;
     state.cam.x += (state.target.x - state.cam.x) * lerpSpeed;
     state.cam.y += (state.target.y - state.cam.y) * lerpSpeed;
     state.zoom += (state.targetZoom - state.zoom) * (state.autoZoom ? 0.26 : 0.28);
 
-    if (Date.now() >= state.zoomLockUntil && !state.inPlaceFocusZoom) {
+    if (now >= state.zoomLockUntil && !state.inPlaceFocusZoom) {
       if (state.zoom >= ZOOM_IN_THRESHOLD) {
         const diveTile = (state.autoZoom && state.autoZoom.tile) || state.zoomTargetTile || nearestDiveableTile(state.cam.x, state.cam.y);
         if (state.floorZ === 0 && state.dilationLevel < 2) {
@@ -12323,18 +12345,39 @@
       }
     }
 
-    const vw = viewport.clientWidth;
-    const vh = viewport.clientHeight;
     const z = state.zoom;
-    const tx = vw * 0.5 - state.cam.x * z;
-    const ty = vh * 0.5 - state.cam.y * z;
-    plane.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${z.toFixed(4)})`;
+    const tx = _vpW * 0.5 - state.cam.x * z;
+    const ty = _vpH * 0.5 - state.cam.y * z;
+    const movedPlane = !(
+      Math.abs(tx - _lastPlaneTx) <= 0.08 &&
+      Math.abs(ty - _lastPlaneTy) <= 0.08 &&
+      Math.abs(z - _lastPlaneZ) <= 0.0002
+    );
+    if (movedPlane) {
+      _lastPlaneTx = tx;
+      _lastPlaneTy = ty;
+      _lastPlaneZ = z;
+      plane.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${z.toFixed(4)})`;
 
-    const dotStep = Math.max(14, 28 * z);
-    viewport.style.backgroundSize = `${dotStep.toFixed(1)}px ${dotStep.toFixed(1)}px`;
-    viewport.style.backgroundPosition = `${(tx % dotStep).toFixed(1)}px ${(ty % dotStep).toFixed(1)}px`;
+      // Only shift background-position when a patterned room/lens texture is actually rendered (zero full-viewport repaints on flat paper!)
+      if (viewport.classList.contains("has-custom-room-style") || document.body.classList.contains("dlens-custom")) {
+        const dotStep = Math.max(14, 28 * z);
+        viewport.style.backgroundSize = `${dotStep.toFixed(1)}px ${dotStep.toFixed(1)}px`;
+        viewport.style.backgroundPosition = `${(tx % dotStep).toFixed(1)}px ${(ty % dotStep).toFixed(1)}px`;
+      }
+    }
 
-    if (Math.hypot(state.cam.x - prevX, state.cam.y - prevY) > 0.7 || Math.abs(state.zoom - prevZ) > 0.005) {
+    const camMoved = Math.hypot(state.cam.x - prevX, state.cam.y - prevY) > 0.7 || Math.abs(state.zoom - prevZ) > 0.005;
+    if (camMoved) {
+      _hudDirtyAfterPan = true;
+      if (now - _lastHudAt >= 95) {
+        _lastHudAt = now;
+        updateHudNow();
+        updateZoomPortalHud();
+      }
+    } else if (_hudDirtyAfterPan) {
+      _hudDirtyAfterPan = false;
+      _lastHudAt = now;
       updateHudNow();
       updateZoomPortalHud();
     }

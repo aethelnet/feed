@@ -14913,13 +14913,18 @@ body.dark .cp-guard-banner {
   color: var(--muted);
 }
 
-/* ==================== v80: DELIBERATE BOLD OBSIDIAN AUDIO PLAYER BLOCKS ==================== */
-/* High-contrast pitch-black hardware tape modules against quiet paper (Grid, Reader, BSP, Sheet & Transport) */
-.lens-wave-deck,
+/* ==================== v80b: SMOOTH 60FPS CANVAS CONTAINMENT + CALM IDLE AUDIO / BOLD ACTIVE OBSIDIAN ==================== */
+/* Offscreen tile paint-skipping without breaking getBoundingClientRect() or overflowing active editors/popovers */
+.tile:not(.is-in-place-edit):not(.is-unfolded):not(.is-flipped):not(.is-labyrinth-dragging):not(.is-box-moving):not(.is-stack-card) {
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: 308px 308px;
+}
+
+/* Shared obsidian hardware tokens (used boldly on ACTIVE playing audio, opened Reader deck & Now-Playing bar — NEVER screaming black magnets on idle desk cards!) */
+.tile.is-audio-active .lens-wave-deck,
 .cm-audio-box,
-.fe-pane-audio-box .t-wave-strip,
-.sh-clip-audio,
-.sh-db-audio-row,
+.sh-clip-audio.is-playing,
 .audio-now-bar {
   --aud-bg: #111111;
   --aud-ink: #f5f3ee;
@@ -14929,24 +14934,23 @@ body.dark .cp-guard-banner {
   --aud-line: rgba(245, 243, 238, 0.18);
   --aud-border: #111111;
 }
-body.dark .lens-wave-deck,
+body.dark .tile.is-audio-active .lens-wave-deck,
 body.dark .cm-audio-box,
-body.dark .fe-pane-audio-box .t-wave-strip,
-body.dark .sh-clip-audio,
-body.dark .sh-db-audio-row,
+body.dark .sh-clip-audio.is-playing,
 body.dark .audio-now-bar {
   --aud-bg: #070808;
   --aud-border: #2f3331;
 }
 
-/* 1. Grid Audio Decks (both Audio-only lens cards & standard audio tiles) */
+/* 1. Idle Desk Audio Cards: calm paper surface + crisp full-width symmetric dark waveform (zero visual black-hole distraction!) */
 .lens-wave-deck {
-  background: var(--aud-bg) !important;
-  color: var(--aud-ink) !important;
-  border: 1px solid var(--aud-border) !important;
+  background: var(--surface-2) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border) !important;
   border-radius: 0 !important;
   padding: 12px 13px 10px;
   gap: 10px;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
 }
 .lens-wave-deck .lens-wave-bars {
   align-items: center;
@@ -14955,42 +14959,73 @@ body.dark .audio-now-bar {
   width: 100%;
 }
 .lens-wave-deck .wf-bar {
-  background: var(--aud-bar-off) !important;
+  background: color-mix(in srgb, var(--muted) 28%, transparent) !important;
   border-radius: 2px;
 }
 .lens-wave-deck .wf-bar.in-slice {
-  background: var(--aud-bar-on) !important;
+  background: var(--text) !important;
 }
 .lens-wave-deck .wf-bar.is-head {
-  background: #ffffff !important;
+  background: var(--text) !important;
 }
 .lens-wave-deck .lens-wave-cap-title {
-  color: var(--aud-ink) !important;
+  color: var(--text) !important;
   font-weight: 560;
 }
 .lens-wave-deck .lens-wave-dur,
 .lens-wave-deck .mono,
 .lens-wave-deck .muted {
-  color: var(--aud-ink-muted) !important;
+  color: var(--muted) !important;
 }
 .lens-wave-deck .wf-play-btn {
-  background: var(--aud-ink) !important;
-  color: var(--aud-bg) !important;
-  border: 1px solid var(--aud-ink) !important;
-  font-weight: 700;
+  background: transparent !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border-strong) !important;
+  font-weight: 600;
   text-decoration: none !important;
 }
 .lens-wave-deck .wf-play-btn:hover {
-  background: #ffffff !important;
-  border-color: #ffffff !important;
-}
-.lens-wave-deck .wf-play-btn.playing {
-  background: transparent !important;
-  color: #ffffff !important;
-  border: 1px solid #ffffff !important;
+  border-color: var(--text) !important;
+  background: var(--text) !important;
+  color: var(--surface) !important;
 }
 
-/* 2. Reader Audio Clip Deck (full-width symmetric waveform + crisp white trim sliders) */
+/* Actively playing desk card turns bold obsidian -> immediate clear focal anchor ONLY while playing! */
+.tile.is-audio-active .lens-wave-deck {
+  background: var(--aud-bg) !important;
+  color: var(--aud-ink) !important;
+  border-color: var(--aud-border) !important;
+}
+.tile.is-audio-active .lens-wave-deck .wf-bar {
+  background: var(--aud-bar-off) !important;
+}
+.tile.is-audio-active .lens-wave-deck .wf-bar.in-slice {
+  background: var(--aud-bar-on) !important;
+}
+.tile.is-audio-active .lens-wave-deck .wf-bar.is-head {
+  background: #ffffff !important;
+}
+.tile.is-audio-active .lens-wave-deck .lens-wave-cap-title {
+  color: var(--aud-ink) !important;
+}
+.tile.is-audio-active .lens-wave-deck .lens-wave-dur,
+.tile.is-audio-active .lens-wave-deck .mono,
+.tile.is-audio-active .lens-wave-deck .muted {
+  color: var(--aud-ink-muted) !important;
+}
+.tile.is-audio-active .lens-wave-deck .wf-play-btn {
+  background: var(--aud-ink) !important;
+  color: var(--aud-bg) !important;
+  border-color: var(--aud-ink) !important;
+  font-weight: 700;
+}
+.tile.is-audio-active .lens-wave-deck .wf-play-btn.playing {
+  background: transparent !important;
+  color: #ffffff !important;
+  border-color: #ffffff !important;
+}
+
+/* 2. Opened Reader Audio Clip Deck: bold obsidian hardware deck (since user actively opened this track!) */
 .cm-audio-box {
   background: var(--aud-bg) !important;
   color: var(--aud-ink) !important;
@@ -15058,67 +15093,45 @@ body.dark .audio-now-bar {
   background: var(--aud-ink) !important;
 }
 
-/* 3. BSP Audio Panes (bold obsidian ribbon, 100% responsive down to micro cells) */
+/* 3. BSP Audio Panes: quiet crisp paper at rest, full-width black symmetric waveform (zero clipping!) */
 .fe-pane-audio-box .t-wave-strip {
-  background: var(--aud-bg) !important;
-  color: var(--aud-ink) !important;
-  border: 1px solid var(--aud-border) !important;
-  padding: 6px 8px;
+  background: var(--surface-2) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border) !important;
+  padding: 5px 7px;
 }
 .fe-pane-audio-box .wf-bar {
-  background: var(--aud-bar-off) !important;
+  background: color-mix(in srgb, var(--muted) 30%, transparent) !important;
 }
 .fe-pane-audio-box .wf-bar.in-slice {
-  background: var(--aud-bar-on) !important;
+  background: var(--text) !important;
 }
 .fe-pane-audio-box .wf-slice-lbl {
-  color: var(--aud-ink-muted) !important;
-}
-.fe-pane-audio-box .wf-play-btn {
-  background: var(--aud-ink) !important;
-  color: var(--aud-bg) !important;
-  border: 1px solid var(--aud-ink) !important;
-  font-weight: 700;
-  text-decoration: none !important;
-}
-.fe-pane-audio-box .wf-play-btn.playing {
-  background: transparent !important;
-  color: #ffffff !important;
-  border: 1px solid #ffffff !important;
+  color: var(--muted) !important;
 }
 
-/* 4. Blatt Audio Clips & Audio Rail Rows (crisp obsidian tape embedded in editorial paper) */
-.sh-clip-audio,
-.sh-db-audio-row {
+/* 4. Blatt Audio Clips: calm paper tape at rest, turns bold obsidian ONLY while playing! */
+.sh-clip-audio.is-playing {
   background: var(--aud-bg) !important;
   color: var(--aud-ink) !important;
-  border: 1px solid var(--aud-border) !important;
+  border-color: var(--aud-border) !important;
 }
-.sh-clip-audio .sh-clip-play-btn,
-.sh-db-audio-row .sh-clip-play-btn {
+.sh-clip-audio.is-playing .sh-clip-play-btn {
   background: var(--aud-ink) !important;
   color: var(--aud-bg) !important;
-  border: 1px solid var(--aud-ink) !important;
+  border-color: var(--aud-ink) !important;
 }
-.sh-clip-audio .sh-clip-play-btn.is-playing,
-.sh-db-audio-row .sh-clip-play-btn.is-playing {
-  background: transparent !important;
-  color: #ffffff !important;
-  border: 1px solid #ffffff !important;
-}
-.sh-clip-audio .sh-clip-wave .wf-bar {
+.sh-clip-audio.is-playing .sh-clip-wave .wf-bar {
   background: var(--aud-bar-on) !important;
 }
-.sh-clip-audio .sh-clip-audio-lbl,
-.sh-db-audio-row .sh-db-audio-lbl {
+.sh-clip-audio.is-playing .sh-clip-audio-lbl {
   color: var(--aud-ink) !important;
 }
-.sh-clip-audio .sh-clip-audio-dur,
-.sh-db-audio-row .mono {
+.sh-clip-audio.is-playing .sh-clip-audio-dur {
   color: var(--aud-ink-muted) !important;
 }
 
-/* 5. Bottom Now-Playing Transport Deck */
+/* 5. Bottom Now-Playing Transport Deck (only visible while music plays -> bold obsidian hardware strip!) */
 .audio-now-bar {
   background: var(--aud-bg) !important;
   color: var(--aud-ink) !important;
