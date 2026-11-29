@@ -255,9 +255,16 @@
       btn.setAttribute("aria-pressed", on ? "true" : "false");
     });
 
-    // Update legal footer badge
+    // Update legal footer badge & Blatt mode tab
     const legBadge = document.querySelector(".src-legal-foot .mono");
     if (legBadge) legBadge.textContent = en ? "AGPL-3.0 · Local" : "AGPL-3.0 · Lokal";
+    const sheetBtn = document.getElementById("btn-mode-sheet");
+    if (sheetBtn) {
+      sheetBtn.textContent = en ? "Sheet" : "Blatt";
+      sheetBtn.title = en
+        ? "Full-screen Sheet (Markdown & LaTeX block editor + card database)"
+        : "Vollbild-Blatt (Block-Editor mit Markdown, LaTeX & Karten-Datenbank)";
+    }
   }
 
   // Idiomatic English translations for built-in spaces & curated starter cards

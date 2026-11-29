@@ -15,8 +15,10 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-name">Feed</span>
+    <div class="brand" role="tablist" aria-label="Modus">
+      <button type="button" class="brand-name brand-tab active" id="btn-mode-feed" data-app-mode="feed" role="tab" aria-selected="true" title="2D-Tisch, Räume &amp; Sammlungen">Feed</button>
+      <span class="brand-sep" aria-hidden="true">/</span>
+      <button type="button" class="brand-tab" id="btn-mode-sheet" data-app-mode="sheet" role="tab" aria-selected="false" title="Vollbild-Blatt (Block-Editor mit Markdown, LaTeX &amp; Karten-Datenbank)">Blatt</button>
     </div>
 
     <!-- Active Space switcher (plain un-styled text links in Vanilla!) -->
@@ -138,6 +140,9 @@
       <span class="cel-mark is-right">Vertiefung →</span>
     </div>
   </main>
+
+  <!-- Dedicated Full-Screen Blatt (Sheet) Workspace: Sharp 0px Card DB Rail + Markdown/LaTeX Block Editor -->
+  <main id="sheet-workspace" class="sheet-workspace hidden" aria-label="Blatt — Block-Editor &amp; Karten-Datenbank"></main>
 
   <!-- Floating Gap-Placement Banner (when placing a forged card into an exact slot!) -->
   <div id="placement-banner" class="placement-banner hidden" role="status" aria-live="polite">
@@ -755,6 +760,7 @@
   <script src="data.js"></script>
   <script src="card-engine.js"></script>
   <script src="i18n.js"></script>
+  <script src="sheet.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

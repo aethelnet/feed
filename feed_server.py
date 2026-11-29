@@ -46,6 +46,7 @@ ALLOWED_STATIC_FILES = {
     "/data.js": "data.js",
     "/card-engine.js": "card-engine.js",
     "/i18n.js": "i18n.js",
+    "/sheet.js": "sheet.js",
     "/sw.js": "sw.js",
     "/icon.svg": "icon.svg",
     "/manifest.webmanifest": "manifest.webmanifest",

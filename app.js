@@ -1098,6 +1098,7 @@
     activeForgeSecIdx: 0,
     dragForgeState: null, // { kind: "shelf", baseId } | { kind: "brick", idx }
     archiveDrawerOpen: false,
+    appMode: "feed", // "feed" | "sheet" (Blatt full-screen block editor + card database)
     collageVisibility: "e2ee", // "local" | "e2ee" | "public"
     collageTray: [], // collected provenance snippets across any Space / floor!
     pinsBySpace: (() => {
@@ -2900,6 +2901,7 @@
         score: base._eval.score,
         substance: base._eval.substance || computeCardSubstance(base),
         isCollage: !!base.isCollage,
+        sheetDocId: base.sheetDocId || null,
         isForgeDoc: !!base.isForgeDoc,
         forgeDocId: base.forgeDocId || null,
         galleryFrameCount: Number(base.galleryFrameCount || 0),
@@ -3741,6 +3743,7 @@
           score: ev.score,
           substance: ev.substance || computeCardSubstance(base),
           isCollage: !!base.isCollage,
+        sheetDocId: base.sheetDocId || null,
           isForgeDoc: !!base.isForgeDoc,
           forgeDocId: base.forgeDocId || null,
           galleryFrameCount: Number(base.galleryFrameCount || 0),
@@ -7636,8 +7639,8 @@
   }
 
   function renderTileMidHtml(t, sourceLabel = "") {
-    // 1. Collage card: 0px clickable provenance frames with quiet known-source recognition (Option 2 × Option 3)
-    if (t.isCollage && t.provenance && t.provenance.length) {
+    // 1. Collage / Sheet card: 0px clickable provenance frames with quiet known-source recognition (Option 2 × Option 3)
+    if ((t.isCollage || t.sheetDocId) && t.provenance && t.provenance.length) {
       const spNow = activeSpace();
       const pinIdSet = new Set(activePins(spNow).map((x) => x.baseId));
       const rows = t.provenance
@@ -14005,6 +14008,7 @@
             <summary class="btn ghost sm" title="${T("Weitere Aktionen", "More actions")}">⋯</summary>
             <div class="cm-more-pop">
               <button type="button" class="btn ghost sm" id="btn-cm-quick-comment">${T("+ Notiz", "+ Note")}${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
+              <button type="button" class="btn ghost sm" id="btn-cm-to-sheet">${T("→ Im Blatt zitieren", "→ Cite in Sheet")}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-dive">${T("Reinzoomen", "Zoom In")}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-extract-feed">${T("Rezept extrahieren", "Extract Recipe")}</button>
               ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? T("Curator aktiv", "Curator active") : T("Curator folgen", "Follow curator")}</button>` : ""}
@@ -14593,7 +14597,19 @@
       remixCardOntoTable(c);
       return true;
     }
+    if (e.target.closest("#btn-cm-to-sheet")) {
+      closeQuiet();
+      if (typeof setAppMode === "function") setAppMode("sheet");
+      if (window.FEED_SHEET) window.FEED_SHEET.citeCard(c);
+      return true;
+    }
     if (e.target.closest("#btn-cm-edit")) {
+      if (c.isUserLocal && c.sheetDocId && window.FEED_SHEET) {
+        closeQuiet();
+        if (typeof setAppMode === "function") setAppMode("sheet");
+        window.FEED_SHEET.openDoc(c.sheetDocId);
+        return true;
+      }
       if (!c.isUserLocal) {
         remixCardOntoTable(c);
         return true;
@@ -15102,6 +15118,15 @@
       return;
     }
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (state.appMode === "sheet") {
+      if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        const order = ["vanilla", "light", "dark", "zeitung"];
+        const cur = order.includes(state.paperPreset) ? state.paperPreset : "vanilla";
+        applyPaperPreset(order[(order.indexOf(cur) + 1) % order.length]);
+      }
+      return;
+    }
     if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       openQuickSearch();
@@ -15768,6 +15793,7 @@
       savedByBaseId: state.savedByBaseId || {},
       coreLoop: safeCoreLoop,
       forgeDocs: state.forgeDocs,
+      sheetDocs: window.FEED_SHEET ? window.FEED_SHEET.exportDocs() : [],
       cards: persistedCards,
       blobs,
     };
@@ -15938,6 +15964,9 @@
     if (Array.isArray(obj.forgeDocs) && obj.forgeDocs.length) {
       state.forgeDocs = obj.forgeDocs;
       for (const d of obj.forgeDocs) await ENG.saveForgeDoc(d);
+    }
+    if (Array.isArray(obj.sheetDocs) && obj.sheetDocs.length && window.FEED_SHEET) {
+      window.FEED_SHEET.importDocs(obj.sheetDocs);
     }
     if (Array.isArray(obj.cards)) {
       for (const c of obj.cards) await upsertPersistedCard(c, false);
@@ -19783,7 +19812,35 @@
   }
   window.addEventListener("hashchange", checkArtifactHashOpen);
 
+  function setAppMode(mode) {
+    const next = mode === "sheet" ? "sheet" : "feed";
+    state.appMode = next;
+    document.body.dataset.appMode = next;
+    const ws = $("#sheet-workspace");
+    if (ws) ws.classList.toggle("hidden", next !== "sheet");
+    $$("button[data-app-mode]").forEach((btn) => {
+      const on = btn.dataset.appMode === next;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    if (next === "sheet") {
+      closeAllSideDrawers();
+      toggleShelfPopover(false);
+      toggleTrailPopover(false);
+      if (state.unfoldedCard) closeUnfoldedCard(true);
+      if (window.FEED_SHEET) window.FEED_SHEET.render();
+    } else {
+      renderGrid();
+    }
+  }
+
   document.addEventListener("click", (e) => {
+    const modeBtn = e.target.closest("button[data-app-mode]");
+    if (modeBtn) {
+      e.stopPropagation();
+      setAppMode(modeBtn.dataset.appMode);
+      return;
+    }
     const langBtn = e.target.closest("[data-set-lang]");
     if (langBtn) {
       e.stopPropagation();
@@ -19798,11 +19855,104 @@
         if (state.drawerOpen) renderRecipeDrawer();
         if (state.traceDrawerOpen) renderTraceDrawer();
         if (state.quickSearchOpen) renderQuickSearch();
+        if (state.appMode === "sheet" && window.FEED_SHEET) window.FEED_SHEET.render();
         renderGrid();
         toast(T("Sprache: Deutsch", "Language: English"));
       });
     }
   }, true);
+
+  if (window.FEED_SHEET) {
+    window.FEED_SHEET.init({
+      getContext: () => ({
+        cards: DATA.cards,
+        spaces: state.spaces,
+        activeSpaceId: state.activeSpaceId,
+        savedByBaseId: state.savedByBaseId,
+        pinsBySpace: state.pinsBySpace,
+      }),
+      toast,
+      openCardInFeed: (cardId) => {
+        setAppMode("feed");
+        const target = DATA.cards.find((c) => c.id === cardId);
+        if (target) {
+          const onDesk = state.currentTiles.find((x) => x.baseId === cardId);
+          openCardReader(onDesk || target);
+        }
+      },
+      publishSheetCard: ({ existingCardId, sheetDocId, title, body, tags, blocks, provenance }) => {
+        const sp = activeSpace();
+        let card = existingCardId ? DATA.cards.find((c) => c.id === existingCardId) : null;
+        const isNew = !card;
+        if (!card) {
+          const id = `sheet-card-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+          card = {
+            id,
+            cid: makeCid(id + title),
+            isUserLocal: true,
+            isCollage: provenance.length > 0,
+            sheetDocId,
+            pool: "freunde",
+            visibility: "local",
+            author: T("Du · Blatt", "You · Sheet"),
+            meta: T("Blatt · lokal", "Sheet · local"),
+            cluster: sp.name,
+            color: sp.color || "#368470",
+            title,
+            body,
+            artifact: `${T("Blatt", "Sheet")}${provenance.length ? ` · ${provenance.length} ${T("Quellen", "sources")}` : ""}`,
+            tags: tags.length ? tags : ["blatt"],
+            blocks,
+            provenance,
+            calmFriendly: true,
+            createdAt: Date.now(),
+          };
+          DATA.cards.unshift(card);
+        } else {
+          card.sheetDocId = sheetDocId;
+          card.isCollage = provenance.length > 0;
+          card.title = title;
+          card.body = body;
+          card.tags = tags.length ? tags : card.tags || ["blatt"];
+          card.blocks = blocks;
+          card.provenance = provenance;
+          card.artifact = `${T("Blatt", "Sheet")}${provenance.length ? ` · ${provenance.length} ${T("Quellen", "sources")}` : ""}`;
+          card.updatedAt = Date.now();
+        }
+        sp.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
+        if (!sp.curatedCardIds.includes(card.id)) sp.curatedCardIds.unshift(card.id);
+        persistSpacesLocal();
+        ENG.saveLocalCard(card).catch(() => {});
+        setAppMode("feed");
+        if (isNew) {
+          const sm = spacePlacements(sp);
+          if (!sm[card.id]) {
+            const occupied = new Set(state.currentTiles.filter((t) => !t.isToothGap).map((t) => `${t.gx},${t.gy}`));
+            let gx = 0, gy = 0;
+            const ring = [[0, 0], [1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1], [2, 0]];
+            for (const [cx, cy] of ring) {
+              if (!occupied.has(`${cx},${cy}`)) { gx = cx; gy = cy; break; }
+            }
+            sm[card.id] = { gx, gy, nudged: false, updatedAt: Date.now() };
+            ENG.saveSpacePlacements({ spaceId: sp.id, positions: sm, updatedAt: Date.now() });
+          }
+        }
+        renderGrid(null, { animateLabyrinth: true });
+        const landed = state.currentTiles.find((x) => x.baseId === card.id);
+        if (landed) {
+          state.target.x = landed.wx;
+          state.target.y = landed.wy;
+        }
+        toast(
+          isNew
+            ? T(`Blatt „${shortLabel(title, 26)}“ auf dem Feed-Tisch abgelegt`, `Sheet "${shortLabel(title, 26)}" placed on Feed desk`)
+            : T(`Blatt „${shortLabel(title, 26)}“ auf dem Tisch aktualisiert`, `Sheet "${shortLabel(title, 26)}" updated on desk`)
+        );
+        return card.id;
+      },
+    });
+  }
+  document.body.dataset.appMode = "feed";
 
   I18N.localizeData(DATA, state.spaces);
   I18N.applyStaticDom();
