@@ -3321,6 +3321,7 @@ def _adapter_youtube(query: str, limit: int, keys: dict, *, allow_local_test: bo
     qs = urllib.parse.urlencode({
         "part": "snippet",
         "type": "video",
+        "videoEmbeddable": "true",
         "maxResults": str(limit),
         "q": query,
         "key": api_key,
@@ -6916,7 +6917,8 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # Minimal bare origin only for explicitly clicked cross-origin media embeds (e.g. YouTube Error-153 check); all outgoing <a> links stay rel="noopener noreferrer" and proxy fetches stay server-side!
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         super().end_headers()
 

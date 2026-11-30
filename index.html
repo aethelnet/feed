@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="referrer" content="no-referrer" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta name="theme-color" content="#368470" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -820,7 +820,7 @@
         <section>
           <h4>Datenschutz (DSGVO / GDPR)</h4>
           <p><strong>0 Cookies · 0 Tracking · 0 Accounts · 0 externe Fonts.</strong> Alle Räume, Karten, Notizen, Rezepte, Stapel und Medien bleiben ausschließlich lokal in deinem Browser (<code>localStorage</code> &amp; <code>IndexedDB</code> — technisch erforderlich nach § 25 Abs. 2 TDDDG).</p>
-          <p><strong>Zustandsloser Fetch-Proxy:</strong> Beim Laden von RSS/Atom-Feeds, Web-Artikeln, Adaptern oder Medienbildern ruft der Server die angefragte öffentliche Quelle serverseitig ab, damit deine IP-Adresse nicht an Drittseiten fließt. Der Server speichert keine Profile, keine gelesenen Artikel und loggt standardmäßig keine Client-IPs oder Proxy-URLs (Art. 6 Abs. 1 lit. f DSGVO). Ausgehende Links (<code>Original ↗</code>) öffnen mit <code>no-referrer</code>.</p>
+          <p><strong>Zustandsloser Fetch-Proxy:</strong> Beim Laden von RSS/Atom-Feeds, Web-Artikeln, Adaptern oder Medienbildern ruft der Server die angefragte öffentliche Quelle serverseitig ab, damit deine IP-Adresse nicht an Drittseiten fließt. Der Server speichert keine Profile, keine gelesenen Artikel und loggt standardmäßig keine Client-IPs oder Proxy-URLs (Art. 6 Abs. 1 lit. f DSGVO). Ausgehende Links (<code>Original ↗</code>) öffnen mit <code>no-referrer</code>; nur aktiv angeklickte Medien-Embeds (z. B. YouTube/Mixcloud) senden den minimalen Origin-Header (ohne Pfad/Inhalt), und <code>youtube-nocookie.com</code> ist immer der Standard (Standard-YouTube nur per Klick als Fallback).</p>
           <p><strong>Deine Rechte (Art. 15–20 DSGVO):</strong> Du kannst jederzeit dein komplettes lokales Backup exportieren (<em>Quellen → Backup ↓</em>) oder sämtliche Browser-Daten mit 1 Klick löschen (<em>Quellen → Daten löschen</em>).</p>
         </section>
         <section>
