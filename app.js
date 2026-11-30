@@ -1313,6 +1313,7 @@
     stackSpread: "deck", // "deck" (Stapel) | "grid" (Raster) | "line" (Linie) | "circle" (Kreis) | "fan" (Fächer)
     stackIndex: 0, // Active top card index in compact Stapel (Anki/Karteikasten flip)
     activeStackCardId: null, // Keeps focused card on top across ¼× <-> ½× <-> 1× zoom transitions
+    quarterOrderSnapshot: null, // v103: Freezes ¼× Spaced-Repetition order while browsing/toggling cards so cards NEVER jump on click!
     stackCustomOrderBySpace: (() => {
       try {
         const raw = JSON.parse(localStorage.getItem("feed_stack_order_v1") || "{}");
@@ -3341,6 +3342,19 @@
       if (l && l.url) {
         const cu = canonicalDedupeUrl(l.url);
         if (cu && cu.length > 10) keys.push(`url::${cu}`);
+      }
+    }
+    for (const b of card.blocks || []) {
+      if (!b || b.type !== "audio") continue;
+      if (b.audioUrl) {
+        const ca = canonicalDedupeUrl(b.audioUrl);
+        if (ca && ca.length > 10) keys.push(`audio::${ca}`);
+      }
+      if (b.archiveIdentifier) {
+        keys.push(`arch::${String(b.archiveIdentifier).trim().toLowerCase()}`);
+      }
+      if (b.blobCid) {
+        keys.push(`blob::${String(b.blobCid).trim()}`);
       }
     }
     const rawTitle = String(card.title || "").trim();
@@ -5532,6 +5546,9 @@
 
     // ==================== V31/V34 HOMEWARD ZOOM-OUT (1x -> ½x INSELN -> ¼x STAPEL & KARTEN LEGEN) ====================
     const rawDilLevel = !isWeitwinkel ? clamp(Number(state.dilationLevel || 0), -2, 2) : 0;
+    if (rawDilLevel !== -2 && state.quarterOrderSnapshot) {
+      state.quarterOrderSnapshot = null;
+    }
 
     // Helper: collapse an ordered group of cards [lead, ...tucked] into ONE physical paper Island-Stack tile
     // keeping lead's exact (gx, gy) anchor while showing whichever card the user swiped to the top!
@@ -5770,6 +5787,28 @@
         }
         if (grp.length) resolvedFinishedDecks.push({ fd, grp });
       }
+      // v103: Also keep 1x manual stacks (built by dragging cards onto each other's center) intact as separate decks on ¼×!
+      for (const ms of activeManualStacks) {
+        if (!ms || !ms.key || !Array.isArray(ms.ids) || ms.ids.length < 2) continue;
+        const grp = [];
+        for (const id of ms.ids) {
+          if (finishedIdsSet.has(id)) continue;
+          const qt = resolveQuarterCard(id);
+          if (qt) grp.push(qt);
+        }
+        if (grp.length >= 2) {
+          grp.forEach((qt) => finishedIdsSet.add(qt.baseId));
+          resolvedFinishedDecks.push({
+            fd: {
+              id: ms.key,
+              key: ms.key,
+              isManualBridge: true,
+              name: shortLabel(grp[0].cluster || grp[0].title || T("Stapel", "Stack"), 16),
+            },
+            grp,
+          });
+        }
+      }
 
       const rawPeeledIds = Array.isArray(state.stackPeeledBySpace && state.stackPeeledBySpace[sp.id])
         ? state.stackPeeledBySpace[sp.id]
@@ -5802,15 +5841,33 @@
       } else if (orderMode === "table") {
         stackCards.sort((a, b) => (a.gy - b.gy) || (a.gx - b.gx));
       } else {
-        // Layer order (Own -> Pinned -> Saved); within each layer, oldest-unreviewed first (calm Spaced Repetition!)
-        stackCards.sort((a, b) => {
-          const td = tierOf(a) - tierOf(b);
-          if (td !== 0) return td;
-          const sa = lastSeenAt(a);
-          const sb = lastSeenAt(b);
-          if (sa !== sb) return sa - sb;
-          return (b.score || 0) - (a.score || 0);
-        });
+        // Layer order (Own -> Pinned -> Saved); within each layer, oldest-unreviewed first (calm Spaced Repetition!),
+        // frozen for the current ¼× visit so clicking/toggling a card NEVER shifts cards underneath your cursor!
+        const snapKey = `${sp.id}::${layer}::${orderMode}`;
+        const snap = state.quarterOrderSnapshot;
+        if (snap && snap.key === snapKey && Array.isArray(snap.ids) && snap.ids.length) {
+          const snapIdx = new Map(snap.ids.map((id, idx) => [id, idx]));
+          stackCards.sort((a, b) => {
+            const ia = snapIdx.has(a.baseId) ? snapIdx.get(a.baseId) : 99999;
+            const ib = snapIdx.has(b.baseId) ? snapIdx.get(b.baseId) : 99999;
+            if (ia !== ib) return ia - ib;
+            return tierOf(a) - tierOf(b) || (b.score || 0) - (a.score || 0);
+          });
+          // Append any newly arrived cards into the snapshot cleanly
+          if (stackCards.some((c) => !snapIdx.has(c.baseId))) {
+            state.quarterOrderSnapshot = { key: snapKey, ids: stackCards.map((c) => c.baseId) };
+          }
+        } else {
+          stackCards.sort((a, b) => {
+            const td = tierOf(a) - tierOf(b);
+            if (td !== 0) return td;
+            const sa = lastSeenAt(a);
+            const sb = lastSeenAt(b);
+            if (sa !== sb) return sa - sb;
+            return (b.score || 0) - (a.score || 0);
+          });
+          state.quarterOrderSnapshot = { key: snapKey, ids: stackCards.map((c) => c.baseId) };
+        }
       }
 
       const n = stackCards.length;
@@ -5838,6 +5895,10 @@
         return [centerGap];
       }
 
+      if (state.unfoldedCard && n > 0) {
+        const ufIdx = stackCards.findIndex((c) => c.baseId === state.unfoldedCard.baseId);
+        if (ufIdx >= 0) state.stackIndex = ufIdx;
+      }
       if (state.activeStackCardId && n > 0) {
         const matchIdx = stackCards.findIndex((c) => c.baseId === state.activeStackCardId);
         if (matchIdx >= 0) state.stackIndex = matchIdx;
@@ -5945,7 +6006,7 @@
       });
 
       const finishedOut = resolvedFinishedDecks.map(({ fd, grp }) => {
-        const key = `fdeck::${sp.id}::${fd.id}`;
+        const key = fd.isManualBridge && fd.key ? fd.key : `fdeck::${sp.id}::${fd.id}`;
         const rawIdx = Number(state.islandIndexByKey[key] || 0);
         const activeIdx = clamp(Number.isFinite(rawIdx) ? rawIdx : 0, 0, grp.length - 1);
         const topCard = grp[activeIdx] || grp[0];
@@ -5960,7 +6021,7 @@
           finishedDeckId: fd.id,
           finishedDeckName: fd.name || "Deck",
           islandKey: key,
-          islandKind: "finished-deck",
+          islandKind: fd.isManualBridge ? "manual" : "finished-deck",
           islandIdx: activeIdx,
           islandLen: grp.length,
           islandExtraDepth: 0,
@@ -11219,13 +11280,92 @@
       unfoldedTile.isUnfolded = true;
       const d = unfoldedCardDims();
       cardDims = d;
-      for (const t of allTiles) {
-        if (t === unfoldedTile) continue;
-        const sx = t.gx > unfoldedTile.gx ? d.pushX : t.gx < unfoldedTile.gx ? -d.pushX : 0;
-        const sy = t.gy > unfoldedTile.gy ? d.pushY : t.gy < unfoldedTile.gy ? -d.pushY : 0;
-        t.wx += sx;
-        t.wy += sy;
-        t.isParted = sx !== 0 || sy !== 0;
+      const isQuarterMode =
+        state.dilationLevel === -2 ||
+        !!unfoldedTile.isStackCard ||
+        !!unfoldedTile.isPeeledSide ||
+        !!unfoldedTile.isFinishedDeck;
+      if (isQuarterMode) {
+        const spread = ["deck", "grid", "line", "circle", "fan"].includes(state.stackSpread) ? state.stackSpread : "deck";
+        const ux = Number(unfoldedTile.wx || 0);
+        const uy = Number(unfoldedTile.wy || 0);
+        const twNow = tileW();
+        const thNow = tileH();
+        const minClearX = (d.w + twNow) * 0.5 + 24;
+        const minClearY = (d.h + thNow) * 0.5 + 24;
+        const mainStackCount = allTiles.filter((x) => x.isStackCard).length;
+        const fanStep = mainStackCount > 1 ? (Math.min(420, (mainStackCount - 1) * 92) * 2) / (mainStackCount - 1) : twNow;
+        const fanShift = Math.max(d.pushX, Math.ceil(minClearX - fanStep) + 14);
+
+        for (const t of allTiles) {
+          if (t === unfoldedTile) continue;
+          const dx = Number(t.wx || 0) - ux;
+          const dy = Number(t.wy || 0) - uy;
+          let sx = 0;
+          let sy = 0;
+
+          if (spread === "deck" && unfoldedTile.isStackCard && t.isStackCard && t.stackDepth > 0) {
+            // Keep underlying cards of the SAME deck tucked cleanly behind the unfolded top card (zero random scatter)
+            sx = 0;
+            sy = 0;
+          } else if (spread === "deck") {
+            if (Math.abs(dx) > 12) sx = dx > 0 ? d.pushX : -d.pushX;
+            else sy = dy >= 0 ? d.pushY : -d.pushY;
+          } else if (spread === "line" || spread === "fan") {
+            if (dy > thNow * 0.6) {
+              sy = d.pushY;
+            } else if (dy < -thNow * 0.6) {
+              sy = -d.pushY;
+            } else {
+              const dir =
+                dx < -4
+                  ? -1
+                  : dx > 4
+                  ? 1
+                  : Number(t.stackIdx || 0) < Number(unfoldedTile.stackIdx || 0)
+                  ? -1
+                  : 1;
+              sx = dir * (spread === "fan" ? fanShift : d.pushX);
+            }
+          } else if (spread === "grid") {
+            sx = dx > 16 ? d.pushX : dx < -16 ? -d.pushX : 0;
+            sy = dy > 16 ? d.pushY : dy < -16 ? -d.pushY : 0;
+            if (sx === 0 && sy === 0) sx = Number(t.stackIdx || 0) >= Number(unfoldedTile.stackIdx || 0) ? d.pushX : -d.pushX;
+          } else if (spread === "circle") {
+            const dist = Math.hypot(dx, dy);
+            if (dist < 1) {
+              sy = d.pushY;
+            } else {
+              const nx = dx / dist;
+              const ny = dy / dist;
+              const needX = Math.abs(nx) > 0.05 ? minClearX / Math.abs(nx) : Infinity;
+              const needY = Math.abs(ny) > 0.05 ? minClearY / Math.abs(ny) : Infinity;
+              const needDist = Math.min(needX, needY);
+              if (dist < needDist) {
+                const push = needDist - dist + 14;
+                sx = Math.round(nx * push);
+                sy = Math.round(ny * push);
+              }
+            }
+          }
+
+          t.wx += sx;
+          t.wy += sy;
+          t.isParted = sx !== 0 || sy !== 0;
+        }
+      } else {
+        const uCx = unfoldedTile.gx + ((unfoldedTile.spanX || 1) - 1) * 0.5;
+        const uCy = unfoldedTile.gy + ((unfoldedTile.spanY || 1) - 1) * 0.5;
+        for (const t of allTiles) {
+          if (t === unfoldedTile) continue;
+          const tCx = t.gx + ((t.spanX || 1) - 1) * 0.5;
+          const tCy = t.gy + ((t.spanY || 1) - 1) * 0.5;
+          const sx = tCx > uCx + 0.01 ? d.pushX : tCx < uCx - 0.01 ? -d.pushX : 0;
+          const sy = tCy > uCy + 0.01 ? d.pushY : tCy < uCy - 0.01 ? -d.pushY : 0;
+          t.wx += sx;
+          t.wy += sy;
+          t.isParted = sx !== 0 || sy !== 0;
+        }
       }
     }
     state.currentTiles = allTiles;
@@ -12683,6 +12823,12 @@
         if (fd && Array.isArray(fd.ids)) fd.ids = fd.ids.filter((id) => id !== draggedBaseId);
       }
       state.finishedDecksBySpace[sp.id] = decks.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
+      if (state.manualStacksBySpace && Array.isArray(state.manualStacksBySpace[sp.id])) {
+        state.manualStacksBySpace[sp.id] = state.manualStacksBySpace[sp.id]
+          .map((ms) => ({ ...ms, ids: (ms.ids || []).filter((id) => id !== draggedBaseId) }))
+          .filter((ms) => ms.ids.length >= 2);
+        persistManualStacksLocal();
+      }
       state.activeStackCardId = draggedBaseId;
       persistFinishedDecksLocal();
       persistStackPeeledLocal();
@@ -12693,6 +12839,26 @@
       return true;
     }
     if (targetType === "finished-deck" && targetKey) {
+      if (String(targetKey).startsWith("ustack::")) {
+        const mList = (state.manualStacksBySpace ||= {})[sp.id] || [];
+        const msTarget = mList.find((ms) => ms && ms.key === targetKey);
+        if (!msTarget) return false;
+        pushBoardUndo("Auf Stapel gelegt");
+        state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter((id) => id !== draggedBaseId);
+        for (const ms of mList) {
+          if (ms && Array.isArray(ms.ids) && ms.key !== targetKey) {
+            ms.ids = ms.ids.filter((id) => id !== draggedBaseId);
+          }
+        }
+        msTarget.ids = [draggedBaseId, ...(msTarget.ids || []).filter((id) => id !== draggedBaseId)];
+        state.manualStacksBySpace[sp.id] = mList.filter((ms) => Array.isArray(ms.ids) && ms.ids.length >= 2);
+        state.islandIndexByKey[targetKey] = 0;
+        persistManualStacksLocal();
+        persistStackPeeledLocal();
+        renderGrid(null, { animateLabyrinth: true });
+        toast(`Auf Stapel gelegt (1/${msTarget.ids.length})`);
+        return true;
+      }
       const decks = (state.finishedDecksBySpace[sp.id] ||= []);
       const targetDeck = decks.find((d) => d && d.id === targetKey);
       if (!targetDeck) return false;
@@ -12751,6 +12917,21 @@
   function dissolveFinishedDeck(deckId) {
     if (!deckId) return false;
     const sp = activeSpace();
+    if (String(deckId).startsWith("ustack::")) {
+      const mList = Array.isArray(state.manualStacksBySpace && state.manualStacksBySpace[sp.id])
+        ? state.manualStacksBySpace[sp.id]
+        : [];
+      const ms = mList.find((x) => x && x.key === deckId);
+      if (!ms) return false;
+      const count = Array.isArray(ms.ids) ? ms.ids.length : 0;
+      pushBoardUndo("Stapel gelöst");
+      state.manualStacksBySpace[sp.id] = mList.filter((x) => x && x.key !== deckId);
+      delete state.islandIndexByKey[deckId];
+      persistManualStacksLocal();
+      renderGrid(null, { animateLabyrinth: true });
+      toast(`Stapel gelöst — ${count} Karten wieder frei (Strg+Z holt zurück)`);
+      return true;
+    }
     const decks = state.finishedDecksBySpace[sp.id] || [];
     const fd = decks.find((d) => d && d.id === deckId);
     if (!fd) return false;
