@@ -87,8 +87,8 @@
           {
             type: "text",
             text: T(
-              "2. Merken vs. Pin vs. Tiefe: „Merken (✓)“ legt still ins Archiv fürs Blatt (verändert deinen Feed nicht). „Pin“ wirkt als Magnet genau für diesen Raum und schärft die Gewichte. Reinzoomen (+ / Scroll) taucht in Quellen & Unter-Ebenen ab.",
-              "2. Save vs. Pin vs. Depth: Save (✓) archives quietly for Sheet without steering your feed. Pin acts as a live magnet for this space. Zoom in (+ / Scroll) dives into sources and sub-clusters."
+              "2. Merken vs. Pin vs. Tiefe: „Merken (✓)“ legt still ins Archiv fürs Blatt (verändert deinen Feed nicht). „Pin“ wirkt als Magnet genau für dieses Fach und schärft die Gewichte. Reinzoomen (+ / Scroll) taucht in Quellen & Unter-Ebenen ab.",
+              "2. Save vs. Pin vs. Depth: Save (✓) archives quietly for Sheet without steering your feed. Pin acts as a live magnet for this tray. Zoom in (+ / Scroll) dives into sources and sub-clusters."
             ),
           },
           {
@@ -6769,7 +6769,7 @@
         const viaNote = mi && mi.via === "text" ? " (aus Text erkannt)" : "";
         return `
           <div class="cb-row">
-            <span class="cb-lbl" title="#${esc(tg)}${viaNote} im Raum „${esc(sp.name)}“ direkt gewichten">#${esc(shortLabel(tg, 20))}</span>
+            <span class="cb-lbl" title="#${esc(tg)}${viaNote} im Fach „${esc(sp.name)}“ direkt gewichten">#${esc(shortLabel(tg, 20))}</span>
             <div class="cb-seg" role="group" aria-label="#${esc(tg)} gewichten">
               <button type="button" class="cb-btn ${w <= -0.25 ? "is-neg" : ""}" data-back-tag="${esc(tg)}" data-back-val="-1.0" title="Weniger #${esc(tg)}">−</button>
               <button type="button" class="cb-btn ${Math.abs(w) < 0.25 ? "is-zero" : ""}" data-back-tag="${esc(tg)}" data-back-val="0" title="Neutral">0</button>
@@ -6798,7 +6798,7 @@
     const pinAlgo = pinned ? activePinAlgoMode(sp) : "anchor";
     const pinAlgoRowHtml = pinned
       ? `<div class="cb-row is-pin-algo">
-           <span class="cb-lbl" title="${T("Wie stark dieser Pin den Raum-Feed mitsteuert", "How strongly this pin steers recommendations")}">${T("Pin-Algo", "Pin Algo")}</span>
+           <span class="cb-lbl" title="${T("Wie stark dieser Pin den Fach-Feed mitsteuert", "How strongly this pin steers recommendations")}">${T("Pin-Algo", "Pin Algo")}</span>
            <div class="cb-seg" role="group" aria-label="${T("Pin-Wirkung auf Feed", "Pin steering")}">
              <button type="button" class="cb-btn ${pinAlgo === "anchor" ? "is-on" : ""}" data-back-pin-algo="anchor" title="${T("Nur fester Anker — 0 % Algo-Einfluss", "Static anchor — 0% algo steering")}">${T("Anker", "Anchor")}</button>
              <button type="button" class="cb-btn ${pinAlgo === "soft" ? "is-on" : ""}" data-back-pin-algo="soft" title="${T("Leiser Einfluss auf Empfehlungen", "Gentle recommendation steering")}">${T("Leise", "Soft")}</button>
@@ -6835,15 +6835,15 @@
         </div>
         <div class="cb-actions">
           <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}">${pinned ? T("Gepinnt", "Pinned") : T("Pinnen", "Pin")}</button>
-          <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(t.uid)}">${spacesContainingCount ? `${T("Raum", "Space")} (${spacesContainingCount})` : T("+ Raum", "+ Space")}</button>
+          <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(t.uid)}">${spacesContainingCount ? `${T("Fach", "Tray")} (${spacesContainingCount})` : T("+ Fach", "+ Tray")}</button>
           <button type="button" class="cb-act" data-back-remix="${esc(t.baseId)}" title="${T("Als eigene bearbeitbare Kachel (inkl. Audio/Bild) auf den Tisch legen", "Spawn as editable remix tile (incl. audio/image) on your desk")}">⑂ Remix</button>
-          ${!t.isUserLocal ? `<button type="button" class="cb-act" data-back-dismiss="${esc(t.baseId)}" title="${T("Ausblenden & im lokalen Space-Profil dämpfen", "Hide & downweight in local space profile")}">× ${T("Weg", "Hide")}</button>` : ""}
+          ${!t.isUserLocal ? `<button type="button" class="cb-act" data-back-dismiss="${esc(t.baseId)}" title="${T("Ausblenden & im lokalen Fach-Profil dämpfen", "Hide & downweight in local tray profile")}">× ${T("Weg", "Hide")}</button>` : ""}
         </div>
         <div class="cb-foot">
           <span class="mono">${esc(cidShort)}${scoreTxt ? ` · ${esc(scoreTxt)}` : ""}</span>
           <span class="cb-foot-links">
             <button type="button" class="cb-link" data-back-share-recipe="${esc(t.baseId)}" title="${T("Diese einzelne Karte inkl. Rezept & Tiefen-Schichten isoliert an Freunde teilen", "Share this single card + its recipe & sub-layers isolated to friends")}">${T("Rezept teilen ↗", "Share recipe ↗")}</button>
-            <button type="button" class="cb-link" data-back-open-recipe="1" title="${T("Gesamtes Raum-Rezept & alle #Tag-Gewichte öffnen", "Open full space recipe & #tag weights")}">${T("Rezept", "Recipe")}</button>
+            <button type="button" class="cb-link" data-back-open-recipe="1" title="${T("Gesamtes Fach-Rezept & alle #Tag-Gewichte öffnen", "Open full tray recipe & #tag weights")}">${T("Rezept", "Recipe")}</button>
             ${
               extUrl
                 ? `<a class="cb-link" href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>`
@@ -7312,7 +7312,7 @@
       items.push({
         key: "meta:roomStyle",
         kind: "roomStyle",
-        label: "Raum-Atmosphäre",
+        label: "Fach-Atmosphäre",
         baseVal: bRs,
         targetVal: tRs,
         isPositive: true,
@@ -9616,7 +9616,7 @@
         <div class="sp-item ${isAct ? "is-active" : ""}" data-sp-row="${esc(sp.id)}">
           <div class="sp-item-top">
             <span class="tdot is-ring" style="--c:${esc(sp.color)};--ring:${esc(ring.css)}"></span>
-            <button type="button" class="sp-item-name" data-sp-open="${esc(sp.id)}" title="${T("Raum öffnen", "Open space")}">${esc(sp.name)}</button>
+            <button type="button" class="sp-item-name" data-sp-open="${esc(sp.id)}" title="${T("Fach öffnen", "Open tray")}">${esc(sp.name)}</button>
             <span class="sp-item-meta">${esc(kindTxt)}</span>
           </div>
           <div class="sp-item-actions">
@@ -9624,7 +9624,7 @@
             <button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="${T("Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten", "Switch between fixed collection (0% incoming feed) and live feed")}">${sp.collectionOnly ? T("Live-Feed", "Live Feed") : T("Sammlung", "Collection")}</button>
             <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Als Sammlung / Rezept-Link teilen", "Share as collection / recipe link")}">${T("Teilen", "Share")}</button>
             ${!isAct ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="${T(`Karten &amp; Themen (+35 %) in „${esc(curSp.name)}“ aufnehmen`, `Blend cards &amp; topics (+35%) into "${esc(curSp.name)}"`)}">→ ${esc(shortLabel(curSp.name, 12))}</button>` : ""}
-            ${!isDefault && state.spaces.length > 1 ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="${T("Raum entfernen", "Remove space")}">×</button>` : ""}
+            ${!isDefault && state.spaces.length > 1 ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="${T("Fach entfernen", "Remove tray")}">×</button>` : ""}
           </div>
         </div>`;
     };
@@ -9634,10 +9634,10 @@
       parts.push(`<div><div class="sp-group-lbl">${T(`Home-Leiste (${pinnedHome.length} angepinnt)`, `Top bar (${pinnedHome.length} pinned)`)}</div><div class="sp-list">${pinnedHome.map(renderRow).join("")}</div></div>`);
     }
     if (others.length) {
-      parts.push(`<div><div class="sp-group-lbl">${T(`Weitere Räume &amp; Sammlungen (${others.length} · nach Nutzung)`, `More spaces &amp; collections (${others.length} · by use)`)}</div><div class="sp-list">${others.map(renderRow).join("")}</div></div>`);
+      parts.push(`<div><div class="sp-group-lbl">${T(`Weitere Fächer &amp; Sammlungen (${others.length} · nach Nutzung)`, `More trays &amp; collections (${others.length} · by use)`)}</div><div class="sp-list">${others.map(renderRow).join("")}</div></div>`);
     }
     if (!parts.length) {
-      parts.push(`<div class="muted sm">${T(`Keine Räume für „${esc(q)}“ gefunden.`, `No spaces matching "${esc(q)}".`)}</div>`);
+      parts.push(`<div class="muted sm">${T(`Keine Fächer für „${esc(q)}“ gefunden.`, `No trays matching "${esc(q)}".`)}</div>`);
     }
     body.innerHTML = parts.join("");
   }
@@ -9683,7 +9683,7 @@
     const pop = $("#card-space-popover");
     if (!pop) return;
     const titleEl = $("#csp-title");
-    if (titleEl) titleEl.textContent = `In Raum: ${shortLabel(base.title || tile.title, 22)}`;
+    if (titleEl) titleEl.textContent = `${T("In Fach", "In Tray")}: ${shortLabel(base.title || tile.title, 22)}`;
     const sortedSpaces = [...state.spaces].sort((a, b) => (b.pinnedHome ? 1 : 0) - (a.pinnedHome ? 1 : 0) || (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
     const listEl = $("#csp-list");
     if (listEl) {
@@ -10656,7 +10656,7 @@
               <div class="clearing-foot-links">
                 <button type="button" class="cf-link" data-clearing-act="inline-forge" title="Ruhige Blank-Page-Karte schreiben (Taste N)">+ Neue Karte</button>
                 <span aria-hidden="true">·</span>
-                <button type="button" class="cf-link" data-clearing-act="search" title="Artikel, Autoren, Tags &amp; Räume durchsuchen (Taste / oder Strg+K)">Suchen</button>
+                <button type="button" class="cf-link" data-clearing-act="search" title="Artikel, Autoren, Tags &amp; Fächer durchsuchen (Taste / oder Strg+K)">Suchen</button>
                 <span aria-hidden="true">·</span>
                 <button type="button" class="cf-link" data-clearing-act="sources" title="Echte RSS/Atom-Feeds, OPML &amp; archive.org">Quellen</button>
                 ${formatFilterSummary(sp) ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="clear-fmt">Alle Formate</button>` : ""}
@@ -10679,7 +10679,7 @@
             <div class="clearing-foot-links">
               <button type="button" class="cf-link" data-clearing-act="inline-forge" title="Ruhige Blank-Page-Karte schreiben (Taste N)">+ Neue Karte</button>
               <span aria-hidden="true">·</span>
-              <button type="button" class="cf-link" data-clearing-act="search" title="Artikel, Autoren, Tags &amp; Räume durchsuchen (Taste / oder Strg+K)">Suchen</button>
+              <button type="button" class="cf-link" data-clearing-act="search" title="Artikel, Autoren, Tags &amp; Fächer durchsuchen (Taste / oder Strg+K)">Suchen</button>
               <span aria-hidden="true">·</span>
               <button type="button" class="cf-link" data-clearing-act="sources" title="Echte RSS/Atom-Feeds, OPML &amp; archive.org">Quellen</button>
               ${formatFilterSummary(sp) ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="clear-fmt">Alle Formate</button>` : ""}
@@ -11298,7 +11298,7 @@
                 ${t.isInterstitial ? `<button type="button" class="t-act is-absorb" data-absorb-uid="${esc(t.uid)}" title="${T("Direkt als Zelle in deine Fokus-Karte einbauen (Platz wird geteilt)", "Embed directly as pane in your focus card")}">${T("↑ Auf Karte", "↑ Embed")}</button>` : ""}
                 <button type="button" class="t-act t-flip-btn" data-flip-card="${esc(t.baseId)}" title="${T("Karte wenden — Quelle &amp; Themen direkt auf der Rückseite feintunen (Taste R)", "Flip card — tune source &amp; topics on the back (key R)")}">↻</button>
                 <button type="button" class="t-act ${pinned ? "pinned" : ""}" data-pin-uid="${esc(t.uid)}" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${pinned ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
-                <button type="button" class="t-act ${spacesContainingCount ? "collected" : ""}" data-space-pick-uid="${esc(t.uid)}" title="${T("In einen Raum oder eine Sammlung legen", "Add to a space or collection")}">${spacesContainingCount ? T(`Raum (${spacesContainingCount})`, `Space (${spacesContainingCount})`) : T("+ Raum", "+ Space")}</button>
+                <button type="button" class="t-act ${spacesContainingCount ? "collected" : ""}" data-space-pick-uid="${esc(t.uid)}" title="${T("In ein Fach oder eine Sammlung legen", "Add to a tray or collection")}">${spacesContainingCount ? T(`Fach (${spacesContainingCount})`, `Tray (${spacesContainingCount})`) : T("+ Fach", "+ Tray")}</button>
                 ${t.isAnchorTile ? `<button type="button" class="t-act" data-anchor-unfold="${esc(t.baseId)}" title="${T("Aufklappen — geparste Anker, #Tags &amp; Ausschlüsse anpassen", "Unfold — edit parsed anchors, #tags &amp; exclusions")}">⤢ ${T("Kontext", "Context")}</button><button type="button" class="t-act dive" data-exit-anchor="1" title="${T("Wieder rauszoomen", "Zoom back out")}">${T("↑ Raus", "↑ Out")}</button>` : ""}
               </div>
             </div>
@@ -14479,7 +14479,7 @@
     persistSpacesLocal();
     nameInp.value = "";
     selectSpaceById(sp.id);
-    toast(isCol ? `Sammlung „${name}“ angelegt — lege Karten per „+ Raum“ hinein!` : `Live-Feed „${name}“ angelegt!`);
+    toast(isCol ? `Sammlung „${name}“ angelegt — lege Karten per „+ Fach“ hinein!` : `Live-Feed „${name}“ angelegt!`);
   });
 
   $("#sp-overview-body")?.addEventListener("click", (e) => {
@@ -14497,7 +14497,7 @@
       persistSpacesLocal();
       renderSpacePills();
       renderSpacesOverview();
-      toast(sp.pinnedHome ? `„${sp.name}“ in der Home-Leiste angepinnt` : `„${sp.name}“ aus Home-Leiste gelöst (bleibt unter Räume)`);
+      toast(sp.pinnedHome ? `„${sp.name}“ in der Home-Leiste angepinnt` : `„${sp.name}“ aus Home-Leiste gelöst (bleibt unter Fächer)`);
       return;
     }
     const kindBtn = e.target.closest("[data-sp-toggle-kind]");
@@ -14601,7 +14601,7 @@
     closeCardSpacePopover();
     renderSpacePills();
     renderGrid();
-    toast(`Neue Sammlung „${name}“ mit dieser Karte angelegt (unter Räume jederzeit teilbar)!`);
+    toast(`Neue Sammlung „${name}“ mit dieser Karte angelegt (unter Fächer jederzeit teilbar)!`);
   });
 
   $("#btn-origin-back").addEventListener("click", () => {
@@ -14642,7 +14642,7 @@
     state.cam.x = state.target.x = 0;
     state.cam.y = state.target.y = 0;
     renderGrid();
-    toast(`Neuer Space „${newSp.name}“ gespeichert!`);
+    toast(`Neues Fach „${newSp.name}“ gespeichert!`);
   });
 
   $("#dive-breadcrumbs").addEventListener("click", (e) => {
@@ -15312,7 +15312,7 @@
 
   // Recipe Drawer interactions
   $("#rd-name").addEventListener("input", (e) => {
-    activeSpace().name = e.target.value || "Space";
+    activeSpace().name = e.target.value || "Fach";
     renderGrid();
   });
   $("#rd-color").addEventListener("input", (e) => {
@@ -15613,7 +15613,7 @@
     persistRoomStyles();
     renderRecipeDrawer();
     applyRoomStyle(sp);
-    toast(`Raum-Hintergrundbild „${shortLabel(file.name, 22)}“ lokal gespeichert!`);
+    toast(`Fach-Hintergrundbild „${shortLabel(file.name, 22)}“ lokal gespeichert!`);
   });
   $("#rd-room-imgfit-switch").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-room-fit]");
@@ -15630,7 +15630,7 @@
     persistRoomStyles();
     renderRecipeDrawer();
     applyRoomStyle(sp);
-    toast("Raum-Hintergrundbild entfernt");
+    toast("Fach-Hintergrundbild entfernt");
   });
   $("#btn-rd-room-reset").addEventListener("click", () => {
     const sp = activeSpace();
@@ -15638,7 +15638,7 @@
     persistRoomStyles();
     renderRecipeDrawer();
     applyRoomStyle(sp);
-    toast("Raum-Atmosphäre zurückgesetzt");
+    toast("Fach-Atmosphäre zurückgesetzt");
   });
   $("#rd-mode-switch").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-mode]");
@@ -16259,7 +16259,7 @@
       persistRoomStyles();
       applyRoomStyle(sp);
       if (state.drawerOpen) renderRecipeDrawer();
-      toast(`Papier als Raum-Atmosphäre in „${sp.name}“ übernommen`);
+      toast(`Papier als Fach-Atmosphäre in „${sp.name}“ übernommen`);
     });
   }
   if ($("#rd-override-toggles")) {
@@ -21791,8 +21791,8 @@
           ? `${T("Nur", "Only")} ${shortLabel(boundNames[0] || curSp.name, 14)}`
           : T("Alle offenen", "All open");
         const scopeTitle = bound.length
-          ? T(`Dieser Feed landet gezielt in: ${boundNames.join(", ")}. Klicken zum Wechseln auf alle offenen Räume.`, `Pinned to: ${boundNames.join(", ")}. Click to show in all open spaces.`)
-          : T(`Dieser Feed läuft in allen offenen Räumen. Klicken, um ihn nur an „${curSp.name}“ zu binden.`, `Runs in all open spaces. Click to bind only to "${curSp.name}".`);
+          ? T(`Dieser Feed landet gezielt in: ${boundNames.join(", ")}. Klicken zum Wechseln auf alle offenen Fächer.`, `Pinned to: ${boundNames.join(", ")}. Click to show in all open trays.`)
+          : T(`Dieser Feed läuft in allen offenen Fächern. Klicken, um ihn nur an „${curSp.name}“ zu binden.`, `Runs in all open trays. Click to bind only to "${curSp.name}".`);
         return `
       <div class="src-sub-row ${sub.muted ? "is-muted" : ""}">
         <div style="min-width:0;">
@@ -22130,7 +22130,7 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
     const privNote = skippedPrivate ? ` · ${skippedPrivate} private lokal behalten` : "";
-    toast(`Raum-Paket „${sp.name}“ exportiert (${shareableCards.length} Karten${privNote})`);
+    toast(`Fach-Paket „${sp.name}“ exportiert (${shareableCards.length} Karten${privNote})`);
   }
 
   async function importSpaceBundleJson(file) {
@@ -22143,7 +22143,7 @@
         return;
       }
       if (obj.schema !== "feed-space-bundle-v1" || !obj.recipe) {
-        throw new Error("Kein gültiges Feed Raum-Paket (.feed-space.json)");
+        throw new Error("Kein gültiges Feed Fach-Paket (.feed-space.json)");
       }
       await restoreBlobsFromImport(obj.blobs);
       const sp = importRecipeObject(obj.recipe, " (Import)");
@@ -22164,9 +22164,9 @@
       }
       selectSpaceById(sp.id);
       setSpacesDrawerOpen(false);
-      toast(`Raum „${sp.name}“ importiert (${addedIds.length} Karten)!`);
+      toast(`Fach „${sp.name}“ importiert (${addedIds.length} Karten)!`);
     } catch (err) {
-      toast(`Raum-Import fehlgeschlagen: ${err.message || err}`);
+      toast(`Fach-Import fehlgeschlagen: ${err.message || err}`);
     }
   }
 
@@ -22742,7 +22742,7 @@
         if (bound.length && bound.includes(curSp.id)) {
           sub.spaceIds = [];
           sub.globalAllSpaces = true;
-          toast(`„${shortLabel(sub.title, 24)}“ läuft jetzt in allen offenen Räumen`);
+          toast(`„${shortLabel(sub.title, 24)}“ läuft jetzt in allen offenen Fächern`);
         } else {
           sub.spaceIds = [curSp.id];
           sub.globalAllSpaces = false;
@@ -22821,7 +22821,7 @@
     sp.unfoldAll = true;
     persistSpacesLocal();
     renderGrid();
-    toast(T("Alle Karten in diesem Raum aufgeklappt", "All cards unfolded in this space"));
+    toast(T("Alle Karten in diesem Fach aufgeklappt", "All cards unfolded in this tray"));
   });
   $("#btn-src-fresh-start")?.addEventListener("click", () => {
     ensureFreshStarterCards();
@@ -22858,7 +22858,7 @@
     renderSourcesDrawer();
     renderGrid();
     setSourcesDrawerOpen(false);
-    toast(T("Alles auf Anfang — 2 ruhige Start-Räume bereit", "Fresh start — 2 calm starter spaces ready"));
+    toast(T("Alles auf Anfang — 2 ruhige Start-Fächer bereit", "Fresh start — 2 calm starter trays ready"));
   });
   $("#btn-src-load-demos")?.addEventListener("click", () => {
     const demoSpaces = DATA.defaultSpaces.map((sp, idx) => {
@@ -22883,7 +22883,7 @@
     renderSourcesDrawer();
     renderGrid();
     setSourcesDrawerOpen(false);
-    toast(T("Demo-Räume zum Ausprobieren geladen", "Demo spaces loaded"));
+    toast(T("Demo-Fächer zum Ausprobieren geladen", "Demo trays loaded"));
   });
   $("#toggle-share-spatial-tags")?.addEventListener("change", (e) => {
     state.shareSpatialTagsGlobal = !!e.target.checked;
@@ -22906,7 +22906,7 @@
     if (e.target.id === "privacy-modal") $("#privacy-modal").classList.add("hidden");
   });
   $("#btn-src-wipe-local")?.addEventListener("click", async () => {
-    if (!confirm("Alle lokal in diesem Browser gespeicherten Karten, Räume, Feeds, Stapel und Einstellungen unwiderruflich löschen?")) return;
+    if (!confirm("Alle lokal in diesem Browser gespeicherten Karten, Fächer, Feeds, Stapel und Einstellungen unwiderruflich löschen?")) return;
     try {
       for (const k of Object.keys(localStorage)) {
         if (k.startsWith("feed_")) localStorage.removeItem(k);
@@ -22948,7 +22948,7 @@
             ? "Live-Netz · offenes Web"
             : "Live-Feed",
           color: sp.color || "#368470",
-          badge: sp.collectionOnly ? "Sammlung" : "Raum",
+          badge: sp.collectionOnly ? T("Sammlung", "Collection") : T("Fach", "Tray"),
           score,
         });
       }
@@ -23019,7 +23019,7 @@
     if (state.quickSearchIdx >= items.length) state.quickSearchIdx = Math.max(0, items.length - 1);
     if (cntEl) cntEl.textContent = `${items.length} ${T("Treffer", "matches")}`;
     if (!items.length) {
-      listEl.innerHTML = `<div class="cd-empty" style="padding:18px;text-align:center;">${T("Keine passenden Karten oder Räume gefunden.", "No matching cards or spaces found.")}</div>`;
+      listEl.innerHTML = `<div class="cd-empty" style="padding:18px;text-align:center;">${T("Keine passenden Karten oder Fächer gefunden.", "No matching cards or trays found.")}</div>`;
       return;
     }
     listEl.innerHTML = items
@@ -23083,7 +23083,7 @@
         state.vel.x = state.vel.y = 0;
         renderSpacePills();
         renderGrid("up");
-        toast(`Raum: ${sp.name}`);
+        toast(`${T("Fach", "Tray")}: ${sp.name}`);
       }
       return;
     }
@@ -28573,7 +28573,7 @@
             `
             : `
               <button type="button" class="btn ${isVouched ? "ghost" : "primary"} sm" id="btn-us-vouch">${isVouched ? T("Gebürgt ✓", "Vouched ✓") : T("Bürgen / Folgen", "Vouch / Follow")}</button>
-              <button type="button" class="btn ghost sm" id="btn-us-keep">${isKept ? T("In Leiste ✓", "Pinned ✓") : T("Als Raum behalten", "Keep as Space")}</button>
+              <button type="button" class="btn ghost sm" id="btn-us-keep">${isKept ? T("In Leiste ✓", "Pinned ✓") : T("Als Fach behalten", "Keep as Tray")}</button>
             `
         }
         <button type="button" class="btn ghost sm" id="btn-us-close" title="${T("Nutzer-Tisch schließen", "Close user desk")}">×</button>

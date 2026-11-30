@@ -18,14 +18,14 @@
 <body>
   <header class="topbar">
     <div class="brand" role="tablist" aria-label="Modus">
-      <button type="button" class="brand-name brand-tab active" id="btn-mode-feed" data-app-mode="feed" role="tab" aria-selected="true" title="2D-Tisch, Räume &amp; Sammlungen">Feed</button>
+      <button type="button" class="brand-name brand-tab active" id="btn-mode-feed" data-app-mode="feed" role="tab" aria-selected="true" title="2D-Tisch, Fächer &amp; Sammlungen">Feed</button>
       <span class="brand-sep" aria-hidden="true">/</span>
       <button type="button" class="brand-tab" id="btn-mode-sheet" data-app-mode="sheet" role="tab" aria-selected="false" title="Vollbild-Blatt (Block-Editor mit Markdown, LaTeX &amp; Karten-Datenbank)">Blatt</button>
     </div>
 
-    <!-- Active Space switcher (plain un-styled text links in Vanilla!) -->
-    <div class="space-pills" id="space-pills" role="tablist" aria-label="Spaces"></div>
-    <button type="button" class="btn ghost sm spaces-all-btn" id="btn-spaces-overview" title="Alle Räume &amp; Sammlungen verwalten">Räume (<span class="count-pill" id="spaces-total-count">0</span>)</button>
+    <!-- Active Fach / Tray switcher (plain un-styled text links in Vanilla!) -->
+    <div class="space-pills" id="space-pills" role="tablist" aria-label="Fächer"></div>
+    <button type="button" class="btn ghost sm spaces-all-btn" id="btn-spaces-overview" title="Alle Fächer &amp; Sammlungen verwalten">Fächer (<span class="count-pill" id="spaces-total-count">0</span>)</button>
 
     <div class="top-actions">
       <button type="button" class="btn ghost sm" id="btn-kreis-open" title="Kreis — Freunde, Anfragen, Bürgschaften &amp; Identität"><span id="kreis-btn-lbl">Kreis</span><span id="kreis-req-badge" class="mono sm"></span></button>
@@ -135,7 +135,7 @@
         <div class="delta-pour-row" style="margin-top:2px;">
           <input type="text" id="dl-save-name" class="cm-input" style="font-size:11.5px;padding:3px 2px;" placeholder="Name für dieses Papier…" />
           <button type="button" class="btn primary sm" id="btn-dl-save">+ Merken</button>
-          <button type="button" class="btn ghost sm" id="btn-dl-to-room" title="Als Raum-Atmosphäre in diesen Feed übernehmen">→ Raum</button>
+          <button type="button" class="btn ghost sm" id="btn-dl-to-room" title="Als Fach-Atmosphäre in diesen Feed übernehmen">→ Fach</button>
         </div>
       </div>
     </div>
@@ -219,7 +219,7 @@
         <span>Deine Spur</span>
         <span class="count-pill hidden" id="trace-count">0</span>
       </button>
-      <button type="button" class="shelf-foot-link" id="btn-shelf-search" title="Auf dem Tisch &amp; in allen Räumen suchen (/)">Suchen <kbd>/</kbd></button>
+      <button type="button" class="shelf-foot-link" id="btn-shelf-search" title="Auf dem Tisch &amp; in allen Fächern suchen (/)">Suchen <kbd>/</kbd></button>
     </div>
   </aside>
 
@@ -246,8 +246,8 @@
       <span id="hud-focus-sector" class="muted hidden"></span>
       <span id="surfaced-origin" class="surfaced-origin hidden">
         <span class="muted">·</span>
-        <button type="button" class="origin-back-btn" id="btn-origin-back" title="Zurück zum ursprünglichen Start-Space">← Zurück</button>
-        <button type="button" class="origin-save-btn" id="btn-origin-save" title="Diese entdeckte Nachbarschaft als neuen Space speichern">+ Als Space</button>
+        <button type="button" class="origin-back-btn" id="btn-origin-back" title="Zurück zum ursprünglichen Start-Fach">← Zurück</button>
+        <button type="button" class="origin-save-btn" id="btn-origin-save" title="Diese entdeckte Nachbarschaft als neues Fach speichern">+ Als Fach</button>
       </span>
       <span class="hud-pill-sep" aria-hidden="true"></span>
       <button type="button" class="shelf-toggle-btn" id="btn-shelf-toggle" aria-expanded="false" title="Tisch-Format, Nähe, Pins, Rezept &amp; Spur">
@@ -296,9 +296,9 @@
   <!-- v72 Unified Sources Drawer: [Quellen | Rezept] tabs, ONE smart Omni-Input (Dig / Fetch / Subscribe), 4 Modality Presets, clean Abos & collapsed System! -->
   <aside id="sources-drawer" class="recipe-drawer hidden" aria-label="Quellen, Suche, Abos &amp; Backup">
     <div class="rd-head">
-      <div class="rd-drawer-tabs" role="tablist" aria-label="Raum-Steuerung">
+      <div class="rd-drawer-tabs" role="tablist" aria-label="Fach-Steuerung">
         <button type="button" class="rd-dtab active" role="tab" aria-selected="true" id="btn-src-tab-sources">Quellen</button>
-        <button type="button" class="rd-dtab" id="btn-src-open-recipe" role="tab" aria-selected="false" title="Formate, #Themen &amp; Sortierung dieses Raums">Rezept</button>
+        <button type="button" class="rd-dtab" id="btn-src-open-recipe" role="tab" aria-selected="false" title="Formate, #Themen &amp; Sortierung dieses Fachs">Rezept</button>
       </div>
       <div style="display:flex;gap:6px;align-items:center;">
         <span class="src-status-pill mono sm" id="src-server-pill">Prüfe…</span>
@@ -395,15 +395,15 @@
           <span>Tag-Schärfen teilen <span class="muted sm" id="src-spatial-sig-lbl">(Opt-in · öffentlich)</span></span>
         </label>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
-          <button type="button" class="btn sm" id="btn-src-fresh-start" title="Zurück zum ruhigen Erststart: 1 sauberer Raum (Mein Tisch), ohne Demo-Karten oder vorab abonnierte News-Feeds">Alles auf Anfang</button>
-          <button type="button" class="btn ghost sm" id="btn-src-load-demos" title="Beispiel-Räume (Live-Netz, Fashion, Anime, K-Pop, Werkstatt) zum Ausprobieren laden">Demo-Räume laden</button>
+          <button type="button" class="btn sm" id="btn-src-fresh-start" title="Zurück zum ruhigen Erststart: 1 sauberes Fach (Mein Tisch), ohne Demo-Karten oder vorab abonnierte News-Feeds">Alles auf Anfang</button>
+          <button type="button" class="btn ghost sm" id="btn-src-load-demos" title="Beispiel-Fächer (Live-Netz, Fashion, Anime, K-Pop, Werkstatt) zum Ausprobieren laden">Demo-Fächer laden</button>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
           <label class="btn sm" style="cursor:pointer;" title="OPML-Abo-Liste (.opml / .xml) importieren">OPML ↑<input type="file" accept=".opml,.xml,text/xml,application/xml" id="src-opml-file" style="display:none;" /></label>
           <button type="button" class="btn sm" id="btn-src-opml-export" title="Alle abonnierten RSS/Atom-Feeds als Standard-OPML (.opml) exportieren">OPML ↓</button>
-          <button type="button" class="btn sm" id="btn-src-backup" title="Komplettes Tisch-Backup als JSON (Karten, Räume, Stapel, fertige Decks, Papiere, Feeds &amp; Medien — ohne API-Keys)">Backup ↓</button>
+          <button type="button" class="btn sm" id="btn-src-backup" title="Komplettes Tisch-Backup als JSON (Karten, Fächer, Stapel, fertige Decks, Papiere, Feeds &amp; Medien — ohne API-Keys)">Backup ↓</button>
           <label class="btn sm" style="cursor:pointer;" title="Komplettes Tisch-Backup (.json) wiederherstellen">Backup ↑<input type="file" accept="application/json,.json" id="src-restore-file" style="display:none;" /></label>
-          <button type="button" class="btn ghost sm danger-txt" id="btn-src-wipe-local" title="Alle lokal gespeicherten Karten, Räume, Feeds &amp; Einstellungen in diesem Browser löschen (DSGVO Art. 17)">Daten löschen</button>
+          <button type="button" class="btn ghost sm danger-txt" id="btn-src-wipe-local" title="Alle lokal gespeicherten Karten, Fächer, Feeds &amp; Einstellungen in diesem Browser löschen (DSGVO Art. 17)">Daten löschen</button>
         </div>
         <details style="margin-top:8px;">
           <summary class="mono sm muted" style="cursor:pointer;">Offline-XML direkt einfügen</summary>
@@ -447,13 +447,13 @@
     <div id="kreis-drawer-body" class="rd-section soc-drawer-body" style="border-bottom:none;"></div>
   </aside>
 
-  <!-- Compact Floating Card -> Space / Collection Picker -->
-  <div id="card-space-popover" class="card-space-popover hidden" role="dialog" aria-label="Karte in Raum oder Sammlung legen">
+  <!-- Compact Floating Card -> Fach / Collection Picker -->
+  <div id="card-space-popover" class="card-space-popover hidden" role="dialog" aria-label="Karte in Fach oder Sammlung legen">
     <div class="csp-head">
-      <strong id="csp-title" style="font-size:12px;">In Raum / Sammlung</strong>
+      <strong id="csp-title" style="font-size:12px;">In Fach / Sammlung</strong>
       <button type="button" class="btn ghost icon sm" id="btn-csp-close" title="Schließen">×</button>
     </div>
-    <label class="csp-opt-row" title="Top-Tags dieser Karte auch sanft ins Feed-Rezept des Ziel-Raums aufnehmen">
+    <label class="csp-opt-row" title="Top-Tags dieser Karte auch sanft ins Feed-Rezept des Ziel-Fachs aufnehmen">
       <input type="checkbox" id="csp-absorb-tags" />
       <span>Themen ins Rezept aufnehmen</span>
     </label>
@@ -464,23 +464,23 @@
     </form>
   </div>
 
-  <!-- Spaces & Collections Overview Drawer (v42 decluttered flat stationery list!) -->
-  <aside id="spaces-drawer" class="recipe-drawer hidden" aria-label="Alle Räume &amp; Sammlungen">
+  <!-- Fächer & Collections Overview Drawer (v42 decluttered flat stationery list!) -->
+  <aside id="spaces-drawer" class="recipe-drawer hidden" aria-label="Alle Fächer &amp; Sammlungen">
     <div class="rd-head">
       <div class="rd-head-title">
-        <span class="rd-lbl" style="font-size:14px;">Räume</span>
+        <span class="rd-lbl" style="font-size:14px;">Fächer</span>
       </div>
       <div style="display:flex;gap:5px;align-items:center;">
-        <label class="btn ghost sm" style="cursor:pointer;" title="Geteiltes Raum-Paket (.feed-space.json) importieren">Paket ↑<input type="file" accept="application/json,.json" id="sp-import-bundle-file" style="display:none;" /></label>
+        <label class="btn ghost sm" style="cursor:pointer;" title="Geteiltes Fach-Paket (.feed-space.json) importieren">Paket ↑<input type="file" accept="application/json,.json" id="sp-import-bundle-file" style="display:none;" /></label>
         <button type="button" class="btn ghost icon" id="btn-sp-close" title="Schließen">×</button>
       </div>
     </div>
     <div class="rd-section">
       <div style="display:flex;gap:6px;margin-bottom:8px;">
-        <input type="text" id="sp-search-inp" class="tag-add-inp" placeholder="Räume filtern…" style="flex:1;" />
+        <input type="text" id="sp-search-inp" class="tag-add-inp" placeholder="Fächer filtern…" style="flex:1;" />
       </div>
       <form id="sp-quick-create-form" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-        <input type="text" id="sp-new-name-inp" class="tag-add-inp" placeholder="Neuer Raum oder Sammlung…" style="flex:1;min-width:130px;" required />
+        <input type="text" id="sp-new-name-inp" class="tag-add-inp" placeholder="Neues Fach oder Sammlung…" style="flex:1;min-width:130px;" required />
         <select id="sp-new-kind" class="sp-kind-select" title="Sammlung (nur handverlesene Karten) oder Live-Feed">
           <option value="collection">Sammlung</option>
           <option value="feed">Live-Feed</option>
@@ -496,8 +496,8 @@
   <!-- v72 Unified Recipe Tab: Shares identical [Quellen | Rezept] header; 3 clear primary controls (Formate, #Themen, Aktualität) + collapsed Feinjustierung! -->
   <aside id="recipe-drawer" class="recipe-drawer hidden" aria-label="Feed-Rezept &amp; Sortierung">
     <div class="rd-head">
-      <div class="rd-drawer-tabs" role="tablist" aria-label="Raum-Steuerung">
-        <button type="button" class="rd-dtab" id="btn-rd-open-sources" role="tab" aria-selected="false" title="Suche, Links, Abos &amp; Quellen dieses Raums">Quellen</button>
+      <div class="rd-drawer-tabs" role="tablist" aria-label="Fach-Steuerung">
+        <button type="button" class="rd-dtab" id="btn-rd-open-sources" role="tab" aria-selected="false" title="Suche, Links, Abos &amp; Quellen dieses Fachs">Quellen</button>
         <button type="button" class="rd-dtab active" role="tab" aria-selected="true" id="btn-rd-tab-recipe">Rezept</button>
       </div>
       <div style="display:flex;gap:5px;align-items:center;">
@@ -508,10 +508,10 @@
 
     <div class="rd-section rd-space-strip">
       <div class="rd-head-title" style="flex:1;">
-        <label class="color-dot-picker" id="rd-color-wrap" title="Raum-Farbe">
+        <label class="color-dot-picker" id="rd-color-wrap" title="Fach-Farbe">
           <input type="color" id="rd-color" value="#8e5ea2" />
         </label>
-        <input type="text" id="rd-name" class="rd-name-input" placeholder="Raum-Name…" />
+        <input type="text" id="rd-name" class="rd-name-input" placeholder="Fach-Name…" />
       </div>
     </div>
 
@@ -540,7 +540,7 @@
           <span class="rd-lbl">Pins beeinflussen Feed</span>
           <div class="seg-switch" role="group" aria-label="Einfluss gepinnter Karten auf den Feed">
             <button type="button" class="seg-btn" data-rd-pin-algo="anchor" title="Pins bleiben reine räumliche Anker — 0 % Einfluss auf Empfehlungen">Aus</button>
-            <button type="button" class="seg-btn" data-rd-pin-algo="soft" title="Gepinnte Karten ziehen sanft ähnliche Themen in diesen Raum">Leise</button>
+            <button type="button" class="seg-btn" data-rd-pin-algo="soft" title="Gepinnte Karten ziehen sanft ähnliche Themen in dieses Fach">Leise</button>
             <button type="button" class="seg-btn" data-rd-pin-algo="strong" title="Gepinnte Karten steuern die Reihenfolge aktiv mit">Stark</button>
           </div>
         </div>
@@ -606,11 +606,11 @@
 
         <div class="rd-section">
           <div class="rd-row-between">
-            <span class="rd-lbl">Raum-Atmosphäre</span>
+            <span class="rd-lbl">Fach-Atmosphäre</span>
             <button type="button" class="btn ghost sm" id="btn-rd-room-reset" title="Auf System-Basis zurücksetzen">Reset</button>
           </div>
           <div class="room-style-row">
-            <label class="color-dot-picker" id="rd-room-bg-wrap" title="Raum-Hintergrundfarbe (frei wählbar)">
+            <label class="color-dot-picker" id="rd-room-bg-wrap" title="Fach-Hintergrundfarbe (frei wählbar)">
               <input type="color" id="rd-room-bg" value="#f2eee4" />
             </label>
             <div class="seg-switch" id="rd-room-pat-switch" role="group" style="flex:1;overflow-x:auto;">
@@ -623,12 +623,12 @@
             </div>
           </div>
           <div class="room-style-row" style="margin-top:6px;">
-            <label class="cm-file-label" style="padding:3px 8px;font-size:11px;">+ Raum-Hintergrundbild<input type="file" accept="image/*" id="rd-room-img-inp" /></label>
+            <label class="cm-file-label" style="padding:3px 8px;font-size:11px;">+ Fach-Hintergrundbild<input type="file" accept="image/*" id="rd-room-img-inp" /></label>
             <div class="seg-switch" id="rd-room-imgfit-switch" role="group">
               <button type="button" class="seg-btn active" data-room-fit="cover">Füllen</button>
               <button type="button" class="seg-btn" data-room-fit="repeat">Kacheln</button>
             </div>
-            <button type="button" class="ts-del hidden" id="btn-rd-room-img-clear" title="Raum-Hintergrundbild entfernen">×</button>
+            <button type="button" class="ts-del hidden" id="btn-rd-room-img-clear" title="Fach-Hintergrundbild entfernen">×</button>
           </div>
         </div>
 
@@ -642,8 +642,8 @@
 
         <div class="rd-section" style="border-bottom:none;">
           <div class="rd-row-between">
-            <span class="mono sm muted">Raum-Paket exportieren</span>
-            <button type="button" class="btn sm" id="btn-export-space-bundle" title="Diesen Raum inkl. öffentlicher Karten, Rezept &amp; Adapter als teilbares Paket (.feed-space.json) exportieren">Paket ↓</button>
+            <span class="mono sm muted">Fach-Paket exportieren</span>
+            <button type="button" class="btn sm" id="btn-export-space-bundle" title="Dieses Fach inkl. öffentlicher Karten, Rezept &amp; Adapter als teilbares Paket (.feed-space.json) exportieren">Paket ↓</button>
           </div>
         </div>
       </details>
@@ -665,7 +665,7 @@
 
     <div class="rd-section rd-footer-actions">
       <button type="button" class="btn ghost sm" id="btn-fork-space">Duplizieren / Remixen</button>
-      <button type="button" class="btn ghost sm danger-txt" id="btn-delete-space">Feed-Tab löschen</button>
+      <button type="button" class="btn ghost sm danger-txt" id="btn-delete-space">Fach löschen</button>
     </div>
   </aside>
 
@@ -819,7 +819,7 @@
       <div class="privacy-body">
         <section>
           <h4>Datenschutz (DSGVO / GDPR)</h4>
-          <p><strong>0 Cookies · 0 Tracking · 0 Accounts · 0 externe Fonts.</strong> Alle Räume, Karten, Notizen, Rezepte, Stapel und Medien bleiben ausschließlich lokal in deinem Browser (<code>localStorage</code> &amp; <code>IndexedDB</code> — technisch erforderlich nach § 25 Abs. 2 TDDDG).</p>
+          <p><strong>0 Cookies · 0 Tracking · 0 Accounts · 0 externe Fonts.</strong> Alle Fächer, Karten, Notizen, Rezepte, Stapel und Medien bleiben ausschließlich lokal in deinem Browser (<code>localStorage</code> &amp; <code>IndexedDB</code> — technisch erforderlich nach § 25 Abs. 2 TDDDG).</p>
           <p><strong>Zustandsloser Fetch-Proxy:</strong> Beim Laden von RSS/Atom-Feeds, Web-Artikeln, Adaptern oder Medienbildern ruft der Server die angefragte öffentliche Quelle serverseitig ab, damit deine IP-Adresse nicht an Drittseiten fließt. Der Server speichert keine Profile, keine gelesenen Artikel und loggt standardmäßig keine Client-IPs oder Proxy-URLs (Art. 6 Abs. 1 lit. f DSGVO). Ausgehende Links (<code>Original ↗</code>) öffnen mit <code>no-referrer</code>; nur aktiv angeklickte Medien-Embeds (z. B. YouTube/Mixcloud) senden den minimalen Origin-Header (ohne Pfad/Inhalt), und <code>youtube-nocookie.com</code> ist immer der Standard (Standard-YouTube nur per Klick als Fallback).</p>
           <p><strong>Deine Rechte (Art. 15–20 DSGVO):</strong> Du kannst jederzeit dein komplettes lokales Backup exportieren (<em>Quellen → Backup ↓</em>) oder sämtliche Browser-Daten mit 1 Klick löschen (<em>Quellen → Daten löschen</em>).</p>
         </section>

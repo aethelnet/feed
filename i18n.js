@@ -36,7 +36,7 @@
     "#src-kreis-hint": "Friends, requests & identity",
     "#btn-hud-focus": "Focus",
     "#btn-src-fresh-start": "Fresh Start",
-    "#btn-src-load-demos": "Load Demo Spaces",
+    "#btn-src-load-demos": "Load Demo Trays",
     "#btn-edit-active": "Sources",
     "#btn-foto-toggle": "Photo",
     "#paper-toggle-lbl": "Paper",
@@ -57,7 +57,7 @@
     '#rd-override-toggles [data-ro="allowTextures"] + span': "Patterns",
     '#rd-override-toggles [data-ro="allowFonts"] + span': "Fonts",
     "#btn-dl-save": "+ Save",
-    "#btn-dl-to-room": "→ Space",
+    "#btn-dl-to-room": "→ Tray",
     ".cel-mark.is-top": "↑ Latest",
     ".cel-mark.is-bottom": "↓ Archive",
     ".cel-mark.is-left": "← Counterpoint",
@@ -72,7 +72,7 @@
     "#btn-trace-drawer span:first-child": "Your Trail",
     "#hud-horizon-badge": "Wide Angle",
     "#btn-origin-back": "← Return",
-    "#btn-origin-save": "+ Save Space",
+    "#btn-origin-save": "+ Save Tray",
     "#shelf-toggle-lbl": "Desk & Filter",
     ".hud-hint": "Drag · / Search · N Tile · R Flip · V View",
     "#trace-drawer .rd-lbl": "Your Trail",
@@ -91,9 +91,9 @@
     "#src-local-media-lbl": "Local Media Library (FLAC / MP3 / WAV / MP4 · strictly local)",
     "#btn-src-local-media-save": "Link folder",
     "#src-adapters-details details > summary": "API keys (Discogs, YouTube, Freesound · local)",
-    "#csp-title": "Add to Space / Collection",
+    "#csp-title": "Add to Tray / Collection",
     ".csp-opt-row span": "Absorb topics into recipe",
-    "#spaces-drawer .rd-head .rd-lbl": "Spaces",
+    "#spaces-drawer .rd-head .rd-lbl": "Trays",
     '#sp-new-kind option[value="collection"]': "Collection",
     '#sp-new-kind option[value="feed"]': "Live Feed",
     "#sp-quick-create-form button[type='submit']": "+ Create",
@@ -107,7 +107,7 @@
     '#rd-mode-switch [data-mode="adaptive"]': "Adaptive",
     "#rd-advanced-details > summary": "Fine-tuning · Substance, Pools, Mode & Look",
     "#btn-fork-space": "Duplicate / Remix",
-    "#btn-delete-space": "Delete Space",
+    "#btn-delete-space": "Delete Tray",
     "#archive-drawer .rd-head .rd-lbl": "Harvest Internet Archive",
     "#btn-ad-run": "Harvest now",
     '#sel-popover [data-sel-act="table"]': "→ To Desk",
@@ -132,15 +132,15 @@
     "#src-local-media-dir": "~/Music or local folder path…",
     "#src-xml-inp": "Paste <rss>… or <feed>… XML",
     "#csp-new-name": "+ New collection…",
-    "#sp-search-inp": "Filter spaces…",
-    "#sp-new-name-inp": "New space or collection…",
-    "#rd-name": "Space name…",
+    "#sp-search-inp": "Filter trays…",
+    "#sp-new-name-inp": "New tray or collection…",
+    "#rd-name": "Tray name…",
     "#rd-new-tag": "#topic (e.g. #dub-techno, #bauhaus)…",
-    "#qs-input": "Search articles, authors, #tags, or spaces…",
+    "#qs-input": "Search articles, authors, #tags, or trays…",
   };
 
   const STATIC_TITLES = {
-    "#btn-spaces-overview": "Manage all spaces & collections",
+    "#btn-spaces-overview": "Manage all trays & collections",
     "#btn-edit-active": "Manage RSS/Atom feeds, web links & archive sources",
     "#btn-foto-toggle": "Silent Light-Table — hide text, uncropped images on any paper",
     "#btn-paper-toggle": "Paper presets, Night mode & custom paper builder (key V)",
@@ -182,10 +182,10 @@
       el.setAttribute("title", en ? enVal : savedDeTitle.get(sel));
     }
 
-    // Topbar Spaces button label prefix while keeping live count span intact
+    // Topbar Fächer / Trays button label prefix while keeping live count span intact
     const spBtn = document.getElementById("btn-spaces-overview");
     if (spBtn && spBtn.firstChild && spBtn.firstChild.nodeType === 3) {
-      spBtn.firstChild.textContent = en ? "Spaces (" : "Räume (";
+      spBtn.firstChild.textContent = en ? "Trays (" : "Fächer (";
     }
     // Shelf search link preserving <kbd>/</kbd>
     const shSearch = document.getElementById("btn-shelf-search");
@@ -220,8 +220,8 @@
       if (enRd[i]) el.textContent = en ? enRd[i] : deRd[i];
     });
     const advHeads = document.querySelectorAll("#rd-advanced-details > .rd-section .rd-lbl");
-    const enAdv = ["Substance", "Feed Mode", "Space Atmosphere", "People & Profiles"];
-    const deAdv = ["Substanz", "Feed-Modus", "Raum-Atmosphäre", "Leute & Profile"];
+    const enAdv = ["Substance", "Feed Mode", "Tray Atmosphere", "People & Profiles"];
+    const deAdv = ["Substanz", "Feed-Modus", "Fach-Atmosphäre", "Leute & Profile"];
     advHeads.forEach((el, i) => {
       if (enAdv[i]) el.textContent = en ? enAdv[i] : deAdv[i];
     });
