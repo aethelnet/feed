@@ -1653,6 +1653,22 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         self.assertNotIn("audius", called_adapters)
         self.assertTrue(any(a in called_adapters for a in ("openlibrary", "arxiv", "peertube")))
 
+    def test_v82f_inline_prose_links_preserved_and_xss_stripped(self):
+        fs = self.fs
+        html_doc = """
+        <html><head><title>Inline Link Test</title></head><body><article>
+          <p>Die neue <a href="/studie/energie-2026.html">Energie-Studie 2026</a> zeigt spannende Effekte,
+             waehrend <a href="javascript:alert(1)">boeser Klick</a> und
+             <a href="https://twitter.com/intent/tweet?text=hi">Tweet</a> sicher entschaerft werden.</p>
+        </article></body></html>
+        """
+        card = fs.distill_html_to_card(html_doc, "https://example.org/news/artikel")["card"]
+        txt_blocks = [b["text"] for b in card["blocks"] if b.get("type") == "text"]
+        joined = " ".join(txt_blocks)
+        self.assertIn("[Energie-Studie 2026](https://example.org/studie/energie-2026.html)", joined)
+        self.assertNotIn("javascript:", joined)
+        self.assertNotIn("twitter.com/intent", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15802,3 +15802,28 @@ body.dark .audio-now-bar {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ==================== v82f: Inline In-App Article Links (Friendly Browser Prose) ==================== */
+.rp-inapp-link {
+  appearance: none;
+  display: inline;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--accent, var(--ink));
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color 0.12s ease, opacity 0.12s ease;
+}
+.rp-inapp-link:hover {
+  color: var(--accent, var(--ink));
+}
+.rp-inapp-link.is-loading {
+  opacity: 0.48;
+  cursor: wait;
+}

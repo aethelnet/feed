@@ -221,6 +221,10 @@
             return `<code class="ic">${part.slice(1, -1)}</code>`;
           }
           return part
+            .replace(
+              /\[([^\]\n]{2,100})\]\((https?:\/\/[^\s)<>"]+)\)/g,
+              '<button type="button" class="rp-inapp-link" data-distill-open-url="$2" data-distill-open-lbl="$1" title="Direkt in Feed öffnen ($2)">$1</button>'
+            )
             .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
             .replace(/\*([^*]+)\*/g, "<em>$1</em>")
             .replace(/\[(\d+)\]/g, '<sup class="fn-sup"><a href="#forge-ref-$1" data-jump-ref="$1">[$1]</a></sup>');

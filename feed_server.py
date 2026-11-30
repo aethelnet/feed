@@ -669,6 +669,12 @@ class ArticleDistiller(HTMLParser):
             lbl = clean_ws("".join(self.active_link_buf))[:96]
             self.active_link_href = None
             self.active_link_buf = []
+            if self.active_tag == "p":
+                if len(lbl) >= 2 and re.match(r"^https?://", href, re.I) and not re.search(r"[\s)<>\"']", href):
+                    safe_lbl = lbl.replace("[", "(").replace("]", ")")
+                    self.buf.append(f" [{safe_lbl}]({href}) ")
+                elif lbl:
+                    self.buf.append(f" {lbl} ")
             norm = href.rstrip("/")
             if norm not in self._seen_link_urls and len(lbl) >= 4:
                 self._seen_link_urls.add(norm)
@@ -678,6 +684,11 @@ class ArticleDistiller(HTMLParser):
                     if self.in_main > 0:
                         self.links_main.append(entry)
         if self.active_tag == t:
+            if self.active_link_href is not None:
+                # Flush any unclosed <a> text cleanly so malformed HTML never drops words
+                self.buf.append("".join(self.active_link_buf))
+                self.active_link_href = None
+                self.active_link_buf = []
             raw = "".join(self.buf)
             self.active_tag = None
             self.buf = []
@@ -691,7 +702,10 @@ class ArticleDistiller(HTMLParser):
             elif t in ("h1", "h2", "h3") and len(text) >= 4:
                 blk = {"type": "text", "text": f"**{text[:160]}**"}
             elif len(text) >= 28:
-                blk = {"type": "text", "text": text[:1100]}
+                clipped = text[:1400]
+                # Never leave a half-cut inline markdown link at the end of a clipped paragraph
+                clipped = re.sub(r"\[[^\]\n]*(\([^\)\n]*)?$", "", clipped).rstrip()
+                blk = {"type": "text", "text": clipped}
             else:
                 return
             self.blocks_all.append(blk)
@@ -705,6 +719,8 @@ class ArticleDistiller(HTMLParser):
             self.page_title += data
         if self.active_link_href is not None:
             self.active_link_buf.append(data)
+            if self.active_tag == "p":
+                return
         if self.active_tag is not None:
             self.buf.append(data)
 

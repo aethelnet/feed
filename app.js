@@ -16762,9 +16762,11 @@
       return;
     }
     const prevTxt = triggerBtn ? triggerBtn.textContent : "";
+    const isInlineProseLink = !!(triggerBtn && triggerBtn.classList.contains("rp-inapp-link"));
     if (triggerBtn) {
       triggerBtn.disabled = true;
-      triggerBtn.textContent = T("Lade…", "Loading…");
+      if (isInlineProseLink) triggerBtn.classList.add("is-loading");
+      else triggerBtn.textContent = T("Lade…", "Loading…");
     }
     try {
       const r = await fetch("/api/web/distill", {
@@ -16792,7 +16794,8 @@
     } finally {
       if (triggerBtn) {
         triggerBtn.disabled = false;
-        triggerBtn.textContent = prevTxt || T("Hier öffnen", "Open here");
+        if (isInlineProseLink) triggerBtn.classList.remove("is-loading");
+        else triggerBtn.textContent = prevTxt || T("Hier öffnen", "Open here");
       }
     }
   }
