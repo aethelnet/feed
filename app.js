@@ -1308,7 +1308,8 @@
     floorZ: 0, // +1 = Weitwinkel, 0 = Tisch, -1..-N = deep dive
     dilationLevel: 0, // -2 = ¼× Stapel, -1 = ½× Kern (Eigene & Gepinnt), 0 = 1× Tisch, +1 = 2× Aufgeklappt, +2 = 4× Tief
     dilationFocus: { gx: 0, gy: 0, baseId: null, label: "" }, // Level-0 grid focal point & anchor card
-    stackLayer: "pinned", // "own" (Nur Eigene) | "pinned" (+ Gepinnt) | "saved" (+ Gemerkt)
+    openDeckFocus: null, // { spaceId, key, name, ids, returnDilation, originWx, originWy } — isolated 2–3 card deck unfold!
+    stackLayerSet: [], // [] = Alle Karten; subset of ["own", "pinned", "saved"] = only selected layers!
     stackOrder: "layers", // "layers" (Ebenen) | "table" (Tisch) | "custom" (Eigene Folge)
     stackSpread: "deck", // "deck" (Stapel) | "grid" (Raster) | "line" (Linie) | "circle" (Kreis) | "fan" (Fächer)
     stackIndex: 0, // Active top card index in compact Stapel (Anki/Karteikasten flip)
@@ -4900,6 +4901,94 @@
     );
   }
 
+  function normalizeStackLayerSet(val) {
+    if (Array.isArray(val)) {
+      return Array.from(new Set(val.filter((k) => k === "own" || k === "pinned" || k === "saved")));
+    }
+    if (val === "own") return ["own"];
+    if (val === "pinned") return ["own", "pinned"];
+    if (val === "saved") return ["own", "pinned", "saved"];
+    return [];
+  }
+
+  function openDeckFocusByKey(islandKey) {
+    if (!islandKey) return false;
+    const sp = activeSpace();
+    if (!sp) return false;
+    const tile = (state.currentTiles || []).find((t) => t && t.islandKey === islandKey);
+    let ids = [];
+    let name = T("Stapel", "Deck");
+    let originWx = 0;
+    let originWy = 0;
+    if (tile) {
+      originWx = Number(tile.wx || 0);
+      originWy = Number(tile.wy || 0);
+      name = tile.finishedDeckName || shortLabel(tile.cluster || tile.title || name, 24);
+      if (Array.isArray(tile.islandTiles) && tile.islandTiles.length) {
+        ids = tile.islandTiles.map((c) => c && c.baseId).filter(Boolean);
+      } else if (Array.isArray(tile.islandCards) && tile.islandCards.length) {
+        ids = tile.islandCards.map((c) => c && c.baseId).filter(Boolean);
+      }
+    }
+    if (!ids.length) {
+      const mList = (state.manualStacksBySpace && state.manualStacksBySpace[sp.id]) || [];
+      const ms = mList.find((x) => x && x.key === islandKey);
+      if (ms && Array.isArray(ms.ids)) ids = [...ms.ids];
+    }
+    if (!ids.length) {
+      const fList = (state.finishedDecksBySpace && state.finishedDecksBySpace[sp.id]) || [];
+      const fd = fList.find((d) => d && (`fdeck::${sp.id}::${d.id}` === islandKey || d.id === islandKey));
+      if (fd && Array.isArray(fd.ids)) {
+        ids = [...fd.ids];
+        name = fd.name || name;
+      }
+    }
+    ids = Array.from(new Set(ids));
+    if (!ids.length) return false;
+    const fanOutOrigins = new Map();
+    for (const id of ids) fanOutOrigins.set(id, { wx: originWx, wy: originWy });
+    state.openDeckFocus = {
+      spaceId: sp.id,
+      key: islandKey,
+      name,
+      ids,
+      returnDilation: clamp(Number(state.dilationLevel || 0), -2, 2),
+      originWx,
+      originWy,
+    };
+    state.unfoldedCard = null;
+    hideSelectionPopover();
+    state.autoZoom = null;
+    state.zoomLockUntil = Date.now() + 360;
+    state.cam.x = state.target.x = 0;
+    state.cam.y = state.target.y = 0;
+    state.vel.x = state.vel.y = 0;
+    state.zoom = state.targetZoom = 1.0;
+    renderGrid(null, { animateLabyrinth: true, fanOutOrigins });
+    updateHudNow();
+    toast(T(`„${name}“ aufgeklappt (${ids.length} Karten) — Esc klappt wieder ein`, `Opened "${name}" (${ids.length} cards) — Esc folds back`));
+    return true;
+  }
+
+  function closeDeckFocus(silent = false) {
+    if (!state.openDeckFocus) return false;
+    const prev = state.openDeckFocus;
+    state.openDeckFocus = null;
+    state.unfoldedCard = null;
+    hideSelectionPopover();
+    state.dilationLevel = clamp(Number(prev.returnDilation || 0), -2, 2);
+    state.autoZoom = null;
+    state.zoomLockUntil = Date.now() + 360;
+    state.cam.x = state.target.x = Number(prev.originWx || 0);
+    state.cam.y = state.target.y = Number(prev.originWy || 0);
+    state.vel.x = state.vel.y = 0;
+    state.zoom = state.targetZoom = 1.0;
+    renderGrid(null, { animateLabyrinth: true });
+    updateHudNow();
+    if (!silent) toast(T("Deck wieder eingeklappt", "Deck folded back"));
+    return true;
+  }
+
   function buildSurfaceTiles(sp, isWeitwinkel) {
     if (sp && sp.isUserSpace && sp.ownerPubId) {
       const unfoldPill = $("#hud-unfold-pill");
@@ -5901,6 +5990,88 @@
 
     // ==================== V31/V34 HOMEWARD ZOOM-OUT (1x -> ½x INSELN -> ¼x STAPEL & KARTEN LEGEN) ====================
     const rawDilLevel = !isWeitwinkel ? clamp(Number(state.dilationLevel || 0), -2, 2) : 0;
+
+    // v111: Isolated Deck/Stack Unfold Focus — opening a 2–3 card deck shows ONLY those exact cards cleanly side-by-side!
+    if (!isWeitwinkel && state.openDeckFocus && state.openDeckFocus.spaceId === sp.id && Array.isArray(state.openDeckFocus.ids) && state.openDeckFocus.ids.length) {
+      const tileByBase = new Map(cardTiles.map((ct) => [ct.baseId, ct]));
+      const deckItems = [];
+      for (const id of state.openDeckFocus.ids) {
+        if (tileByBase.has(id)) {
+          deckItems.push(tileByBase.get(id));
+          continue;
+        }
+        const c = DATA.cards.find((x) => x.id === id);
+        if (!c || dismissedSet.has(c.id)) continue;
+        const ev = scoreBaseCard(c, sp, false);
+        deckItems.push({
+          uid: `surf::${c.id}`,
+          cid: c.cid || makeCid(c.id + c.title),
+          gx: 0,
+          gy: 0,
+          spanX: 1,
+          spanY: 1,
+          cluster: c.cluster || c.pool || sp.name,
+          baseId: c.id,
+          color: c.color || sp.color,
+          author: c.author || "Du",
+          initials: c.initials || "DU",
+          minutesAgo: typeof c.minutesAgo === "number" ? c.minutesAgo : 0,
+          meta: c.meta || "",
+          title: c.title || "Notiz",
+          body: c.body || "",
+          artifact: c.artifact || "",
+          format: c.format || null,
+          aspectRatio: c.aspectRatio || (c.layout && c.layout.aspectRatio) || null,
+          blocks: c.blocks || null,
+          mediaImages: Array.isArray(c.mediaImages) ? c.mediaImages : null,
+          layout: c.layout || null,
+          outgoingLinks: c.outgoingLinks || null,
+          archiveUrl: c.archiveUrl || null,
+          isRssItem: !!c.isRssItem,
+          isWebDistilled: !!c.isWebDistilled,
+          isUserLocal: !!c.isUserLocal,
+          isForgeDoc: !!c.isForgeDoc,
+          isCollage: !!c.isCollage,
+          forkedFrom: c.forkedFrom || null,
+          replyTo: c.replyTo || null,
+          cardStyle: c.cardStyle || null,
+          visibility: c.visibility || "local",
+          channel: c.channel || "",
+          provenance: c.provenance || null,
+          tags: c.tags || [],
+          score: ev.score,
+          substance: ev.substance || computeCardSubstance(c),
+        });
+      }
+      if (deckItems.length) {
+        const nDeck = deckItems.length;
+        const cols = nDeck <= 4 ? nDeck : Math.ceil(Math.sqrt(nDeck));
+        const rows = Math.ceil(nDeck / cols);
+        return deckItems.map((ct, i) => {
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const gx = col - (cols - 1) / 2;
+          const gy = row - (rows - 1) / 2;
+          return {
+            ...ct,
+            gx,
+            gy,
+            spanX: 1,
+            spanY: 1,
+            isManualPlaced: false,
+            isDeckFocusCard: true,
+            islandKey: null,
+            islandLen: 0,
+            islandTiles: null,
+            islandCards: null,
+            isFinishedDeck: false,
+            isStackCard: false,
+            isPeeledSide: false,
+          };
+        });
+      }
+      state.openDeckFocus = null;
+    }
     if (rawDilLevel !== -2 && state.quarterOrderSnapshot) {
       state.quarterOrderSnapshot = null;
     }
@@ -6019,11 +6190,12 @@
       return [...islandCoreTiles, ...coreGaps];
     }
 
-    // ¼× STAPEL (dilationLevel === -2): Minmaxed Home Deck (Eigene | + Gepinnt | + Gemerkt)
+    // ¼× STAPEL (dilationLevel === -2): True Multi-Toggle Layers (none active = ALL cards; Eigene / Gepinnt / Gemerkt)
     // + Order (Ebenen w/ Spaced Repetition | Tisch | Eigene Folge persisted)
     // + Spread Geometry ("Karten legen": Stapel | Raster | Linie | Kreis | Fächer)!
     if (rawDilLevel === -2) {
-      const layer = ["own", "pinned", "saved"].includes(state.stackLayer) ? state.stackLayer : "pinned";
+      const activeLayers = new Set(normalizeStackLayerSet(state.stackLayerSet));
+      const layerSnapTag = activeLayers.size ? [...activeLayers].sort().join(",") : "all";
       const customIds = Array.isArray(state.stackCustomOrderBySpace && state.stackCustomOrderBySpace[sp.id])
         ? state.stackCustomOrderBySpace[sp.id]
         : [];
@@ -6035,6 +6207,13 @@
         if (pinnedIds.has(ct.baseId)) return 1;
         if (isCardSaved(ct) || curatedSet.has(ct.baseId)) return 2;
         return 3;
+      };
+      const matchesLayerFilter = (c, cid) => {
+        if (!activeLayers.size) return true; // Nothing toggled = ALL cards in this Space!
+        if (activeLayers.has("own") && (c.isUserLocal || c.isForgeDoc)) return true;
+        if (activeLayers.has("pinned") && pinnedIds.has(cid)) return true;
+        if (activeLayers.has("saved") && (isCardSaved(c) || curatedSet.has(cid))) return true;
+        return false;
       };
       const buildQuarterTileFromCard = (c) => {
         const p = savedMap[c.id];
@@ -6080,8 +6259,7 @@
         };
       };
 
-      const maxTier = layer === "own" ? 0 : layer === "pinned" ? 1 : 2;
-      let stackCards = cardTiles.filter((ct) => tierOf(ct) <= maxTier);
+      let stackCards = cardTiles.filter((ct) => matchesLayerFilter(ct, ct.baseId));
       // v102: Strict Space Isolation on ¼× stacks — NEVER leak saved/local/music cards from another Space into this Space's stack!
       const homeSpaceId = state.spaces[0]?.id || null;
       const cardBelongsToSpaceForQuarter = (c) => {
@@ -6105,8 +6283,7 @@
       const quarterById = new Map(cardTiles.map((ct) => [ct.baseId, ct]));
       for (const c of DATA.cards) {
         if (!c || inStackIds.has(c.id) || !cardBelongsToSpaceForQuarter(c)) continue;
-        const tTier = (c.isUserLocal || c.isForgeDoc) ? 0 : pinnedIds.has(c.id) ? 1 : (isCardSaved(c) || curatedSet.has(c.id)) ? 2 : 3;
-        if (tTier > maxTier) continue;
+        if (!matchesLayerFilter(c, c.id)) continue;
         const qt = buildQuarterTileFromCard(c);
         stackCards.push(qt);
         quarterById.set(c.id, qt);
@@ -6198,7 +6375,7 @@
       } else {
         // Layer order (Own -> Pinned -> Saved); within each layer, oldest-unreviewed first (calm Spaced Repetition!),
         // frozen for the current ¼× visit so clicking/toggling a card NEVER shifts cards underneath your cursor!
-        const snapKey = `${sp.id}::${layer}::${orderMode}`;
+        const snapKey = `${sp.id}::${layerSnapTag}::${orderMode}`;
         const snap = state.quarterOrderSnapshot;
         if (snap && snap.key === snapKey && Array.isArray(snap.ids) && snap.ids.length) {
           const snapIdx = new Map(snap.ids.map((id, idx) => [id, idx]));
@@ -10926,6 +11103,7 @@
     sp.lastUsedAt = Date.now();
     persistSpacesLocal();
     state.unfoldedCard = null;
+    state.openDeckFocus = null;
     hideSelectionPopover();
     closeCardSpacePopover();
     state.activeSpaceId = sp.id;
@@ -13385,7 +13563,10 @@
       ? ` · +${t.islandExtraDepth}`
       : " ⇄";
     const dissolveBtn = isFinished && t.finishedDeckId
-      ? `<button type="button" class="island-peel-btn" data-deck-dissolve="${esc(t.finishedDeckId)}" title="Deck auflösen — Karten wandern zurück an ihre gewohnten Plätze (Strg+Z holt zurück)">Lösen</button>`
+      ? `<button type="button" class="island-peel-btn" data-deck-dissolve="${esc(t.finishedDeckId)}" title="${esc(T("Deck auflösen — Karten wandern zurück an ihre gewohnten Plätze (Strg+Z holt zurück)", "Dissolve deck — cards return to their usual slots (Ctrl+Z undoes)"))}">${T("Lösen", "Dissolve")}</button>`
+      : "";
+    const openDeckBtn = len >= 2
+      ? `<button type="button" class="island-peel-btn" data-deck-open="${keyEsc}" title="${esc(T(`Nur diese ${len} Karten aufklappen (Esc klappt wieder ein)`, `Open only these ${len} cards (Esc folds back)`))}" aria-label="${esc(T("Stapel aufklappen", "Open stack"))}">⤢</button>`
       : "";
     const faceDownBtn = len >= 2
       ? `<button type="button" class="island-peel-btn${isFaceDown ? " is-on" : ""}" data-island-facedown="${keyEsc}" title="${isFaceDown ? T("Stapel wieder aufdecken", "Turn stack face-up") : T("Stapel umdrehen (verdeckt blind ziehen via Daumenkino)", "Flip stack face-down (blind riffle draw)")}" aria-label="${T("Stapel umdrehen", "Flip stack face-down")}">↻</button>`
@@ -13408,6 +13589,7 @@
     return `
       <div class="island-top-bar">
         ${dissolveBtn}
+        ${openDeckBtn}
         ${mergeBtn}
         ${faceDownBtn}
         ${peelBtn}
@@ -13579,6 +13761,24 @@
   function renderStackControlBar(allTiles = state.currentTiles) {
     const bar = $("#stack-control-bar");
     if (!bar) return;
+    const curSp = activeSpace();
+    if (state.floorZ === 0 && state.openDeckFocus && curSp && state.openDeckFocus.spaceId === curSp.id) {
+      const deckCards = (allTiles || []).filter((t) => t && t.isDeckFocusCard);
+      const cnt = deckCards.length || (state.openDeckFocus.ids || []).length;
+      bar.innerHTML = `
+        <div class="scb-row is-actions">
+          <div class="scb-group">
+            <span class="scb-lbl">${T("Offen", "Open")}</span>
+            <span class="scb-counter mono"><strong>${esc(state.openDeckFocus.name || T("Stapel", "Deck"))}</strong> · ${cnt} ${cnt === 1 ? T("Karte", "card") : T("Karten", "cards")}</span>
+          </div>
+          <span class="scb-sep"></span>
+          <div class="scb-group">
+            <button type="button" class="scb-btn is-primary" data-deck-fold="1" title="${esc(T("Deck wieder einklappen (oder Esc / Rauszoomen)", "Fold deck back (or Esc / Zoom out)"))}">${T("↘ Einklappen", "↘ Fold back")}</button>
+          </div>
+        </div>`;
+      bar.classList.remove("hidden");
+      return;
+    }
     if (state.floorZ !== 0 || state.dilationLevel !== -2) {
       bar.classList.add("hidden");
       return;
@@ -13588,7 +13788,7 @@
     const finishedCount = (allTiles || []).filter((t) => t.isFinishedDeck).length;
     const n = stackTiles.length;
     const curIdx = n ? ((state.stackIndex % n) + n) % n : 0;
-    const ly = state.stackLayer || "pinned";
+    const activeLayers = new Set(normalizeStackLayerSet(state.stackLayerSet));
     const or = ["layers", "table", "custom"].includes(state.stackOrder) ? state.stackOrder : "layers";
     const sp = state.stackSpread || "deck";
 
@@ -13619,11 +13819,11 @@
 
     bar.innerHTML = `
       <div class="scb-row">
-        <div class="scb-group" title="${T("Welche Karten-Schichten im Stapel liegen", "Which card layers are in this stack")}">
-          <span class="scb-lbl">${T("Schicht", "Layer")}</span>
-          <button type="button" class="scb-btn ${ly === "own" ? "is-on" : ""}" data-stack-layer="own">${T("Eigene", "Mine")}</button>
-          <button type="button" class="scb-btn ${ly === "pinned" ? "is-on" : ""}" data-stack-layer="pinned">${T("+ Gepinnt", "+ Pinned")}</button>
-          <button type="button" class="scb-btn ${ly === "saved" ? "is-on" : ""}" data-stack-layer="saved">${T("+ Gemerkt", "+ Saved")}</button>
+        <div class="scb-group" title="${esc(T("Filter-Toggles: nichts aktiv = alle Karten dieses Fachs", "Filter toggles: none active = all cards in this bay"))}">
+          <span class="scb-lbl">${activeLayers.size ? T("Filter", "Filter") : T("Alle", "All")}</span>
+          <button type="button" class="scb-btn ${activeLayers.has("own") ? "is-on" : ""}" data-stack-layer="own" aria-pressed="${activeLayers.has("own") ? "true" : "false"}">${T("Eigene", "Mine")}</button>
+          <button type="button" class="scb-btn ${activeLayers.has("pinned") ? "is-on" : ""}" data-stack-layer="pinned" aria-pressed="${activeLayers.has("pinned") ? "true" : "false"}">${T("Gepinnt", "Pinned")}</button>
+          <button type="button" class="scb-btn ${activeLayers.has("saved") ? "is-on" : ""}" data-stack-layer="saved" aria-pressed="${activeLayers.has("saved") ? "true" : "false"}">${T("Gemerkt", "Saved")}</button>
         </div>
         <span class="scb-sep"></span>
         <div class="scb-group" title="${T("Reihenfolge beim Auflegen", "Card order")}">
@@ -14251,7 +14451,23 @@
 
   function stepDilationZoom(delta, focusTile = null) {
     if (state.floorZ !== 0) return false;
+    // v111: Zooming out while viewing an opened 2–3 card deck folds ONLY that deck right back!
+    if (delta < 0 && state.openDeckFocus) {
+      return closeDeckFocus();
+    }
     const oldLevel = clamp(Number(state.dilationLevel || 0), -2, 2);
+    // v111: Zooming IN while centered on a finished/manual deck on ¼× opens ONLY those 2–3 cards cleanly!
+    if (oldLevel === -2 && delta > 0 && !state.openDeckFocus) {
+      const hoveredDeck =
+        (focusTile && focusTile.isFinishedDeck && focusTile.islandKey && Number(focusTile.islandLen || 0) >= 2 ? focusTile : null) ||
+        (() => {
+          const near = nearestTileToWorld(state.cam.x, state.cam.y);
+          return near && near.isFinishedDeck && near.islandKey && Number(near.islandLen || 0) >= 2 ? near : null;
+        })();
+      if (hoveredDeck) {
+        return openDeckFocusByKey(hoveredDeck.islandKey);
+      }
+    }
     const nextLevel = clamp(oldLevel + delta, -2, 2);
     if (nextLevel === oldLevel) return false;
     if (state.unfoldedCard) {
@@ -14459,6 +14675,10 @@
   function animateZoomOut() {
     if (state.unfoldedCard) {
       closeUnfoldedCard(true);
+      return;
+    }
+    if (state.openDeckFocus) {
+      closeDeckFocus();
       return;
     }
     if (state.floorZ === 0 && state.dilationLevel > -2) {
@@ -15052,6 +15272,7 @@
       (state.dilationLevel === 0 || state.dilationLevel === -1) &&
       !state.unfoldedCard &&
       !state.labyrinthDrag &&
+      !state.openDeckFocus &&
       !state.inPlaceFocusZoom &&
       !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
     if (!canFold || z >= 0.94) {
@@ -17092,7 +17313,7 @@
     }
     if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
     const isDirectActionBtn = !!e.target.closest(
-      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag]"
+      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag], [data-deck-open]"
     );
     if (moved || (!isDirectActionBtn && Date.now() < (state.suppressClickUntil || 0))) return;
     if (state.unfoldedCard && e.target.isConnected && !e.target.closest(".tile")) {
@@ -17111,7 +17332,7 @@
     }
     if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
     const isDirectActionBtn = !!e.target.closest(
-      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag]"
+      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag], [data-deck-open]"
     );
     if (moved || (!isDirectActionBtn && Date.now() < (state.suppressClickUntil || 0))) return;
     const jumpOrigin = e.target.closest("[data-jump-origin-id]");
@@ -17188,6 +17409,12 @@
     if (islandPeelBtn) {
       e.stopPropagation();
       peelCardBesideStack(islandPeelBtn.dataset.islandPeel);
+      return;
+    }
+    const deckOpenBtn = e.target.closest("[data-deck-open]");
+    if (deckOpenBtn) {
+      e.stopPropagation();
+      openDeckFocusByKey(deckOpenBtn.dataset.deckOpen);
       return;
     }
     const deckDissolveBtn = e.target.closest("[data-deck-dissolve]");
@@ -24203,6 +24430,10 @@
       toggleInPlaceFocusZoom(false);
       return;
     }
+    if (e.key === "Escape" && state.openDeckFocus && !state.unfoldedCard) {
+      closeDeckFocus();
+      return;
+    }
     if (e.key === "Escape" && state.flippedCardId) {
       flipCardOnTable(null, false);
       return;
@@ -25821,7 +26052,7 @@
       stackPeeledBySpace: state.stackPeeledBySpace,
       stackCustomOrderBySpace: state.stackCustomOrderBySpace,
       stackView: {
-        layer: state.stackLayer || "pinned",
+        layerSet: normalizeStackLayerSet(state.stackLayerSet),
         order: state.stackOrder || "layers",
         spread: state.stackSpread || "deck",
       },
@@ -25955,7 +26186,8 @@
       persistStackOrderLocal();
     }
     if (obj.stackView && typeof obj.stackView === "object") {
-      if (["own", "pinned", "saved"].includes(obj.stackView.layer)) state.stackLayer = obj.stackView.layer;
+      if (Array.isArray(obj.stackView.layerSet)) state.stackLayerSet = normalizeStackLayerSet(obj.stackView.layerSet);
+      else if (["own", "pinned", "saved"].includes(obj.stackView.layer)) state.stackLayerSet = normalizeStackLayerSet(obj.stackView.layer);
       if (["layers", "table", "custom"].includes(obj.stackView.order)) state.stackOrder = obj.stackView.order;
       if (["deck", "grid", "line", "circle", "fan"].includes(obj.stackView.spread)) state.stackSpread = obj.stackView.spread;
     }
@@ -30503,7 +30735,7 @@
       v: 1,
       t: shortLabel(sp.name || "Stapel", 40),
       sp: state.stackSpread || "deck",
-      ly: state.stackLayer || "pinned",
+      ly: normalizeStackLayerSet(state.stackLayerSet),
       or: state.stackOrder || "layers",
       c: list.map((t) => {
         const base = DATA.cards.find((x) => x.id === t.baseId) || t;
@@ -30580,7 +30812,7 @@
       }
       promoteCardToSurface(id);
     });
-    state.stackLayer = "saved";
+    state.stackLayerSet = [];
     state.stackOrder = deck.or === "table" ? "table" : "layers";
     state.stackSpread = ["deck", "grid", "line", "circle", "fan"].includes(deck.sp) ? deck.sp : "circle";
     state.stackIndex = 0;
@@ -30597,9 +30829,18 @@
 
   $("#stack-control-bar")?.addEventListener("click", (e) => {
     e.stopPropagation();
+    if (e.target.closest("[data-deck-fold]")) {
+      closeDeckFocus();
+      return;
+    }
     const lyBtn = e.target.closest("[data-stack-layer]");
     if (lyBtn) {
-      state.stackLayer = lyBtn.dataset.stackLayer;
+      const key = lyBtn.dataset.stackLayer;
+      const cur = new Set(normalizeStackLayerSet(state.stackLayerSet));
+      if (cur.has(key)) cur.delete(key);
+      else cur.add(key);
+      state.stackLayerSet = [...cur];
+      state.quarterOrderSnapshot = null;
       state.stackIndex = 0;
       renderGrid(null, { animateLabyrinth: true });
       return;
