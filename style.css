@@ -15357,9 +15357,68 @@ body.dark .audio-now-bar {
   border-color: color-mix(in srgb, var(--text) 35%, transparent);
   font-weight: 550;
 }
-.ip-ctx-chip.is-anchor:hover {
-  border-color: #c24141;
+.ip-ctx-chip-wrap {
+  display: inline-flex;
+  align-items: stretch;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: transparent;
+}
+.ip-ctx-chip-wrap.is-anchor {
+  border-color: color-mix(in srgb, var(--text) 35%, transparent);
+}
+.ip-ctx-chip-wrap.is-paused {
+  border-style: dashed;
+  border-color: var(--border);
+  opacity: 0.62;
+}
+.ip-ctx-chip-wrap.is-exc {
+  border-color: color-mix(in srgb, #c24141 42%, var(--border));
+}
+.ip-ctx-chip-wrap .ip-ctx-chip {
+  border: none;
+}
+.ip-ctx-chip.is-paused {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.ip-ctx-chip-del {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  border: none;
+  border-left: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ip-ctx-chip-del:hover {
   color: #c24141;
+  background: color-mix(in srgb, #c24141 8%, transparent);
+}
+button.t-vtag,
+button.t-tag {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+button.t-vtag:hover,
+button.t-tag:hover {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  opacity: 1;
+}
+.ip-ctx-chip.is-anchor:hover {
+  background: var(--surface-2);
+  color: var(--text);
 }
 .ip-ctx-acts {
   display: inline-flex;

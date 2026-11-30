@@ -2862,7 +2862,10 @@
     const lockedInc = Array.isArray(prevLens.lockedInclude) ? prevLens.lockedInclude : [];
     const lockedExc = Array.isArray(prevLens.lockedExclude) ? prevLens.lockedExclude : [];
     const lockedAnc = Array.isArray(prevLens.lockedAnchors) ? prevLens.lockedAnchors : [];
+    const pausedAnc = Array.isArray(prevLens.pausedAnchors) ? prevLens.pausedAnchors : [];
+    const pausedAncSet = new Set(pausedAnc.map((x) => String(x || "").toLowerCase()));
     const droppedAnc = new Set((Array.isArray(prevLens.droppedAnchors) ? prevLens.droppedAnchors : []).map((x) => String(x || "").toLowerCase()));
+    const droppedTags = new Set((Array.isArray(prevLens.droppedTags) ? prevLens.droppedTags : []).map(ctxNormTagClient).filter(Boolean));
     const prevInferred = Array.isArray(prevLens.inferredTags) ? prevLens.inferredTags : [];
 
     const excludeTags = [...lockedExc.map(ctxNormTagClient).filter(Boolean)];
@@ -2964,12 +2967,15 @@
       }
     }
 
-    const finalExclude = ctxDedupeCi(excludeTags, CTX_CLIENT_MAX_EXCLUDE);
+    const finalExclude = ctxDedupeCi(excludeTags, CTX_CLIENT_MAX_EXCLUDE).filter((t) => !droppedTags.has(t));
     const finalExclSet = new Set(finalExclude);
-    const finalInclude = ctxDedupeCi(includeTags, CTX_CLIENT_MAX_INCLUDE).filter((t) => !finalExclSet.has(t));
+    const finalInclude = ctxDedupeCi(includeTags, CTX_CLIENT_MAX_INCLUDE).filter((t) => !finalExclSet.has(t) && !droppedTags.has(t));
     const finalIncSet = new Set(finalInclude);
     const finalAnchors = ctxDedupeCi(anchors, CTX_CLIENT_MAX_ANCHORS).filter(
-      (a) => !finalExclSet.has(ctxNormTagClient(a)) && !droppedAnc.has(a.toLowerCase())
+      (a) => !finalExclSet.has(ctxNormTagClient(a)) && !droppedAnc.has(a.toLowerCase()) && !pausedAncSet.has(a.toLowerCase())
+    );
+    const finalPausedAnchors = ctxDedupeCi(pausedAnc, CTX_CLIENT_MAX_ANCHORS).filter(
+      (a) => !droppedAnc.has(a.toLowerCase())
     );
     const ancSlugs = new Set(finalAnchors.map(ctxNormTagClient));
 
@@ -2978,7 +2984,7 @@
     const genericTags = new Set(["music", "vinyl", "audio", "video", "local", "web", "rss", "demo", "kachel", "notiz"]);
     for (const pt of prevInferred) {
       const nt = ctxNormTagClient(pt);
-      if (nt && !finalExclSet.has(nt) && !finalIncSet.has(nt) && !ancSlugs.has(nt)) {
+      if (nt && !finalExclSet.has(nt) && !finalIncSet.has(nt) && !ancSlugs.has(nt) && !droppedTags.has(nt)) {
         inferredCounts.set(nt, (inferredCounts.get(nt) || 0) + 1.5);
       }
     }
@@ -2991,7 +2997,7 @@
         if (!hits) continue;
         for (const tg of c.tags || []) {
           const nt = ctxNormTagClient(tg);
-          if (!nt || finalExclSet.has(nt) || finalIncSet.has(nt) || ancSlugs.has(nt) || genericTags.has(nt) || CTX_CLIENT_STOPWORDS.has(nt)) continue;
+          if (!nt || finalExclSet.has(nt) || finalIncSet.has(nt) || ancSlugs.has(nt) || droppedTags.has(nt) || genericTags.has(nt) || CTX_CLIENT_STOPWORDS.has(nt)) continue;
           inferredCounts.set(nt, (inferredCounts.get(nt) || 0) + (hits >= 2 ? 2.5 : 1));
         }
       }
@@ -3003,11 +3009,13 @@
 
     return {
       anchors: finalAnchors,
+      pausedAnchors: finalPausedAnchors,
       includeTags: finalInclude,
       inferredTags: finalInferred,
       excludeTags: finalExclude,
       lockedAnchors: ctxDedupeCi(lockedAnc, CTX_CLIENT_MAX_ANCHORS),
       droppedAnchors: [...droppedAnc].slice(0, 12),
+      droppedTags: [...droppedTags].slice(0, 12),
       lockedInclude: ctxDedupeCi(lockedInc, CTX_CLIENT_MAX_INCLUDE),
       lockedExclude: ctxDedupeCi(lockedExc, CTX_CLIENT_MAX_EXCLUDE),
       isLongForm,
@@ -3048,10 +3056,10 @@
       : `${card.title || ""}\n${card.body || ""}`;
     const lens = parseCardContextSpecClient(raw, card);
     card.contextLens = lens;
-    // Gently keep explicit includeTags on card.tags without ever spamming tags on long-form cards!
+    // Gently keep explicit includeTags on card.tags without ever wiping card tags just because a depth filter toggled!
     if (card.isUserCard || card.layout) {
-      const excl = new Set(lens.excludeTags);
-      const cleanExisting = (card.tags || []).map(ctxNormTagClient).filter((t) => t && !excl.has(t));
+      const dropped = new Set(lens.droppedTags || []);
+      const cleanExisting = (card.tags || []).map(ctxNormTagClient).filter((t) => t && !dropped.has(t));
       const desired = ctxDedupeCi([...lens.includeTags, ...cleanExisting], lens.isLongForm ? 4 : 6);
       card.tags = desired;
     }
@@ -12575,7 +12583,7 @@
             return true;
           })
           .slice(0, 2)
-          .map((tg) => `<span class="t-vtag">#${esc(tg)}</span>`)
+          .map((tg) => `<button type="button" class="t-vtag" data-explore-tag="${esc(tg)}" title="${esc(T(`In #${tg} eintauchen (Karten & Netz-Suche)`, `Explore #${tg} (cards & web search)`))}">#${esc(tg)}</button>`)
           .join("");
         const cardExtUrl = getCardPrimaryExternalUrl(t);
         const mediaProg = state.mediaProgressById && state.mediaProgressById[t.baseId] ? state.mediaProgressById[t.baseId] : null;
@@ -17084,7 +17092,7 @@
     }
     if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
     const isDirectActionBtn = !!e.target.closest(
-      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor]"
+      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag]"
     );
     if (moved || (!isDirectActionBtn && Date.now() < (state.suppressClickUntil || 0))) return;
     if (state.unfoldedCard && e.target.isConnected && !e.target.closest(".tile")) {
@@ -17103,7 +17111,7 @@
     }
     if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
     const isDirectActionBtn = !!e.target.closest(
-      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor]"
+      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag]"
     );
     if (moved || (!isDirectActionBtn && Date.now() < (state.suppressClickUntil || 0))) return;
     const jumpOrigin = e.target.closest("[data-jump-origin-id]");
@@ -21317,7 +21325,7 @@
       ${signalBarHtml}
       ${isUnfolded ? `<div class="uf-scroll">${bodyContent}</div>` : bodyContent}
       <div class="cm-foot">
-        <div class="t-tags">${(c.tags || []).map((tg) => `<span class="t-tag">#${esc(tg)}</span>`).join("")}</div>
+        <div class="t-tags">${(c.tags || []).map((tg) => `<button type="button" class="t-tag" data-explore-tag="${esc(tg)}" title="${esc(T(`In #${tg} eintauchen (Karten & Netz-Suche)`, `Explore #${tg} (cards & web search)`))}">#${esc(tg)}</button>`).join("")}</div>
         <div class="cm-foot-acts">
           ${topDistillBtnHtml}
           ${readerExtUrl ? `<a class="btn ghost sm" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>` : ""}
@@ -26738,13 +26746,14 @@
       .join("");
   }
 
-  function openQuickSearch() {
+  function openQuickSearch(initialQuery = "") {
     closeAllSideDrawers();
     refreshKnownTagsDatalist();
+    const qInit = String(initialQuery || "").trim();
     state.quickSearchOpen = true;
-    state.quickSearchQuery = "";
+    state.quickSearchQuery = qInit;
     state.quickSearchIdx = 0;
-    state.quickSearchFilter = state.quickSearchFilter || "all";
+    state.quickSearchFilter = qInit ? "all" : (state.quickSearchFilter || "all");
     $("#qs-filters")?.querySelectorAll("[data-qs-filter]").forEach((b) => {
       const on = b.dataset.qsFilter === state.quickSearchFilter;
       b.classList.toggle("is-active", on);
@@ -26754,8 +26763,11 @@
     if (ov) ov.classList.remove("hidden");
     const inp = $("#qs-input");
     if (inp) {
-      inp.value = "";
+      inp.value = qInit;
       inp.focus();
+      if (qInit) {
+        try { inp.setSelectionRange(qInit.length, qInit.length); } catch {}
+      }
     }
     renderQuickSearch();
   }
@@ -27506,6 +27518,7 @@
     const lens = lensOverride || card.contextLens || syncCardContextLens(card);
     if (!lens) return "";
     const anchors = (lens.anchors || []).slice(0, 3);
+    const pausedAnchors = (lens.pausedAnchors || []).slice(0, 2);
     const inc = (lens.includeTags || []).slice(0, 3);
     const exc = (lens.excludeTags || []).slice(0, 3);
     const maxGhost = lens.isLongForm ? 2 : 3;
@@ -27514,19 +27527,43 @@
     const chips = [];
     for (const a of anchors) {
       if (chips.length >= 6) break;
-      chips.push(`<button type="button" class="ip-ctx-chip is-anchor" data-ctx-chip-act="drop-anchor" data-ctx-tag="${esc(a)}" data-ctx-card="${esc(card.id)}" title="${T("Geparster Anker — Klick entfernt ihn", "Parsed anchor — click to remove")}">${esc(a)} ×</button>`);
+      chips.push(
+        `<span class="ip-ctx-chip-wrap is-anchor">` +
+        `<button type="button" class="ip-ctx-chip is-anchor" data-ctx-chip-act="toggle-anchor" data-ctx-tag="${esc(a)}" data-ctx-card="${esc(card.id)}" title="${esc(T("Anker aktiv — Klick pausiert ihn (nicht gelöscht)", "Anchor active — click to pause (not deleted)"))}">${esc(a)}</button>` +
+        `<button type="button" class="ip-ctx-chip-del" data-ctx-chip-act="drop-anchor" data-ctx-tag="${esc(a)}" data-ctx-card="${esc(card.id)}" title="${esc(T("Anker explizit entfernen", "Remove anchor"))}" aria-label="${esc(T(`${a} entfernen`, `Remove ${a}`))}">×</button>` +
+        `</span>`
+      );
+    }
+    for (const pa of pausedAnchors) {
+      if (chips.length >= 6) break;
+      chips.push(
+        `<span class="ip-ctx-chip-wrap is-paused">` +
+        `<button type="button" class="ip-ctx-chip is-paused" data-ctx-chip-act="resume-anchor" data-ctx-tag="${esc(pa)}" data-ctx-card="${esc(card.id)}" title="${esc(T("Anker pausiert — Klick aktiviert ihn wieder", "Anchor paused — click to re-enable"))}">${esc(pa)}</button>` +
+        `<button type="button" class="ip-ctx-chip-del" data-ctx-chip-act="drop-anchor" data-ctx-tag="${esc(pa)}" data-ctx-card="${esc(card.id)}" title="${esc(T("Anker explizit entfernen", "Remove anchor"))}" aria-label="${esc(T(`${pa} entfernen`, `Remove ${pa}`))}">×</button>` +
+        `</span>`
+      );
     }
     for (const t of inc) {
       if (chips.length >= 6) break;
-      chips.push(`<button type="button" class="ip-ctx-chip is-inc" data-ctx-chip-act="to-exc" data-ctx-tag="${esc(t)}" data-ctx-card="${esc(card.id)}" title="${T("Fester Kontext-Tag — Klick schließt ihn aus (−)", "Fixed context tag — click to exclude (−)")}">#${esc(t)}</button>`);
+      chips.push(
+        `<span class="ip-ctx-chip-wrap is-inc">` +
+        `<button type="button" class="ip-ctx-chip is-inc" data-ctx-chip-act="to-exc" data-ctx-tag="${esc(t)}" data-ctx-card="${esc(card.id)}" title="${esc(T("Kontext-Tag aktiv — Klick pausiert / schließt ihn aus (−), ohne ihn zu löschen", "Context tag active — click to toggle off (−) without deleting"))}">#${esc(t)}</button>` +
+        `<button type="button" class="ip-ctx-chip-del" data-ctx-chip-act="remove-tag" data-ctx-tag="${esc(t)}" data-ctx-card="${esc(card.id)}" title="${esc(T(`#${t} explizit entfernen`, `Remove #${t}`))}" aria-label="${esc(T(`#${t} entfernen`, `Remove #${t}`))}">×</button>` +
+        `</span>`
+      );
     }
     for (const e of exc) {
       if (chips.length >= 6) break;
-      chips.push(`<button type="button" class="ip-ctx-chip is-exc" data-ctx-chip-act="clear-exc" data-ctx-tag="${esc(e)}" data-ctx-card="${esc(card.id)}" title="${T("Deterministisch ausgeschlossen — Klick hebt Ausschluss auf", "Deterministically excluded — click to clear")}">−${esc(e)}</button>`);
+      chips.push(
+        `<span class="ip-ctx-chip-wrap is-exc">` +
+        `<button type="button" class="ip-ctx-chip is-exc" data-ctx-chip-act="restore-inc" data-ctx-tag="${esc(e)}" data-ctx-card="${esc(card.id)}" title="${esc(T("Ausgeschlossen (−) — Klick schaltet #tag wieder ein", "Excluded (−) — click to turn #tag back on"))}">−${esc(e)}</button>` +
+        `<button type="button" class="ip-ctx-chip-del" data-ctx-chip-act="remove-tag" data-ctx-tag="${esc(e)}" data-ctx-card="${esc(card.id)}" title="${esc(T(`#${e} explizit entfernen`, `Remove #${e}`))}" aria-label="${esc(T(`#${e} entfernen`, `Remove #${e}`))}">×</button>` +
+        `</span>`
+      );
     }
     for (const g of ghosts) {
       if (chips.length >= 6) break;
-      chips.push(`<button type="button" class="ip-ctx-chip is-ghost" data-ctx-chip-act="promote" data-ctx-tag="${esc(g)}" data-ctx-card="${esc(card.id)}" title="${T("Abgeleiteter Kontext — Klick macht ihn fest (+)", "Inferred ghost tag — click to lock (+)")}">~${esc(g)}</button>`);
+      chips.push(`<button type="button" class="ip-ctx-chip is-ghost" data-ctx-chip-act="promote" data-ctx-tag="${esc(g)}" data-ctx-card="${esc(card.id)}" title="${esc(T("Abgeleiteter Kontext — Klick macht ihn fest (+)", "Inferred ghost tag — click to lock (+)"))}">~${esc(g)}</button>`);
     }
 
     if (!chips.length) {
@@ -27543,22 +27580,44 @@
   function renderUnfoldedContextLensHtml(card, lens, isCurrentDepthAnchor = false) {
     if (!card || !lens) return "";
     const anchors = (lens.anchors || []).slice(0, CTX_CLIENT_MAX_ANCHORS);
+    const pausedAnchors = (lens.pausedAnchors || []).slice(0, CTX_CLIENT_MAX_ANCHORS);
     const inc = (lens.includeTags || []).slice(0, CTX_CLIENT_MAX_INCLUDE);
     const exc = (lens.excludeTags || []).slice(0, CTX_CLIENT_MAX_EXCLUDE);
     const ghosts = (lens.inferredTags || []).slice(0, CTX_CLIENT_MAX_INFERRED);
     const cid = card.id;
     const posChipsHtml = [
-      ...anchors.map((a) => `<button type="button" class="ip-ctx-chip is-anchor" data-ctx-chip-act="drop-anchor" data-ctx-tag="${esc(a)}" data-ctx-card="${esc(cid)}" title="${T("Anker für die Tiefe — Klick entfernt ihn", "Depth anchor — click to remove")}">${esc(a)} ×</button>`),
-      ...inc.map((t) => `<button type="button" class="ip-ctx-chip is-inc" data-ctx-chip-act="to-exc" data-ctx-tag="${esc(t)}" data-ctx-card="${esc(cid)}" title="${T("Fester Such-Tag für die Tiefe — Klick schließt ihn aus (−)", "Fixed depth tag — click to exclude (−)")}">#${esc(t)}</button>`),
-      ...ghosts.map((g) => `<button type="button" class="ip-ctx-chip is-ghost" data-ctx-chip-act="promote" data-ctx-tag="${esc(g)}" data-ctx-card="${esc(cid)}" title="${T("Vorschlag — Klick macht fest (+)", "Suggestion — click to lock (+)")}">~${esc(g)}</button>`),
+      ...anchors.map((a) =>
+        `<span class="ip-ctx-chip-wrap is-anchor">` +
+        `<button type="button" class="ip-ctx-chip is-anchor" data-ctx-chip-act="toggle-anchor" data-ctx-tag="${esc(a)}" data-ctx-card="${esc(cid)}" title="${esc(T("Anker aktiv — Klick pausiert ihn (nicht gelöscht)", "Depth anchor active — click to pause (not deleted)"))}">${esc(a)}</button>` +
+        `<button type="button" class="ip-ctx-chip-del" data-ctx-chip-act="drop-anchor" data-ctx-tag="${esc(a)}" data-ctx-card="${esc(cid)}" title="${esc(T("Anker explizit entfernen", "Remove anchor"))}" aria-label="${esc(T(`${a} entfernen`, `Remove ${a}`))}">×</button>` +
+        `</span>`
+      ),
+      ...pausedAnchors.map((pa) =>
+        `<span class="ip-ctx-chip-wrap is-paused">` +
+        `<button type="button" class="ip-ctx-chip is-paused" data-ctx-chip-act="resume-anchor" data-ctx-tag="${esc(pa)}" data-ctx-card="${esc(cid)}" title="${esc(T("Anker pausiert — Klick aktiviert ihn wieder", "Anchor paused — click to re-enable"))}">${esc(pa)}</button>` +
+        `<button type="button" class="ip-ctx-chip-del" data-ctx-chip-act="drop-anchor" data-ctx-tag="${esc(pa)}" data-ctx-card="${esc(cid)}" title="${esc(T("Anker explizit entfernen", "Remove anchor"))}" aria-label="${esc(T(`${pa} entfernen`, `Remove ${pa}`))}">×</button>` +
+        `</span>`
+      ),
+      ...inc.map((t) =>
+        `<span class="ip-ctx-chip-wrap is-inc">` +
+        `<button type="button" class="ip-ctx-chip is-inc" data-ctx-chip-act="to-exc" data-ctx-tag="${esc(t)}" data-ctx-card="${esc(cid)}" title="${esc(T("Such-Tag aktiv — Klick schaltet um auf Ausgeschlossen (−), ohne ihn zu löschen", "Depth tag active — click to toggle to excluded (−) without deleting"))}">#${esc(t)}</button>` +
+        `<button type="button" class="ip-ctx-chip-del" data-ctx-chip-act="remove-tag" data-ctx-tag="${esc(t)}" data-ctx-card="${esc(cid)}" title="${esc(T(`#${t} explizit entfernen`, `Remove #${t}`))}" aria-label="${esc(T(`#${t} entfernen`, `Remove #${t}`))}">×</button>` +
+        `</span>`
+      ),
+      ...ghosts.map((g) => `<button type="button" class="ip-ctx-chip is-ghost" data-ctx-chip-act="promote" data-ctx-tag="${esc(g)}" data-ctx-card="${esc(cid)}" title="${esc(T("Vorschlag — Klick macht fest (+)", "Suggestion — click to lock (+)"))}">~${esc(g)}</button>`),
     ].join("");
     const excChipsHtml = exc
-      .map((e) => `<button type="button" class="ip-ctx-chip is-exc" data-ctx-chip-act="clear-exc" data-ctx-tag="${esc(e)}" data-ctx-card="${esc(cid)}" title="${T("Ausgeschlossen in der Tiefe — Klick hebt Sperre auf", "Excluded in depth — click to clear")}">−${esc(e)} ×</button>`)
+      .map((e) =>
+        `<span class="ip-ctx-chip-wrap is-exc">` +
+        `<button type="button" class="ip-ctx-chip is-exc" data-ctx-chip-act="restore-inc" data-ctx-tag="${esc(e)}" data-ctx-card="${esc(cid)}" title="${esc(T("Ausgeschlossen (−) — Klick schaltet #tag wieder aktiv", "Excluded (−) — click to re-enable #tag"))}">−${esc(e)}</button>` +
+        `<button type="button" class="ip-ctx-chip-del" data-ctx-chip-act="remove-tag" data-ctx-tag="${esc(e)}" data-ctx-card="${esc(cid)}" title="${esc(T(`#${e} explizit entfernen`, `Remove #${e}`))}" aria-label="${esc(T(`#${e} entfernen`, `Remove #${e}`))}">×</button>` +
+        `</span>`
+      )
       .join("");
     const actionBtn = isCurrentDepthAnchor
       ? `<button type="button" class="btn primary sm" data-cm-ctx-sharpen="${esc(cid)}">↻ ${T("Tiefe neu laden", "Refresh Depth")}</button>`
       : `<button type="button" class="btn sm" data-ip-ctx-dive="${esc(cid)}">↓ ${T("Reinzoomen", "Dive In")}</button>`;
-    const chipCount = anchors.length + inc.length + exc.length + ghosts.length;
+    const chipCount = anchors.length + pausedAnchors.length + inc.length + exc.length + ghosts.length;
     const compactMobile = (window.innerWidth || 1280) <= 720 && state.ctxLensExpandedCardId !== cid;
     return `
       <section class="cm-ctx-lens${compactMobile ? " is-collapsed" : ""}" data-cm-ctx-card="${esc(cid)}">
@@ -27587,33 +27646,54 @@
   function handleContextChipToggle(cardId, action, tag) {
     const card = DATA.cards.find((c) => c.id === cardId);
     if (!card || !tag) return;
-    const lens = card.contextLens || syncCardContextLens(card) || { anchors: [], includeTags: [], inferredTags: [], excludeTags: [], lockedAnchors: [], droppedAnchors: [], lockedInclude: [], lockedExclude: [] };
+    const lens = card.contextLens || syncCardContextLens(card) || { anchors: [], pausedAnchors: [], includeTags: [], inferredTags: [], excludeTags: [], lockedAnchors: [], droppedAnchors: [], droppedTags: [], lockedInclude: [], lockedExclude: [] };
     let lInc = new Set((lens.lockedInclude || []).map(ctxNormTagClient).filter(Boolean));
     let lExc = new Set((lens.lockedExclude || []).map(ctxNormTagClient).filter(Boolean));
+    let dTags = new Set((lens.droppedTags || []).map(ctxNormTagClient).filter(Boolean));
     let lAnc = [...(lens.lockedAnchors || [])];
+    let pAnc = [...(lens.pausedAnchors || [])];
     let dAnc = new Set((lens.droppedAnchors || []).map((x) => String(x || "").toLowerCase()));
 
-    if (action === "drop-anchor") {
+    if (action === "toggle-anchor") {
+      const clean = String(tag).trim();
+      const low = clean.toLowerCase();
+      lAnc = lAnc.filter((a) => String(a || "").toLowerCase() !== low);
+      dAnc.delete(low);
+      if (!pAnc.some((a) => String(a || "").toLowerCase() === low)) pAnc.push(clean);
+    } else if (action === "resume-anchor") {
+      const clean = String(tag).trim();
+      const low = clean.toLowerCase();
+      pAnc = pAnc.filter((a) => String(a || "").toLowerCase() !== low);
+      dAnc.delete(low);
+      if (!lAnc.some((a) => String(a || "").toLowerCase() === low)) lAnc.push(clean);
+    } else if (action === "drop-anchor") {
       const low = String(tag).trim().toLowerCase();
       lAnc = lAnc.filter((a) => String(a || "").toLowerCase() !== low);
+      pAnc = pAnc.filter((a) => String(a || "").toLowerCase() !== low);
       dAnc.add(low);
     } else {
       const nt = ctxNormTagClient(tag);
       if (!nt) return;
-      if (action === "promote") {
+      if (action === "promote" || action === "restore-inc") {
         lExc.delete(nt);
+        dTags.delete(nt);
         lInc.add(nt);
       } else if (action === "to-exc") {
         lInc.delete(nt);
+        dTags.delete(nt);
         lExc.add(nt);
-      } else if (action === "clear-exc") {
+      } else if (action === "remove-tag" || action === "clear-exc") {
+        lInc.delete(nt);
         lExc.delete(nt);
+        dTags.add(nt);
       }
     }
     card.contextLens = {
       ...lens,
       lockedAnchors: ctxDedupeCi(lAnc, CTX_CLIENT_MAX_ANCHORS),
+      pausedAnchors: ctxDedupeCi(pAnc, CTX_CLIENT_MAX_ANCHORS),
       droppedAnchors: [...dAnc].slice(0, 12),
+      droppedTags: [...dTags].slice(0, 12),
       lockedInclude: [...lInc].slice(0, CTX_CLIENT_MAX_INCLUDE),
       lockedExclude: [...lExc].slice(0, CTX_CLIENT_MAX_EXCLUDE),
     };
@@ -27644,26 +27724,34 @@
     const parsed = parseCardContextSpecClient(val, null);
     const prev = card.contextLens || syncCardContextLens(card) || {};
     const lAnc = [...(prev.lockedAnchors || [])];
+    let pAnc = [...(prev.pausedAnchors || [])];
     const dAnc = new Set((prev.droppedAnchors || []).map((x) => String(x || "").toLowerCase()));
+    const dTags = new Set((prev.droppedTags || []).map(ctxNormTagClient).filter(Boolean));
     const lInc = new Set((prev.lockedInclude || []).map(ctxNormTagClient).filter(Boolean));
     const lExc = new Set((prev.lockedExclude || []).map(ctxNormTagClient).filter(Boolean));
 
     for (const ex of parsed.excludeTags || []) {
       lInc.delete(ex);
+      dTags.delete(ex);
       lExc.add(ex);
     }
     for (const inc of parsed.includeTags || []) {
       lExc.delete(inc);
+      dTags.delete(inc);
       lInc.add(inc);
     }
     for (const anc of parsed.anchors || []) {
-      dAnc.delete(anc.toLowerCase());
+      const low = anc.toLowerCase();
+      dAnc.delete(low);
+      pAnc = pAnc.filter((a) => String(a || "").toLowerCase() !== low);
       lAnc.push(anc);
     }
     card.contextLens = {
       ...prev,
       lockedAnchors: ctxDedupeCi(lAnc, CTX_CLIENT_MAX_ANCHORS),
+      pausedAnchors: ctxDedupeCi(pAnc, CTX_CLIENT_MAX_ANCHORS),
       droppedAnchors: [...dAnc].slice(0, 12),
+      droppedTags: [...dTags].slice(0, 12),
       lockedInclude: [...lInc].slice(0, CTX_CLIENT_MAX_INCLUDE),
       lockedExclude: [...lExc].slice(0, CTX_CLIENT_MAX_EXCLUDE),
     };
@@ -29764,6 +29852,15 @@
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#ctx-ac-pop") && !e.target.closest("[data-ip-ta]") && e.target.id !== "if-text-inp" && e.target.id !== "cm-ctx-add-inp") {
       if (_ctxAcState.open) closeCtxAutocomplete();
+    }
+    const exploreTagBtn = e.target.closest("[data-explore-tag]");
+    if (exploreTagBtn) {
+      if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rawTg = String(exploreTagBtn.dataset.exploreTag || "").replace(/^#+/, "").trim();
+      if (rawTg) openQuickSearch(`#${rawTg}`);
+      return;
     }
     const chipBtn = e.target.closest("[data-ctx-chip-act]");
     if (chipBtn) {
