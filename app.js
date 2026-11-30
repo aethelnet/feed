@@ -1430,11 +1430,13 @@
       }
     })(), // spaceId -> [{ uid, baseId, cid, author, cluster, color, title, body, artifact, tags }]
     placementsBySpace: {}, // spaceId -> { [baseId]: { gx, gy, neighbors: [...] } }
+    deskSoftPositionsBySpace: {}, // in-memory calm desk anchors during manual drags (cleared on recipe/filter changes)
     openedGapsBySpace: {}, // spaceId -> [{ gx, gy }] explicitly freed slots after sliding a card/row away!
     placingCard: null, // { card } when placing a carefully forged card into an exact gap!
     labyrinthDrag: null, // live pointer drag-push state on 2D grid
     pendingSnap: false, // magnetically settle camera onto nearest card cell after swipe/pan momentum!
     suppressClickUntil: 0, // prevents post-drag click from accidentally opening a card reader!
+    suppressAllClicksUntil: 0, // hard post-drag click shield (also blocks direct-action buttons & '+' empty slots)
     seenByCid: {}, // cid -> persistent Kieselstein trail record (IndexedDB)
     savedByBaseId: {}, // baseId -> persistent 0-Click Galerie record (IndexedDB)
     modal: null, // { mode: "read"|"edit", card, draft, isNew }
@@ -4325,8 +4327,7 @@
       }
     }
 
-    // v76 Canvas-Stability Fix: NEVER freeze unrelated cards across the entire desk when sliding 1 card!
-    // Only keep movingBaseId + previously sticky/pinned/local anchors; mark pushed neighbors as nudged so the desk stays compact!
+    // Keep explicitly slid/pushed cards right where the user pushed them (so pushed neighbors NEVER fly elsewhere on render!)
     const shiftedIds = new Set(shifted.map((m) => m.baseId));
     const nextPositions = {};
     for (const [id, pos] of posMap.entries()) {
@@ -4334,6 +4335,7 @@
       const baseCard = DATA.cards.find((c) => c.id === id);
       const isSticky =
         id === movingBaseId ||
+        shiftedIds.has(id) ||
         (prevRec && !prevRec.nudged) ||
         pinnedSet.has(id) ||
         !!(baseCard && (baseCard.isUserLocal || baseCard.isForgeDoc));
@@ -4343,13 +4345,11 @@
           gy: pos.gy,
           neighbors: id === movingBaseId ? neighbors.slice(0, 3) : (prevRec && prevRec.neighbors) || null,
         };
-      } else if (shiftedIds.has(id)) {
-        nextPositions[id] = { gx: pos.gx, gy: pos.gy, neighbors: null, nudged: true };
       }
     }
     state.placementsBySpace[sp.id] = nextPositions;
 
-    // Keep at most 1 quiet vacated '+' slot right where the user lifted from (only on deliberate 1-step slide, never scattering holes across the canvas!)
+    // Prune any opened gaps now covered by cards (do NOT spawn phantom '+' cards behind slid cards!)
     const occupiedKeys = new Set();
     for (const [id, p] of Object.entries(nextPositions)) {
       const cObj = DATA.cards.find((x) => x.id === id);
@@ -4358,13 +4358,9 @@
         for (let dy = 0; dy < sy; dy++) occupiedKeys.add(`${p.gx + dx},${p.gy + dy}`);
       }
     }
-    const prevGaps = (state.openedGapsBySpace[sp.id] || []).filter((g) => !occupiedKeys.has(`${g.gx},${g.gy}`)).slice(0, 2);
-    if (!(opts && opts.peeledFromIsland) && clampedSteps === 1) {
-      if (!occupiedKeys.has(`${originGx},${originGy}`) && !prevGaps.some((g) => g.gx === originGx && g.gy === originGy)) {
-        prevGaps.unshift({ gx: originGx, gy: originGy });
-      }
-    }
-    state.openedGapsBySpace[sp.id] = prevGaps.slice(0, 12);
+    state.openedGapsBySpace[sp.id] = (state.openedGapsBySpace[sp.id] || [])
+      .filter((g) => !occupiedKeys.has(`${g.gx},${g.gy}`))
+      .slice(0, 6);
     ENG.saveSpacePlacements({ spaceId: sp.id, positions: nextPositions, updatedAt: Date.now() });
     return {
       ok: true,
@@ -4374,6 +4370,319 @@
       sharpenedTags,
       freedOrigin: !occupiedKeys.has(`${originGx},${originGy}`),
     };
+  }
+
+  // v109: Direct, rock-steady empty-slot claiming + seam insert-and-push on 1x (zero axis lock, zero jump, zero unwanted collage!)
+  function snapshotCalmDeskPositions(sp, excludeIds = []) {
+    if (!sp) return;
+    const excl = new Set(excludeIds || []);
+    const soft = { ...(state.deskSoftPositionsBySpace[sp.id] || {}) };
+    for (const t of state.currentTiles || []) {
+      if (!t || t.isClearing || t.isToothGap || !t.baseId || excl.has(t.baseId)) continue;
+      if (Number.isFinite(t.gx) && Number.isFinite(t.gy)) {
+        soft[t.baseId] = { gx: t.gx, gy: t.gy };
+      }
+    }
+    for (const id of excl) delete soft[id];
+    state.deskSoftPositionsBySpace[sp.id] = soft;
+  }
+
+  function clearCalmDeskPositions(spId = null) {
+    if (!spId) {
+      state.deskSoftPositionsBySpace = {};
+    } else if (state.deskSoftPositionsBySpace && state.deskSoftPositionsBySpace[spId]) {
+      delete state.deskSoftPositionsBySpace[spId];
+    }
+  }
+
+  function evictCollidingPlacements(sp, pm, keepIdsSet, cellKeysSet) {
+    if (!pm || !cellKeysSet || !cellKeysSet.size) return;
+    const soft = sp && state.deskSoftPositionsBySpace ? state.deskSoftPositionsBySpace[sp.id] : null;
+    for (const id of Object.keys(pm)) {
+      if (keepIdsSet && keepIdsSet.has(id)) continue;
+      const p = pm[id];
+      if (!p || !Number.isFinite(p.gx) || !Number.isFinite(p.gy)) continue;
+      const cObj = DATA.cards.find((x) => x.id === id);
+      const { sx, sy } = cardGridSpan(cObj);
+      let hits = false;
+      for (let dx = 0; dx < sx && !hits; dx++) {
+        for (let dy = 0; dy < sy && !hits; dy++) {
+          if (cellKeysSet.has(`${p.gx + dx},${p.gy + dy}`)) hits = true;
+        }
+      }
+      if (hits) delete pm[id];
+    }
+    if (soft) {
+      for (const id of Object.keys(soft)) {
+        if (keepIdsSet && keepIdsSet.has(id)) continue;
+        const p = soft[id];
+        if (!p || !Number.isFinite(p.gx) || !Number.isFinite(p.gy)) continue;
+        const cObj = DATA.cards.find((x) => x.id === id);
+        const { sx, sy } = cardGridSpan(cObj);
+        let hits = false;
+        for (let dx = 0; dx < sx && !hits; dx++) {
+          for (let dy = 0; dy < sy && !hits; dy++) {
+            if (cellKeysSet.has(`${p.gx + dx},${p.gy + dy}`)) hits = true;
+          }
+        }
+        if (hits) delete soft[id];
+      }
+    }
+  }
+
+  function canClaimEmptyGridRect(movingBaseId, targetGx, targetGy, sx = 1, sy = 1, ignoreMoving = true) {
+    const occ = new Set();
+    for (const t of state.currentTiles || []) {
+      if (!t || t.isClearing || t.isToothGap) continue;
+      if (ignoreMoving && t.baseId === movingBaseId) continue;
+      const tsx = Math.max(1, Number(t.spanX || 1));
+      const tsy = Math.max(1, Number(t.spanY || 1));
+      for (let dx = 0; dx < tsx; dx++) {
+        for (let dy = 0; dy < tsy; dy++) occ.add(`${t.gx + dx},${t.gy + dy}`);
+      }
+    }
+    for (let dx = 0; dx < sx; dx++) {
+      for (let dy = 0; dy < sy; dy++) {
+        if (occ.has(`${targetGx + dx},${targetGy + dy}`)) return false;
+      }
+    }
+    return true;
+  }
+
+  function placeCardAtEmptySlot(sp, movingBaseId, targetGx, targetGy, opts = {}) {
+    if (!sp || !movingBaseId || !Number.isFinite(targetGx) || !Number.isFinite(targetGy)) return { ok: false };
+    const cardObj = DATA.cards.find((c) => c.id === movingBaseId);
+    const { sx, sy } = cardGridSpan(cardObj);
+    if (!canClaimEmptyGridRect(movingBaseId, targetGx, targetGy, sx, sy, !opts.peeledFromIsland)) {
+      return { ok: false, reason: "occupied" };
+    }
+
+    if (!opts.skipSnapshot) {
+      snapshotCalmDeskPositions(sp, [movingBaseId]);
+    }
+
+    // Learn orthogonal neighbors at the newly claimed slot
+    const occMap = new Map();
+    for (const t of state.currentTiles || []) {
+      if (!t || t.isClearing || t.isToothGap || t.baseId === movingBaseId) continue;
+      occMap.set(`${t.gx},${t.gy}`, t.baseId);
+    }
+    const neighbors = [];
+    for (const [nx, ny] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nId = occMap.get(`${targetGx + nx},${targetGy + ny}`);
+      if (!nId) continue;
+      const nCard = DATA.cards.find((c) => c.id === nId) || state.currentTiles.find((t) => t.baseId === nId);
+      if (nCard) neighbors.push(shortLabel(nCard.author || nCard.cluster || nCard.title, 18));
+    }
+
+    const pm = { ...spacePlacements(sp) };
+    const claimedKeys = new Set();
+    for (let dx = 0; dx < sx; dx++) {
+      for (let dy = 0; dy < sy; dy++) claimedKeys.add(`${targetGx + dx},${targetGy + dy}`);
+    }
+    const keepIds = new Set([movingBaseId]);
+    // If the user is dragging an intact manual stack (not peeling), keep the manual stack's bottom anchor synced!
+    const manualList = Array.isArray(state.manualStacksBySpace && state.manualStacksBySpace[sp.id])
+      ? state.manualStacksBySpace[sp.id]
+      : [];
+    const ownedStack = !opts.peeledFromIsland
+      ? manualList.find((ms) => ms && Array.isArray(ms.ids) && ms.ids.includes(movingBaseId))
+      : null;
+    if (ownedStack && ownedStack.ids.length >= 2) {
+      const anchorId = ownedStack.ids[ownedStack.ids.length - 1];
+      keepIds.add(anchorId);
+      evictCollidingPlacements(sp, pm, keepIds, claimedKeys);
+      pm[anchorId] = { gx: targetGx, gy: targetGy, neighbors: neighbors.slice(0, 3) };
+    } else {
+      evictCollidingPlacements(sp, pm, keepIds, claimedKeys);
+    }
+    pm[movingBaseId] = { gx: targetGx, gy: targetGy, neighbors: neighbors.slice(0, 3) };
+    state.placementsBySpace[sp.id] = pm;
+
+    // Clear any opened gap covered by the newly placed card
+    state.openedGapsBySpace[sp.id] = (state.openedGapsBySpace[sp.id] || []).filter(
+      (g) => !claimedKeys.has(`${g.gx},${g.gy}`)
+    );
+    ENG.saveSpacePlacements({ spaceId: sp.id, positions: pm, updatedAt: Date.now() });
+    return { ok: true, gx: targetGx, gy: targetGy, neighbors: neighbors.slice(0, 3) };
+  }
+
+  function computeSeamInsertPush(sp, movingBaseId, originGx, originGy, targetCardId, zone, isPeeling = false) {
+    if (!sp || !movingBaseId || !targetCardId || !zone || zone === "center") return { ok: false };
+    const moveCard = DATA.cards.find((c) => c.id === movingBaseId);
+    const { sx, sy } = cardGridSpan(moveCard);
+    if (sx > 1 || sy > 1) return { ok: false, reason: "multispan" };
+
+    const targetTile = (state.currentTiles || []).find((t) => t && !t.isClearing && !t.isToothGap && t.baseId === targetCardId);
+    if (!targetTile || !Number.isFinite(targetTile.gx) || !Number.isFinite(targetTile.gy)) return { ok: false };
+    const tGx = targetTile.gx;
+    const tGy = targetTile.gy;
+
+    let insGx = tGx;
+    let insGy = tGy;
+    let ux = 0;
+    let uy = 0;
+
+    if (zone === "left") {
+      if (!isPeeling && originGx === tGx - 1 && originGy === tGy) {
+        insGx = tGx; insGy = tGy; ux = 1; uy = 0;
+      } else if (canClaimEmptyGridRect(movingBaseId, tGx - 1, tGy, 1, 1, !isPeeling)) {
+        return { ok: true, mode: "empty", insGx: tGx - 1, insGy: tGy, ux: 0, uy: 0, chain: [] };
+      } else {
+        insGx = tGx; insGy = tGy; ux = 1; uy = 0;
+      }
+    } else if (zone === "right") {
+      if (!isPeeling && originGx === tGx + 1 && originGy === tGy) {
+        insGx = tGx; insGy = tGy; ux = -1; uy = 0;
+      } else if (canClaimEmptyGridRect(movingBaseId, tGx + 1, tGy, 1, 1, !isPeeling)) {
+        return { ok: true, mode: "empty", insGx: tGx + 1, insGy: tGy, ux: 0, uy: 0, chain: [] };
+      } else {
+        insGx = tGx + 1; insGy = tGy; ux = 1; uy = 0;
+      }
+    } else if (zone === "top") {
+      if (!isPeeling && originGx === tGx && originGy === tGy - 1) {
+        insGx = tGx; insGy = tGy; ux = 0; uy = 1;
+      } else if (canClaimEmptyGridRect(movingBaseId, tGx, tGy - 1, 1, 1, !isPeeling)) {
+        return { ok: true, mode: "empty", insGx: tGx, insGy: tGy - 1, ux: 0, uy: 0, chain: [] };
+      } else {
+        insGx = tGx; insGy = tGy; ux = 0; uy = 1;
+      }
+    } else if (zone === "bottom") {
+      if (!isPeeling && originGx === tGx && originGy === tGy + 1) {
+        insGx = tGx; insGy = tGy; ux = 0; uy = -1;
+      } else if (canClaimEmptyGridRect(movingBaseId, tGx, tGy + 1, 1, 1, !isPeeling)) {
+        return { ok: true, mode: "empty", insGx: tGx, insGy: tGy + 1, ux: 0, uy: 0, chain: [] };
+      } else {
+        insGx = tGx; insGy = tGy + 1; ux = 0; uy = 1;
+      }
+    } else {
+      return { ok: false };
+    }
+
+    if (!isPeeling && insGx === originGx && insGy === originGy) {
+      return { ok: false, reason: "same" };
+    }
+
+    const pinnedSet = new Set(activePins(sp).map((p) => p.baseId));
+    const occMap = new Map();
+    const tileById = new Map();
+    for (const t of state.currentTiles || []) {
+      if (!t || t.isClearing || t.isToothGap) continue;
+      if (!isPeeling && t.baseId === movingBaseId) continue;
+      tileById.set(t.baseId, t);
+      const tsx = Math.max(1, Number(t.spanX || 1));
+      const tsy = Math.max(1, Number(t.spanY || 1));
+      for (let dx = 0; dx < tsx; dx++) {
+        for (let dy = 0; dy < tsy; dy++) occMap.set(`${t.gx + dx},${t.gy + dy}`, t.baseId);
+      }
+    }
+
+    const chain = [];
+    const seen = new Set();
+    let foundHole = false;
+    for (let k = 0; k <= 24; k++) {
+      const cx = insGx + ux * k;
+      const cy = insGy + uy * k;
+      const occ = occMap.get(`${cx},${cy}`);
+      if (!occ) {
+        foundHole = true;
+        break;
+      }
+      if (seen.has(occ)) return { ok: false, blocked: true, obsBaseId: occ, insGx, insGy };
+      const occTile = tileById.get(occ);
+      const isMulti = occTile && ((occTile.spanX || 1) > 1 || (occTile.spanY || 1) > 1);
+      if (pinnedSet.has(occ) || isMulti) {
+        return { ok: false, blocked: true, obsBaseId: occ, insGx, insGy };
+      }
+      seen.add(occ);
+      chain.push({ baseId: occ, oldGx: cx, oldGy: cy, newGx: cx + ux, newGy: cy + uy });
+    }
+    if (!foundHole) return { ok: false, blocked: true, insGx, insGy };
+    return { ok: true, mode: chain.length ? "push" : "empty", insGx, insGy, ux, uy, chain };
+  }
+
+  function insertCardAndPushAt(sp, movingBaseId, plan, opts = {}) {
+    if (!sp || !movingBaseId || !plan || !plan.ok) return { ok: false };
+    const touchedIds = [movingBaseId, ...(plan.chain || []).map((m) => m.baseId)];
+    snapshotCalmDeskPositions(sp, touchedIds);
+    if (plan.mode === "empty" || !plan.chain || !plan.chain.length) {
+      return placeCardAtEmptySlot(sp, movingBaseId, plan.insGx, plan.insGy, { ...opts, skipSnapshot: true });
+    }
+
+    const pm = { ...spacePlacements(sp) };
+    const destKeys = new Set([`${plan.insGx},${plan.insGy}`]);
+    const keepIds = new Set(touchedIds);
+    for (const m of plan.chain) destKeys.add(`${m.newGx},${m.newGy}`);
+
+    const manualList = Array.isArray(state.manualStacksBySpace && state.manualStacksBySpace[sp.id])
+      ? state.manualStacksBySpace[sp.id]
+      : [];
+    const syncManualAnchor = (cardId, gx, gy) => {
+      const ms = manualList.find((x) => x && Array.isArray(x.ids) && x.ids.includes(cardId));
+      if (ms && ms.ids.length >= 2) {
+        const anchorId = ms.ids[ms.ids.length - 1];
+        keepIds.add(anchorId);
+        pm[anchorId] = { gx, gy, neighbors: (pm[anchorId] && pm[anchorId].neighbors) || null };
+      }
+    };
+
+    evictCollidingPlacements(sp, pm, keepIds, destKeys);
+
+    // Move every pushed card in the chain to its exact new sticky slot (zero nudged flyaway!)
+    for (const m of plan.chain) {
+      const prevRec = pm[m.baseId];
+      pm[m.baseId] = { gx: m.newGx, gy: m.newGy, neighbors: (prevRec && prevRec.neighbors) || null };
+      syncManualAnchor(m.baseId, m.newGx, m.newGy);
+    }
+
+    // Place leader cleanly at (plan.insGx, plan.insGy)
+    pm[movingBaseId] = { gx: plan.insGx, gy: plan.insGy, neighbors: null };
+    if (!opts.peeledFromIsland) {
+      syncManualAnchor(movingBaseId, plan.insGx, plan.insGy);
+    }
+    state.placementsBySpace[sp.id] = pm;
+
+    // Clear any opened gaps covered by newly occupied slots (never spawn phantom '+' tiles!)
+    state.openedGapsBySpace[sp.id] = (state.openedGapsBySpace[sp.id] || []).filter(
+      (g) => !destKeys.has(`${g.gx},${g.gy}`)
+    );
+    ENG.saveSpacePlacements({ spaceId: sp.id, positions: pm, updatedAt: Date.now() });
+    return { ok: true, gx: plan.insGx, gy: plan.insGy, pushedCount: plan.chain.length };
+  }
+
+  function findPlainCardAtWorld(wx, wy, excludeCardId = null, edgeFrac = 0.24) {
+    const cw = cellW();
+    const ch = cellH();
+    for (const t of state.currentTiles || []) {
+      if (!t || t.isToothGap || t.isClearing || t.isUnfolded) continue;
+      if (t.layout && t.layout.root) continue;
+      if (excludeCardId && t.baseId === excludeCardId) continue;
+      const sx = Math.max(1, Number(t.spanX || 1));
+      const sy = Math.max(1, Number(t.spanY || 1));
+      const w = sx * cw;
+      const h = sy * ch;
+      const left = t.wx - w * 0.5;
+      const top = t.wy - h * 0.5;
+      if (wx >= left && wx <= left + w && wy >= top && wy <= top + h) {
+        const rx = clamp((wx - left) / Math.max(1, w), 0, 1);
+        const ry = clamp((wy - top) / Math.max(1, h), 0, 1);
+        const dL = rx;
+        const dR = 1 - rx;
+        const dT = ry;
+        const dB = 1 - ry;
+        const minD = Math.min(dL, dR, dT, dB);
+        let zone = "center";
+        if (minD < edgeFrac) {
+          if (minD === dL) zone = "left";
+          else if (minD === dR) zone = "right";
+          else if (minD === dT) zone = "top";
+          else zone = "bottom";
+        }
+        const el = $(`#grid-tiles .tile[data-base-id="${CSS.escape(t.baseId)}"]`);
+        return { kind: "plain-card", tile: t, el, cardId: t.baseId, zone };
+      }
+    }
+    return null;
   }
 
   function applyLabyrinthMove(sp, movingBaseId, targetGx, targetGy, originGx = null, originGy = null) {
@@ -4988,6 +5297,21 @@
         if (canReserveRect(p.gx, p.gy, sx, sy)) {
           markRectUsed(p.gx, p.gy, sx, sy);
           assignedCoords.set(base.id, { gx: p.gx, gy: p.gy, spanX: sx, spanY: sy, neighbors: p.neighbors || null, manual: !p.nudged });
+        }
+      }
+    }
+
+    // Keep unrelated visible cards rock-steady in their current cells after a manual desk drag (cleared whenever recipe/filters change!)
+    const softMap = !isWeitwinkel && state.deskSoftPositionsBySpace ? state.deskSoftPositionsBySpace[sp.id] : null;
+    if (softMap && Object.keys(softMap).length) {
+      for (const base of sortedForPlace) {
+        if (assignedCoords.has(base.id)) continue;
+        const p = softMap[base.id];
+        if (!p || !Number.isFinite(p.gx) || !Number.isFinite(p.gy)) continue;
+        const { sx, sy } = cardGridSpan(base);
+        if (canReserveRect(p.gx, p.gy, sx, sy)) {
+          markRectUsed(p.gx, p.gy, sx, sy);
+          assignedCoords.set(base.id, { gx: p.gx, gy: p.gy, spanX: sx, spanY: sy, neighbors: null, manual: false });
         }
       }
     }
@@ -7677,6 +8001,7 @@
       }
     }
     state.flippedDirty = true;
+    clearCalmDeskPositions(sp.id);
     persistSpacesLocal();
     if (state.drawerOpen) renderRecipeDrawer();
     renderGrid(null, { animateLabyrinth: true });
@@ -7705,6 +8030,7 @@
     }
     if (Math.abs(w) >= 0.05) sp.curators[key] = w;
     state.flippedDirty = true;
+    clearCalmDeskPositions(sp.id);
     persistSpacesLocal();
     if (state.drawerOpen) renderRecipeDrawer();
     renderGrid(null, { animateLabyrinth: true });
@@ -14184,6 +14510,7 @@
       label,
       spaceId: sp.id,
       placements: JSON.parse(JSON.stringify(state.placementsBySpace[sp.id] || {})),
+      deskSoftPositions: JSON.parse(JSON.stringify(state.deskSoftPositionsBySpace[sp.id] || {})),
       openedGaps: JSON.parse(JSON.stringify(state.openedGapsBySpace[sp.id] || [])),
       spatialTags: JSON.parse(JSON.stringify(state.spatialTagsByCard || {})),
       pins: JSON.parse(JSON.stringify(state.pinsBySpace[sp.id] || [])),
@@ -14204,6 +14531,11 @@
     const sp = state.spaces.find((s) => s.id === snap.spaceId) || activeSpace();
     state.activeSpaceId = sp.id;
     state.placementsBySpace[sp.id] = JSON.parse(JSON.stringify(snap.placements || {}));
+    if (snap.deskSoftPositions && typeof snap.deskSoftPositions === "object") {
+      state.deskSoftPositionsBySpace[sp.id] = JSON.parse(JSON.stringify(snap.deskSoftPositions));
+    } else {
+      clearCalmDeskPositions(sp.id);
+    }
     state.openedGapsBySpace[sp.id] = JSON.parse(JSON.stringify(snap.openedGaps || []));
     state.spatialTagsByCard = JSON.parse(JSON.stringify(snap.spatialTags || {}));
     state.pinsBySpace[sp.id] = JSON.parse(JSON.stringify(snap.pins || []));
@@ -14864,6 +15196,33 @@
     });
   }
 
+  function applyLivePushPreview(pushMap, leaderEl, rawDx, rawDy, blockedBaseId = null) {
+    $$("#grid-tiles .tile").forEach((el) => {
+      const bid = el.dataset.baseId || "";
+      el.classList.remove("is-push-target");
+      if (blockedBaseId && bid === blockedBaseId) el.classList.add("is-pin-locked-hit");
+      else el.classList.remove("is-pin-locked-hit");
+      if (el === leaderEl) {
+        el.classList.add("is-rail-leader", "is-rail-sliding");
+        el.classList.remove("is-push-shifted");
+        el.style.setProperty("--push-dx", `${rawDx.toFixed(1)}px`);
+        el.style.setProperty("--push-dy", `${rawDy.toFixed(1)}px`);
+        return;
+      }
+      el.classList.remove("is-rail-leader", "is-rail-sliding");
+      const shift = pushMap && pushMap.get(bid);
+      if (shift) {
+        el.classList.add("is-push-shifted");
+        el.style.setProperty("--push-dx", `${shift.dx.toFixed(1)}px`);
+        el.style.setProperty("--push-dy", `${shift.dy.toFixed(1)}px`);
+      } else if (el.classList.contains("is-push-shifted")) {
+        el.classList.remove("is-push-shifted");
+        el.style.removeProperty("--push-dx");
+        el.style.removeProperty("--push-dy");
+      }
+    });
+  }
+
   function updateLabyrinthGhost(wx, wy) {
     const ld = state.labyrinthDrag;
     if (!ld) return;
@@ -14874,11 +15233,10 @@
     const dist = Math.hypot(rawDx, rawDy);
     const ghost = $("#labyrinth-ghost");
 
-    clearPushPreviewStyles();
-    if (ld.el) ld.el.classList.add("is-rail-leader");
-
     // ¼× Frontpage Drag Mode: peel off deck, stack onto peeled card or finished deck, or return to main deck!
     if (ld.isQuarterDrag) {
+      clearPushPreviewStyles();
+      if (ld.el) ld.el.classList.add("is-rail-leader");
       clearSpatialDropPreview();
       ld.quarterDrop = null;
       if (ld.el) {
@@ -14891,7 +15249,7 @@
       ghost.style.width = "";
       ghost.style.height = "";
       ghost.style.transform = "translate(-50%,-50%)";
-      ghost.classList.remove("hidden", "is-blocked", "is-push");
+      ghost.classList.remove("hidden", "is-blocked", "is-push", "is-empty-claim");
       ghost.classList.add("is-spatial-drop-label");
 
       let hitTarget = null;
@@ -14938,130 +15296,150 @@
       return;
     }
 
-    // Check 5-Zone Spatial Drop (Center vs 4 Edges) over any BSP cell OR plain card!
+    // Unified 1× / ½× Physical Desk Drag:
+    //  1) Over existing Collage/BSP pane -> Place/Split into that Collage
+    //  2) Over plain card CENTER -> Stack (1/2)
+    //  3) Over plain card EDGE -> Slide & Push row/column live (hold Shift for direct Collage)
+    //  4) Over ANY empty grid cell (X, Y, diagonal, or center '+') -> Claim empty tile cleanly!
     clearSpatialDropPreview();
     ld.embedTarget = null;
+    ld.emptySlotTarget = null;
+    ld.insertPushTarget = null;
+    ld.steps = 0;
+    ld.blocked = false;
+    ld.obsKind = null;
+
+    const pushMap = new Map();
+    const isPeeling = Number(ld.fromIslandLen || 0) >= 2;
+    const showSlotFrame = (centerX, centerY, widthPx, heightPx, labelText, isBlocked = false) => {
+      ghost.style.left = `${centerX}px`;
+      ghost.style.top = `${centerY}px`;
+      ghost.style.width = `${Math.round(widthPx)}px`;
+      ghost.style.height = `${Math.round(heightPx)}px`;
+      ghost.style.transform = "translate(-50%,-50%)";
+      ghost.classList.remove("hidden", "is-push", "is-spatial-drop-label", "is-blocked");
+      ghost.classList.add("is-empty-claim");
+      if (isBlocked) ghost.classList.add("is-blocked");
+      ghost.innerHTML = `<span class="lg-pill">${esc(labelText)}</span>`;
+    };
+
+    if (dist < 18) {
+      applyLivePushPreview(pushMap, ld.el, rawDx, rawDy, null);
+      ghost.classList.add("hidden");
+      ghost.classList.remove("is-spatial-drop-label", "is-empty-claim", "is-blocked", "is-push");
+      ghost.style.width = "";
+      ghost.style.height = "";
+      return;
+    }
+
+    const edgeLabels = {
+      left: T("Collage · Links", "Collage · Left"),
+      right: T("Collage · Rechts", "Collage · Right"),
+      top: T("Collage · Oben", "Collage · Top"),
+      bottom: T("Collage · Unten", "Collage · Bottom"),
+    };
+
+    // 1. Existing Collage / BSP pane hit-test
     if (typeof ld.clientX === "number" && typeof ld.clientY === "number") {
-      const hit = findSpatialDropTarget(ld.clientX, ld.clientY, ld.baseId, dist >= 28);
-      if (hit) {
-        ld.embedTarget = hit;
-        const zoneCls =
-          hit.kind === "plain-card" && hit.zone === "center"
-            ? "is-drop-zone-stack"
-            : `is-drop-zone-${hit.zone}`;
-        hit.el.classList.add("is-embed-target", zoneCls);
-        if (ld.el) {
-          ld.el.classList.add("is-rail-sliding");
-          ld.el.style.setProperty("--push-dx", `${(wx - ld.startWx).toFixed(1)}px`);
-          ld.el.style.setProperty("--push-dy", `${(wy - ld.startWy).toFixed(1)}px`);
-        }
+      const bspHit = findSpatialDropTarget(ld.clientX, ld.clientY, ld.baseId, false);
+      if (bspHit) {
+        ld.embedTarget = bspHit;
+        bspHit.el.classList.add("is-embed-target", `is-drop-zone-${bspHit.zone}`);
+        applyLivePushPreview(pushMap, ld.el, rawDx, rawDy, null);
         ghost.style.left = `${wx}px`;
         ghost.style.top = `${wy - 36}px`;
         ghost.style.width = "";
         ghost.style.height = "";
         ghost.style.transform = "translate(-50%,-50%)";
-        ghost.classList.remove("hidden", "is-blocked", "is-push");
+        ghost.classList.remove("hidden", "is-blocked", "is-push", "is-empty-claim");
         ghost.classList.add("is-spatial-drop-label");
-        const edgeLabels = {
-          left: T("Collage · Links", "Collage · Left"),
-          right: T("Collage · Rechts", "Collage · Right"),
-          top: T("Collage · Oben", "Collage · Top"),
-          bottom: T("Collage · Unten", "Collage · Bottom"),
-        };
-        if (hit.kind === "bsp-pane") {
-          ghost.textContent =
-            hit.zone === "center"
-              ? hit.isEmpty
-                ? T("↳ In Zelle legen", "↳ Place in pane")
-                : T("↳ Zelle ersetzen", "↳ Replace pane")
-              : edgeLabels[hit.zone] || "Collage";
-        } else {
-          const targetTileObj = (state.currentTiles || []).find((x) => x.baseId === hit.cardId);
-          const targetStackLen = Number(targetTileObj?.islandLen || 1);
-          ghost.textContent =
-            hit.zone === "center"
-              ? targetStackLen >= 2
-                ? T(`In Stapel legen (1/${targetStackLen + 1})`, `Add to stack (1/${targetStackLen + 1})`)
-                : T("Stapeln (Mitte)", "Stack (Center)")
-              : edgeLabels[hit.zone] || "Collage";
-        }
+        ghost.textContent =
+          bspHit.zone === "center"
+            ? bspHit.isEmpty
+              ? T("↳ In Zelle legen", "↳ Place in pane")
+              : T("↳ Zelle ersetzen", "↳ Replace pane")
+            : edgeLabels[bspHit.zone] || "Collage";
         return;
       }
     }
 
-    ghost.classList.remove("is-spatial-drop-label");
-    // Unlock axis near origin so user can seamlessly choose row (X) vs column (Y)
-    if (dist < 10) {
-      ld.axis = null;
-      ld.ux = 0;
-      ld.uy = 0;
-      ld.steps = 0;
-      ld.blocked = false;
-      ld.obsKind = null;
-      ghost.classList.add("hidden");
+    // 2. Plain card world-space hit-test (zero DOM transition flicker!)
+    const plainHit = findPlainCardAtWorld(wx, wy, ld.baseId, 0.24);
+    if (plainHit) {
+      if (plainHit.zone === "center" || ld.shiftKey) {
+        ld.embedTarget = plainHit;
+        const zoneCls = plainHit.zone === "center" ? "is-drop-zone-stack" : `is-drop-zone-${plainHit.zone}`;
+        if (plainHit.el) plainHit.el.classList.add("is-embed-target", zoneCls);
+        applyLivePushPreview(pushMap, ld.el, rawDx, rawDy, null);
+        ghost.style.left = `${wx}px`;
+        ghost.style.top = `${wy - 36}px`;
+        ghost.style.width = "";
+        ghost.style.height = "";
+        ghost.style.transform = "translate(-50%,-50%)";
+        ghost.classList.remove("hidden", "is-blocked", "is-push", "is-empty-claim");
+        ghost.classList.add("is-spatial-drop-label");
+        const targetStackLen = Number(plainHit.tile?.islandLen || 1);
+        ghost.textContent =
+          plainHit.zone === "center"
+            ? targetStackLen >= 2
+              ? T(`In Stapel legen (1/${targetStackLen + 1})`, `Add to stack (1/${targetStackLen + 1})`)
+              : T("Stapeln (Mitte)", "Stack (Center)")
+            : edgeLabels[plainHit.zone] || "Collage";
+        return;
+      }
+
+      // Plain card outer seam -> Slide & Push row/column cleanly (NEVER mutates neighbor into an accidental Collage!)
+      const sp = activeSpace();
+      const plan = computeSeamInsertPush(sp, ld.baseId, ld.originGx, ld.originGy, plainHit.cardId, plainHit.zone, isPeeling);
+      if (plan.ok) {
+        ld.insertPushTarget = plan;
+        for (const m of plan.chain || []) {
+          pushMap.set(m.baseId, { dx: plan.ux * cw, dy: plan.uy * ch });
+        }
+        applyLivePushPreview(pushMap, ld.el, rawDx, rawDy, null);
+        const arrow = plan.ux > 0 ? "→" : plan.ux < 0 ? "←" : plan.uy > 0 ? "↓" : plan.uy < 0 ? "↑" : "";
+        const lbl =
+          plan.chain && plan.chain.length > 0
+            ? plan.chain.length >= 2
+              ? `${arrow} ${T(`Hier einschieben (${plan.chain.length + 1})`, `Insert & push (${plan.chain.length + 1})`)}`
+              : `${arrow} ${T("Hier einschieben", "Insert & push")}`
+            : isPeeling
+            ? T("Aus Stapel hier ablegen", "Peel & place here")
+            : T("Hier ablegen", "Place here");
+        showSlotFrame(plan.insGx * cw, plan.insGy * ch, cw - 8, ch - 8, lbl, false);
+        return;
+      }
+      if (plan.blocked) {
+        ld.blocked = true;
+        ld.obsKind = "pinned";
+        applyLivePushPreview(pushMap, ld.el, rawDx, rawDy, plan.obsBaseId || null);
+        const bx = Number.isFinite(plan.insGx) ? plan.insGx * cw : wx;
+        const by = Number.isFinite(plan.insGy) ? plan.insGy * ch : wy;
+        showSlotFrame(bx, by, cw - 8, ch - 8, T("Gepinnt fest", "Pinned locked"), true);
+        return;
+      }
+    }
+
+    // 3. Empty desk space (including center '+' tile, X, Y, or diagonal) -> claim ANY free grid cell cleanly!
+    const moveCard = DATA.cards.find((c) => c.id === ld.baseId);
+    const { sx, sy } = cardGridSpan(moveCard);
+    const targetGx = Math.round(wx / cw - (sx - 1) * 0.5);
+    const targetGy = Math.round(wy / ch - (sy - 1) * 0.5);
+    const isSameOrigin = !isPeeling && targetGx === ld.originGx && targetGy === ld.originGy;
+    applyLivePushPreview(pushMap, ld.el, rawDx, rawDy, null);
+    if (!isSameOrigin && canClaimEmptyGridRect(ld.baseId, targetGx, targetGy, sx, sy, !isPeeling)) {
+      ld.emptySlotTarget = { gx: targetGx, gy: targetGy, sx, sy };
+      const slotCenterX = (targetGx + (sx - 1) * 0.5) * cw;
+      const slotCenterY = (targetGy + (sy - 1) * 0.5) * ch;
+      const lbl = isPeeling ? T("Aus Stapel hier ablegen", "Peel & place here") : T("Hier ablegen", "Place here");
+      showSlotFrame(slotCenterX, slotCenterY, sx * cw - 8, sy * ch - 8, lbl, false);
       return;
     }
-    if (!ld.axis) {
-      ld.axis = Math.abs(rawDx) >= Math.abs(rawDy) ? "x" : "y";
-    }
 
-    const rawDelta = ld.axis === "x" ? rawDx : rawDy;
-    const sp = activeSpace();
-    const sim = computeRailSlide(sp, ld.originGx, ld.originGy, ld.axis, rawDelta, ld.baseId);
-    ld.ux = sim.ux;
-    ld.uy = sim.uy;
-    ld.steps = sim.commitSteps;
-    ld.blocked = sim.blocked;
-    ld.obsKind = sim.obsKind;
-
-    // Move EVERY card in the contiguous pushed train 1:1 with the pointer (zero floating ghost card!)
-    let pushedNeighbors = 0;
-    for (const item of sim.visualItems) {
-      if (!item.moving && !item.isLeader) continue;
-      const el = $(`#grid-tiles .tile[data-base-id="${CSS.escape(item.baseId)}"]`);
-      if (!el) continue;
-      el.classList.add("is-rail-sliding");
-      if (!item.isLeader && item.moving) {
-        el.classList.add("is-push-shifted");
-        pushedNeighbors++;
-      }
-      el.style.setProperty("--push-dx", `${item.deltaPxX.toFixed(1)}px`);
-      el.style.setProperty("--push-dy", `${item.deltaPxY.toFixed(1)}px`);
-    }
-
-    if (sim.blocked) {
-      const hitEl =
-        sim.obsKind === "clearing"
-          ? $("#grid-tiles .tile.is-clearing-tile")
-          : sim.obsBaseId && $(`#grid-tiles .tile[data-base-id="${CSS.escape(sim.obsBaseId)}"]`);
-      if (hitEl) hitEl.classList.add("is-pin-locked-hit");
-    }
-
-    // Show a calm slot marker at the origin space opening behind the sliding row/column
-    ghost.style.left = `${ld.originGx * cw}px`;
-    ghost.style.top = `${ld.originGy * ch}px`;
-    ghost.style.transform = "translate(-50%,-50%)";
-    ghost.classList.remove("hidden", "is-push", "is-blocked");
-
-    if (sim.blocked && sim.commitSteps === 0) {
-      ghost.classList.add("is-blocked");
-      ghost.textContent = sim.obsKind === "clearing" ? "Mitte fest" : "Gepinnt fest";
-    } else if (sim.commitSteps >= 1) {
-      ghost.classList.add("is-push");
-      const arrow = sim.ux > 0 ? "→" : sim.ux < 0 ? "←" : sim.uy > 0 ? "↓" : "↑";
-      const trainLen = pushedNeighbors + 1;
-      if (ld.fromIslandLen >= 2) {
-        ghost.textContent = trainLen > 1 ? `↗ Abheben · Reihe (${trainLen})` : `↗ Abheben · +${sim.commitSteps}`;
-      } else {
-        ghost.textContent = trainLen > 1 ? `${arrow} Reihe (${trainLen}) · +${sim.commitSteps}` : `${arrow} +${sim.commitSteps} · Platz frei`;
-      }
-    } else {
-      ghost.textContent = ld.fromIslandLen >= 2
-        ? "↗ Blatt aus Stapel ziehen"
-        : ld.axis === "x"
-        ? "← Reihe schieben →"
-        : "↑ Spalte schieben ↓";
-    }
+    ghost.classList.add("hidden");
+    ghost.classList.remove("is-spatial-drop-label", "is-empty-claim", "is-blocked", "is-push");
+    ghost.style.width = "";
+    ghost.style.height = "";
   }
 
   viewport.addEventListener("pointerdown", (e) => {
@@ -15185,6 +15563,7 @@
     if (state.labyrinthDrag && e.pointerId === state.labyrinthDrag.pointerId) {
       state.labyrinthDrag.clientX = e.clientX;
       state.labyrinthDrag.clientY = e.clientY;
+      state.labyrinthDrag.shiftKey = !!e.shiftKey;
       const w = screenToWorld(e.clientX, e.clientY);
       updateLabyrinthGhost(w.wx, w.wy);
       return;
@@ -15255,11 +15634,17 @@
     if (state.labyrinthDrag && e.pointerId === state.labyrinthDrag.pointerId) {
       const ld = state.labyrinthDrag;
       state.labyrinthDrag = null;
-      state.suppressClickUntil = Date.now() + 180;
+      state.suppressClickUntil = Date.now() + 340;
+      state.suppressAllClicksUntil = Date.now() + 340;
       setTimeout(() => { moved = false; }, 0);
       try { viewport.releasePointerCapture(e.pointerId); } catch {}
-      $("#labyrinth-ghost").classList.add("hidden");
-      $("#labyrinth-ghost").classList.remove("is-spatial-drop-label");
+      const gEl = $("#labyrinth-ghost");
+      if (gEl) {
+        gEl.classList.add("hidden");
+        gEl.classList.remove("is-spatial-drop-label", "is-empty-claim");
+        gEl.style.width = "";
+        gEl.style.height = "";
+      }
       clearSpatialDropPreview();
       if (ld.isQuarterDrag) {
         if (ld.quarterDrop) {
@@ -15278,8 +15663,70 @@
         return;
       }
       if (ld.embedTarget) {
+        const spNow = activeSpace();
+        snapshotCalmDeskPositions(spNow, [ld.baseId, ld.embedTarget.cardId]);
         applySpatialCardDrop(ld.embedTarget, ld.baseId);
         renderGrid(null, { animateLabyrinth: true });
+        return;
+      }
+      if (ld.insertPushTarget) {
+        const spNow = activeSpace();
+        const wasIslandPeel = Number(ld.fromIslandLen || 0) >= 2;
+        const plan = ld.insertPushTarget;
+        pushBoardUndo(plan.chain && plan.chain.length ? "Reihe geschoben" : wasIslandPeel ? "Aus Stapel abgelegt" : "Karte verschoben");
+        if (wasIslandPeel) {
+          peelCardFromStacks(spNow, ld.baseId, ld.originGx, ld.originGy, ld.tileObj);
+          if (state.dilationLevel === -1) {
+            const peeled = (state.stackPeeledBySpace[spNow.id] ||= []);
+            if (!peeled.includes(ld.baseId)) peeled.push(ld.baseId);
+            persistStackPeeledLocal();
+          }
+          state.activeIslandAnchor = null;
+        }
+        const res = insertCardAndPushAt(spNow, ld.baseId, plan, {
+          originGx: ld.originGx,
+          originGy: ld.originGy,
+          peeledFromIsland: wasIslandPeel,
+          tileObj: ld.tileObj,
+        });
+        if (!res.ok) state.undoStack.pop();
+        renderGrid(null, { animateLabyrinth: true });
+        if (res.ok) {
+          const ps = res.pushedCount ? ` · ${res.pushedCount + 1} ${T("Karten geschoben", "cards shifted")}` : "";
+          toast(
+            wasIslandPeel
+              ? T(`Aus Stapel abgelegt${ps} (Strg+Z legt zurück)`, `Peeled onto desk${ps} (Ctrl+Z undoes)`)
+              : res.pushedCount
+              ? T(`Eingeschoben${ps} (Strg+Z legt zurück)`, `Inserted${ps} (Ctrl+Z undoes)`)
+              : T("Karte platziert (Strg+Z legt zurück)", "Card placed (Ctrl+Z undoes)")
+          );
+        }
+        return;
+      }
+      if (ld.emptySlotTarget) {
+        const spNow = activeSpace();
+        const wasIslandPeel = Number(ld.fromIslandLen || 0) >= 2;
+        pushBoardUndo(wasIslandPeel ? "Aus Stapel abgelegt" : "Karte verschoben");
+        if (wasIslandPeel) {
+          peelCardFromStacks(spNow, ld.baseId, ld.originGx, ld.originGy, ld.tileObj);
+          if (state.dilationLevel === -1) {
+            const peeled = (state.stackPeeledBySpace[spNow.id] ||= []);
+            if (!peeled.includes(ld.baseId)) peeled.push(ld.baseId);
+            persistStackPeeledLocal();
+          }
+          state.activeIslandAnchor = null;
+        }
+        const placed = placeCardAtEmptySlot(spNow, ld.baseId, ld.emptySlotTarget.gx, ld.emptySlotTarget.gy, {
+          originGx: ld.originGx,
+          originGy: ld.originGy,
+          peeledFromIsland: wasIslandPeel,
+          tileObj: ld.tileObj,
+        });
+        if (!placed.ok) state.undoStack.pop();
+        renderGrid(null, { animateLabyrinth: true });
+        if (placed.ok) {
+          toast(wasIslandPeel ? T("Aus Stapel abgelegt (Strg+Z legt zurück)", "Peeled onto desk (Ctrl+Z undoes)") : T("Karte platziert (Strg+Z legt zurück)", "Card placed (Ctrl+Z undoes)"));
+        }
         return;
       }
       if (ld.steps >= 1) {
@@ -16635,6 +17082,7 @@
     if (state.cardSpacePickerUid && !e.target.closest("#card-space-popover") && !e.target.closest("[data-space-pick-uid]")) {
       closeCardSpacePopover();
     }
+    if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
     const isDirectActionBtn = !!e.target.closest(
       "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor]"
     );
@@ -16653,6 +17101,7 @@
       await handleReaderClick(e, state.unfoldedCard.card, "board");
       return;
     }
+    if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
     const isDirectActionBtn = !!e.target.closest(
       "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor]"
     );
@@ -17400,12 +17849,14 @@
     const btn = e.target.closest("[data-mode]");
     if (!btn) return;
     activeSpace().mode = btn.dataset.mode;
+    clearCalmDeskPositions(activeSpace().id);
     renderRecipeDrawer();
     renderGrid();
   });
   $("#rd-freshness").addEventListener("input", (e) => {
     activeSpace().freshness = Number(e.target.value);
     $("#rd-fresh-val").textContent = `${Math.round(activeSpace().freshness * 100)} %`;
+    clearCalmDeskPositions(activeSpace().id);
     renderGrid();
   });
   $("#btn-rd-open-sources")?.addEventListener("click", () => setSourcesDrawerOpen(true));
@@ -17417,6 +17868,7 @@
       const m = algoBtn.dataset.rdPinAlgo;
       if (["anchor", "soft", "strong"].includes(m)) {
         state.pinAlgoModeBySpace[sp.id] = m;
+        clearCalmDeskPositions(sp.id);
         renderRecipeDrawer();
         renderGrid(null, { animateLabyrinth: true });
         const lbls = { anchor: T("Aus (nur Anker)", "Off (anchor only)"), soft: T("Leise", "Soft"), strong: T("Stark", "Strong") };
@@ -17434,6 +17886,7 @@
           let grp = sp.tagGroups.find((g) => g.name === "Aus Pins gelernt");
           if (!grp) { grp = { name: "Aus Pins gelernt", tags: {} }; sp.tagGroups.unshift(grp); }
           for (const [tg, w] of topEntries) grp.tags[tg] = round2(Math.min(1.5, Number(grp.tags[tg] || 0) + Math.min(0.6, w * 0.5)));
+          clearCalmDeskPositions(sp.id);
           persistSpacesLocal();
           renderRecipeDrawer();
           renderGrid(null, { animateLabyrinth: true });
@@ -17452,6 +17905,7 @@
       ff.exclude = ff.exclude.filter((x) => x !== fmt);
       ff.include = ff.include.includes(fmt) ? ff.include.filter((x) => x !== fmt) : [...ff.include, fmt];
       sp.formatFilter = ff;
+      clearCalmDeskPositions(sp.id);
       renderRecipeDrawer();
       renderGrid();
       return;
@@ -17462,12 +17916,14 @@
       ff.include = ff.include.filter((x) => x !== fmt);
       ff.exclude = ff.exclude.includes(fmt) ? ff.exclude.filter((x) => x !== fmt) : [...ff.exclude, fmt];
       sp.formatFilter = ff;
+      clearCalmDeskPositions(sp.id);
       renderRecipeDrawer();
       renderGrid();
     }
   });
   $("#btn-rd-fmt-all")?.addEventListener("click", () => {
     activeSpace().formatFilter = { include: [], exclude: [] };
+    clearCalmDeskPositions(activeSpace().id);
     renderRecipeDrawer();
     renderGrid();
     toast("Alle Formate aktiv");
@@ -17476,6 +17932,7 @@
   $("#rd-substance").addEventListener("input", (e) => {
     activeSpace().substancePref = Number(e.target.value);
     $("#rd-sub-val").textContent = fmtSubstancePref(activeSpace().substancePref);
+    clearCalmDeskPositions(activeSpace().id);
     renderGrid();
   });
   $("#rd-sources")?.addEventListener("click", (e) => {
@@ -17486,6 +17943,7 @@
     if (sp.sources.includes(pid)) {
       if (sp.sources.length > 1) sp.sources = sp.sources.filter((x) => x !== pid);
     } else sp.sources.push(pid);
+    clearCalmDeskPositions(sp.id);
     renderRecipeDrawer();
     renderGrid();
   });
@@ -17502,6 +17960,7 @@
     const inp = e.target.closest("[data-tg-key]");
     if (!inp) return;
     const sp = activeSpace();
+    clearCalmDeskPositions(sp.id);
     const gi = Number(inp.dataset.tgGi);
     const key = inp.dataset.tgKey;
     const val = Number(inp.value);
@@ -28043,7 +28502,7 @@
       if (excludeCardId && el.dataset.baseId === excludeCardId) continue;
       const r = el.getBoundingClientRect();
       if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
-        const zone = classifyRectDropZone(r, clientX, clientY, 0.25);
+        const zone = classifyRectDropZone(r, clientX, clientY, 0.21);
         return { kind: "plain-card", el, cardId: el.dataset.baseId, zone };
       }
     }
