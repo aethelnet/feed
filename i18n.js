@@ -213,13 +213,17 @@
     const xmlSum = document.querySelector("#src-backup-details details > summary");
     if (xmlSum) xmlSum.textContent = en ? "Paste offline XML directly" : "Offline-XML direkt einfügen";
 
-    // v79 Decluttered Recipe Tab static headings (Pins -> Topics -> Freshness; rest inside Fine-tuning)
+    // v102 Recipe Tab static headings (360° Audit -> Pins -> Topics -> Freshness; rest inside Fine-tuning)
     const rdHeads = document.querySelectorAll("#rd-pane-tuning > .rd-section .rd-lbl");
-    const enRd = ["Pins steer feed", "Topics (#Tags)", "Freshness"];
-    const deRd = ["Pins beeinflussen Feed", "Themen (#Tags)", "Aktualität"];
+    const enRd = ["360° Algo Audit", "Pins steer feed", "Topics (#Tags)", "Freshness"];
+    const deRd = ["360° Algo-Bilanz", "Pins beeinflussen Feed", "Themen (#Tags)", "Aktualität"];
     rdHeads.forEach((el, i) => {
       if (enRd[i]) el.textContent = en ? enRd[i] : deRd[i];
     });
+    const radarLbl = document.querySelector("#rd-radar-lbl");
+    if (radarLbl) radarLbl.textContent = en ? "Context Radar · on this desk" : "Kontext-Radar · dieser Tisch";
+    const radarHint = document.querySelector("#rd-radar-hint");
+    if (radarHint) radarHint.textContent = en ? "+ boost · − hide" : "+ mehr · − raus";
     const advHeads = document.querySelectorAll("#rd-advanced-details > .rd-section .rd-lbl");
     const enAdv = ["Substance", "Feed Mode", "Bay Atmosphere", "People & Profiles"];
     const deAdv = ["Substanz", "Feed-Modus", "Fach-Atmosphäre", "Leute & Profile"];

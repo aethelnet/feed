@@ -17181,3 +17181,181 @@ summary:focus-visible {
     transform: translate(-50%, -50%) !important;
   }
 }
+
+/* ==================== v102: 360-DEGREE RECIPE AUDIT & LIVE CONTEXT RADAR ==================== */
+.rd-audit-sec {
+  background: color-mix(in srgb, var(--surface) 60%, var(--bg));
+}
+.rd-audit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.38;
+}
+.rd-audit-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--muted);
+}
+.rd-audit-k {
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  min-width: 56px;
+}
+.rd-audit-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.rd-audit-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.25;
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+.rd-audit-chip.is-pos {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  color: var(--accent);
+}
+.rd-audit-chip.is-neg {
+  border-color: color-mix(in srgb, var(--neg) 60%, var(--border-strong));
+  color: var(--neg);
+  background: color-mix(in srgb, var(--neg) 6%, var(--surface));
+}
+.rd-audit-chip.is-btn {
+  cursor: pointer;
+}
+.rd-audit-chip.is-btn:hover {
+  border-color: var(--text);
+}
+.rd-audit-chip-x {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1;
+  padding: 0 1px;
+  cursor: pointer;
+  opacity: 0.72;
+}
+.rd-audit-chip-x:hover {
+  opacity: 1;
+}
+.rd-radar-wrap {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border);
+}
+.rd-context-radar {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 224px;
+  overflow-y: auto;
+}
+.rd-radar-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 5px;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  background: var(--surface);
+  overflow: hidden;
+}
+.rd-radar-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--radar-pct, 0%);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  pointer-events: none;
+}
+.rd-radar-row.is-pos::before {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.rd-radar-row.is-banned {
+  border-color: color-mix(in srgb, var(--neg) 55%, var(--border-strong));
+}
+.rd-radar-row.is-banned::before {
+  background: color-mix(in srgb, var(--neg) 9%, transparent);
+}
+.rd-radar-info {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.rd-radar-tag {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rd-radar-row.is-banned .rd-radar-tag {
+  color: var(--neg);
+  text-decoration: line-through;
+}
+.rd-radar-meta {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.rd-radar-meta.is-pos {
+  color: var(--accent);
+}
+.rd-radar-meta.is-neg {
+  color: var(--neg);
+}
+.rd-radar-btn {
+  position: relative;
+  appearance: none;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.rd-radar-btn.is-pos:hover,
+.rd-radar-btn.is-pos.is-on {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+.rd-radar-btn.is-neg:hover,
+.rd-radar-btn.is-neg.is-on {
+  border-color: var(--neg);
+  color: var(--neg);
+  background: color-mix(in srgb, var(--neg) 10%, var(--surface));
+}
+.rd-radar-btn:focus-visible,
+.rd-audit-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

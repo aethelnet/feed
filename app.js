@@ -1286,6 +1286,7 @@
     pendingRssNewCards: [], // v101: Silent background RSS staging queue (merged only on '+N neu' click)
     rssBgChecking: false,
     rssBgLastRunAt: 0,
+    lastSpaceAuditBySpace: {}, // v102: Live 360-degree Space context & hard-exclude audit snapshot
     userSpaceData: {}, // v67: pubId -> { profile, viewerPubId, viewerWot, cards, lockedCount, fetchedAt }
     faceDownStacks: (() => {
       try {
@@ -2437,6 +2438,7 @@
     let negTagSum = 0;
     const matchedTags = [];
     const matchedKeys = new Set();
+    const hardExcludedBy = [];
 
     for (const [rawTag, rawW] of Object.entries(tw || {})) {
       const w = Number(rawW || 0);
@@ -2455,6 +2457,7 @@
           const effP = w * 1.15;
           if (effP > 0) posTagSum += effP;
           else negTagSum += effP;
+          if (w <= -1.2) hardExcludedBy.push(cleanRaw);
           matchedKeys.add(tg);
           matchedTags.push({ tag: cleanRaw, w: effP, via: mSingle ? "exact-case-phrase" : "exact-phrase" });
         }
@@ -2483,6 +2486,7 @@
         matchedKeys.add(tg);
         if (effW > 0) posTagSum += effW;
         else negTagSum += effW;
+        if (w <= -1.2 && Math.abs(effW) >= 0.75) hardExcludedBy.push(cleanRaw);
         matchedTags.push({ tag: rawTag, w: Math.round(effW * 100) / 100, via: hitVia });
       }
     }
@@ -2504,6 +2508,7 @@
       posTagSum,
       negTagSum,
       matchedTags: matchedTags.slice(0, 5),
+      hardExcludedBy,
     };
   }
 
@@ -4757,6 +4762,67 @@
       });
     }
 
+    // v102: Honest Hard-Exclude (recipe tags <= -1.2 cleanly filter unpinned polluting cards off the desk,
+    // while recording exact suppressed counts + full Space context snapshot for the 360-degree Recipe Audit!)
+    const suppressedByTag = {};
+    const suppressedCards = [];
+    const hasHardNegativeInRecipe = Object.values(tw || {}).some((w) => Number(w || 0) <= -1.2);
+    if (!isWeitwinkel && hasHardNegativeInRecipe) {
+      const keptPool = [];
+      for (const c of poolCards) {
+        const isProtected =
+          pinnedIds.has(c.id) ||
+          c._isCuratedInSpace ||
+          c.isUserLocal ||
+          c.isForgeDoc ||
+          c.isStarterGuide;
+        if (!isProtected) {
+          const rm = evaluateCardRecipeMatch(c, tw);
+          if (rm.hardExcludedBy && rm.hardExcludedBy.length > 0) {
+            suppressedCards.push({
+              id: c.id,
+              title: c.title || "",
+              cluster: cleanCardSourceName(c.cluster || c.author || c.pool || ""),
+              tags: Array.isArray(c.tags) ? c.tags : [],
+              by: rm.hardExcludedBy,
+            });
+            for (const ht of rm.hardExcludedBy) {
+              suppressedByTag[ht] = (suppressedByTag[ht] || 0) + 1;
+            }
+            continue;
+          }
+        }
+        keptPool.push(c);
+      }
+      poolCards = keptPool;
+    }
+
+    const auditWorldBlend = radPct > 72 ? (radPct - 72) / 28 : 0;
+    const auditWeightScale = isWeitwinkel ? 0.35 : 1.0 - auditWorldBlend * 0.58;
+    state.lastSpaceAuditBySpace[sp.id] = {
+      updatedAt: Date.now(),
+      totalVisible: poolCards.length,
+      suppressedCount: suppressedCards.length,
+      suppressedByTag,
+      suppressedCards: suppressedCards.slice(0, 40),
+      radPct,
+      isWeitwinkel: !!isWeitwinkel,
+      weightScale: Math.round(auditWeightScale * 100),
+      visibleSummary: poolCards.map((c) => ({
+        id: c.id,
+        title: c.title || "",
+        tags: Array.isArray(c.tags) ? c.tags : [],
+        cluster: cleanCardSourceName(c.cluster || c.author || c.pool || ""),
+        source: c.source || "",
+        isRssItem: !!c.isRssItem,
+        isUserLocal: !!c.isUserLocal,
+        isLiveAdapter: !!c.isLiveAdapter,
+        isWebDistilled: !!c.isWebDistilled,
+        isPinned: pinnedIds.has(c.id),
+        score: Number((c._eval && c._eval.score) || 0),
+      })),
+    };
+
     let ordered = [];
     const proxWeight = clamp((88 - radPct) / 68, 0, 1);
     const pinAlgo = activePinAlgoMode(sp);
@@ -5644,11 +5710,29 @@
 
       const maxTier = layer === "own" ? 0 : layer === "pinned" ? 1 : 2;
       let stackCards = cardTiles.filter((ct) => tierOf(ct) <= maxTier);
-      // Also include any user-owned / saved cards in this space that might sit outside current social radius
+      // v102: Strict Space Isolation on ¼× stacks — NEVER leak saved/local/music cards from another Space into this Space's stack!
+      const homeSpaceId = state.spaces[0]?.id || null;
+      const cardBelongsToSpaceForQuarter = (c) => {
+        if (!c || c.isDepthChildOf || dismissedSet.has(c.id)) return false;
+        if (pinnedIds.has(c.id) || curatedSet.has(c.id)) return true;
+        if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
+        if (isCardFromMutedFeed(c)) return false;
+        if (cardHasExplicitDugScope(c)) return cardMatchesDugSpace(c, sp.id);
+        if (c.originSpaceId) return c.originSpaceId === sp.id;
+        if (c.spaceId) return c.spaceId === sp.id;
+        if (c.isRssItem || c.isWebDistilled || c.isWebLinkStub) {
+          return isLiveWebCardInSpace(c, sp, tw, pinnedIds, false);
+        }
+        if (c.isLiveAdapter) return cardMatchesDugSpace(c, sp.id);
+        const savedRec = state.savedByBaseId && state.savedByBaseId[c.id];
+        if (savedRec && savedRec.spaceId) return savedRec.spaceId === sp.id;
+        if (c.isUserLocal || c.isForgeDoc || c.sheetDocId) return !!homeSpaceId && sp.id === homeSpaceId;
+        return false;
+      };
       const inStackIds = new Set(stackCards.map((c) => c.baseId));
       const quarterById = new Map(cardTiles.map((ct) => [ct.baseId, ct]));
       for (const c of DATA.cards) {
-        if (!c || inStackIds.has(c.id) || c.isDepthChildOf || dismissedSet.has(c.id)) continue;
+        if (!c || inStackIds.has(c.id) || !cardBelongsToSpaceForQuarter(c)) continue;
         const tTier = (c.isUserLocal || c.isForgeDoc) ? 0 : pinnedIds.has(c.id) ? 1 : (isCardSaved(c) || curatedSet.has(c.id)) ? 2 : 3;
         if (tTier > maxTier) continue;
         const qt = buildQuarterTileFromCard(c);
@@ -11034,6 +11118,7 @@
       const topAnchor = state.diveStack[state.diveStack.length - 1];
       rawTiles = buildFocusedClusterTiles(topAnchor.anchorTile, state.floorZ, sp);
     }
+    if (state.drawerOpen) renderRecipeAuditAndRadar(sp);
 
     const cw = cellW();
     const ch = cellH();
@@ -15212,6 +15297,340 @@
     else animateDiveInto(tile);
   });
 
+  // ==================== V102: 360-DEGREE RECIPE AUDIT & LIVE CONTEXT RADAR ====================
+  function removeRecipeTagEverywhere(sp, rawTag) {
+    if (!sp || !rawTag) return false;
+    const norm = String(rawTag).trim().toLowerCase();
+    let removed = false;
+    for (const g of sp.tagGroups || []) {
+      if (!g || !g.tags) continue;
+      for (const k of Object.keys(g.tags)) {
+        if (k.toLowerCase() === norm) {
+          delete g.tags[k];
+          removed = true;
+        }
+      }
+    }
+    return removed;
+  }
+
+  function setRecipeTagWeight(sp, rawTag, weight) {
+    if (!sp || !rawTag) return;
+    const clean = String(rawTag).trim();
+    if (!clean) return;
+    sp.tagGroups = Array.isArray(sp.tagGroups) && sp.tagGroups.length ? sp.tagGroups : [{ name: "Fokus", tags: {} }];
+    const norm = clean.toLowerCase();
+    // Reuse existing group entry if already present
+    for (const g of sp.tagGroups) {
+      if (!g || !g.tags) continue;
+      for (const k of Object.keys(g.tags)) {
+        if (k.toLowerCase() === norm) {
+          g.tags[k] = round2(clamp(Number(weight || 0), -1.5, 1.5));
+          return;
+        }
+      }
+    }
+    if (weight < 0) {
+      let negGrp = sp.tagGroups.find((g) => /raus|ausblend|0%|kein|negativ/i.test(String(g.name || "")));
+      if (!negGrp) {
+        negGrp = { name: T("Raus", "Exclude"), tags: {} };
+        sp.tagGroups.push(negGrp);
+      }
+      negGrp.tags ||= {};
+      negGrp.tags[clean] = round2(clamp(Number(weight), -1.5, 1.5));
+    } else {
+      const targetGrp = sp.tagGroups[0];
+      targetGrp.tags ||= {};
+      targetGrp.tags[clean] = round2(clamp(Number(weight), -1.5, 1.5));
+    }
+  }
+
+  function renderRecipeAuditAndRadar(sp = activeSpace()) {
+    if (!sp) return;
+    const auditBody = $("#rd-audit-body");
+    const auditSum = $("#rd-audit-summary");
+    const radarEl = $("#rd-context-radar");
+    const radarWrap = $("#rd-radar-wrap");
+    const quickEl = $("#rd-quick-tags");
+    if (!auditBody && !radarEl) return;
+
+    const audit = state.lastSpaceAuditBySpace && state.lastSpaceAuditBySpace[sp.id]
+      ? state.lastSpaceAuditBySpace[sp.id]
+      : {
+          totalVisible: 0,
+          suppressedCount: 0,
+          suppressedByTag: {},
+          suppressedCards: [],
+          radPct: activeSocialRadiusPct(sp),
+          isWeitwinkel: state.floorZ > 0,
+          weightScale: 100,
+          visibleSummary: [],
+        };
+
+    const tw = flattenedTags(sp);
+    const twLowerMap = new Map();
+    for (const [k, v] of Object.entries(tw || {})) {
+      const kl = String(k || "").trim().toLowerCase();
+      if (kl) twLowerMap.set(kl, { key: k, w: Number(v || 0) });
+    }
+
+    const totalVis = Number(audit.totalVisible || 0);
+    const supCount = Number(audit.suppressedCount || 0);
+    if (auditSum) {
+      const parts = [
+        `${totalVis} ${totalVis === 1 ? T("Karte", "card") : T("Karten", "cards")}`,
+      ];
+      if (supCount > 0) parts.push(`${supCount} ${T("ausgeblendet", "hidden")}`);
+      else if (audit.isWeitwinkel) parts.push(`${T("Weitwinkel", "Wide")} ${audit.weightScale} %`);
+      else parts.push(`${T("Rezept", "Recipe")} ${audit.weightScale} %`);
+      auditSum.textContent = parts.join(" · ");
+    }
+
+    // 1. Sources currently feeding this desk
+    const sourceCounts = new Map();
+    for (const c of audit.visibleSummary || []) {
+      const src = String(c.cluster || c.source || (c.isUserLocal ? T("Eigene", "Own") : T("Unbekannt", "Unknown"))).trim();
+      if (!src) continue;
+      sourceCounts.set(src, (sourceCounts.get(src) || 0) + 1);
+    }
+    const topSources = Array.from(sourceCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6);
+
+    // 2. Pin & Manual Stack magnets currently pulling context
+    const pinAlgo = activePinAlgoMode(sp);
+    const pins = activePins(sp);
+    const comp = pins.length ? computeRamComposite(sp) : null;
+    const pinPulledTags =
+      comp && pinAlgo !== "anchor"
+        ? Object.entries(comp.blendedTags || {})
+            .filter(([, w]) => Math.abs(w) >= 0.14)
+            .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+            .slice(0, 5)
+        : [];
+
+    const stackTagCounts = new Map();
+    const manualStacks = Array.isArray(state.manualStacksBySpace && state.manualStacksBySpace[sp.id])
+      ? state.manualStacksBySpace[sp.id]
+      : [];
+    for (const ms of manualStacks) {
+      if (!ms || !Array.isArray(ms.ids) || ms.ids.length < 2) continue;
+      const localCnt = new Map();
+      for (const id of ms.ids) {
+        const card = DATA.cards.find((x) => x.id === id);
+        if (!card) continue;
+        const seen = new Set();
+        for (const rawT of card.tags || []) {
+          const tl = String(rawT || "").trim().toLowerCase();
+          if (tl && !seen.has(tl)) {
+            seen.add(tl);
+            localCnt.set(tl, (localCnt.get(tl) || 0) + 1);
+          }
+        }
+      }
+      for (const [tl, cnt] of localCnt.entries()) {
+        if (cnt >= 2) stackTagCounts.set(tl, Math.max(stackTagCounts.get(tl) || 0, cnt));
+      }
+    }
+    const stackSharedTags = Array.from(stackTagCounts.entries()).sort((a, b) => b[1] - a[1]).slice(0, 5);
+
+    // 3. Implicit learned signals (Skip negative terms + reading pace + dwell curator affinity)
+    const negTermsRaw = (state.coreLoop && state.coreLoop.negSignalsBySpace && state.coreLoop.negSignalsBySpace[sp.id] && state.coreLoop.negSignalsBySpace[sp.id].terms) || {};
+    const learnedNegTerms = Object.entries(negTermsRaw)
+      .filter(([, v]) => Number(v || 0) > 0.05)
+      .sort((a, b) => Number(b[1]) - Number(a[1]))
+      .slice(0, 8);
+    const pace = sp.paceState && Number(sp.paceState.samples || 0) >= 2 ? sp.paceState : null;
+    const paceDir = pace
+      ? Number(pace.targetFormat || 0) > 0.18
+        ? T("eher Langform", "prefers longform")
+        : Number(pace.targetFormat || 0) < -0.18
+        ? T("eher Kurzform", "prefers shortform")
+        : ""
+      : "";
+    const curAffEntries =
+      sp.paceState && sp.paceState.curatorAffinity
+        ? Object.entries(sp.paceState.curatorAffinity)
+            .filter(([, v]) => Number(v || 0) >= 0.08)
+            .sort((a, b) => Number(b[1]) - Number(a[1]))
+            .slice(0, 4)
+        : [];
+    const hasAnyLearned = learnedNegTerms.length > 0 || !!paceDir || curAffEntries.length > 0;
+
+    const radNames = [T("Freunde", "Friends"), T("Bekannte", "2nd deg"), T("Themen", "Topics"), T("Welt", "World")];
+    const radIdx = activeSocialRadius(sp);
+    const radLabel = radNames[radIdx] || T("Themen", "Topics");
+
+    if (auditBody) {
+      const rows = [];
+      // Line 1: Global scoring parameters at a glance
+      rows.push(`
+        <div class="rd-audit-line">
+          <span class="rd-audit-k">${T("Gewicht", "Weights")}</span>
+          <span>${T("Rezept", "Recipe")} <strong>${audit.weightScale} %</strong> · ${esc(radLabel)} (${audit.radPct} %) · ${T("Aktualität", "Fresh")} ${Math.round(Number(sp.freshness ?? 0.5) * 100)} % · ${esc(fmtSubstancePref(Number(sp.substancePref ?? 0)))}</span>
+        </div>`);
+
+      // Line 2: Hard-excluded count (transparent & 1-click reversible)
+      if (supCount > 0) {
+        const byList = Object.entries(audit.suppressedByTag || {})
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 4)
+          .map(([k, n]) => `${/^["']/.test(k) ? esc(k) : `#${esc(k)}`} (${n})`)
+          .join(" · ");
+        rows.push(`
+          <div class="rd-audit-line">
+            <span class="rd-audit-k">${T("Gefiltert", "Hidden")}</span>
+            <div class="rd-audit-chips">
+              <span class="rd-audit-chip is-neg">${supCount} ${T("raus durch", "hidden by")} ${byList || T("Negativ-Filter", "excludes")}</span>
+              <button type="button" class="rd-audit-chip is-btn" data-audit-clear-excludes="1" title="${T("Alle harten Negativ-Filter (<= -1.2) in diesem Fach entfernen", "Remove all hard exclude filters in this bay")}">${T("Alle zeigen", "Show all")}</button>
+            </div>
+          </div>`);
+      }
+
+      // Line 3: Actual sources/clusters feeding this Space right now
+      if (topSources.length) {
+        rows.push(`
+          <div class="rd-audit-line">
+            <span class="rd-audit-k">${T("Quellen", "Sources")}</span>
+            <div class="rd-audit-chips">
+              ${topSources.map(([src, cnt]) => `<span class="rd-audit-chip">${esc(shortLabel(src, 22))} <span class="muted">(${cnt})</span></span>`).join("")}
+            </div>
+          </div>`);
+      }
+
+      // Line 4: Active Pin & Stack magnets
+      if (pinPulledTags.length || stackSharedTags.length) {
+        const magChips = [];
+        for (const [tl] of stackSharedTags) {
+          magChips.push(`<span class="rd-audit-chip is-pos" title="${T("Durch manuell gestapelte Karten 2x verstärkt", "Amplified 2x by manual stack")}">${T("Stapel", "Stack")} #${esc(tl)} 2×</span>`);
+        }
+        for (const [tg, w] of pinPulledTags) {
+          magChips.push(`<span class="rd-audit-chip ${w >= 0 ? "is-pos" : "is-neg"}" title="${T("Aktiv durch gepinnte Karten gezogen", "Pulled by active pins")}">Pin #${esc(tg)} ${fmtW(w)}</span>`);
+        }
+        rows.push(`
+          <div class="rd-audit-line">
+            <span class="rd-audit-k">${T("Magnete", "Magnets")}</span>
+            <div class="rd-audit-chips">${magChips.join("")}</div>
+          </div>`);
+      }
+
+      // Line 5: Implicit learned signals (removable!)
+      if (hasAnyLearned) {
+        const lChips = [];
+        for (const [term, val] of learnedNegTerms) {
+          lChips.push(
+            `<span class="rd-audit-chip is-neg" title="${T("Aus ausgeblendeten Karten gelernt — Klick auf × löscht dieses Signal", "Learned from dismissed cards — click × to clear")}">−${esc(term)} (${Number(val).toFixed(2)})<button type="button" class="rd-audit-chip-x" data-audit-del-negterm="${esc(term)}" aria-label="${esc(term)} entfernen">×</button></span>`
+          );
+        }
+        if (paceDir) {
+          lChips.push(
+            `<span class="rd-audit-chip" title="${T("Aus deiner Verweildauer gelernt — Klick auf × setzt auf neutral zurück", "Learned from reading pace — click × to reset")}">${T("Tempo", "Pace")}: ${esc(paceDir)}<button type="button" class="rd-audit-chip-x" data-audit-reset-pace="1" aria-label="Tempo zurücksetzen">×</button></span>`
+          );
+        }
+        for (const [ck, cv] of curAffEntries) {
+          lChips.push(
+            `<span class="rd-audit-chip is-pos" title="${T("Aus Lesezeit bei diesem Autor gelernt", "Learned from linger time on this author")}">@${esc(shortLabel(ck, 18))} +${Number(cv).toFixed(2)}<button type="button" class="rd-audit-chip-x" data-audit-del-curaff="${esc(ck)}" aria-label="Entfernen">×</button></span>`
+          );
+        }
+        lChips.push(
+          `<button type="button" class="rd-audit-chip is-btn" data-audit-clear-learned="1" title="${T("Alle still gelernten Klick-, Skip- & Tempo-Signale für dieses Fach löschen", "Clear all implicit learned signals in this bay")}">${T("Gelerntes leeren", "Clear learned")}</button>`
+        );
+        rows.push(`
+          <div class="rd-audit-line">
+            <span class="rd-audit-k">${T("Gelernt", "Learned")}</span>
+            <div class="rd-audit-chips">${lChips.join("")}</div>
+          </div>`);
+      } else {
+        rows.push(`
+          <div class="rd-audit-line">
+            <span class="rd-audit-k">${T("Gelernt", "Learned")}</span>
+            <span>${T("Keine stillen Lern-Signale — nur dein sichtbares Rezept wirkt.", "No hidden learned signals — only your visible recipe applies.")}</span>
+          </div>`);
+      }
+
+      auditBody.innerHTML = rows.join("");
+    }
+
+    // 4. Live Context Radar: scan actual tags across THIS Space's visible + suppressed cards!
+    if (radarEl) {
+      const tagMap = new Map();
+      for (const c of audit.visibleSummary || []) {
+        const seen = new Set();
+        for (const rawT of c.tags || []) {
+          const clean = String(rawT || "").trim();
+          const low = clean.toLowerCase();
+          if (!low || seen.has(low)) continue;
+          seen.add(low);
+          const cur = tagMap.get(low) || { tag: clean, count: 0, suppressed: 0 };
+          cur.count += 1;
+          tagMap.set(low, cur);
+        }
+      }
+      // Include hard-excluded recipe tags (with their suppressed hit counts!) so banned tags stay 1-click reversible
+      for (const [low, info] of twLowerMap.entries()) {
+        const supHits = Number((audit.suppressedByTag && (audit.suppressedByTag[info.key] || audit.suppressedByTag[low])) || 0);
+        if (info.w <= -1.2 || supHits > 0) {
+          const cur = tagMap.get(low) || { tag: info.key, count: 0, suppressed: 0 };
+          cur.suppressed = Math.max(cur.suppressed, supHits);
+          tagMap.set(low, cur);
+        }
+      }
+
+      const denom = Math.max(1, totalVis + supCount);
+      const entries = Array.from(tagMap.entries())
+        .map(([low, item]) => {
+          const rec = twLowerMap.get(low);
+          const w = rec ? rec.w : 0;
+          const isBanned = w <= -1.2;
+          const totalHits = item.count + item.suppressed;
+          const pct = Math.min(100, Math.round((totalHits / denom) * 100));
+          return { low, tag: rec ? rec.key : item.tag, count: item.count, suppressed: item.suppressed, totalHits, pct, w, isBanned };
+        })
+        .sort((a, b) => {
+          if (b.totalHits !== a.totalHits) return b.totalHits - a.totalHits;
+          if (a.isBanned !== b.isBanned) return a.isBanned ? -1 : 1;
+          return a.tag.localeCompare(b.tag);
+        })
+        .slice(0, 14);
+
+      if (entries.length) {
+        if (radarWrap) radarWrap.classList.remove("hidden");
+        if (quickEl) quickEl.classList.add("hidden");
+        radarEl.innerHTML = entries
+          .map((e) => {
+            const labelTxt = /^["']/.test(e.tag) ? e.tag : `#${e.tag}`;
+            const rowCls = e.isBanned ? "is-banned" : e.w >= 0.15 ? "is-pos" : "";
+            const metaCls = e.isBanned || e.w <= -0.15 ? "is-neg" : e.w >= 0.15 ? "is-pos" : "";
+            const metaTxt = e.isBanned
+              ? `${fmtW(e.w)}${e.suppressed > 0 ? ` · ${e.suppressed} ${T("raus", "out")}` : ` · ${T("raus", "out")}`}`
+              : e.w !== 0
+              ? `${e.count} (${e.pct}%) · ${fmtW(e.w)}`
+              : `${e.count} (${e.pct}%)`;
+            return `
+              <div class="rd-radar-row ${rowCls}" style="--radar-pct:${e.pct}%">
+                <span class="rd-radar-info">
+                  <span class="rd-radar-tag" title="${esc(labelTxt)}">${esc(labelTxt)}</span>
+                  <span class="rd-radar-meta ${metaCls}">${esc(metaTxt)}</span>
+                </span>
+                <button type="button" class="rd-radar-btn is-pos${e.w >= 0.15 ? " is-on" : ""}" data-radar-boost="${esc(e.tag)}" title="${T("Mehr davon (+0.85 ins Rezept)", "Boost in recipe (+0.85)")}" aria-label="${esc(labelTxt)} verstärken">+</button>
+                <button type="button" class="rd-radar-btn is-neg${e.isBanned ? " is-on" : ""}" data-radar-ban="${esc(e.tag)}" title="${e.isBanned ? T("Ausschluss aufheben", "Remove exclude") : T("Aus diesem Fach ausblenden (−1.35)", "Exclude from this bay (−1.35)")}" aria-label="${e.isBanned ? `${esc(labelTxt)} wieder zulassen` : `${esc(labelTxt)} ausblenden`}">${e.isBanned ? "×" : "−"}</button>
+              </div>`;
+          })
+          .join("");
+
+        // Enrich shared autocomplete datalist with real live tags from this Space too
+        const dl = $("#known-tags-list");
+        if (dl) {
+          const mergedTags = Array.from(new Set([...entries.map((e) => e.tag.replace(/^#/, "")), ...allKnownTags])).slice(0, 120);
+          dl.innerHTML = mergedTags.map((t) => `<option value="${/^["']/.test(t) ? esc(t) : `#${esc(t)}`}"></option>`).join("");
+        }
+      } else {
+        if (radarWrap) radarWrap.classList.add("hidden");
+        if (quickEl) quickEl.classList.remove("hidden");
+      }
+    }
+  }
+
   // ==================== FEED TUNER, PRESETS & DELTA COMPARATOR DRAWER ====================
   function renderRecipeDrawer() {
     const sp = activeSpace();
@@ -15354,6 +15773,7 @@
       .slice(0, 8)
       .map((t) => `<button type="button" class="qtag-btn" data-quick-tag="${esc(t)}">+ #${esc(t)}</button>`)
       .join("");
+    renderRecipeAuditAndRadar(sp);
 
     // Followed people & profiles in this Space
     const curEntries = Object.entries(sp.curators || {});
@@ -16866,8 +17286,117 @@
     const gi = Number($("#rd-new-tag-group").value || 0);
     if (!sp.tagGroups[gi]) sp.tagGroups.push({ name: "Fokus", tags: {} });
     sp.tagGroups[gi].tags[tg] = /drama|gerüchte|hype|hot-take/i.test(tg) ? -1.3 : 0.85;
+    persistSpacesLocal();
     renderRecipeDrawer();
+    renderSourcesDrawer();
     renderGrid();
+  });
+  $("#rd-context-radar")?.addEventListener("click", (e) => {
+    const boostBtn = e.target.closest("[data-radar-boost]");
+    const banBtn = e.target.closest("[data-radar-ban]");
+    const sp = activeSpace();
+    if (!sp) return;
+    if (boostBtn) {
+      const tg = boostBtn.dataset.radarBoost;
+      const curW = Number(flattenedTags(sp)[tg] || 0);
+      const nextW = curW >= 0.2 ? Math.min(1.5, round2(curW + 0.3)) : 0.85;
+      setRecipeTagWeight(sp, tg, nextW);
+      persistSpacesLocal();
+      renderRecipeDrawer();
+      renderSourcesDrawer();
+      renderGrid(null, { animateLabyrinth: true });
+      toast(`${/^["']/.test(tg) ? tg : `#${tg}`} ${T("verstärkt", "boosted")} (${fmtW(nextW)})`);
+      return;
+    }
+    if (banBtn) {
+      const tg = banBtn.dataset.radarBan;
+      const twNow = flattenedTags(sp);
+      const curEntry = Object.entries(twNow).find(([k]) => k.toLowerCase() === String(tg).toLowerCase());
+      const curW = curEntry ? Number(curEntry[1] || 0) : 0;
+      if (curW <= -1.2) {
+        removeRecipeTagEverywhere(sp, tg);
+        persistSpacesLocal();
+        renderRecipeDrawer();
+        renderSourcesDrawer();
+        renderGrid(null, { animateLabyrinth: true });
+        toast(`${/^["']/.test(tg) ? tg : `#${tg}`} ${T("wieder zugelassen", "restored")}`);
+      } else {
+        setRecipeTagWeight(sp, tg, -1.35);
+        persistSpacesLocal();
+        renderRecipeDrawer();
+        renderSourcesDrawer();
+        renderGrid(null, { animateLabyrinth: true });
+        toast(`${/^["']/.test(tg) ? tg : `#${tg}`} ${T("ausgeblendet (−1.35) — im Radar jederzeit rückgängig", "excluded (−1.35) — reversible anytime in Radar")}`);
+      }
+    }
+  });
+  $("#rd-audit-body")?.addEventListener("click", (e) => {
+    const sp = activeSpace();
+    if (!sp) return;
+    if (e.target.closest("[data-audit-clear-excludes]")) {
+      let cleared = 0;
+      for (const g of sp.tagGroups || []) {
+        if (!g || !g.tags) continue;
+        for (const [k, v] of Object.entries(g.tags)) {
+          if (Number(v || 0) <= -1.2) {
+            delete g.tags[k];
+            cleared += 1;
+          }
+        }
+      }
+      if (cleared > 0) {
+        persistSpacesLocal();
+        renderRecipeDrawer();
+        renderSourcesDrawer();
+        renderGrid(null, { animateLabyrinth: true });
+        toast(T("Alle harten Negativ-Filter in diesem Fach entfernt", "Cleared all hard exclude filters in this bay"));
+      }
+      return;
+    }
+    const delNeg = e.target.closest("[data-audit-del-negterm]");
+    if (delNeg) {
+      const term = delNeg.dataset.auditDelNegterm;
+      if (state.coreLoop?.negSignalsBySpace?.[sp.id]?.terms) {
+        delete state.coreLoop.negSignalsBySpace[sp.id].terms[term];
+        persistCoreLoopState();
+        renderGrid();
+        renderRecipeAuditAndRadar(sp);
+        toast(T(`Gelerntes Signal „−${term}“ gelöscht`, `Cleared learned signal "−${term}"`));
+      }
+      return;
+    }
+    if (e.target.closest("[data-audit-reset-pace]")) {
+      if (sp.paceState) {
+        sp.paceState.samples = 0;
+        sp.paceState.targetFormat = 0;
+        persistSpacesLocal();
+        renderGrid();
+        renderRecipeAuditAndRadar(sp);
+        toast(T("Lese-Tempo-Signal auf neutral zurückgesetzt", "Reading pace signal reset to neutral"));
+      }
+      return;
+    }
+    const delCurAff = e.target.closest("[data-audit-del-curaff]");
+    if (delCurAff) {
+      const ck = delCurAff.dataset.auditDelCuraff;
+      if (sp.paceState && sp.paceState.curatorAffinity) {
+        delete sp.paceState.curatorAffinity[ck];
+        persistSpacesLocal();
+        renderGrid();
+        renderRecipeAuditAndRadar(sp);
+        toast(T(`Gelernte Quellen-Affinität „@${ck}“ gelöscht`, `Cleared learned affinity "@${ck}"`));
+      }
+      return;
+    }
+    if (e.target.closest("[data-audit-clear-learned]")) {
+      if (state.coreLoop?.negSignalsBySpace) delete state.coreLoop.negSignalsBySpace[sp.id];
+      if (sp.paceState) sp.paceState = { samples: 0, targetFormat: 0, curatorAffinity: {} };
+      persistCoreLoopState();
+      persistSpacesLocal();
+      renderGrid();
+      renderRecipeAuditAndRadar(sp);
+      toast(T("Alle still gelernten Signale in diesem Fach geleert", "Cleared all implicit learned signals in this bay"));
+    }
   });
   $("#btn-fork-space").addEventListener("click", () => {
     const copy = cloneSpace(activeSpace());

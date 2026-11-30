@@ -537,6 +537,14 @@
 
     <!-- TAB 1: TUNING (v79 entmistet: Formate leben zentral in Format ▾ oben; alte Demo-Pools entfernt!) -->
     <div id="rd-pane-tuning">
+      <div class="rd-section rd-audit-sec" id="rd-audit-sec">
+        <div class="rd-row-between" style="margin-bottom:5px;">
+          <span class="rd-lbl">360° Algo-Bilanz</span>
+          <span class="mono sm muted" id="rd-audit-summary"></span>
+        </div>
+        <div id="rd-audit-body" class="rd-audit-body"></div>
+      </div>
+
       <div class="rd-section" id="rd-pin-steer-sec">
         <div class="rd-row-between" style="margin-bottom:5px;">
           <span class="rd-lbl">Pins beeinflussen Feed</span>
@@ -559,12 +567,20 @@
         </div>
         <div id="rd-tag-groups" class="tag-groups"></div>
         <form id="rd-add-tag-form" class="add-tag-form">
-          <input type="text" id="rd-new-tag" placeholder="#thema (z. B. #dub-techno, #bauhaus)…" list="known-tags-list" />
+          <input type="text" id="rd-new-tag" placeholder="#thema oder -#raus (z. B. #dub-techno, -#politik)…" list="known-tags-list" />
           <datalist id="known-tags-list"></datalist>
           <select id="rd-new-tag-group"></select>
           <button type="submit" class="btn sm">+</button>
         </form>
+        <div class="rd-radar-wrap" id="rd-radar-wrap">
+          <div class="rd-row-between" style="margin-bottom:4px;gap:6px;">
+            <span class="mono sm muted" id="rd-radar-lbl" style="white-space:nowrap;">Kontext-Radar · dieser Tisch</span>
+            <span class="mono sm muted" id="rd-radar-hint" style="white-space:nowrap;">+ mehr · − raus</span>
+          </div>
+          <div id="rd-context-radar" class="rd-context-radar"></div>
+        </div>
         <div id="rd-quick-tags" class="quick-tags"></div>
+        <div class="muted sm" style="font-size:10.5px;margin-top:4px;">Unter −1.20 werden ungepinnte Karten sauber ausgeblendet (im Radar jederzeit rückgängig).</div>
       </div>
 
       <div class="rd-section">
