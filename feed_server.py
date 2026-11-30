@@ -58,6 +58,10 @@ ALLOWED_STATIC_FILES = {
     "/social.js": "social.js",
     "/sw.js": "sw.js",
     "/icon.svg": "icon.svg",
+    "/icon-180.png": "icon-180.png",
+    "/icon-192.png": "icon-192.png",
+    "/icon-512.png": "icon-512.png",
+    "/icon-maskable-512.png": "icon-maskable-512.png",
     "/manifest.webmanifest": "manifest.webmanifest",
 }
 
