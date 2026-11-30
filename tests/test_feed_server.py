@@ -1415,5 +1415,151 @@ class TestFeedServer(unittest.TestCase):
             self.assertTrue(m_yt.called)
 
 
+class ContextPortalAndGraphDiveTests(unittest.TestCase):
+    def setUp(self):
+        import feed_server as _fs
+        from unittest import mock as _mock
+        self.fs = _fs
+        self.mock = _mock
+
+    def test_parse_context_spec_deterministic_negations_and_short_portal(self):
+        fs = self.fs
+        spec = fs.parse_context_spec(
+            "Pink Siifu, Billy Woods, poetry — kein trap, ohne autotune",
+        )
+        self.assertFalse(spec["isLongForm"])
+        self.assertIn("Pink Siifu", spec["anchors"])
+        self.assertIn("Billy Woods", spec["anchors"])
+        self.assertIn("poetry", spec["includeTags"])
+        self.assertIn("trap", spec["excludeTags"])
+        self.assertIn("autotune", spec["excludeTags"])
+        # Negated tokens must NEVER leak back into anchors or includeTags
+        self.assertNotIn("trap", [a.lower() for a in spec["anchors"]])
+        self.assertNotIn("autotune", [a.lower() for a in spec["anchors"]])
+        self.assertNotIn("trap", spec["includeTags"])
+        self.assertNotIn("autotune", spec["includeTags"])
+
+        # Shorthand -# / ! negations must NOT break hyphenated terms like lo-fi / hip-hop
+        spec2 = fs.parse_context_spec(
+            "Pink Siifu + Alva Noto #lo-fi #hip-hop -#trap !auto-tune",
+        )
+        self.assertIn("Pink Siifu", spec2["anchors"])
+        self.assertIn("Alva Noto", spec2["anchors"])
+        self.assertIn("lo-fi", spec2["includeTags"])
+        self.assertIn("hip-hop", spec2["includeTags"])
+        self.assertIn("trap", spec2["excludeTags"])
+        self.assertIn("autotune", spec2["excludeTags"])
+        self.assertNotIn("fi", spec2["excludeTags"])
+        self.assertNotIn("hop", spec2["excludeTags"])
+
+    def test_parse_context_spec_long_form_guardrail_caps_tags(self):
+        fs = self.fs
+        long_essay = (
+            "Gestern Abend lief ein langer französischer Radiomix mit warmem Bandrauschen "
+            "und zwischendurch redeten die Moderatoren ruhig über unabhängige Plattenläden, "
+            "kulturelle Archive, alte Kassetten, Poesieabende in Paris und langsame Hörgewohnheiten. "
+            "Genau dieses Tempo fehlt modernen Feeds völlig, weil alles auf kurze Klicks getrimmt ist. "
+            "Hier geht es um geduldiges Zuhören statt Hektik #poetry -#trap"
+        )
+        spec = fs.parse_context_spec(long_essay, title="Pink Siifu & Radio")
+        self.assertTrue(spec["isLongForm"])
+        self.assertLessEqual(len(spec["anchors"]), fs.CTX_MAX_ANCHORS)
+        self.assertLessEqual(len(spec["includeTags"]), fs.CTX_MAX_INCLUDE)
+        self.assertEqual(spec["includeTags"], ["poetry"])
+        self.assertEqual(spec["excludeTags"], ["trap"])
+
+    def test_exclude_tag_word_boundary_precision(self):
+        fs = self.fs
+        self.assertTrue(fs._card_hits_exclude_tags({"title": "Hard Trap Beat 2026", "tags": []}, ["trap"]))
+        self.assertTrue(fs._card_hits_exclude_tags({"title": "Vocal Auto-Tune Session", "tags": []}, ["autotune"]))
+        self.assertFalse(fs._card_hits_exclude_tags({"title": "Bootstrap CSS & Leather Strap", "tags": ["design"]}, ["trap"]))
+
+    def test_context_dive_silent_graph_bridges_and_hard_exclusion(self):
+        fs = self.fs
+        mock = self.mock
+        def fake_mb(anchor, allow_local_test=False):
+            al = anchor.lower()
+            if "pink siifu" in al:
+                return {
+                    "artist": "Pink Siifu",
+                    "tags": ["experimental", "abstract-hip-hop", "spoken-word", "jazz-rap", "noise"],
+                    "collaborators": ["Turich Benjy", "Ahwlee"],
+                    "labels": ["Dynamite Hill"],
+                }
+            if "billy woods" in al:
+                return {
+                    "artist": "Billy Woods",
+                    "tags": ["abstract-hip-hop", "experimental", "underground-hip-hop", "poetry"],
+                    "collaborators": ["ELUCID"],
+                    "labels": ["Backwoodz Studioz"],
+                }
+            return {"artist": anchor, "tags": [], "collaborators": [], "labels": []}
+
+        def mk(cid, aid, title, author, body, tags, playable=True):
+            blocks = [{"type": "audio", "audioUrl": f"https://example.com/{cid}.mp3", "label": title}] if playable else [{"type": "text", "text": body}]
+            return {
+                "id": cid,
+                "adapterId": aid,
+                "cluster": aid,
+                "title": title,
+                "author": author,
+                "body": body,
+                "tags": tags,
+                "blocks": blocks,
+            }
+
+        fake_handlers = {
+            "bandcamp": lambda q, lim, keys, allow_local_test=False: (
+                [mk("bc-collab", "bandcamp", "Turich Benjy - Black Sand", "Turich Benjy", "Spoken word & jazz tape", ["spoken-word", "jazz"])]
+                if "turich" in q.lower()
+                else [
+                    mk("bc-trap", "bandcamp", "Pink Siifu Type Trap Beat", "BeatMaker", "Hard trap autotune", ["trap", "autotune"]),
+                    mk("bc-bigrube", "bandcamp", "Pink Siifu ft. Big Rube - Poetry Tape", "Pink Siifu", "Spoken poetry interlude", ["poetry", "hip-hop"]),
+                ]
+            ),
+            "audius": lambda q, lim, keys, allow_local_test=False: [
+                mk("au-woods", "audius", "Billy Woods - Spoken Shadows", "Billy Woods", "Abstract poetry bars", ["poetry", "abstract-hip-hop"]),
+            ],
+            "mixcloud": lambda q, lim, keys, allow_local_test=False: [
+                mk("mx-both", "mixcloud", "Paris Late Radio: Pink Siifu & Billy Woods Special", "Radio Nova", "60 min French radio mix with poetry", ["radio-mix", "poetry"]),
+            ],
+            "arena": lambda q, lim, keys, allow_local_test=False: [
+                mk("ar-board", "arena", "Spoken Word & Experimental Hip-Hop", "Curator", "Pink Siifu & Billy Woods references", ["poetry", "experimental"], playable=False),
+            ],
+            "openlibrary": lambda q, lim, keys, allow_local_test=False: [
+                mk("ol-poem", "openlibrary", "Black Poetry & Jazz Rhythms", "Amiri Baraka", "Selected poetry & spoken essays", ["poetry", "books"], playable=False),
+            ],
+            "archive_audio": lambda q, lim, keys, allow_local_test=False: [
+                mk("ia-rec", "archive_audio", "Spoken Poetry Reading 1974", "Archive", "Live poetry tape", ["poetry", "spoken-word"]),
+            ],
+        }
+
+        with mock.patch.object(fs, "_fetch_musicbrainz_graph_neighbors", side_effect=fake_mb), \
+             mock.patch.dict(fs.ADAPTER_HANDLERS, fake_handlers, clear=False):
+            res = fs.context_dive_for_card(
+                body="Pink Siifu, Billy Woods, #poetry -#trap -#autotune",
+                depth=1,
+                limit=10,
+            )
+
+        self.assertTrue(res["ok"])
+        # Hard exclusion: bc-trap MUST be deterministically dropped!
+        ids = [c["id"] for c in res["cards"]]
+        self.assertNotIn("bc-trap", ids)
+        self.assertGreaterEqual(res["filteredOutCount"], 1)
+        # Inferred ghost tags must be <= 3 and prefer intersection tags!
+        inf = res["spec"]["inferredTags"]
+        self.assertLessEqual(len(inf), fs.CTX_MAX_INFERRED)
+        self.assertIn("abstract-hip-hop", inf)
+        self.assertNotIn("trap", inf)
+        # Dual-anchor intersection (mx-both), 1-hop collab (bc-collab), and cross-medium poetry leap (ol-poem) present!
+        self.assertIn("mx-both", ids)
+        self.assertIn("bc-collab", ids)
+        self.assertIn("ol-poem", ids)
+        # Every card carries an honest bridgeReason!
+        for c in res["cards"]:
+            self.assertTrue(bool(c.get("bridgeReason")))
+
+
 if __name__ == "__main__":
     unittest.main()

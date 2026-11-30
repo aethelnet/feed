@@ -15282,3 +15282,160 @@ body.dark .audio-now-bar {
 .social-radius-bar {
   background: color-mix(in srgb, var(--surface) 97%, transparent) !important;
 }
+
+/* ==================== V81B: SLIM SINGLE-LINE CONTEXT-LENS STRIP & INLINE AUTOCOMPLETE ==================== */
+.tile.is-bsp-tile:has(.ip-ctx-strip:not(.hidden)) .ip-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+.ip-ctx-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  background: color-mix(in srgb, var(--surface) 92%, var(--bg) 8%);
+  min-height: 24px;
+  max-height: 28px;
+  overflow: hidden;
+  flex-shrink: 0;
+  z-index: 6;
+}
+.ip-ctx-strip.hidden {
+  display: none !important;
+}
+.ip-ctx-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ip-ctx-hint {
+  font-size: 9.5px;
+  color: var(--muted);
+  opacity: 0.78;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ip-ctx-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  line-height: 1.35;
+  border-radius: 0;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.ip-ctx-chip.is-anchor {
+  cursor: default;
+  border-color: color-mix(in srgb, var(--text) 35%, transparent);
+  font-weight: 550;
+}
+.ip-ctx-chip.is-inc {
+  border-color: var(--fe-accent, #368470);
+  color: var(--fe-accent, #368470);
+  font-weight: 600;
+}
+.ip-ctx-chip.is-ghost {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--muted) 55%, transparent);
+  color: var(--muted);
+  opacity: 0.82;
+}
+.ip-ctx-chip.is-ghost:hover {
+  opacity: 1;
+  color: var(--text);
+  border-color: var(--text);
+}
+.ip-ctx-chip.is-exc {
+  border-color: color-mix(in srgb, #c24141 65%, transparent);
+  color: #c24141;
+  text-decoration: line-through;
+}
+.ip-ctx-dive-btn {
+  appearance: none;
+  border: 1px solid var(--text);
+  background: var(--text);
+  color: var(--surface);
+  border-radius: 0;
+  padding: 1px 7px;
+  font-size: 9.5px;
+  line-height: 1.35;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ip-ctx-dive-btn:hover {
+  opacity: 0.86;
+}
+.ctx-ac-pop {
+  position: fixed;
+  z-index: 950;
+  min-width: 190px;
+  max-width: 260px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 26px rgba(17, 17, 20, 0.14);
+  display: flex;
+  flex-direction: column;
+}
+.ctx-ac-pop.hidden {
+  display: none !important;
+}
+.ctx-ac-row {
+  appearance: none;
+  border: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  background: transparent;
+  color: var(--text);
+  padding: 6px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  font-family: var(--grotesk);
+  font-size: 12px;
+  text-align: left;
+}
+.ctx-ac-row:last-child {
+  border-bottom: none;
+}
+.ctx-ac-row:hover,
+.ctx-ac-row.is-active {
+  background: var(--surface-2);
+}
+.ctx-ac-row.is-neg .ctx-ac-val {
+  color: #c24141;
+}
+.ctx-ac-meta {
+  font-size: 9.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 96px;
+}
+.t-bridge-reason {
+  font-size: 9.5px;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+  margin: -2px 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.88;
+}

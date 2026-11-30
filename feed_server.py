@@ -32,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -4215,6 +4216,793 @@ def query_source_adapters(
     return {"query": clean_q, "cards": all_cards, "reports": reports, "deduped": deduped_count}
 
 
+# ==================== CONTEXT-PORTAL & SILENT GRAPH-BRIDGE ENGINE (v81b) ====================
+# Deterministic negation-first context parsing, cached 1-hop MusicBrainz graph traversal,
+# and cross-context (not siloed by medium) intersection diving with strict long-form caps.
+
+CTX_MAX_ANCHORS = 4
+CTX_MAX_INCLUDE = 4
+CTX_MAX_INFERRED = 3
+CTX_MAX_EXCLUDE = 6
+CTX_LONG_FORM_CHARS = 180
+
+_CTX_KNOWN_CONCEPT_TAGS = {
+    "poetry", "lyrik", "gedichte", "spoken-word", "spoken", "dub", "ambient", "jazz",
+    "jazz-rap", "hip-hop", "hiphop", "rap", "soul", "funk", "glitch", "microsound",
+    "noise", "experimental", "abstract", "sound-art", "drone", "techno", "house",
+    "radio", "radio-mix", "mix", "tape", "vinyl", "live", "interview", "essay",
+    "buch", "books", "book", "literatur", "literature", "film", "cinema", "art",
+    "kunst", "architektur", "architecture", "afrofuturism", "lo-fi", "lofi",
+    "trap", "autotune", "drill", "pop", "edm", "mainstream", "reaction", "type-beat",
+    "instrumental", "beats", "beat", "sampling", "samples", "acoustic", "folk",
+    "punk", "post-punk", "krautrock", "electronic", "minimal", "psychedelic", "blues",
+    "reggae", "philosophy", "philosophie", "history", "geschichte", "archive", "archiv",
+}
+
+_CTX_TAG_SYNONYMS = {
+    "auto-tune": "autotune",
+    "autotuned": "autotune",
+    "hiphop": "hip-hop",
+    "lofi": "lo-fi",
+    "spokenword": "spoken-word",
+    "spoken": "spoken-word",
+    "soundart": "sound-art",
+    "typebeat": "type-beat",
+    "radiomix": "radio-mix",
+    "gedicht": "poetry",
+    "gedichte": "poetry",
+    "lyrik": "poetry",
+    "buch": "books",
+    "bücher": "books",
+    "buecher": "books",
+    "book": "books",
+    "kunst": "art",
+    "architektur": "architecture",
+    "geschichte": "history",
+    "philosophie": "philosophy",
+    "postpunk": "post-punk",
+    "jazzrap": "jazz-rap",
+}
+
+_CTX_STOPWORDS = {
+    "der", "die", "das", "ein", "eine", "einen", "einem", "einer", "und", "oder", "aber",
+    "mit", "von", "für", "fuer", "auf", "aus", "bei", "nach", "über", "ueber", "unter",
+    "wie", "was", "wer", "wo", "wann", "warum", "ich", "du", "er", "sie", "es", "wir",
+    "ihr", "hier", "dort", "dann", "auch", "noch", "nur", "schon", "mal", "halt", "eben",
+    "sehr", "mehr", "weniger", "gerade", "einfach", "vielleicht", "etwas", "dinge", "sachen",
+    "karte", "kachel", "notiz", "feed", "space", "titel", "text", "remix", "the", "and",
+    "for", "with", "from", "that", "this", "into", "about", "some", "more", "less", "just",
+    "like", "very", "here", "there", "when", "what", "where", "which", "have", "been",
+    "tracks", "track", "song", "songs", "musik", "music",
+}
+
+_CTX_BOOK_LEAP_TERMS = {
+    "poetry", "spoken-word", "books", "literature", "literatur", "essay", "history",
+    "philosophy", "afrofuturism", "archive", "archiv", "interview",
+}
+
+_CTX_ART_LEAP_TERMS = {
+    "art", "architecture", "minimal", "glitch", "abstract", "sound-art", "experimental",
+    "psychedelic", "film", "cinema", "afrofuturism",
+}
+
+_GRAPH_NEIGHBOR_CACHE: dict[str, tuple[float, dict]] = {}
+_GRAPH_NEIGHBOR_LOCK = threading.Lock()
+_GRAPH_NEIGHBOR_TTL_SEC = 1800.0
+
+
+def _ctx_norm_tag(raw: str) -> str:
+    s = clean_ws(str(raw or "")).lower().lstrip("#!@-")
+    s = re.sub(r"[^a-z0-9äöüß_ -]+", "", s).strip()
+    s = re.sub(r"[\s_]+", "-", s)
+    s = re.sub(r"-{2,}", "-", s).strip("-")
+    if not s:
+        return ""
+    compact = s.replace("-", "")
+    if s in _CTX_TAG_SYNONYMS:
+        return _CTX_TAG_SYNONYMS[s]
+    if compact in _CTX_TAG_SYNONYMS:
+        return _CTX_TAG_SYNONYMS[compact]
+    return s[:32]
+
+
+def _ctx_dedupe_ci(items: list[str], limit: int) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for it in items:
+        v = clean_ws(str(it or ""))
+        if not v:
+            continue
+        k = v.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(v)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def parse_context_spec(
+    text: str,
+    *,
+    title: str = "",
+    author: str = "",
+    tags: list[str] | None = None,
+    explicit_anchors: list[str] | None = None,
+    explicit_include: list[str] | None = None,
+    explicit_exclude: list[str] | None = None,
+    known_entities: list[str] | None = None,
+) -> dict:
+    """Deterministic negation-first context parser with strict caps for long-form safety."""
+    raw_title = clean_ws(str(title or ""))
+    raw_body = str(text or "").strip()
+    combined_raw = "\n".join(p for p in [raw_title, raw_body] if p and p != "Kachel")
+    is_long_form = len(combined_raw) > CTX_LONG_FORM_CHARS
+
+    exclude_tags: list[str] = []
+    include_tags: list[str] = []
+    anchors: list[str] = []
+
+    for ex in (explicit_exclude or []):
+        nt = _ctx_norm_tag(ex)
+        if nt:
+            exclude_tags.append(nt)
+    for inc in (explicit_include or []):
+        nt = _ctx_norm_tag(inc)
+        if nt:
+            include_tags.append(nt)
+    for anc in (explicit_anchors or []):
+        ca = clean_ws(str(anc or "")).lstrip("@").strip()
+        if len(ca) >= 2:
+            anchors.append(ca)
+
+    work = combined_raw
+
+    # 1. Deterministic NEGATION extraction FIRST (removed from positive text so "ohne trap" never indexes "trap"!)
+    # 1a) Shorthand: -#tag, !tag, or whitespace-preceded -word (never breaks hyphenated lo-fi / hip-hop!)
+    def _grab_short_neg(m: re.Match) -> str:
+        tok = _ctx_norm_tag(m.group(2))
+        if tok and tok not in _CTX_STOPWORDS:
+            exclude_tags.append(tok)
+        return m.group(1)
+
+    work = re.sub(
+        r"(^|[\s,(;/])(?:-#|!|-)(?=[A-Za-zÄÖÜäöüß])([A-Za-zÄÖÜäöüß0-9_-]{2,32})",
+        _grab_short_neg,
+        work,
+    )
+
+    # 1b) Natural language DE/EN negation clauses: "ohne trap, autotune", "kein trap, ohne autotune", "without autotune"
+    neg_kw_pat = r"(?:kein(?:e|en|em|er)?|ohne|nicht|außer|ausser|no|not|without|minus|exclude)"
+    neg_clause_re = re.compile(
+        rf"\b{neg_kw_pat}\s+"
+        rf"((?!{neg_kw_pat}\b)[#A-Za-zÄÖÜäöüß0-9_-]{{2,30}}"
+        rf"(?:\s*(?:,|/|oder|und|or|and)\s*(?!{neg_kw_pat}\b)[#A-Za-zÄÖÜäöüß0-9_-]{{2,30}}){{0,3}})",
+        re.IGNORECASE,
+    )
+
+    def _grab_nl_neg(m: re.Match) -> str:
+        tail = m.group(1) or ""
+        parts = re.split(r"\s*(?:,|/|\boder\b|\bund\b|\bor\b|\band\b)\s*", tail, flags=re.IGNORECASE)
+        for p in parts:
+            nt = _ctx_norm_tag(p)
+            if nt and len(nt) >= 2 and nt not in _CTX_STOPWORDS and not re.fullmatch(neg_kw_pat, nt, re.IGNORECASE):
+                exclude_tags.append(nt)
+        return " "
+
+    work = neg_clause_re.sub(_grab_nl_neg, work)
+
+    exclude_set = set(_ctx_dedupe_ci(exclude_tags, CTX_MAX_EXCLUDE))
+
+    # 2. Explicit #tags and @entities
+    def _grab_hash(m: re.Match) -> str:
+        nt = _ctx_norm_tag(m.group(2))
+        if nt and nt not in exclude_set and nt not in _CTX_STOPWORDS:
+            include_tags.append(nt)
+        return m.group(1)
+
+    work = re.sub(r"(^|[\s,(;/])#([A-Za-zÄÖÜäöüß0-9_-]{2,32})", _grab_hash, work)
+
+    def _grab_at(m: re.Match) -> str:
+        ent = clean_ws(m.group(2)).strip(".,;:!?()[]")
+        if len(ent) >= 2:
+            anchors.append(ent)
+        return m.group(1)
+
+    work = re.sub(
+        r"(^|[\s,(;/])@([A-Za-zÄÖÜäöüß0-9][A-Za-zÄÖÜäöüß0-9._-]*(?:\s+[A-Za-zÄÖÜäöüß0-9][A-Za-zÄÖÜäöüß0-9._-]*){0,2})",
+        _grab_at,
+        work,
+    )
+
+    # Known local entities matched verbatim (safe on both short & long form)
+    if known_entities:
+        wl = work.lower()
+        for ke in known_entities:
+            ck = clean_ws(str(ke or ""))
+            if len(ck) < 3 or ck.lower() in _CTX_STOPWORDS:
+                continue
+            if re.search(rf"(?<!\w){re.escape(ck.lower())}(?!\w)", wl):
+                anchors.append(ck)
+
+    # 3. Anchor & concept extraction — strictly restrained on long-form cards!
+    if not is_long_form:
+        # Short / portal-card mode: split on natural separators (",", "+", "×", "·", "|", newlines, "und", "and", "vs", "&", "—")
+        raw_segs = re.split(r"[\n,+×·|&/—–]+|\s+(?:und|and|vs\.?|meets|trifft)\s+", work, flags=re.IGNORECASE)
+        for seg in raw_segs:
+            s = clean_ws(seg).strip(".,;:!?\"'()[]- ")
+            if len(s) < 2:
+                continue
+            words = s.split()
+            nt_whole = _ctx_norm_tag(s)
+            if nt_whole in exclude_set:
+                continue
+            if nt_whole in _CTX_KNOWN_CONCEPT_TAGS:
+                include_tags.append(nt_whole)
+                continue
+            # Segment like "Pink Siifu" or "Billy Woods" (1..4 words, not generic stopword prose)
+            if 1 <= len(words) <= 4:
+                meaningful = [w for w in words if w.lower() not in _CTX_STOPWORDS]
+                if not meaningful:
+                    continue
+                if len(words) == 1 and words[0].lower() in _CTX_STOPWORDS:
+                    continue
+                anchors.append(s[:48])
+            else:
+                # Sentence fragment: pull out capitalized multi-word names and known concept keywords only
+                for nm in re.findall(r"\b([A-ZÄÖÜ][a-zäöüß0-9.'-]+(?:\s+[A-ZÄÖÜ][a-zäöüß0-9.'-]+){1,2})\b", s):
+                    if nm.lower() not in _CTX_STOPWORDS:
+                        anchors.append(nm)
+                for w in words:
+                    nw = _ctx_norm_tag(w)
+                    if nw in _CTX_KNOWN_CONCEPT_TAGS and nw not in exclude_set:
+                        include_tags.append(nw)
+    else:
+        # Long-form safety: NEVER dump prose words as tags! Only title anchor + up to 2 Proper Noun pairs.
+        if raw_title and raw_title.lower() not in {"kachel", "neue notiz", "notiz", "entwurf"}:
+            t_clean = re.sub(r"[#!@][A-Za-zÄÖÜäöüß0-9_-]+", "", raw_title).strip(" ·—–-:")
+            for part in re.split(r"[,+×·|&—–]+|\s+(?:und|and|vs\.?)\s+", t_clean, flags=re.IGNORECASE):
+                ps = clean_ws(part)
+                if 2 <= len(ps) <= 44 and len(ps.split()) <= 4 and ps.lower() not in _CTX_STOPWORDS:
+                    anchors.append(ps)
+        if len(anchors) < 2:
+            for nm in re.findall(r"\b([A-ZÄÖÜ][a-zäöüß0-9.'-]+(?:\s+[A-ZÄÖÜ][a-zäöüß0-9.'-]+){1,2})\b", work[:500]):
+                if nm.lower() not in _CTX_STOPWORDS:
+                    anchors.append(nm)
+                if len(anchors) >= 3:
+                    break
+
+    # Card author (for existing music/book cards) as fallback anchor when none extracted
+    clean_author = clean_ws(str(author or ""))
+    generic_authors = {"du", "you", "ich", "me", "unbekannt", "unknown", "discogs", "musicbrainz", "archive", "internet archive", "open library"}
+    if clean_author and clean_author.lower() not in generic_authors and len(anchors) < 2:
+        if clean_author.lower() not in {a.lower() for a in anchors}:
+            anchors.insert(0, clean_author[:48])
+
+    # Pre-existing card tags (gentle fallback, excluding generic pool tags and excluded terms)
+    generic_tags = {"music", "vinyl", "audio", "video", "local", "web", "rss", "demo", "kachel", "notiz"}
+    for tg in (tags or []):
+        nt = _ctx_norm_tag(tg)
+        if nt and nt not in exclude_set and nt not in generic_tags and nt not in _CTX_STOPWORDS:
+            include_tags.append(nt)
+
+    final_exclude = _ctx_dedupe_ci(exclude_tags, CTX_MAX_EXCLUDE)
+    final_exclude_set = set(final_exclude)
+    final_include = [t for t in _ctx_dedupe_ci(include_tags, CTX_MAX_INCLUDE) if t not in final_exclude_set]
+    final_anchors = [
+        a for a in _ctx_dedupe_ci(anchors, CTX_MAX_ANCHORS)
+        if _ctx_norm_tag(a) not in final_exclude_set
+    ]
+
+    return {
+        "anchors": final_anchors,
+        "includeTags": final_include,
+        "excludeTags": final_exclude,
+        "isLongForm": is_long_form,
+        "cleanText": clean_ws(work)[:240],
+    }
+
+
+def _card_hits_exclude_tags(card: dict, exclude_tags: list[str]) -> list[str]:
+    """Deterministically test whether a card matches any excluded tag/term (word-boundary safe)."""
+    if not exclude_tags or not isinstance(card, dict):
+        return []
+    parts = [
+        str(card.get("title") or ""),
+        str(card.get("body") or ""),
+        str(card.get("author") or ""),
+        str(card.get("cluster") or ""),
+        str(card.get("meta") or ""),
+        " ".join(str(t) for t in (card.get("tags") or [])),
+    ]
+    sig = card.get("signals")
+    if isinstance(sig, dict):
+        tx = sig.get("text")
+        if isinstance(tx, dict):
+            parts.append(" ".join(str(t) for t in (tx.get("terms") or [])))
+    hay_raw = " ".join(parts).lower()
+    hay_norm = re.sub(r"[^a-z0-9äöüß]+", " ", hay_raw)
+    hay_compact = hay_norm.replace(" ", "")
+    hits: list[str] = []
+    for ex in exclude_tags:
+        nt = _ctx_norm_tag(ex)
+        if not nt:
+            continue
+        variants = {nt, nt.replace("-", " "), nt.replace("-", "")}
+        matched = False
+        for v in variants:
+            if not v:
+                continue
+            if " " in v:
+                if re.search(rf"(?<!\w){re.escape(v)}(?!\w)", hay_norm):
+                    matched = True
+                    break
+            else:
+                if re.search(rf"(?<!\w){re.escape(v)}(?!\w)", hay_norm):
+                    matched = True
+                    break
+                if len(v) >= 6 and v in hay_compact:
+                    matched = True
+                    break
+        if matched:
+            hits.append(nt)
+    return hits
+
+
+def _fetch_musicbrainz_graph_neighbors(anchor: str, *, allow_local_test: bool = False) -> dict:
+    """Silent, cached 1-hop MusicBrainz artist graph lookup (collaborators, labels, genre tags)."""
+    key = clean_ws(anchor).lower()
+    if not key or len(key) < 2:
+        return {"artist": anchor, "tags": [], "collaborators": [], "labels": []}
+    now = time.time()
+    with _GRAPH_NEIGHBOR_LOCK:
+        cached = _GRAPH_NEIGHBOR_CACHE.get(key)
+        if cached and (now - cached[0]) < _GRAPH_NEIGHBOR_TTL_SEC:
+            return cached[1]
+
+    result = {"artist": anchor, "mbid": "", "tags": [], "collaborators": [], "labels": []}
+    try:
+        q = urllib.parse.quote(f'artist:"{anchor}"')
+        raw, ctype, _ = fetch_url_bytes(
+            f"https://musicbrainz.org/ws/2/artist/?query={q}&limit=2&fmt=json",
+            allow_local_test=allow_local_test,
+            extra_headers={"Accept": "application/json"},
+        )
+        payload = json.loads(decode_bytes(raw, ctype))
+        artists = payload.get("artists") or []
+        if not artists:
+            # Relaxed fallback without exact quotes
+            q2 = urllib.parse.quote(anchor)
+            raw, ctype, _ = fetch_url_bytes(
+                f"https://musicbrainz.org/ws/2/artist/?query={q2}&limit=2&fmt=json",
+                allow_local_test=allow_local_test,
+                extra_headers={"Accept": "application/json"},
+            )
+            payload = json.loads(decode_bytes(raw, ctype))
+            artists = payload.get("artists") or []
+        if artists:
+            best = artists[0]
+            mbid = str(best.get("id") or "").strip()
+            result["mbid"] = mbid
+            result["artist"] = clean_ws(str(best.get("name") or anchor))
+            raw_tags = sorted(
+                (best.get("tags") or []),
+                key=lambda t: int(t.get("count") or 0) if isinstance(t, dict) else 0,
+                reverse=True,
+            )
+            result["tags"] = _ctx_dedupe_ci(
+                [_ctx_norm_tag(str(t.get("name") or "")) for t in raw_tags if isinstance(t, dict)],
+                8,
+            )
+            if mbid:
+                try:
+                    r2, ct2, _ = fetch_url_bytes(
+                        f"https://musicbrainz.org/ws/2/artist/{mbid}?inc=artist-rels+label-rels+tags&fmt=json",
+                        allow_local_test=allow_local_test,
+                        extra_headers={"Accept": "application/json"},
+                    )
+                    detail = json.loads(decode_bytes(r2, ct2))
+                    collabs: list[str] = []
+                    labels: list[str] = []
+                    for rel in (detail.get("relations") or []):
+                        if not isinstance(rel, dict):
+                            continue
+                        a_obj = rel.get("artist")
+                        if isinstance(a_obj, dict) and a_obj.get("name"):
+                            cname = clean_ws(str(a_obj.get("name") or ""))
+                            if cname and cname.lower() != result["artist"].lower():
+                                collabs.append(cname)
+                        l_obj = rel.get("label")
+                        if isinstance(l_obj, dict) and l_obj.get("name"):
+                            lname = clean_ws(str(l_obj.get("name") or ""))
+                            if lname and lname.lower() not in {"[no label]", "self-released"}:
+                                labels.append(lname)
+                    d_tags = sorted(
+                        (detail.get("tags") or []),
+                        key=lambda t: int(t.get("count") or 0) if isinstance(t, dict) else 0,
+                        reverse=True,
+                    )
+                    if d_tags:
+                        result["tags"] = _ctx_dedupe_ci(
+                            [_ctx_norm_tag(str(t.get("name") or "")) for t in d_tags if isinstance(t, dict)]
+                            + result["tags"],
+                            8,
+                        )
+                    result["collaborators"] = _ctx_dedupe_ci(collabs, 6)
+                    result["labels"] = _ctx_dedupe_ci(labels, 4)
+                except Exception:
+                    pass
+                # If no label-rels directly on artist, peek 4 recent releases for labels & featuring credits
+                if not result["labels"] or not result["collaborators"]:
+                    try:
+                        r3, ct3, _ = fetch_url_bytes(
+                            f"https://musicbrainz.org/ws/2/release/?artist={mbid}&inc=labels+artist-credits&limit=5&fmt=json",
+                            allow_local_test=allow_local_test,
+                            extra_headers={"Accept": "application/json"},
+                        )
+                        rel_pl = json.loads(decode_bytes(r3, ct3))
+                        extra_labels: list[str] = []
+                        extra_collabs: list[str] = []
+                        for ritem in (rel_pl.get("releases") or []):
+                            if not isinstance(ritem, dict):
+                                continue
+                            for li in (ritem.get("label-info") or []):
+                                lbl = clean_ws(str(((li or {}).get("label") or {}).get("name") or ""))
+                                if lbl and lbl.lower() not in {"[no label]", "self-released"}:
+                                    extra_labels.append(lbl)
+                            for ac in (ritem.get("artist-credit") or []):
+                                aname = clean_ws(str(((ac or {}).get("artist") or {}).get("name") or (ac or {}).get("name") or ""))
+                                if aname and aname.lower() != result["artist"].lower():
+                                    extra_collabs.append(aname)
+                        result["labels"] = _ctx_dedupe_ci(result["labels"] + extra_labels, 4)
+                        result["collaborators"] = _ctx_dedupe_ci(result["collaborators"] + extra_collabs, 6)
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+    with _GRAPH_NEIGHBOR_LOCK:
+        if len(_GRAPH_NEIGHBOR_CACHE) > 200:
+            _GRAPH_NEIGHBOR_CACHE.clear()
+        _GRAPH_NEIGHBOR_CACHE[key] = (now, result)
+    return result
+
+
+def _ctx_infer_ghost_tags(
+    neighbor_infos: list[dict],
+    anchors: list[str],
+    include_tags: list[str],
+    exclude_tags: list[str],
+) -> list[str]:
+    """Derive at most CTX_MAX_INFERRED (3) quiet ghost tags, preferring shared intersections across anchors."""
+    excl = set(exclude_tags)
+    incl = set(include_tags)
+    anchor_slugs = {_ctx_norm_tag(a) for a in anchors}
+    tag_counts: dict[str, int] = {}
+    tag_order: dict[str, int] = {}
+    idx = 0
+    for info in neighbor_infos:
+        seen_in_artist: set[str] = set()
+        for tg in (info.get("tags") or []):
+            nt = _ctx_norm_tag(tg)
+            if not nt or nt in excl or nt in incl or nt in anchor_slugs or nt in _CTX_STOPWORDS:
+                continue
+            if nt in seen_in_artist:
+                continue
+            seen_in_artist.add(nt)
+            tag_counts[nt] = tag_counts.get(nt, 0) + 1
+            tag_order.setdefault(nt, idx)
+            idx += 1
+    ranked = sorted(tag_counts.keys(), key=lambda t: (-tag_counts[t], tag_order[t]))
+    return ranked[:CTX_MAX_INFERRED]
+
+
+def context_dive_for_card(
+    *,
+    title: str = "",
+    body: str = "",
+    author: str = "",
+    tags: list[str] | None = None,
+    anchors: list[str] | None = None,
+    include_tags: list[str] | None = None,
+    exclude_tags: list[str] | None = None,
+    known_entities: list[str] | None = None,
+    depth: int = 1,
+    adapters: list[str] | None = None,
+    keys: dict | None = None,
+    exclude_ids: list[str] | None = None,
+    limit: int = 10,
+    allow_local_test: bool = False,
+) -> dict:
+    """
+    Context-first (cross-medium) silent graph-bridge dive behind ANY card (portal square or media card).
+    Combines: (1) direct multi-anchor intersection, (2) 1-hop MusicBrainz collaborator/label bridges
+    resolved to playable media, and (3) cross-context leaps (Are.na / OpenLibrary / Archive / Art),
+    deterministically stripping any card matching exclude_tags.
+    """
+    spec = parse_context_spec(
+        body,
+        title=title,
+        author=author,
+        tags=tags,
+        explicit_anchors=anchors,
+        explicit_include=include_tags,
+        explicit_exclude=exclude_tags,
+        known_entities=known_entities,
+    )
+    depth_n = max(1, min(4, int(depth or 1)))
+    lim_total = max(4, min(16, int(limit or 10)))
+    keys_dict = keys if isinstance(keys, dict) else {}
+    has_yt = bool(str(keys_dict.get("youtube") or "").strip())
+    has_dg = bool(str(keys_dict.get("discogs") or "").strip())
+
+    cur_anchors = spec["anchors"]
+    cur_include = spec["includeTags"]
+    cur_exclude = spec["excludeTags"]
+
+    if not cur_anchors and not cur_include:
+        return {
+            "ok": True,
+            "spec": {**spec, "inferredTags": []},
+            "cards": [],
+            "filteredOutCount": 0,
+            "reports": [],
+        }
+
+    # Silent 1-hop graph resolution for up to 2 anchors (cached in memory!)
+    neighbor_infos: list[dict] = []
+    for anc in cur_anchors[:2]:
+        neighbor_infos.append(_fetch_musicbrainz_graph_neighbors(anc, allow_local_test=allow_local_test))
+
+    inferred_tags = _ctx_infer_ghost_tags(neighbor_infos, cur_anchors, cur_include, cur_exclude)
+    spec_out = {**spec, "inferredTags": inferred_tags}
+
+    # Build negative query suffix for search engines that support -term (YouTube / Archive)
+    neg_q_suffix = " ".join(f"-{t}" for t in cur_exclude[:3])
+    playable_adapters = (["youtube"] if has_yt else []) + ["bandcamp", "audius", "mixcloud"]
+    if has_dg:
+        playable_adapters.append("discogs")
+
+    # Assemble context-driven query jobs: (adapter_id, query_str, limit, bridge_kind, bridge_reason, boost)
+    jobs: list[tuple[str, str, int, str, str, float]] = []
+    inc_hint = " ".join(cur_include[:2])
+
+    # Ray 1: Direct Multi-Anchor Intersection ("Pink Siifu Alva Noto") — gold if both co-occur!
+    if len(cur_anchors) >= 2:
+        pair_q = f"{cur_anchors[0]} {cur_anchors[1]}" + (f" {cur_include[0]}" if cur_include else "")
+        pair_reason = f"Schnittmenge · {cur_anchors[0]} × {cur_anchors[1]}"
+        if has_yt:
+            jobs.append(("youtube", clean_ws(f"{pair_q} {neg_q_suffix}"), 3, "direct_intersection", pair_reason, 3.0))
+        jobs.append(("arena", pair_q, 3, "direct_intersection", pair_reason, 2.8))
+        jobs.append(("mixcloud", pair_q, 2, "direct_intersection", pair_reason, 2.7))
+
+    # Ray 2: Direct Anchor + Explicit Context (e.g. "Pink Siifu poetry" / "Billy Woods poetry")
+    for idx_a, anc in enumerate(cur_anchors[:2]):
+        q_main = clean_ws(f"{anc} {inc_hint}".strip())
+        reason_main = f"Kontext · {anc}" + (f" + #{cur_include[0]}" if cur_include else "")
+        aid_primary = "youtube" if (has_yt and idx_a == 0) else ("bandcamp" if idx_a == 0 else "audius")
+        q_send = clean_ws(f"{q_main} {neg_q_suffix}") if aid_primary == "youtube" else q_main
+        jobs.append((aid_primary, q_send, 3, "anchor_match", reason_main, 2.1))
+        if idx_a == 0:
+            jobs.append(("mixcloud", q_main, 2, "anchor_match", f"Radio & Mixes · {anc}", 1.9))
+
+    # Ray 3: Silent 1-Hop Collaborators & Labels (e.g. Pink Siifu -> Turich Benjy / Label)
+    seen_hop_terms = {a.lower() for a in cur_anchors}
+    for info in neighbor_infos[:2]:
+        src_artist = info.get("artist") or ""
+        collabs = [c for c in (info.get("collaborators") or []) if c.lower() not in seen_hop_terms]
+        labels = [l for l in (info.get("labels") or []) if l.lower() not in seen_hop_terms]
+        if collabs:
+            hop_idx = min(len(collabs) - 1, max(0, depth_n - 1))
+            col = collabs[hop_idx]
+            seen_hop_terms.add(col.lower())
+            col_q = clean_ws(f"{col} {cur_include[0]}" if cur_include else col)
+            jobs.append((
+                "bandcamp" if depth_n == 1 else "audius",
+                col_q,
+                2,
+                "collab_hop",
+                f"Kollabo · {src_artist} → {col}",
+                2.2,
+            ))
+        if labels:
+            lbl = labels[0]
+            seen_hop_terms.add(lbl.lower())
+            jobs.append((
+                "discogs" if has_dg else "bandcamp",
+                lbl,
+                2,
+                "label_hop",
+                f"Label · {src_artist} ({lbl})",
+                1.85,
+            ))
+
+    # Ray 4: Context-Driven Cross-Medium Leaps (ALWAYS offered based on context, not rigid medium silos!)
+    concept_pool = _ctx_dedupe_ci(cur_include + inferred_tags, 4)
+    concept_q = " ".join(concept_pool[:2]) or (cur_anchors[0] if cur_anchors else "")
+    has_book_ctx = bool(set(concept_pool) & _CTX_BOOK_LEAP_TERMS) or depth_n >= 2 or len(cur_anchors) >= 2
+    has_art_ctx = bool(set(concept_pool) & _CTX_ART_LEAP_TERMS) or depth_n >= 2
+
+    if concept_q:
+        # Cross-medium leap 1: Books / Poetry / Essays (OpenLibrary + Archive Audio)
+        if has_book_ctx:
+            book_q = clean_ws(f"{cur_anchors[0]} {cur_include[0]}" if (cur_anchors and cur_include and cur_include[0] in _CTX_BOOK_LEAP_TERMS) else concept_q)
+            leap_lbl = f"Quersprung · #{concept_pool[0]} → Bücher" if concept_pool else f"Quersprung · {cur_anchors[0]} → Bücher"
+            jobs.append(("openlibrary", book_q, 2, "context_leap", leap_lbl, 1.75 if (set(cur_include) & _CTX_BOOK_LEAP_TERMS) else 1.45))
+            jobs.append(("archive_audio", clean_ws(f"{concept_q} {neg_q_suffix}"), 2, "context_leap", f"Archiv · {concept_q}", 1.55))
+        # Cross-medium leap 2: Curated Are.na cultural moodboards
+        if len(cur_anchors) < 2 or depth_n >= 2:
+            jobs.append(("arena", concept_q, 2, "context_leap", f"Quersprung · {concept_q} → Are.na", 1.65))
+        # Cross-medium leap 3: Visual / Art museum archive when aesthetic/abstract/art context present
+        if has_art_ctx and depth_n >= 2:
+            jobs.append(("artic", concept_q, 2, "context_leap", f"Quersprung · {concept_q} → Kunst", 1.35))
+
+    # Fallback if only tags (no anchors)
+    if not cur_anchors and cur_include:
+        tag_q = " ".join(cur_include[:3])
+        jobs.append((playable_adapters[0], clean_ws(f"{tag_q} {neg_q_suffix}") if playable_adapters[0] == "youtube" else tag_q, 4, "anchor_match", f"Kontext · #{cur_include[0]}", 2.0))
+        jobs.append(("archive_audio", tag_q, 2, "context_leap", f"Archiv · #{cur_include[0]}", 1.6))
+
+    # Filter jobs to existing handlers and cap max jobs for snappy latency
+    valid_jobs = [j for j in jobs if j[0] in ADAPTER_HANDLERS][:10]
+
+    def _run_job(job: tuple[str, str, int, str, str, float]) -> tuple[dict, list[dict]]:
+        aid, q_str, jlim, bkind, breason, boost = job
+        fn = ADAPTER_HANDLERS[aid]
+        try:
+            got = fn(q_str, jlim, keys_dict, allow_local_test=allow_local_test)
+            tagged: list[dict] = []
+            for raw_card in got:
+                if not isinstance(raw_card, dict):
+                    continue
+                c = dict(raw_card)
+                c["bridgeKind"] = bkind
+                c["bridgeReason"] = breason
+                c["_bridgeBoost"] = boost
+                tagged.append(c)
+            return ({"adapter": aid, "query": q_str, "ok": True, "count": len(tagged), "kind": bkind}, tagged)
+        except Exception as exc:
+            return ({"adapter": aid, "query": q_str, "ok": False, "count": 0, "error": str(exc), "kind": bkind}, [])
+
+    raw_collected: list[dict] = []
+    reports: list[dict] = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(_run_job, j) for j in valid_jobs]
+        for f in as_completed(futs):
+            rep, cards_out = f.result()
+            reports.append(rep)
+            raw_collected.extend(cards_out)
+
+    # Deduplicate, enforce HARD deterministic excludeTags, and score by context alignment
+    excluded_id_set = set(str(x) for x in (exclude_ids or []))
+    seen_ids: set[str] = set()
+    dedupe_index: dict[str, dict] = {}
+    filtered_out = 0
+    scored: list[tuple[float, dict]] = []
+
+    anchor_lowers = [a.lower() for a in cur_anchors]
+    include_lowers = [t.lower() for t in cur_include]
+    inferred_lowers = [t.lower() for t in inferred_tags]
+
+    for c in raw_collected:
+        cid = str(c.get("id") or "")
+        if not cid or cid in excluded_id_set or cid in seen_ids:
+            continue
+        if _card_hits_exclude_tags(c, cur_exclude):
+            filtered_out += 1
+            continue
+        dkeys = _card_dedupe_keys(c)
+        existing = next((dedupe_index[k] for k in dkeys if k in dedupe_index), None)
+        if existing is not None:
+            _merge_duplicate_cards(existing, c)
+            continue
+
+        seen_ids.add(cid)
+        for k in dkeys:
+            dedupe_index[k] = c
+
+        hay = " ".join([
+            str(c.get("title") or ""),
+            str(c.get("body") or ""),
+            str(c.get("author") or ""),
+            " ".join(str(t) for t in (c.get("tags") or [])),
+        ]).lower()
+
+        anc_hits = sum(1 for a in anchor_lowers if a and a in hay)
+        inc_hits = sum(1 for t in include_lowers if t and (t in hay or t.replace("-", " ") in hay))
+        inf_hits = sum(1 for t in inferred_lowers if t and (t in hay or t.replace("-", " ") in hay))
+
+        has_playable = any(
+            isinstance(b, dict) and b.get("type") in ("audio", "video") and (b.get("audioUrl") or b.get("videoUrl") or b.get("embedUrl"))
+            for b in (c.get("blocks") or [])
+        )
+        is_catalog = c.get("adapterId") in ("musicbrainz", "discogs") and not has_playable
+
+        sc = float(c.pop("_bridgeBoost", 1.0))
+        if anc_hits >= 2:
+            sc += 2.8  # True multi-anchor intersection bonus!
+            c["bridgeKind"] = "direct_intersection"
+        elif anc_hits == 1:
+            sc += 0.75
+        sc += inc_hits * 1.45  # Explicit user context (e.g. #poetry) weighs strongly!
+        sc += inf_hits * 0.35  # Quiet ghost tags give gentle grounding without overpowering!
+        if has_playable:
+            sc += 0.65
+        if is_catalog:
+            sc -= 0.75
+
+        c["contextScore"] = round(sc, 2)
+        scored.append((sc, c))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+
+    # Balanced context composition: ensure cross-medium leaps aren't completely drowned out by one adapter!
+    final_cards: list[dict] = []
+    adapter_counts: dict[str, int] = {}
+    leap_cards = [c for _, c in scored if c.get("bridgeKind") in ("context_leap", "collab_hop", "label_hop")]
+    remaining = [c for _, c in scored]
+
+    for c in remaining:
+        if len(final_cards) >= lim_total:
+            break
+        aid = str(c.get("adapterId") or c.get("cluster") or "other")
+        if adapter_counts.get(aid, 0) >= 3 and len(remaining) > lim_total:
+            continue
+        adapter_counts[aid] = adapter_counts.get(aid, 0) + 1
+        final_cards.append(c)
+
+    # Guarantee up to 2 cross-context / graph-hop cards if available and not yet in top results
+    present_ids = {c["id"] for c in final_cards}
+    for lc in leap_cards:
+        if lc["id"] in present_ids:
+            continue
+        if sum(1 for x in final_cards if x.get("bridgeKind") in ("context_leap", "collab_hop", "label_hop")) >= 3:
+            break
+        if len(final_cards) < lim_total:
+            final_cards.append(lc)
+        elif final_cards:
+            final_cards[-1] = lc
+        present_ids.add(lc["id"])
+
+    return {
+        "ok": True,
+        "spec": spec_out,
+        "cards": final_cards[:lim_total],
+        "filteredOutCount": filtered_out,
+        "reports": reports,
+    }
+
+
+def suggest_context_completions(query: str, *, kind: str = "entity", allow_local_test: bool = False) -> list[dict]:
+    """Lightweight debounced autocomplete helper for @entities (MusicBrainz) and #tags."""
+    q = clean_ws(query).lstrip("@#-!").strip()
+    if len(q) < 2:
+        return []
+    if kind == "tag":
+        ql = q.lower()
+        hits = [t for t in sorted(_CTX_KNOWN_CONCEPT_TAGS) if ql in t][:8]
+        return [{"value": h, "label": f"#{h}", "kind": "tag"} for h in hits]
+    # Live MusicBrainz artist suggestions (fast, small limit=5)
+    out: list[dict] = []
+    try:
+        enc = urllib.parse.quote(q)
+        raw, ctype, _ = fetch_url_bytes(
+            f"https://musicbrainz.org/ws/2/artist/?query={enc}&limit=5&fmt=json",
+            allow_local_test=allow_local_test,
+            extra_headers={"Accept": "application/json"},
+        )
+        pl = json.loads(decode_bytes(raw, ctype))
+        for a in (pl.get("artists") or [])[:5]:
+            name = clean_ws(str(a.get("name") or ""))
+            dis = clean_ws(str(a.get("disambiguation") or ""))
+            if name:
+                out.append({"value": name, "label": name, "meta": dis[:36] if dis else "Artist", "kind": "entity"})
+    except Exception:
+        pass
+    return out
+
+
 # ==================== SOCIAL RELAY (v60): STDLIB ECDSA P-256 + SQLITE + ATOM 1.0 ====================
 # Zero external dependencies, Kerckhoffs-safe: every post & deletion is cryptographically verified!
 P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
@@ -5815,6 +6603,18 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             except Exception as exc:
                 self._send_json({"ok": False, "error": f"Audio-Suche fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
             return
+        if parsed.path == "/api/adapters/suggest":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = (qs.get("q") or [""])[0].strip()
+            kind = (qs.get("kind") or ["entity"])[0].strip()
+            try:
+                items = suggest_context_completions(q, kind=kind, allow_local_test=self.allow_local_test)
+                self._send_json({"ok": True, "items": items})
+            except Exception as exc:
+                self._send_json({"ok": False, "items": [], "error": str(exc)}, status=HTTPStatus.OK)
+            return
         if parsed.path == "/api/video/subtitles":
             if not self._check_rate(API_RATE_LIMITER):
                 return
@@ -6370,6 +7170,25 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     allow_local_test=self.allow_local_test,
                 )
                 self._send_json(res, status=HTTPStatus.OK if res.get("ok") else HTTPStatus.NOT_FOUND)
+                return
+            if parsed.path == "/api/adapters/context-dive":
+                res = context_dive_for_card(
+                    title=str(body.get("title") or ""),
+                    body=str(body.get("body") or ""),
+                    author=str(body.get("author") or ""),
+                    tags=body.get("tags") if isinstance(body.get("tags"), list) else [],
+                    anchors=body.get("anchors") if isinstance(body.get("anchors"), list) else [],
+                    include_tags=body.get("includeTags") if isinstance(body.get("includeTags"), list) else [],
+                    exclude_tags=body.get("excludeTags") if isinstance(body.get("excludeTags"), list) else [],
+                    known_entities=body.get("knownEntities") if isinstance(body.get("knownEntities"), list) else [],
+                    depth=int(body.get("depth") or 1),
+                    adapters=body.get("adapters") if isinstance(body.get("adapters"), list) else None,
+                    keys=body.get("keys") if isinstance(body.get("keys"), dict) else {},
+                    exclude_ids=body.get("excludeIds") if isinstance(body.get("excludeIds"), list) else [],
+                    limit=int(body.get("limit") or 10),
+                    allow_local_test=self.allow_local_test,
+                )
+                self._send_json(res, status=HTTPStatus.OK)
                 return
             self._send_json({"ok": False, "error": "Unbekannter API-Endpunkt"}, status=HTTPStatus.NOT_FOUND)
         except PermissionError as exc:

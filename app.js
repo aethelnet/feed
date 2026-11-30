@@ -2188,6 +2188,369 @@
     return [...anchors, ...mixed, ...catalogTail];
   }
 
+  // ==================== V81B: DETERMINISTIC CONTEXT-PORTAL PARSER & ADAPTIVE PACE RESONANCE ====================
+  const CTX_CLIENT_MAX_ANCHORS = 4;
+  const CTX_CLIENT_MAX_INCLUDE = 4;
+  const CTX_CLIENT_MAX_INFERRED = 3;
+  const CTX_CLIENT_MAX_EXCLUDE = 6;
+  const CTX_CLIENT_LONG_FORM_CHARS = 180;
+
+  const CTX_CLIENT_CONCEPT_TAGS = new Set([
+    "poetry", "lyrik", "gedichte", "spoken-word", "spoken", "dub", "ambient", "jazz",
+    "jazz-rap", "hip-hop", "hiphop", "rap", "soul", "funk", "glitch", "microsound",
+    "noise", "experimental", "abstract", "sound-art", "drone", "techno", "house",
+    "radio", "radio-mix", "mix", "tape", "vinyl", "live", "interview", "essay",
+    "buch", "books", "book", "literatur", "literature", "film", "cinema", "art",
+    "kunst", "architektur", "architecture", "afrofuturism", "lo-fi", "lofi",
+    "trap", "autotune", "drill", "pop", "edm", "mainstream", "reaction", "type-beat",
+    "instrumental", "beats", "beat", "sampling", "samples", "acoustic", "folk",
+    "punk", "post-punk", "krautrock", "electronic", "minimal", "psychedelic", "blues",
+    "reggae", "philosophy", "philosophie", "history", "geschichte", "archive", "archiv",
+  ]);
+
+  const CTX_CLIENT_SYNONYMS = {
+    "auto-tune": "autotune",
+    autotuned: "autotune",
+    hiphop: "hip-hop",
+    lofi: "lo-fi",
+    spokenword: "spoken-word",
+    spoken: "spoken-word",
+    soundart: "sound-art",
+    typebeat: "type-beat",
+    radiomix: "radio-mix",
+    gedicht: "poetry",
+    gedichte: "poetry",
+    lyrik: "poetry",
+    buch: "books",
+    "bücher": "books",
+    buecher: "books",
+    book: "books",
+    kunst: "art",
+    architektur: "architecture",
+    geschichte: "history",
+    philosophie: "philosophy",
+    postpunk: "post-punk",
+    jazzrap: "jazz-rap",
+  };
+
+  const CTX_CLIENT_STOPWORDS = new Set([
+    "der", "die", "das", "ein", "eine", "einen", "einem", "einer", "und", "oder", "aber",
+    "mit", "von", "für", "fuer", "auf", "aus", "bei", "nach", "über", "ueber", "unter",
+    "wie", "was", "wer", "wo", "wann", "warum", "ich", "du", "er", "sie", "es", "wir",
+    "ihr", "hier", "dort", "dann", "auch", "noch", "nur", "schon", "mal", "halt", "eben",
+    "sehr", "mehr", "weniger", "gerade", "einfach", "vielleicht", "etwas", "dinge", "sachen",
+    "karte", "kachel", "notiz", "feed", "space", "titel", "text", "remix", "the", "and",
+    "for", "with", "from", "that", "this", "into", "about", "some", "more", "less", "just",
+    "like", "very", "here", "there", "when", "what", "where", "which", "have", "been",
+    "tracks", "track", "song", "songs", "musik", "music", "kein", "keine", "keinen",
+    "keinem", "keiner", "ohne", "nicht", "außer", "ausser", "no", "not", "without", "minus", "exclude",
+  ]);
+
+  function ctxNormTagClient(raw) {
+    let s = String(raw || "").trim().toLowerCase().replace(/^[#!@-]+/, "");
+    s = s.replace(/[^a-z0-9äöüß_ -]+/g, "").trim().replace(/[\s_]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
+    if (!s) return "";
+    const compact = s.replace(/-/g, "");
+    if (CTX_CLIENT_SYNONYMS[s]) return CTX_CLIENT_SYNONYMS[s];
+    if (CTX_CLIENT_SYNONYMS[compact]) return CTX_CLIENT_SYNONYMS[compact];
+    return s.slice(0, 32);
+  }
+
+  function ctxDedupeCi(list, limit) {
+    const out = [];
+    const seen = new Set();
+    for (const raw of list || []) {
+      const v = String(raw || "").replace(/\s+/g, " ").trim();
+      if (!v) continue;
+      const k = v.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(v);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  function collectKnownLocalEntities(limit = 60) {
+    const out = [];
+    const seen = new Set();
+    const generic = new Set(["du", "you", "ich", "me", "unbekannt", "unknown", "discogs", "musicbrainz", "archive", "internet archive", "open library"]);
+    for (const c of DATA.cards || []) {
+      const a = String((c && c.author) || "").trim();
+      if (a.length >= 3 && !generic.has(a.toLowerCase()) && !seen.has(a.toLowerCase())) {
+        seen.add(a.toLowerCase());
+        out.push(a);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  }
+
+  function parseCardContextSpecClient(rawText, card = null) {
+    const titleStr = String((card && card.title) || "").trim();
+    const bodyStr = String(rawText ?? ((card && card.body) || "")).trim();
+    const parts = [];
+    if (titleStr && !/^kachel$|^neue notiz$/i.test(titleStr) && !bodyStr.toLowerCase().startsWith(titleStr.toLowerCase())) {
+      parts.push(titleStr);
+    }
+    if (bodyStr && bodyStr !== "Kachel-Komposition") parts.push(bodyStr);
+    const combined = parts.join("\n").trim();
+    const isLongForm = combined.length > CTX_CLIENT_LONG_FORM_CHARS;
+
+    const prevLens = (card && card.contextLens) || {};
+    const lockedInc = Array.isArray(prevLens.lockedInclude) ? prevLens.lockedInclude : [];
+    const lockedExc = Array.isArray(prevLens.lockedExclude) ? prevLens.lockedExclude : [];
+    const prevInferred = Array.isArray(prevLens.inferredTags) ? prevLens.inferredTags : [];
+
+    const excludeTags = [...lockedExc.map(ctxNormTagClient).filter(Boolean)];
+    const includeTags = [...lockedInc.map(ctxNormTagClient).filter(Boolean)];
+    const anchors = [];
+
+    let work = combined;
+    // 1a) Shorthand negations: -#tag, !tag, whitespace-preceded -word (never breaks lo-fi / hip-hop!)
+    work = work.replace(/(^|[\s,(;/])(?:-#|!|-)(?=[A-Za-zÄÖÜäöüß])([A-Za-zÄÖÜäöüß0-9_-]{2,32})/g, (_, pre, tok) => {
+      const nt = ctxNormTagClient(tok);
+      if (nt && !CTX_CLIENT_STOPWORDS.has(nt)) excludeTags.push(nt);
+      return pre;
+    });
+    // 1b) Natural language DE/EN negations: "kein trap, ohne autotune", "without drill"
+    const negKw = "(?:kein(?:e|en|em|er)?|ohne|nicht|außer|ausser|no|not|without|minus|exclude)";
+    const negRe = new RegExp(
+      `\\b${negKw}\\s+((?!${negKw}\\b)[#A-Za-zÄÖÜäöüß0-9_-]{2,30}(?:\\s*(?:,|/|oder|und|or|and)\\s*(?!${negKw}\\b)[#A-Za-zÄÖÜäöüß0-9_-]{2,30}){0,3})`,
+      "gi"
+    );
+    work = work.replace(negRe, (_, tail) => {
+      String(tail || "")
+        .split(/\s*(?:,|\/|\boder\b|\bund\b|\bor\b|\band\b)\s*/i)
+        .forEach((p) => {
+          const nt = ctxNormTagClient(p);
+          if (nt && nt.length >= 2 && !CTX_CLIENT_STOPWORDS.has(nt)) excludeTags.push(nt);
+        });
+      return " ";
+    });
+
+    const exclSet = new Set(ctxDedupeCi(excludeTags, CTX_CLIENT_MAX_EXCLUDE));
+
+    // 2) Explicit #tags and @entities
+    work = work.replace(/(^|[\s,(;/])#([A-Za-zÄÖÜäöüß0-9_-]{2,32})/g, (_, pre, tok) => {
+      const nt = ctxNormTagClient(tok);
+      if (nt && !exclSet.has(nt) && !CTX_CLIENT_STOPWORDS.has(nt)) includeTags.push(nt);
+      return pre;
+    });
+    work = work.replace(/(^|[\s,(;/])@([A-Za-zÄÖÜäöüß0-9][A-Za-zÄÖÜäöüß0-9._-]*(?:\s+[A-Za-zÄÖÜäöüß0-9][A-Za-zÄÖÜäöüß0-9._-]*){0,2})/g, (_, pre, ent) => {
+      const ce = String(ent || "").replace(/[.,;:!?()[\]]+$/g, "").trim();
+      if (ce.length >= 2) anchors.push(ce);
+      return pre;
+    });
+
+    // 3) Anchors & known concepts — strictly restrained on long-form cards!
+    if (!isLongForm) {
+      const segs = work.split(/[\n,+×·|&/—–]+|\s+(?:und|and|vs\.?|meets|trifft)\s+/i);
+      for (const rawSeg of segs) {
+        const s = String(rawSeg || "").replace(/^[.,;:!?"'()[\]\-\s]+|[.,;:!?"'()[\]\-\s]+$/g, "").replace(/\s+/g, " ").trim();
+        if (s.length < 2) continue;
+        const words = s.split(" ");
+        const ntWhole = ctxNormTagClient(s);
+        if (exclSet.has(ntWhole)) continue;
+        if (CTX_CLIENT_CONCEPT_TAGS.has(ntWhole)) {
+          includeTags.push(ntWhole);
+          continue;
+        }
+        if (words.length >= 1 && words.length <= 4) {
+          const meaningful = words.filter((w) => !CTX_CLIENT_STOPWORDS.has(w.toLowerCase()));
+          if (!meaningful.length) continue;
+          if (words.length === 1 && CTX_CLIENT_STOPWORDS.has(words[0].toLowerCase())) continue;
+          anchors.push(s.slice(0, 48));
+        } else {
+          const propMatches = s.match(/\b[A-ZÄÖÜ][a-zäöüß0-9.'-]+(?:\s+[A-ZÄÖÜ][a-zäöüß0-9.'-]+){1,2}\b/g) || [];
+          propMatches.forEach((nm) => { if (!CTX_CLIENT_STOPWORDS.has(nm.toLowerCase())) anchors.push(nm); });
+          words.forEach((w) => {
+            const nw = ctxNormTagClient(w);
+            if (CTX_CLIENT_CONCEPT_TAGS.has(nw) && !exclSet.has(nw)) includeTags.push(nw);
+          });
+        }
+      }
+    } else {
+      const titleIsAutoExcerpt = titleStr && bodyStr && bodyStr.toLowerCase().startsWith(titleStr.slice(0, 24).toLowerCase());
+      if (titleStr && !titleIsAutoExcerpt && titleStr.length <= 44 && !/^kachel$|^neue notiz$/i.test(titleStr)) {
+        const tc = titleStr.replace(/[#@!][A-Za-zÄÖÜäöüß0-9_-]+/g, "").trim();
+        tc.split(/[,+×·|&—–]+|\s+(?:und|and|vs\.?)\s+/i).forEach((p) => {
+          const ps = p.trim();
+          if (ps.length >= 2 && ps.length <= 44 && ps.split(/\s+/).length <= 4 && !CTX_CLIENT_STOPWORDS.has(ps.toLowerCase())) {
+            anchors.push(ps);
+          }
+        });
+      }
+      if (anchors.length < 2) {
+        const propMatches = work.slice(0, 480).match(/\b[A-ZÄÖÜ][a-zäöüß0-9.'-]+(?:\s+[A-ZÄÖÜ][a-zäöüß0-9.'-]+){1,2}\b/g) || [];
+        for (const nm of propMatches) {
+          if (!CTX_CLIENT_STOPWORDS.has(nm.toLowerCase())) anchors.push(nm);
+          if (anchors.length >= 3) break;
+        }
+      }
+    }
+
+    const finalExclude = ctxDedupeCi(excludeTags, CTX_CLIENT_MAX_EXCLUDE);
+    const finalExclSet = new Set(finalExclude);
+    const finalInclude = ctxDedupeCi(includeTags, CTX_CLIENT_MAX_INCLUDE).filter((t) => !finalExclSet.has(t));
+    const finalIncSet = new Set(finalInclude);
+    const finalAnchors = ctxDedupeCi(anchors, CTX_CLIENT_MAX_ANCHORS).filter((a) => !finalExclSet.has(ctxNormTagClient(a)));
+    const ancSlugs = new Set(finalAnchors.map(ctxNormTagClient));
+
+    // Quiet local ghost inference from already-loaded DATA.cards matching the anchors (STRICTLY <= 3!)
+    const inferredCounts = new Map();
+    const genericTags = new Set(["music", "vinyl", "audio", "video", "local", "web", "rss", "demo", "kachel", "notiz"]);
+    for (const pt of prevInferred) {
+      const nt = ctxNormTagClient(pt);
+      if (nt && !finalExclSet.has(nt) && !finalIncSet.has(nt) && !ancSlugs.has(nt)) {
+        inferredCounts.set(nt, (inferredCounts.get(nt) || 0) + 1.5);
+      }
+    }
+    if (finalAnchors.length) {
+      const ancLowers = finalAnchors.map((a) => a.toLowerCase());
+      for (const c of DATA.cards || []) {
+        if (!c || (card && c.id === card.id)) continue;
+        const hay = `${c.title || ""} ${c.author || ""} ${c.body || ""}`.toLowerCase();
+        const hits = ancLowers.filter((al) => al.length >= 3 && hay.includes(al)).length;
+        if (!hits) continue;
+        for (const tg of c.tags || []) {
+          const nt = ctxNormTagClient(tg);
+          if (!nt || finalExclSet.has(nt) || finalIncSet.has(nt) || ancSlugs.has(nt) || genericTags.has(nt) || CTX_CLIENT_STOPWORDS.has(nt)) continue;
+          inferredCounts.set(nt, (inferredCounts.get(nt) || 0) + (hits >= 2 ? 2.5 : 1));
+        }
+      }
+    }
+    const finalInferred = [...inferredCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, CTX_CLIENT_MAX_INFERRED)
+      .map(([t]) => t);
+
+    return {
+      anchors: finalAnchors,
+      includeTags: finalInclude,
+      inferredTags: finalInferred,
+      excludeTags: finalExclude,
+      lockedInclude: ctxDedupeCi(lockedInc, CTX_CLIENT_MAX_INCLUDE),
+      lockedExclude: ctxDedupeCi(lockedExc, CTX_CLIENT_MAX_EXCLUDE),
+      isLongForm,
+    };
+  }
+
+  function cardHitsExcludeTagsClient(card, excludeTags) {
+    if (!card || !Array.isArray(excludeTags) || !excludeTags.length) return false;
+    const parts = [
+      card.title || "",
+      card.body || "",
+      card.author || "",
+      card.cluster || "",
+      card.meta || "",
+      ...(card.tags || []),
+      ...((card.signals && card.signals.text && card.signals.text.terms) || []),
+    ];
+    const hayNorm = parts.join(" ").toLowerCase().replace(/[^a-z0-9äöüß]+/g, " ");
+    const hayCompact = hayNorm.replace(/\s+/g, "");
+    for (const ex of excludeTags) {
+      const nt = ctxNormTagClient(ex);
+      if (!nt) continue;
+      const variants = [nt, nt.replace(/-/g, " "), nt.replace(/-/g, "")];
+      for (const v of variants) {
+        if (!v) continue;
+        const escV = v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (new RegExp(`(^|\\s)${escV}($|\\s)`).test(hayNorm)) return true;
+        if (v.length >= 6 && hayCompact.includes(v)) return true;
+      }
+    }
+    return false;
+  }
+
+  function syncCardContextLens(card) {
+    if (!card) return null;
+    const raw = card.layout && card.layout.root
+      ? bspCollectLeaves(card.layout.root).map((p) => (p.text || "").trim()).filter(Boolean).join("\n")
+      : `${card.title || ""}\n${card.body || ""}`;
+    const lens = parseCardContextSpecClient(raw, card);
+    card.contextLens = lens;
+    // Gently keep explicit includeTags on card.tags without ever spamming tags on long-form cards!
+    if (card.isUserCard || card.layout) {
+      const excl = new Set(lens.excludeTags);
+      const cleanExisting = (card.tags || []).map(ctxNormTagClient).filter((t) => t && !excl.has(t));
+      const desired = ctxDedupeCi([...lens.includeTags, ...cleanExisting], lens.isLongForm ? 4 : 6);
+      card.tags = desired;
+    }
+    return lens;
+  }
+
+  function estimateCardDurationScale(card) {
+    if (!card) return 0;
+    let maxDur = 0;
+    for (const b of card.blocks || []) {
+      if (!b) continue;
+      const d = Number(b.durationSec || 0);
+      if (d > maxDur) maxDur = d;
+    }
+    if (maxDur >= 900) return 0.9;      // >= 15 min radio mix / album / lecture -> long-form
+    if (maxDur >= 360) return 0.45;     // 6-15 min extended piece
+    if (maxDur > 0 && maxDur <= 210) return -0.65; // <= 3.5 min track / clip -> compact
+    const textLen = String(card.body || "").length + (card.blocks || []).reduce((acc, b) => acc + (b && b.type === "text" ? String(b.text || "").length : 0), 0);
+    if (textLen >= 900 || card.adapterId === "openlibrary" || card.adapterId === "arxiv") return 0.75;
+    if (textLen <= 160 && (card.blocks || []).some((b) => b && b.type === "image")) return -0.6;
+    if (textLen <= 180) return -0.35;
+    return 0;
+  }
+
+  function computeTypeAwareRecency(card, contentMeta) {
+    const mins = Math.max(0, Number(card.minutesAgo || 60));
+    const subkind = (contentMeta && contentMeta.subkind) || "";
+    const cls = (contentMeta && contentMeta.contentClass) || "";
+    // Music, radio mixes, albums, books, art & essays stay evergreen; news/discourse age faster.
+    if (cls === "primary" || subkind === "book" || subkind === "paper" || subkind === "blog-essay") {
+      return Math.exp(-mins / 14400); // ~10-day gentle half-life
+    }
+    if (cls === "catalog") return 0.5;
+    return Math.exp(-mins / 180); // 3-hour half-life for discourse / fresh web chatter
+  }
+
+  let _lastDwellTracker = { baseId: null, spaceId: null, startedAt: 0, card: null };
+
+  function recordSpacePaceSignal(card, dwellSec, sp = activeSpace()) {
+    if (!card || !sp || card.isClearing) return;
+    if (!sp.paceState || typeof sp.paceState !== "object") {
+      sp.paceState = { targetFormat: 0, samples: 0, curatorAffinity: {} };
+    }
+    const ps = sp.paceState;
+    const scale = estimateCardDurationScale(card);
+    // Only lingering (>= 18s) gently shapes this Space's format/tempo resonance & curator memory (zero dogma!)
+    if (dwellSec >= 18) {
+      const alpha = Math.min(0.32, 0.16 + Math.min(dwellSec, 120) / 750);
+      ps.targetFormat = clamp(Number(ps.targetFormat || 0) * (1 - alpha) + scale * alpha, -1, 1);
+      ps.samples = Math.min(50, Number(ps.samples || 0) + 1);
+      const auth = String(card.author || "").trim().toLowerCase();
+      if (auth && auth.length >= 3 && !["du", "you", "unbekannt", "discogs", "musicbrainz"].includes(auth)) {
+        ps.curatorAffinity = ps.curatorAffinity || {};
+        ps.curatorAffinity[auth] = clamp(Number(ps.curatorAffinity[auth] || 0) + (dwellSec >= 45 ? 0.18 : 0.09), 0, 0.45);
+        // Keep curator map tiny (max 16 entries per space)
+        const keys = Object.keys(ps.curatorAffinity);
+        if (keys.length > 16) {
+          keys.sort((a, b) => ps.curatorAffinity[a] - ps.curatorAffinity[b]).slice(0, keys.length - 16).forEach((k) => delete ps.curatorAffinity[k]);
+        }
+      }
+      persistSpacesLocal();
+    }
+  }
+
+  function flushPreviousDwellSignal(nextCard = null, sp = activeSpace()) {
+    const now = Date.now();
+    if (_lastDwellTracker.card && _lastDwellTracker.startedAt && _lastDwellTracker.spaceId === (sp && sp.id)) {
+      const dwellSec = (now - _lastDwellTracker.startedAt) / 1000;
+      if (dwellSec >= 18 && dwellSec <= 7200) {
+        recordSpacePaceSignal(_lastDwellTracker.card, dwellSec, sp);
+      }
+    }
+    if (nextCard && sp) {
+      _lastDwellTracker = { baseId: nextCard.baseId || nextCard.id, spaceId: sp.id, startedAt: now, card: nextCard };
+    }
+  }
+
   function scoreBaseCard(card, sp, isWeitwinkel) {
     const tw = flattenedTags(sp);
     const radPct = activeSocialRadiusPct(sp);
@@ -2225,11 +2588,12 @@
     const isLiveWeb = !!(card.isRssItem || card.isWebDistilled || card.isWebLinkStub);
     const liveInSpace = isLiveWeb && isLiveWebCardInSpace(card, sp, tw, null, isWeitwinkel, recipeMatch);
     const inPool = (sp.sources || []).includes(card.pool) || inRamSource || directPin || liveInSpace || (comp && ramMatchCount >= 1);
-    const recency = Math.exp(-Math.max(0, Number(card.minutesAgo || 60)) / 90);
+    const contentMeta = classifyCardContent(card);
+    const recency = computeTypeAwareRecency(card, contentMeta);
     const sub = computeCardSubstance(card);
     const baseSubPref = Number(sp.substancePref ?? 0);
     const subPref = comp && comp.craftedCount > 0 ? baseSubPref * 0.45 + comp.blendedSubstancePref * 0.55 : baseSubPref;
-    // Cultural Curator Boost (Space + RAM Composite curators!)
+    // Cultural Curator Boost (Space + RAM Composite + Space-local calm dwell curator resonance!)
     let curatorBoost = 0;
     const curators = { ...(sp.curators || {}) };
     if (comp) {
@@ -2243,13 +2607,39 @@
         curatorBoost += Number(cWeight || 0) * (card.replyTo || card.isCuratorReaction ? 1.45 : 1.05);
       }
     }
+    if (sp.paceState && sp.paceState.curatorAffinity && authLower) {
+      curatorBoost += Math.min(0.4, Number(sp.paceState.curatorAffinity[authLower] || 0));
+    }
+    // Adaptive Format/Tempo Resonance (gentle, non-dogmatic: mirrors whatever duration scale you're lingering on!)
+    let paceResonance = 0;
+    if (!directPin && sp.paceState && Number(sp.paceState.samples || 0) >= 2) {
+      const cScale = estimateCardDurationScale(card);
+      const tScale = clamp(Number(sp.paceState.targetFormat || 0), -1, 1);
+      paceResonance = (1 - Math.abs(cScale - tScale)) * 0.34 - 0.14;
+    }
+    // Respect deterministic excludeTags from any pinned portal card in this Space
+    let portalExcludePenalty = 0;
+    if (!directPin && pins.length) {
+      const spaceExcl = [];
+      for (const p of pins) {
+        const pc = DATA.cards.find((x) => x.id === p.baseId);
+        if (pc && pc.contextLens && Array.isArray(pc.contextLens.excludeTags)) {
+          spaceExcl.push(...pc.contextLens.excludeTags);
+        }
+      }
+      if (spaceExcl.length && cardHitsExcludeTagsClient(card, spaceExcl)) {
+        portalExcludePenalty = -4.5;
+      }
+    }
     const hasStrongNeg = recipeMatch.negTagSum <= -0.8;
     const liveBoost = liveInSpace && !hasStrongNeg ? 0.85 + 0.9 * recency : 0;
     const negRepulsion = hasStrongNeg ? recipeMatch.negTagSum * 0.35 : 0;
     let score =
       tagSum * weightScale +
       negRepulsion +
+      portalExcludePenalty +
       curatorBoost +
+      paceResonance +
       Number(sp.freshness || 0.4) * recency * 0.9 +
       subPref * sub.substanceScore * 0.95 +
       liveBoost +
@@ -2278,7 +2668,6 @@
       matchReasons = sigRes.reasons || [];
     }
     // V81A: 4-Class Content Taxonomy (primary / editorial / discourse / catalog) + Thematic Density
-    const contentMeta = classifyCardContent(card);
     const densityInfo = computeThematicDensity(card, sp, recipeMatch, seedProf, sub, contentMeta, ramMatchCount);
     const classBias = directPin ? 0 : Number(RANKING_CLASS_BIAS[contentMeta.contentClass] || 0);
     if (!directPin) {
@@ -5640,23 +6029,38 @@
       arr.push(item);
     };
 
-    // 1. Real curated depth items (or live-hydrated archive.org tracks/files) for THIS exact depth
+    // 1. Real curated depth items (or live-hydrated archive.org / context-bridge items) for THIS exact depth
+    const anchorLens = base.contextLens || (base.isUserCard || base.layout ? syncCardContextLens(base) : null);
+    const anchorExcludeTags = (anchorLens && Array.isArray(anchorLens.excludeTags)) ? anchorLens.excludeTags : [];
+    const anchorIncludeTags = (anchorLens && Array.isArray(anchorLens.includeTags)) ? anchorLens.includeTags : [];
+    const anchorEntities = (anchorLens && Array.isArray(anchorLens.anchors)) ? anchorLens.anchors.map((a) => a.toLowerCase()) : [];
+
     const curatedAtZ = base.depthFloors && base.depthFloors[String(depthZ)];
     if (curatedAtZ && curatedAtZ.length) {
       for (const item of curatedAtZ) {
+        if (anchorExcludeTags.length && cardHitsExcludeTagsClient(item, anchorExcludeTags)) continue;
+        const itemBaseId = item.baseId || item.id || base.id;
         pushUnique(coreItems, {
-          baseId: base.id,
-          cluster: anchor.cluster,
-          color: anchor.color,
-          author: item.author,
-          initials: item.initials,
-          meta: `${anchor.cluster} · Detail`,
-          badge: item.badge,
-          badgeCls: item.e2eeOverlay ? "e2ee" : "deep",
+          baseId: itemBaseId,
+          cid: item.cid || makeCid(itemBaseId + (item.title || "")),
+          cluster: item.cluster || anchor.cluster,
+          color: item.color || anchor.color,
+          author: item.author || anchor.author,
+          initials: item.initials || "BR",
+          meta: item.bridgeReason || item.meta || `${anchor.cluster} · Detail`,
+          badge: item.bridgeReason || item.badge || item.cluster || "Brücke",
+          badgeCls: item.e2eeOverlay ? "e2ee" : item.bridgeKind === "direct_intersection" ? "deep" : "deep",
           title: item.title,
           body: item.body,
-          artifact: item.artifact,
+          artifact: item.artifact || item.bridgeReason || "",
           blocks: item.blocks || null,
+          coverImage: item.coverImage || null,
+          outgoingLinks: item.outgoingLinks || null,
+          canLookupAudio: !!item.canLookupAudio,
+          adapterId: item.adapterId || null,
+          isLiveAdapter: !!item.isLiveAdapter,
+          bridgeKind: item.bridgeKind || null,
+          bridgeReason: item.bridgeReason || null,
           archiveUrl: item.archiveUrl || null,
           tags: item.tags || anchor.tags || base.tags,
           isDeep: true,
@@ -5672,13 +6076,13 @@
     if (nextFloorCurated && nextFloorCurated.length) {
       const nxt = nextFloorCurated[0];
       pushUnique(coreItems, {
-        baseId: base.id,
-        cluster: anchor.cluster,
-        color: anchor.color,
+        baseId: nxt.baseId || nxt.id || base.id,
+        cluster: nxt.cluster || anchor.cluster,
+        color: nxt.color || anchor.color,
         author: nxt.author,
         initials: nxt.initials,
-        meta: `${anchor.cluster} · Primärquelle`,
-        badge: "Quelle",
+        meta: nxt.bridgeReason || `${anchor.cluster} · Primärquelle`,
+        badge: nxt.bridgeReason || "Quelle",
         badgeCls: "deep",
         title: nxt.title,
         body: nxt.body,
@@ -5691,14 +6095,20 @@
       });
     }
 
-    // 3. Classify all real unvisited cards in DATA.cards by true semantic proximity to anchor (strictly respecting Social Radius!)
-    const anchorTags = new Set(anchor.tags || base.tags || []);
+    // 3. Classify all real unvisited cards in DATA.cards by true semantic proximity to anchor (strictly respecting Social Radius & Exclude Tags!)
+    const anchorTags = new Set([...(anchor.tags || base.tags || []), ...anchorIncludeTags, ...((anchorLens && anchorLens.inferredTags) || [])]);
     const deepTw = flattenedTags(sp);
     const seedSalt = String(anchor.baseId || anchor.title || "").length + depthLevel * 7;
     const candidates = DATA.cards
-      .filter((c) => (!state.hideDemoCards || !isBuiltInDemoCard(c)) && !isCardFromMutedFeed(c) && c.id !== anchor.baseId && c.id !== base.id && !visitedInStack.has(c.id) && cardMatchesSocialRadius(c, sp, deepTw))
+      .filter((c) => (!state.hideDemoCards || !isBuiltInDemoCard(c)) && !isCardFromMutedFeed(c) && c.id !== anchor.baseId && c.id !== base.id && !visitedInStack.has(c.id) && !cardHitsExcludeTagsClient(c, anchorExcludeTags) && cardMatchesSocialRadius(c, sp, deepTw))
       .map((c, ci) => {
-        const shared = (c.tags || []).filter((t) => anchorTags.has(t)).length;
+        let shared = (c.tags || []).filter((t) => anchorTags.has(t)).length;
+        if (anchorEntities.length) {
+          const hay = `${c.title || ""} ${c.author || ""} ${c.body || ""}`.toLowerCase();
+          const entHits = anchorEntities.filter((ae) => ae.length >= 3 && hay.includes(ae)).length;
+          if (entHits >= 2) shared += 3;
+          else if (entHits === 1) shared += 1;
+        }
         const sameCl = c.cluster === anchor.cluster;
         const isReplyToAnchor = !!(c.replyTo && c.replyTo.baseId === anchor.baseId);
         const ev = scoreBaseCard(c, sp, false);
@@ -5965,6 +6375,7 @@
     };
     state.seenByCid[cid] = entry;
     ENG.saveTrailEntry(entry);
+    flushPreviousDwellSignal(tile, sp);
   }
 
   function isCardSaved(tile) {
@@ -8071,6 +8482,112 @@
         });
         base.depthFloors = { ...(base.depthFloors || {}), "-1": depthItems };
         if (state.floorZ < 0 || state.dilationLevel > 0) renderGrid(null, { animateLabyrinth: true, leporello: "unfold" });
+      }
+    } catch {}
+  }
+
+  // V81B: SILENT CROSS-CONTEXT GRAPH-BRIDGE DIVE (works for Portal Squares AND Music/Media/Book Cards!)
+  async function hydrateContextDepthForCard(card, depthZ = -1, forceRefresh = false) {
+    if (!card || !state.localCompanionOnline) return;
+    const base = DATA.cards.find((c) => c.id === (card.baseId || card.id)) || card;
+    if (!base || base.archiveIdentifier) return;
+    const depthKey = String(depthZ || -1);
+    const lens = syncCardContextLens(base) || parseCardContextSpecClient("", base);
+    const specSig = JSON.stringify({
+      d: depthKey,
+      a: lens.anchors,
+      i: lens.includeTags,
+      e: lens.excludeTags,
+    });
+    if (!forceRefresh && base._ctxDepthSigByZ && base._ctxDepthSigByZ[depthKey] === specSig) return;
+    if (!lens.anchors.length && !lens.includeTags.length) return;
+
+    base._ctxDepthSigByZ = { ...(base._ctxDepthSigByZ || {}), [depthKey]: specSig };
+    const sp = activeSpace();
+    const depthNum = Math.max(1, Math.min(4, Math.abs(Number(depthZ || -1))));
+    const excludeIds = [
+      base.id,
+      ...(state.diveStack || []).map((d) => d && d.anchorTile && d.anchorTile.baseId).filter(Boolean),
+    ];
+
+    try {
+      const r = await fetch("/api/adapters/context-dive", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: base.title || "",
+          body: base.body || "",
+          author: base.author || "",
+          tags: base.tags || [],
+          anchors: lens.anchors,
+          includeTags: lens.includeTags,
+          excludeTags: lens.excludeTags,
+          knownEntities: collectKnownLocalEntities(50),
+          depth: depthNum,
+          adapters: activeSpaceAdapters(sp),
+          keys: (state.coreLoop && state.coreLoop.keys) || {},
+          excludeIds,
+          limit: 10,
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok) return;
+
+      // Merge quiet inferred ghost tags (STRICTLY <= 3!) onto card's contextLens
+      if (data.spec && Array.isArray(data.spec.inferredTags)) {
+        const exclSet = new Set(lens.excludeTags || []);
+        const incSet = new Set(lens.includeTags || []);
+        base.contextLens = {
+          ...(base.contextLens || lens),
+          inferredTags: data.spec.inferredTags.filter((t) => !exclSet.has(t) && !incSet.has(t)).slice(0, CTX_CLIENT_MAX_INFERRED),
+        };
+      }
+
+      const returned = Array.isArray(data.cards) ? data.cards : [];
+      if (!returned.length) {
+        if (forceRefresh) toast("Keine weiteren Kontext-Brücken gefunden");
+        return;
+      }
+
+      const depthItems = [];
+      for (const raw of returned) {
+        if (!raw || !raw.id) continue;
+        if (cardHitsExcludeTagsClient(raw, lens.excludeTags)) continue;
+        const existing = DATA.cards.find((c) => c.id === raw.id);
+        const enriched = existing || {
+          ...raw,
+          baseId: raw.id,
+          pool: raw.pool || "adapter",
+          dugForSpaceId: sp.id,
+          dugForSpaceIds: [sp.id],
+          depthFloors: raw.depthFloors || {},
+          signals: {
+            ...(raw.signals || {}),
+            text: (raw.signals && raw.signals.text) || (ENG.extractTextSignals ? ENG.extractTextSignals(raw) : { terms: [], era: null }),
+          },
+        };
+        if (!existing) {
+          DATA.cards.push(enriched);
+          hydrateCardSavedEditions(enriched);
+          ENG.saveLocalCard(enriched).catch(() => {});
+        }
+        depthItems.push({
+          ...enriched,
+          baseId: enriched.id,
+          bridgeKind: raw.bridgeKind || enriched.bridgeKind || "context_leap",
+          bridgeReason: raw.bridgeReason || enriched.bridgeReason || "Kontext-Brücke",
+        });
+      }
+
+      if (depthItems.length) {
+        const existingAtZ = Array.isArray(base.depthFloors && base.depthFloors[depthKey]) ? base.depthFloors[depthKey] : [];
+        const mergedAtZ = forceRefresh ? depthItems : [...depthItems, ...existingAtZ.filter((x) => !depthItems.some((d) => d.baseId === (x.baseId || x.id)))];
+        base.depthFloors = { ...(base.depthFloors || {}), [depthKey]: mergedAtZ.slice(0, 14) };
+        const filtNote = data.filteredOutCount > 0 ? ` · ${data.filteredOutCount}× ausgefiltert` : "";
+        toast(`Kontext-Brücken: ${depthItems.length} Treffer${filtNote}`);
+        if (state.floorZ < 0 || state.dilationLevel > 0) {
+          renderGrid(null, { animateLabyrinth: true, leporello: "unfold" });
+        }
       }
     } catch {}
   }
@@ -10448,7 +10965,8 @@
               ${!isAudioPlayingThis && mediaHeardBadge ? mediaHeardBadge : !pinned && !saved && seen ? `<span class="t-vpill">${T("Gesehen", "Seen")}</span>` : ""}
               ${t.visibility === "e2ee" || t.visibility === "friends" ? `<span class="t-vpill is-e2ee">${esc(t.channel ? `${T("Freunde", "Friends")} · ${t.channel}` : T("Freunde", "Friends"))}</span>` : ""}
             </span>
-          </div>`;
+          </div>
+          ${t.bridgeReason ? `<div class="t-bridge-reason mono" title="${T("Kontext-Brücke (warum diese Karte hier auftaucht)", "Context bridge (why this card surfaced here)")}">${esc(t.bridgeReason)}</div>` : ""}`;
         const cleanMidHtml = compLayout || isHeroImage ? "" : renderTileMidHtml(t, hMeta.label);
         const mainBodyHtml = compLayout
           ? ""
@@ -11724,6 +12242,10 @@
     if (base.depthFloors && Array.isArray(base.depthFloors[nextZ]) && base.depthFloors[nextZ].length > 0) return true;
     if (Array.isArray(base.provenance) && base.provenance.length > 0) return true;
     if (Array.isArray(base.outgoingLinks) && base.outgoingLinks.some((l) => l && l.url && /^https?:\/\//i.test(l.url))) return true;
+    if (state.localCompanionOnline) {
+      const lens = base.contextLens || parseCardContextSpecClient("", base);
+      if ((lens.anchors && lens.anchors.length > 0) || (lens.includeTags && lens.includeTags.length > 0)) return true;
+    }
     const visited = new Set([tile.baseId, base.id, ...state.diveStack.map((d) => d.anchorTile && d.anchorTile.baseId).filter(Boolean)]);
     const tags = new Set((base.tags || tile.tags || []).map((x) => String(x || "").toLowerCase()));
     const cl = String(base.cluster || tile.cluster || "").toLowerCase();
@@ -11806,6 +12328,7 @@
     renderGrid("down");
     hydrateArchiveDepthForCard(tile);
     hydrateWebDepthForCard(tile);
+    hydrateContextDepthForCard(tile, state.floorZ);
   }
 
   function exitFloorUp() {
@@ -21992,6 +22515,17 @@
       ...(visLeaf ? { visual: visLeaf.visualSignals } : {}),
       ...(audLeaf ? { audio: audLeaf.audioSignals } : {}),
     };
+    const lens = syncCardContextLens(card);
+    // Live-update single-line context strip on the editing tile without re-rendering textarea
+    const tileEl = $(`#grid-tiles [data-ip-tile="${CSS.escape(card.id)}"]`);
+    if (tileEl) {
+      const stripEl = tileEl.querySelector(".ip-ctx-strip");
+      const nextHtml = renderCardContextStripInnerHtml(card, state.editingTileId === card.id, lens);
+      if (stripEl) {
+        stripEl.innerHTML = nextHtml;
+        stripEl.classList.toggle("hidden", !nextHtml);
+      }
+    }
     const saveNow = () => { ENG.saveLocalCard(card).catch(() => {}); };
     if (immediate) {
       clearTimeout(_bspSaveTimer);
@@ -21999,6 +22533,85 @@
     } else {
       clearTimeout(_bspSaveTimer);
       _bspSaveTimer = setTimeout(saveNow, 220);
+    }
+  }
+
+  function renderCardContextStripInnerHtml(card, isEditing, lensOverride = null) {
+    if (!card) return "";
+    const lens = lensOverride || card.contextLens || syncCardContextLens(card);
+    if (!lens) return "";
+    const anchors = (lens.anchors || []).slice(0, 3);
+    const inc = (lens.includeTags || []).slice(0, 3);
+    const exc = (lens.excludeTags || []).slice(0, 3);
+    const maxGhost = lens.isLongForm ? 2 : 3;
+    const ghosts = (lens.inferredTags || []).slice(0, maxGhost);
+
+    const chips = [];
+    for (const a of anchors) {
+      if (chips.length >= 6) break;
+      chips.push(`<span class="ip-ctx-chip is-anchor" title="${T("Kontext-Anker (aus deinem Text)", "Context anchor (from your text)")}">${esc(a)}</span>`);
+    }
+    for (const t of inc) {
+      if (chips.length >= 6) break;
+      chips.push(`<button type="button" class="ip-ctx-chip is-inc" data-ctx-chip-act="to-exc" data-ctx-tag="${esc(t)}" data-ctx-card="${esc(card.id)}" title="${T("Fester Kontext-Tag — Klick schließt ihn aus (−)", "Fixed context tag — click to exclude (−)")}">#${esc(t)}</button>`);
+    }
+    for (const e of exc) {
+      if (chips.length >= 6) break;
+      chips.push(`<button type="button" class="ip-ctx-chip is-exc" data-ctx-chip-act="clear-exc" data-ctx-tag="${esc(e)}" data-ctx-card="${esc(card.id)}" title="${T("Deterministisch ausgeschlossen — Klick hebt Ausschluss auf", "Deterministically excluded — click to clear")}">−${esc(e)}</button>`);
+    }
+    for (const g of ghosts) {
+      if (chips.length >= 6) break;
+      chips.push(`<button type="button" class="ip-ctx-chip is-ghost" data-ctx-chip-act="promote" data-ctx-tag="${esc(g)}" data-ctx-card="${esc(card.id)}" title="${T("Abgeleiteter Kontext — Klick macht ihn fest (+)", "Inferred ghost tag — click to lock (+)")}">~${esc(g)}</button>`);
+    }
+
+    if (!chips.length) {
+      return isEditing ? `<span class="ip-ctx-hint mono">${T("#tag · -#ausschluss · @artist · reinzoomen schärft Kontext", "#tag · -#exclude · @artist · zoom in to sharpen")}</span>` : "";
+    }
+    const canDive = anchors.length > 0 || inc.length > 0;
+    const diveBtn = isEditing && canDive
+      ? `<button type="button" class="ip-ctx-dive-btn mono" data-ip-ctx-dive="${esc(card.id)}" title="${T("Fertig schreiben und direkt in den Kontext hinter dieser Karte eintauchen", "Finish and dive directly into the live context behind this card")}">${T("↓ Eintauchen", "↓ Dive")}</button>`
+      : "";
+    return `<div class="ip-ctx-chips">${chips.join("")}</div>${diveBtn}`;
+  }
+
+  function handleContextChipToggle(cardId, action, tag) {
+    const card = DATA.cards.find((c) => c.id === cardId);
+    if (!card || !tag) return;
+    const nt = ctxNormTagClient(tag);
+    if (!nt) return;
+    const lens = card.contextLens || syncCardContextLens(card) || { anchors: [], includeTags: [], inferredTags: [], excludeTags: [], lockedInclude: [], lockedExclude: [] };
+    let lInc = new Set((lens.lockedInclude || []).map(ctxNormTagClient).filter(Boolean));
+    let lExc = new Set((lens.lockedExclude || []).map(ctxNormTagClient).filter(Boolean));
+
+    if (action === "promote") {
+      lExc.delete(nt);
+      lInc.add(nt);
+    } else if (action === "to-exc") {
+      lInc.delete(nt);
+      lExc.add(nt);
+    } else if (action === "clear-exc") {
+      lExc.delete(nt);
+    }
+    card.contextLens = {
+      ...lens,
+      lockedInclude: [...lInc].slice(0, CTX_CLIENT_MAX_INCLUDE),
+      lockedExclude: [...lExc].slice(0, CTX_CLIENT_MAX_EXCLUDE),
+    };
+    syncCardContextLens(card);
+    ENG.saveLocalCard(card).catch(() => {});
+    const tileEl = $(`#grid-tiles [data-ip-tile="${CSS.escape(card.id)}"]`);
+    const stripEl = tileEl && tileEl.querySelector(".ip-ctx-strip");
+    if (stripEl) {
+      const html = renderCardContextStripInnerHtml(card, state.editingTileId === card.id, card.contextLens);
+      stripEl.innerHTML = html;
+      stripEl.classList.toggle("hidden", !html);
+    }
+    // If we are currently inside this card's depth, sharpen immediately!
+    const topDive = state.diveStack && state.diveStack[state.diveStack.length - 1];
+    if (state.floorZ < 0 && topDive && topDive.anchorTile && topDive.anchorTile.baseId === card.id) {
+      hydrateContextDepthForCard(card, state.floorZ, true);
+    } else if (state.floorZ === 0) {
+      renderGrid();
     }
   }
 
@@ -22326,6 +22939,7 @@
           ${renderBspCardBackHtml(t, sp, base, layout, st, sx, sy, cardAr, pinned)}
         </article>`;
     }
+    const ctxStripInner = renderCardContextStripInnerHtml(base, isEditing);
     return `
       <article class="tile is-bsp-tile is-user-card${forkInfo ? " is-remix-tile" : ""} typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}${state.flyPulseBaseId === t.baseId ? " is-fly-target" : ""}${stackCls}${islandCls}${fontCls}" style="${bgVar}${inkVar}${accVar}${stackZ}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
         ${stackIdxBadge}
@@ -22338,6 +22952,7 @@
           ${seamsHtml}
           <div class="fe-drag-badge ip-drag-badge hidden" data-ip-badge="${esc(t.baseId)}"></div>
         </div>
+        <div class="ip-ctx-strip${ctxStripInner ? "" : " hidden"}" data-ctx-strip-card="${esc(t.baseId)}">${ctxStripInner}</div>
         ${outerRailsHtml}
         ${idleHoverActions}
       </article>`;
@@ -23886,12 +24501,194 @@
     if (!leaf) return;
     leaf.text = ta.value;
     syncBspCardSummary(card, false);
+    updateCtxAutocompleteForTextarea(ta);
     const omniBtn = ta.closest(".tile")?.querySelector("[data-ip-omni-run]");
     if (omniBtn) {
       const txt = ta.value.trim();
       const show = (leaf.kind === "text" || leaf.kind === "heading" || leaf.kind === "link") && txt.length >= 2;
       omniBtn.classList.toggle("hidden", !show);
       if (show) omniBtn.textContent = `${classifyOmniInput(txt).label} ↗`;
+    }
+  });
+
+  // ==================== V81B: ULTRA-SLIM INLINE # / -# / @ AUTOCOMPLETE & CHIP CLICKS ====================
+  const _ctxAcState = { open: false, ta: null, prefix: "", startIdx: 0, endIdx: 0, items: [], idx: 0, fetchTimer: null };
+
+  function ensureCtxAcPopover() {
+    let el = $("#ctx-ac-pop");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "ctx-ac-pop";
+      el.className = "ctx-ac-pop hidden";
+      el.setAttribute("role", "listbox");
+      document.body.appendChild(el);
+      el.addEventListener("mousedown", (ev) => {
+        const btn = ev.target.closest("[data-ctx-ac-idx]");
+        if (!btn) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        applyCtxAutocompleteItem(Number(btn.dataset.ctxAcIdx));
+      });
+    }
+    return el;
+  }
+
+  function closeCtxAutocomplete() {
+    _ctxAcState.open = false;
+    _ctxAcState.items = [];
+    clearTimeout(_ctxAcState.fetchTimer);
+    const el = $("#ctx-ac-pop");
+    if (el) el.classList.add("hidden");
+  }
+
+  function renderCtxAutocomplete() {
+    const el = ensureCtxAcPopover();
+    if (!_ctxAcState.open || !_ctxAcState.items.length || !_ctxAcState.ta) {
+      el.classList.add("hidden");
+      return;
+    }
+    const r = _ctxAcState.ta.getBoundingClientRect();
+    const topPx = Math.min(window.innerHeight - 210, Math.max(12, r.bottom + 4));
+    const leftPx = Math.min(window.innerWidth - 250, Math.max(12, r.left));
+    el.style.left = `${Math.round(leftPx)}px`;
+    el.style.top = `${Math.round(topPx)}px`;
+    el.innerHTML = _ctxAcState.items
+      .map((it, i) => `
+        <button type="button" class="ctx-ac-row${i === _ctxAcState.idx ? " is-active" : ""}${it.isNeg ? " is-neg" : ""}" data-ctx-ac-idx="${i}">
+          <span class="ctx-ac-val">${esc(it.display)}</span>
+          ${it.meta ? `<span class="ctx-ac-meta mono">${esc(it.meta)}</span>` : ""}
+        </button>`)
+      .join("");
+    el.classList.remove("hidden");
+  }
+
+  function applyCtxAutocompleteItem(itemIdx) {
+    const it = _ctxAcState.items[itemIdx];
+    const ta = _ctxAcState.ta;
+    if (!it || !ta) return;
+    const val = ta.value;
+    const before = val.slice(0, _ctxAcState.startIdx);
+    const after = val.slice(_ctxAcState.endIdx);
+    const ins = it.insert + (after.startsWith(" ") ? "" : " ");
+    ta.value = before + ins + after;
+    const nextPos = before.length + ins.length;
+    ta.setSelectionRange(nextPos, nextPos);
+    closeCtxAutocomplete();
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    ta.focus();
+  }
+
+  function updateCtxAutocompleteForTextarea(ta) {
+    if (!ta) return closeCtxAutocomplete();
+    const pos = ta.selectionStart ?? ta.value.length;
+    const upTo = ta.value.slice(0, pos);
+    const m = upTo.match(/(^|[\s,(;/])(-#|!|#|@)([A-Za-zÄÖÜäöüß0-9._-]{0,28})$/);
+    if (!m) return closeCtxAutocomplete();
+    const trigger = m[2];
+    const frag = (m[3] || "").toLowerCase();
+    const startIdx = pos - trigger.length - frag.length;
+    const isNeg = trigger === "-#" || trigger === "!";
+    const isEntity = trigger === "@";
+
+    let items = [];
+    if (isEntity) {
+      const localEnts = collectKnownLocalEntities(80);
+      items = localEnts
+        .filter((name) => !frag || name.toLowerCase().includes(frag))
+        .slice(0, 6)
+        .map((name) => ({ display: `@${name}`, insert: `@${name}`, meta: "Lokal", isNeg: false }));
+    } else {
+      const sp = activeSpace();
+      const spTags = Object.keys(flattenedTags(sp) || {});
+      const pool = ctxDedupeCi([...spTags, ...CTX_CLIENT_CONCEPT_TAGS], 120);
+      const pref = isNeg ? "-#" : "#";
+      items = pool
+        .filter((t) => !frag || t.includes(frag))
+        .sort((a, b) => (a.startsWith(frag) ? 0 : 1) - (b.startsWith(frag) ? 0 : 1) || a.localeCompare(b))
+        .slice(0, 6)
+        .map((t) => ({ display: `${pref}${t}`, insert: `${pref}${t}`, meta: isNeg ? "Ausschließen" : "Kontext", isNeg }));
+    }
+
+    _ctxAcState.ta = ta;
+    _ctxAcState.prefix = trigger;
+    _ctxAcState.startIdx = startIdx;
+    _ctxAcState.endIdx = pos;
+    _ctxAcState.items = items;
+    _ctxAcState.idx = 0;
+    _ctxAcState.open = items.length > 0;
+    renderCtxAutocomplete();
+
+    // Optional debounced MusicBrainz live artist suggestions when typing @<3+ chars>
+    clearTimeout(_ctxAcState.fetchTimer);
+    if (isEntity && frag.length >= 3 && state.localCompanionOnline) {
+      const capturedFrag = frag;
+      _ctxAcState.fetchTimer = setTimeout(async () => {
+        try {
+          const r = await fetch(`/api/adapters/suggest?kind=entity&q=${encodeURIComponent(capturedFrag)}`);
+          const d = await r.json();
+          if (!r.ok || !d.ok || !Array.isArray(d.items) || _ctxAcState.ta !== ta) return;
+          const seen = new Set(_ctxAcState.items.map((x) => x.display.toLowerCase()));
+          const extra = d.items
+            .filter((x) => x && x.value && !seen.has(`@${x.value}`.toLowerCase()))
+            .slice(0, 4)
+            .map((x) => ({ display: `@${x.value}`, insert: `@${x.value}`, meta: x.meta || "MusicBrainz", isNeg: false }));
+          if (extra.length) {
+            _ctxAcState.items = [..._ctxAcState.items, ...extra].slice(0, 6);
+            _ctxAcState.open = true;
+            renderCtxAutocomplete();
+          }
+        } catch {}
+      }, 240);
+    }
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (!_ctxAcState.open || !_ctxAcState.items.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      e.stopPropagation();
+      _ctxAcState.idx = (_ctxAcState.idx + 1) % _ctxAcState.items.length;
+      renderCtxAutocomplete();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      _ctxAcState.idx = (_ctxAcState.idx - 1 + _ctxAcState.items.length) % _ctxAcState.items.length;
+      renderCtxAutocomplete();
+    } else if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+      e.preventDefault();
+      e.stopPropagation();
+      applyCtxAutocompleteItem(_ctxAcState.idx);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCtxAutocomplete();
+    }
+  }, true);
+
+  document.addEventListener("input", (e) => {
+    if (e.target && e.target.id === "if-text-inp") updateCtxAutocompleteForTextarea(e.target);
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#ctx-ac-pop") && !e.target.closest("[data-ip-ta]") && e.target.id !== "if-text-inp") {
+      if (_ctxAcState.open) closeCtxAutocomplete();
+    }
+    const chipBtn = e.target.closest("[data-ctx-chip-act]");
+    if (chipBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleContextChipToggle(chipBtn.dataset.ctxCard, chipBtn.dataset.ctxChipAct, chipBtn.dataset.ctxTag);
+      return;
+    }
+    const diveBtn = e.target.closest("[data-ip-ctx-dive]");
+    if (diveBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const cid = diveBtn.dataset.ipCtxDive;
+      closeCtxAutocomplete();
+      if (state.editingTileId === cid) exitInPlaceEdit();
+      const tile = state.currentTiles.find((x) => x.baseId === cid) || DATA.cards.find((x) => x.id === cid);
+      if (tile) enterClusterForTile(tile);
     }
   });
   $("#grid-tiles")?.addEventListener("dragover", (e) => {
