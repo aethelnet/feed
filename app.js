@@ -10055,12 +10055,23 @@
   function unfoldedCardDims() {
     const cw = cellW();
     const ch = cellH();
-    const baseW = 324;
-    const baseH = 280;
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
-    const w = vw < 680 ? Math.min(vw - 24, 366) : Math.min(cw * 2 - 26, vw - 64, 650);
-    const h = Math.min(ch * 2 - 22, vh - 156, 586);
+    const maxAvailH = Math.max(240, Math.round(vh - 104));
+    let w;
+    let h;
+    if (vw <= 720 || vh <= 520) {
+      w = Math.max(280, Math.round(Math.min(vw - 12, 720)));
+      h = Math.min(maxAvailH, Math.max(240, Math.round(vh - 122)));
+    } else if (vw <= 1024) {
+      w = Math.min(vw - 40, 700);
+      h = Math.min(maxAvailH, Math.max(360, Math.min(vh - 136, 900)));
+    } else {
+      w = Math.min(cw * 2 - 26, vw - 64, 650);
+      h = Math.min(maxAvailH, ch * 2 - 22, vh - 156, 620);
+    }
+    const baseW = Math.min(tileW(), Math.round(w));
+    const baseH = Math.min(tileH(), Math.round(h));
     const fw = Math.max(baseW, Math.round(w));
     const fh = Math.max(baseH, Math.round(h));
     return {
@@ -10272,6 +10283,7 @@
       }
     }
     state.currentTiles = allTiles;
+    document.body.classList.toggle("has-unfolded-card", !!unfoldedTile);
     const topForgeBtn = $("#btn-gallery-drawer");
     if (topForgeBtn) topForgeBtn.classList.toggle("primary", isBoardForgeOpen || state.galleryDrawerOpen);
 
@@ -13301,6 +13313,7 @@
   let lastY = 0;
   let panStartAt = 0;
   let moved = false;
+  let downPointerType = "mouse";
   let panCapturedPointerId = null;
   let holdLiftTimer = null;
   let holdLiftCandidate = null;
@@ -13752,6 +13765,7 @@
     if (activePointers.size === 1) {
       isPanning = true;
       moved = false;
+      downPointerType = e.pointerType || "mouse";
       panCapturedPointerId = null;
       downX = lastX = e.clientX;
       downY = lastY = e.clientY;
@@ -13850,7 +13864,8 @@
 
     if (!isPanning) return;
     if (!moved) {
-      const moveThresh = holdLiftCandidate ? 12 : 6;
+      const baseThresh = downPointerType === "touch" ? 11 : 6;
+      const moveThresh = holdLiftCandidate ? 13 : baseThresh;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) <= moveThresh) return;
       cancelHoldLift();
       moved = true;
@@ -16627,6 +16642,7 @@
     state.modalReplyCustomPassage = null;
     state.addSourceFormCardId = null;
     state.unfoldedCard = null;
+    document.body.classList.remove("has-unfolded-card");
     // v70/v82c: Keep active audio & docked video/Mixcloud playing seamlessly when closing a note!
     renderGrid(null, { animateLabyrinth: animate });
     if (state.inlineForgeOpen && state.floorZ === 0) {
@@ -17032,8 +17048,11 @@
     } else {
       const landed = state.currentTiles.find((t) => t.isUnfolded);
       if (landed) {
+        const vwNow = window.innerWidth || 1280;
+        const vhNow = window.innerHeight || 800;
+        const yOffset = vwNow <= 720 || vhNow <= 520 ? 22 : vwNow <= 1024 ? 10 : 0;
         state.target.x = landed.wx;
-        state.target.y = landed.wy;
+        state.target.y = landed.wy + yOffset;
         state.targetZoom = 1.0;
         state.vel.x = state.vel.y = 0;
       }
@@ -23117,10 +23136,17 @@
   }
 
   let _lastGeoMobile = isMobile();
+  let _lastGeoW = window.innerWidth || 1280;
+  let _lastGeoH = window.innerHeight || 800;
   window.addEventListener("resize", () => {
     const nowMob = isMobile();
-    if (nowMob !== _lastGeoMobile) {
+    const nw = window.innerWidth || 1280;
+    const nh = window.innerHeight || 800;
+    const significant = Math.abs(nw - _lastGeoW) >= 40 || Math.abs(nh - _lastGeoH) >= 40;
+    if (nowMob !== _lastGeoMobile || (state.unfoldedCard && significant)) {
       _lastGeoMobile = nowMob;
+      _lastGeoW = nw;
+      _lastGeoH = nh;
       applyTableGeometry();
       renderGrid();
     }
@@ -23555,17 +23581,25 @@
     const actionBtn = isCurrentDepthAnchor
       ? `<button type="button" class="btn primary sm" data-cm-ctx-sharpen="${esc(cid)}">↻ ${T("Kontext neu schärfen", "Resharpen Context")}</button>`
       : `<button type="button" class="btn sm" data-ip-ctx-dive="${esc(cid)}">↓ ${T("In Kontext eintauchen", "Dive into Context")}</button>`;
+    const chipCount = anchors.length + inc.length + exc.length + ghosts.length;
+    const compactMobile = (window.innerWidth || 1280) <= 720 && state.ctxLensExpandedCardId !== cid;
     return `
-      <section class="cm-ctx-lens" data-cm-ctx-card="${esc(cid)}">
+      <section class="cm-ctx-lens${compactMobile ? " is-collapsed" : ""}" data-cm-ctx-card="${esc(cid)}">
         <div class="cm-ctx-lens-head">
-          <span class="mono sm">${T("Geparster Kontext", "Parsed Context")}</span>
+          <button type="button" class="cm-ctx-toggle-btn mono sm" data-cm-ctx-toggle="${esc(cid)}" aria-expanded="${compactMobile ? "false" : "true"}">
+            <span>${T("Geparster Kontext", "Parsed Context")}</span>
+            ${chipCount ? `<span class="cm-ctx-count muted">(${chipCount})</span>` : ""}
+            <span class="cm-ctx-caret" aria-hidden="true">${compactMobile ? "▾" : "▴"}</span>
+          </button>
           ${actionBtn}
         </div>
-        <div class="cm-ctx-lens-chips">${chipsHtml || `<span class="muted mono sm">${T("Noch keine Anker oder Tags erkannt — unten einfach ergänzen.", "No anchors or tags parsed yet — add below.")}</span>`}</div>
-        <form class="cm-ctx-add-form" data-cm-ctx-add-form="${esc(cid)}">
-          <input type="text" class="cm-ctx-add-inp" id="cm-ctx-add-inp" data-cm-ctx-add-inp="${esc(cid)}" placeholder="${T("+ Anker, #tag oder -#ausschluss (Enter)…", "+ Anchor, #tag or -#exclude (Enter)…")}" autocomplete="off" />
-          <button type="submit" class="btn ghost sm">+</button>
-        </form>
+        <div class="cm-ctx-lens-body">
+          <div class="cm-ctx-lens-chips">${chipsHtml || `<span class="muted mono sm">${T("Noch keine Anker oder Tags erkannt — unten einfach ergänzen.", "No anchors or tags parsed yet — add below.")}</span>`}</div>
+          <form class="cm-ctx-add-form" data-cm-ctx-add-form="${esc(cid)}">
+            <input type="text" class="cm-ctx-add-inp" id="cm-ctx-add-inp" data-cm-ctx-add-inp="${esc(cid)}" placeholder="${T("+ Anker, #tag oder -#ausschluss (Enter)…", "+ Anchor, #tag or -#exclude (Enter)…")}" autocomplete="off" />
+            <button type="submit" class="btn ghost sm">+</button>
+          </form>
+        </div>
       </section>`;
   }
 
@@ -25763,6 +25797,21 @@
         state.diveStack = [];
       }
       enterInPlaceEdit(cid);
+      return;
+    }
+    const ctxToggleBtn = e.target.closest("[data-cm-ctx-toggle]");
+    if (ctxToggleBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const sec = ctxToggleBtn.closest(".cm-ctx-lens");
+      if (sec) {
+        const nowCollapsed = sec.classList.toggle("is-collapsed");
+        ctxToggleBtn.setAttribute("aria-expanded", nowCollapsed ? "false" : "true");
+        const caret = ctxToggleBtn.querySelector(".cm-ctx-caret");
+        if (caret) caret.textContent = nowCollapsed ? "▾" : "▴";
+        const cid = ctxToggleBtn.dataset.cmCtxToggle || "";
+        state.ctxLensExpandedCardId = nowCollapsed ? null : cid;
+      }
       return;
     }
     const sharpenBtn = e.target.closest("[data-cm-ctx-sharpen]");
