@@ -3955,10 +3955,13 @@
           .then((posted) => {
             sheetState.relayBarOpen = false;
             renderSheet();
+            if (!posted.burner) {
+              sheetState.bridge?.refreshUserSpace?.(posted.pubId);
+            }
             sheetState.bridge?.toast?.(
               posted.burner
                 ? T(`Blatt mit Wegwerf-ID (${posted.authorName}) öffentlich am Relay geteilt`, `Sheet published with disposable ID (${posted.authorName})`)
-                : T(`Blatt signiert als ${posted.authorName} am Relay veröffentlicht`, `Sheet published signed as ${posted.authorName}`)
+                : T(`Blatt signiert als ${posted.authorName} am Relay veröffentlicht — erscheint im Portfolio`, `Sheet published signed as ${posted.authorName} — now live in your portfolio`)
             );
           })
           .catch((err) => {

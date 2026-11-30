@@ -10608,6 +10608,9 @@
       window.FEED_SHEET.setActiveSpace(sp.id);
     }
     renderGrid();
+    if (sp.isUserSpace && sp.ownerPubId) {
+      openUserSpace(sp.ownerPubId, { silent: true, stayInMode: true });
+    }
     if (state.drawerOpen) renderRecipeDrawer();
     if (state.spacesDrawerOpen) renderSpacesOverview();
   }
@@ -31369,6 +31372,10 @@
         window.FEED_SHEET.syncActiveLinkedDocToFeed();
       }
       renderGrid();
+      const curFeedSp = activeSpace();
+      if (curFeedSp && curFeedSp.isUserSpace && curFeedSp.ownerPubId) {
+        openUserSpace(curFeedSp.ownerPubId, { silent: true, stayInMode: true });
+      }
     }
   }
 
@@ -31528,6 +31535,14 @@
         jumpToCardInContext(cardId);
       },
       openKreisDrawer: () => setKreisDrawerOpen(true),
+      refreshUserSpace: (pubId) => {
+        const pid = pubId || (window.FEED_SOCIAL && window.FEED_SOCIAL.getIdentitySync()?.pubId);
+        if (!pid) return;
+        const hasSp = state.spaces.some((s) => s.isUserSpace && s.ownerPubId === pid);
+        if (hasSp || activeSpace()?.ownerPubId === pid) {
+          openUserSpace(pid, { silent: true, stayInMode: true, keepActiveSpace: activeSpace()?.ownerPubId !== pid });
+        }
+      },
       publishSheetCard: ({ existingCardId, sheetDocId, spaceId, title, body, tags, blocks, provenance, sheetBodyHtml, replyTo, silent = false, stayInSheet = false }) => {
         let card = existingCardId ? DATA.cards.find((c) => c.id === existingCardId) : null;
         if (!card && sheetDocId) {
@@ -32006,6 +32021,7 @@
           isSelf
             ? `
               <button type="button" class="btn primary sm" id="btn-us-save-layout" title="${T("Aktuelle Karten-Positionen signieren & als Grid-Lock im Portfolio speichern", "Sign & save current card positions as portfolio Grid-Lock")}">${T("Grid & Rücken sichern", "Save Grid-Lock")}</button>
+              <button type="button" class="btn ghost sm" id="btn-us-new-sheet" title="${T("Neues Blatt schreiben und übers Relay in dein Portfolio stellen", "Write a new Sheet and share it to your portfolio via relay")}">${T("+ Blatt", "+ Sheet")}</button>
               <button type="button" class="btn ghost sm" id="btn-us-copy-link">${T("Link (#u=…)", "Link (#u=…)")}</button>
               <button type="button" class="btn ghost sm" id="btn-us-edit-back">${T("Kartenrücken", "Card-Back")}</button>
             `
@@ -32052,7 +32068,7 @@
     }
   }
 
-  async function openUserSpace(pubId, { keepSpace = false, silent = false } = {}) {
+  async function openUserSpace(pubId, { keepSpace = false, silent = false, stayInMode = false, keepActiveSpace = false } = {}) {
     if (!window.FEED_SOCIAL) return null;
     const S = window.FEED_SOCIAL;
     const cleanId = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
@@ -32158,15 +32174,17 @@
         }
       }
       persistSpacesLocal();
-      if (state.appMode === "sheet") setAppMode("feed");
-      state.activeSpaceId = spId;
-      state.floorZ = 0;
-      state.diveStack = [];
-      state.unfoldedCard = null;
-      state.target.x = state.cam.x = 0;
-      state.target.y = state.cam.y = 0;
-      state.vel.x = state.vel.y = 0;
-      state.zoom = state.targetZoom = 1.0;
+      if (!stayInMode && state.appMode === "sheet") setAppMode("feed");
+      if (!keepActiveSpace) {
+        state.activeSpaceId = spId;
+        state.floorZ = 0;
+        state.diveStack = [];
+        state.unfoldedCard = null;
+        state.target.x = state.cam.x = 0;
+        state.target.y = state.cam.y = 0;
+        state.vel.x = state.vel.y = 0;
+        state.zoom = state.targetZoom = 1.0;
+      }
       renderGrid();
       if (!silent) {
         const openCnt = cards.filter((c) => !c.isLockedCardBack).length;
@@ -32190,6 +32208,10 @@
     const S = window.FEED_SOCIAL;
     if (e.target.closest("#btn-us-save-layout")) {
       await saveMyUserSpaceLayout();
+      return;
+    }
+    if (e.target.closest("#btn-us-new-sheet")) {
+      setAppMode("sheet");
       return;
     }
     if (e.target.closest("#btn-us-copy-link")) {
@@ -32899,6 +32921,10 @@
       }
       for (const c of DATA.cards) hydrateCardSavedEditions(c);
       renderGrid();
+      const bootSp = activeSpace();
+      if (bootSp && bootSp.isUserSpace && bootSp.ownerPubId) {
+        openUserSpace(bootSp.ownerPubId, { silent: true, stayInMode: true });
+      }
     }
   );
 })();
