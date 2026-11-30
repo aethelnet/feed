@@ -16861,7 +16861,7 @@
     return changed;
   }
 
-  // v82c: Friendly Browser Auto-Distill — automatically expands short RSS teasers (e.g. Tagesschau / FAZ) in-place & applies your Format lens!
+  // v82e: "Read here" is default — automatically distills external article/web cards once in-place into typed blocks (text/images/video/audio) so ALL format lenses work from one single parse!
   async function autoDistillTeaserCardIfNeeded(card) {
     if (!card || !state.localCompanionOnline) return;
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
@@ -16869,11 +16869,13 @@
     const extUrl = getCardPrimaryExternalUrl(base);
     if (!extUrl || !/^https?:\/\//i.test(extUrl)) return;
     if (detectAutoMediaBlockFromUrl(extUrl)) return;
-    const existingTextLen = Array.isArray(base.blocks)
-      ? base.blocks.filter((b) => b && b.type === "text").reduce((acc, b) => acc + String(b.text || "").length, 0)
-      : String(base.body || "").length;
-    const isTeaser = !!base.isRssItem || (existingTextLen < 480 && !base.isLiveAdapter);
-    if (!isTeaser) return;
+    // Skip pure catalog/media adapters that already have rich native audio/video/gallery blocks
+    const hasNativePlayable = Array.isArray(base.blocks) && base.blocks.some((b) => b && (b.type === "audio" || b.type === "video" || (b.type === "gallery" && (b.items || []).length >= 3)));
+    if (hasNativePlayable && base.isLiveAdapter) return;
+    const textBlocks = Array.isArray(base.blocks) ? base.blocks.filter((b) => b && b.type === "text") : [];
+    const existingTextLen = textBlocks.reduce((acc, b) => acc + String(b.text || "").length, 0) || String(base.body || "").length;
+    // Already a full multi-paragraph article -> no need to re-fetch
+    if (!base.isRssItem && textBlocks.length >= 3 && existingTextLen >= 900) return;
 
     base._autoDistillTried = true;
     base._autoDistilling = true;
