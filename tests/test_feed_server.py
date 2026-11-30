@@ -1911,6 +1911,98 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
             with fs._VERIFY_CACHE_LOCK:
                 fs._VERIFY_CACHE.clear()
 
+    def test_v96_image_proxy_resilience_and_wayback_deadlink_fallback(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+
+        fs = self.fs
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        self.assertEqual(fs._sniff_image_mime(png_bytes), "image/png")
+        self.assertEqual(fs._sniff_image_mime(b"\xff\xd8\xff\xe0" + b"\x00" * 20), "image/jpeg")
+
+        orig_fetch = fs.fetch_url_bytes
+        calls: list[dict] = []
+        with fs._IMAGE_PROXY_CACHE_LOCK:
+            fs._IMAGE_PROXY_CACHE.clear()
+        try:
+            def _mock_fetch(url, *args, **kwargs):
+                hdrs = kwargs.get("extra_headers") or {}
+                calls.append({"url": url, "headers": dict(hdrs), "timeout": kwargs.get("timeout")})
+                if "hotlink.example.org/photo.jpg" in url:
+                    if not hdrs.get("Referer"):
+                        raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+                    # Return octet-stream with PNG magic bytes to verify BOTH 403 Referer retry AND magic-byte sniffing!
+                    return png_bytes, "application/octet-stream", url
+                if "archive.org/wayback/available" in url:
+                    wb = json.dumps({
+                        "archived_snapshots": {
+                            "closest": {
+                                "available": True,
+                                "url": "http://web.archive.org/web/20250101000000/https://dead-site.example.org/post",
+                                "status": "200",
+                            }
+                        }
+                    }).encode("utf-8")
+                    return wb, "application/json", url
+                if "web.archive.org/web/20250101000000" in url:
+                    archived_html = b"<html><head><title>Archived Road of a Morning</title></head><body><article><p>Preserved essay text from Wayback Machine.</p></article></body></html>"
+                    return archived_html, "text/html; charset=utf-8", url
+                if "dead-site.example.org/post" in url:
+                    raise TimeoutError("timed out")
+                return orig_fetch(url, *args, **kwargs)
+
+            fs.fetch_url_bytes = _mock_fetch
+
+            # 1. Image proxy resilience: 403 Referer retry + magic-byte MIME detection + short timeout!
+            img_data, img_mime = fs.fetch_image_bytes_resilient("https://hotlink.example.org/photo.jpg", allow_local_test=True)
+            self.assertEqual(img_mime, "image/png")
+            self.assertEqual(img_data, png_bytes)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0]["timeout"], fs.IMAGE_FETCH_TIMEOUT)
+            self.assertIn("https://hotlink.example.org/", calls[1]["headers"].get("Referer", ""))
+
+            # 2. HTTP /api/web/distill dead-link fallback JSON + useWayback snapshot loading
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), fs.FeedRequestHandler)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                req_dead = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/web/distill",
+                    data=json.dumps({"url": "https://dead-site.example.org/post"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_dead, timeout=5)
+                self.assertEqual(ctx.exception.code, 502)
+                dead_pl = json.loads(ctx.exception.read().decode("utf-8"))
+                self.assertTrue(dead_pl["deadLink"])
+                self.assertIn("web.archive.org/web/*/", dead_pl["waybackUrl"])
+
+                req_wb = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/web/distill",
+                    data=json.dumps({"url": "https://dead-site.example.org/post", "useWayback": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_wb, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    wb_pl = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(wb_pl["ok"])
+                    self.assertTrue(wb_pl["fromWayback"])
+                    self.assertIn("Archived Road of a Morning", wb_pl["card"]["title"])
+                    self.assertIn("Wayback ·", wb_pl["card"]["meta"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+        finally:
+            fs.fetch_url_bytes = orig_fetch
+            with fs._IMAGE_PROXY_CACHE_LOCK:
+                fs._IMAGE_PROXY_CACHE.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

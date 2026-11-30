@@ -11603,17 +11603,19 @@
           heroMediaHtml = `<div class="t-comp-stage-wrap" data-open-uid="${esc(t.uid)}">${renderCompositionStageHtml(compLayout, cs || t.cardStyle, { mode: "mini", cardUid: t.uid })}</div>`;
         } else if (isHeroImage && mediaImgs.length >= 2) {
           const galBadge = mediaBadgeHtml || `<span class="t-media-badge mono">1 / ${mediaImgs.length}</span>`;
-          heroMediaHtml = `<div class="t-hero-media is-duo" data-open-uid="${esc(t.uid)}">
-            <img src="${esc(mediaImgs[0])}" alt="${esc(t.title)}" loading="lazy" decoding="async" onerror="this.style.display='none'" />
-            <img src="${esc(mediaImgs[1])}" alt="${esc(t.title)}" loading="lazy" decoding="async" onerror="this.style.display='none'" />
+          const duoErr = "this.dataset.imgErr='1';this.style.display='none';const m=this.closest('.t-hero-media');if(m&&[...m.querySelectorAll('img')].every(i=>i.dataset.imgErr==='1')){m.classList.remove('is-img-loading');m.classList.add('is-broken');m.closest('.tile')?.classList.add('is-hero-broken')}";
+          const duoLoad = "this.closest('.t-hero-media')?.classList.remove('is-img-loading')";
+          heroMediaHtml = `<div class="t-hero-media is-duo is-img-loading" data-open-uid="${esc(t.uid)}">
+            <img src="${esc(mediaImgs[0])}" alt="${esc(t.title)}" loading="lazy" decoding="async" onload="${duoLoad}" onerror="${duoErr}" />
+            <img src="${esc(mediaImgs[1])}" alt="${esc(t.title)}" loading="lazy" decoding="async" onload="${duoLoad}" onerror="${duoErr}" />
             ${galBadge}
           </div>`;
         } else if (isHeroImage) {
           const imgUrl = mediaImgs[0] || null;
           const visEl = imgUrl
-            ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" onerror="this.closest('.t-hero-media')?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />`
+            ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" onload="this.closest('.t-hero-media')?.classList.remove('is-img-loading')" onerror="const m=this.closest('.t-hero-media');m?.classList.remove('is-img-loading');m?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />`
             : ENG.renderBuiltInScene(visMeta.blk.svgScene || "canal");
-          heroMediaHtml = `<div class="t-hero-media" data-open-uid="${esc(t.uid)}">${visEl}${mediaBadgeHtml}</div>`;
+          heroMediaHtml = `<div class="t-hero-media${imgUrl ? " is-img-loading" : ""}" data-open-uid="${esc(t.uid)}">${visEl}${mediaBadgeHtml}</div>`;
         }
         const srcNormForTags = String(`${hMeta.label} ${t.cluster || ""} ${t.author || ""}`).toLowerCase().replace(/[^a-z0-9äöüß]+/g, "");
         const quietTagsHtml = (t.tags || [])
@@ -17499,18 +17501,23 @@
     return null;
   }
 
-  async function openOutgoingLinkInApp(rawUrl, linkLabel = "", triggerBtn = null) {
+  async function openOutgoingLinkInApp(rawUrl, linkLabel = "", triggerBtn = null, opts = {}) {
     const url = String(rawUrl || "").trim();
     if (!/^https?:\/\//i.test(url)) return;
+    const useWayback = !!(opts && opts.useWayback);
+    const forceRetry = !!(opts && opts.forceRetry);
     const sp = activeSpace();
-    const directMedia = detectAutoMediaBlockFromUrl(url, linkLabel || url);
+    const directMedia = !useWayback ? detectAutoMediaBlockFromUrl(url, linkLabel || url) : null;
 
-    // Check if already distilled/cached in DATA.cards
-    const existing = DATA.cards.find((c) => {
-      if (!c) return false;
-      const primary = Array.isArray(c.outgoingLinks) && c.outgoingLinks[0] && c.outgoingLinks[0].url;
-      return primary === url && (c.isWebDistilled || c._inAppPreview);
-    });
+    // Check if already distilled/cached in DATA.cards (skip cache on retry or Wayback request)
+    const existing =
+      !useWayback && !forceRetry
+        ? DATA.cards.find((c) => {
+            if (!c || c.isDeadLinkFallback) return false;
+            const primary = Array.isArray(c.outgoingLinks) && c.outgoingLinks[0] && c.outgoingLinks[0].url;
+            return primary === url && (c.isWebDistilled || c._inAppPreview);
+          })
+        : null;
     if (existing) {
       openCardReader(existing);
       return;
@@ -17571,32 +17578,95 @@
     if (triggerBtn) {
       triggerBtn.disabled = true;
       if (isInlineProseLink) triggerBtn.classList.add("is-loading");
-      else triggerBtn.textContent = T("Lade…", "Loading…");
+      else triggerBtn.textContent = useWayback ? T("Archiv wird geladen…", "Loading archive…") : T("Lade…", "Loading…");
     }
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 16000) : null;
     try {
       const r = await fetch("/api/web/distill", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ url, useWayback }),
+        signal: ctrl ? ctrl.signal : undefined,
       });
-      const data = await r.json();
-      if (!r.ok || !data.ok || !data.card) throw new Error(data.error || `HTTP ${r.status}`);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || !data.ok || !data.card) {
+        const err = new Error(data.error || `HTTP ${r.status}`);
+        err.deadLink = !!data.deadLink || r.status >= 500 || r.status === 404 || r.status === 410;
+        err.waybackUrl = data.waybackUrl || `https://web.archive.org/web/*/${url}`;
+        throw err;
+      }
       const distilled = {
         ...data.card,
         baseId: data.card.id,
         dugForSpaceId: sp.id,
         dugForSpaceIds: [sp.id],
         isWebDistilled: true,
+        isDeadLinkFallback: false,
         _inAppPreview: true,
         depthFloors: data.card.depthFloors || {},
       };
       const prevIdx = DATA.cards.findIndex((c) => c.id === distilled.id);
       if (prevIdx >= 0) DATA.cards[prevIdx] = { ...DATA.cards[prevIdx], ...distilled };
       else DATA.cards.push(distilled);
+      if (data.fromWayback) {
+        toast(T("Archiv-Snapshot aus der Wayback Machine geladen", "Loaded archive snapshot from Wayback Machine"));
+      }
       openCardReader(distilled);
     } catch (err) {
-      toast(T(`Konnte Link nicht entschlacken (${err.message}) — Original ↗ nutzen`, `Could not distill link (${err.message}) — use Original ↗`));
+      const isAbort = err && err.name === "AbortError";
+      const reason = isAbort
+        ? T("Zeitüberschreitung nach 16 s — Zielserver antwortet nicht", "Timed out after 16 s — remote host did not respond")
+        : String(err?.message || err || T("Quelle nicht erreichbar", "Source unreachable"));
+      let dom = "web";
+      try { dom = new URL(url).hostname.replace(/^www\./, ""); } catch {}
+      const dcid = makeCid(`dead:${url}`);
+      const deadId = `dead-${dcid.split(":")[1]}`;
+      const wbUrl = (err && err.waybackUrl) || `https://web.archive.org/web/*/${url}`;
+      const deadCard = {
+        id: deadId,
+        baseId: deadId,
+        cid: dcid,
+        pool: "offen",
+        format: "text",
+        cluster: dom,
+        author: dom,
+        initials: dom.slice(0, 2).toUpperCase() || "WB",
+        color: "#7a5b52",
+        title: (linkLabel && linkLabel !== "Externe Quelle" ? linkLabel : dom),
+        body: reason,
+        meta: T("Quelle nicht erreichbar", "Source unreachable"),
+        isDeadLinkFallback: true,
+        deadLinkUrl: url,
+        deadLinkReason: reason,
+        deadLinkTriedWayback: useWayback,
+        waybackUrl: wbUrl,
+        isWebDistilled: true,
+        _inAppPreview: true,
+        dugForSpaceId: sp.id,
+        dugForSpaceIds: [sp.id],
+        tags: ["archiv", dom.split(".")[0]].filter(Boolean),
+        blocks: [
+          {
+            type: "text",
+            text: useWayback
+              ? T(`Weder die Originalseite noch ein Wayback-Snapshot für ${dom} ließen sich abrufen (${reason}).`, `Neither the original page nor a Wayback snapshot for ${dom} could be fetched (${reason}).`)
+              : T(`Die Seite unter ${dom} antwortet aktuell nicht oder blockiert den Abruf (${reason}). Du kannst direkt nach einem archivierten Snapshot im Web Archive suchen.`, `The page at ${dom} did not respond or blocked fetching (${reason}). You can try loading an archived snapshot from the Web Archive directly here.`),
+          },
+        ],
+        outgoingLinks: [
+          { id: `lnk-orig-${dcid.split(":")[1]}`, label: `Original (${dom})`, url, status: "broken", archiveFallback: wbUrl },
+          { id: `lnk-wb-${dcid.split(":")[1]}`, label: "Web Archive (Wayback Machine)", url: wbUrl, status: "active" },
+        ],
+        depthFloors: {},
+      };
+      const dIdx = DATA.cards.findIndex((c) => c.id === deadId);
+      if (dIdx >= 0) DATA.cards[dIdx] = deadCard;
+      else DATA.cards.push(deadCard);
+      toast(T(`Link antwortet nicht (${shortLabel(reason, 48)}) — Archiv-Optionen geöffnet`, `Link unreachable (${shortLabel(reason, 48)}) — archive options opened`));
+      openCardReader(deadCard);
     } finally {
+      if (abortTimer) clearTimeout(abortTimer);
       if (triggerBtn) {
         triggerBtn.disabled = false;
         if (isInlineProseLink) triggerBtn.classList.remove("is-loading");
@@ -18205,9 +18275,12 @@
         } else if (b.type === "image") {
           const url = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
           const visual = url
-            ? `<img src="${esc(url)}" alt="${esc(b.caption || c.title)}" data-open-lightbox="${esc(c.id)}" data-lb-idx="0" style="cursor:zoom-in;" onerror="this.style.display='none'" />`
+            ? `<img src="${esc(url)}" alt="${esc(b.caption || c.title)}" data-open-lightbox="${esc(c.id)}" data-lb-idx="0" style="cursor:zoom-in;" onload="this.closest('.cm-img-box')?.classList.remove('is-img-loading','is-img-failed')" onerror="const bx=this.closest('.cm-img-box');bx?.classList.remove('is-img-loading');bx?.classList.add('is-img-failed')" />`
             : ENG.renderBuiltInScene(b.svgScene || "canal");
-          blkInner = `<div class="cm-img-box">${visual}<div class="cm-img-bar"><span>${b.caption ? esc(b.caption) : ""}</span><button type="button" class="cm-fmt-btn" data-open-lightbox="${esc(c.id)}" data-lb-idx="0" title="${T("Ruhige Galerie-Ansicht öffnen (Taste G)", "Open calm gallery lightbox (key G)")}">⤢ ${T("Galerie", "Gallery")}</button></div></div>`;
+          const retryHtml = url
+            ? `<div class="cm-img-fallback mono sm"><span class="muted">${T("Bild lädt langsam oder blockiert Abruf", "Image slow or blocked by remote host")}</span><button type="button" class="btn ghost sm" data-retry-img="${esc(url)}">↻ ${T("Neu laden", "Retry")}</button></div>`
+            : "";
+          blkInner = `<div class="cm-img-box${url ? " is-img-loading" : ""}">${visual}${retryHtml}<div class="cm-img-bar"><span>${b.caption ? esc(b.caption) : ""}</span><button type="button" class="cm-fmt-btn" data-open-lightbox="${esc(c.id)}" data-lb-idx="0" title="${T("Ruhige Galerie-Ansicht öffnen (Taste G)", "Open calm gallery lightbox (key G)")}">⤢ ${T("Galerie", "Gallery")}</button></div></div>`;
         }
         if (!blkInner) return "";
 
@@ -18517,13 +18590,25 @@
     const topDiveNow = state.diveStack && state.diveStack[state.diveStack.length - 1];
     const isCurrentDepthAnchor = !!(state.floorZ < 0 && topDiveNow && topDiveNow.anchorTile && topDiveNow.anchorTile.baseId === c.id);
     const cmLensHtml = renderUnfoldedContextLensHtml(realCardObj, cmLens, isCurrentDepthAnchor);
-    const cmEpistemicHtml = renderEpistemicStripHtml(realCardObj);
+    const cmEpistemicHtml = realCardObj.isDeadLinkFallback ? "" : renderEpistemicStripHtml(realCardObj);
+    const deadLinkBannerHtml = realCardObj.isDeadLinkFallback && realCardObj.deadLinkUrl
+      ? `<div class="cm-deadlink-box">
+          <div class="cm-deadlink-meta mono sm">${T("Quelle nicht erreichbar", "Source unreachable")} · ${esc(realCardObj.deadLinkReason || "")}</div>
+          <div class="cm-deadlink-acts">
+            <button type="button" class="btn primary sm" data-distill-wayback-url="${esc(realCardObj.deadLinkUrl)}" data-distill-open-lbl="${esc(realCardObj.title || "")}">${T("Wayback-Snapshot laden", "Load Wayback Snapshot")}</button>
+            <button type="button" class="btn ghost sm" data-distill-retry-url="${esc(realCardObj.deadLinkUrl)}" data-distill-open-lbl="${esc(realCardObj.title || "")}">↻ ${T("Erneut versuchen", "Retry")}</button>
+            <a class="btn ghost sm" href="${esc(realCardObj.deadLinkUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>
+            ${realCardObj.waybackUrl ? `<a class="btn ghost sm" href="${esc(realCardObj.waybackUrl)}" target="_blank" rel="noopener noreferrer">Archive.org ↗</a>` : ""}
+          </div>
+        </div>`
+      : "";
     const autoDistillBannerHtml = realCardObj._autoDistilling
       ? `<div class="cm-distill-loading mono sm muted">${T("Artikel wird werbefrei geladen…", "Loading ad-free full article…")}</div>`
       : "";
     const blocksClass = `cm-blocks${viewMode === "read" ? " is-mode-read" : viewMode === "media" ? " is-mode-media" : ""}`;
     const bodyContent = `
       ${hasCompHeading ? "" : `<h2 class="cm-title">${esc(c.title)}</h2>`}
+      ${deadLinkBannerHtml}
       ${autoDistillBannerHtml}
       ${viewMode !== "images" ? cmEpistemicHtml : ""}
       ${viewMode === "all" ? cmLensHtml : ""}
@@ -26614,6 +26699,35 @@
       e.preventDefault();
       e.stopPropagation();
       openOutgoingLinkInApp(distillOpenBtn.dataset.distillOpenUrl, distillOpenBtn.dataset.distillOpenLbl || "", distillOpenBtn);
+      return;
+    }
+    const distillWaybackBtn = e.target.closest("[data-distill-wayback-url]");
+    if (distillWaybackBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      openOutgoingLinkInApp(distillWaybackBtn.dataset.distillWaybackUrl, distillWaybackBtn.dataset.distillOpenLbl || "", distillWaybackBtn, { useWayback: true });
+      return;
+    }
+    const distillRetryBtn = e.target.closest("[data-distill-retry-url]");
+    if (distillRetryBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      openOutgoingLinkInApp(distillRetryBtn.dataset.distillRetryUrl, distillRetryBtn.dataset.distillOpenLbl || "", distillRetryBtn, { forceRetry: true });
+      return;
+    }
+    const retryImgBtn = e.target.closest("[data-retry-img]");
+    if (retryImgBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const box = retryImgBtn.closest(".cm-img-box");
+      const img = box && box.querySelector("img");
+      const rawSrc = retryImgBtn.dataset.retryImg || (img && img.getAttribute("src")) || "";
+      if (box && img && rawSrc) {
+        box.classList.remove("is-img-failed");
+        box.classList.add("is-img-loading");
+        const sep = rawSrc.includes("?") ? "&" : "?";
+        img.src = `${rawSrc}${sep}_r=${Date.now()}`;
+      }
       return;
     }
     const diveBtn = e.target.closest("[data-ip-ctx-dive]");

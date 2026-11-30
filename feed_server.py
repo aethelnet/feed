@@ -45,6 +45,11 @@ ROOT_DIR = Path(__file__).resolve().parent
 USER_AGENT = "FeedLocalReader/0.2 (+https://feed.aethelburg.network)"
 MAX_FETCH_BYTES = 3_500_000
 FETCH_TIMEOUT = 14
+IMAGE_FETCH_TIMEOUT = 7
+_IMAGE_PROXY_CACHE: dict[str, tuple[float, str, bytes]] = {}
+_IMAGE_PROXY_CACHE_LOCK = threading.Lock()
+_IMAGE_PROXY_CACHE_TTL_SEC = 600.0
+_IMAGE_PROXY_CACHE_MAX_BYTES = 524_288
 
 # Strict public static asset allowlist — never expose .git/, feed_server.py, tests/, or dotfiles!
 ALLOWED_STATIC_FILES = {
@@ -227,6 +232,7 @@ def fetch_url_bytes(
     allow_local_test: bool = False,
     max_bytes: int = MAX_FETCH_BYTES,
     extra_headers: dict[str, str] | None = None,
+    timeout: float = FETCH_TIMEOUT,
 ) -> tuple[bytes, str, str]:
     safe_url = validate_public_http_url(url, allow_local_test=allow_local_test)
     headers = {
@@ -237,7 +243,7 @@ def fetch_url_bytes(
     if extra_headers:
         headers.update(extra_headers)
     req = urllib.request.Request(safe_url, headers=headers)
-    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         final_url = resp.geturl()
         validate_public_http_url(final_url, allow_local_test=allow_local_test)
         ctype = resp.headers.get("Content-Type", "")
@@ -245,6 +251,99 @@ def fetch_url_bytes(
         if len(data) > max_bytes:
             data = data[:max_bytes]
     return data, ctype, final_url
+
+
+def _sniff_image_mime(data: bytes) -> str:
+    if not data or len(data) < 12:
+        return ""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if b"ftypavif" in data[:24] or b"ftypavis" in data[:24]:
+        return "image/avif"
+    return ""
+
+
+def fetch_image_bytes_resilient(raw_url: str, *, allow_local_test: bool = False) -> tuple[bytes, str]:
+    """Fetch an image with short timeout, magic-byte MIME fallback, hotlink Referer retry, and short LRU cache."""
+    key = str(raw_url or "").strip()
+    now = time.time()
+    with _IMAGE_PROXY_CACHE_LOCK:
+        hit = _IMAGE_PROXY_CACHE.get(key)
+        if hit and (now - hit[0]) < _IMAGE_PROXY_CACHE_TTL_SEC:
+            return hit[2], hit[1]
+
+    img_headers = {"Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
+    try:
+        data, ctype, _ = fetch_url_bytes(
+            key,
+            allow_local_test=allow_local_test,
+            extra_headers=img_headers,
+            timeout=IMAGE_FETCH_TIMEOUT,
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            parsed = urllib.parse.urlparse(key)
+            origin_ref = f"{parsed.scheme or 'https'}://{parsed.netloc}/" if parsed.netloc else ""
+            retry_headers = {**img_headers, **({"Referer": origin_ref} if origin_ref else {})}
+            data, ctype, _ = fetch_url_bytes(
+                key,
+                allow_local_test=allow_local_test,
+                extra_headers=retry_headers,
+                timeout=IMAGE_FETCH_TIMEOUT,
+            )
+        else:
+            raise
+
+    mime = (ctype.split(";", 1)[0] or "").strip().lower()
+    if mime not in SAFE_IMAGE_MIMES:
+        sniffed = _sniff_image_mime(data)
+        if sniffed in SAFE_IMAGE_MIMES:
+            mime = sniffed
+        else:
+            raise TypeError("Unsupported or unsafe image type")
+
+    if len(data) <= _IMAGE_PROXY_CACHE_MAX_BYTES:
+        with _IMAGE_PROXY_CACHE_LOCK:
+            if len(_IMAGE_PROXY_CACHE) >= 96:
+                oldest = sorted(_IMAGE_PROXY_CACHE.items(), key=lambda kv: kv[1][0])[:24]
+                for old_k, _ in oldest:
+                    _IMAGE_PROXY_CACHE.pop(old_k, None)
+            _IMAGE_PROXY_CACHE[key] = (now, mime, data)
+    return data, mime
+
+
+def resolve_wayback_snapshot(raw_url: str, *, allow_local_test: bool = False) -> str:
+    """Resolve the closest archived Wayback Machine snapshot URL for a dead, slow, or expired-DNS link."""
+    u = str(raw_url or "").strip()
+    if not re.match(r"^https?://", u, re.I):
+        raise ValueError("Nur gültige http:// oder https:// URLs erlaubt")
+    parsed = urllib.parse.urlparse(u)
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        raise ValueError("Lokale/interne Hosts sind aus Sicherheitsgründen blockiert")
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+            raise ValueError("Private/lokale IP-Adressen sind aus Sicherheitsgründen blockiert")
+    except ValueError as exc:
+        if "Sicherheitsgründen" in str(exc):
+            raise
+    api_url = f"https://archive.org/wayback/available?url={urllib.parse.quote(u, safe='')}"
+    raw, ctype, _ = fetch_url_bytes(api_url, allow_local_test=allow_local_test, timeout=7)
+    pl = json.loads(decode_bytes(raw, ctype))
+    closest = ((pl.get("archived_snapshots") or {}).get("closest") or {}) if isinstance(pl, dict) else {}
+    snap_url = str(closest.get("url") or "").strip()
+    if snap_url.startswith("http://web.archive.org/"):
+        snap_url = "https://" + snap_url[len("http://"):]
+    if snap_url and closest.get("available"):
+        return snap_url
+    return ""
 
 
 def proxy_audio_url(raw_audio_url: str, *, live: bool = False) -> str:
@@ -7631,11 +7730,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             qs = urllib.parse.parse_qs(parsed.query)
             raw_u = (qs.get("url") or [""])[0].strip()
             try:
-                data, ctype, _final = fetch_url_bytes(raw_u, allow_local_test=self.allow_local_test)
-                mime = (ctype.split(";", 1)[0] or "").strip().lower()
-                if mime not in SAFE_IMAGE_MIMES:
-                    self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported or unsafe image type")
-                    return
+                data, mime = fetch_image_bytes_resilient(raw_u, allow_local_test=self.allow_local_test)
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", mime)
                 self.send_header("Content-Length", str(len(data)))
@@ -7643,6 +7738,8 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
                 self.end_headers()
                 self.wfile.write(data)
+            except TypeError:
+                self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported or unsafe image type")
             except ValueError as exc:
                 self.send_error(HTTPStatus.BAD_REQUEST, str(exc))
             except Exception:
@@ -8038,9 +8135,62 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                             return
                     except Exception:
                         pass
-                raw, ctype, final_url = fetch_url_bytes(url, allow_local_test=self.allow_local_test)
-                res = distill_html_to_card(decode_bytes(raw, ctype), final_url)
-                self._send_json({"ok": True, **res})
+                use_wayback = bool(body.get("useWayback"))
+                if use_wayback:
+                    snap_url = resolve_wayback_snapshot(url, allow_local_test=self.allow_local_test)
+                    if not snap_url:
+                        self._send_json(
+                            {
+                                "ok": False,
+                                "deadLink": True,
+                                "error": "Kein Snapshot im Web Archive (Wayback Machine) gefunden",
+                                "originalUrl": url,
+                                "waybackUrl": f"https://web.archive.org/web/*/{url}",
+                            },
+                            status=HTTPStatus.BAD_GATEWAY,
+                        )
+                        return
+                    raw, ctype, final_url = fetch_url_bytes(snap_url, allow_local_test=self.allow_local_test)
+                    res = distill_html_to_card(decode_bytes(raw, ctype), final_url)
+                    if isinstance(res.get("card"), dict):
+                        res["card"]["archiveSnapshotUrl"] = final_url
+                        res["card"]["meta"] = f"Wayback · {res['card'].get('meta') or 'Archiv-Snapshot'}"
+                    self._send_json({"ok": True, "fromWayback": True, "snapshotUrl": final_url, **res})
+                    return
+                try:
+                    raw, ctype, final_url = fetch_url_bytes(url, allow_local_test=self.allow_local_test)
+                    res = distill_html_to_card(decode_bytes(raw, ctype), final_url)
+                    self._send_json({"ok": True, **res})
+                except ValueError as exc:
+                    if "Host nicht auflösbar" in str(exc):
+                        self._send_json(
+                            {
+                                "ok": False,
+                                "deadLink": True,
+                                "error": str(exc),
+                                "originalUrl": url,
+                                "waybackUrl": f"https://web.archive.org/web/*/{url}",
+                            },
+                            status=HTTPStatus.BAD_GATEWAY,
+                        )
+                        return
+                    raise
+                except Exception as exc:
+                    reason = (
+                        f"HTTP {exc.code}" if isinstance(exc, urllib.error.HTTPError)
+                        else "Zeitüberschreitung (Server antwortet zu langsam)" if isinstance(exc, TimeoutError) or "timed out" in str(exc).lower()
+                        else f"Nicht erreichbar ({str(exc)[:80]})"
+                    )
+                    self._send_json(
+                        {
+                            "ok": False,
+                            "deadLink": True,
+                            "error": reason,
+                            "originalUrl": url,
+                            "waybackUrl": f"https://web.archive.org/web/*/{url}",
+                        },
+                        status=HTTPStatus.BAD_GATEWAY,
+                    )
                 return
             if parsed.path == "/api/adapters/query":
                 adapters = body.get("adapters") or DEFAULT_ADAPTERS
