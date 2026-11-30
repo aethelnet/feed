@@ -10649,6 +10649,7 @@
           </div>
           <div class="sp-item-actions">
             <button type="button" class="sp-mini-btn ${sp.pinnedHome ? "is-pinned" : ""}" data-sp-pin-home="${esc(sp.id)}" title="${sp.pinnedHome ? T("Aus Home-Leiste lösen", "Unpin from top bar") : T("In Home-Leiste anpinnen", "Pin to top bar")}">${sp.pinnedHome ? "Home ✓" : "+ Home"}</button>
+            <button type="button" class="sp-mini-btn" data-sp-edit="${esc(sp.id)}" title="${T("Fach umbenennen, Farbe & Rezept bearbeiten", "Rename bay, edit color & recipe")}">✎</button>
             <button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="${T("Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten", "Switch between fixed collection (0% incoming feed) and live feed")}">${sp.collectionOnly ? T("Live-Feed", "Live Feed") : T("Sammlung", "Collection")}</button>
             <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Als Sammlung / Rezept-Link teilen", "Share as collection / recipe link")}">${T("Teilen", "Share")}</button>
             ${!isAct ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="${T(`Karten &amp; Themen (+35 %) in „${esc(curSp.name)}“ aufnehmen`, `Blend cards &amp; topics (+35%) into "${esc(curSp.name)}"`)}">→ ${esc(shortLabel(curSp.name, 12))}</button>` : ""}
@@ -16229,6 +16230,17 @@
       setSpacesDrawerOpen(false);
       return;
     }
+    const editBtn = e.target.closest("[data-sp-edit]");
+    if (editBtn) {
+      selectSpaceById(editBtn.dataset.spEdit);
+      setSpacesDrawerOpen(false);
+      setDrawerOpen(true);
+      setTimeout(() => {
+        const inp = $("#rd-name");
+        if (inp) { inp.focus(); inp.select(); }
+      }, 30);
+      return;
+    }
     const pinBtn = e.target.closest("[data-sp-pin-home]");
     if (pinBtn) {
       const sp = state.spaces.find((s) => s.id === pinBtn.dataset.spPinHome);
@@ -17053,12 +17065,16 @@
   // Recipe Drawer interactions
   $("#rd-name").addEventListener("input", (e) => {
     activeSpace().name = e.target.value || "Fach";
+    persistSpacesLocal();
     renderGrid();
+    if (state.spacesDrawerOpen) renderSpacesOverview();
   });
   $("#rd-color").addEventListener("input", (e) => {
     activeSpace().color = e.target.value;
     $("#rd-color-wrap").style.background = e.target.value;
+    persistSpacesLocal();
     renderGrid();
+    if (state.spacesDrawerOpen) renderSpacesOverview();
   });
   // Delegated live inputs & local background-image upload inside Inline Center-Forge & Unfolded Cards!
   $("#grid-tiles").addEventListener("input", (e) => {
