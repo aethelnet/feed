@@ -971,66 +971,74 @@
     const ctx = br.getContext();
     const allCards = (ctx.cards || []).filter((c) => c && !c.isClearing && !c.isToothGap);
     const savedSet = new Set(Object.keys(ctx.savedByBaseId || {}));
-    const pinnedSet = new Set();
-    for (const arr of Object.values(ctx.pinsBySpace || {})) {
-      for (const p of arr || []) if (p && p.baseId) pinnedSet.add(p.baseId);
-    }
-    const citedAnywhere = allCitedCardIdsAcrossSheets();
-    const isOpenReview = (c) => (savedSet.has(c.id) || pinnedSet.has(c.id)) && !citedAnywhere.has(c.id);
-
-    const counts = {
-      all: allCards.length,
-      open: allCards.filter(isOpenReview).length,
-      saved: allCards.filter((c) => savedSet.has(c.id)).length,
-      pinned: allCards.filter((c) => pinnedSet.has(c.id)).length,
-      own: allCards.filter((c) => !!c.isUserLocal).length,
-    };
-
-    const qLower = sheetState.q.trim().toLowerCase();
     const selSpace = sheetState.spaceId !== "all"
       ? (ctx.spaces || []).find((s) => s.id === sheetState.spaceId) || null
       : null;
 
-    const matchesScopeAndSpace = (c) => {
+    const pinnedSet = new Set();
+    if (selSpace) {
+      for (const p of (ctx.pinsBySpace && ctx.pinsBySpace[selSpace.id]) || []) {
+        if (p && p.baseId) pinnedSet.add(p.baseId);
+      }
+    } else {
+      for (const arr of Object.values(ctx.pinsBySpace || {})) {
+        for (const p of arr || []) if (p && p.baseId) pinnedSet.add(p.baseId);
+      }
+    }
+    const citedAnywhere = allCitedCardIdsAcrossSheets();
+    const isOpenReview = (c) => (savedSet.has(c.id) || pinnedSet.has(c.id)) && !citedAnywhere.has(c.id);
+
+    const matchesSelectedSpace = (c) => {
+      if (!selSpace) return true;
+      const curated = new Set(selSpace.curatedCardIds || []);
+      const inCurated = curated.has(c.id);
+      const inPinnedForSpace = (ctx.pinsBySpace?.[selSpace.id] || []).some((p) => p.baseId === c.id);
+      if (selSpace.collectionOnly) {
+        return inCurated || inPinnedForSpace;
+      }
+      // Strict Space isolation: cards explicitly owned by or dug for another Space never leak via tag overlap!
+      const dugList = Array.isArray(c.dugForSpaceIds) ? c.dugForSpaceIds : (c.dugForSpaceId ? [c.dugForSpaceId] : []);
+      const ownedByThisSpace =
+        (c.originSpaceId && c.originSpaceId === selSpace.id) ||
+        (c.spaceId && c.spaceId === selSpace.id) ||
+        dugList.includes(selSpace.id);
+      const ownedByOtherSpace =
+        !inCurated &&
+        !inPinnedForSpace &&
+        ((c.originSpaceId && c.originSpaceId !== selSpace.id) ||
+          (c.spaceId && c.spaceId !== selSpace.id) ||
+          (dugList.length > 0 && !dugList.includes(selSpace.id)));
+      if (ownedByOtherSpace) return false;
+      if ((c.isUserLocal || c.isForgeDoc || c.sheetDocId) && !c.originSpaceId && !c.spaceId && !inCurated && !inPinnedForSpace) {
+        const homeId = ctx.spaces?.[0]?.id;
+        if (homeId && selSpace.id !== homeId) return false;
+      }
+      const spaceTagKeys = new Set();
+      for (const g of selSpace.tagGroups || []) {
+        for (const [k, v] of Object.entries(g.tags || {})) {
+          if (Number(v) > 0) spaceTagKeys.add(k.toLowerCase());
+        }
+      }
+      const cardTags = (c.tags || []).map((t) => String(t).toLowerCase());
+      const matchesSpaceTags = cardTags.some((t) => spaceTagKeys.has(t));
+      return inCurated || inPinnedForSpace || ownedByThisSpace || matchesSpaceTags;
+    };
+
+    const spaceCards = allCards.filter(matchesSelectedSpace);
+    const counts = {
+      all: spaceCards.length,
+      open: spaceCards.filter(isOpenReview).length,
+      saved: spaceCards.filter((c) => savedSet.has(c.id)).length,
+      pinned: spaceCards.filter((c) => pinnedSet.has(c.id)).length,
+      own: spaceCards.filter((c) => !!c.isUserLocal).length,
+    };
+
+    const qLower = sheetState.q.trim().toLowerCase();
+    const matchesScopeAndQuery = (c) => {
       if (sheetState.scope === "open" && !isOpenReview(c)) return false;
       if (sheetState.scope === "saved" && !savedSet.has(c.id)) return false;
       if (sheetState.scope === "pinned" && !pinnedSet.has(c.id)) return false;
       if (sheetState.scope === "own" && !c.isUserLocal) return false;
-      if (selSpace) {
-        const curated = new Set(selSpace.curatedCardIds || []);
-        const inCurated = curated.has(c.id);
-        const inPinnedForSpace = (ctx.pinsBySpace?.[selSpace.id] || []).some((p) => p.baseId === c.id);
-        if (selSpace.collectionOnly) {
-          if (!inCurated && !inPinnedForSpace) return false;
-        } else {
-          // Strict Space isolation: cards explicitly owned by or dug for another Space never leak via tag overlap!
-          const dugList = Array.isArray(c.dugForSpaceIds) ? c.dugForSpaceIds : (c.dugForSpaceId ? [c.dugForSpaceId] : []);
-          const ownedByThisSpace =
-            (c.originSpaceId && c.originSpaceId === selSpace.id) ||
-            (c.spaceId && c.spaceId === selSpace.id) ||
-            dugList.includes(selSpace.id);
-          const ownedByOtherSpace =
-            !inCurated &&
-            !inPinnedForSpace &&
-            ((c.originSpaceId && c.originSpaceId !== selSpace.id) ||
-              (c.spaceId && c.spaceId !== selSpace.id) ||
-              (dugList.length > 0 && !dugList.includes(selSpace.id)));
-          if (ownedByOtherSpace) return false;
-          if ((c.isUserLocal || c.isForgeDoc || c.sheetDocId) && !c.originSpaceId && !c.spaceId && !inCurated && !inPinnedForSpace) {
-            const homeId = ctx.spaces?.[0]?.id;
-            if (homeId && selSpace.id !== homeId) return false;
-          }
-          const spaceTagKeys = new Set();
-          for (const g of selSpace.tagGroups || []) {
-            for (const [k, v] of Object.entries(g.tags || {})) {
-              if (Number(v) > 0) spaceTagKeys.add(k.toLowerCase());
-            }
-          }
-          const cardTags = (c.tags || []).map((t) => String(t).toLowerCase());
-          const matchesSpaceTags = cardTags.some((t) => spaceTagKeys.has(t));
-          if (!inCurated && !inPinnedForSpace && !ownedByThisSpace && !matchesSpaceTags) return false;
-        }
-      }
       if (qLower) {
         const hay = `${c.title || ""} ${c.author || ""} ${c.cluster || ""} ${c.body || ""} ${(c.tags || []).join(" ")}`.toLowerCase();
         if (!hay.includes(qLower)) return false;
@@ -1038,7 +1046,7 @@
       return true;
     };
 
-    const preTag = allCards.filter(matchesScopeAndSpace);
+    const preTag = spaceCards.filter(matchesScopeAndQuery);
     const mediaById = new Map();
     for (const c of preTag) mediaById.set(c.id, getCardMediaInfo(c));
 
@@ -2182,14 +2190,14 @@
     if (sheetState.railTab === "cards") {
       const scopeBtns = [
         ["all", T("Alle", "All"), queryRes.counts.all],
-        ["open", T("Offen", "Open"), queryRes.counts.open],
+        ["open", T("Unbenutzt", "Unused"), queryRes.counts.open],
         ["saved", T("Gemerkt", "Saved"), queryRes.counts.saved],
         ["pinned", T("Pin", "Pinned"), queryRes.counts.pinned],
         ["own", T("Notizen", "Notes"), queryRes.counts.own],
       ]
         .map(
           ([k, lbl, n]) =>
-            `<button type="button" class="sh-scope-btn ${sheetState.scope === k ? "active" : ""}" data-sh-scope="${k}" title="${k === "open" ? T("Gemerkt oder gepinnt, aber noch in keinem Blatt verwendet", "Saved or pinned, not yet used in any sheet") : esc(lbl)}">${esc(lbl)} <span class="mono">${n}</span></button>`
+            `<button type="button" class="sh-scope-btn ${sheetState.scope === k ? "active" : ""}" data-sh-scope="${k}" title="${k === "open" ? T("Gemerkt oder gepinnt, aber noch in keinem Blatt verwendet", "Saved or pinned, not yet cited in any sheet") : esc(lbl)}">${esc(lbl)} <span class="mono">${n}</span></button>`
         )
         .join("");
 
