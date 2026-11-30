@@ -16753,6 +16753,20 @@
         depthFloors: {},
       };
       if (!DATA.cards.some((c) => c.id === cardId)) DATA.cards.push(mediaCard);
+      if (directMedia.isAudioEmbed && directMedia.embedUrl && isSafeVideoEmbedUrl(directMedia.embedUrl)) {
+        let srcUrl = directMedia.embedUrl;
+        if (/player-widget\.mixcloud\.com\/widget\/iframe/i.test(srcUrl) && !/mini=1/i.test(srcUrl)) {
+          srcUrl += (srcUrl.includes("?") ? "&" : "?") + "mini=1";
+        }
+        const ifr = document.createElement("iframe");
+        ifr.src = srcUrl;
+        ifr.title = directMedia.label || "Audio";
+        ifr.setAttribute("scrolling", "no");
+        ifr.frameBorder = "0";
+        ifr.referrerPolicy = "strict-origin-when-cross-origin";
+        ifr.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share";
+        dockLiveMediaElement(mediaCard, ifr, { provider: directMedia.label || directMedia.provider, isAudioEmbed: true, expanded: true });
+      }
       openCardReader(mediaCard);
       return;
     }
@@ -17311,17 +17325,20 @@
                   })
                   .join("")}</div>`
               : "";
+            const isDockedHere = !!(state.dockedMedia && state.dockedMedia.cardId === c.id);
             const loadActionLbl =
-              b.provider === "mixcloud" ? T("Mixcloud-Player öffnen", "Open Mixcloud player")
-              : b.provider === "soundcloud" ? T("SoundCloud laden", "Load SoundCloud")
+              b.provider === "mixcloud" ? T("Im Player unten öffnen", "Open in bottom player")
+              : b.provider === "soundcloud" ? T("Im Player unten öffnen", "Open in bottom player")
               : isAudOnly ? T("Tonspur laden", "Load audio track")
               : T("Video laden", "Load video");
             let immediateIframeHtml = "";
-            if (b.autoLoadEmbed && isSafeVideoEmbedUrl(embUrl)) {
+            if (isAudioEmbed && isDockedHere) {
+              immediateIframeHtml = `<div class="cm-dm-fallback"><span class="mono sm">♪ ${esc(provName)} ${T("läuft im Player unten rechts (bleibt beim Zuklappen & Space-Wechsel aktiv)", "open in bottom-right player (stays alive across card close & space switches)")}</span></div>`;
+            } else if (!isAudioEmbed && b.autoLoadEmbed && isSafeVideoEmbedUrl(embUrl)) {
               let autoSrc = embUrl;
               if (/auto_play=false/i.test(autoSrc)) autoSrc = autoSrc.replace(/auto_play=false/i, "auto_play=true");
               else if (!/autoplay=/i.test(autoSrc)) autoSrc += (autoSrc.includes("?") ? "&" : "?") + "autoplay=1";
-              immediateIframeHtml = `<div class="cm-video-iframe-wrap ${isAudioEmbed ? "is-audio-embed" : ""}"><iframe src="${esc(autoSrc)}" title="${esc(provName)}" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share" allowfullscreen></iframe></div>`;
+              immediateIframeHtml = `<div class="cm-video-iframe-wrap"><iframe scrolling="no" src="${esc(autoSrc)}" title="${esc(provName)}" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share" allowfullscreen></iframe></div>`;
             }
             const stageHtml = immediateIframeHtml || `
                 <div class="cm-video-yt-stage ${isAudioEmbed ? "is-audio-embed" : ""}" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" role="button" tabindex="0">
@@ -17332,10 +17349,10 @@
               <div class="cm-video-box ${isVert ? "is-vertical" : ""} ${isAudioEmbed ? "is-audio-embed" : ""} ${isAudOnly ? "is-audio-only" : ""}" data-yt-box="${esc(b.videoId || b.provider || "vid")}" data-video-box-card="${esc(c.id)}" data-video-box-bi="${bi}" style="--vid-ar:${arVal.toFixed(4)};">
                 ${stageHtml}
                 <div class="vid-ctrl-bar is-embed-bar">
-                  <span class="mono sm muted">${isAudOnly ? "♪ " : ""}${esc(provName)}${durLbl ? ` · ${esc(durLbl)}` : ""}</span>
+                  <span class="mono sm muted">${isAudOnly || isAudioEmbed ? "♪ " : ""}${esc(provName)}${durLbl ? ` · ${esc(durLbl)}` : ""}</span>
                   <div class="vid-ctrl-right">
                     ${isAudOnly ? `<button type="button" class="vid-btn is-on" data-vid-act="audio-only" title="${T("Video-Bild für diese Karte wieder einblenden", "Show video picture for this card")}">${T("Video zeigen", "Show video")}</button>` : ""}
-                    <button type="button" class="vid-btn" data-vid-act="dock" title="${T("Unten rechts im Mini-Player andocken (spielt beim Schließen & Space-Wechsel weiter)", "Pin to bottom-right mini dock (keeps playing across card close & space switches)")}">↘ ${T("Dock", "Dock")}</button>
+                    ${!isAudioEmbed ? `<button type="button" class="vid-btn" data-vid-act="dock" title="${T("Unten rechts im Mini-Player andocken (spielt beim Schließen & Space-Wechsel weiter)", "Pin to bottom-right mini dock (keeps playing across card close & space switches)")}">↘ ${T("Dock", "Dock")}</button>` : ""}
                   </div>
                 </div>
                 ${trackPillsHtml}
@@ -18655,14 +18672,34 @@
         if (ENG.isAudioPlaying()) ENG.stopAudio(true, false);
         const isAudEmb = box.classList.contains("is-audio-embed");
         let srcUrl = rawEmbed;
+        if (/player-widget\.mixcloud\.com\/widget\/iframe/i.test(srcUrl) && !/mini=1/i.test(srcUrl)) {
+          srcUrl += (srcUrl.includes("?") ? "&" : "?") + "mini=1";
+        }
         if (/auto_play=false/i.test(srcUrl)) srcUrl = srcUrl.replace(/auto_play=false/i, "auto_play=true");
         else if (!/autoplay=/i.test(srcUrl)) srcUrl += (srcUrl.includes("?") ? "&" : "?") + "autoplay=1";
+
+        // v82g: Mount Mixcloud & SoundCloud DIRECTLY in the persistent bottom-right #media-dock so moving DOM nodes NEVER reloads or stops playback!
+        if (isAudEmb) {
+          const provSpan = box.querySelector(".vid-ctrl-bar > span")?.textContent?.replace(/^♪\s*/, "").split("·")[0]?.trim() || "Mixcloud";
+          const ifr = document.createElement("iframe");
+          ifr.src = srcUrl;
+          ifr.title = provSpan;
+          ifr.setAttribute("scrolling", "no");
+          ifr.frameBorder = "0";
+          ifr.referrerPolicy = "strict-origin-when-cross-origin";
+          ifr.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share";
+          dockLiveMediaElement(c, ifr, { provider: provSpan, isAudioEmbed: true, expanded: true });
+          refreshActiveReader();
+          toast(T(`${provSpan} unten rechts geöffnet — dort auf ▶ klicken, läuft beim Weiternavigieren durch`, `${provSpan} opened bottom-right — press ▶ there, keeps playing while you browse`));
+          return true;
+        }
+
         // Persist autoLoadEmbed on the underlying block so background renderGrid() never wipes the running player!
         const boxBi = Number(box.dataset.videoBoxBi || 0);
         const realC = DATA.cards.find((x) => x.id === (c.baseId || c.id)) || c;
         if (Array.isArray(realC?.blocks) && realC.blocks[boxBi]) realC.blocks[boxBi].autoLoadEmbed = true;
         if (Array.isArray(c?.blocks) && c.blocks[boxBi]) c.blocks[boxBi].autoLoadEmbed = true;
-        const iframeHtml = `<div class="cm-video-iframe-wrap ${isAudEmb ? "is-audio-embed" : ""}"><iframe src="${esc(srcUrl)}" title="Media Player" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share" allowfullscreen></iframe></div>`;
+        const iframeHtml = `<div class="cm-video-iframe-wrap"><iframe scrolling="no" src="${esc(srcUrl)}" title="Media Player" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share" allowfullscreen></iframe></div>`;
         const stage = box.querySelector(".cm-video-yt-stage, .cm-video-iframe-wrap");
         if (stage) {
           stage.outerHTML = iframeHtml;

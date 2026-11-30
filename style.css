@@ -15742,7 +15742,12 @@ body.dark .audio-now-bar {
   background: var(--surface-2);
 }
 .md-stage.is-audio-embed iframe {
-  height: 120px;
+  height: 60px;
+}
+.cm-head-acts {
+  flex-wrap: nowrap !important;
+  gap: 4px !important;
+  flex-shrink: 0;
 }
 .md-stage .md-video-el {
   width: 100%;
