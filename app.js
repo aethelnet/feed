@@ -2300,11 +2300,13 @@
     const prevLens = (card && card.contextLens) || {};
     const lockedInc = Array.isArray(prevLens.lockedInclude) ? prevLens.lockedInclude : [];
     const lockedExc = Array.isArray(prevLens.lockedExclude) ? prevLens.lockedExclude : [];
+    const lockedAnc = Array.isArray(prevLens.lockedAnchors) ? prevLens.lockedAnchors : [];
+    const droppedAnc = new Set((Array.isArray(prevLens.droppedAnchors) ? prevLens.droppedAnchors : []).map((x) => String(x || "").toLowerCase()));
     const prevInferred = Array.isArray(prevLens.inferredTags) ? prevLens.inferredTags : [];
 
     const excludeTags = [...lockedExc.map(ctxNormTagClient).filter(Boolean)];
     const includeTags = [...lockedInc.map(ctxNormTagClient).filter(Boolean)];
-    const anchors = [];
+    const anchors = [...lockedAnc.filter((a) => String(a || "").trim().length >= 2)];
 
     let work = combined;
     // 1a) Shorthand negations: -#tag, !tag, whitespace-preceded -word (never breaks lo-fi / hip-hop!)
@@ -2394,7 +2396,9 @@
     const finalExclSet = new Set(finalExclude);
     const finalInclude = ctxDedupeCi(includeTags, CTX_CLIENT_MAX_INCLUDE).filter((t) => !finalExclSet.has(t));
     const finalIncSet = new Set(finalInclude);
-    const finalAnchors = ctxDedupeCi(anchors, CTX_CLIENT_MAX_ANCHORS).filter((a) => !finalExclSet.has(ctxNormTagClient(a)));
+    const finalAnchors = ctxDedupeCi(anchors, CTX_CLIENT_MAX_ANCHORS).filter(
+      (a) => !finalExclSet.has(ctxNormTagClient(a)) && !droppedAnc.has(a.toLowerCase())
+    );
     const ancSlugs = new Set(finalAnchors.map(ctxNormTagClient));
 
     // Quiet local ghost inference from already-loaded DATA.cards matching the anchors (STRICTLY <= 3!)
@@ -2430,6 +2434,8 @@
       includeTags: finalInclude,
       inferredTags: finalInferred,
       excludeTags: finalExclude,
+      lockedAnchors: ctxDedupeCi(lockedAnc, CTX_CLIENT_MAX_ANCHORS),
+      droppedAnchors: [...droppedAnc].slice(0, 12),
       lockedInclude: ctxDedupeCi(lockedInc, CTX_CLIENT_MAX_INCLUDE),
       lockedExclude: ctxDedupeCi(lockedExc, CTX_CLIENT_MAX_EXCLUDE),
       isLongForm,
@@ -6071,6 +6077,32 @@
       }
     }
 
+    // V81C: Show a calm live-loading card while /api/adapters/context-dive fetches fresh results
+    // instead of polluting a clean Space with old cards from other Spaces!
+    if (base._ctxDepthLoading && !coreItems.length) {
+      const searchSummary = [
+        ...(anchorLens && anchorLens.anchors ? anchorLens.anchors : []),
+        ...((anchorLens && anchorLens.includeTags) || []).map((x) => `#${x}`),
+      ].slice(0, 4).join(" · ") || anchor.title;
+      pushUnique(coreItems, {
+        baseId: `${base.id}-ctx-loading`,
+        cid: makeCid(`${base.id}-ctx-loading`),
+        cluster: "Kontext-Suche",
+        color: sp.color || anchor.color,
+        author: "Graph-Brücken",
+        initials: "…",
+        meta: "Live-Suche aktiv",
+        badge: "Lädt…",
+        badgeCls: "deep",
+        title: `Suche Kontext-Brücken für ${shortLabel(searchSummary, 52)}…`,
+        body: "Traversiere direkte Schnittmengen, 1-Hop-Kollabos/Labels und Kontext-Quersprünge streng isoliert für diesen Space.",
+        tags: anchorIncludeTags,
+        isDeep: true,
+        isHorizon: false,
+        isMuted: false,
+      });
+    }
+
     // 2. Real next-floor primary source if explicitly authored on this card (never faked!)
     const nextFloorCurated = base.depthFloors && base.depthFloors[String(depthZ - 1)];
     if (nextFloorCurated && nextFloorCurated.length) {
@@ -6095,12 +6127,38 @@
       });
     }
 
-    // 3. Classify all real unvisited cards in DATA.cards by true semantic proximity to anchor (strictly respecting Social Radius & Exclude Tags!)
+    // 3. STRICT SPACE ISOLATION IN DEPTH (v81c):
+    // Never bleed cards from other Spaces or Demo pools into this Space's depth unless explicitly curated/pinned here!
     const anchorTags = new Set([...(anchor.tags || base.tags || []), ...anchorIncludeTags, ...((anchorLens && anchorLens.inferredTags) || [])]);
     const deepTw = flattenedTags(sp);
+    const spSources = Array.isArray(sp.sources) ? sp.sources : [];
+    const spCuratedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
+    const spPinnedSet = new Set(activePins(sp).map((p) => p.baseId));
+    const isCardAllowedInThisSpaceDepth = (c) => {
+      if (!c || c.id === anchor.baseId || c.id === base.id || visitedInStack.has(c.id)) return false;
+      if (isCardFromMutedFeed(c)) return false;
+      if (anchorExcludeTags.length && cardHitsExcludeTagsClient(c, anchorExcludeTags)) return false;
+      if (spCuratedSet.has(c.id) || spPinnedSet.has(c.id)) return true;
+      // Strict liveOnly isolation: new user Spaces NEVER leak built-in demo cards!
+      if ((sp.liveOnly || state.hideDemoCards) && isBuiltInDemoCard(c)) return false;
+      // Cards dug via adapters belong strictly to the Space(s) they were dug for!
+      if (c.dugForSpaceId || (Array.isArray(c.dugForSpaceIds) && c.dugForSpaceIds.length)) {
+        if (!cardMatchesDugSpace(c, sp.id)) return false;
+      }
+      // User-authored cards belong strictly to their origin Space unless explicitly placed/curated in this Space!
+      if (c.originSpaceId && c.originSpaceId !== sp.id) return false;
+      // Live web/RSS cards must belong to this Space's active feeds/recipe
+      if (c.isRssItem || c.isWebDistilled || c.isWebLinkStub) {
+        if (!isLiveWebCardInSpace(c, sp, deepTw, spPinnedSet, false)) return false;
+      } else if (!c.isLiveAdapter && !c.isUserLocal && spSources.length && !spSources.includes(c.pool)) {
+        return false;
+      }
+      return cardMatchesSocialRadius(c, sp, deepTw);
+    };
+
     const seedSalt = String(anchor.baseId || anchor.title || "").length + depthLevel * 7;
     const candidates = DATA.cards
-      .filter((c) => (!state.hideDemoCards || !isBuiltInDemoCard(c)) && !isCardFromMutedFeed(c) && c.id !== anchor.baseId && c.id !== base.id && !visitedInStack.has(c.id) && !cardHitsExcludeTagsClient(c, anchorExcludeTags) && cardMatchesSocialRadius(c, sp, deepTw))
+      .filter(isCardAllowedInThisSpaceDepth)
       .map((c, ci) => {
         let shared = (c.tags || []).filter((t) => anchorTags.has(t)).length;
         if (anchorEntities.length) {
@@ -6182,13 +6240,17 @@
       });
     }
 
-    // Far tier: real cards thematically further away (0 shared tags / cross-topic horizon drift!)
-    const farCands = candidates
-      .filter((x) => !pickedBaseIds.has(x.c.id))
-      .sort((a, b) => (b.score * 0.4 + b.jitter) - (a.score * 0.4 + a.jitter));
+    // Far tier: ONLY within THIS isolated Space, and NEVER dump unrelated 0-match cards into liveOnly/portal dives!
+    const isPortalAnchor = !!(base.isUserLocal || base.layout || anchorEntities.length > 0);
+    const farCands = sp.liveOnly || isPortalAnchor
+      ? []
+      : candidates
+          .filter((x) => !pickedBaseIds.has(x.c.id))
+          .sort((a, b) => (b.score * 0.4 + b.jitter) - (a.score * 0.4 + a.jitter));
     const farCap = Math.min(5, 2 + depthLevel);
     for (const { c } of farCands.slice(0, farCap)) {
       const nativeSp = findNativeSpaceForCard(c, sp);
+      if (nativeSp.id !== sp.id) continue;
       pushUnique(farItems, {
         baseId: c.id,
         cid: c.cid || makeCid(c.id + c.title),
@@ -8503,6 +8565,8 @@
     if (!lens.anchors.length && !lens.includeTags.length) return;
 
     base._ctxDepthSigByZ = { ...(base._ctxDepthSigByZ || {}), [depthKey]: specSig };
+    base._ctxDepthLoading = true;
+    if (state.floorZ < 0 || state.dilationLevel > 0) renderGrid();
     const sp = activeSpace();
     const depthNum = Math.max(1, Math.min(4, Math.abs(Number(depthZ || -1))));
     const excludeIds = [
@@ -8545,7 +8609,7 @@
 
       const returned = Array.isArray(data.cards) ? data.cards : [];
       if (!returned.length) {
-        if (forceRefresh) toast("Keine weiteren Kontext-Brücken gefunden");
+        if (forceRefresh) toast("Keine weiteren Kontext-Brücken gefunden — klick die Zentrumskarte zum Anpassen");
         return;
       }
 
@@ -8566,7 +8630,14 @@
             text: (raw.signals && raw.signals.text) || (ENG.extractTextSignals ? ENG.extractTextSignals(raw) : { terms: [], era: null }),
           },
         };
-        if (!existing) {
+        if (existing) {
+          const prevSpIds = Array.isArray(existing.dugForSpaceIds)
+            ? existing.dugForSpaceIds
+            : existing.dugForSpaceId
+              ? [existing.dugForSpaceId]
+              : [];
+          if (!prevSpIds.includes(sp.id)) existing.dugForSpaceIds = [...prevSpIds, sp.id];
+        } else {
           DATA.cards.push(enriched);
           hydrateCardSavedEditions(enriched);
           ENG.saveLocalCard(enriched).catch(() => {});
@@ -8585,11 +8656,18 @@
         base.depthFloors = { ...(base.depthFloors || {}), [depthKey]: mergedAtZ.slice(0, 14) };
         const filtNote = data.filteredOutCount > 0 ? ` · ${data.filteredOutCount}× ausgefiltert` : "";
         toast(`Kontext-Brücken: ${depthItems.length} Treffer${filtNote}`);
-        if (state.floorZ < 0 || state.dilationLevel > 0) {
-          renderGrid(null, { animateLabyrinth: true, leporello: "unfold" });
-        }
       }
-    } catch {}
+    } catch {
+      toast("Kontext-Suche gerade nicht erreichbar");
+    } finally {
+      base._ctxDepthLoading = false;
+      if (state.floorZ < 0 || state.dilationLevel > 0) {
+        renderGrid(null, { animateLabyrinth: true, leporello: "unfold" });
+      }
+      if (state.unfoldedCard && state.unfoldedCard.baseId === base.id) {
+        renderGrid();
+      }
+    }
   }
 
   function renderTrailSvg() {
@@ -11099,7 +11177,7 @@
                 <button type="button" class="t-act t-flip-btn" data-flip-card="${esc(t.baseId)}" title="${T("Karte wenden — Quelle &amp; Themen direkt auf der Rückseite feintunen (Taste R)", "Flip card — tune source &amp; topics on the back (key R)")}">↻</button>
                 <button type="button" class="t-act ${pinned ? "pinned" : ""}" data-pin-uid="${esc(t.uid)}" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${pinned ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
                 <button type="button" class="t-act ${spacesContainingCount ? "collected" : ""}" data-space-pick-uid="${esc(t.uid)}" title="${T("In einen Raum oder eine Sammlung legen", "Add to a space or collection")}">${spacesContainingCount ? T(`Raum (${spacesContainingCount})`, `Space (${spacesContainingCount})`) : T("+ Raum", "+ Space")}</button>
-                ${t.isAnchorTile ? `<button type="button" class="t-act dive" data-exit-anchor="1" title="${T("Wieder rauszoomen", "Zoom back out")}">${T("↑ Raus", "↑ Out")}</button>` : ""}
+                ${t.isAnchorTile ? `<button type="button" class="t-act" data-anchor-unfold="${esc(t.baseId)}" title="${T("Aufklappen — geparste Anker, #Tags &amp; Ausschlüsse anpassen", "Unfold — edit parsed anchors, #tags &amp; exclusions")}">⤢ ${T("Kontext", "Context")}</button><button type="button" class="t-act dive" data-exit-anchor="1" title="${T("Wieder rauszoomen", "Zoom back out")}">${T("↑ Raus", "↑ Out")}</button>` : ""}
               </div>
             </div>
           </div>
@@ -16916,8 +16994,14 @@
           <button type="button" class="btn sm" id="btn-cm-match-audio" data-match-audio-card="${esc(c.id)}" title="${T("Abspielbaren Track für dieses Release holen (Lokal / Discogs-Tracks / Audius / YouTube / Archive)", "Find playable track for this release (Local / Discogs Tracks / Audius / YouTube / Archive)")}">♪ ${T("Audio finden", "Find Audio")}</button>
         </div>`
       : "";
+    const realCardObj = DATA.cards.find((x) => x.id === c.id) || c;
+    const cmLens = realCardObj.contextLens || syncCardContextLens(realCardObj) || parseCardContextSpecClient("", realCardObj);
+    const topDiveNow = state.diveStack && state.diveStack[state.diveStack.length - 1];
+    const isCurrentDepthAnchor = !!(state.floorZ < 0 && topDiveNow && topDiveNow.anchorTile && topDiveNow.anchorTile.baseId === c.id);
+    const cmLensHtml = renderUnfoldedContextLensHtml(realCardObj, cmLens, isCurrentDepthAnchor);
     const bodyContent = `
       ${hasCompHeading ? "" : `<h2 class="cm-title">${esc(c.title)}</h2>`}
+      ${cmLensHtml}
       ${audioLookupBarHtml}
       ${hasSheetBody ? `<div class="cm-sheet-body">${c.sheetBodyHtml}</div>` : `${compStageHtml}${hasCompLayout ? "" : `<div class="cm-blocks">${blocksHtml}</div>`}`}
       ${outLinksHtml}
@@ -16953,6 +17037,7 @@
           <button type="button" class="btn ghost sm ${isSavedNow ? "is-on" : ""}" id="btn-cm-save-gal" title="${T("Dauerhaft merken", "Save permanently")}">${isSavedNow ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
           <button type="button" class="btn ghost sm ${isPinnedNow ? "is-on" : ""}" id="btn-cm-pin" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${isPinnedNow ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
           ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-to-table" title="${T("Kurzes Zitat auf deinen 2D-Tisch legen", "Drop quote onto your 2D desk")}">${T("→ Tisch", "→ Desk")}</button>` : ""}
+          ${c.isUserLocal && c.layout ? `<button type="button" class="btn ghost sm" data-cm-inline-edit="${esc(c.id)}" title="${T("Text &amp; Kachel-Zellen direkt bearbeiten", "Edit card text &amp; panes in-place")}">✎ ${T("Text", "Edit")}</button>` : ""}
           ${c.isUserLocal && c.sheetDocId ? `<button type="button" class="btn primary sm" id="btn-cm-open-in-sheet" title="${T("Dieses Blatt im Vollbild weiterbearbeiten", "Continue editing this sheet full-screen")}">${T("Im Blatt öffnen", "Open in Sheet")}</button>` : ""}
           ${!c.isUserLocal ? `<button type="button" class="btn primary sm" id="btn-cm-remix" title="${T("Ganze Karte als eigene bearbeitbare Kachel auf den Tisch forken", "Remix as editable tile on your desk")}">⑂ Remix</button>` : ""}
           <details class="cm-more-details">
@@ -22549,7 +22634,7 @@
     const chips = [];
     for (const a of anchors) {
       if (chips.length >= 6) break;
-      chips.push(`<span class="ip-ctx-chip is-anchor" title="${T("Kontext-Anker (aus deinem Text)", "Context anchor (from your text)")}">${esc(a)}</span>`);
+      chips.push(`<button type="button" class="ip-ctx-chip is-anchor" data-ctx-chip-act="drop-anchor" data-ctx-tag="${esc(a)}" data-ctx-card="${esc(card.id)}" title="${T("Geparster Anker — Klick entfernt ihn", "Parsed anchor — click to remove")}">${esc(a)} ×</button>`);
     }
     for (const t of inc) {
       if (chips.length >= 6) break;
@@ -22568,32 +22653,73 @@
       return isEditing ? `<span class="ip-ctx-hint mono">${T("#tag · -#ausschluss · @artist · reinzoomen schärft Kontext", "#tag · -#exclude · @artist · zoom in to sharpen")}</span>` : "";
     }
     const canDive = anchors.length > 0 || inc.length > 0;
+    const unfoldBtn = `<button type="button" class="ip-ctx-unfold-btn mono" data-ip-unfold-card="${esc(card.id)}" title="${T("Groß aufklappen — geparsten Kontext, Anker &amp; Filter feintunen", "Expand — tune parsed context, anchors &amp; filters")}">⤢</button>`;
     const diveBtn = isEditing && canDive
       ? `<button type="button" class="ip-ctx-dive-btn mono" data-ip-ctx-dive="${esc(card.id)}" title="${T("Fertig schreiben und direkt in den Kontext hinter dieser Karte eintauchen", "Finish and dive directly into the live context behind this card")}">${T("↓ Eintauchen", "↓ Dive")}</button>`
       : "";
-    return `<div class="ip-ctx-chips">${chips.join("")}</div>${diveBtn}`;
+    return `<div class="ip-ctx-chips">${chips.join("")}</div><div class="ip-ctx-acts">${unfoldBtn}${diveBtn}</div>`;
+  }
+
+  function renderUnfoldedContextLensHtml(card, lens, isCurrentDepthAnchor = false) {
+    if (!card || !lens) return "";
+    const anchors = (lens.anchors || []).slice(0, CTX_CLIENT_MAX_ANCHORS);
+    const inc = (lens.includeTags || []).slice(0, CTX_CLIENT_MAX_INCLUDE);
+    const exc = (lens.excludeTags || []).slice(0, CTX_CLIENT_MAX_EXCLUDE);
+    const ghosts = (lens.inferredTags || []).slice(0, CTX_CLIENT_MAX_INFERRED);
+    const cid = card.id;
+    const chipsHtml = [
+      ...anchors.map((a) => `<button type="button" class="ip-ctx-chip is-anchor" data-ctx-chip-act="drop-anchor" data-ctx-tag="${esc(a)}" data-ctx-card="${esc(cid)}" title="${T("Geparster Anker — Klick entfernt ihn", "Parsed anchor — click to remove")}">${esc(a)} ×</button>`),
+      ...inc.map((t) => `<button type="button" class="ip-ctx-chip is-inc" data-ctx-chip-act="to-exc" data-ctx-tag="${esc(t)}" data-ctx-card="${esc(cid)}" title="${T("Fester Kontext — Klick schließt aus (−)", "Fixed context — click to exclude (−)")}">#${esc(t)}</button>`),
+      ...exc.map((e) => `<button type="button" class="ip-ctx-chip is-exc" data-ctx-chip-act="clear-exc" data-ctx-tag="${esc(e)}" data-ctx-card="${esc(cid)}" title="${T("Ausgeschlossen — Klick löst Sperre", "Excluded — click to clear")}">−${esc(e)}</button>`),
+      ...ghosts.map((g) => `<button type="button" class="ip-ctx-chip is-ghost" data-ctx-chip-act="promote" data-ctx-tag="${esc(g)}" data-ctx-card="${esc(cid)}" title="${T("Vorschlag — Klick macht fest (+)", "Suggestion — click to lock (+)")}">~${esc(g)}</button>`),
+    ].join("");
+    const actionBtn = isCurrentDepthAnchor
+      ? `<button type="button" class="btn primary sm" data-cm-ctx-sharpen="${esc(cid)}">↻ ${T("Kontext neu schärfen", "Resharpen Context")}</button>`
+      : `<button type="button" class="btn sm" data-ip-ctx-dive="${esc(cid)}">↓ ${T("In Kontext eintauchen", "Dive into Context")}</button>`;
+    return `
+      <section class="cm-ctx-lens" data-cm-ctx-card="${esc(cid)}">
+        <div class="cm-ctx-lens-head">
+          <span class="mono sm">${T("Geparster Kontext", "Parsed Context")}</span>
+          ${actionBtn}
+        </div>
+        <div class="cm-ctx-lens-chips">${chipsHtml || `<span class="muted mono sm">${T("Noch keine Anker oder Tags erkannt — unten einfach ergänzen.", "No anchors or tags parsed yet — add below.")}</span>`}</div>
+        <form class="cm-ctx-add-form" data-cm-ctx-add-form="${esc(cid)}">
+          <input type="text" class="cm-ctx-add-inp" id="cm-ctx-add-inp" data-cm-ctx-add-inp="${esc(cid)}" placeholder="${T("+ Anker, #tag oder -#ausschluss (Enter)…", "+ Anchor, #tag or -#exclude (Enter)…")}" autocomplete="off" />
+          <button type="submit" class="btn ghost sm">+</button>
+        </form>
+      </section>`;
   }
 
   function handleContextChipToggle(cardId, action, tag) {
     const card = DATA.cards.find((c) => c.id === cardId);
     if (!card || !tag) return;
-    const nt = ctxNormTagClient(tag);
-    if (!nt) return;
-    const lens = card.contextLens || syncCardContextLens(card) || { anchors: [], includeTags: [], inferredTags: [], excludeTags: [], lockedInclude: [], lockedExclude: [] };
+    const lens = card.contextLens || syncCardContextLens(card) || { anchors: [], includeTags: [], inferredTags: [], excludeTags: [], lockedAnchors: [], droppedAnchors: [], lockedInclude: [], lockedExclude: [] };
     let lInc = new Set((lens.lockedInclude || []).map(ctxNormTagClient).filter(Boolean));
     let lExc = new Set((lens.lockedExclude || []).map(ctxNormTagClient).filter(Boolean));
+    let lAnc = [...(lens.lockedAnchors || [])];
+    let dAnc = new Set((lens.droppedAnchors || []).map((x) => String(x || "").toLowerCase()));
 
-    if (action === "promote") {
-      lExc.delete(nt);
-      lInc.add(nt);
-    } else if (action === "to-exc") {
-      lInc.delete(nt);
-      lExc.add(nt);
-    } else if (action === "clear-exc") {
-      lExc.delete(nt);
+    if (action === "drop-anchor") {
+      const low = String(tag).trim().toLowerCase();
+      lAnc = lAnc.filter((a) => String(a || "").toLowerCase() !== low);
+      dAnc.add(low);
+    } else {
+      const nt = ctxNormTagClient(tag);
+      if (!nt) return;
+      if (action === "promote") {
+        lExc.delete(nt);
+        lInc.add(nt);
+      } else if (action === "to-exc") {
+        lInc.delete(nt);
+        lExc.add(nt);
+      } else if (action === "clear-exc") {
+        lExc.delete(nt);
+      }
     }
     card.contextLens = {
       ...lens,
+      lockedAnchors: ctxDedupeCi(lAnc, CTX_CLIENT_MAX_ANCHORS),
+      droppedAnchors: [...dAnc].slice(0, 12),
       lockedInclude: [...lInc].slice(0, CTX_CLIENT_MAX_INCLUDE),
       lockedExclude: [...lExc].slice(0, CTX_CLIENT_MAX_EXCLUDE),
     };
@@ -22606,13 +22732,54 @@
       stripEl.innerHTML = html;
       stripEl.classList.toggle("hidden", !html);
     }
-    // If we are currently inside this card's depth, sharpen immediately!
     const topDive = state.diveStack && state.diveStack[state.diveStack.length - 1];
     if (state.floorZ < 0 && topDive && topDive.anchorTile && topDive.anchorTile.baseId === card.id) {
       hydrateContextDepthForCard(card, state.floorZ, true);
+    }
+    if (state.unfoldedCard && state.unfoldedCard.baseId === card.id) {
+      renderGrid();
     } else if (state.floorZ === 0) {
       renderGrid();
     }
+  }
+
+  function applyManualContextAddition(cardId, rawInput) {
+    const card = DATA.cards.find((c) => c.id === cardId);
+    const val = String(rawInput || "").trim();
+    if (!card || !val) return;
+    const parsed = parseCardContextSpecClient(val, null);
+    const prev = card.contextLens || syncCardContextLens(card) || {};
+    const lAnc = [...(prev.lockedAnchors || [])];
+    const dAnc = new Set((prev.droppedAnchors || []).map((x) => String(x || "").toLowerCase()));
+    const lInc = new Set((prev.lockedInclude || []).map(ctxNormTagClient).filter(Boolean));
+    const lExc = new Set((prev.lockedExclude || []).map(ctxNormTagClient).filter(Boolean));
+
+    for (const ex of parsed.excludeTags || []) {
+      lInc.delete(ex);
+      lExc.add(ex);
+    }
+    for (const inc of parsed.includeTags || []) {
+      lExc.delete(inc);
+      lInc.add(inc);
+    }
+    for (const anc of parsed.anchors || []) {
+      dAnc.delete(anc.toLowerCase());
+      lAnc.push(anc);
+    }
+    card.contextLens = {
+      ...prev,
+      lockedAnchors: ctxDedupeCi(lAnc, CTX_CLIENT_MAX_ANCHORS),
+      droppedAnchors: [...dAnc].slice(0, 12),
+      lockedInclude: [...lInc].slice(0, CTX_CLIENT_MAX_INCLUDE),
+      lockedExclude: [...lExc].slice(0, CTX_CLIENT_MAX_EXCLUDE),
+    };
+    syncCardContextLens(card);
+    ENG.saveLocalCard(card).catch(() => {});
+    const topDive = state.diveStack && state.diveStack[state.diveStack.length - 1];
+    if (state.floorZ < 0 && topDive && topDive.anchorTile && topDive.anchorTile.baseId === card.id) {
+      hydrateContextDepthForCard(card, state.floorZ, true);
+    }
+    renderGrid();
   }
 
   const BSP_TYPO_MODES = {
@@ -22886,6 +23053,7 @@
 
     const idleHoverActions = !isEditing
       ? `<div class="ip-idle-actions">
+           <button type="button" class="ip-idle-flip" data-ip-unfold-card="${esc(t.baseId)}" title="Groß aufklappen — geparsten Kontext &amp; Anker anpassen">⤢</button>
            <button type="button" class="ip-idle-flip" data-flip-card="${esc(t.baseId)}" title="Kachel wenden — Rückseite (Schrift, Format, Kreis)">↻</button>
            <button type="button" class="ip-idle-move" data-ip-move-card="${esc(t.baseId)}" title="Kasten frei verschieben">⋮⋮</button>
          </div>`
@@ -22941,7 +23109,7 @@
     }
     const ctxStripInner = renderCardContextStripInnerHtml(base, isEditing);
     return `
-      <article class="tile is-bsp-tile is-user-card${forkInfo ? " is-remix-tile" : ""} typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}${state.flyPulseBaseId === t.baseId ? " is-fly-target" : ""}${stackCls}${islandCls}${fontCls}" style="${bgVar}${inkVar}${accVar}${stackZ}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
+      <article class="tile is-bsp-tile is-user-card${t.isAnchorTile ? " is-anchor-tile" : ""}${forkInfo ? " is-remix-tile" : ""} typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}${state.flyPulseBaseId === t.baseId ? " is-fly-target" : ""}${stackCls}${islandCls}${fontCls}" style="${bgVar}${inkVar}${accVar}${stackZ}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
         ${stackIdxBadge}
         ${islandPillHtml}
         ${microBarHtml}
@@ -24666,11 +24834,25 @@
   }, true);
 
   document.addEventListener("input", (e) => {
-    if (e.target && e.target.id === "if-text-inp") updateCtxAutocompleteForTextarea(e.target);
+    if (e.target && (e.target.id === "if-text-inp" || e.target.id === "cm-ctx-add-inp")) {
+      updateCtxAutocompleteForTextarea(e.target);
+    }
+  });
+
+  document.addEventListener("submit", (e) => {
+    const form = e.target && e.target.closest ? e.target.closest("[data-cm-ctx-add-form]") : null;
+    if (!form) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const inp = form.querySelector("[data-cm-ctx-add-inp]");
+    if (!inp) return;
+    closeCtxAutocomplete();
+    applyManualContextAddition(form.dataset.cmCtxAddForm, inp.value);
+    inp.value = "";
   });
 
   document.addEventListener("click", (e) => {
-    if (!e.target.closest("#ctx-ac-pop") && !e.target.closest("[data-ip-ta]") && e.target.id !== "if-text-inp") {
+    if (!e.target.closest("#ctx-ac-pop") && !e.target.closest("[data-ip-ta]") && e.target.id !== "if-text-inp" && e.target.id !== "cm-ctx-add-inp") {
       if (_ctxAcState.open) closeCtxAutocomplete();
     }
     const chipBtn = e.target.closest("[data-ctx-chip-act]");
@@ -24680,17 +24862,53 @@
       handleContextChipToggle(chipBtn.dataset.ctxCard, chipBtn.dataset.ctxChipAct, chipBtn.dataset.ctxTag);
       return;
     }
+    const unfoldOwnBtn = e.target.closest("[data-ip-unfold-card], [data-anchor-unfold]");
+    if (unfoldOwnBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const cid = unfoldOwnBtn.dataset.ipUnfoldCard || unfoldOwnBtn.dataset.anchorUnfold;
+      closeCtxAutocomplete();
+      if (state.editingTileId === cid) exitInPlaceEdit();
+      const tile = state.currentTiles.find((x) => x.baseId === cid) || DATA.cards.find((x) => x.id === cid);
+      if (tile) openCardReader(tile);
+      return;
+    }
+    const editOwnBtn = e.target.closest("[data-cm-inline-edit]");
+    if (editOwnBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const cid = editOwnBtn.dataset.cmInlineEdit;
+      state.unfoldedCard = null;
+      if (state.floorZ < 0) {
+        state.floorZ = 0;
+        state.diveStack = [];
+      }
+      enterInPlaceEdit(cid);
+      return;
+    }
+    const sharpenBtn = e.target.closest("[data-cm-ctx-sharpen]");
+    if (sharpenBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const cid = sharpenBtn.dataset.cmCtxSharpen;
+      const card = DATA.cards.find((x) => x.id === cid);
+      state.unfoldedCard = null;
+      if (card) hydrateContextDepthForCard(card, state.floorZ || -1, true);
+      renderGrid();
+      return;
+    }
     const diveBtn = e.target.closest("[data-ip-ctx-dive]");
     if (diveBtn) {
       e.preventDefault();
       e.stopPropagation();
       const cid = diveBtn.dataset.ipCtxDive;
       closeCtxAutocomplete();
+      state.unfoldedCard = null;
       if (state.editingTileId === cid) exitInPlaceEdit();
       const tile = state.currentTiles.find((x) => x.baseId === cid) || DATA.cards.find((x) => x.id === cid);
       if (tile) enterClusterForTile(tile);
     }
-  });
+  }, true);
   $("#grid-tiles")?.addEventListener("dragover", (e) => {
     const target = e.target.closest(".ip-pane[data-ip-pane], [data-empty-slot-add]");
     if (!target) return;

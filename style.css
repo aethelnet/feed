@@ -15340,9 +15340,74 @@ body.dark .audio-now-bar {
   cursor: pointer;
 }
 .ip-ctx-chip.is-anchor {
-  cursor: default;
+  cursor: pointer;
   border-color: color-mix(in srgb, var(--text) 35%, transparent);
   font-weight: 550;
+}
+.ip-ctx-chip.is-anchor:hover {
+  border-color: #c24141;
+  color: #c24141;
+}
+.ip-ctx-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.ip-ctx-unfold-btn {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text);
+  border-radius: 0;
+  padding: 1px 5px;
+  font-size: 10px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.ip-ctx-unfold-btn:hover {
+  background: var(--surface-2);
+}
+.cm-ctx-lens {
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 92%, var(--bg) 8%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cm-ctx-lens-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cm-ctx-lens-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.cm-ctx-add-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.cm-ctx-add-inp {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  border-bottom: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text);
+  font-family: var(--grotesk);
+  font-size: 12px;
+  padding: 4px 2px;
+  outline: none;
+}
+.cm-ctx-add-inp:focus {
+  border-bottom-color: var(--text);
 }
 .ip-ctx-chip.is-inc {
   border-color: var(--fe-accent, #368470);
