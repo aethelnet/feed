@@ -721,10 +721,17 @@ class ArticleDistiller(HTMLParser):
             self._pic_alt = ""
             return
         if t == "img":
+            try:
+                w_attr = int(re.sub(r"[^0-9]", "", str(attr.get("width") or "")) or 0)
+                h_attr = int(re.sub(r"[^0-9]", "", str(attr.get("height") or "")) or 0)
+            except Exception:
+                w_attr, h_attr = 0, 0
+            if (0 < w_attr < 140) or (0 < h_attr < 100):
+                return
             best_ss = _pick_best_srcset_url(attr.get("data-srcset") or attr.get("srcset") or "")
             src = best_ss or attr.get("data-original") or attr.get("data-lazy-src") or attr.get("data-src") or attr.get("src") or ""
             alt_txt = clean_ws(attr.get("alt") or attr.get("title") or "")[:140]
-            if src and not src.startswith("data:") and not re.search(r"(pixel|tracker|1x1|spacer|avatar|icon|logo|badge)", src, re.I):
+            if src and not src.startswith("data:") and not re.search(r"(pixel|tracker|1x1|spacer|avatar|icon|logo|badge|emoji|sprite|[-_/]thumb(?:nail)?s?[-_/\.])", src, re.I):
                 full = urllib.parse.urljoin(self.base_url, src)
                 if self._in_picture:
                     if alt_txt and not self._pic_alt:
@@ -1187,6 +1194,159 @@ def extract_discogs_metadata(html_text: str, url: str) -> dict:
     return out
 
 
+class CatalogSubsetParser(HTMLParser):
+    """v98 Subset Browser detector: extracts repeated linked catalog grids (>=4 items), safe GET search forms, and next-page links."""
+
+    SKIP_TAGS = {"script", "style", "noscript", "svg", "template", "head"}
+    VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+    SEARCH_PARAM_NAMES = {"q", "s", "search", "query", "k", "keyword", "keywords", "term", "terms", "find", "text"}
+
+    def __init__(self, base_url: str):
+        super().__init__(convert_charrefs=True)
+        self.base_url = base_url
+        self.depth = 0
+        self.skip_until: int | None = None
+        self.in_a: dict | None = None
+        self.a_depth = 0
+        self.items_raw: list[dict] = []
+        self.next_url = ""
+        self.active_form: dict | None = None
+        self.search_form: dict | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]):
+        t = tag.lower()
+        attr = {k.lower(): (v or "") for k, v in attrs}
+        is_void = t in self.VOID_TAGS
+        parent_depth = self.depth
+        if not is_void:
+            self.depth += 1
+        if self.skip_until is not None:
+            return
+        if t in self.SKIP_TAGS:
+            if not is_void:
+                self.skip_until = parent_depth
+            return
+        # Safe GET search form detection (never POST/login/checkout!)
+        if t == "form" and not self.search_form:
+            method = (attr.get("method") or "get").strip().lower()
+            action = (attr.get("action") or "").strip()
+            if method == "get" and not re.search(r"(login|signin|signup|register|cart|checkout|newsletter|subscribe)", action, re.I):
+                full_act = urllib.parse.urljoin(self.base_url, action) if action else self.base_url.split("?", 1)[0]
+                if re.match(r"^https?://", full_act, re.I):
+                    self.active_form = {"actionUrl": full_act, "paramName": "", "placeholder": "", "hiddenParams": {}}
+        if t == "input" and self.active_form is not None:
+            itype = (attr.get("type") or "text").strip().lower()
+            iname = (attr.get("name") or "").strip()
+            if itype == "hidden" and iname and len(self.active_form["hiddenParams"]) < 5:
+                self.active_form["hiddenParams"][iname] = (attr.get("value") or "")[:80]
+            elif itype in ("search", "text", "") and iname and not self.active_form["paramName"]:
+                if itype == "search" or iname.lower() in self.SEARCH_PARAM_NAMES or re.search(r"(search|suche|find|query)", (attr.get("placeholder") or attr.get("aria-label") or iname), re.I):
+                    self.active_form["paramName"] = iname
+                    self.active_form["placeholder"] = clean_ws(attr.get("placeholder") or attr.get("aria-label") or "")[:64]
+
+        if t == "a":
+            href = (attr.get("href") or "").strip()
+            rel = (attr.get("rel") or "").lower()
+            if href and not href.startswith(("#", "mailto:", "javascript:", "tel:")):
+                full = urllib.parse.urljoin(self.base_url, href)
+                if re.match(r"^https?://", full, re.I):
+                    if not self.next_url and ("next" in rel.split() or re.search(r"[?&]page=\d+", full)):
+                        self.next_url = full
+                    if not re.search(r"(twitter\.com/intent|x\.com/intent|facebook\.com/sharer|/login|/signup|/register|cookie|privacy|/terms)", full, re.I):
+                        self.in_a = {
+                            "url": full,
+                            "img": "",
+                            "texts": [],
+                            "title_attr": clean_ws(attr.get("title") or attr.get("aria-label") or "")[:120],
+                            "depth": parent_depth,
+                        }
+                        self.a_depth = self.depth
+        elif t == "img" and self.in_a is not None and not self.in_a["img"]:
+            best_ss = _pick_best_srcset_url(attr.get("data-srcset") or attr.get("srcset") or "")
+            src = best_ss or attr.get("data-original") or attr.get("data-lazy-src") or attr.get("data-src") or attr.get("src") or ""
+            if src and not src.startswith("data:") and not re.search(r"(pixel|tracker|1x1|spacer|avatar|icon|logo|badge|emoji|sprite)", src, re.I):
+                self.in_a["img"] = urllib.parse.urljoin(self.base_url, src)
+                alt = clean_ws(attr.get("alt") or "")[:120]
+                if alt and not self.in_a["title_attr"]:
+                    self.in_a["title_attr"] = alt
+
+    def handle_endtag(self, tag: str):
+        t = tag.lower()
+        if t not in self.VOID_TAGS:
+            self.depth = max(0, self.depth - 1)
+        if self.skip_until is not None:
+            if self.depth <= self.skip_until:
+                self.skip_until = None
+            return
+        if t == "form" and self.active_form is not None:
+            if self.active_form.get("paramName") and not self.search_form:
+                self.search_form = self.active_form
+            self.active_form = None
+        if t == "a" and self.in_a is not None:
+            rec = self.in_a
+            self.in_a = None
+            raw_lines = [clean_ws(x) for x in rec["texts"] if clean_ws(x)]
+            title = raw_lines[0] if raw_lines else rec["title_attr"]
+            subtitle = " · ".join(raw_lines[1:3])[:90] if len(raw_lines) >= 2 else ""
+            if not self.next_url and re.fullmatch(r"(next|next page|weiter|nächste|›|»|→)", (title or "").lower()):
+                self.next_url = rec["url"]
+            if rec["img"] and title and len(title) >= 2:
+                self.items_raw.append({
+                    "url": rec["url"],
+                    "title": title[:110],
+                    "subtitle": subtitle,
+                    "img": rec["img"],
+                })
+
+    def handle_data(self, data: str):
+        if self.skip_until is not None or self.in_a is None:
+            return
+        txt = clean_ws(data)
+        if txt:
+            self.in_a["texts"].append(txt)
+
+
+def extract_catalog_and_search(html_text: str, base_url: str) -> tuple[list[dict], dict | None, str]:
+    """Detect structured visual catalog grids (>=4 items) & safe GET search form for v98 Subset Browser."""
+    if not html_text:
+        return [], None, ""
+    cp = CatalogSubsetParser(base_url)
+    try:
+        cp.feed(html_text[:450000])
+    except Exception:
+        pass
+    base_norm = base_url.rstrip("/").lower()
+    base_host = (urllib.parse.urlparse(base_url).hostname or "").lower().replace("www.", "")
+    seen_u: set[str] = set()
+    clean_items: list[dict] = []
+    for it in cp.items_raw:
+        u = it["url"]
+        norm = u.rstrip("/").lower()
+        if norm == base_norm or norm in seen_u:
+            continue
+        seen_u.add(norm)
+        u_host = (urllib.parse.urlparse(u).hostname or "").lower().replace("www.", "")
+        # Prefer items on same domain or direct subdomain (e.g. bandcamp artist subdomains on a label page!)
+        same_family = (u_host == base_host) or u_host.endswith("." + base_host) or base_host.endswith("." + u_host)
+        if not same_family and len(cp.items_raw) < 8:
+            continue
+        prox = proxy_image_url(it["img"])
+        if not prox:
+            continue
+        clean_items.append({
+            "url": u,
+            "title": it["title"],
+            "subtitle": it["subtitle"],
+            "imageUrl": prox,
+        })
+        if len(clean_items) >= 36:
+            break
+    if len(clean_items) < 4:
+        return [], cp.search_form, ""
+    next_u = cp.next_url if cp.next_url and cp.next_url.rstrip("/").lower() != base_norm else ""
+    return clean_items, cp.search_form, next_u
+
+
 def distill_html_to_card(html_text: str, url: str) -> dict:
     parser = ArticleDistiller(url)
     parser.feed(html_text)
@@ -1294,6 +1454,10 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
         if clean_auds:
             ld_audios.append(clean_auds[0])
 
+    # v98: Detect structured catalog/collection grids (>=4 visual linked items) + safe GET site search!
+    catalog_items, catalog_search, catalog_next_url = extract_catalog_and_search(html_text, url)
+    is_catalog_page = len(catalog_items) >= 4 and not (yt_vid or vm_vid or dm_vid or mc_key or embed_peertube or bc_meta.get("tracks"))
+
     # Prepend crisp cover + up to 12 high-res gallery images (scoped to <article>/<main> when available so sidebar teasers never pollute!)
     scoped_imgs = parser.images_main if parser.images_main else parser.images
     raw_img_cands = [
@@ -1315,7 +1479,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
         return re.sub(r"(?:[-_](?:\d{2,4}x\d{2,4}|\d{3,4}w?))(?=\.[a-z]{3,4}$)", "", no_q, flags=re.I).lower()
 
     for rc in raw_img_cands:
-        if not rc or re.search(r"(pixel|tracker|1x1|spacer|favicon|avatar|emoji|sprite|\.svg(\?|$))", rc, re.I):
+        if not rc or re.search(r"(pixel|tracker|1x1|spacer|favicon|avatar|emoji|sprite|[-_/]thumb(?:nail)?s?[-_/\.|]|(?:^|[/_-])(?:48x48|64x64|80x80|96x96|100x100|120x120)(?:[._-]|$)|\.svg(\?|$))", rc, re.I):
             continue
         abs_u = urllib.parse.urljoin(url, rc)
         dkey = _img_dedupe_key(abs_u)
@@ -1328,8 +1492,12 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             media_images.append({"imageUrl": prox, "caption": cap})
             if len(media_images) >= 12:
                 break
-    cover_proxied = media_images[0]["imageUrl"] if media_images else ""
-    if len(media_images) >= 2 and not (yt_vid or vm_vid or dm_vid or mc_key or embed_peertube):
+    cover_proxied = media_images[0]["imageUrl"] if media_images else (catalog_items[0]["imageUrl"] if catalog_items else "")
+    if is_catalog_page:
+        # Keep catalog pages focused on the structured catalog grid instead of dumping duplicate thumbnails into a gallery block
+        if cover_proxied:
+            blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": title})
+    elif len(media_images) >= 2 and not (yt_vid or vm_vid or dm_vid or mc_key or embed_peertube):
         blocks.insert(0, {
             "type": "gallery",
             "items": media_images,
@@ -1529,12 +1697,16 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "minutesAgo": 1,
             "author": author,
             "initials": initials,
-            "meta": f"{src_label} · {dg_meta.get('era') or 'importiert'}",
+            "meta": f"Katalog · {len(catalog_items)} Einträge" if is_catalog_page else f"{src_label} · {dg_meta.get('era') or 'importiert'}",
             "source": f"Web · {src_label}",
             "color": "#2b7a68" if (is_bandcamp or is_nina) else ("#b4783c" if is_discogs else "#3d6b7d"),
             "visibility": "local",
             "isUserLocal": True,
             "isWebDistilled": True,
+            "isCatalogPage": is_catalog_page,
+            "catalogItems": catalog_items if is_catalog_page else [],
+            "catalogSearch": catalog_search,
+            "catalogNextUrl": catalog_next_url if is_catalog_page else "",
             "canLookupAudio": bool(is_discogs and not has_audio),
             "coverImage": cover_proxied or None,
             "mediaImages": media_images,

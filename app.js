@@ -19258,6 +19258,60 @@
     const isCurrentDepthAnchor = !!(state.floorZ < 0 && topDiveNow && topDiveNow.anchorTile && topDiveNow.anchorTile.baseId === c.id);
     const cmLensHtml = renderUnfoldedContextLensHtml(realCardObj, cmLens, isCurrentDepthAnchor);
     const cmEpistemicHtml = realCardObj.isDeadLinkFallback ? "" : renderEpistemicStripHtml(realCardObj);
+    const catItems = Array.isArray(realCardObj.catalogItems) ? realCardObj.catalogItems : [];
+    const catSearch = realCardObj.catalogSearch && realCardObj.catalogSearch.actionUrl && realCardObj.catalogSearch.paramName ? realCardObj.catalogSearch : null;
+    const catFilterVal = String((state.catalogFilterByCardId && state.catalogFilterByCardId[realCardObj.id]) || "");
+    const catFiltered = catFilterVal.trim()
+      ? catItems.filter((it) => `${it.title || ""} ${it.subtitle || ""}`.toLowerCase().includes(catFilterVal.trim().toLowerCase()))
+      : catItems;
+    const catalogBrowserHtml =
+      catItems.length >= 4 || catSearch
+        ? `<section class="cm-catalog-wrap" data-catalog-card="${esc(realCardObj.id)}">
+            <div class="cm-catalog-head">
+              <span class="mono sm">${T("Katalog-Modus", "Catalog Mode")} · ${catFiltered.length}${catFiltered.length !== catItems.length ? ` / ${catItems.length}` : ""} ${T("Einträge", "items")}</span>
+              ${catItems.length >= 4 ? `<input type="search" class="cm-cat-filter mono sm" data-cat-filter="${esc(realCardObj.id)}" value="${esc(catFilterVal)}" placeholder="${T("Im Katalog filtern…", "Filter catalog…")}" aria-label="${T("Katalog filtern", "Filter catalog")}" />` : ""}
+            </div>
+            ${
+              catSearch
+                ? `<div class="cm-cat-search-row">
+                    <input type="search" class="cm-cat-search-inp mono sm" data-cat-search-inp="${esc(realCardObj.id)}" placeholder="${esc(catSearch.placeholder || T(`Auf ${realCardObj.cluster || "Seite"} suchen…`, `Search ${realCardObj.cluster || "site"}…`))}" />
+                    <button type="button" class="btn ghost sm" data-cat-search-go="${esc(realCardObj.id)}">${T("Auf Seite suchen", "Site Search")}</button>
+                  </div>`
+                : ""
+            }
+            ${
+              catFiltered.length
+                ? `<div class="cm-catalog-grid">
+                    ${catFiltered
+                      .slice(0, 36)
+                      .map((it, idx) => {
+                        const origIdx = catItems.indexOf(it);
+                        return `
+                        <div class="cm-cat-item">
+                          <button type="button" class="cm-cat-open" data-distill-open-url="${esc(it.url)}" data-distill-open-lbl="${esc(it.title)}" title="${esc(it.title)}">
+                            <div class="cm-cat-thumb">${it.imageUrl ? `<img src="${esc(it.imageUrl)}" alt="${esc(it.title)}" loading="lazy" decoding="async" onerror="this.style.display='none'" />` : ""}</div>
+                            <div class="cm-cat-meta">
+                              <div class="cm-cat-title">${esc(shortLabel(it.title, 44))}</div>
+                              ${it.subtitle ? `<div class="cm-cat-sub muted sm">${esc(shortLabel(it.subtitle, 38))}</div>` : ""}
+                            </div>
+                          </button>
+                          <div class="cm-cat-acts">
+                            <button type="button" class="btn ghost sm" data-distill-open-url="${esc(it.url)}" data-distill-open-lbl="${esc(it.title)}">${T("Öffnen", "Open")}</button>
+                            <button type="button" class="btn sm" data-cat-pluck="${esc(realCardObj.id)}::${origIdx >= 0 ? origIdx : idx}" title="${T("Diesen Eintrag direkt als Kachel auf deinen Tisch pflücken", "Pluck this entry straight onto your 2D desk")}">+ ${T("Tisch", "Desk")}</button>
+                          </div>
+                        </div>`;
+                      })
+                      .join("")}
+                  </div>`
+                : `<div class="muted sm mono" style="padding:6px 0;">${T("Kein Katalog-Eintrag passt zum Filter.", "No catalog item matches filter.")}</div>`
+            }
+            ${
+              realCardObj.catalogNextUrl
+                ? `<div class="cm-cat-foot"><button type="button" class="btn ghost sm" data-distill-open-url="${esc(realCardObj.catalogNextUrl)}" data-distill-open-lbl="${esc(`${realCardObj.title} · ${T("Nächste Seite", "Next page")}`)}">${T("Nächste Katalog-Seite →", "Next catalog page →")}</button></div>`
+                : ""
+            }
+          </section>`
+        : "";
     const deadLinkBannerHtml = realCardObj.isDeadLinkFallback && realCardObj.deadLinkUrl
       ? `<div class="cm-deadlink-box">
           <div class="cm-deadlink-meta mono sm">${T("Quelle nicht erreichbar", "Source unreachable")} · ${esc(realCardObj.deadLinkReason || "")}</div>
@@ -19281,6 +19335,7 @@
       ${viewMode === "all" ? cmLensHtml : ""}
       ${viewFilterBarHtml}
       ${viewMode !== "images" ? audioLookupBarHtml : ""}
+      ${viewMode !== "images" ? catalogBrowserHtml : ""}
       ${
         hasSheetBody
           ? `<div class="cm-sheet-body">${c.sheetBodyHtml}</div>`
@@ -21761,6 +21816,21 @@
   document.addEventListener("input", (e) => {
     if (e.target && e.target.matches && e.target.matches("[data-vid-vol-slider]")) {
       applyGlobalVolume(Number(e.target.value), false);
+      return;
+    }
+    if (e.target && e.target.matches && e.target.matches("[data-cat-filter]")) {
+      const cid = e.target.dataset.catFilter || "";
+      const val = String(e.target.value || "");
+      state.catalogFilterByCardId ||= {};
+      state.catalogFilterByCardId[cid] = val;
+      const wrap = e.target.closest(".cm-catalog-wrap");
+      if (wrap) {
+        const needle = val.trim().toLowerCase();
+        wrap.querySelectorAll(".cm-cat-item").forEach((el) => {
+          const hay = (el.textContent || "").toLowerCase();
+          el.classList.toggle("hidden", !!(needle && !hay.includes(needle)));
+        });
+      }
     }
   });
 
@@ -21880,6 +21950,41 @@
     toast(T(`Bild aus „${shortLabel(author || base.title, 24)}“ auf den Tisch gelegt`, `Dropped image from "${shortLabel(author || base.title, 24)}" onto desk`));
   }
 
+  function isGenuinePhotoCard(card) {
+    if (!card) return false;
+    const frames = getCardGalleryFrames(card);
+    if (!frames.length) return false;
+    const fmt = String(card.format || "").toLowerCase();
+    const hasVideo = (card.blocks || []).some((b) => b && b.type === "video");
+    const hasAudio = (card.blocks || []).some((b) => b && b.type === "audio");
+    const hasMultiGallery = frames.length >= 2;
+    const adId = String(card.adapterId || "").toLowerCase();
+    const isArtPhotoAdapter = ["artic", "cleveland_art", "openverse", "arena", "wikimedia", "nasa"].includes(adId);
+    if (isArtPhotoAdapter || hasMultiGallery) return true;
+    if (hasVideo || hasAudio || fmt === "video" || fmt === "audio") return false;
+    // Skip 1-image RSS text teaser thumbnails unless the card is explicitly photo/image-first without long prose!
+    if (card.isRssItem && String(card.body || "").length > 90) return false;
+    return fmt === "image" || fmt === "photo";
+  }
+
+  function getLightboxDeskCards(photosOnly = true) {
+    const allCards = [];
+    const photoCards = [];
+    const seen = new Set();
+    for (const t of state.currentTiles || []) {
+      const cid = t.baseId || t.id;
+      if (!cid || seen.has(cid)) continue;
+      const c = DATA.cards.find((x) => x.id === cid);
+      if (c && getCardGalleryFrames(c).length) {
+        seen.add(cid);
+        allCards.push(c);
+        if (isGenuinePhotoCard(c)) photoCards.push(c);
+      }
+    }
+    if (photosOnly && photoCards.length > 0) return photoCards;
+    return allCards;
+  }
+
   function openGalleryLightbox(card, frameIdx = 0, { isBack = false } = {}) {
     if (!card) return false;
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
@@ -21894,6 +21999,8 @@
       cardId: base.id,
       frameIdx: clamp(Number(frameIdx || 0), 0, frames.length - 1),
       history: hist.slice(-30),
+      photosOnly: prev ? prev.photosOnly !== false : true,
+      gridMode: prev ? !!prev.gridMode : false,
     };
     renderGalleryLightbox();
     return true;
@@ -21909,6 +22016,17 @@
     }
   }
 
+  function stepGalleryCard(deltaCard = 1) {
+    const lb = state.lightbox;
+    if (!lb) return;
+    const deskCards = getLightboxDeskCards(lb.photosOnly !== false);
+    if (deskCards.length < 2) return;
+    const pos = deskCards.findIndex((c) => c.id === lb.cardId);
+    const targetPos = pos >= 0 ? (pos + (deltaCard >= 0 ? 1 : -1) + deskCards.length) % deskCards.length : 0;
+    const nextCard = deskCards[targetPos];
+    openGalleryLightbox(nextCard, 0);
+  }
+
   function stepGalleryLightbox(delta = 1) {
     const lb = state.lightbox;
     if (!lb) return;
@@ -21920,22 +22038,11 @@
       renderGalleryLightbox();
       return;
     }
-    // Seamlessly glide to the previous / next visual card on the active desk!
-    const deskVisualCards = [];
-    const seen = new Set();
-    for (const t of state.currentTiles || []) {
-      const cid = t.baseId || t.id;
-      if (!cid || seen.has(cid)) continue;
-      const c = DATA.cards.find((x) => x.id === cid);
-      if (c && getCardGalleryFrames(c).length) {
-        seen.add(cid);
-        deskVisualCards.push(c);
-      }
-    }
-    if (deskVisualCards.length < 2) return;
-    const pos = deskVisualCards.findIndex((c) => c.id === lb.cardId);
-    const targetPos = pos >= 0 ? (pos + (delta >= 0 ? 1 : -1) + deskVisualCards.length) % deskVisualCards.length : 0;
-    const nextCard = deskVisualCards[targetPos];
+    const deskCards = getLightboxDeskCards(lb.photosOnly !== false);
+    if (deskCards.length < 2) return;
+    const pos = deskCards.findIndex((c) => c.id === lb.cardId);
+    const targetPos = pos >= 0 ? (pos + (delta >= 0 ? 1 : -1) + deskCards.length) % deskCards.length : 0;
+    const nextCard = deskCards[targetPos];
     const nextFrames = getCardGalleryFrames(nextCard);
     openGalleryLightbox(nextCard, delta >= 0 ? 0 : Math.max(0, nextFrames.length - 1));
   }
@@ -21965,6 +22072,7 @@
     const extUrl = getCardPrimaryExternalUrl(card) || "";
     const isSaved = !!state.savedByBaseId[card.id];
     const hasBack = Array.isArray(lb.history) && lb.history.length > 0;
+    const deskCards = getLightboxDeskCards(lb.photosOnly !== false);
     const stageMedia = cur.imageUrl
       ? `<img class="glb-img" src="${esc(cur.imageUrl)}" alt="${esc(cur.caption || card.title || "")}" />`
       : `<div class="glb-svg">${ENG.renderBuiltInScene(cur.svgScene || "canal")}</div>`;
@@ -21973,29 +22081,45 @@
           .map((f, i) => `<button type="button" class="glb-thumb ${i === idx ? "is-active" : ""}" data-glb-pick="${i}">${f.imageUrl ? `<img src="${esc(f.imageUrl)}" alt="" loading="lazy" />` : `<span class="mono">${i + 1}</span>`}</button>`)
           .join("")}</div>`
       : "";
+    const gridSheetHtml = lb.gridMode
+      ? `<div class="glb-contact-grid">
+          ${deskCards
+            .map((dc) => {
+              const df = getCardGalleryFrames(dc);
+              const f0 = df[0] || {};
+              return `<button type="button" class="glb-contact-cell ${dc.id === card.id ? "is-active" : ""}" data-glb-card="${esc(dc.id)}" title="${esc(dc.title || "")}">
+                ${f0.imageUrl ? `<img src="${esc(f0.imageUrl)}" alt="" loading="lazy" />` : `<div class="glb-svg">${ENG.renderBuiltInScene(f0.svgScene || "canal")}</div>`}
+                <span class="glb-contact-lbl mono">${esc(shortLabel(dc.title || dc.author || "", 32))}${df.length > 1 ? ` · ${df.length}` : ""}</span>
+              </button>`;
+            })
+            .join("")}
+        </div>`
+      : `<div class="glb-stage" id="glb-stage">
+          <button type="button" class="glb-arrow is-prev" id="btn-glb-prev" title="${T("Zurück (←)", "Previous (←)")}">‹</button>
+          <div class="glb-frame">${stageMedia}</div>
+          <button type="button" class="glb-arrow is-next" id="btn-glb-next" title="${T("Weiter (→)", "Next (→)")}">›</button>
+        </div>`;
     host.innerHTML = `
       <div class="glb-head">
         <div class="glb-meta">
           ${hasBack ? `<button type="button" class="glb-btn" id="btn-glb-back" title="${T("Vorherige Ansicht (Backspace)", "Previous view (Backspace)")}">←</button>` : ""}
-          <span class="glb-title">${esc(shortLabel(card.title || author || "Galerie", 56))}</span>
-          ${author ? `<span class="glb-src muted">· ${esc(shortLabel(author, 28))}</span>` : ""}
+          <span class="glb-title">${esc(shortLabel(card.title || author || "Galerie", 48))}</span>
+          ${author ? `<span class="glb-src muted">· ${esc(shortLabel(author, 24))}</span>` : ""}
           <span class="glb-count mono">${idx + 1} / ${frames.length}</span>
         </div>
         <div class="glb-acts">
+          <button type="button" class="glb-btn ${lb.photosOnly !== false ? "is-on" : ""}" id="btn-glb-photos-only" title="${T("Video- & Artikel-Thumbnails ausblenden (nur echte Fotos & Bildserien)", "Hide video & article thumbnails (genuine photos & galleries only)")}">${lb.photosOnly !== false ? T("Nur Fotos", "Photos only") : T("Alle Bilder", "All images")}</button>
+          <button type="button" class="glb-btn ${lb.gridMode ? "is-on" : ""}" id="btn-glb-grid" title="${T("Kontaktbogen-Übersicht aller Bilder auf dem Tisch", "Contact-sheet grid of all desk images")}">${T("Bogen", "Sheet")} (${deskCards.length})</button>
           <button type="button" class="glb-btn ${isSaved ? "is-on" : ""}" id="btn-glb-save">${isSaved ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
           <button type="button" class="glb-btn" id="btn-glb-to-desk" title="${T("Dieses Bild als eigene Kachel auf den Tisch legen", "Drop this exact image onto your desk")}">${T("→ Tisch", "→ Desk")}</button>
           ${extUrl ? `<a class="glb-btn" href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>` : ""}
           <button type="button" class="glb-btn is-close" id="btn-glb-close" title="${T("Schließen (Esc)", "Close (Esc)")}">×</button>
         </div>
       </div>
-      <div class="glb-stage" id="glb-stage">
-        <button type="button" class="glb-arrow is-prev" id="btn-glb-prev" title="${T("Zurück (←)", "Previous (←)")}">‹</button>
-        <div class="glb-frame">${stageMedia}</div>
-        <button type="button" class="glb-arrow is-next" id="btn-glb-next" title="${T("Weiter (→)", "Next (→)")}">›</button>
-      </div>
+      ${gridSheetHtml}
       <div class="glb-foot">
-        ${cur.caption && cur.caption !== card.title ? `<div class="glb-cap">${esc(shortLabel(cur.caption, 120))}</div>` : ""}
-        ${thumbsHtml}
+        ${!lb.gridMode && cur.caption && cur.caption !== card.title ? `<div class="glb-cap">${esc(shortLabel(cur.caption, 120))}</div>` : ""}
+        ${!lb.gridMode ? thumbsHtml : ""}
       </div>`;
     host.classList.remove("hidden");
   }
@@ -22016,6 +22140,25 @@
     if (e.target.closest("#btn-glb-prev")) { stepGalleryLightbox(-1); return; }
     if (e.target.closest("#btn-glb-next")) { stepGalleryLightbox(1); return; }
     if (e.target.closest("#btn-glb-back")) { goBackInGalleryLightbox(); return; }
+    if (e.target.closest("#btn-glb-photos-only") && state.lightbox) {
+      state.lightbox.photosOnly = !(state.lightbox.photosOnly !== false);
+      renderGalleryLightbox();
+      return;
+    }
+    if (e.target.closest("#btn-glb-grid") && state.lightbox) {
+      state.lightbox.gridMode = !state.lightbox.gridMode;
+      renderGalleryLightbox();
+      return;
+    }
+    const cardPick = e.target.closest("[data-glb-card]");
+    if (cardPick && state.lightbox) {
+      const targetC = DATA.cards.find((x) => x.id === cardPick.dataset.glbCard);
+      if (targetC) {
+        state.lightbox.gridMode = false;
+        openGalleryLightbox(targetC, 0);
+      }
+      return;
+    }
     const pick = e.target.closest("[data-glb-pick]");
     if (pick && state.lightbox) {
       state.lightbox.frameIdx = Number(pick.dataset.glbPick || 0);
@@ -22081,6 +22224,13 @@
       const qRow = e.target.closest(".cm-epi-qrow");
       const runBtn = qRow && qRow.querySelector("[data-verify-query-run]");
       if (runBtn) runBtn.click();
+      return;
+    }
+    if (e.key === "Enter" && e.target && e.target.matches && e.target.matches("[data-cat-search-inp]")) {
+      e.preventDefault();
+      const sRow = e.target.closest(".cm-cat-search-row");
+      const goBtn = sRow && sRow.querySelector("[data-cat-search-go]");
+      if (goBtn) goBtn.click();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -22168,6 +22318,9 @@
     if (state.lightbox) {
       if (e.key === "ArrowRight") { e.preventDefault(); stepGalleryLightbox(1); return; }
       if (e.key === "ArrowLeft") { e.preventDefault(); stepGalleryLightbox(-1); return; }
+      if (e.key === "ArrowDown") { e.preventDefault(); stepGalleryCard(1); return; }
+      if (e.key === "ArrowUp") { e.preventDefault(); stepGalleryCard(-1); return; }
+      if (e.key.toLowerCase() === "g") { e.preventDefault(); state.lightbox.gridMode = !state.lightbox.gridMode; renderGalleryLightbox(); return; }
       if (e.key === "Backspace") { e.preventDefault(); goBackInGalleryLightbox(); return; }
       return;
     }
@@ -27432,6 +27585,113 @@
       e.preventDefault();
       e.stopPropagation();
       openOutgoingLinkInApp(distillRetryBtn.dataset.distillRetryUrl, distillRetryBtn.dataset.distillOpenLbl || "", distillRetryBtn, { forceRetry: true });
+      return;
+    }
+    const catSearchGo = e.target.closest("[data-cat-search-go]");
+    if (catSearchGo) {
+      e.preventDefault();
+      e.stopPropagation();
+      const cid = catSearchGo.dataset.catSearchGo || "";
+      const cardObj = DATA.cards.find((x) => x.id === cid) || activeReaderCard();
+      const cs = cardObj && cardObj.catalogSearch;
+      const sRow = catSearchGo.closest(".cm-cat-search-row");
+      const inp = sRow && sRow.querySelector("[data-cat-search-inp]");
+      const q = (inp && inp.value.trim()) || "";
+      if (!cs || !cs.actionUrl || !cs.paramName || !q) return;
+      try {
+        const u = new URL(cs.actionUrl);
+        if (cs.hiddenParams && typeof cs.hiddenParams === "object") {
+          for (const [k, v] of Object.entries(cs.hiddenParams)) u.searchParams.set(k, String(v));
+        }
+        u.searchParams.set(cs.paramName, q);
+        openOutgoingLinkInApp(u.toString(), `${cardObj.cluster || "Suche"}: ${q}`, catSearchGo, { forceRetry: true });
+      } catch {}
+      return;
+    }
+    const catPluckBtn = e.target.closest("[data-cat-pluck]");
+    if (catPluckBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const [cid, idxStr] = String(catPluckBtn.dataset.catPluck || "").split("::");
+      const catCard = DATA.cards.find((x) => x.id === cid) || activeReaderCard();
+      const it = catCard && Array.isArray(catCard.catalogItems) ? catCard.catalogItems[Number(idxStr || 0)] : null;
+      if (!it || !it.url) return;
+      const sp = activeSpace();
+      const pcid = makeCid(`cat:${it.url}`);
+      const newId = `cat-${pcid.split(":")[1]}`;
+      let existing = DATA.cards.find((x) => x.id === newId);
+      if (!existing) {
+        let dom = catCard.cluster || "Katalog";
+        try { dom = new URL(it.url).hostname.replace(/^www\./, ""); } catch {}
+        existing = {
+          id: newId,
+          baseId: newId,
+          cid: pcid,
+          pool: "offen",
+          format: it.imageUrl ? "image" : "text",
+          cluster: catCard.cluster || dom,
+          author: it.subtitle || catCard.author || dom,
+          initials: (catCard.initials || dom.slice(0, 2)).toUpperCase(),
+          color: catCard.color || "#3d6b7d",
+          title: it.title,
+          body: it.subtitle || `${T("Aus Katalog", "From catalog")}: ${catCard.title || dom}`,
+          meta: `${catCard.cluster || dom} · ${T("Katalog-Fund", "Catalog pluck")}`,
+          coverImage: it.imageUrl || null,
+          blocks: [
+            ...(it.imageUrl ? [{ type: "image", imageUrl: it.imageUrl, caption: it.title }] : []),
+            { type: "text", text: it.subtitle || `${it.title} (${dom})` },
+          ],
+          outgoingLinks: [{ id: `lnk-${pcid.split(":")[1]}`, label: it.title, url: it.url, status: "active" }],
+          provenance: [{
+            originBaseId: catCard.id,
+            originCid: catCard.cid || makeCid(catCard.title || catCard.id),
+            originAuthor: catCard.author || "",
+            originCluster: catCard.cluster || "",
+            originColor: catCard.color || "#3d6b7d",
+            originTitle: catCard.title || "",
+            originVisibility: catCard.visibility || "local",
+            sliceMode: "catalog",
+            sliceText: `${T("Aus Katalog gepflückt", "Plucked from catalog")}: „${shortLabel(catCard.title || dom, 42)}“`,
+          }],
+          tags: [...(catCard.tags || []).slice(0, 3), "katalog"],
+          dugForSpaceId: sp.id,
+          dugForSpaceIds: [sp.id],
+          isWebDistilled: false,
+          depthFloors: {},
+        };
+        DATA.cards.unshift(existing);
+      }
+      if (sp && Array.isArray(sp.curatedCardIds) && !sp.curatedCardIds.includes(existing.id)) {
+        sp.curatedCardIds.unshift(existing.id);
+        persistSpacesLocal();
+      }
+      if (!isTilePinned(existing, sp)) {
+        const pins = activePins(sp);
+        pins.push({
+          uid: `surf::${existing.id}`,
+          baseId: existing.id,
+          cid: existing.cid,
+          author: existing.author,
+          cluster: existing.cluster,
+          color: existing.color,
+          pool: existing.pool,
+          title: existing.title,
+          body: existing.body,
+          tags: [...(existing.tags || [])],
+          kind: "raw",
+          precision: RAW_PIN_PRECISION,
+          mixWeight: 1.0,
+          isGuest: false,
+          owner: catCard.cluster || "Katalog",
+          vector: null,
+        });
+        persistPinsLocal();
+        renderPinRail();
+      }
+      catPluckBtn.textContent = T("✓ Tisch", "✓ Desk");
+      catPluckBtn.disabled = true;
+      renderGrid();
+      toast(T(`Auf Tisch gepflückt: „${shortLabel(it.title, 34)}“`, `Plucked to desk: "${shortLabel(it.title, 34)}"`));
       return;
     }
     const retryImgBtn = e.target.closest("[data-retry-img]");

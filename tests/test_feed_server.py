@@ -2003,6 +2003,45 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
             with fs._IMAGE_PROXY_CACHE_LOCK:
                 fs._IMAGE_PROXY_CACHE.clear()
 
+    def test_v98_subset_browser_catalog_and_safe_get_search(self):
+        fs = self.fs
+        catalog_html = """
+        <html><head><title>Raster-Noton Label Archive</title></head><body>
+          <form action="/search" method="get">
+            <input type="hidden" name="cat" value="music" />
+            <input type="search" name="q" placeholder="Search releases" />
+          </form>
+          <form action="/login" method="post">
+            <input type="text" name="user" />
+          </form>
+          <main>
+            <img src="https://noton.bandcamp.com/tiny-icon.png" width="32" height="32" alt="Tiny" />
+            <ul class="music-grid">
+              <li><a href="/album/xerrox-1"><img src="https://f4.bcbits.com/img/a101_10.jpg" /><p>Xerrox Vol. 1</p><span>Alva Noto</span></a></li>
+              <li><a href="/album/xerrox-2"><img src="https://f4.bcbits.com/img/a102_10.jpg" /><p>Xerrox Vol. 2</p><span>Alva Noto</span></a></li>
+              <li><a href="/album/kippschwingung"><img src="https://f4.bcbits.com/img/a103_10.jpg" /><p>Kippschwingung</p><span>Frank Bretschneider</span></a></li>
+              <li><a href="/album/un-known"><img src="https://f4.bcbits.com/img/a104_10.jpg" /><p>Un-Known</p><span>Byetone</span></a></li>
+              <li><a href="/album/unitxt"><img src="https://f4.bcbits.com/img/a105_10.jpg" /><p>Unitxt</p><span>Alva Noto</span></a></li>
+            </ul>
+            <a rel="next" href="/music?page=2">Next</a>
+          </main>
+        </body></html>
+        """
+        res = fs.distill_html_to_card(catalog_html, "https://noton.bandcamp.com/music")
+        card = res["card"]
+        self.assertTrue(card["isCatalogPage"])
+        self.assertEqual(len(card["catalogItems"]), 5)
+        self.assertEqual(card["catalogItems"][0]["title"], "Xerrox Vol. 1")
+        self.assertEqual(card["catalogItems"][0]["subtitle"], "Alva Noto")
+        self.assertEqual(card["catalogItems"][0]["url"], "https://noton.bandcamp.com/album/xerrox-1")
+        self.assertEqual(card["catalogNextUrl"], "https://noton.bandcamp.com/music?page=2")
+        self.assertIsNotNone(card["catalogSearch"])
+        self.assertEqual(card["catalogSearch"]["actionUrl"], "https://noton.bandcamp.com/search")
+        self.assertEqual(card["catalogSearch"]["paramName"], "q")
+        self.assertEqual(card["catalogSearch"]["hiddenParams"], {"cat": "music"})
+        # Tiny 32x32 icon must NOT pollute mediaImages!
+        self.assertFalse(any("tiny-icon" in (m.get("imageUrl") or "") for m in card["mediaImages"]))
+
 
 if __name__ == "__main__":
     unittest.main()
