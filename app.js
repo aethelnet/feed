@@ -8603,21 +8603,47 @@
     if (!card || !state.localCompanionOnline) return;
     const base = DATA.cards.find((c) => c.id === (card.baseId || card.id)) || card;
     if (!base || base.archiveIdentifier) return;
+    const sp = activeSpace();
     const depthKey = String(depthZ || -1);
     const lens = syncCardContextLens(base) || parseCardContextSpecClient("", base);
+
+    // v92: Top-down Fach-Recipe cascade (Fach negative tags & strong positive tags inherit downward;
+    // explicit card-level locks always override, and sub-card exclusions stay strictly local!)
+    const cardLockedInc = new Set((lens.lockedInclude || []).map(ctxNormTagClient).filter(Boolean));
+    const cardLockedExc = new Set((lens.lockedExclude || []).map(ctxNormTagClient).filter(Boolean));
+    const fachPos = [];
+    const fachNeg = [];
+    for (const g of (sp && sp.tagGroups) || []) {
+      for (const [rawTg, rawW] of Object.entries((g && g.tags) || {})) {
+        const nt = ctxNormTagClient(rawTg);
+        const w = Number(rawW || 0);
+        if (!nt) continue;
+        if (w <= -0.35 && !cardLockedInc.has(nt)) fachNeg.push({ tag: nt, w });
+        else if (w >= 0.75 && !cardLockedExc.has(nt)) fachPos.push({ tag: nt, w });
+      }
+    }
+    fachNeg.sort((a, b) => a.w - b.w);
+    fachPos.sort((a, b) => b.w - a.w);
+    const effectiveExclude = ctxDedupeCi([...(lens.excludeTags || []), ...fachNeg.map((x) => x.tag)], CTX_CLIENT_MAX_EXCLUDE + 6);
+    const excSet = new Set(effectiveExclude.map((x) => String(x || "").toLowerCase()));
+    const effectiveInclude = ctxDedupeCi(
+      [...(lens.includeTags || []), ...fachPos.slice(0, 2).map((x) => x.tag)].filter((t) => !excSet.has(String(t || "").toLowerCase())),
+      CTX_CLIENT_MAX_INCLUDE + 2
+    );
+
     const specSig = JSON.stringify({
+      sp: sp ? sp.id : "",
       d: depthKey,
       a: lens.anchors,
-      i: lens.includeTags,
-      e: lens.excludeTags,
+      i: effectiveInclude,
+      e: effectiveExclude,
     });
     if (!forceRefresh && base._ctxDepthSigByZ && base._ctxDepthSigByZ[depthKey] === specSig) return;
-    if (!lens.anchors.length && !lens.includeTags.length) return;
+    if (!lens.anchors.length && !effectiveInclude.length) return;
 
     base._ctxDepthSigByZ = { ...(base._ctxDepthSigByZ || {}), [depthKey]: specSig };
     base._ctxDepthLoading = true;
     if (state.floorZ < 0 || state.dilationLevel > 0) renderGrid();
-    const sp = activeSpace();
     const depthNum = Math.max(1, Math.min(4, Math.abs(Number(depthZ || -1))));
     const excludeIds = [
       base.id,
@@ -8636,8 +8662,8 @@
           cardSource: base.source || getCardPrimaryExternalUrl(base) || base.author || base.cluster || "",
           tags: base.tags || [],
           anchors: lens.anchors,
-          includeTags: lens.includeTags,
-          excludeTags: lens.excludeTags,
+          includeTags: effectiveInclude,
+          excludeTags: effectiveExclude,
           knownEntities: collectKnownLocalEntities(50),
           depth: depthNum,
           adapters: activeSpaceAdapters(sp),
