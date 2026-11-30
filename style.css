@@ -16372,3 +16372,34 @@ body:has(.tile.is-unfolded) .compass-edge-labels {
     bottom: calc(156px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* ==================== v93: MINI-FIXES (FOCUS DRAWER Z-INDEX + MIT/OHNE DEPTH LENS ROWS) ==================== */
+.recipe-drawer {
+  z-index: 64;
+}
+.cm-ctx-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.cm-ctx-row-lbl {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  min-width: 40px;
+  padding-top: 3px;
+  flex-shrink: 0;
+}
+.cm-ctx-row.is-neg {
+  padding: 5px 7px;
+  border-left: 2px solid #c24141;
+  background: color-mix(in srgb, #c24141 7%, transparent);
+}
+.cm-ctx-row.is-neg .cm-ctx-row-lbl {
+  color: #c24141;
+  font-weight: 600;
+}
+.ip-ctx-chip.is-exc {
+  background: color-mix(in srgb, #c24141 10%, transparent);
+}

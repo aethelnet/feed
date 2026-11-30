@@ -9590,6 +9590,7 @@
     const sp = state.spaces.find((s) => s.id === spId);
     if (!sp) return;
     autoDockRunningMediaFromHost();
+    if (state.threadFocus) closeThreadFocus();
     sp.lastUsedAt = Date.now();
     persistSpacesLocal();
     state.unfoldedCard = null;
@@ -23815,29 +23816,35 @@
     const exc = (lens.excludeTags || []).slice(0, CTX_CLIENT_MAX_EXCLUDE);
     const ghosts = (lens.inferredTags || []).slice(0, CTX_CLIENT_MAX_INFERRED);
     const cid = card.id;
-    const chipsHtml = [
-      ...anchors.map((a) => `<button type="button" class="ip-ctx-chip is-anchor" data-ctx-chip-act="drop-anchor" data-ctx-tag="${esc(a)}" data-ctx-card="${esc(cid)}" title="${T("Geparster Anker — Klick entfernt ihn", "Parsed anchor — click to remove")}">${esc(a)} ×</button>`),
-      ...inc.map((t) => `<button type="button" class="ip-ctx-chip is-inc" data-ctx-chip-act="to-exc" data-ctx-tag="${esc(t)}" data-ctx-card="${esc(cid)}" title="${T("Fester Kontext — Klick schließt aus (−)", "Fixed context — click to exclude (−)")}">#${esc(t)}</button>`),
-      ...exc.map((e) => `<button type="button" class="ip-ctx-chip is-exc" data-ctx-chip-act="clear-exc" data-ctx-tag="${esc(e)}" data-ctx-card="${esc(cid)}" title="${T("Ausgeschlossen — Klick löst Sperre", "Excluded — click to clear")}">−${esc(e)}</button>`),
+    const posChipsHtml = [
+      ...anchors.map((a) => `<button type="button" class="ip-ctx-chip is-anchor" data-ctx-chip-act="drop-anchor" data-ctx-tag="${esc(a)}" data-ctx-card="${esc(cid)}" title="${T("Anker für die Tiefe — Klick entfernt ihn", "Depth anchor — click to remove")}">${esc(a)} ×</button>`),
+      ...inc.map((t) => `<button type="button" class="ip-ctx-chip is-inc" data-ctx-chip-act="to-exc" data-ctx-tag="${esc(t)}" data-ctx-card="${esc(cid)}" title="${T("Fester Such-Tag für die Tiefe — Klick schließt ihn aus (−)", "Fixed depth tag — click to exclude (−)")}">#${esc(t)}</button>`),
       ...ghosts.map((g) => `<button type="button" class="ip-ctx-chip is-ghost" data-ctx-chip-act="promote" data-ctx-tag="${esc(g)}" data-ctx-card="${esc(cid)}" title="${T("Vorschlag — Klick macht fest (+)", "Suggestion — click to lock (+)")}">~${esc(g)}</button>`),
     ].join("");
+    const excChipsHtml = exc
+      .map((e) => `<button type="button" class="ip-ctx-chip is-exc" data-ctx-chip-act="clear-exc" data-ctx-tag="${esc(e)}" data-ctx-card="${esc(cid)}" title="${T("Ausgeschlossen in der Tiefe — Klick hebt Sperre auf", "Excluded in depth — click to clear")}">−${esc(e)} ×</button>`)
+      .join("");
     const actionBtn = isCurrentDepthAnchor
-      ? `<button type="button" class="btn primary sm" data-cm-ctx-sharpen="${esc(cid)}">↻ ${T("Kontext neu schärfen", "Resharpen Context")}</button>`
-      : `<button type="button" class="btn sm" data-ip-ctx-dive="${esc(cid)}">↓ ${T("In Kontext eintauchen", "Dive into Context")}</button>`;
+      ? `<button type="button" class="btn primary sm" data-cm-ctx-sharpen="${esc(cid)}">↻ ${T("Tiefe neu laden", "Refresh Depth")}</button>`
+      : `<button type="button" class="btn sm" data-ip-ctx-dive="${esc(cid)}">↓ ${T("Reinzoomen", "Dive In")}</button>`;
     const chipCount = anchors.length + inc.length + exc.length + ghosts.length;
     const compactMobile = (window.innerWidth || 1280) <= 720 && state.ctxLensExpandedCardId !== cid;
     return `
       <section class="cm-ctx-lens${compactMobile ? " is-collapsed" : ""}" data-cm-ctx-card="${esc(cid)}">
         <div class="cm-ctx-lens-head">
-          <button type="button" class="cm-ctx-toggle-btn mono sm" data-cm-ctx-toggle="${esc(cid)}" aria-expanded="${compactMobile ? "false" : "true"}">
-            <span>${T("Geparster Kontext", "Parsed Context")}</span>
+          <button type="button" class="cm-ctx-toggle-btn mono sm" data-cm-ctx-toggle="${esc(cid)}" aria-expanded="${compactMobile ? "false" : "true"}" title="${T("Steuert, was du beim Reinzoomen hinter dieser Karte findest (ändert nicht die Original-Tags der Quelle)", "Steers what you find when diving behind this card (does not overwrite the source card's own tags)")}">
+            <span>${T("Tiefe dahinter", "Depth Behind")}</span>
             ${chipCount ? `<span class="cm-ctx-count muted">(${chipCount})</span>` : ""}
             <span class="cm-ctx-caret" aria-hidden="true">${compactMobile ? "▾" : "▴"}</span>
           </button>
           ${actionBtn}
         </div>
         <div class="cm-ctx-lens-body">
-          <div class="cm-ctx-lens-chips">${chipsHtml || `<span class="muted mono sm">${T("Noch keine Anker oder Tags erkannt — unten einfach ergänzen.", "No anchors or tags parsed yet — add below.")}</span>`}</div>
+          <div class="cm-ctx-row is-pos">
+            <span class="cm-ctx-row-lbl mono">${T("Mit", "With")}</span>
+            <div class="cm-ctx-lens-chips">${posChipsHtml || `<span class="muted mono sm">${T("Noch keine Anker — unten ergänzen", "No anchors yet — add below")}</span>`}</div>
+          </div>
+          ${excChipsHtml ? `<div class="cm-ctx-row is-neg"><span class="cm-ctx-row-lbl mono">${T("Ohne", "Without")}</span><div class="cm-ctx-lens-chips">${excChipsHtml}</div></div>` : ""}
           <form class="cm-ctx-add-form" data-cm-ctx-add-form="${esc(cid)}">
             <input type="text" class="cm-ctx-add-inp" id="cm-ctx-add-inp" data-cm-ctx-add-inp="${esc(cid)}" placeholder="${T("+ Anker, #tag oder -#ausschluss (Enter)…", "+ Anchor, #tag or -#exclude (Enter)…")}" autocomplete="off" />
             <button type="submit" class="btn ghost sm">+</button>
@@ -25816,6 +25823,13 @@
       if (!leaf) return;
       leaf.originUrl = linkInp.value.trim();
       syncBspCardSummary(card, false);
+      const omniBtn = linkInp.closest(".tile")?.querySelector("[data-ip-omni-run]");
+      if (omniBtn) {
+        const rawVal = (leaf.originUrl || leaf.text || "").trim();
+        const show = rawVal.length >= 2;
+        omniBtn.classList.toggle("hidden", !show);
+        if (show) omniBtn.textContent = `${classifyOmniInput(rawVal).label} ↗`;
+      }
       return;
     }
     const ta = e.target.closest("[data-ip-ta]");
