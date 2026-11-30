@@ -35,6 +35,7 @@
     "#btn-src-open-kreis": "Circle →",
     "#src-kreis-hint": "Friends, requests & identity",
     "#btn-hud-focus": "Focus",
+    "#btn-hud-search .hud-search-lbl": "Search",
     "#btn-src-fresh-start": "Fresh Start",
     "#btn-src-load-demos": "Load Demo Bays",
     "#btn-edit-active": "Sources",

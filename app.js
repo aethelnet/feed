@@ -10240,16 +10240,20 @@
       ) || null;
       if (!unfoldedTile && state.unfoldedCard.ephemeral && state.unfoldedCard.card) {
         const ec = state.unfoldedCard.card;
+        const ancGx = Number.isFinite(state.unfoldedCard.anchorGx) ? state.unfoldedCard.anchorGx : 0;
+        const ancGy = Number.isFinite(state.unfoldedCard.anchorGy) ? state.unfoldedCard.anchorGy : 0;
+        const ancWx = Number.isFinite(state.unfoldedCard.anchorWx) ? state.unfoldedCard.anchorWx : ancGx * cw;
+        const ancWy = Number.isFinite(state.unfoldedCard.anchorWy) ? state.unfoldedCard.anchorWy : ancGy * ch;
         unfoldedTile = {
           ...ec,
           baseId: ec.id || state.unfoldedCard.baseId,
           uid: state.unfoldedCard.uid || `ephem-${ec.id}`,
-          gx: 0,
-          gy: 0,
+          gx: ancGx,
+          gy: ancGy,
           spanX: 1,
           spanY: 1,
-          wx: 0,
-          wy: 0,
+          wx: ancWx,
+          wy: ancWy,
           isParted: false,
           isUnfolded: true,
           isEphemeralReader: true,
@@ -16887,6 +16891,7 @@
     if (!state.unfoldedCard) return;
     autoDockRunningMediaFromHost();
     const leavingCard = state.unfoldedCard.card;
+    const leavingOriginId = state.unfoldedCard.ephemeral ? state.unfoldedCard.originBaseId : null;
     clearAutoLoadEmbedFlags(leavingCard);
     flushPendingStoryPref();
     if (leavingCard && Array.isArray(leavingCard.editions) && leavingCard.editions.length >= 2 && leavingCard.activeEditionKey) {
@@ -16905,6 +16910,13 @@
       state.target.y = 0;
       state.targetZoom = 1.0;
       state.vel.x = state.vel.y = 0;
+    } else if (leavingOriginId) {
+      const origTile = (state.currentTiles || []).find((t) => t.baseId === leavingOriginId);
+      if (origTile) {
+        state.target.x = origTile.wx;
+        state.target.y = origTile.wy;
+        state.vel.x = state.vel.y = 0;
+      }
     }
   }
 
@@ -17287,12 +17299,25 @@
     const isOnCurrentDesk = state.currentTiles.some(
       (t) => !t.isClearing && !t.isToothGap && (t.baseId === merged.id || (tile.uid && t.uid === tile.uid))
     );
+    const prevUnfoldedTile = state.unfoldedCard
+      ? (state.currentTiles || []).find((t) => t.isUnfolded || t.baseId === state.unfoldedCard.baseId)
+      : null;
+    const cwNow = cellW();
+    const anchorGx = prevUnfoldedTile && Number.isFinite(prevUnfoldedTile.gx) ? prevUnfoldedTile.gx + 1 : 0;
+    const anchorGy = prevUnfoldedTile && Number.isFinite(prevUnfoldedTile.gy) ? prevUnfoldedTile.gy : 0;
+    const anchorWx = prevUnfoldedTile && Number.isFinite(prevUnfoldedTile.wx) ? prevUnfoldedTile.wx + cwNow : 0;
+    const anchorWy = prevUnfoldedTile && Number.isFinite(prevUnfoldedTile.wy) ? prevUnfoldedTile.wy : 0;
     state.unfoldedCard = {
       baseId: merged.id,
       uid: tile.uid || `ephem-${merged.id}`,
       card: merged,
       dockSide,
       ephemeral: !isOnCurrentDesk,
+      originBaseId: !isBack && prevOpenId && prevOpenId !== merged.id ? prevOpenId : null,
+      anchorGx,
+      anchorGy,
+      anchorWx,
+      anchorWy,
     };
     renderGrid(null, { animateLabyrinth: true });
     if (keepForgeOpen) {
@@ -18067,11 +18092,14 @@
       const isSavedNow = isCardSaved(c);
       const isPinnedNow = isTilePinned(c, sp);
       const canGoBackReader = Array.isArray(state.readerHistory) && state.readerHistory.length > 0;
+      const prevHistId = canGoBackReader ? state.readerHistory[state.readerHistory.length - 1] : null;
+      const prevHistCard = prevHistId ? DATA.cards.find((x) => x.id === prevHistId) : null;
+      const backLabel = prevHistCard && prevHistCard.title ? shortLabel(prevHistCard.title, 22) : T("Zurück", "Back");
 
       return `
       <div class="cm-head">
         <div class="cm-who">
-          ${canGoBackReader ? `<button type="button" class="btn ghost sm" id="btn-cm-back" title="${T("Zur vorherigen Karte zurück (Backspace)", "Back to previous card (Backspace)")}">← ${T("Zurück", "Back")}</button>` : ""}
+          ${canGoBackReader ? `<button type="button" class="btn sm cm-back-btn" id="btn-cm-back" title="${esc(T(`Zurück zu „${prevHistCard?.title || "vorheriger Karte"}“ (Backspace)`, `Back to "${prevHistCard?.title || "previous card"}" (Backspace)`))}">← ${esc(backLabel)}</button>` : ""}
           <div>
             <div class="t-author">${esc(cleanCardSourceName(c.author || c.cluster || ""))}</div>
             <div class="t-meta">${esc(c.cluster)} · ${esc(shortCid)} · ${esc(ENG.visibilityShort(effVis, c.channel))}</div>

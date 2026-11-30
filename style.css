@@ -16403,3 +16403,14 @@ body:has(.tile.is-unfolded) .compass-edge-labels {
 .ip-ctx-chip.is-exc {
   background: color-mix(in srgb, #c24141 10%, transparent);
 }
+#btn-hud-search kbd {
+  font-family: var(--mono);
+  font-size: 10px;
+  opacity: 0.72;
+  margin-left: 2px;
+}
+@media (max-width: 520px) {
+  #btn-hud-search .hud-search-lbl {
+    display: none;
+  }
+}
