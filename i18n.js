@@ -107,7 +107,7 @@
     '#rd-mode-switch [data-mode="fixed"]': "Fixed (shared)",
     '#rd-mode-switch [data-mode="adaptive"]': "Adaptive",
     "#rd-advanced-details > summary": "Fine-tuning · Substance, Pools, Mode & Look",
-    "#btn-fork-space": "Duplicate / Remix",
+    "#btn-fork-space": "Duplicate",
     "#btn-delete-space": "Delete Bay",
     "#archive-drawer .rd-head .rd-lbl": "Harvest Internet Archive",
     "#btn-ad-run": "Harvest now",

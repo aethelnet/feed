@@ -7834,7 +7834,7 @@
         <div class="cb-actions">
           <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}">${pinned ? T("Gepinnt", "Pinned") : T("Pinnen", "Pin")}</button>
           <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(t.uid)}">${spacesContainingCount ? `${T("Fach", "Bay")} (${spacesContainingCount})` : T("+ Fach", "+ Bay")}</button>
-          <button type="button" class="cb-act" data-back-remix="${esc(t.baseId)}" title="${T("Als eigene bearbeitbare Kachel (inkl. Audio/Bild) auf den Tisch legen", "Spawn as editable remix tile (incl. audio/image) on your desk")}">⑂ Remix</button>
+          <button type="button" class="cb-act" data-back-remix="${esc(t.baseId)}" title="${T("Als eigenen bearbeitbaren Ableger (inkl. Audio/Bild) auf den Tisch legen — Original bleibt unberührt", "Branch as an editable tile (incl. audio/image) on your desk — original stays intact")}">⑂ ${T("Ableger", "Branch")}</button>
           ${!t.isUserLocal ? `<button type="button" class="cb-act" data-back-dismiss="${esc(t.baseId)}" title="${T("Ausblenden & im lokalen Fach-Profil dämpfen", "Hide & downweight in local bay profile")}">× ${T("Weg", "Hide")}</button>` : ""}
         </div>
         <div class="cb-foot">
@@ -11965,7 +11965,7 @@
               }</div>`
             : "";
         const forkHtml = t.forkedFrom
-          ? `<div class="t-fork-bar" title="${T("Original bleibt unverändert — Reinzoomen öffnet das Original", "Original stays intact — zoom in to view original")}">${T("Fork von", "Fork of")}: ${esc(shortLabel(t.forkedFrom.author, 22))} · ${T("Original beim Reinzoomen", "Original on zoom")}</div>`
+          ? `<div class="t-fork-bar" title="${T("Original bleibt unverändert — Reinzoomen öffnet das Original", "Original stays intact — zoom in to view original")}">${T("Ableger von", "Branch of")}: ${esc(shortLabel(t.forkedFrom.author, 22))} · ${T("Original beim Reinzoomen", "Original on zoom")}</div>`
           : "";
         const replyHtml = t.replyTo
           ? `<div class="t-reply-bar" title="${T(`Antwort-Post verankert an Passage von ${esc(t.replyTo.author)}`, `Reply anchored to passage by ${esc(t.replyTo.author)}`)}">${T("Antwort auf", "Reply to")} ${esc(shortLabel(t.replyTo.author, 16))}: „${esc(shortLabel(t.replyTo.passage, 40))}“</div>`
@@ -12412,7 +12412,7 @@
             <div class="t-foot">
               <div class="t-vtags">${quietTagsHtml}</div>
               <div class="t-actions">
-                ${t.isInterstitial ? `<button type="button" class="t-act is-absorb" data-absorb-uid="${esc(t.uid)}" title="${T("Direkt als Zelle in deine Fokus-Karte einbauen (Platz wird geteilt)", "Embed directly as pane in your focus card")}">${T("↑ Auf Karte", "↑ Embed")}</button>` : ""}
+                ${t.isInterstitial ? `<button type="button" class="t-act is-absorb" data-absorb-uid="${esc(t.uid)}" title="${T("Direkt als Zelle in deine Fokus-Karte einbinden (Platz wird geteilt)", "Absorb directly as a pane into your focus card")}">${T("↑ Einbinden", "↑ Absorb")}</button>` : ""}
                 <button type="button" class="t-act t-flip-btn" data-flip-card="${esc(t.baseId)}" title="${T("Karte wenden — Quelle &amp; Themen direkt auf der Rückseite feintunen (Taste R)", "Flip card — tune source &amp; topics on the back (key R)")}">↻</button>
                 <button type="button" class="t-act ${pinned ? "pinned" : ""}" data-pin-uid="${esc(t.uid)}" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${pinned ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
                 <button type="button" class="t-act ${spacesContainingCount ? "collected" : ""}" data-space-pick-uid="${esc(t.uid)}" title="${T("In ein Fach oder eine Sammlung legen", "Add to a bay or collection")}">${spacesContainingCount ? T(`Fach (${spacesContainingCount})`, `Bay (${spacesContainingCount})`) : T("+ Fach", "+ Bay")}</button>
@@ -17759,7 +17759,7 @@
   $("#btn-fork-space").addEventListener("click", () => {
     const copy = cloneSpace(activeSpace());
     copy.id = `sp-${Date.now().toString(36)}`;
-    copy.name = `${copy.name} (Remix)`;
+    copy.name = `${copy.name} (${T("Kopie", "Copy")})`;
     copy.mode = "adaptive";
     state.spaces.push(copy);
     state.activeSpaceId = copy.id;
@@ -17767,7 +17767,7 @@
     state.diveStack = [];
     renderGrid();
     renderRecipeDrawer();
-    toast(`Remix „${copy.name}“ erstellt!`);
+    toast(T(`Fach „${copy.name}“ dupliziert!`, `Duplicated bay "${copy.name}"!`));
   });
   $("#btn-delete-space").addEventListener("click", () => {
     if (state.spaces.length <= 1) return;
@@ -20048,7 +20048,7 @@
         reason = T("Antwort-Notiz", "Reply note");
         excerpt = x.replyTo.passage || x.body || "";
       } else if (x.forkedFrom && x.forkedFrom.baseId === targetId) {
-        reason = T("Remix / Fork", "Remix / Fork");
+        reason = T("Ableger", "Branch");
         excerpt = x.body || "";
       } else if (Array.isArray(x.provenance)) {
         const hit = x.provenance.find(
@@ -20811,12 +20811,12 @@
         </div>
         <div class="cm-head-acts">
           ${topDistillBtnHtml}
-          ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="${T("Direkt als Zelle in deine Fokus-Karte einbauen", "Absorb directly into your focus card")}">${T("↑ Auf Karte", "↑ Absorb")}</button>` : ""}
+          ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="${T("Direkt als Zelle in deine Fokus-Karte einbinden", "Absorb directly into your focus card")}">${T("↑ Einbinden", "↑ Absorb")}</button>` : ""}
           <button type="button" class="btn ghost sm ${isSavedNow ? "is-on" : ""}" id="btn-cm-save-gal" title="${T("Dauerhaft merken", "Save permanently")}">${isSavedNow ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
           <button type="button" class="btn ghost sm ${isPinnedNow ? "is-on" : ""}" id="btn-cm-pin" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${isPinnedNow ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
           ${c.isUserLocal && c.layout ? `<button type="button" class="btn ghost sm" data-cm-inline-edit="${esc(c.id)}" title="${T("Text &amp; Kachel-Zellen direkt bearbeiten", "Edit card text &amp; panes in-place")}">✎ ${T("Text", "Edit")}</button>` : ""}
           ${c.isUserLocal && c.sheetDocId ? `<button type="button" class="btn primary sm" id="btn-cm-open-in-sheet" title="${T("Dieses Blatt im Vollbild weiterbearbeiten", "Continue editing this sheet full-screen")}">${T("Im Blatt öffnen", "Open in Sheet")}</button>` : ""}
-          ${!c.isUserLocal ? `<button type="button" class="btn primary sm" id="btn-cm-remix" title="${T("Ganze Karte als eigene bearbeitbare Kachel auf den Tisch forken", "Remix as editable tile on your desk")}">⑂ Remix</button>` : ""}
+          ${!c.isUserLocal ? `<button type="button" class="btn primary sm" id="btn-cm-remix" title="${T("Ganze Karte als eigenen bearbeitbaren Ableger auf den Tisch legen — Original bleibt unberührt", "Branch entire card as an editable tile on your desk — original stays intact")}">⑂ ${T("Ableger", "Branch")}</button>` : ""}
           <details class="cm-more-details">
             <summary class="btn ghost sm" title="${T("Weitere Aktionen", "More actions")}">⋯</summary>
             <div class="cm-more-pop">
@@ -21066,8 +21066,8 @@
       minutesAgo: 0,
       author: `Du · ${ENG.visibilityShort(vis)}`,
       initials: "DU",
-      meta: d.forkedFrom ? `Fork von ${shortLabel(d.forkedFrom.author, 16)} · ${ENG.visibilityShort(vis)}` : `lokal · ${ENG.visibilityShort(vis)}`,
-      source: d.forkedFrom ? `Fork · ${ENG.visibilityShort(vis)}` : `Lokal · ${ENG.visibilityShort(vis)}`,
+      meta: d.forkedFrom ? `${T("Ableger von", "Branch of")} ${shortLabel(d.forkedFrom.author, 16)} · ${ENG.visibilityShort(vis)}` : `${T("lokal", "local")} · ${ENG.visibilityShort(vis)}`,
+      source: d.forkedFrom ? `${T("Ableger", "Branch")} · ${ENG.visibilityShort(vis)}` : `${T("Lokal", "Local")} · ${ENG.visibilityShort(vis)}`,
       color: vis === "e2ee" ? "#368470" : d.color || activeSpace().color,
       cardStyle: d.cardStyle || null,
       stripStyleForPublic: !!d.stripStyleForPublic,
@@ -21215,7 +21215,7 @@
         originUrl: extUrl,
         originVisibility: origVis,
         sliceMode: "fork",
-        sliceText: `Remix von „${shortLabel(base.title || author, 48)}“ (${author})`,
+        sliceText: `${T("Ableger von", "Branch of")} „${shortLabel(base.title || author, 48)}“ (${author})`,
       },
     ];
     newCard.isCollage = true;
@@ -21342,11 +21342,11 @@
     setTimeout(() => {
       const ta = document.querySelector(`[data-ip-ta="${remixLeafId}"]`);
       if (ta) {
-        ta.placeholder = "Dein Remix, Einwand oder Weiterdenken…";
+        ta.placeholder = T("Dein Ableger, Einwand oder Weiterdenken…", "Your branch, note, or next thought…");
         ta.focus();
       }
     }, 35);
-    toast(`Remix von „${shortLabel(author, 20)}“ auf dem Tisch — Original bleibt unberührt`);
+    toast(T(`Ableger von „${shortLabel(author, 20)}“ auf dem Tisch — Original bleibt unberührt`, `Branch of "${shortLabel(author, 20)}" on desk — original stays intact`));
   }
 
   const selPopoverEl = $("#sel-popover");
@@ -27481,7 +27481,7 @@
     const forkInfo = base.forkedFrom || t.forkedFrom || null;
     const remixBarHtml = forkInfo
       ? `<div class="ip-remix-bar">
-           <span class="ip-remix-lbl" title="Bearbeitbarer Remix — Original bleibt unverändert">⑂ Remix · ${esc(shortLabel(forkInfo.author || "Original", 24))}</span>
+           <span class="ip-remix-lbl" title="${T("Bearbeitbarer Ableger — Original bleibt unverändert", "Editable branch — original stays intact")}">⑂ ${T("Ableger", "Branch")} · ${esc(shortLabel(forkInfo.author || "Original", 24))}</span>
            ${forkInfo.baseId ? `<button type="button" class="ip-remix-origin" data-ip-open-origin="${esc(forkInfo.baseId)}" title="Unverändertes Original öffnen">Original ↗</button>` : ""}
          </div>`
       : "";
