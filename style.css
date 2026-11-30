@@ -15504,3 +15504,136 @@ body.dark .audio-now-bar {
   text-overflow: ellipsis;
   opacity: 0.88;
 }
+
+/* ==================== v82b: View-Mode Filter, Behance Image Grid, Reading Mode, Audio Embeds & Backlinks ==================== */
+.cm-distill-top-btn {
+  border-color: var(--ink) !important;
+  color: var(--ink) !important;
+  font-weight: 600;
+}
+.cm-distill-top-btn:hover {
+  background: var(--ink) !important;
+  color: var(--bg) !important;
+}
+.cm-view-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 0 8px;
+  margin: 2px 0 8px;
+  border-bottom: 1px solid var(--border);
+}
+.cm-vf-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--grotesk);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.cm-vf-btn:hover {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+.cm-vf-btn.is-active {
+  background: var(--ink);
+  color: var(--bg);
+  border-color: var(--ink);
+}
+.cm-vf-btn .mono {
+  font-size: 10px;
+  opacity: 0.78;
+}
+.cm-images-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+.cm-img-sheet-tile {
+  margin: 0;
+  cursor: zoom-in;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cm-img-sheet-frame {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.cm-img-sheet-frame img,
+.cm-img-sheet-frame svg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.18s ease;
+}
+.cm-img-sheet-tile:hover .cm-img-sheet-frame img {
+  transform: scale(1.03);
+}
+.cm-img-sheet-idx {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  background: rgba(16, 16, 18, 0.72);
+  color: #f4f4f0;
+  font-size: 9.5px;
+  padding: 1px 5px;
+  border-radius: 2px;
+}
+.cm-img-sheet-cap {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.3;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.cm-blocks.is-mode-read {
+  max-width: 60ch;
+  margin: 10px auto 16px;
+}
+.cm-blocks.is-mode-read .cm-text {
+  font-family: var(--serif, Georgia, "Times New Roman", serif);
+  font-size: 16px;
+  line-height: 1.72;
+  letter-spacing: 0.004em;
+}
+.cm-blocks.is-mode-read .cm-text .rp {
+  margin-bottom: 1em;
+}
+.cm-blocks.is-mode-read .cm-passage-act-row {
+  opacity: 0.55;
+}
+.cm-blocks.is-mode-read .cm-passage-wrap:hover .cm-passage-act-row {
+  opacity: 1;
+}
+.cm-video-yt-stage[role="button"] {
+  cursor: pointer;
+}
+.cm-video-box.is-audio-embed .cm-video-yt-stage,
+.cm-video-box.is-audio-embed .cm-video-iframe-wrap {
+  aspect-ratio: auto !important;
+  height: 152px;
+  min-height: 132px;
+  max-height: 180px;
+  background: var(--surface-2);
+}
+.cm-backlinks-details {
+  border-left: 2px solid var(--accent, var(--ink));
+  padding-left: 8px;
+}

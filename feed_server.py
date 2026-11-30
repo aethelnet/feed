@@ -1172,7 +1172,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
         blocks.insert(0, {
             "type": "video",
             "provider": "mixcloud",
-            "embedUrl": f"https://player-widget.mixcloud.com/widget/iframe/?hide_cover=1&light=1&feed={urllib.parse.quote(mc_key, safe='')}",
+            "embedUrl": f"https://player-widget.mixcloud.com/widget/iframe?hide_cover=1&light=1&feed={urllib.parse.quote(mc_key, safe='')}",
             "posterUrl": cover_proxied or "",
             "aspectRatio": 2.4,
             "label": title[:64],
@@ -2380,7 +2380,7 @@ def _adapter_mixcloud(query: str, limit: int, keys: dict, *, allow_local_test: b
         cover = proxy_image_url(cover_raw) if cover_raw else ""
         m_tags = [str(tg.get("name") or "") for tg in (item.get("tags") or [])[:5] if isinstance(tg, dict)]
         tags = list(dict.fromkeys(t for t in ["mixcloud", "dj-set", "audio", *(_slug_tag(x) for x in m_tags)] if t))[:6]
-        embed_url = f"https://player-widget.mixcloud.com/widget/iframe/?hide_cover=1&light=1&feed={urllib.parse.quote(mkey, safe='')}"
+        embed_url = f"https://player-widget.mixcloud.com/widget/iframe?hide_cover=1&light=1&feed={urllib.parse.quote(mkey, safe='')}"
         dur_txt = f"{dur // 3600}h {(dur % 3600) // 60:02d}m" if dur >= 3600 else f"{dur // 60}:{dur % 60:02d}"
         blocks: list[dict] = [{
             "type": "video",
@@ -7043,7 +7043,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                             m_dur = max(60, int(mc_obj.get("audio_length") or 3600))
                             m_tags = [str(tg.get("name") or "") for tg in (mc_obj.get("tags") or [])[:5] if isinstance(tg, dict)]
                             m_desc = clean_ws(str(mc_obj.get("description") or ""))[:220] or f"Mixcloud · {m_auth}"
-                            m_embed = f"https://player-widget.mixcloud.com/widget/iframe/?hide_cover=1&light=1&feed={urllib.parse.quote(mc_key, safe='')}"
+                            m_embed = f"https://player-widget.mixcloud.com/widget/iframe?hide_cover=1&light=1&feed={urllib.parse.quote(mc_key, safe='')}"
                             m_cid = make_cid(f"mixcloud:{mc_key}")
                             tags_mc, terms_mc = extract_content_tags(m_title, m_desc, "mixcloud.com", existing_tags=["mixcloud", "dj-set", *(_slug_tag(x) for x in m_tags[:3])])
                             self._send_json({
