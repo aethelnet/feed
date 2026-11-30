@@ -484,6 +484,35 @@ def strip_html_tags(raw: str) -> str:
     return "\n".join(ln for ln in lines if ln).strip()
 
 
+def _pick_best_srcset_url(srcset_raw: str) -> str:
+    """Pick the widest / highest-resolution URL candidate from an HTML srcset attribute."""
+    if not srcset_raw:
+        return ""
+    best_url = ""
+    best_score = -1.0
+    for part in srcset_raw.split(","):
+        toks = part.strip().split()
+        if not toks:
+            continue
+        u = toks[0].strip()
+        if not u or u.startswith("data:"):
+            continue
+        score = 1.0
+        if len(toks) >= 2:
+            desc = toks[1].strip().lower()
+            if desc.endswith("w") and desc[:-1].isdigit():
+                score = float(int(desc[:-1]))
+            elif desc.endswith("x"):
+                try:
+                    score = float(desc[:-1]) * 1000.0
+                except ValueError:
+                    pass
+        if score > best_score:
+            best_score = score
+            best_url = u
+    return best_url
+
+
 class ArticleDistiller(HTMLParser):
     """Lightweight stdlib HTML distiller stripping nav/ads/scripts into clean structured FeedCard blocks."""
 
@@ -506,8 +535,10 @@ class ArticleDistiller(HTMLParser):
         self.blocks_main: list[dict] = []
         self.blocks_all: list[dict] = []
         self.images: list[str] = []
+        self.image_captions: dict[str, str] = {}
         self.audio_urls: list[str] = []
         self.video_urls: list[str] = []
+        self.embed_urls: list[str] = []
         self.active_link_href: str | None = None
         self.active_link_buf: list[str] = []
         self.links_main: list[dict[str, str]] = []
@@ -554,6 +585,16 @@ class ArticleDistiller(HTMLParser):
                 )
                 for tok in tokens
             )
+        if t == "iframe":
+            isrc = (attr.get("src") or attr.get("data-src") or "").strip()
+            if isrc:
+                full_emb = urllib.parse.urljoin(self.base_url, isrc)
+                if re.search(
+                    r"(youtube\.com/embed|youtube-nocookie\.com/embed|youtu\.be/|player\.vimeo\.com/video|dailymotion\.com/embed|geo\.dailymotion\.com|mixcloud\.com/widget|w\.soundcloud\.com/player|bandcamp\.com/EmbeddedPlayer|/videos/embed/)",
+                    full_emb,
+                    re.I,
+                ) and full_emb not in self.embed_urls:
+                    self.embed_urls.append(full_emb)
         if t in self.SKIP_TAGS or skip_by_cls:
             if not is_void:
                 self.skip_until_depth = parent_depth
@@ -565,11 +606,22 @@ class ArticleDistiller(HTMLParser):
         if t in ("article", "main") or re.search(r"\b(article|post-content|entry-content|story-body|prose)\b", cls_id):
             self.in_main += 1
         if t == "img":
-            src = attr.get("src") or attr.get("data-src") or ""
-            if src and not src.startswith("data:") and not re.search(r"(pixel|tracker|1x1|spacer|avatar|icon|logo)", src, re.I):
+            best_ss = _pick_best_srcset_url(attr.get("data-srcset") or attr.get("srcset") or "")
+            src = best_ss or attr.get("data-original") or attr.get("data-lazy-src") or attr.get("data-src") or attr.get("src") or ""
+            if src and not src.startswith("data:") and not re.search(r"(pixel|tracker|1x1|spacer|avatar|icon|logo|badge)", src, re.I):
                 full = urllib.parse.urljoin(self.base_url, src)
                 if full not in self.images:
                     self.images.append(full)
+                    alt_txt = clean_ws(attr.get("alt") or attr.get("title") or "")[:140]
+                    if alt_txt:
+                        self.image_captions[full] = alt_txt
+        if t == "source":
+            best_ss = _pick_best_srcset_url(attr.get("srcset") or attr.get("data-srcset") or "")
+            stype = attr.get("type", "").lower()
+            if best_ss and (not stype or stype.startswith("image/")) and not re.search(r"(pixel|tracker|1x1|spacer|avatar|icon|logo)", best_ss, re.I):
+                full_p = urllib.parse.urljoin(self.base_url, best_ss)
+                if full_p not in self.images:
+                    self.images.append(full_p)
         if t in ("audio", "source"):
             src = attr.get("src") or ""
             stype = attr.get("type", "").lower()
@@ -979,6 +1031,24 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     yt_vid = extract_youtube_video_id(url)
     vm_vid = extract_vimeo_video_id(url)
     dm_vid = extract_dailymotion_video_id(url)
+    mc_key = extract_mixcloud_key(url)
+    sc_url = url if is_soundcloud_url(url) else ""
+    embed_peertube = ""
+    # Also detect embedded video/audio iframes inside blog posts, newspapers & portfolio pages!
+    for eurl in parser.embed_urls:
+        if not yt_vid:
+            yt_vid = extract_youtube_video_id(eurl)
+        if not vm_vid:
+            vm_vid = extract_vimeo_video_id(eurl)
+        if not dm_vid:
+            dm_vid = extract_dailymotion_video_id(eurl)
+        if not mc_key and "mixcloud.com/widget" in eurl.lower():
+            qs_mc = urllib.parse.parse_qs(urllib.parse.urlparse(eurl).query)
+            feed_v = (qs_mc.get("feed") or [""])[0]
+            if feed_v:
+                mc_key = feed_v
+        if not embed_peertube and "/videos/embed/" in eurl.lower():
+            embed_peertube = eurl
     is_yt_short = bool(yt_vid and "/shorts/" in (parsed_url.path or "").lower())
 
     bc_meta = extract_bandcamp_metadata(html_text, url) if is_bandcamp else {}
@@ -1012,16 +1082,16 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     if not blocks:
         blocks = [{"type": "text", "text": f"Entschlackter Web-Fund von {domain}."}]
 
-    # Prepend crisp cover + up to 2 secondary images (proxied with zero third-party tracking!) & playable audio/video if found
+    # Prepend crisp cover + up to 12 high-res gallery images (proxied with zero third-party tracking!) & playable audio/video if found
     raw_img_cands = [
         bc_meta.get("cover") or "",
         nina_meta.get("cover") or "",
         (f"https://i.ytimg.com/vi/{yt_vid}/hqdefault.jpg" if yt_vid else ""),
         parser.meta.get("og:image") or "",
         parser.meta.get("twitter:image") or "",
-        *(parser.images[:6] if parser.images else []),
+        *(parser.images[:14] if parser.images else []),
     ]
-    media_images: list[str] = []
+    media_images: list[dict] = []
     seen_media: set[str] = set()
     for rc in raw_img_cands:
         if not rc or re.search(r"(pixel|tracker|1x1|spacer|favicon|avatar|emoji|sprite|\.svg(\?|$))", rc, re.I):
@@ -1032,17 +1102,21 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
         seen_media.add(abs_u)
         prox = proxy_image_url(abs_u)
         if prox:
-            media_images.append(prox)
-            if len(media_images) >= 6:
+            cap = parser.image_captions.get(abs_u) or author or domain
+            media_images.append({"imageUrl": prox, "caption": cap})
+            if len(media_images) >= 12:
                 break
-    cover_proxied = media_images[0] if media_images else ""
-    if len(media_images) >= 2 and not (yt_vid or vm_vid or dm_vid):
+    cover_proxied = media_images[0]["imageUrl"] if media_images else ""
+    if len(media_images) >= 2 and not (yt_vid or vm_vid or dm_vid or mc_key or embed_peertube):
         blocks.insert(0, {
             "type": "gallery",
-            "items": [{"imageUrl": u, "caption": author or domain} for u in media_images],
+            "items": media_images,
         })
+    elif len(media_images) >= 2:
+        # Even on video/mix articles, keep secondary photo gallery right below the video block!
+        blocks.append({"type": "gallery", "items": media_images})
     elif cover_proxied:
-        blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": author or domain})
+        blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": media_images[0]["caption"]})
 
     has_audio = False
     has_video = False
@@ -1083,6 +1157,37 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "label": title[:64],
         })
         has_video = True
+    elif embed_peertube:
+        video_ar = 1.7778
+        blocks.insert(0, {
+            "type": "video",
+            "provider": "peertube",
+            "embedUrl": embed_peertube,
+            "posterUrl": cover_proxied or "",
+            "aspectRatio": video_ar,
+            "label": title[:64],
+        })
+        has_video = True
+    elif mc_key:
+        blocks.insert(0, {
+            "type": "video",
+            "provider": "mixcloud",
+            "embedUrl": f"https://player-widget.mixcloud.com/widget/iframe/?hide_cover=1&light=1&feed={urllib.parse.quote(mc_key, safe='')}",
+            "posterUrl": cover_proxied or "",
+            "aspectRatio": 2.4,
+            "label": title[:64],
+        })
+        has_audio = True
+    elif sc_url:
+        blocks.insert(0, {
+            "type": "video",
+            "provider": "soundcloud",
+            "embedUrl": f"https://w.soundcloud.com/player/?url={urllib.parse.quote(sc_url, safe='')}&auto_play=false&show_teaser=false",
+            "posterUrl": cover_proxied or "",
+            "aspectRatio": 2.4,
+            "label": title[:64],
+        })
+        has_audio = True
     elif parser.video_urls or (parser.meta.get("og:video") and re.search(r"\.(mp4|webm|ogv)(\?|$)", parser.meta.get("og:video", ""), re.I)):
         vurl = parser.video_urls[0] if parser.video_urls else parser.meta.get("og:video", "")
         blocks.insert(0, {

@@ -16336,10 +16336,209 @@
     $("#card-modal-backdrop").classList.add("hidden");
   }
 
+  // V82A: Auto-detect embeddable video/audio players directly from outgoing URLs so users never have to leave Feed!
+  function detectAutoMediaBlockFromUrl(rawUrl, label = "", posterUrl = "") {
+    const s = String(rawUrl || "").trim();
+    if (!/^https?:\/\//i.test(s)) return null;
+    try {
+      const u = new URL(s);
+      const host = u.hostname.replace(/^www\./, "").toLowerCase();
+      const parts = u.pathname.split("/").filter(Boolean);
+      // YouTube / YouTube Music / Shorts / youtu.be
+      let ytId = "";
+      if (host === "youtu.be" && parts[0]) ytId = parts[0];
+      else if (["youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com"].includes(host)) {
+        if (u.searchParams.get("v")) ytId = u.searchParams.get("v");
+        else if (["embed", "shorts", "live"].includes(parts[0]) && parts[1]) ytId = parts[1];
+      }
+      if (/^[A-Za-z0-9_-]{11}$/.test(ytId)) {
+        const isShort = u.pathname.toLowerCase().includes("/shorts/");
+        return {
+          type: "video",
+          provider: "youtube",
+          videoId: ytId,
+          embedUrl: `https://www.youtube-nocookie.com/embed/${ytId}?rel=0`,
+          posterUrl: posterUrl || `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
+          aspectRatio: isShort ? 0.5625 : 1.7778,
+          label: label || "YouTube",
+        };
+      }
+      // Vimeo
+      if ((host === "vimeo.com" || host === "player.vimeo.com") && parts.length) {
+        const vmId = host === "player.vimeo.com" && parts[0] === "video" ? parts[1] : parts.find((p) => /^\d{6,12}$/.test(p));
+        if (vmId && /^\d{6,12}$/.test(vmId)) {
+          return {
+            type: "video",
+            provider: "vimeo",
+            videoId: vmId,
+            embedUrl: `https://player.vimeo.com/video/${vmId}?dnt=1`,
+            posterUrl: posterUrl || "",
+            aspectRatio: 1.7778,
+            label: label || "Vimeo",
+          };
+        }
+      }
+      // Dailymotion
+      if ((host === "dailymotion.com" && parts[0] === "video" && parts[1]) || (host === "dai.ly" && parts[0])) {
+        const dmId = (host === "dai.ly" ? parts[0] : parts[1]).split("_")[0];
+        if (/^[A-Za-z0-9]{5,12}$/.test(dmId)) {
+          return {
+            type: "video",
+            provider: "dailymotion",
+            videoId: dmId,
+            embedUrl: `https://geo.dailymotion.com/player.html?video=${dmId}`,
+            posterUrl: posterUrl || "",
+            aspectRatio: 1.7778,
+            label: label || "Dailymotion",
+          };
+        }
+      }
+      // Mixcloud DJ sets / Radio archives
+      if (host === "mixcloud.com" && parts.length >= 2 && !["discover", "categories", "live", "upload"].includes(parts[0])) {
+        const mkey = `/${parts[0]}/${parts[1]}/`;
+        return {
+          type: "video",
+          provider: "mixcloud",
+          embedUrl: `https://player-widget.mixcloud.com/widget/iframe/?hide_cover=1&light=1&feed=${encodeURIComponent(mkey)}`,
+          posterUrl: posterUrl || "",
+          aspectRatio: 2.4,
+          label: label || "Mixcloud",
+        };
+      }
+      // SoundCloud tracks/sets
+      if (host === "soundcloud.com" && parts.length >= 2 && !["discover", "stream", "search", "sets", "you"].includes(parts[0])) {
+        return {
+          type: "video",
+          provider: "soundcloud",
+          embedUrl: `https://w.soundcloud.com/player/?url=${encodeURIComponent(s)}&auto_play=false&show_teaser=false`,
+          posterUrl: posterUrl || "",
+          aspectRatio: 2.4,
+          label: label || "SoundCloud",
+        };
+      }
+      // PeerTube embeds
+      if (u.pathname.includes("/videos/embed/")) {
+        return {
+          type: "video",
+          provider: "peertube",
+          embedUrl: s,
+          posterUrl: posterUrl || "",
+          aspectRatio: 1.7778,
+          label: label || "PeerTube",
+        };
+      }
+    } catch {}
+    return null;
+  }
+
+  async function openOutgoingLinkInApp(rawUrl, linkLabel = "", triggerBtn = null) {
+    const url = String(rawUrl || "").trim();
+    if (!/^https?:\/\//i.test(url)) return;
+    const sp = activeSpace();
+    const directMedia = detectAutoMediaBlockFromUrl(url, linkLabel || url);
+
+    // Check if already distilled/cached in DATA.cards
+    const existing = DATA.cards.find((c) => {
+      if (!c) return false;
+      const primary = Array.isArray(c.outgoingLinks) && c.outgoingLinks[0] && c.outgoingLinks[0].url;
+      return primary === url && (c.isWebDistilled || c._inAppPreview);
+    });
+    if (existing) {
+      openCardReader(existing);
+      return;
+    }
+
+    // Fast path: direct YouTube/Vimeo/Dailymotion/Mixcloud/SoundCloud links open instantaneously in-app!
+    if (directMedia) {
+      let dom = "media";
+      try { dom = new URL(url).hostname.replace(/^www\./, ""); } catch {}
+      const cid = makeCid(`inapp:${url}`);
+      const cardId = `inapp-${cid.split(":")[1]}`;
+      const mediaCard = {
+        id: cardId,
+        baseId: cardId,
+        cid,
+        pool: "offen",
+        cluster: directMedia.provider.toUpperCase(),
+        author: dom,
+        initials: dom.slice(0, 2).toUpperCase(),
+        color: "#2b7a68",
+        title: linkLabel && linkLabel !== "Externe Quelle" ? linkLabel : `${directMedia.label} · ${dom}`,
+        body: `Direkt im In-App-Player eingebettet (${dom}) — ohne die App zu verlassen.`,
+        blocks: [directMedia],
+        coverImage: directMedia.posterUrl || "",
+        outgoingLinks: [{ id: `lnk-${cid.split(":")[1]}`, label: linkLabel || dom, url, status: "active" }],
+        tags: [directMedia.provider, "media"],
+        dugForSpaceId: sp.id,
+        dugForSpaceIds: [sp.id],
+        _inAppPreview: true,
+        isWebDistilled: true,
+        depthFloors: {},
+      };
+      if (!DATA.cards.some((c) => c.id === cardId)) DATA.cards.push(mediaCard);
+      openCardReader(mediaCard);
+      return;
+    }
+
+    if (!state.localCompanionOnline) {
+      toast(T("Lokaler Companion offline — Link im externen Tab öffnen", "Local companion offline — open link in external tab"));
+      return;
+    }
+    const prevTxt = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = T("Lade…", "Loading…");
+    }
+    try {
+      const r = await fetch("/api/web/distill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.ok || !data.card) throw new Error(data.error || `HTTP ${r.status}`);
+      const distilled = {
+        ...data.card,
+        baseId: data.card.id,
+        dugForSpaceId: sp.id,
+        dugForSpaceIds: [sp.id],
+        isWebDistilled: true,
+        _inAppPreview: true,
+        depthFloors: data.card.depthFloors || {},
+      };
+      const prevIdx = DATA.cards.findIndex((c) => c.id === distilled.id);
+      if (prevIdx >= 0) DATA.cards[prevIdx] = { ...DATA.cards[prevIdx], ...distilled };
+      else DATA.cards.push(distilled);
+      openCardReader(distilled);
+    } catch (err) {
+      toast(T(`Konnte Link nicht entschlacken (${err.message}) — Original ↗ nutzen`, `Could not distill link (${err.message}) — use Original ↗`));
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = prevTxt || T("Hier öffnen", "Open here");
+      }
+    }
+  }
+
   function buildBlocksFallback(card) {
-    if (Array.isArray(card.blocks) && card.blocks.length) return JSON.parse(JSON.stringify(card.blocks));
-    const list = [{ type: "text", text: card.body || "" }];
-    if (card.artifact) list.push({ type: "quote", text: card.artifact, cite: card.author || card.cluster });
+    let list;
+    if (Array.isArray(card.blocks) && card.blocks.length) {
+      list = JSON.parse(JSON.stringify(card.blocks));
+    } else {
+      list = [{ type: "text", text: card.body || "" }];
+      if (card.artifact) list.push({ type: "quote", text: card.artifact, cite: card.author || card.cluster });
+    }
+    const hasMedia = list.some((b) => b && (b.type === "video" || b.type === "audio"));
+    if (!hasMedia && Array.isArray(card.outgoingLinks)) {
+      for (const lnk of card.outgoingLinks) {
+        if (!lnk || !lnk.url) continue;
+        const autoBlk = detectAutoMediaBlockFromUrl(lnk.url, card.title || lnk.label || "", card.coverImage || "");
+        if (autoBlk) {
+          list.unshift(autoBlk);
+          break;
+        }
+      }
+    }
     return list;
   }
 
@@ -16848,6 +17047,7 @@
                     ${accepted ? `<div class="mono sm muted" style="font-size:10px;text-decoration:line-through;opacity:0.7;">Original: ${esc(lnk.url)}</div>` : ""}
                   </div>
                   <div class="cm-outlink-acts">
+                    ${/^https?:\/\//i.test(effectiveUrl || "") ? `<button type="button" class="cm-fmt-btn is-active" data-distill-open-url="${esc(effectiveUrl)}" data-distill-open-lbl="${esc(lnk.label || "")}" title="${T("Werbefrei direkt hier in Feed öffnen (Artikel, Bilder oder Video-Player)", "Open ad-free right inside Feed (article, gallery, or video player)")}">${detectAutoMediaBlockFromUrl(effectiveUrl) ? `▶ ${T("Player öffnen", "Open Player")}` : T("Hier öffnen", "Open here")}</button>` : ""}
                     ${lnk.archiveFallback ? `<a href="${esc(lnk.archiveFallback)}" target="_blank" rel="noopener noreferrer" class="cm-fmt-btn" title="${T("Im Internet Archive (Wayback Machine) suchen", "Search on Internet Archive (Wayback Machine)")}">Wayback ↗</a>` : ""}
                     <button type="button" class="cm-fmt-btn ${isBroken ? "is-active" : ""}" data-toggle-repair-link="${esc(baseKey)}::${esc(lnk.id)}">${isFormOpen ? T("Abbrechen", "Cancel") : isBroken ? T("Link reparieren", "Repair link") : T("Mirror vorschlagen", "Suggest mirror")}</button>
                   </div>
@@ -24895,6 +25095,13 @@
       state.unfoldedCard = null;
       if (card) hydrateContextDepthForCard(card, state.floorZ || -1, true);
       renderGrid();
+      return;
+    }
+    const distillOpenBtn = e.target.closest("[data-distill-open-url]");
+    if (distillOpenBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      openOutgoingLinkInApp(distillOpenBtn.dataset.distillOpenUrl, distillOpenBtn.dataset.distillOpenLbl || "", distillOpenBtn);
       return;
     }
     const diveBtn = e.target.closest("[data-ip-ctx-dive]");

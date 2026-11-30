@@ -1560,6 +1560,55 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         for c in res["cards"]:
             self.assertTrue(bool(c.get("bridgeReason")))
 
+    def test_v82a_highres_srcset_gallery_and_embedded_iframe_distiller(self):
+        fs = self.fs
+        html_doc = """
+        <html><head>
+          <title>Studio Behance Portfolio — Concrete &amp; Sound</title>
+          <meta property="og:site_name" content="Studio Archive" />
+        </head><body>
+          <nav>Cookie Banner Menu</nav>
+          <article>
+            <h1>Concrete &amp; Sound</h1>
+            <p>A long emotional backstory about studio coffee and late nights in Lyon before the exhibition opened.</p>
+            <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ"></iframe>
+            <figure>
+              <img src="/thumb_small.jpg" srcset="/img1_400.jpg 400w, /img1_1600.jpg 1600w" alt="Sculpture I" />
+            </figure>
+            <picture>
+              <source srcset="/img2_800.webp 800w, /img2_2400.webp 2400w" type="image/webp" />
+              <img src="/img2_fallback.jpg" alt="Sculpture II" />
+            </picture>
+            <img data-original="/img3_full.png" alt="Exhibition Hall" />
+          </article>
+        </body></html>
+        """
+        res = fs.distill_html_to_card(html_doc, "https://example.org/projects/concrete-sound")
+        card = res["card"]
+        blocks = card["blocks"]
+        # 1. Extracted embedded YouTube iframe directly into ad-free nocookie video block
+        vids = [b for b in blocks if b.get("type") == "video"]
+        self.assertEqual(len(vids), 1)
+        self.assertEqual(vids[0]["videoId"], "dQw4w9WgXcQ")
+        self.assertIn("youtube-nocookie.com/embed/dQw4w9WgXcQ", vids[0]["embedUrl"])
+        # 2. Picked highest-res srcset candidates & preserved alt captions inside gallery
+        gals = [b for b in blocks if b.get("type") == "gallery"]
+        self.assertEqual(len(gals), 1)
+        img_urls = [it["imageUrl"] for it in gals[0]["items"]]
+        self.assertTrue(any("img1_1600.jpg" in u for u in img_urls), img_urls)
+        self.assertTrue(any("img2_2400.webp" in u for u in img_urls), img_urls)
+        self.assertTrue(any("img3_full.png" in u for u in img_urls), img_urls)
+        self.assertTrue(any(it.get("caption") == "Sculpture I" for it in gals[0]["items"]))
+
+        # 3. Direct Mixcloud URL distills cleanly to playable Mixcloud widget block
+        mc = fs.distill_html_to_card(
+            "<html><head><title>Radio Nova — Pink Siifu Special</title></head><body></body></html>",
+            "https://www.mixcloud.com/radionova/pink-siifu-special/",
+        )["card"]
+        mc_vids = [b for b in mc["blocks"] if b.get("provider") == "mixcloud"]
+        self.assertEqual(len(mc_vids), 1)
+        self.assertIn("player-widget.mixcloud.com", mc_vids[0]["embedUrl"])
+
 
 if __name__ == "__main__":
     unittest.main()
