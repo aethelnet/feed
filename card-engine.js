@@ -1494,6 +1494,52 @@
   let playGeneration = 0; // Monotonic token — guarantees stale async fetches/retries can NEVER spawn zombie audio!
   const liveAudioElements = new Set();
   const liveAudioContexts = new Set();
+  let audioVolume = 1.0;
+  let audioMuted = false;
+  let audioPlaybackRate = 1.0;
+
+  function applyAudioMixToActive() {
+    if (!activeAudio) return;
+    if (typeof activeAudio.applyMix === "function") {
+      try { activeAudio.applyMix(audioVolume, audioMuted, audioPlaybackRate); } catch {}
+    }
+    emitAudioProgress();
+  }
+
+  function setAudioVolume(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return audioVolume;
+    audioVolume = Math.max(0, Math.min(1, n));
+    if (audioVolume > 0 && audioMuted) audioMuted = false;
+    applyAudioMixToActive();
+    return audioVolume;
+  }
+
+  function getAudioVolume() {
+    return audioVolume;
+  }
+
+  function setAudioMuted(flag) {
+    audioMuted = !!flag;
+    applyAudioMixToActive();
+    return audioMuted;
+  }
+
+  function getAudioMuted() {
+    return audioMuted;
+  }
+
+  function setAudioPlaybackRate(rate) {
+    const n = Number(rate);
+    if (!Number.isFinite(n)) return audioPlaybackRate;
+    audioPlaybackRate = Math.max(0.5, Math.min(2.5, n));
+    applyAudioMixToActive();
+    return audioPlaybackRate;
+  }
+
+  function getAudioPlaybackRate() {
+    return audioPlaybackRate;
+  }
 
   function silenceAllTrackedAudio(includeDomMedia = false) {
     for (const el of Array.from(liveAudioElements)) {
@@ -1651,6 +1697,11 @@
       if (streamUrl.startsWith("/") || streamUrl.startsWith("blob:")) el.crossOrigin = "anonymous";
       const isLive = !!blk.isLiveStream || streamUrl.includes("live=1");
       el.preload = isLive ? "none" : "metadata";
+      el.volume = audioVolume;
+      el.muted = audioMuted;
+      if (!isLive) {
+        try { el.playbackRate = audioPlaybackRate; } catch {}
+      }
       let dynEnd = isLive ? Number.POSITIVE_INFINITY : endSec;
       let dynDur = isLive ? Number.POSITIVE_INFINITY : dur;
       let paused = false;
@@ -1769,6 +1820,13 @@
         isLive,
         onStateChange,
         isPaused: () => paused,
+        applyMix(vol, muted, rate) {
+          try {
+            el.volume = Math.max(0, Math.min(1, vol));
+            el.muted = !!muted;
+            if (!isLive) el.playbackRate = Math.max(0.5, Math.min(2.5, rate));
+          } catch {}
+        },
         getTime: () => (isLive ? Math.max(0, Number(el.currentTime || 0)) : Math.max(startSec, Math.min(dynEnd, Number(el.currentTime || startSec)))),
         getBounds: () => ({ startSec, endSec: isLive ? 0 : dynEnd, duration: isLive ? 0 : dynDur }),
         getProgress: () => (isLive ? 1 : clamp01((Number(el.currentTime || startSec) - startSec) / Math.max(1, dynEnd - startSec))),
@@ -1824,7 +1882,7 @@
     if (ctx.state === "suspended") ctx.resume().catch(() => {});
     const master = ctx.createGain();
     master.gain.setValueAtTime(0.001, ctx.currentTime);
-    master.gain.exponentialRampToValueAtTime(0.08, ctx.currentTime + 0.18);
+    master.gain.exponentialRampToValueAtTime(audioMuted ? 0.0001 : Math.max(0.0001, 0.08 * audioVolume), ctx.currentTime + 0.18);
     master.connect(ctx.destination);
 
     const preset = blk.synthPreset || "chords";
@@ -1890,6 +1948,12 @@
       isSynth: true,
       onStateChange,
       isPaused: () => paused,
+      applyMix(vol, muted) {
+        try {
+          const g = muted ? 0.0001 : Math.max(0.0001, 0.08 * vol);
+          master.gain.setTargetAtTime(g, ctx.currentTime, 0.03);
+        } catch {}
+      },
       getTime: () => Math.min(endSec, startSec + synthElapsedSec),
       getBounds: () => ({ startSec, endSec, duration: dur }),
       getProgress: () => clamp01(synthElapsedSec / spanSec),
@@ -1972,7 +2036,7 @@
 
   function getAudioState() {
     if (!activeAudio) {
-      return { playing: false, paused: false, key: null, currentTime: 0, duration: 0, startSec: 0, endSec: 0, progress: 0, loop: audioLoopEnabled, isSynth: false, isLive: false };
+      return { playing: false, paused: false, key: null, currentTime: 0, duration: 0, startSec: 0, endSec: 0, progress: 0, loop: audioLoopEnabled, volume: audioVolume, muted: audioMuted, playbackRate: audioPlaybackRate, isSynth: false, isLive: false };
     }
     const b = activeAudio.getBounds ? activeAudio.getBounds() : { startSec: 0, endSec: 60, duration: 60 };
     return {
@@ -1985,6 +2049,9 @@
       endSec: b.endSec,
       progress: activeAudio.getProgress ? activeAudio.getProgress() : 0,
       loop: audioLoopEnabled,
+      volume: audioVolume,
+      muted: audioMuted,
+      playbackRate: audioPlaybackRate,
       isSynth: !!activeAudio.isSynth,
       isLive: !!activeAudio.isLive,
     };
@@ -2195,6 +2262,12 @@
     seekAudioBy,
     setAudioLoop,
     getAudioLoop,
+    setAudioVolume,
+    getAudioVolume,
+    setAudioMuted,
+    getAudioMuted,
+    setAudioPlaybackRate,
+    getAudioPlaybackRate,
     getAudioState,
     updateMediaSession,
     isAudioPlaying,

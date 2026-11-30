@@ -1181,7 +1181,32 @@
     videoShowPicOverrideById: {}, // cardId -> boolean (explicitly re-show video when Format suppressed video)
     videoCcOnById: {},      // cardId -> boolean (CC subtitles active)
     readerViewMode: "all",  // v82b/v82c: "all" | "images" | "read" | "media"
-    dockedMedia: null,      // v82c: { cardId, title, author, provider, isAudioEmbed, expanded, el }
+    dockedMedia: null,      // v97: { cardId, blockIdx, title, author, provider, extUrl, isAudioEmbed, expanded, theater, pinnedToCorner, embedUrl, videoId, el }
+    mediaPrefs: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_media_prefs_v1") || "{}");
+        return {
+          volume: Number.isFinite(Number(raw.volume)) ? clamp(Number(raw.volume), 0, 1) : 1.0,
+          muted: !!raw.muted,
+          rate: Number.isFinite(Number(raw.rate)) ? clamp(Number(raw.rate), 0.75, 2.0) : 1.0,
+          dockCorner: ["br", "bl", "tr", "tl"].includes(raw.dockCorner) ? raw.dockCorner : "br",
+          mobilePos: raw.mobilePos === "top" ? "top" : "bottom",
+          dockWidth: Number.isFinite(Number(raw.dockWidth)) ? clamp(Number(raw.dockWidth), 320, 820) : 460,
+        };
+      } catch {
+        return { volume: 1.0, muted: false, rate: 1.0, dockCorner: "br", mobilePos: "bottom", dockWidth: 460 };
+      }
+    })(),
+    mediaQueue: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_media_queue_v1") || "[]");
+        return Array.isArray(raw) ? raw.filter((q) => q && q.cardId).slice(0, 40) : [];
+      } catch {
+        return [];
+      }
+    })(),
+    mediaQueueOpen: false,
+    sleepTimer: { minutes: 0, endAt: 0, timerId: null },
     cowatch: null,          // { roomId, peer, room, pollTimer, lastSyncedPos }
     cardEditionsOverrides: (() => {
       try {
@@ -17017,43 +17042,487 @@
     return ENG.fmtTime(cur);
   }
 
+  function persistMediaPrefs() {
+    try { localStorage.setItem("feed_media_prefs_v1", JSON.stringify(state.mediaPrefs || {})); } catch {}
+  }
+
+  function persistMediaQueue() {
+    try { localStorage.setItem("feed_media_queue_v1", JSON.stringify((state.mediaQueue || []).slice(0, 40))); } catch {}
+  }
+
+  // Hydrate persisted volume, mute & playback rate into card-engine on boot
+  if (ENG.setAudioVolume) ENG.setAudioVolume(state.mediaPrefs.volume);
+  if (ENG.setAudioMuted) ENG.setAudioMuted(state.mediaPrefs.muted);
+  if (ENG.setAudioPlaybackRate) ENG.setAudioPlaybackRate(state.mediaPrefs.rate);
+
+  const MEDIA_SPEED_STEPS = [1, 1.25, 1.5, 2, 0.75];
+
+  function sendYoutubeCommand(func, args = []) {
+    const ifr = state.dockedMedia?.el;
+    if (!ifr || ifr.tagName !== "IFRAME" || !/youtube(?:-nocookie)?\.com\/embed\//i.test(ifr.src || "")) return false;
+    try {
+      ifr.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args }), "*");
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function initYoutubeHandshake(ifr) {
+    if (!ifr || ifr.tagName !== "IFRAME" || !/youtube(?:-nocookie)?\.com\/embed\//i.test(ifr.src || "")) return;
+    const ping = () => {
+      try {
+        ifr.contentWindow?.postMessage(JSON.stringify({ event: "listening", id: 1, channel: "widget" }), "*");
+      } catch {}
+    };
+    ifr.addEventListener("load", () => {
+      ping();
+      setTimeout(ping, 750);
+    }, { once: true });
+    setTimeout(ping, 900);
+  }
+
+  let _lastYtProgressSaveAt = 0;
+  window.addEventListener("message", (ev) => {
+    if (!ev || typeof ev.origin !== "string") return;
+    if (!/^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com$/i.test(ev.origin)) return;
+    const dm = state.dockedMedia;
+    if (!dm || !dm.el || dm.el.tagName !== "IFRAME") return;
+    let payload = ev.data;
+    if (typeof payload === "string") {
+      try { payload = JSON.parse(payload); } catch { return; }
+    }
+    if (!payload || typeof payload !== "object") return;
+    if (payload.event === "infoDelivery" && payload.info && typeof payload.info === "object") {
+      const info = payload.info;
+      if (Number.isFinite(Number(info.duration)) && Number(info.duration) > 1) {
+        dm.durationSec = Number(info.duration);
+      }
+      if (Number.isFinite(Number(info.currentTime)) && Number(info.currentTime) >= 0) {
+        dm.currentTimeSec = Number(info.currentTime);
+        const now = Date.now();
+        if (now - _lastYtProgressSaveAt > 3000 && dm.cardId) {
+          _lastYtProgressSaveAt = now;
+          recordMediaProgress(dm.cardId, dm.currentTimeSec, dm.durationSec || Math.max(dm.currentTimeSec + 10, 120));
+        }
+      }
+      if (info.playerState === 0) {
+        if (dm.cardId && dm.durationSec) recordMediaProgress(dm.cardId, dm.durationSec, dm.durationSec);
+        if (Array.isArray(state.mediaQueue) && state.mediaQueue.length > 0) {
+          setTimeout(() => playNextInMediaQueue(), 220);
+        }
+      }
+    }
+  });
+
+  function applyGlobalPlaybackRate(nextRate) {
+    const r = clamp(Number(nextRate || 1), 0.75, 2.0);
+    state.mediaPrefs.rate = r;
+    persistMediaPrefs();
+    if (ENG.setAudioPlaybackRate) ENG.setAudioPlaybackRate(r);
+    document.querySelectorAll("video.cm-native-video, #media-dock video").forEach((v) => {
+      try { v.playbackRate = r; } catch {}
+    });
+    sendYoutubeCommand("setPlaybackRate", [r]);
+    document.querySelectorAll('[data-vid-act="speed"]').forEach((btn) => { btn.textContent = `${r}×`; });
+    renderMediaDock();
+  }
+
+  function applyGlobalVolume(nextVol, nextMuted = null) {
+    const v = clamp(Number(nextVol), 0, 1);
+    state.mediaPrefs.volume = v;
+    if (nextMuted !== null) state.mediaPrefs.muted = !!nextMuted;
+    else if (v > 0 && state.mediaPrefs.muted) state.mediaPrefs.muted = false;
+    persistMediaPrefs();
+    if (ENG.setAudioVolume) ENG.setAudioVolume(state.mediaPrefs.volume);
+    if (ENG.setAudioMuted) ENG.setAudioMuted(state.mediaPrefs.muted);
+    document.querySelectorAll("video.cm-native-video, #media-dock video").forEach((vid) => {
+      try {
+        vid.volume = state.mediaPrefs.volume;
+        vid.muted = state.mediaPrefs.muted;
+      } catch {}
+    });
+    document.querySelectorAll('[data-vid-act="mute"]').forEach((btn) => {
+      btn.textContent = state.mediaPrefs.muted ? T("Stumm", "Mute") : T("Ton", "Vol");
+      btn.classList.toggle("is-on", state.mediaPrefs.muted);
+    });
+    document.querySelectorAll('[data-vid-vol-slider], #anb-vol-slider').forEach((sl) => {
+      sl.value = String(state.mediaPrefs.muted ? 0 : state.mediaPrefs.volume);
+    });
+  }
+
+  function cycleSleepTimer() {
+    const steps = [0, 15, 30, 60];
+    const curMin = Number(state.sleepTimer?.minutes || 0);
+    const nextMin = steps[(steps.indexOf(curMin) + 1) % steps.length];
+    if (state.sleepTimer.timerId) {
+      clearTimeout(state.sleepTimer.timerId);
+      state.sleepTimer.timerId = null;
+    }
+    state.sleepTimer.minutes = nextMin;
+    state.sleepTimer.endAt = nextMin > 0 ? Date.now() + nextMin * 60_000 : 0;
+    if (nextMin > 0) {
+      state.sleepTimer.timerId = setTimeout(() => {
+        state.sleepTimer.minutes = 0;
+        state.sleepTimer.endAt = 0;
+        state.sleepTimer.timerId = null;
+        if (ENG.isAudioPlaying()) ENG.togglePauseAudio?.();
+        pauseAllNativeVideos();
+        if (state.dockedMedia?.el?.tagName === "VIDEO") {
+          try { state.dockedMedia.el.pause(); } catch {}
+        }
+        sendYoutubeCommand("pauseVideo", []);
+        renderMediaDock();
+        toast(T("Sleep-Timer abgelaufen — Wiedergabe pausiert", "Sleep timer finished — playback paused"));
+      }, nextMin * 60_000);
+      toast(T(`Sleep-Timer: ${nextMin} Min.`, `Sleep timer: ${nextMin} min`));
+    } else {
+      toast(T("Sleep-Timer aus", "Sleep timer off"));
+    }
+    renderMediaDock();
+  }
+
+  function detectCardMediaDescriptor(card, preferredBi = null) {
+    if (!card) return null;
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const blocks = Array.isArray(base.blocks) ? base.blocks : [];
+    const pickBlock = (idx) => (Number.isInteger(idx) && blocks[idx] ? { block: blocks[idx], bi: idx } : null);
+    let picked = pickBlock(preferredBi);
+    if (!picked) {
+      const vi = blocks.findIndex((b) => b && b.type === "video" && (b.videoUrl || b.embedUrl || b.videoId));
+      if (vi >= 0) picked = { block: blocks[vi], bi: vi };
+    }
+    if (!picked) {
+      const ai = blocks.findIndex((b) => b && b.type === "audio");
+      if (ai >= 0) picked = { block: blocks[ai], bi: ai };
+    }
+    if (!picked) return null;
+    const b = picked.block;
+    const kind = b.type === "audio" ? "audio" : b.videoUrl ? "video" : "embed";
+    return {
+      cardId: base.id,
+      blockIdx: picked.bi,
+      kind,
+      title: base.title || b.label || "Media",
+      author: cleanCardSourceName(base.author || base.cluster || ""),
+      provider: b.provider || (kind === "audio" ? detectNativeAudioProvider(base) : "Video"),
+    };
+  }
+
+  function enqueueCardToMediaQueue(cardOrId, preferredBi = null) {
+    const cid = typeof cardOrId === "string" ? cardOrId : cardOrId && (cardOrId.baseId || cardOrId.id);
+    const base = DATA.cards.find((x) => x.id === cid) || (typeof cardOrId === "object" ? cardOrId : null);
+    const desc = detectCardMediaDescriptor(base, preferredBi);
+    if (!desc) {
+      toast(T("Keine abspielbare Spur auf dieser Karte", "No playable track on this card"));
+      return false;
+    }
+    state.mediaQueue = (state.mediaQueue || []).filter((q) => !(q.cardId === desc.cardId && q.blockIdx === desc.blockIdx));
+    state.mediaQueue.push(desc);
+    persistMediaQueue();
+    renderMediaDock();
+    toast(T(`In Queue (${state.mediaQueue.length}): ${shortLabel(desc.title, 34)}`, `Queued (${state.mediaQueue.length}): ${shortLabel(desc.title, 34)}`));
+    return true;
+  }
+
+  function playQueuedMediaItem(item) {
+    if (!item || !item.cardId) return false;
+    const card = DATA.cards.find((x) => x.id === item.cardId);
+    if (!card) return false;
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    const blk = blocks[item.blockIdx] || blocks.find((b) => b && (b.type === "audio" || b.type === "video"));
+    if (!blk) return false;
+    if (blk.type === "audio") {
+      return startCardAudioPlayback(card, item.blockIdx || 0, { fromStart: false });
+    }
+    if (blk.type === "video" && blk.videoUrl) {
+      const vid = document.createElement("video");
+      vid.className = "cm-native-video md-video-el";
+      vid.playsInline = true;
+      vid.controls = true;
+      vid.src = blk.videoUrl;
+      vid.volume = state.mediaPrefs.volume;
+      vid.muted = state.mediaPrefs.muted;
+      try { vid.playbackRate = state.mediaPrefs.rate; } catch {}
+      vid.dataset.videoCardId = card.id;
+      dockLiveMediaElement(card, vid, { provider: blk.provider || "Video", isAudioEmbed: false, expanded: true, pinnedToCorner: true, blockIdx: item.blockIdx || 0 });
+      vid.play().catch(() => {});
+      return true;
+    }
+    if (blk.type === "video" && (blk.embedUrl || (blk.provider === "youtube" && blk.videoId))) {
+      const rawEmb = blk.embedUrl || `https://www.youtube-nocookie.com/embed/${blk.videoId}?rel=0`;
+      const isAudEmb = !!(blk.isAudioEmbed || blk.provider === "mixcloud" || blk.provider === "soundcloud");
+      return mountEmbedInOmniPlayer(card, rawEmb, {
+        provider: blk.provider || "Video",
+        isAudioEmbed: isAudEmb,
+        pinnedToCorner: true,
+        blockIdx: item.blockIdx || 0,
+        videoId: blk.videoId || "",
+        useStandardYoutube: !!blk.useStandardYoutube,
+      });
+    }
+    return false;
+  }
+
+  function playNextInMediaQueue() {
+    if (!Array.isArray(state.mediaQueue) || !state.mediaQueue.length) return false;
+    while (state.mediaQueue.length) {
+      const nxt = state.mediaQueue.shift();
+      persistMediaQueue();
+      if (playQueuedMediaItem(nxt)) {
+        renderMediaDock();
+        return true;
+      }
+    }
+    renderMediaDock();
+    return false;
+  }
+
+  function seekActiveMediaToSec(sec) {
+    const targetSec = Math.max(0, Number(sec || 0));
+    if (ENG.isAudioPlaying()) {
+      ENG.seekAudio?.(targetSec);
+      toast(`${T("Sprung zu", "Jumped to")} ${ENG.fmtTime(targetSec)}`);
+      return true;
+    }
+    const dm = state.dockedMedia;
+    if (dm && dm.el) {
+      if (dm.el.tagName === "VIDEO") {
+        try { dm.el.currentTime = targetSec; dm.el.play().catch(() => {}); } catch {}
+        toast(`${T("Sprung zu", "Jumped to")} ${ENG.fmtTime(targetSec)}`);
+        return true;
+      }
+      if (dm.el.tagName === "IFRAME" && sendYoutubeCommand("seekTo", [targetSec, true])) {
+        toast(`${T("Sprung zu", "Jumped to")} ${ENG.fmtTime(targetSec)}`);
+        return true;
+      }
+    }
+    const openVid = document.querySelector(".tile.is-unfolded video.cm-native-video, #card-modal video.cm-native-video");
+    if (openVid) {
+      try { openVid.currentTime = targetSec; openVid.play().catch(() => {}); } catch {}
+      toast(`${T("Sprung zu", "Jumped to")} ${ENG.fmtTime(targetSec)}`);
+      return true;
+    }
+    return false;
+  }
+
+  function mountEmbedInOmniPlayer(card, rawEmbed, { provider = "Video", isAudioEmbed = false, pinnedToCorner = false, blockIdx = 0, videoId = "", useStandardYoutube = false } = {}) {
+    if (!card || !rawEmbed || !isSafeVideoEmbedUrl(rawEmbed)) return false;
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const saved = state.mediaProgressById && state.mediaProgressById[base.id];
+    const resumeSec = saved && saved.sec >= 10 && saved.ratio < 0.92 ? Math.floor(saved.sec) : 0;
+    const srcUrl = prepareSafeEmbedSrc(rawEmbed, { autoplay: true, useStandardYoutube, startSec: resumeSec });
+    const ifr = document.createElement("iframe");
+    ifr.src = srcUrl;
+    ifr.title = provider || base.title || "Media Player";
+    ifr.setAttribute("scrolling", "no");
+    ifr.frameBorder = "0";
+    ifr.referrerPolicy = "origin";
+    ifr.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share";
+    ifr.allowFullscreen = true;
+    initYoutubeHandshake(ifr);
+    clearAutoLoadEmbedFlags(base);
+    dockLiveMediaElement(base, ifr, {
+      provider,
+      isAudioEmbed: !!isAudioEmbed,
+      expanded: true,
+      pinnedToCorner: !!(isAudioEmbed || pinnedToCorner),
+      blockIdx,
+      videoId,
+      embedUrl: rawEmbed,
+      useStandardYoutube: !!useStandardYoutube,
+    });
+    refreshActiveReader();
+    if (!isAudioEmbed && !pinnedToCorner) {
+      requestAnimationFrame(() => {
+        const slotEl = document.querySelector(`.cm-video-host-slot[data-media-slot-card="${CSS.escape(base.id)}"]`);
+        if (slotEl) slotEl.scrollIntoView({ block: "nearest", behavior: "instant" });
+        syncDockedMediaGeometry();
+      });
+    }
+    return true;
+  }
+
+  function applyMediaDockCornerClasses(host) {
+    if (!host) return;
+    host.classList.remove("is-corner-br", "is-corner-bl", "is-corner-tr", "is-corner-tl", "is-mobile-top");
+    const corner = state.mediaPrefs?.dockCorner || "br";
+    host.classList.add(`is-corner-${corner}`);
+    if (state.mediaPrefs?.mobilePos === "top") host.classList.add("is-mobile-top");
+  }
+
+  let _mediaGeoRaf = 0;
+  function syncDockedMediaGeometry() {
+    const host = $("#media-dock");
+    const dm = state.dockedMedia;
+    if (!host || !dm || !dm.el || host.dataset.mdMode !== "embed") {
+      if (host) {
+        host.classList.remove("is-in-card");
+        host.style.left = "";
+        host.style.top = "";
+        host.style.width = "";
+        host.style.height = "";
+      }
+      return;
+    }
+    const isFs = !!document.fullscreenElement;
+    const drawerBlocking = !!document.querySelector(".recipe-drawer:not(.hidden), #qs-backdrop:not(.hidden), #gallery-lightbox:not(.hidden)");
+    const canAttachToCard = !dm.isAudioEmbed && !dm.pinnedToCorner && !dm.theater && !isFs && !drawerBlocking && dm.expanded;
+    let slotEl = null;
+    if (canAttachToCard) {
+      const activeHost = state.threadFocus ? $("#thread-focus-overlay #tf-active-card") : getActiveReaderHost();
+      if (activeHost) {
+        slotEl = activeHost.querySelector(`.cm-video-host-slot[data-media-slot-card="${CSS.escape(dm.cardId)}"]`);
+      }
+    }
+    if (slotEl) {
+      const r = slotEl.getBoundingClientRect();
+      const scrollHost = slotEl.closest(".uf-scroll, #card-modal, #tf-active-card");
+      const sr = scrollHost ? scrollHost.getBoundingClientRect() : { top: 44, bottom: window.innerHeight - 16, left: 0, right: window.innerWidth };
+      const clipTop = Math.max(44, sr.top);
+      const clipBottom = Math.min(window.innerHeight - 16, sr.bottom);
+      const visibleEnough = r.width >= 180 && r.height >= 120 && r.top >= clipTop - 6 && r.bottom <= clipBottom + 6 && r.left >= -24 && r.right <= window.innerWidth + 24;
+      if (visibleEnough) {
+        host.classList.add("is-in-card");
+        host.style.left = `${Math.round(r.left)}px`;
+        host.style.top = `${Math.round(r.top)}px`;
+        host.style.width = `${Math.round(r.width)}px`;
+        host.style.height = `${Math.round(r.height)}px`;
+        return;
+      }
+    }
+    // Detach smoothly to persistent Corner Dock (zero DOM reparenting -> zero iframe reload!)
+    host.classList.remove("is-in-card");
+    host.style.left = "";
+    host.style.top = "";
+    host.style.height = "";
+    if (!dm.theater && window.innerWidth > 720 && state.mediaPrefs?.dockWidth) {
+      host.style.width = `${clamp(Number(state.mediaPrefs.dockWidth), 320, 820)}px`;
+    } else {
+      host.style.width = "";
+    }
+  }
+
+  function ensureMediaGeometryLoop() {
+    if (_mediaGeoRaf) return;
+    const tick = () => {
+      if (!state.dockedMedia || !state.dockedMedia.el) {
+        _mediaGeoRaf = 0;
+        return;
+      }
+      syncDockedMediaGeometry();
+      _mediaGeoRaf = requestAnimationFrame(tick);
+    };
+    _mediaGeoRaf = requestAnimationFrame(tick);
+  }
+
+  function renderMediaQueuePopoverHtml() {
+    if (!state.mediaQueueOpen) return "";
+    const q = state.mediaQueue || [];
+    return `
+      <div class="md-queue-pop">
+        <div class="md-queue-head mono sm">
+          <span>${T("Warteschlange", "Queue")} (${q.length})</span>
+          ${q.length ? `<button type="button" class="btn ghost sm" id="btn-md-q-clear">${T("Leeren", "Clear")}</button>` : ""}
+        </div>
+        ${
+          q.length
+            ? q
+                .map(
+                  (it, idx) => `
+                <div class="md-queue-row">
+                  <button type="button" class="md-queue-play" data-md-q-play="${idx}" title="${T("Jetzt abspielen", "Play now")}">
+                    <span class="mono sm muted">${idx + 1}.</span>
+                    <span class="md-queue-ttl">${esc(shortLabel(it.title, 34))}</span>
+                    <span class="mono sm muted">${esc(it.provider || it.kind)}</span>
+                  </button>
+                  <button type="button" class="btn ghost icon sm" data-md-q-rm="${idx}" title="${T("Entfernen", "Remove")}">×</button>
+                </div>`
+                )
+                .join("")
+            : `<div class="muted sm mono" style="padding:4px 2px;">${T("Noch leer — klicke + Queue auf Audio- oder Video-Karten.", "Empty — click + Queue on any audio or video card.")}</div>`
+        }
+      </div>`;
+  }
+
   function renderMediaDock() {
     const host = $("#media-dock");
     if (!host) return;
     const dm = state.dockedMedia;
+    const qLen = (state.mediaQueue || []).length;
+    const curRate = state.mediaPrefs?.rate || 1;
+    const sleepMin = Number(state.sleepTimer?.minutes || 0);
+    const isMobileTop = state.mediaPrefs?.mobilePos === "top";
+    applyMediaDockCornerClasses(host);
 
-    // Mode A: Live Embeds (Mixcloud, SoundCloud, YouTube, PeerTube) & Docked Native <video>
+    // Mode A: Persistent Single-Player Host (YouTube, Vimeo, PeerTube, Mixcloud, SoundCloud, Docked Native <video>)
     if (dm && dm.el) {
       const vidSuppressed = !dm.isAudioEmbed && isVideoSuppressedByFormat(activeSpace()) && !dm.expanded;
       const showStage = dm.isAudioEmbed || (dm.expanded && !vidSuppressed);
       const canTheater = showStage && !dm.isAudioEmbed;
+      const isNativeVid = dm.el.tagName === "VIDEO";
       if (host.dataset.mdMode !== "embed") {
         host.innerHTML = `
-          <div class="md-bar">
+          <div class="md-queue-slot"></div>
+          <div class="md-bar" id="md-drag-bar">
             <div class="md-left">
               <span class="md-dot" aria-hidden="true"></span>
               <span class="md-prov mono sm"></span>
               <button type="button" class="md-title" id="btn-md-jump" title="${T("Zur Ursprungs-Karte springen", "Jump back to source card")}"></button>
             </div>
             <div class="md-acts">
-              <button type="button" class="btn ghost sm hidden" id="btn-md-yt-std" title="${T("Falls youtube-nocookie blockiert: Standard-YouTube-Embed (nur notwendige Player-Cookies) für dieses Video probieren", "If youtube-nocookie blocks playback: try standard YouTube embed (essential player cookies only) for this video")}"></button>
+              <button type="button" class="btn ghost sm hidden" id="btn-md-pin-mode" title="${T("Zwischen Groß in der Karte und Eck-Dock umschalten", "Switch between In-Card and Corner Dock")}"></button>
+              <button type="button" class="btn ghost sm hidden" id="btn-md-fs" title="${T("Echtes Vollbild öffnen", "Open true fullscreen")}">⛶</button>
               <button type="button" class="btn ghost sm hidden" id="btn-md-theater" title="${T("Video groß / kompakt umschalten", "Toggle large / compact video")}"></button>
-              <button type="button" class="btn ghost sm" id="btn-md-expand"></button>
-              <button type="button" class="btn ghost sm" id="btn-md-jump-btn">${T("Karte", "Card")}</button>
-              <a class="btn ghost sm hidden" id="btn-md-ext" target="_blank" rel="noopener noreferrer" title="${T("Falls Browser-Tracker-Schutz den Embed blockiert: direkt beim Anbieter öffnen", "If browser tracking protection blocks the embed: open directly at source")}">↗</a>
+              <button type="button" class="btn ghost sm md-mobile-pos-btn" id="btn-md-mpos" title="${T("Player oben oder unten platzieren", "Move player top or bottom")}"></button>
               <button type="button" class="btn ghost icon sm" id="btn-md-close" title="${T("Player schließen & stoppen", "Close & stop player")}">×</button>
             </div>
           </div>
-          <div class="md-stage"></div>`;
+          <div class="md-subbar">
+            <div class="md-sub-left">
+              <button type="button" class="btn ghost sm mono" id="btn-md-speed" title="${T("Wiedergabe-Geschwindigkeit", "Playback speed")}"></button>
+              <button type="button" class="btn ghost sm mono" id="btn-md-sleep" title="${T("Sleep-Timer (15 / 30 / 60 Min.)", "Sleep timer (15 / 30 / 60 min)")}"></button>
+              <button type="button" class="btn ghost sm mono" id="btn-md-queue" title="${T("Gemischte Warteschlange öffnen", "Open mixed media queue")}"></button>
+              <button type="button" class="btn ghost sm hidden" id="btn-md-yt-std" title="${T("Falls youtube-nocookie blockiert: Standard-YouTube-Embed für dieses Video probieren", "Try standard YouTube embed for this video")}"></button>
+            </div>
+            <div class="md-sub-right">
+              <button type="button" class="btn ghost sm" id="btn-md-expand"></button>
+              <button type="button" class="btn ghost sm md-dock-only-btn" id="btn-md-jump-btn">${T("Karte", "Card")}</button>
+              <a class="btn ghost sm hidden" id="btn-md-ext" target="_blank" rel="noopener noreferrer" title="${T("Direkt beim Anbieter öffnen", "Open directly at source")}">↗</a>
+            </div>
+          </div>
+          <div class="md-stage"></div>
+          <div class="md-resize-grip" id="md-resize-grip" title="${T("Ziehen zum Anpassen der Player-Breite", "Drag to resize player width")}" aria-hidden="true"></div>`;
         host.dataset.mdMode = "embed";
       }
+      const qSlot = host.querySelector(".md-queue-slot");
+      if (qSlot) qSlot.innerHTML = renderMediaQueuePopoverHtml();
       const stageWrap = host.querySelector(".md-stage");
       const metaEl = host.querySelector(".md-title");
       const toggleBtn = host.querySelector("#btn-md-expand");
       const theaterBtn = host.querySelector("#btn-md-theater");
-      if (metaEl) metaEl.textContent = shortLabel(dm.title || "Wiedergabe", 46);
+      const fsBtn = host.querySelector("#btn-md-fs");
+      const pinModeBtn = host.querySelector("#btn-md-pin-mode");
+      const speedBtn = host.querySelector("#btn-md-speed");
+      const sleepBtn = host.querySelector("#btn-md-sleep");
+      const queueBtn = host.querySelector("#btn-md-queue");
+      const mposBtn = host.querySelector("#btn-md-mpos");
+      if (metaEl) metaEl.textContent = shortLabel(dm.title || "Wiedergabe", 42);
       const provEl = host.querySelector(".md-prov");
       if (provEl) provEl.textContent = dm.provider || "Media";
+      if (speedBtn) {
+        speedBtn.textContent = `${curRate}×`;
+        speedBtn.classList.toggle("is-on", curRate !== 1);
+      }
+      if (sleepBtn) {
+        sleepBtn.textContent = sleepMin > 0 ? `${sleepMin}m` : "Sleep";
+        sleepBtn.classList.toggle("is-on", sleepMin > 0);
+      }
+      if (queueBtn) {
+        queueBtn.textContent = qLen > 0 ? `Q (${qLen})` : "Q";
+        queueBtn.classList.toggle("is-on", !!state.mediaQueueOpen || qLen > 0);
+      }
+      if (mposBtn) mposBtn.textContent = isMobileTop ? "↓" : "↑";
       const extEl = host.querySelector("#btn-md-ext");
       if (extEl) {
         if (dm.extUrl && /^https?:\/\//i.test(dm.extUrl)) {
@@ -17063,9 +17532,15 @@
           extEl.classList.add("hidden");
         }
       }
+      if (fsBtn) fsBtn.classList.toggle("hidden", !canTheater);
       if (theaterBtn) {
         theaterBtn.classList.toggle("hidden", !canTheater);
         theaterBtn.textContent = dm.theater ? "⤡" : "⤢";
+      }
+      if (pinModeBtn) {
+        const showPinToggle = !dm.isAudioEmbed && !isNativeVid;
+        pinModeBtn.classList.toggle("hidden", !showPinToggle);
+        pinModeBtn.textContent = dm.pinnedToCorner ? T("↑ Karte", "↑ Card") : T("↘ Dock", "↘ Dock");
       }
       const ytStdBtn = host.querySelector("#btn-md-yt-std");
       if (ytStdBtn) {
@@ -17093,10 +17568,12 @@
       host.classList.toggle("is-theater", !!(canTheater && dm.theater));
       host.classList.remove("is-native-audio", "hidden");
       document.body.classList.add("has-media-dock");
+      syncDockedMediaGeometry();
+      ensureMediaGeometryLoop();
       return;
     }
 
-    // Mode B: Native HTML5 Audio Streams (Internet Archive, Bandcamp, Audius, Radio, Podcasts, Local)
+    // Mode B: Native HTML5 Audio Streams (Internet Archive, Bandcamp, Audius, Radio, Podcasts, Local) — ZERO EMOJIS!
     if (ENG.isAudioPlaying()) {
       const cur = state.audioNow || {
         key: ENG.getActiveAudioKey?.() || "audio",
@@ -17108,7 +17585,7 @@
         extUrl: "",
         next: null,
       };
-      const st = ENG.getAudioState ? ENG.getAudioState() : { paused: false, currentTime: 0, endSec: 30, progress: 0, loop: false };
+      const st = ENG.getAudioState ? ENG.getAudioState() : { paused: false, currentTime: 0, endSec: 30, progress: 0, loop: false, volume: 1, muted: false, playbackRate: 1 };
       const hasPrev = Array.isArray(state.audioHistory) && state.audioHistory.length > 0;
       const pct = Math.round(clamp(Number(st.progress || 0), 0, 1) * 100);
       const timeStr = formatSafeAudioTimeLabel(st);
@@ -17118,22 +17595,34 @@
       const extHtml = cur.extUrl && /^https?:\/\//i.test(cur.extUrl)
         ? `<a class="btn ghost sm" href="${esc(cur.extUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Originalquelle öffnen", "Open original source")}">↗</a>`
         : "";
-      const nextHtml = cur.next
-        ? `<button type="button" class="md-next-btn" id="btn-anb-skip" title="${T(`Direkt weiter zu: ${cur.next.label} (${cur.next.reason}) · Taste ]`, `Skip to: ${cur.next.label} (${cur.next.reason}) · key ]`)}"><span>${esc(shortLabel(cur.next.label, 18))}</span> ⏭</button>`
+      const nextQueueItem = qLen > 0 ? state.mediaQueue[0] : null;
+      const nextLabel = nextQueueItem ? nextQueueItem.title : cur.next ? cur.next.label : "";
+      const nextHtml = nextLabel
+        ? `<button type="button" class="md-next-btn" id="btn-anb-skip" title="${esc(T(`Weiter zu: ${nextLabel} · Taste ]`, `Skip to: ${nextLabel} · key ]`))}"><span>${esc(shortLabel(nextLabel, 16))}</span> <span class="mono">&gt;|</span></button>`
         : "";
+      const volVal = st.muted ? 0 : (Number.isFinite(Number(st.volume)) ? Number(st.volume) : state.mediaPrefs.volume);
       host.dataset.mdMode = "audio";
-      host.classList.remove("is-theater", "hidden");
+      host.classList.remove("is-theater", "is-in-card", "hidden");
+      host.style.left = "";
+      host.style.top = "";
+      host.style.height = "";
+      host.style.width = window.innerWidth > 720 && state.mediaPrefs?.dockWidth ? `${clamp(Number(state.mediaPrefs.dockWidth), 320, 620)}px` : "";
       host.classList.add("is-native-audio");
       host.innerHTML = `
         <div class="md-audio-shell">
-          <div class="md-bar">
+          ${renderMediaQueuePopoverHtml()}
+          <div class="md-bar" id="md-drag-bar">
             <div class="md-left">
               ${thumbHtml}
               <span class="md-dot" aria-hidden="true"></span>
               <span class="md-prov mono sm">${esc(cur.provider || "Audio")}</span>
-              <button type="button" class="md-title" id="btn-anb-open" title="${T("Zur Ursprungs-Karte springen", "Jump back to source card")}">${esc(shortLabel(cur.title, 34))}${cur.author ? `<span class="md-author"> · ${esc(shortLabel(cleanCardSourceName(cur.author), 18))}</span>` : ""}</button>
+              <button type="button" class="md-title" id="btn-anb-open" title="${T("Zur Ursprungs-Karte springen", "Jump back to source card")}">${esc(shortLabel(cur.title, 30))}${cur.author ? `<span class="md-author"> · ${esc(shortLabel(cleanCardSourceName(cur.author), 16))}</span>` : ""}</button>
             </div>
             <div class="md-acts">
+              <button type="button" class="btn ghost sm mono ${curRate !== 1 ? "is-on" : ""}" id="btn-md-speed" title="${T("Wiedergabe-Geschwindigkeit", "Playback speed")}">${curRate}×</button>
+              <button type="button" class="btn ghost sm mono ${sleepMin > 0 ? "is-on" : ""}" id="btn-md-sleep" title="${T("Sleep-Timer (15 / 30 / 60 Min.)", "Sleep timer (15 / 30 / 60 min)")}">${sleepMin > 0 ? `${sleepMin}m` : "Sleep"}</button>
+              <button type="button" class="btn ghost sm mono ${state.mediaQueueOpen || qLen > 0 ? "is-on" : ""}" id="btn-md-queue" title="${T("Warteschlange öffnen", "Open queue")}">${qLen > 0 ? `Q (${qLen})` : "Q"}</button>
+              <button type="button" class="btn ghost sm md-mobile-pos-btn" id="btn-md-mpos" title="${T("Player oben oder unten platzieren", "Move player top or bottom")}">${isMobileTop ? "↓" : "↑"}</button>
               ${cur.cardId ? `<button type="button" class="btn ghost sm" id="btn-anb-open-btn">${T("Karte", "Card")}</button>` : ""}
               ${extHtml}
               <button type="button" class="btn ghost icon sm" id="btn-anb-stop" title="${T("Wiedergabe stoppen & schließen", "Stop playback & close")}">×</button>
@@ -17141,14 +17630,18 @@
           </div>
           <div class="md-audio-ctrl">
             <div class="md-audio-btns">
-              <button type="button" class="md-btn" id="btn-anb-prev" title="${hasPrev ? T("Vorheriger Track (Taste [)", "Previous track (key [)") : T("An den Anfang (0:00)", "Restart track (0:00)")}">⏮</button>
-              <button type="button" class="md-btn" id="btn-anb-back10" title="${T("10s zurück (Taste J)", "Back 10s (key J)")}">−10</button>
-              <button type="button" class="md-btn is-play" id="btn-anb-pause" title="${st.paused ? T("Fortsetzen (Taste K)", "Resume (key K)") : T("Pausieren (Taste K)", "Pause (key K)")}">${st.paused ? "▶" : "❚❚"}</button>
-              <button type="button" class="md-btn" id="btn-anb-fwd10" title="${T("10s vor (Taste L)", "Forward 10s (key L)")}">+10</button>
+              <button type="button" class="md-btn mono" id="btn-anb-prev" title="${hasPrev ? T("Vorheriger Track (Taste [)", "Previous track (key [)") : T("An den Anfang (0:00)", "Restart track (0:00)")}">|&lt;</button>
+              <button type="button" class="md-btn mono" id="btn-anb-back10" title="${T("10s zurück (Taste J)", "Back 10s (key J)")}">-10</button>
+              <button type="button" class="md-btn is-play mono" id="btn-anb-pause" title="${st.paused ? T("Fortsetzen (Taste K)", "Resume (key K)") : T("Pausieren (Taste K)", "Pause (key K)")}">${st.paused ? "&#x25B8;" : "||"}</button>
+              <button type="button" class="md-btn mono" id="btn-anb-fwd10" title="${T("10s vor (Taste L)", "Forward 10s (key L)")}">+10</button>
               <button type="button" class="md-btn ${st.loop ? "is-on" : ""}" id="btn-anb-loop" title="${T("Wiederholen (Loop) umschalten", "Toggle Loop")}">↻</button>
             </div>
             <span class="md-audio-time mono" id="anb-time">${esc(timeStr)}</span>
             <div class="md-audio-right">
+              <div class="md-vol-wrap">
+                <button type="button" class="md-btn mono ${st.muted ? "is-on" : ""}" id="btn-anb-mute" title="${T("Ton an / stumm", "Mute / Unmute")}">${st.muted ? T("Stumm", "Mute") : T("Ton", "Vol")}</button>
+                <input type="range" class="md-vol-slider" id="anb-vol-slider" min="0" max="1" step="0.05" value="${volVal}" aria-label="${T("Lautstärke", "Volume")}" title="${T("Lautstärke", "Volume")}" />
+              </div>
               ${nextHtml}
               <button type="button" class="md-btn mono ${state.audioAutoContinue ? "is-on" : ""}" id="btn-anb-auto" title="${T("Automatisch nächste verwandte Audio-Karte abspielen", "Auto-advance to next related audio card")}">${T("Auto", "Auto")}</button>
             </div>
@@ -17163,7 +17656,11 @@
 
     // Mode C: Idle — completely hidden
     host.classList.add("hidden");
-    host.classList.remove("is-theater", "is-native-audio");
+    host.classList.remove("is-theater", "is-native-audio", "is-in-card");
+    host.style.left = "";
+    host.style.top = "";
+    host.style.width = "";
+    host.style.height = "";
     host.innerHTML = "";
     delete host.dataset.mdMode;
     document.body.classList.remove("has-media-dock");
@@ -17176,9 +17673,10 @@
     }
     state.dockedMedia = null;
     renderMediaDock();
+    refreshActiveReader();
   }
 
-  function dockLiveMediaElement(card, mediaEl, { provider = "Media", isAudioEmbed = false, expanded = false } = {}) {
+  function dockLiveMediaElement(card, mediaEl, { provider = "Media", isAudioEmbed = false, expanded = false, pinnedToCorner = false, blockIdx = 0, videoId = "", embedUrl = "", useStandardYoutube = false } = {}) {
     if (!mediaEl || !card) return false;
     if (state.dockedMedia && state.dockedMedia.el && state.dockedMedia.el !== mediaEl && state.dockedMedia.el.tagName === "VIDEO") {
       try { state.dockedMedia.el.pause(); } catch {}
@@ -17192,11 +17690,14 @@
     if (mediaEl.tagName === "VIDEO") {
       mediaEl.controls = true;
       mediaEl.classList.add("md-video-el");
+      mediaEl.volume = state.mediaPrefs.volume;
+      mediaEl.muted = state.mediaPrefs.muted;
+      try { mediaEl.playbackRate = state.mediaPrefs.rate; } catch {}
     }
     const rawProv = String(provider || "").trim();
     const srcHint = `${rawProv} ${mediaEl.src || ""} ${getCardPrimaryExternalUrl(base) || ""}`.toLowerCase();
-    let cleanProv = rawProv;
-    if (!cleanProv || /^https?:\/\//i.test(cleanProv) || cleanProv.length > 18) {
+    let cleanProv = rawProv.replace(/\s*\(NoCookie\)/i, "").replace(/\s*\(DNT\)/i, "").trim();
+    if (!cleanProv || /^https?:\/\//i.test(cleanProv) || cleanProv.length > 14) {
       if (srcHint.includes("mixcloud")) cleanProv = "Mixcloud";
       else if (srcHint.includes("soundcloud")) cleanProv = "SoundCloud";
       else if (srcHint.includes("youtube") || srcHint.includes("youtu.be")) cleanProv = "YouTube";
@@ -17208,6 +17709,7 @@
     }
     state.dockedMedia = {
       cardId: base.id,
+      blockIdx: Number(blockIdx || 0),
       title: base.title || "Wiedergabe",
       author: cleanCardSourceName(base.author || base.cluster || ""),
       provider: cleanProv,
@@ -17215,6 +17717,10 @@
       isAudioEmbed: !!isAudioEmbed,
       expanded: isAudioEmbed ? true : !!expanded,
       theater: false,
+      pinnedToCorner: !!(isAudioEmbed || pinnedToCorner),
+      videoId: videoId || "",
+      embedUrl: embedUrl || "",
+      useStandardYoutube: !!useStandardYoutube,
       el: mediaEl,
     };
     renderMediaDock();
@@ -17225,30 +17731,134 @@
     const hostEl = getActiveReaderHost();
     const card = activeReaderCard();
     if (!hostEl || !card) return false;
-    const liveIframe = hostEl.querySelector(".cm-video-box .cm-video-iframe-wrap iframe");
-    if (liveIframe) {
-      const box = liveIframe.closest(".cm-video-box");
-      const isAudEmb = !!(box && box.classList.contains("is-audio-embed"));
-      const provSpan = box?.querySelector(".vid-ctrl-bar > span")?.textContent?.split("·")[0]?.trim() || (isAudEmb ? "Mixcloud" : "Video");
-      return dockLiveMediaElement(card, liveIframe, { provider: provSpan, isAudioEmbed: isAudEmb, expanded: isAudEmb });
+    // If already mounted in Single-Player-Host, simply let syncDockedMediaGeometry detach cleanly to corner!
+    if (state.dockedMedia && state.dockedMedia.cardId === (card.baseId || card.id)) {
+      syncDockedMediaGeometry();
+      return true;
     }
     const liveVid = hostEl.querySelector(".cm-video-box video.cm-native-video");
     if (liveVid && !liveVid.paused && !liveVid.ended) {
       const provSpan = liveVid.closest(".cm-video-box")?.querySelector(".cm-img-cap")?.textContent?.trim() || "Video";
-      return dockLiveMediaElement(card, liveVid, { provider: provSpan.slice(0, 20), isAudioEmbed: false, expanded: !isVideoSuppressedByFormat(activeSpace()) });
+      return dockLiveMediaElement(card, liveVid, { provider: provSpan.slice(0, 20), isAudioEmbed: false, expanded: !isVideoSuppressedByFormat(activeSpace()), pinnedToCorner: true });
     }
     return false;
   }
 
+  // Desktop 4-corner magnetic drag snap & width resize for #media-dock!
+  let _mdDrag = null;
+  let _mdResize = null;
   $("#media-dock")?.addEventListener("pointerdown", (e) => {
     if (e.target.closest("#anb-scrub-track")) {
       _anbScrubbing = true;
       e.preventDefault();
       scrubAnbFromEvent(e);
+      return;
+    }
+    if (e.target.closest("#md-resize-grip") && window.innerWidth > 720) {
+      const dock = $("#media-dock");
+      if (dock && !dock.classList.contains("is-in-card")) {
+        e.preventDefault();
+        _mdResize = {
+          startX: e.clientX,
+          startW: dock.getBoundingClientRect().width,
+          isLeft: (state.mediaPrefs?.dockCorner || "br").endsWith("l"),
+        };
+      }
+      return;
+    }
+    const bar = e.target.closest("#md-drag-bar");
+    if (bar && !e.target.closest("button, a, input") && window.innerWidth > 720) {
+      const dock = $("#media-dock");
+      if (dock && !dock.classList.contains("is-in-card") && !dock.classList.contains("is-theater")) {
+        _mdDrag = { startX: e.clientX, startY: e.clientY, moved: false };
+      }
+    }
+  });
+  window.addEventListener("pointermove", (e) => {
+    if (_mdResize) {
+      const dx = e.clientX - _mdResize.startX;
+      const nextW = clamp(Math.round(_mdResize.startW + (_mdResize.isLeft ? dx : -dx)), 320, 820);
+      state.mediaPrefs.dockWidth = nextW;
+      const dock = $("#media-dock");
+      if (dock && !dock.classList.contains("is-in-card")) dock.style.width = `${nextW}px`;
+      return;
+    }
+    if (_mdDrag && Math.hypot(e.clientX - _mdDrag.startX, e.clientY - _mdDrag.startY) > 18) {
+      _mdDrag.moved = true;
+    }
+  });
+  window.addEventListener("pointerup", (e) => {
+    if (_mdResize) {
+      _mdResize = null;
+      persistMediaPrefs();
+    }
+    if (_mdDrag) {
+      const wasMoved = _mdDrag.moved;
+      _mdDrag = null;
+      if (wasMoved) {
+        const horiz = e.clientX < window.innerWidth / 2 ? "l" : "r";
+        const vert = e.clientY < window.innerHeight / 2 ? "t" : "b";
+        state.mediaPrefs.dockCorner = `${vert}${horiz}`;
+        persistMediaPrefs();
+        renderMediaDock();
+      }
+    }
+  });
+
+  $("#media-dock")?.addEventListener("input", (e) => {
+    if (e.target && e.target.id === "anb-vol-slider") {
+      applyGlobalVolume(Number(e.target.value), false);
     }
   });
 
   $("#media-dock")?.addEventListener("click", (e) => {
+    // Shared Omni-Dock controls (speed, sleep, queue, mobile top/bottom)
+    if (e.target.closest("#btn-md-speed")) {
+      const cur = state.mediaPrefs?.rate || 1;
+      const next = MEDIA_SPEED_STEPS[(MEDIA_SPEED_STEPS.indexOf(cur) + 1) % MEDIA_SPEED_STEPS.length];
+      applyGlobalPlaybackRate(next);
+      return;
+    }
+    if (e.target.closest("#btn-md-sleep")) {
+      cycleSleepTimer();
+      return;
+    }
+    if (e.target.closest("#btn-md-queue")) {
+      state.mediaQueueOpen = !state.mediaQueueOpen;
+      renderMediaDock();
+      return;
+    }
+    if (e.target.closest("#btn-md-q-clear")) {
+      state.mediaQueue = [];
+      persistMediaQueue();
+      renderMediaDock();
+      return;
+    }
+    const qPlayBtn = e.target.closest("[data-md-q-play]");
+    if (qPlayBtn) {
+      const idx = Number(qPlayBtn.dataset.mdQPlay);
+      const item = (state.mediaQueue || []).splice(idx, 1)[0];
+      persistMediaQueue();
+      if (item) playQueuedMediaItem(item);
+      state.mediaQueueOpen = false;
+      renderMediaDock();
+      return;
+    }
+    const qRmBtn = e.target.closest("[data-md-q-rm]");
+    if (qRmBtn) {
+      const idx = Number(qRmBtn.dataset.mdQRm);
+      (state.mediaQueue || []).splice(idx, 1);
+      persistMediaQueue();
+      renderMediaDock();
+      return;
+    }
+    if (e.target.closest("#btn-md-mpos")) {
+      state.mediaPrefs.mobilePos = state.mediaPrefs.mobilePos === "top" ? "bottom" : "top";
+      persistMediaPrefs();
+      renderMediaDock();
+      return;
+    }
+
     // Native audio transport controls inside Omni-Dock
     if (e.target.closest("#btn-anb-prev")) {
       playPreviousAudio();
@@ -17265,6 +17875,11 @@
     }
     if (e.target.closest("#btn-anb-fwd10")) {
       ENG.seekAudioBy?.(10);
+      return;
+    }
+    if (e.target.closest("#btn-anb-mute")) {
+      applyGlobalVolume(state.mediaPrefs.volume, !state.mediaPrefs.muted);
+      renderAudioNowBar();
       return;
     }
     if (e.target.closest("#btn-anb-loop")) {
@@ -17286,6 +17901,7 @@
       return;
     }
     if (e.target.closest("#btn-anb-skip")) {
+      if (playNextInMediaQueue()) return;
       const nxt = state.audioNow?.next;
       if (nxt) {
         const pMs = state.audioNow?.previewMs || null;
@@ -17304,6 +17920,26 @@
       closeDockedMedia();
       return;
     }
+    if (e.target.closest("#btn-md-fs")) {
+      const dock = $("#media-dock");
+      const stage = dock?.querySelector(".md-stage");
+      const targetEl = state.dockedMedia?.el?.tagName === "VIDEO" ? state.dockedMedia.el : (stage || dock);
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      } else if (targetEl && targetEl.requestFullscreen) {
+        targetEl.requestFullscreen().catch(() => {
+          if (dock && dock.requestFullscreen) dock.requestFullscreen().catch(() => {});
+        });
+      }
+      return;
+    }
+    if (e.target.closest("#btn-md-pin-mode")) {
+      state.dockedMedia.pinnedToCorner = !state.dockedMedia.pinnedToCorner;
+      if (!state.dockedMedia.pinnedToCorner) state.dockedMedia.expanded = true;
+      renderMediaDock();
+      refreshActiveReader();
+      return;
+    }
     if (e.target.closest("#btn-md-theater")) {
       state.dockedMedia.theater = !state.dockedMedia.theater;
       renderMediaDock();
@@ -17315,7 +17951,9 @@
         const curStd = /:\/\/(?:www\.)?youtube\.com\/embed\//i.test(ifr.src || "");
         const nextStd = !curStd;
         ifr.referrerPolicy = "origin";
-        ifr.src = prepareSafeEmbedSrc(ifr.src, { autoplay: true, useStandardYoutube: nextStd });
+        const resumeSec = Math.floor(Number(state.dockedMedia.currentTimeSec || 0));
+        ifr.src = prepareSafeEmbedSrc(ifr.src, { autoplay: true, useStandardYoutube: nextStd, startSec: resumeSec });
+        initYoutubeHandshake(ifr);
         renderMediaDock();
         toast(nextStd ? T("YouTube-Standard-Embed für dieses Video geladen (nur notwendige Cookies)", "Loaded standard YouTube embed for this video (essential cookies only)") : T("Zurück auf youtube-nocookie.com", "Switched back to youtube-nocookie.com"));
       }
@@ -18041,13 +18679,36 @@
         </div>`
       : "";
 
+    const hasAnyMediaBlocks = (c.blocks || []).some((b) => b && (b.type === "audio" || b.type === "video"));
+    const linkifyMediaTimestampsHtml = (rawHtml) => {
+      if (!hasAnyMediaBlocks || !rawHtml) return rawHtml;
+      let inAnchor = false;
+      return String(rawHtml)
+        .split(/(<[^>]+>)/g)
+        .map((seg) => {
+          if (!seg) return "";
+          if (seg.startsWith("<")) {
+            if (/^<a\b/i.test(seg)) inAnchor = true;
+            else if (/^<\/a\b/i.test(seg)) inAnchor = false;
+            return seg;
+          }
+          if (inAnchor) return seg;
+          return seg.replace(/\b(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)\b/g, (full, hh, mm, ss) => {
+            const totalSec = (hh ? Number(hh) * 3600 : 0) + Number(mm) * 60 + Number(ss);
+            if (!Number.isFinite(totalSec) || totalSec > 86400) return full;
+            return `<button type="button" class="cm-ts-chip mono" data-seek-sec="${totalSec}" title="${T(`Zu ${full} springen`, `Jump to ${full}`)}">${full}</button>`;
+          });
+        })
+        .join("");
+    };
+
     const blocksHtml = (c.blocks || [])
       .map((b, bi) => {
         if (!b) return "";
         if (viewMode === "read" && !["text", "quote", "code", "formula", "word-link"].includes(b.type)) return "";
         if (viewMode === "media" && b.type !== "video" && b.type !== "audio") return "";
         let blkInner = "";
-        if (b.type === "text") blkInner = `<div class="cm-text">${ENG.renderRichText(b.text)}</div>`;
+        if (b.type === "text") blkInner = `<div class="cm-text">${linkifyMediaTimestampsHtml(ENG.renderRichText(b.text))}</div>`;
         else if (b.type === "word-link") {
           const sc = b.linkScope === "post" || !b.originPassage ? "post" : "passage";
           const tip = sc === "passage" && b.originPassage ? `Springt zur Stelle „${shortLabel(b.originPassage, 70)}“ (${b.originAuthor || ""})` : `Springt zum Post „${b.originTitle || b.originAuthor || ""}“`;
@@ -18101,8 +18762,9 @@
                   <strong style="font-size:13px;">${esc(b.label || T("Audio-Spur", "Audio track"))}</strong>
                   <div class="mono sm muted">${durMeta}</div>
                 </div>
-                <div style="display:flex;gap:5px;">
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">
                   <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-modal-play="${bi}">${playing ? "Stop" : isLive ? T("Live hören", "Listen live") : hasKnownDur ? T("Play Ausschnitt", "Play clip") : T("Abspielen", "Play")}</button>
+                  <button type="button" class="btn ghost sm" data-queue-card="${esc(c.id)}::${bi}" title="${T("Zur gemischten Warteschlange hinzufügen", "Add to mixed media queue")}">+ Queue</button>
                   ${!isLive ? `<button type="button" class="btn sm" data-clip-audio="${bi}" title="${T("Exakt diesen Zeit-Ausschnitt als Provenienz-Clip mitnehmen", "Take this exact audio slice as a provenance clip")}">${T("+ Audio-Clip", "+ Audio clip")}</button>` : ""}
                 </div>
               </div>
@@ -18155,17 +18817,20 @@
                 </div>
                 <div class="vid-ctrl-bar">
                   <div class="vid-ctrl-left">
-                    <button type="button" class="vid-btn" data-vid-act="back10" title="-10s">−10</button>
-                    <button type="button" class="vid-btn is-play" data-vid-act="toggle" title="${T("Abspielen / Pause", "Play / Pause")}">▶</button>
-                    <button type="button" class="vid-btn" data-vid-act="fwd10" title="+10s">+10</button>
+                    <button type="button" class="vid-btn mono" data-vid-act="back10" title="-10s">-10</button>
+                    <button type="button" class="vid-btn is-play mono" data-vid-act="toggle" title="${T("Abspielen / Pause", "Play / Pause")}">&#x25B8;</button>
+                    <button type="button" class="vid-btn mono" data-vid-act="fwd10" title="+10s">+10</button>
                     <button type="button" class="vid-btn" data-vid-act="loop" title="${T("Wiederholen (Loop)", "Loop")}">↻</button>
-                    <button type="button" class="vid-btn" data-vid-act="mute" title="${T("Stumm / Ton", "Mute / Unmute")}">🔊</button>
+                    <button type="button" class="vid-btn mono ${state.mediaPrefs?.muted ? "is-on" : ""}" data-vid-act="mute" title="${T("Stumm / Ton", "Mute / Unmute")}">${state.mediaPrefs?.muted ? T("Stumm", "Mute") : T("Ton", "Vol")}</button>
+                    <input type="range" class="vid-vol-slider" data-vid-vol-slider="1" min="0" max="1" step="0.05" value="${state.mediaPrefs?.muted ? 0 : (state.mediaPrefs?.volume ?? 1)}" aria-label="${T("Lautstärke", "Volume")}" title="${T("Lautstärke", "Volume")}" />
                   </div>
                   <span class="vid-time mono">${esc(initTime)}</span>
                   <div class="vid-ctrl-right">
+                    <button type="button" class="vid-btn mono ${(state.mediaPrefs?.rate || 1) !== 1 ? "is-on" : ""}" data-vid-act="speed" title="${T("Geschwindigkeit", "Playback speed")}">${state.mediaPrefs?.rate || 1}×</button>
+                    <button type="button" class="vid-btn" data-queue-card="${esc(c.id)}::${bi}" title="${T("In Warteschlange einreihen", "Add to queue")}">+ Q</button>
                     <button type="button" class="vid-btn ${isCcOn ? "is-on" : ""}" data-vid-act="cc" title="${subList.length ? T("Untertitel (CC) ein/aus", "Toggle subtitles (CC)") : T("Untertitel (.vtt / .srt) laden", "Load subtitles (.vtt / .srt)")}">CC${subList.length ? "" : "+"}</button>
                     ${isAudOnly ? `<button type="button" class="vid-btn is-on" data-vid-act="audio-only">${T("Video zeigen", "Show video")}</button>` : ""}
-                    <button type="button" class="vid-btn" data-vid-act="dock" title="${T("Unten rechts im Mini-Player andocken (läuft beim Schließen & Space-Wechsel weiter)", "Pin to bottom-right mini dock (keeps playing across card close & space switches)")}">↘ ${T("Dock", "Dock")}</button>
+                    <button type="button" class="vid-btn" data-vid-act="dock" title="${T("Unten rechts im Mini-Player andocken (läuft beim Schließen & Fach-Wechsel weiter)", "Pin to corner dock (keeps playing across card close & bay switches)")}">↘ ${T("Dock", "Dock")}</button>
                     <button type="button" class="vid-btn" data-vid-act="fs" title="${T("Vollbild", "Fullscreen")}">⛶</button>
                   </div>
                 </div>
@@ -18204,6 +18869,7 @@
                   .join("")}</div>`
               : "";
             const isDockedHere = !!(state.dockedMedia && state.dockedMedia.cardId === c.id);
+            const isMountedInCardSlot = !!(isDockedHere && !state.dockedMedia.isAudioEmbed && !state.dockedMedia.pinnedToCorner && !state.dockedMedia.theater);
             const isYtEmbed = /youtube(?:-nocookie)?\.com\/embed\//i.test(embUrl) || b.provider === "youtube";
             const useStdYt = !!(b.useStandardYoutube);
             const loadActionLbl =
@@ -18212,26 +18878,27 @@
               : isAudOnly ? T("Tonspur laden", "Load audio track")
               : T("Video laden", "Load video");
             let immediateIframeHtml = "";
-            if (isDockedHere) {
-              immediateIframeHtml = `<div class="cm-dm-fallback"><span class="mono sm">${isAudioEmbed ? "♪ " : "▶ "}${esc(provName)} ${T("läuft im Player unten rechts (kein doppelter Start beim Wiederöffnen)", "running in bottom-right player (no duplicate restart on reopen)")}</span></div>`;
-            } else if (!isAudioEmbed && b.autoLoadEmbed && isSafeVideoEmbedUrl(embUrl)) {
-              const autoSrc = prepareSafeEmbedSrc(embUrl, { autoplay: true, useStandardYoutube: useStdYt });
-              immediateIframeHtml = `<div class="cm-video-iframe-wrap"><iframe scrolling="no" src="${esc(autoSrc)}" title="${esc(provName)}" frameborder="0" referrerpolicy="origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share" allowfullscreen></iframe></div>`;
+            if (isMountedInCardSlot) {
+              // Single-Player-Host slot: fixed #media-dock aligns seamlessly right over this frame (zero iframe reload + true fullscreen!)
+              immediateIframeHtml = `<div class="cm-video-host-slot" data-media-slot-card="${esc(c.id)}" data-media-slot-bi="${bi}"><span class="mono sm muted">${esc(provName)} · ${T("Aktiv im Omni-Player", "Active in Omni-Player")}</span></div>`;
+            } else if (isDockedHere) {
+              immediateIframeHtml = `<div class="cm-dm-fallback"><span class="mono sm">${esc(provName)} ${T("läuft im Eck-Player (kein Neustart beim Wiederöffnen)", "running in corner player (zero reload on reopen)")}</span>${!isAudioEmbed ? `<button type="button" class="btn sm" data-vid-act="pin-in-card">${T("↑ Groß in Karte", "↑ Back in Card")}</button>` : ""}</div>`;
             }
             const stageHtml = immediateIframeHtml || `
                 <div class="cm-video-yt-stage ${isAudioEmbed ? "is-audio-embed" : ""}" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" role="button" tabindex="0">
                   ${poster ? `<img src="${esc(poster)}" alt="${esc(b.label || c.title)}" loading="lazy" />` : ""}
-                  <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" title="${T(`Player erst auf Klick laden (${provName}, null Tracking vorher)`, `Load player only on click (${provName}, zero tracking before)`)}">▶ ${esc(loadActionLbl)} (${esc(provName)})${durLbl ? ` · ${esc(durLbl)}` : ""}</button>
+                  <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" title="${T(`Player erst auf Klick laden (${provName}, null Tracking vorher)`, `Load player only on click (${provName}, zero tracking before)`)}">&#x25B8; ${esc(loadActionLbl)} (${esc(provName)})${durLbl ? ` · ${esc(durLbl)}` : ""}</button>
                 </div>`;
             blkInner = `
-              <div class="cm-video-box ${isVert ? "is-vertical" : ""} ${isAudioEmbed ? "is-audio-embed" : ""} ${isAudOnly ? "is-audio-only" : ""}" data-yt-box="${esc(b.videoId || b.provider || "vid")}" data-video-box-card="${esc(c.id)}" data-video-box-bi="${bi}" style="--vid-ar:${arVal.toFixed(4)};">
+              <div class="cm-video-box ${isVert ? "is-vertical" : ""} ${isAudioEmbed ? "is-audio-embed" : ""} ${isAudOnly ? "is-audio-only" : ""} ${isMountedInCardSlot ? "is-host-mounted" : ""}" data-yt-box="${esc(b.videoId || b.provider || "vid")}" data-video-box-card="${esc(c.id)}" data-video-box-bi="${bi}" style="--vid-ar:${arVal.toFixed(4)};">
                 ${stageHtml}
                 <div class="vid-ctrl-bar is-embed-bar">
-                  <span class="mono sm muted">${isAudOnly || isAudioEmbed ? "♪ " : ""}${esc(useStdYt ? "youtube.com (Fallback)" : provName)}${durLbl ? ` · ${esc(durLbl)}` : ""}</span>
+                  <span class="mono sm muted">${esc(useStdYt ? "youtube.com (Fallback)" : provName)}${durLbl ? ` · ${esc(durLbl)}` : ""}</span>
                   <div class="vid-ctrl-right">
+                    <button type="button" class="vid-btn" data-queue-card="${esc(c.id)}::${bi}" title="${T("In gemischte Warteschlange einreihen", "Add to mixed media queue")}">+ Queue</button>
                     ${isYtEmbed && !isDockedHere ? `<button type="button" class="vid-btn ${useStdYt ? "is-on" : ""}" data-vid-act="yt-fallback" title="${T("Falls youtube-nocookie blockiert: Standard-YouTube-Embed (nur notwendige Player-Cookies) für dieses Video laden", "If youtube-nocookie is blocked: load standard YouTube embed (essential player cookies only) for this video")}">${useStdYt ? "YT-Std ✓" : "YT-Fallback"}</button>` : ""}
                     ${isAudOnly ? `<button type="button" class="vid-btn is-on" data-vid-act="audio-only" title="${T("Video-Bild für diese Karte wieder einblenden", "Show video picture for this card")}">${T("Video zeigen", "Show video")}</button>` : ""}
-                    ${!isAudioEmbed && !isDockedHere ? `<button type="button" class="vid-btn" data-vid-act="dock" title="${T("Unten rechts im Mini-Player andocken (spielt beim Schließen & Space-Wechsel weiter)", "Pin to bottom-right mini dock (keeps playing across card close & space switches)")}">↘ ${T("Dock", "Dock")}</button>` : ""}
+                    ${!isAudioEmbed && !isDockedHere ? `<button type="button" class="vid-btn" data-vid-act="dock" title="${T("Direkt in der Ecke andocken (spielt beim Schließen & Fach-Wechsel weiter)", "Pin directly to corner dock (keeps playing across card close & bay switches)")}">↘ ${T("Dock", "Dock")}</button>` : ""}
                   </div>
                 </div>
                 ${trackPillsHtml}
@@ -19587,6 +20254,36 @@
       spawnVerifiedWorkCard(claimCid, Number(idxStr || 0));
       return true;
     }
+    const queueCardBtn = e.target.closest("[data-queue-card]");
+    if (queueCardBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const [qCid, qBiStr] = String(queueCardBtn.dataset.queueCard || "").split("::");
+      enqueueCardToMediaQueue(qCid || c, Number.isFinite(Number(qBiStr)) ? Number(qBiStr) : null);
+      return true;
+    }
+    const seekSecBtn = e.target.closest("[data-seek-sec]");
+    if (seekSecBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const secVal = Number(seekSecBtn.dataset.seekSec || 0);
+      if (!seekActiveMediaToSec(secVal)) {
+        // Start this card's audio/video first, then jump to timestamp!
+        const desc = detectCardMediaDescriptor(c);
+        if (desc && desc.kind === "audio") {
+          startCardAudioPlayback(c, desc.blockIdx, { fromStart: false });
+          setTimeout(() => seekActiveMediaToSec(secVal), 220);
+        } else if (desc && desc.kind === "embed") {
+          const blk = (c.blocks || [])[desc.blockIdx];
+          const rawEmb = blk?.embedUrl || (blk?.videoId ? `https://www.youtube-nocookie.com/embed/${blk.videoId}?rel=0` : "");
+          if (rawEmb) {
+            recordMediaProgress(c.id, secVal, Math.max(secVal + 60, Number(blk?.durationSec || 600)));
+            mountEmbedInOmniPlayer(c, rawEmb, { provider: blk?.provider || "Video", isAudioEmbed: !!blk?.isAudioEmbed, pinnedToCorner: !!blk?.isAudioEmbed, blockIdx: desc.blockIdx, videoId: blk?.videoId || "", useStandardYoutube: !!blk?.useStandardYoutube });
+          }
+        }
+      }
+      return true;
+    }
     const ytBtn = e.target.closest("[data-load-yt-embed], [data-load-yt-track]");
     if (ytBtn) {
       const box = ytBtn.closest(".cm-video-box");
@@ -19600,44 +20297,22 @@
           renderAudioNowBar();
         }
         const isAudEmb = box.classList.contains("is-audio-embed");
-        if (!isAudEmb && state.dockedMedia) closeDockedMedia();
         const boxBi = Number(box.dataset.videoBoxBi || 0);
         const realC = DATA.cards.find((x) => x.id === (c.baseId || c.id)) || c;
         const blkRef = (Array.isArray(realC?.blocks) && realC.blocks[boxBi]) || (Array.isArray(c?.blocks) && c.blocks[boxBi]) || null;
-        const srcUrl = prepareSafeEmbedSrc(rawEmbed, { autoplay: true, useStandardYoutube: !!(blkRef && blkRef.useStandardYoutube) });
-
-        // v82g: Mount Mixcloud & SoundCloud DIRECTLY in the persistent bottom-right #media-dock so moving DOM nodes NEVER reloads or stops playback!
+        const provSpan = box.querySelector(".vid-ctrl-bar > span")?.textContent?.replace(/^♪\s*/, "").split("·")[0]?.trim() || (isAudEmb ? "Mixcloud" : "Video");
+        // v97 Single-Player-Host: ALWAYS mount ONCE into persistent top-level #media-dock!
+        // Zero DOM reparenting -> zero iframe reload across card close/switch/dock + true fullscreen in-card!
+        mountEmbedInOmniPlayer(realC, rawEmbed, {
+          provider: provSpan,
+          isAudioEmbed: isAudEmb,
+          pinnedToCorner: isAudEmb,
+          blockIdx: boxBi,
+          videoId: vidId,
+          useStandardYoutube: !!(blkRef && blkRef.useStandardYoutube),
+        });
         if (isAudEmb) {
-          const provSpan = box.querySelector(".vid-ctrl-bar > span")?.textContent?.replace(/^♪\s*/, "").split("·")[0]?.trim() || "Mixcloud";
-          const ifr = document.createElement("iframe");
-          ifr.src = srcUrl;
-          ifr.title = provSpan;
-          ifr.setAttribute("scrolling", "no");
-          ifr.frameBorder = "0";
-          ifr.referrerPolicy = "origin";
-          ifr.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share";
-          dockLiveMediaElement(c, ifr, { provider: provSpan, isAudioEmbed: true, expanded: true });
-          refreshActiveReader();
-          toast(T(`${provSpan} unten rechts geöffnet — dort auf ▶ klicken, läuft beim Weiternavigieren durch`, `${provSpan} opened bottom-right — press ▶ there, keeps playing while you browse`));
-          return true;
-        }
-
-        // Persist autoLoadEmbed only while this card stays open (cleared automatically on close/switch so reopening never restarts!)
-        if (Array.isArray(realC?.blocks) && realC.blocks[boxBi]) realC.blocks[boxBi].autoLoadEmbed = true;
-        if (Array.isArray(c?.blocks) && c.blocks[boxBi]) c.blocks[boxBi].autoLoadEmbed = true;
-        const iframeHtml = `<div class="cm-video-iframe-wrap"><iframe scrolling="no" src="${esc(srcUrl)}" title="Media Player" frameborder="0" referrerpolicy="origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share" allowfullscreen></iframe></div>`;
-        const stage = box.querySelector(".cm-video-yt-stage, .cm-video-iframe-wrap");
-        if (stage) {
-          stage.outerHTML = iframeHtml;
-        } else {
-          box.insertAdjacentHTML("afterbegin", iframeHtml);
-        }
-        if (ytBtn.hasAttribute("data-load-yt-track")) {
-          box.querySelectorAll(".cm-yt-track-btn").forEach((bEl) => bEl.classList.toggle("is-active", bEl === ytBtn));
-          const cap = box.querySelector(".cm-img-cap");
-          if (cap && ytBtn.dataset.ytLabel) cap.textContent = ytBtn.dataset.ytLabel;
-          const durMeta = box.querySelector(".vid-ctrl-bar > span");
-          if (durMeta && ytBtn.dataset.ytDur) durMeta.textContent = `youtube-nocookie · ${ytBtn.dataset.ytDur}`;
+          toast(T(`${provSpan} im Eck-Player geöffnet — läuft beim Weiternavigieren durch`, `${provSpan} opened in corner player — keeps playing while you browse`));
         }
       }
       return true;
@@ -19736,36 +20411,44 @@
         }
         return true;
       }
+      if (act === "pin-in-card") {
+        if (state.dockedMedia) {
+          state.dockedMedia.pinnedToCorner = false;
+          state.dockedMedia.theater = false;
+          state.dockedMedia.expanded = true;
+          renderMediaDock();
+          refreshActiveReader();
+        }
+        return true;
+      }
+      if (act === "speed") {
+        const cur = state.mediaPrefs?.rate || 1;
+        const next = MEDIA_SPEED_STEPS[(MEDIA_SPEED_STEPS.indexOf(cur) + 1) % MEDIA_SPEED_STEPS.length];
+        applyGlobalPlaybackRate(next);
+        return true;
+      }
       if (act === "dock") {
         const isAudEmb = !!(box && box.classList.contains("is-audio-embed"));
         const provSpan = box?.querySelector(".vid-ctrl-bar > span")?.textContent?.replace(/^♪\s*/, "").split("·")[0]?.trim() || (isAudEmb ? "Mixcloud" : "Video");
         if (vid) {
-          dockLiveMediaElement(c, vid, { provider: provSpan, isAudioEmbed: false, expanded: !isVideoSuppressedByFormat(activeSpace()) });
-          toast(T("Unten im Player angedockt — spielt beim Weiternavigieren weiter", "Pinned to bottom player — keeps playing while you browse"));
+          dockLiveMediaElement(c, vid, { provider: provSpan, isAudioEmbed: false, expanded: !isVideoSuppressedByFormat(activeSpace()), pinnedToCorner: true, blockIdx: boxBi });
+          toast(T("In der Ecke angedockt — spielt beim Weiternavigieren weiter", "Pinned to corner dock — keeps playing while you browse"));
           return true;
         }
-        let ifr = box?.querySelector(".cm-video-iframe-wrap iframe");
-        if (!ifr) {
-          const loadBtn = box?.querySelector("[data-load-yt-embed]");
-          const rawEmb = loadBtn?.dataset?.ytEmbedUrl || "";
-          if (rawEmb && isSafeVideoEmbedUrl(rawEmb)) {
-            const realC = DATA.cards.find((x) => x.id === (c.baseId || c.id)) || c;
-            const blkRef = (Array.isArray(realC?.blocks) && realC.blocks[boxBi]) || null;
-            const srcUrl = prepareSafeEmbedSrc(rawEmb, { autoplay: true, useStandardYoutube: !!(blkRef && blkRef.useStandardYoutube) });
-            ifr = document.createElement("iframe");
-            ifr.src = srcUrl;
-            ifr.title = provSpan;
-            ifr.frameBorder = "0";
-            ifr.referrerPolicy = "origin";
-            ifr.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share";
-            ifr.allowFullscreen = true;
-          }
-        }
-        if (ifr) {
-          clearAutoLoadEmbedFlags(c);
-          dockLiveMediaElement(c, ifr, { provider: provSpan, isAudioEmbed: isAudEmb, expanded: isAudEmb || !isVideoSuppressedByFormat(activeSpace()) });
-          refreshActiveReader();
-          toast(T("Unten im Player angedockt — spielt beim Weiternavigieren weiter", "Pinned to bottom player — keeps playing while you browse"));
+        const loadBtn = box?.querySelector("[data-load-yt-embed]");
+        const rawEmb = loadBtn?.dataset?.ytEmbedUrl || "";
+        const realC = DATA.cards.find((x) => x.id === (c.baseId || c.id)) || c;
+        const blkRef = (Array.isArray(realC?.blocks) && realC.blocks[boxBi]) || null;
+        if (rawEmb && isSafeVideoEmbedUrl(rawEmb)) {
+          mountEmbedInOmniPlayer(realC, rawEmb, {
+            provider: provSpan,
+            isAudioEmbed: isAudEmb,
+            pinnedToCorner: true,
+            blockIdx: boxBi,
+            videoId: loadBtn?.dataset?.loadYtEmbed || "",
+            useStandardYoutube: !!(blkRef && blkRef.useStandardYoutube),
+          });
+          toast(T("In der Ecke angedockt — spielt beim Weiternavigieren weiter", "Pinned to corner dock — keeps playing while you browse"));
         }
         return true;
       }
@@ -19808,11 +20491,15 @@
           vid.loop = !vid.loop;
           vidActBtn.classList.toggle("is-on", vid.loop);
         } else if (act === "mute") {
-          vid.muted = !vid.muted;
-          vidActBtn.textContent = vid.muted ? "🔇" : "🔊";
-          vidActBtn.classList.toggle("is-on", vid.muted);
+          const nextMuted = !vid.muted;
+          vid.muted = nextMuted;
+          applyGlobalVolume(state.mediaPrefs.volume, nextMuted);
+          vidActBtn.textContent = nextMuted ? T("Stumm", "Mute") : T("Ton", "Vol");
+          vidActBtn.classList.toggle("is-on", nextMuted);
         } else if (act === "fs") {
-          if (vid.requestFullscreen) vid.requestFullscreen().catch(() => {});
+          const targetEl = vid.closest(".cm-video-box") || vid;
+          if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+          else if (vid.requestFullscreen) vid.requestFullscreen().catch(() => { targetEl.requestFullscreen?.().catch(() => {}); });
         }
         syncNativeVideoControls(vid);
       }
@@ -20878,7 +21565,7 @@
     const tm = dock.querySelector("#anb-time");
     if (tm) tm.textContent = formatSafeAudioTimeLabel(st);
     const pBtn = dock.querySelector("#btn-anb-pause");
-    if (pBtn) pBtn.textContent = st.paused ? "▶" : "❚❚";
+    if (pBtn) pBtn.textContent = st.paused ? "\u25B8" : "||";
     const lBtn = dock.querySelector("#btn-anb-loop");
     if (lBtn) lBtn.classList.toggle("is-on", !!st.loop);
     if (state.audioNow?.cardId && st.playing && !st.isLive) {
@@ -21008,7 +21695,7 @@
     }
   }
 
-  function prepareSafeEmbedSrc(rawUrl, { autoplay = true, useStandardYoutube = false } = {}) {
+  function prepareSafeEmbedSrc(rawUrl, { autoplay = true, useStandardYoutube = false, startSec = 0 } = {}) {
     try {
       const u = new URL(String(rawUrl || "").trim());
       const h = u.hostname.toLowerCase();
@@ -21021,6 +21708,7 @@
         if (window.location && /^https?:$/i.test(window.location.protocol) && window.location.origin && window.location.origin !== "null") {
           u.searchParams.set("origin", window.location.origin);
         }
+        if (Number(startSec) >= 5) u.searchParams.set("start", String(Math.floor(Number(startSec))));
         if (autoplay) u.searchParams.set("autoplay", "1");
         return u.toString();
       }
@@ -21055,7 +21743,12 @@
     const box = vid.closest(".cm-video-box");
     if (!box) return;
     const playBtn = box.querySelector('[data-vid-act="toggle"]');
-    if (playBtn) playBtn.textContent = vid.paused ? "▶" : "❚❚";
+    if (playBtn) playBtn.textContent = vid.paused ? "\u25B8" : "||";
+    const muteBtn = box.querySelector('[data-vid-act="mute"]');
+    if (muteBtn) {
+      muteBtn.textContent = vid.muted ? T("Stumm", "Mute") : T("Ton", "Vol");
+      muteBtn.classList.toggle("is-on", !!vid.muted);
+    }
     const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
     const cur = Number.isFinite(vid.currentTime) ? vid.currentTime : 0;
     const pct = dur > 0 ? Math.round(clamp(cur / dur, 0, 1) * 100) : 0;
@@ -21065,10 +21758,21 @@
     if (tm) tm.textContent = `${ENG.fmtTime(cur)} / ${ENG.fmtTime(dur)}`;
   }
 
+  document.addEventListener("input", (e) => {
+    if (e.target && e.target.matches && e.target.matches("[data-vid-vol-slider]")) {
+      applyGlobalVolume(Number(e.target.value), false);
+    }
+  });
+
   document.addEventListener("play", (e) => {
     const vid = e.target;
     if (vid && vid.tagName === "VIDEO") {
       pauseAllNativeVideos(vid);
+      try {
+        vid.volume = state.mediaPrefs.volume;
+        vid.muted = state.mediaPrefs.muted;
+        vid.playbackRate = state.mediaPrefs.rate;
+      } catch {}
       if (ENG.isAudioPlaying()) {
         state.audioNow = null;
         ENG.stopAudio(true, false);
@@ -21078,6 +21782,15 @@
         closeDockedMedia();
       }
       syncNativeVideoControls(vid);
+    }
+  }, true);
+
+  document.addEventListener("ended", (e) => {
+    const vid = e.target;
+    if (vid && vid.tagName === "VIDEO" && !vid.loop) {
+      if (Array.isArray(state.mediaQueue) && state.mediaQueue.length > 0) {
+        setTimeout(() => playNextInMediaQueue(), 200);
+      }
     }
   }, true);
 
@@ -21331,7 +22044,13 @@
         det.lastState.endSec || det.lastState.duration || 60
       );
     }
-    if (!det.key && det.endedNaturally && state.audioAutoContinue && state.audioNow?.next) {
+    if (!det.key && det.endedNaturally && Array.isArray(state.mediaQueue) && state.mediaQueue.length > 0) {
+      setTimeout(() => {
+        if (!ENG.isAudioPlaying() && !state.dockedMedia) {
+          playNextInMediaQueue();
+        }
+      }, 180);
+    } else if (!det.key && det.endedNaturally && state.audioAutoContinue && state.audioNow?.next) {
       const nxt = state.audioNow.next;
       const pMs = state.audioNow.previewMs || null;
       setTimeout(() => {
@@ -29871,11 +30590,14 @@
     } else if (vidBlk && (vidBlk.embedUrl || (vidBlk.provider === "youtube" && vidBlk.videoId))) {
       const embUrl = vidBlk.embedUrl || `https://www.youtube-nocookie.com/embed/${vidBlk.videoId}?rel=0`;
       const pUrl = vidBlk.posterUrl || imgUrl || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg` : "");
-      tfMediaHtml = `
+      const isDockedTf = !!(state.dockedMedia && state.dockedMedia.cardId === c.id && !state.dockedMedia.pinnedToCorner && !state.dockedMedia.isAudioEmbed);
+      tfMediaHtml = isDockedTf
+        ? `<div class="cm-video-box is-host-mounted" style="--vid-ar:${clamp(Number(vidBlk.aspectRatio || 1.7778), 0.56, 2.2).toFixed(4)};"><div class="cm-video-host-slot" data-media-slot-card="${esc(c.id)}" data-media-slot-bi="0"><span class="mono sm muted">${T("Aktiv im Omni-Player", "Active in Omni-Player")}</span></div></div>`
+        : `
         <div class="cm-video-box" data-yt-box="${esc(vidBlk.videoId || "vid")}" style="--vid-ar:${clamp(Number(vidBlk.aspectRatio || 1.7778), 0.56, 2.2).toFixed(4)};">
           <div class="cm-video-yt-stage">
             ${pUrl ? `<img src="${esc(pUrl)}" alt="" />` : ""}
-            <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(vidBlk.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}">▶ ${T("Video laden", "Load video")}</button>
+            <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(vidBlk.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}">&#x25B8; ${T("Video laden", "Load video")}</button>
           </div>
         </div>`;
     } else if (imgUrl) {
@@ -29916,7 +30638,7 @@
       <header class="tf-topbar">
         <div class="tf-top-left">
           <button type="button" class="btn ghost sm" id="btn-tf-close">← ${T("Tisch", "Desk")}</button>
-          ${canGoBackFocus ? `<button type="button" class="btn sm" id="btn-tf-back" title="${T("Zum vorherigen Post zurück (Backspace)", "Back to previous post (Backspace)")}">⏮ ${T("Zurück", "Back")} (${state.focusHistory.length})</button>` : ""}
+          ${canGoBackFocus ? `<button type="button" class="btn sm" id="btn-tf-back" title="${T("Zum vorherigen Post zurück (Backspace)", "Back to previous post (Backspace)")}">← ${T("Zurück", "Back")} (${state.focusHistory.length})</button>` : ""}
           <span class="mono sm muted">${T("FADEN-FOKUS", "THREAD FOCUS")} · ${esc(activeSpace().name)}</span>
         </div>
         <div class="tf-top-acts">
@@ -30033,14 +30755,19 @@
     if (e.target.closest("#btn-tf-back")) { goBackInThreadFocus(); return; }
     const ytBtn = e.target.closest("[data-load-yt-embed]");
     if (ytBtn) {
-      const box = ytBtn.closest(".cm-video-box");
+      const tfCard = state.threadFocus?.card;
       const rawEmbed = ytBtn.dataset.ytEmbedUrl || `https://www.youtube-nocookie.com/embed/${encodeURIComponent(ytBtn.dataset.loadYtEmbed || "")}?rel=0`;
-      if (box && isSafeVideoEmbedUrl(rawEmbed)) {
+      if (tfCard && isSafeVideoEmbedUrl(rawEmbed)) {
         pauseAllNativeVideos();
         if (ENG.isAudioPlaying()) ENG.stopAudio(true, false);
-        const sep = rawEmbed.includes("?") ? "&" : "?";
-        const srcUrl = /autoplay=/i.test(rawEmbed) ? rawEmbed : rawEmbed + sep + "autoplay=1";
-        box.innerHTML = `<div class="cm-video-iframe-wrap"><iframe src="${esc(srcUrl)}" title="Video" frameborder="0" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen></iframe></div>`;
+        mountEmbedInOmniPlayer(tfCard, rawEmbed, {
+          provider: "Video",
+          isAudioEmbed: false,
+          pinnedToCorner: false,
+          blockIdx: 0,
+          videoId: ytBtn.dataset.loadYtEmbed || "",
+        });
+        renderThreadFocus();
       }
       return;
     }
