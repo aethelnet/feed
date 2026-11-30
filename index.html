@@ -308,11 +308,12 @@
 
     <div class="rd-section src-omni-section">
       <div class="src-omni-row">
-        <input type="text" id="src-omni-inp" class="src-omni-inp" placeholder="Begriff, URL, r/subreddit, @user@host oder Feed…" autocomplete="off" />
+        <input type="text" id="src-omni-inp" class="src-omni-inp" list="known-tags-list" placeholder="Begriff, &quot;Exakte Phrase&quot;, URL, r/subreddit oder Feed…" autocomplete="off" />
         <button type="button" class="btn primary sm" id="btn-src-omni-go">Graben</button>
         <button type="button" class="btn sm hidden" id="btn-src-omni-sub" title="Diese URL als laufenden RSS-/Atom-/Kanal-Feed abonnieren">+ Abo</button>
       </div>
       <div class="mono sm muted src-omni-hint" id="src-seed-summary">Begriff → gräbt · Link → lädt Karte · Feed/Kanal → abonniert</div>
+      <div id="src-active-recipe-strip" class="src-recipe-strip hidden" aria-label="Aktive Rezept-Filter dieses Fachs"></div>
       <div id="src-discovered-rss" class="hidden" style="margin-top:6px;"></div>
 
       <div class="src-mod-presets" id="src-mod-presets" role="group" aria-label="Medien-Kategorien">
@@ -754,13 +755,23 @@
     <div class="qs-card">
       <div class="qs-head">
         <span class="qs-slash mono" aria-hidden="true">/</span>
-        <input type="search" id="qs-input" class="qs-input" placeholder="Suchen, https://-Link werbefrei öffnen oder Thema graben…" autocomplete="off" spellcheck="false" />
+        <input type="search" id="qs-input" class="qs-input" list="known-tags-list" placeholder="Suchen (&quot;Phrase&quot;, &#39;Exakt&#39;, -ausschließen), Link öffnen oder graben…" autocomplete="off" spellcheck="false" />
         <button type="button" class="qs-kbd mono" id="btn-qs-close" title="Schließen (Esc)">Esc</button>
+      </div>
+      <div class="qs-filters" id="qs-filters" role="tablist" aria-label="Such-Filter">
+        <button type="button" class="qs-fbtn is-active" data-qs-filter="all" role="tab" aria-selected="true">Alle</button>
+        <button type="button" class="qs-fbtn" data-qs-filter="notes" role="tab" aria-selected="false">Notizen</button>
+        <button type="button" class="qs-fbtn" data-qs-filter="saved" role="tab" aria-selected="false">Gemerkt</button>
+        <button type="button" class="qs-fbtn" data-qs-filter="media" role="tab" aria-selected="false">Medien</button>
       </div>
       <div id="qs-results" class="qs-results" role="listbox"></div>
       <div class="qs-foot mono sm muted">
-        <span>↑↓ wählen · Enter springen</span>
-        <span id="qs-count"></span>
+        <span>↑↓ · &quot;Phrase&quot; · &#39;Groß/Klein&#39; · -raus</span>
+        <div class="qs-foot-right">
+          <button type="button" class="btn ghost sm" id="btn-qs-copy-link" title="Aktuelles Fach als #recipe= Link kopieren">#Link</button>
+          <button type="button" class="btn ghost sm" id="btn-qs-copy-md" title="Aktuelles Fach als Markdown-Übersicht kopieren">MD</button>
+          <span id="qs-count"></span>
+        </div>
       </div>
     </div>
   </div>

@@ -2441,6 +2441,22 @@
       const cleanRaw = String(rawTag || "").trim();
       const tg = cleanRaw.toLowerCase();
       if (!tg) continue;
+      // v99: Quoted exact phrases ("Alva Noto" = case-insensitive exact phrase; 'Alva Noto' = strict case-sensitive exact phrase!)
+      const mDouble = cleanRaw.match(/^"([^"]{2,48})"$/);
+      const mSingle = cleanRaw.match(/^'([^']{2,48})'$/);
+      if (mDouble || mSingle) {
+        const phrase = (mDouble ? mDouble[1] : mSingle[1]).trim();
+        const caseHay = `${card.title || ""}\n${card.body || ""}\n${card.author || ""}\n${card.cluster || ""}\n${rawCardTags.join(" ")}`;
+        const matched = mSingle ? caseHay.includes(phrase) : caseHay.toLowerCase().includes(phrase.toLowerCase());
+        if (matched) {
+          const effP = w * 1.15;
+          if (effP > 0) posTagSum += effP;
+          else negTagSum += effP;
+          matchedKeys.add(tg);
+          matchedTags.push({ tag: cleanRaw, w: effP, via: mSingle ? "exact-case-phrase" : "exact-phrase" });
+        }
+        continue;
+      }
       const isCasePrecise = /[A-ZÄÖÜ]/.test(cleanRaw);
       let hitVia = null;
       let effW = 0;
@@ -2843,6 +2859,17 @@
     const anchors = [...lockedAnc.filter((a) => String(a || "").trim().length >= 2)];
 
     let work = combined;
+    // v99: Exact quoted phrases ("Alva Noto" / 'Alva Noto') and quoted excludes (-"Alva Noto") first!
+    work = work.replace(/(^|[\s,(;/])(?:-#|!|-)(["'])([^"']{2,48})\2/g, (_, pre, _q, phrase) => {
+      const p = String(phrase || "").trim();
+      if (p) excludeTags.push(p.toLowerCase());
+      return pre;
+    });
+    work = work.replace(/(^|[\s,(;/])(["'])([^"']{2,48})\2/g, (_, pre, qChar, phrase) => {
+      const p = String(phrase || "").trim();
+      if (p) anchors.push(qChar === "'" ? `'${p}'` : `"${p}"`);
+      return pre;
+    });
     // 1a) Shorthand negations: -#tag, !tag, whitespace-preceded -word (never breaks lo-fi / hip-hop!)
     work = work.replace(/(^|[\s,(;/])(?:-#|!|-)(?=[A-Za-zÄÖÜäöüß])([A-Za-zÄÖÜäöüß0-9_-]{2,32})/g, (_, pre, tok) => {
       const nt = ctxNormTagClient(tok);
@@ -14795,7 +14822,7 @@
             <label class="tag-color-dot" style="background:${esc(tc)}" title="Farbe für #${esc(tg)} im Farbzirkel">
               <input type="color" value="${esc(tc)}" data-tag-color="${esc(tg)}" />
             </label>
-            <span class="ts-name">#${esc(tg)}</span>
+            <span class="ts-name">${/^["']/.test(tg) ? esc(tg) : `#${esc(tg)}`}</span>
             <input type="range" min="-1.5" max="1.5" step="0.05" value="${w}" data-tg-gi="${gi}" data-tg-key="${esc(tg)}" />
             <span class="ts-val ${w >= 0 ? "pos" : "neg"}" id="tsval-${gi}-${esc(tg)}">${fmtW(w)}</span>
             <button type="button" class="ts-del" data-del-tag="${esc(tg)}" data-del-gi="${gi}">×</button>
@@ -16305,14 +16332,25 @@
   $("#rd-add-tag-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const sp = activeSpace();
-    // v74: Preserve intentional human/subculture casing (e.g. #SOUNDS, #IDM, #soundz) while trimming whitespace!
-    const raw = $("#rd-new-tag").value.trim().replace(/^#/, "").replace(/\s+/g, "-").slice(0, 28);
+    // v99: Support exact quoted phrases ("Alva Noto" / 'Alva Noto') & leading -exclude cleanly!
+    let inpVal = $("#rd-new-tag").value.trim();
+    if (!inpVal) return;
+    let forceNeg = false;
+    if (/^(?:-|!)/.test(inpVal)) {
+      forceNeg = true;
+      inpVal = inpVal.replace(/^(?:-#|!|-)\s*/, "").trim();
+    }
+    const isQuoted = /^"[^"]{2,48}"$/.test(inpVal) || /^'[^']{2,48}'$/.test(inpVal);
+    const raw = isQuoted
+      ? inpVal.slice(0, 50)
+      : inpVal.replace(/^#/, "").replace(/\s+/g, "-").slice(0, 28);
     if (!raw) return;
     const gi = Number($("#rd-new-tag-group").value || 0);
     if (!sp.tagGroups[gi]) sp.tagGroups.push({ name: "Fokus", tags: {} });
-    sp.tagGroups[gi].tags[raw] = /raus|0%|kein|drama/i.test(sp.tagGroups[gi].name) ? -1.2 : 0.85;
+    sp.tagGroups[gi].tags[raw] = (forceNeg || /raus|0%|kein|drama/i.test(sp.tagGroups[gi].name)) ? -1.2 : 0.85;
     $("#rd-new-tag").value = "";
     renderRecipeDrawer();
+    renderSourcesDrawer();
     renderGrid();
   });
   $("#rd-quick-tags").addEventListener("click", (e) => {
@@ -23189,7 +23227,26 @@
     }
     const qInp = $("#src-omni-inp");
     if (qInp && !qInp.value && document.activeElement !== qInp && builtQ.query) {
-      qInp.placeholder = T(`Begriff, Link oder Feed… (Auto: „${shortLabel(builtQ.query, 24)}“)`, `Keyword, link, or feed… (Auto: "${shortLabel(builtQ.query, 24)}")`);
+      qInp.placeholder = T(`Begriff, "Phrase", Link oder Feed… (Auto: „${shortLabel(builtQ.query, 20)}“)`, `Keyword, "phrase", link, or feed… (Auto: "${shortLabel(builtQ.query, 20)}")`);
+    }
+    // v99: Surface active bay recipe tags (+ and -) directly inside Quellen & keep shared tag autocomplete fresh!
+    refreshKnownTagsDatalist();
+    const recStrip = $("#src-active-recipe-strip");
+    if (recStrip) {
+      const twNow = flattenedTags(activeSpace());
+      const posEntries = Object.entries(twNow).filter(([, w]) => Number(w) >= 0.25).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 8);
+      const negEntries = Object.entries(twNow).filter(([, w]) => Number(w) <= -0.25).sort((a, b) => Number(a[1]) - Number(b[1])).slice(0, 6);
+      if (posEntries.length || negEntries.length) {
+        const fmtChip = (k, isNeg) => {
+          const disp = /^["']/.test(k) ? k : `#${k}`;
+          return `<button type="button" class="src-rchip mono ${isNeg ? "is-neg" : "is-pos"}" data-src-jump-recipe="1" title="${T("Im Rezept bearbeiten", "Edit in Recipe")}">${isNeg ? "−" : "+"}${esc(disp)}</button>`;
+        };
+        recStrip.innerHTML = `<span class="src-rchip-lbl mono">${T("Rezept", "Recipe")}:</span>${posEntries.map(([k]) => fmtChip(k, false)).join("")}${negEntries.map(([k]) => fmtChip(k, true)).join("")}`;
+        recStrip.classList.remove("hidden");
+      } else {
+        recStrip.innerHTML = "";
+        recStrip.classList.add("hidden");
+      }
     }
     syncOmniSourcesButton();
     const activeSet = new Set(activeSpaceAdapters());
@@ -24442,40 +24499,119 @@
   });
 
   // ==================== QUICK-SEARCH PALETTE ('/' or Ctrl+K) ====================
+  function refreshKnownTagsDatalist() {
+    const dl = $("#known-tags-list");
+    if (!dl) return;
+    const seen = new Set();
+    const vals = [];
+    const addOpt = (v) => {
+      const s = String(v || "").trim();
+      const k = s.toLowerCase();
+      if (!s || s.length < 2 || seen.has(k)) return;
+      seen.add(k);
+      vals.push(s);
+    };
+    const sp = activeSpace();
+    if (sp) {
+      for (const k of Object.keys(flattenedTags(sp))) addOpt(/^["']/.test(k) ? k : `#${k}`);
+    }
+    for (const c of DATA.cards || []) {
+      if (state.hideDemoCards && isBuiltInDemoCard(c)) continue;
+      for (const tg of c.tags || []) addOpt(`#${tg}`);
+      if (c.author && c.author.length <= 28 && /\s/.test(c.author)) addOpt(`"${c.author}"`);
+    }
+    dl.innerHTML = vals.slice(0, 80).map((v) => `<option value="${esc(v)}"></option>`).join("");
+  }
+
+  function parseSmartSearchTokens(rawQuery) {
+    const s = String(rawQuery || "").trim();
+    const include = [];
+    const exclude = [];
+    if (!s) return { include, exclude };
+    const re = /(-#|!|-)?(?:"([^"]{1,60})"|'([^']{1,60})'|(\S+))/g;
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const isNeg = !!m[1];
+      const dbl = m[2];
+      const sng = m[3];
+      const bare = m[4];
+      const text = (dbl ?? sng ?? bare ?? "").trim();
+      if (!text) continue;
+      const tok = {
+        text: bare ? text.replace(/^#/, "") : text,
+        exactCase: sng !== undefined,
+        exactPhrase: dbl !== undefined || sng !== undefined,
+        isTag: !!(bare && bare.startsWith("#")),
+      };
+      if (isNeg) exclude.push(tok);
+      else include.push(tok);
+    }
+    return { include, exclude };
+  }
+
+  function matchesSmartSearch(hayRaw, hayLow, tagsLow, parsed) {
+    for (const ex of parsed.exclude) {
+      const hit = ex.exactCase ? hayRaw.includes(ex.text) : hayLow.includes(ex.text.toLowerCase());
+      if (hit) return false;
+    }
+    for (const inc of parsed.include) {
+      const hit = inc.exactCase
+        ? hayRaw.includes(inc.text)
+        : inc.isTag
+          ? tagsLow.includes(`#${inc.text.toLowerCase()}`) || hayLow.includes(inc.text.toLowerCase())
+          : hayLow.includes(inc.text.toLowerCase());
+      if (!hit) return false;
+    }
+    return true;
+  }
+
   function buildQuickSearchItems(rawQuery) {
     const q = String(rawQuery || "").trim().toLowerCase();
+    const parsedQ = parseSmartSearchTokens(rawQuery);
+    const filterMode = state.quickSearchFilter || "all";
     const out = [];
-    for (const sp of state.spaces || []) {
-      const hay = `${sp.name || ""} ${(sp.collectionOnly ? "sammlung" : "feed")} ${sp.liveOnly ? "live netz" : ""}`.toLowerCase();
-      if (!q || hay.includes(q)) {
-        const score = q ? (sp.name.toLowerCase().startsWith(q) ? 120 : 80) : sp.pinnedHome ? 45 : 20;
-        out.push({
-          kind: "space",
-          id: sp.id,
-          title: sp.name,
-          sub: sp.collectionOnly
-            ? `Sammlung · ${(sp.curatedCardIds || []).length} Karten`
-            : sp.liveOnly
-            ? "Live-Netz · offenes Web"
-            : "Live-Feed",
-          color: sp.color || "#368470",
-          badge: sp.collectionOnly ? T("Sammlung", "Collection") : T("Fach", "Bay"),
-          score,
-        });
+    if (filterMode === "all") {
+      for (const sp of state.spaces || []) {
+        const hayRaw = `${sp.name || ""} ${(sp.collectionOnly ? "sammlung" : "feed")} ${sp.liveOnly ? "live netz" : ""}`;
+        const hay = hayRaw.toLowerCase();
+        if (!q || matchesSmartSearch(hayRaw, hay, "", parsedQ)) {
+          const score = q ? (sp.name.toLowerCase().startsWith(q) ? 120 : 80) : sp.pinnedHome ? 45 : 20;
+          out.push({
+            kind: "space",
+            id: sp.id,
+            title: sp.name,
+            sub: sp.collectionOnly
+              ? `Sammlung · ${(sp.curatedCardIds || []).length} Karten`
+              : sp.liveOnly
+              ? "Live-Netz · offenes Web"
+              : "Live-Feed",
+            color: sp.color || "#368470",
+            badge: sp.collectionOnly ? T("Sammlung", "Collection") : T("Fach", "Bay"),
+            score,
+          });
+        }
       }
     }
     for (const c of DATA.cards || []) {
       if (state.hideDemoCards && isBuiltInDemoCard(c)) continue;
       if (isCardFromMutedFeed(c)) continue;
+      if (filterMode === "notes" && !(c.isUserLocal || c.isForgeDoc || c.sheetDocId || c.id === "starter-welcome")) continue;
+      if (filterMode === "saved" && !isCardSaved(c)) continue;
+      if (filterMode === "media") {
+        const hasMed = c.format === "audio" || c.format === "video" || c.format === "image" || (c.blocks || []).some((b) => b && (b.type === "audio" || b.type === "video" || b.type === "gallery"));
+        if (!hasMed) continue;
+      }
       const tagsTxt = (c.tags || []).map((t) => `#${t}`).join(" ");
-      const hay = `${c.title || ""} ${c.author || ""} ${c.cluster || ""} ${c.body || ""} ${tagsTxt}`.toLowerCase();
-      if (q && !hay.includes(q)) continue;
+      const hayRaw = `${c.title || ""} ${c.author || ""} ${c.cluster || ""} ${c.body || ""} ${tagsTxt}`;
+      const hay = hayRaw.toLowerCase();
+      if (q && !matchesSmartSearch(hayRaw, hay, tagsTxt.toLowerCase(), parsedQ)) continue;
       let score = c.isRssItem || c.isWebDistilled ? 65 : c.isUserLocal || c.isForgeDoc ? 60 : c.isArchiveHarvest ? 55 : 25;
       if (q) {
         const tl = String(c.title || "").toLowerCase();
-        if (tl.startsWith(q)) score += 90;
-        else if (tl.includes(q)) score += 55;
-        else if (tagsTxt.toLowerCase().includes(q)) score += 35;
+        const firstTok = (parsedQ.include[0]?.text || q).toLowerCase();
+        if (tl.startsWith(firstTok)) score += 90;
+        else if (tl.includes(firstTok)) score += 55;
+        else if (tagsTxt.toLowerCase().includes(firstTok)) score += 35;
         else score += 15;
       }
       out.push({
@@ -24550,9 +24686,16 @@
 
   function openQuickSearch() {
     closeAllSideDrawers();
+    refreshKnownTagsDatalist();
     state.quickSearchOpen = true;
     state.quickSearchQuery = "";
     state.quickSearchIdx = 0;
+    state.quickSearchFilter = state.quickSearchFilter || "all";
+    $("#qs-filters")?.querySelectorAll("[data-qs-filter]").forEach((b) => {
+      const on = b.dataset.qsFilter === state.quickSearchFilter;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
     const ov = $("#quick-search-overlay");
     if (ov) ov.classList.remove("hidden");
     const inp = $("#qs-input");
@@ -24650,6 +24793,56 @@
     } else if (e.key === "Enter" && items.length) {
       e.preventDefault();
       jumpToSearchResult(items[state.quickSearchIdx] || items[0]);
+    }
+  });
+  $("#qs-filters")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-qs-filter]");
+    if (!btn) return;
+    state.quickSearchFilter = btn.dataset.qsFilter || "all";
+    state.quickSearchIdx = 0;
+    $("#qs-filters")?.querySelectorAll("[data-qs-filter]").forEach((b) => {
+      const on = b === btn;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    renderQuickSearch();
+  });
+  $("#btn-qs-copy-link")?.addEventListener("click", async () => {
+    const sp = activeSpace();
+    if (!sp) return;
+    const url = `${location.origin}${location.pathname}#recipe=${encodeRecipe(sp)}`;
+    let ok = false;
+    try { await navigator.clipboard.writeText(url); ok = true; } catch {}
+    toast(ok ? T(`#recipe=-Link für „${sp.name}“ kopiert`, `Copied #recipe= link for "${sp.name}"`) : T("Link in Adresszeile gesetzt", "Link set in address bar"));
+    if (!ok) location.hash = `#recipe=${encodeRecipe(sp)}`;
+  });
+  $("#btn-qs-copy-md")?.addEventListener("click", async () => {
+    const sp = activeSpace();
+    if (!sp) return;
+    const tw = flattenedTags(sp);
+    const pos = Object.entries(tw).filter(([, w]) => w > 0.2).map(([k]) => `#${k}`).join(" ");
+    const neg = Object.entries(tw).filter(([, w]) => w < -0.2).map(([k]) => `-#${k}`).join(" ");
+    const tiles = (state.currentTiles || []).filter((t) => !t.isClearing && !t.isToothGap).slice(0, 24);
+    const lines = [
+      `# ${sp.name}`,
+      ...(pos || neg ? [`Rezept: ${[pos, neg].filter(Boolean).join(" · ")}`] : []),
+      "",
+      ...tiles.map((t) => {
+        const u = getCardPrimaryExternalUrl(t);
+        return u ? `- [${t.title || "Karte"}](${u})` : `- ${t.title || "Karte"}`;
+      }),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      toast(T(`Markdown-Übersicht (${tiles.length} Karten) kopiert`, `Copied Markdown snapshot (${tiles.length} cards)`));
+    } catch {
+      toast(T("Zwischenablage nicht verfügbar", "Clipboard unavailable"));
+    }
+  });
+  $("#src-active-recipe-strip")?.addEventListener("click", (e) => {
+    if (e.target.closest("[data-src-jump-recipe]")) {
+      setSourcesDrawerOpen(false);
+      setRecipeDrawerOpen(true);
     }
   });
   $("#qs-results")?.addEventListener("click", (e) => {
@@ -25330,7 +25523,7 @@
           </div>
           ${excChipsHtml ? `<div class="cm-ctx-row is-neg"><span class="cm-ctx-row-lbl mono">${T("Ohne", "Without")}</span><div class="cm-ctx-lens-chips">${excChipsHtml}</div></div>` : ""}
           <form class="cm-ctx-add-form" data-cm-ctx-add-form="${esc(cid)}">
-            <input type="text" class="cm-ctx-add-inp" id="cm-ctx-add-inp" data-cm-ctx-add-inp="${esc(cid)}" placeholder="${T("+ Anker, #tag oder -#ausschluss (Enter)…", "+ Anchor, #tag or -#exclude (Enter)…")}" autocomplete="off" />
+            <input type="text" class="cm-ctx-add-inp" id="cm-ctx-add-inp" list="known-tags-list" data-cm-ctx-add-inp="${esc(cid)}" placeholder="${T('+ Anker, "Phrase", #tag oder -#ausschluss (Enter)…', '+ Anchor, "phrase", #tag or -#exclude (Enter)…')}" autocomplete="off" />
             <button type="submit" class="btn ghost sm">+</button>
           </form>
         </div>
