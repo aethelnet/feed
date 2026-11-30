@@ -1740,6 +1740,177 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         finally:
             fs.fetch_url_bytes = orig_fetch
 
+    def test_v95_epistemic_classifier_tiers_and_primary_evidence(self):
+        fs = self.fs
+        # 1. Peer-reviewed DOI / Nature source
+        e_peer = fs.classify_epistemic_source(
+            url="https://www.nature.com/articles/s41586-024-07123-x",
+            title="Global demographic projections",
+            body="See https://doi.org/10.1038/s41586-024-07123-x for dataset.",
+        )
+        self.assertEqual(e_peer["tier"], "peer_reviewed")
+        self.assertEqual(e_peer["labelDe"], "Peer-Reviewed")
+        self.assertIn("10.1038/s41586-024-07123-x", e_peer["dois"])
+        self.assertGreaterEqual(e_peer["primaryEvidenceCount"], 1)
+
+        # 2. arXiv preprint
+        e_pre = fs.classify_epistemic_source(
+            url="https://arxiv.org/abs/2402.12345v2",
+            title="Sparse Attention Models",
+        )
+        self.assertEqual(e_pre["tier"], "preprint")
+        self.assertIn("2402.12345v2", e_pre["arxivIds"])
+
+        # 3. Primary statistical data agency (UN / OWID)
+        e_data = fs.classify_epistemic_source(
+            url="https://population.un.org/wpp/Download/Standard/Population/",
+            title="World Population Prospects 2024",
+        )
+        self.assertEqual(e_data["tier"], "primary_data")
+
+        # 4. Press article linking 1 peer-reviewed DOI primary source
+        e_press = fs.classify_epistemic_source(
+            url="https://www.tagesschau.de/wissen/demografie-100.html",
+            title="Bevölkerungsentwicklung laut neuer Analyse",
+            body="Die zugrundeliegende [Lancet-Studie](https://doi.org/10.1016/S0140-6736(20)30677-2) zeigt langfristige Trends.",
+        )
+        self.assertEqual(e_press["tier"], "press")
+        self.assertEqual(e_press["linkedPrimaryCount"], 1)
+        self.assertEqual(e_press["primaryEvidenceLinks"][0]["tier"], "peer_reviewed")
+
+        # 5. Unverified opinion blog with 0 primary links + framing-stripped OpenAlex query
+        e_blog = fs.classify_epistemic_source(
+            url="https://random-take.substack.com/p/global-white-population",
+            title="Global White Population to Plummet to a Single Digit",
+            body="Hot take with zero citations.",
+        )
+        self.assertEqual(e_blog["tier"], "opinion_blog")
+        self.assertEqual(e_blog["linkedPrimaryCount"], 0)
+        self.assertEqual(e_blog["primaryEvidenceCount"], 0)
+
+        q = fs._build_factual_verify_query(
+            title="Global White Population to Plummet to a Single Digit",
+            body="",
+            tags=["demography"],
+        )
+        q_low = q.lower()
+        self.assertIn("global", q_low)
+        self.assertIn("population", q_low)
+        self.assertIn("demograph", q_low)
+        self.assertIn("projections", q_low)
+        self.assertNotIn("plummet", q_low)
+        self.assertNotIn("single", q_low)
+        self.assertNotIn("digit", q_low)
+
+    def test_v95_verify_claim_openalex_retraction_citations_and_endpoint(self):
+        import threading
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+
+        fs = self.fs
+        fake_exact = json.dumps({
+            "id": "https://openalex.org/W1111111111",
+            "doi": "https://doi.org/10.1000/retracted-demo",
+            "title": "Flawed Demographic Extrapolation Study",
+            "publication_year": 2019,
+            "cited_by_count": 88,
+            "referenced_works_count": 14,
+            "is_retracted": True,
+            "type": "article",
+            "primary_location": {"source": {"display_name": "Journal of Demo Tests"}},
+            "open_access": {"is_oa": True, "oa_url": "https://example.org/flawed.pdf"},
+            "authorships": [{"author": {"display_name": "A. Researcher"}}],
+            "abstract_inverted_index": {"A": [0], "retracted": [1], "claim": [2]},
+        }).encode("utf-8")
+
+        fake_search = json.dumps({
+            "results": [
+                {
+                    "id": "https://openalex.org/W2222222222",
+                    "doi": "https://doi.org/10.1016/S0140-6736(20)30677-2",
+                    "title": "Fertility, mortality, migration, and population scenarios for 195 countries",
+                    "publication_year": 2020,
+                    "cited_by_count": 1420,
+                    "referenced_works_count": 62,
+                    "is_retracted": False,
+                    "type": "article",
+                    "primary_location": {"source": {"display_name": "The Lancet"}},
+                    "open_access": {"is_oa": True, "oa_url": "https://www.thelancet.com/article/demo"},
+                    "authorships": [{"author": {"display_name": "Stein Emil Vollset"}}],
+                    "abstract_inverted_index": {"Global": [0], "fertility": [1], "scenarios": [2], "for": [3], "2100.": [4]},
+                },
+                {
+                    "id": "https://openalex.org/W3333333333",
+                    "doi": "https://doi.org/10.1000/bad-retracted",
+                    "title": "Should Be Filtered Because Retracted",
+                    "publication_year": 2021,
+                    "cited_by_count": 500,
+                    "is_retracted": True,
+                    "type": "article",
+                },
+            ]
+        }).encode("utf-8")
+
+        orig_fetch = fs.fetch_url_bytes
+        with fs._VERIFY_CACHE_LOCK:
+            fs._VERIFY_CACHE.clear()
+        try:
+            def _mock_fetch(url, *args, **kwargs):
+                if "api.openalex.org/works/https%3A%2F%2Fdoi.org%2F10.1000%2Fretracted-demo" in url:
+                    return fake_exact, "application/json", url
+                if "api.openalex.org/works?search=" in url:
+                    return fake_search, "application/json", url
+                return orig_fetch(url, *args, **kwargs)
+
+            fs.fetch_url_bytes = _mock_fetch
+
+            res = fs.verify_claim_via_openalex(
+                title="Global Population Projections Study",
+                body="Based on https://doi.org/10.1000/retracted-demo",
+                url="https://example-blog.org/post-1",
+                allow_local_test=True,
+            )
+            self.assertTrue(res["ok"])
+            self.assertIsNotNone(res["exactWork"])
+            self.assertTrue(res["exactWork"]["isRetracted"])
+            self.assertEqual(res["exactWork"]["citedByCount"], 88)
+            self.assertEqual(res["exactWork"]["abstract"], "A retracted claim")
+            # Retracted work W3333333333 must be filtered out of relatedWorks!
+            self.assertEqual(len(res["relatedWorks"]), 1)
+            self.assertEqual(res["relatedWorks"][0]["venue"], "The Lancet")
+            self.assertEqual(res["relatedWorks"][0]["citedByCount"], 1420)
+            self.assertEqual(res["relatedWorks"][0]["abstract"], "Global fertility scenarios for 2100.")
+
+            # Verify live HTTP POST /api/verify/claim route
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), fs.FeedRequestHandler)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/verify/claim",
+                    data=json.dumps({
+                        "title": "Global Population Projections Study",
+                        "body": "Based on https://doi.org/10.1000/retracted-demo",
+                        "url": "https://example-blog.org/post-1",
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    payload = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(payload["ok"])
+                    self.assertTrue(payload["exactWork"]["isRetracted"])
+                    self.assertEqual(payload["relatedWorks"][0]["venue"], "The Lancet")
+            finally:
+                srv.shutdown()
+                srv.server_close()
+        finally:
+            fs.fetch_url_bytes = orig_fetch
+            with fs._VERIFY_CACHE_LOCK:
+                fs._VERIFY_CACHE.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1792,6 +1792,446 @@
     return T("Ausgewogen", "Balanced");
   }
 
+  // ==================== v95: DETERMINISTIC EPISTEMIC CLASSIFIER & OPENALEX VERIFICATION ====================
+  const EPI_PEER_HOSTS = new Set([
+    "doi.org", "dx.doi.org", "nature.com", "science.org", "thelancet.com", "nejm.org",
+    "pnas.org", "pubmed.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov", "springer.com",
+    "link.springer.com", "sciencedirect.com", "wiley.com", "onlinelibrary.wiley.com",
+    "tandfonline.com", "sagepub.com", "ieee.org", "ieeexplore.ieee.org", "dl.acm.org",
+    "jstor.org", "cell.com", "bmj.com", "plos.org", "journals.plos.org",
+    "frontiersin.org", "academic.oup.com", "cambridge.org", "openalex.org",
+    "semanticscholar.org", "crossref.org", "mdpi.com",
+  ]);
+  const EPI_PREPRINT_HOSTS = new Set([
+    "arxiv.org", "biorxiv.org", "medrxiv.org", "ssrn.com", "osf.io",
+    "chemrxiv.org", "psyarxiv.com", "eartharxiv.org", "preprints.org",
+  ]);
+  const EPI_PRIMARY_DATA_HOSTS = new Set([
+    "un.org", "population.un.org", "data.un.org", "who.int", "ipcc.ch",
+    "worldbank.org", "data.worldbank.org", "imf.org", "oecd.org",
+    "ourworldindata.org", "ec.europa.eu", "eurostat.ec.europa.eu", "destatis.de",
+    "rki.de", "bpb.de", "census.gov", "cdc.gov", "nih.gov", "nasa.gov",
+    "noaa.gov", "esa.int", "pewresearch.org", "gapminder.org",
+  ]);
+  const EPI_PRESS_HOSTS = new Set([
+    "tagesschau.de", "dw.com", "faz.net", "zeit.de", "spiegel.de", "sueddeutsche.de",
+    "deutschlandfunk.de", "heise.de", "netzpolitik.org", "reuters.com", "apnews.com",
+    "bbc.com", "bbc.co.uk", "theguardian.com", "nytimes.com", "washingtonpost.com",
+    "ft.com", "economist.com", "quantamagazine.org", "arstechnica.com",
+    "theatlantic.com", "newyorker.com", "lemonde.fr", "nzz.ch", "orf.at", "srf.ch",
+    "taz.de", "wired.com", "scientificamerican.com", "newscientist.com",
+  ]);
+  const EPI_REF_HOSTS = new Set([
+    "wikipedia.org", "wikimedia.org", "wikidata.org", "archive.org",
+    "openlibrary.org", "publicdomainreview.org", "standardebooks.org",
+    "britannica.com", "plato.stanford.edu",
+  ]);
+  const EPI_MEDIA_HOSTS = new Set([
+    "bandcamp.com", "audius.co", "mixcloud.com", "soundcloud.com", "discogs.com",
+    "ninaprotocol.com", "freesound.org", "radio-browser.info", "artic.edu",
+    "clevelandart.org", "openverse.org", "are.na", "youtube.com", "youtu.be",
+    "vimeo.com", "dailymotion.com", "twitch.tv",
+  ]);
+
+  function epiHostMatches(host, setObj) {
+    const h = String(host || "").toLowerCase().replace(/^www\./, "").trim();
+    if (!h) return false;
+    if (setObj.has(h)) return true;
+    const parts = h.split(".");
+    for (let i = 1; i < parts.length - 1; i++) {
+      if (setObj.has(parts.slice(i).join("."))) return true;
+    }
+    return false;
+  }
+
+  function classifyUrlEpistemicTier(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || "").trim());
+      const h = (u.hostname || "").toLowerCase().replace(/^www\./, "");
+      if (!h) return { tier: "", host: "" };
+      if (epiHostMatches(h, EPI_PEER_HOSTS) || /\b10\.\d{4,9}\//i.test(rawUrl)) return { tier: "peer_reviewed", host: h };
+      if (epiHostMatches(h, EPI_PREPRINT_HOSTS)) return { tier: "preprint", host: h };
+      if (epiHostMatches(h, EPI_PRIMARY_DATA_HOSTS) || h.endsWith(".gov") || h.endsWith(".europa.eu")) return { tier: "primary_data", host: h };
+      if (epiHostMatches(h, EPI_PRESS_HOSTS)) return { tier: "press", host: h };
+      if (epiHostMatches(h, EPI_REF_HOSTS)) return { tier: "reference", host: h };
+      if (epiHostMatches(h, EPI_MEDIA_HOSTS)) return { tier: "media", host: h };
+      return { tier: "opinion_blog", host: h };
+    } catch {
+      return { tier: "", host: "" };
+    }
+  }
+
+  function classifyCardEpistemic(card) {
+    if (!card || card.isClearing || card.isToothGap || card.isUserLocal || card.id === "starter-welcome") return null;
+    const fmt = String(card.format || "").toLowerCase();
+    if (fmt === "audio" || card.isLiveRadio || card.isLocalFile) return null;
+    const adId = String(card.adapterId || "").toLowerCase();
+    if (["audius", "bandcamp", "mixcloud", "radio_browser", "archive_audio", "discogs", "nina", "freesound", "cleveland_art", "artic", "openverse", "arena", "nasa", "wikimedia", "local_media"].includes(adId)) {
+      return null;
+    }
+    const extUrl = getCardPrimaryExternalUrl(card) || card.sourceUrl || card.feedUrl || "";
+    const urlRes = classifyUrlEpistemicTier(extUrl);
+    if (urlRes.tier === "media") return null;
+
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    const proseBlob = [card.body || "", ...blocks.filter((b) => b && b.type === "text").map((b) => b.text || "")].join(" ").trim();
+    if (
+      (fmt === "image" || fmt === "photo") &&
+      !card.isRssItem &&
+      !card.isWebDistilled &&
+      proseBlob.length < 60 &&
+      !["peer_reviewed", "preprint", "primary_data", "press", "reference"].includes(urlRes.tier)
+    ) {
+      return null;
+    }
+
+    let tier = urlRes.tier;
+    const auLow = String(card.author || card.cluster || "").toLowerCase();
+    if (!tier) {
+      if (fmt === "paper" || /arxiv|biorxiv|medrxiv/.test(auLow)) tier = "preprint";
+      else if (/openalex|crossref|nature|science|pubmed/.test(auLow)) tier = "peer_reviewed";
+      else if (/tagesschau|dw|reuters|bbc|guardian|zeit|spiegel|faz|heise|netzpolitik/.test(auLow)) tier = "press";
+      else if (/wikipedia|openlibrary|public domain|archiv/.test(auLow)) tier = "reference";
+      else if (card.isRssItem || card.isWebDistilled || card.isWebLinkStub || fmt === "text" || fmt === "forum") tier = "opinion_blog";
+      else return null;
+    }
+
+    const textBlob = [card.title || "", proseBlob].join("\n");
+    const mainNorm = extUrl.replace(/\/+$/, "").toLowerCase();
+    const seenU = new Set();
+    const primaryLinks = [];
+    const addLink = (uStr, lbl) => {
+      const clean = String(uStr || "").trim();
+      if (!/^https?:\/\//i.test(clean)) return;
+      const key = clean.replace(/\/+$/, "").toLowerCase();
+      if (key === mainNorm || seenU.has(key)) return;
+      seenU.add(key);
+      const tInfo = classifyUrlEpistemicTier(clean);
+      if (["peer_reviewed", "preprint", "primary_data", "reference"].includes(tInfo.tier)) {
+        primaryLinks.push({ url: clean, label: lbl || tInfo.host, tier: tInfo.tier, host: tInfo.host });
+      }
+    };
+    for (const lnk of Array.isArray(card.outgoingLinks) ? card.outgoingLinks : []) {
+      if (lnk && lnk.url) addLink(lnk.url, lnk.label || "");
+    }
+    const mdRe = /\[([^\]]{1,90})\]\((https?:\/\/[^\s)]+)\)/g;
+    let m;
+    while ((m = mdRe.exec(textBlob)) !== null) {
+      addLink(m[2], m[1]);
+    }
+    const fullScan = `${extUrl} ${textBlob}`;
+    const dois = Array.from(new Set((fullScan.match(/\b10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+/gi) || []).map((x) => x.replace(/[.,;:)\]}>"']+$/, "")))).slice(0, 4);
+    const arxivIds = Array.from(new Set(Array.from(fullScan.matchAll(/(?:arxiv\.org\/(?:abs|pdf|html)\/|arxiv:\s*)(\d{4}\.\d{4,5}(?:v\d+)?)/gi), (x) => x[1]))).slice(0, 4);
+    if (card._verifyResult?.exactWork && !card._verifyResult.exactWork.isRetracted && card._verifyResult.exactWork.venue) {
+      tier = "peer_reviewed";
+    }
+    const labelMap = {
+      peer_reviewed: T("Peer-Reviewed", "Peer-Reviewed"),
+      preprint: T("Preprint", "Preprint"),
+      primary_data: T("Primärdaten", "Primary Data"),
+      press: T("Presse", "Press"),
+      reference: T("Lexikon / Archiv", "Reference"),
+      opinion_blog: T("Blog / Meinung", "Blog / Opinion"),
+    };
+    const isRetracted = !!(card._verifyResult && card._verifyResult.exactWork && card._verifyResult.exactWork.isRetracted);
+    return {
+      tier,
+      label: isRetracted ? T("Zurückgezogen", "Retracted") : labelMap[tier] || T("Quelle", "Source"),
+      host: urlRes.host,
+      linkedPrimaryCount: primaryLinks.length,
+      primaryEvidenceCount: primaryLinks.length + (tier === "peer_reviewed" || tier === "primary_data" ? 1 : 0),
+      primaryLinks,
+      dois,
+      arxivIds,
+      isRetracted,
+      citedByCount: card._verifyResult?.exactWork?.citedByCount ?? (Number.isFinite(Number(card.citedByCount)) ? Number(card.citedByCount) : null),
+    };
+  }
+
+  function renderEpistemicStripHtml(card) {
+    const epi = classifyCardEpistemic(card);
+    if (!epi) return "";
+    const cid = card.id || card.baseId || "";
+    const vRes = card._verifyResult || null;
+    const isBusy = !!card._verifyLoading;
+    const evCount = epi.linkedPrimaryCount;
+    const evLbl =
+      epi.tier === "peer_reviewed" && Number.isFinite(epi.citedByCount)
+        ? `${epi.citedByCount} ${T("Zitationen", "citations")}`
+        : evCount > 0
+          ? `${evCount} ${evCount === 1 ? T("Primärbeleg", "primary link") : T("Primärbelege", "primary links")}`
+          : epi.tier === "primary_data"
+            ? T("Direkte Primärquelle", "Direct primary source")
+            : T("0 Primärbelege verlinkt", "0 primary links cited");
+
+    let panelHtml = "";
+    if (vRes) {
+      const ex = vRes.exactWork;
+      const exactHtml = ex
+        ? `
+          <div class="cm-epi-work is-exact${ex.isRetracted ? " is-retracted" : ""}">
+            ${ex.isRetracted ? `<div class="cm-epi-retract-alert mono sm">! ${T("WARNUNG: Diese Studie wurde laut OpenAlex/Crossref zurückgezogen (Retracted).", "WARNING: This study is marked RETRACTED in OpenAlex/Crossref.")}</div>` : ""}
+            <div class="cm-epi-work-title">${esc(ex.title)}</div>
+            <div class="cm-epi-work-meta mono sm">
+              <strong>${ex.citedByCount} ${T("Zitationen", "citations")}</strong>
+              ${ex.referencedWorksCount ? ` · ${ex.referencedWorksCount} ${T("Referenzen", "references")}` : ""}
+              ${ex.venue ? ` · ${esc(ex.venue)}` : ""}
+              ${ex.year ? ` · ${esc(String(ex.year))}` : ""}
+            </div>
+            ${ex.authors && ex.authors.length ? `<div class="cm-epi-work-auth muted sm">${esc(ex.authors.join(", "))}</div>` : ""}
+            <div class="cm-epi-work-acts">
+              ${ex.oaUrl ? `<button type="button" class="btn ghost sm" data-distill-open-url="${esc(ex.oaUrl)}" data-distill-open-lbl="${esc(ex.title)}">${T("Hier lesen", "Read here")}</button>` : ""}
+              ${ex.doiUrl ? `<a class="btn ghost sm" href="${esc(ex.doiUrl)}" target="_blank" rel="noopener noreferrer">DOI ↗</a>` : ""}
+            </div>
+          </div>`
+        : "";
+
+      const linkedPrim = (vRes.epistemic?.primaryEvidenceLinks || epi.primaryLinks || []).slice(0, 4);
+      const linkedHtml = linkedPrim.length
+        ? `
+          <div class="cm-epi-subsec">
+            <div class="cm-epi-subhead mono sm muted">${T("Im Artikel verlinkte Primärquellen", "Primary sources linked in article")} (${linkedPrim.length})</div>
+            ${linkedPrim
+              .map(
+                (pl) => `
+              <div class="cm-epi-link-row">
+                <span class="cm-epi-link-lbl">${esc(shortLabel(pl.label || pl.host, 54))} <span class="mono sm muted">· ${esc(pl.host)}</span></span>
+                <div class="cm-epi-work-acts">
+                  <button type="button" class="btn ghost sm" data-distill-open-url="${esc(pl.url)}" data-distill-open-lbl="${esc(pl.label || pl.host)}">${T("Öffnen", "Open")}</button>
+                  <a class="btn ghost sm" href="${esc(pl.url)}" target="_blank" rel="noopener noreferrer">↗</a>
+                </div>
+              </div>`
+              )
+              .join("")}
+          </div>`
+        : "";
+
+      const relWorks = Array.isArray(vRes.relatedWorks) ? vRes.relatedWorks : [];
+      const qFormHtml = `
+        <div class="cm-epi-qrow">
+          <input type="text" class="cm-epi-qinput mono sm" data-verify-query-input="${esc(cid)}" value="${esc(vRes.queryUsed || "")}" placeholder="${T("OpenAlex-Suchbegriff anpassen…", "Refine OpenAlex query…")}" aria-label="${T("OpenAlex Suchbegriff", "OpenAlex query")}" />
+          <button type="button" class="btn ghost sm" data-verify-query-run="${esc(cid)}" ${isBusy ? "disabled" : ""}>${T("Suchen", "Search")}</button>
+        </div>`;
+      const relHtml = relWorks.length
+        ? `
+          <div class="cm-epi-subsec">
+            <div class="cm-epi-subhead mono sm muted">${T("Verwandte begutachtete Forschung (OpenAlex)", "Related scholarly research (OpenAlex)")}</div>
+            ${qFormHtml}
+            ${relWorks
+              .map(
+                (w, wi) => `
+              <div class="cm-epi-work">
+                <div class="cm-epi-work-title">${esc(w.title)}</div>
+                <div class="cm-epi-work-meta mono sm">
+                  <strong>${w.citedByCount} ${T("Zitationen", "citations")}</strong>
+                  ${w.venue ? ` · ${esc(shortLabel(w.venue, 36))}` : ""}
+                  ${w.year ? ` · ${esc(String(w.year))}` : ""}
+                  ${w.field ? ` · ${esc(shortLabel(w.field, 28))}` : ""}
+                </div>
+                ${w.authors && w.authors.length ? `<div class="cm-epi-work-auth muted sm">${esc(w.authors.join(", "))}</div>` : ""}
+                ${w.abstract ? `<div class="cm-epi-work-abs muted sm">${esc(w.abstract)}</div>` : ""}
+                <div class="cm-epi-work-acts">
+                  <button type="button" class="btn sm" data-spawn-verified-work="${esc(cid)}::${wi}" title="${T("Diese Studie als verknüpfte Karte auf deinen Tisch legen (inkl. Backlink)", "Add this study as a linked card on your desk (with backlink)")}">+ ${T("Auf Tisch", "To Desk")}</button>
+                  ${w.oaUrl ? `<button type="button" class="btn ghost sm" data-distill-open-url="${esc(w.oaUrl)}" data-distill-open-lbl="${esc(w.title)}">${T("Hier lesen", "Read here")}</button>` : ""}
+                  ${w.doiUrl ? `<a class="btn ghost sm" href="${esc(w.doiUrl)}" target="_blank" rel="noopener noreferrer">DOI ↗</a>` : w.openalexUrl ? `<a class="btn ghost sm" href="${esc(w.openalexUrl)}" target="_blank" rel="noopener noreferrer">OpenAlex ↗</a>` : ""}
+                </div>
+              </div>`
+              )
+              .join("")}
+          </div>`
+        : `<div class="cm-epi-subsec">${qFormHtml}<div class="muted sm mono" style="padding:4px 0;">${esc(vRes.offlineNote || T("Keine direkt passenden OpenAlex-Studien zu dieser Formulierung gefunden.", "No direct scholarly works matched this phrasing on OpenAlex."))}</div></div>`;
+
+      panelHtml = `<div class="cm-epi-panel">${exactHtml}${linkedHtml}${relHtml}</div>`;
+    }
+
+    const btnLbl = isBusy
+      ? T("Prüfe…", "Checking…")
+      : vRes
+        ? `↻ ${T("Neu prüfen", "Recheck")}`
+        : T("Belege prüfen", "Check Sources");
+
+    return `
+      <section class="cm-epistemic-wrap${epi.isRetracted ? " is-retracted" : ""}" data-cm-epi-card="${esc(cid)}">
+        <div class="cm-epistemic-bar">
+          <div class="cm-epi-left">
+            <span class="cm-epi-tier mono sm is-tier-${esc(epi.isRetracted ? "retracted" : epi.tier)}">${esc(epi.label)}</span>
+            <span class="cm-epi-ev mono sm muted">${esc(evLbl)}</span>
+          </div>
+          <button type="button" class="btn ghost sm" data-verify-claim="${esc(cid)}" ${isBusy ? "disabled" : ""} title="${T("Über OpenAlex nach Zitationen, Widerrufen & begutachteter Primärforschung zu dieser Karte suchen (0 Tracking, 0 API-Key)", "Query OpenAlex for citations, retractions & peer-reviewed primary research on this card (0 tracking, 0 API key)")}">${esc(btnLbl)}</button>
+        </div>
+        ${panelHtml}
+      </section>`;
+  }
+
+  async function runClaimVerificationForCard(cardOrId, customQuery = "") {
+    const cid = typeof cardOrId === "string" ? cardOrId : cardOrId && (cardOrId.baseId || cardOrId.id);
+    const base =
+      DATA.cards.find((x) => x.id === cid || x.baseId === cid) ||
+      (state.unfoldedCard && (state.unfoldedCard.baseId === cid || state.unfoldedCard.card?.id === cid) ? state.unfoldedCard.card : null) ||
+      (state.modal && state.modal.card && (state.modal.card.id === cid || state.modal.card.baseId === cid) ? state.modal.card : null) ||
+      (typeof cardOrId === "object" ? cardOrId : null);
+    if (!base) return;
+    if (!state.localCompanionOnline) {
+      toast(T("Lokaler Companion offline — OpenAlex-Prüfung nicht erreichbar", "Local companion offline — OpenAlex check unavailable"));
+      return;
+    }
+    const syncVerifyState = (loading, result) => {
+      base._verifyLoading = loading;
+      if (result !== undefined) base._verifyResult = result;
+      if (state.unfoldedCard && (state.unfoldedCard.baseId === base.id || state.unfoldedCard.card?.id === base.id)) {
+        state.unfoldedCard.card._verifyLoading = loading;
+        if (result !== undefined) state.unfoldedCard.card._verifyResult = result;
+      }
+      if (state.modal && state.modal.card && (state.modal.card.id === base.id || state.modal.card.baseId === base.id)) {
+        state.modal.card._verifyLoading = loading;
+        if (result !== undefined) state.modal.card._verifyResult = result;
+      }
+    };
+    syncVerifyState(true);
+    refreshActiveReader();
+    try {
+      const blocks = Array.isArray(base.blocks) ? base.blocks : [];
+      const textBody = [base.body || "", ...blocks.filter((b) => b && b.type === "text").map((b) => b.text || "")].join("\n").slice(0, 6000);
+      const r = await fetch("/api/verify/claim", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: base.title || "",
+          body: textBody,
+          url: getCardPrimaryExternalUrl(base) || "",
+          author: base.author || "",
+          cardFormat: base.format || "",
+          tags: base.tags || [],
+          outgoingLinks: base.outgoingLinks || [],
+          customQuery: String(customQuery || "").trim(),
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data || !data.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+      if (data.exactWork && Number.isFinite(data.exactWork.citedByCount)) base.citedByCount = data.exactWork.citedByCount;
+      syncVerifyState(false, data);
+      if (data.exactWork?.isRetracted) {
+        toast(T("Achtung: Studie laut OpenAlex zurückgezogen (Retracted)!", "Warning: Study marked Retracted in OpenAlex!"));
+      }
+    } catch (err) {
+      toast(T(`Beleg-Prüfung fehlgeschlagen: ${err.message || err}`, `Verification failed: ${err.message || err}`));
+      syncVerifyState(false);
+    } finally {
+      syncVerifyState(false);
+      refreshActiveReader();
+    }
+  }
+
+  function spawnVerifiedWorkCard(claimCardId, workIdx) {
+    const claimCard =
+      DATA.cards.find((x) => x.id === claimCardId || x.baseId === claimCardId) ||
+      (state.unfoldedCard && state.unfoldedCard.card) ||
+      (state.modal && state.modal.card) ||
+      null;
+    const works = claimCard && claimCard._verifyResult && Array.isArray(claimCard._verifyResult.relatedWorks)
+      ? claimCard._verifyResult.relatedWorks
+      : [];
+    const w = works[workIdx];
+    if (!w) return;
+    const sp = activeSpace();
+    const cid = makeCid(`openalex:${w.id || w.doi || w.title}`);
+    const newId = `oa-${cid.split(":")[1]}`;
+    let existing = DATA.cards.find((x) => x.id === newId);
+    if (!existing) {
+      const metaParts = [w.venue || "OpenAlex", w.year ? String(w.year) : "", `${w.citedByCount} ${T("Zitationen", "citations")}`].filter(Boolean);
+      const authStr = Array.isArray(w.authors) && w.authors.length ? w.authors.join(", ") : (w.venue || "OpenAlex");
+      existing = {
+        id: newId,
+        baseId: newId,
+        cid,
+        pool: "offen",
+        format: "paper",
+        cluster: w.venue || "OpenAlex",
+        author: authStr.slice(0, 64),
+        initials: "OA",
+        color: "#2b6e5b",
+        title: w.title,
+        body: w.abstract || metaParts.join(" · "),
+        meta: metaParts.join(" · "),
+        citedByCount: w.citedByCount,
+        tags: ["paper", "forschung", ...(claimCard?.tags || []).slice(0, 2)],
+        minutesAgo: 1,
+        visibility: "public",
+        blocks: [
+          { type: "text", text: w.abstract || `${w.title} (${metaParts.join(" · ")})` },
+        ],
+        outgoingLinks: [
+          ...(w.doiUrl ? [{ id: `lnk-doi-${cid.split(":")[1]}`, label: `DOI · ${w.doi}`, url: w.doiUrl, status: "active" }] : []),
+          ...(w.oaUrl && w.oaUrl !== w.doiUrl ? [{ id: `lnk-oa-${cid.split(":")[1]}`, label: "Open Access PDF / Volltext", url: w.oaUrl, status: "active" }] : []),
+          ...(w.openalexUrl ? [{ id: `lnk-oax-${cid.split(":")[1]}`, label: "OpenAlex Zitations-Eintrag", url: w.openalexUrl, status: "active" }] : []),
+        ],
+        provenance: claimCard
+          ? [{
+              originBaseId: claimCard.id,
+              originCid: claimCard.cid || makeCid(claimCard.title || claimCard.id),
+              originAuthor: claimCard.author || "",
+              originCluster: claimCard.cluster || "",
+              originColor: claimCard.color || "#368470",
+              originTitle: claimCard.title || "",
+              originVisibility: claimCard.visibility || "public",
+              sliceMode: "verify",
+              sliceText: `${T("Beleg-Prüfung zu", "Evidence check for")}: „${shortLabel(claimCard.title || "", 48)}“`,
+            }]
+          : null,
+        dugForSpaceId: sp.id,
+        dugForSpaceIds: [sp.id],
+        isWebDistilled: true,
+        isLiveAdapter: true,
+        depthFloors: {},
+      };
+      DATA.cards.unshift(existing);
+    }
+    if (sp && Array.isArray(sp.curatedCardIds) && !sp.curatedCardIds.includes(existing.id)) {
+      sp.curatedCardIds.unshift(existing.id);
+      persistSpacesLocal();
+    }
+    if (!isTilePinned(existing, sp)) {
+      const claimLive = claimCard && state.currentTiles.find((x) => x.baseId === (claimCard.baseId || claimCard.id));
+      const baseGx = Number.isFinite(Number(claimLive?.gx)) ? Number(claimLive.gx) : (Number.isFinite(Number(state.unfoldedCard?.anchorGx)) ? Number(state.unfoldedCard.anchorGx) : 0);
+      const baseGy = Number.isFinite(Number(claimLive?.gy)) ? Number(claimLive.gy) : (Number.isFinite(Number(state.unfoldedCard?.anchorGy)) ? Number(state.unfoldedCard.anchorGy) : 0);
+      const occupied = new Set(state.currentTiles.filter((t) => !t.isClearing && !t.isToothGap).map((t) => `${t.gx},${t.gy}`));
+      const candSlots = [
+        [baseGx + 1, baseGy],
+        [baseGx - 1, baseGy],
+        [baseGx, baseGy + 1],
+        [baseGx, baseGy - 1],
+        [baseGx + 2, baseGy],
+      ];
+      const [slotGx, slotGy] = candSlots.find(([x, y]) => !occupied.has(`${x},${y}`)) || [baseGx + 1, baseGy];
+      const sm = spacePlacements(sp);
+      sm[existing.id] = { gx: slotGx, gy: slotGy, nudged: false, updatedAt: Date.now() };
+      ENG.saveSpacePlacements({ spaceId: sp.id, positions: sm, updatedAt: Date.now() });
+      const pins = activePins(sp);
+      pins.push({
+        uid: `surf::${existing.id}`,
+        baseId: existing.id,
+        cid: existing.cid,
+        author: existing.author,
+        cluster: existing.cluster,
+        color: existing.color,
+        pool: existing.pool,
+        title: existing.title,
+        body: existing.body,
+        tags: [...(existing.tags || [])],
+        kind: "raw",
+        precision: RAW_PIN_PRECISION,
+        mixWeight: 1.0,
+        isGuest: false,
+        owner: "OpenAlex",
+        vector: null,
+      });
+      persistPinsLocal();
+      renderPinRail();
+    }
+    toast(T(`Studie auf den Tisch gelegt (${w.citedByCount} Zitationen · mit Rückbezug verknüpft)`, `Study placed on desk (${w.citedByCount} citations · linked back)`));
+    openCardReader(existing);
+  }
+
   function computeCardSubstance(card) {
     if (!card || card.isClearing) return { tier: 1, substanceScore: 0, summary: "", isRawNoise: false };
     const blocks = Array.isArray(card.blocks) ? card.blocks : [];
@@ -1807,11 +2247,22 @@
     const brickCount = Number(card.brickCount || blocks.length || 0);
     const tags = card.tags || [];
     const wordCount = String(card.body || "").trim().split(/\s+/).filter(Boolean).length;
+    const epi = classifyCardEpistemic(card);
+
+    if (epi && epi.isRetracted) {
+      return { tier: 1, substanceScore: -1.0, summary: T("Zurückgezogene Studie (Retracted)", "Retracted study"), isRawNoise: true };
+    }
 
     const isNoiseTag = tags.some((t) => ["hype", "hot-take", "drama", "gerüchte"].includes(t));
-    const isRawNoise = isNoiseTag && srcCount === 0 && !card.isArchiveHarvest && codeCount === 0 && formulaCount === 0;
+    const isRawNoise = isNoiseTag && srcCount === 0 && (!epi || epi.primaryEvidenceCount === 0) && !card.isArchiveHarvest && codeCount === 0 && formulaCount === 0;
 
-    // 1. Archive books & magazines
+    // 1. Peer-Reviewed / Primary Data / Verified Research
+    if (epi && (epi.tier === "peer_reviewed" || epi.tier === "primary_data")) {
+      const cStr = Number.isFinite(epi.citedByCount) ? ` · ${epi.citedByCount} ${T("Zitationen", "citations")}` : "";
+      return { tier: 4, substanceScore: 0.94, summary: `${epi.label}${cStr}`, isRawNoise: false };
+    }
+
+    // 2. Archive books & magazines
     if (card.isArchiveHarvest) {
       const yearM = String(card.meta || card.artifact || "").match(/\b(1[89]\d\d|20\d\d)\b/);
       const filesM = String(card.artifact || "").match(/(\d+\s*Dateien)/i);
@@ -1822,7 +2273,7 @@
       return { tier: 4, substanceScore: 1.0, summary: parts.join(" · "), isRawNoise: false };
     }
 
-    // 2. Forge dossiers / multi-brick works / sourced collages
+    // 3. Forge dossiers / multi-brick works / sourced collages
     if (card.isForgeDoc || (srcCount >= 2 && (brickCount >= 2 || card.isCollage))) {
       const parts = [card.isForgeDoc ? "Dossier" : "Collage"];
       if (imgCount > 1) parts.push(`${imgCount} Bilder`);
@@ -1834,20 +2285,28 @@
       return { tier, substanceScore: tier === 4 ? 0.95 : 0.72, summary: parts.join(" · "), isRawNoise: false };
     }
 
-    // 3. Scientific papers with formula / deep research
-    if (formulaCount > 0 || (depthLayers >= 2 && (codeCount > 0 || audioCount > 0))) {
-      const parts = [formulaCount > 0 ? "Paper" : codeCount > 0 ? "Werkstatt-Tiefe" : "Live-Set"];
+    // 4. Preprints / Reference works / Scientific papers with formula
+    if (formulaCount > 0 || (epi && (epi.tier === "preprint" || epi.tier === "reference")) || (depthLayers >= 2 && (codeCount > 0 || audioCount > 0))) {
+      const parts = [epi ? epi.label : formulaCount > 0 ? "Paper" : codeCount > 0 ? "Werkstatt-Tiefe" : "Live-Set"];
       if (formulaCount > 0) parts.push("Formel");
       if (codeCount > 0) parts.push("Code");
       if (audioCount > 0) parts.push("Audio");
       if (depthLayers >= 2) parts.push("Quellen-Tiefe");
       const tier = formulaCount > 0 || depthLayers >= 2 ? 4 : 3;
-      return { tier, substanceScore: tier === 4 ? 0.9 : 0.65, summary: parts.join(" · "), isRawNoise: false };
+      return { tier, substanceScore: tier === 4 ? 0.88 : 0.65, summary: parts.join(" · "), isRawNoise: false };
     }
 
-    // 4. Unverified raw web noise (honestly labeled without punishment!)
+    // 5. Unverified raw web noise or unsourced opinion blogs (honestly down-weighted under Substance -> Deep, never censored!)
     if (isRawNoise) {
-      return { tier: 1, substanceScore: -0.85, summary: "Web-Fund · ungesichtet · 0 Quellen", isRawNoise: true };
+      return { tier: 1, substanceScore: -0.85, summary: "Web-Fund · ungesichtet · 0 Belege", isRawNoise: true };
+    }
+    if (epi && epi.tier === "opinion_blog" && epi.linkedPrimaryCount === 0 && srcCount === 0 && codeCount === 0 && wordCount < 600) {
+      return { tier: 1, substanceScore: -0.5, summary: `${epi.label} · 0 ${T("Primärbelege", "primary links")}`, isRawNoise: false };
+    }
+    if (epi && epi.tier === "press") {
+      const score = epi.linkedPrimaryCount > 0 ? 0.45 : 0.1;
+      const sum = epi.linkedPrimaryCount > 0 ? `${epi.label} · ${epi.linkedPrimaryCount} ${T("Belege", "sources")}` : epi.label;
+      return { tier: epi.linkedPrimaryCount > 0 ? 3 : 2, substanceScore: score, summary: sum, isRawNoise: false };
     }
 
     // 5. Medium sets: photo essay, forum thread, audio clip, code post
@@ -11177,6 +11636,11 @@
               ? `<span class="t-vpill is-heard">${esc(ENG.fmtTime(mediaProg.sec))}</span>`
               : "";
         const isAudioPlayingThis = !!(ENG.isAudioPlaying() && state.audioNow && state.audioNow.cardId === t.baseId);
+        const tileEpi = classifyCardEpistemic(t);
+        const tileEpiPillHtml =
+          tileEpi && (tileEpi.isRetracted || ["peer_reviewed", "preprint", "primary_data", "press"].includes(tileEpi.tier) || (tileEpi.tier === "opinion_blog" && tileEpi.linkedPrimaryCount === 0))
+            ? `<span class="t-vpill is-epi is-epi-${esc(tileEpi.isRetracted ? "retracted" : tileEpi.tier)}" title="${esc(`${tileEpi.label} · ${tileEpi.primaryEvidenceCount} ${T("Primärbelege", "primary sources")}`)}">${esc(tileEpi.label)}</span>`
+            : "";
         const vHeadHtml = `
           <div class="t-vhead">
             <span class="t-vsrc">
@@ -11190,6 +11654,7 @@
             </span>
             <span class="t-vstate">
               ${isAudioPlayingThis ? `<span class="t-vpill is-playing" title="${T("Spielt gerade", "Now playing")}">♪ ${T("Läuft", "Playing")}</span>` : ""}
+              ${tileEpiPillHtml}
               ${hasVideoBlk ? `<span class="t-vpill is-vid">▶ Video</span>` : ""}
               ${pinned ? `<span class="t-vpill is-pin">${T("Gepinnt", "Pinned")}</span>` : ""}
               ${saved ? `<span class="t-vpill is-saved" title="${T("Dauerhaft gemerkt", "Saved")}">${T("Gemerkt ✓", "Saved ✓")}</span>` : ""}
@@ -18052,6 +18517,7 @@
     const topDiveNow = state.diveStack && state.diveStack[state.diveStack.length - 1];
     const isCurrentDepthAnchor = !!(state.floorZ < 0 && topDiveNow && topDiveNow.anchorTile && topDiveNow.anchorTile.baseId === c.id);
     const cmLensHtml = renderUnfoldedContextLensHtml(realCardObj, cmLens, isCurrentDepthAnchor);
+    const cmEpistemicHtml = renderEpistemicStripHtml(realCardObj);
     const autoDistillBannerHtml = realCardObj._autoDistilling
       ? `<div class="cm-distill-loading mono sm muted">${T("Artikel wird werbefrei geladen…", "Loading ad-free full article…")}</div>`
       : "";
@@ -18059,6 +18525,7 @@
     const bodyContent = `
       ${hasCompHeading ? "" : `<h2 class="cm-title">${esc(c.title)}</h2>`}
       ${autoDistillBannerHtml}
+      ${viewMode !== "images" ? cmEpistemicHtml : ""}
       ${viewMode === "all" ? cmLensHtml : ""}
       ${viewFilterBarHtml}
       ${viewMode !== "images" ? audioLookupBarHtml : ""}
@@ -19008,6 +19475,31 @@
     if (vmBtn) {
       state.readerViewMode = vmBtn.dataset.readerViewMode || "all";
       refreshActiveReader();
+      return true;
+    }
+    const verifyBtn = e.target.closest("[data-verify-claim]");
+    if (verifyBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      runClaimVerificationForCard(verifyBtn.dataset.verifyClaim || c);
+      return true;
+    }
+    const verifyQBtn = e.target.closest("[data-verify-query-run]");
+    if (verifyQBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const qCid = verifyQBtn.dataset.verifyQueryRun || c;
+      const qRow = verifyQBtn.closest(".cm-epi-qrow");
+      const qInp = qRow ? qRow.querySelector("[data-verify-query-input]") : null;
+      runClaimVerificationForCard(qCid, qInp ? qInp.value : "");
+      return true;
+    }
+    const spawnWorkBtn = e.target.closest("[data-spawn-verified-work]");
+    if (spawnWorkBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const [claimCid, idxStr] = String(spawnWorkBtn.dataset.spawnVerifiedWork || "").split("::");
+      spawnVerifiedWorkCard(claimCid, Number(idxStr || 0));
       return true;
     }
     const ytBtn = e.target.closest("[data-load-yt-embed], [data-load-yt-track]");
@@ -20778,6 +21270,13 @@
       const form = e.target.closest(".cm-add-source-form");
       const subBtn = form && form.querySelector("[data-submit-add-source]");
       if (subBtn) subBtn.click();
+      return;
+    }
+    if (e.key === "Enter" && e.target && e.target.matches && e.target.matches("[data-verify-query-input]")) {
+      e.preventDefault();
+      const qRow = e.target.closest(".cm-epi-qrow");
+      const runBtn = qRow && qRow.querySelector("[data-verify-query-run]");
+      if (runBtn) runBtn.click();
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {

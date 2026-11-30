@@ -17,6 +17,7 @@ import hashlib
 import html
 import ipaddress
 import json
+import math
 import mimetypes
 import os
 import re
@@ -5455,6 +5456,451 @@ def suggest_context_completions(query: str, *, kind: str = "entity", allow_local
     return out
 
 
+# ==================== v95: EPISTEMICS & OPENALEX VERIFICATION (0 KEY, DETERMINISTIC) ====================
+_EPISTEMIC_PEER_REVIEWED_HOSTS = {
+    "doi.org", "dx.doi.org", "nature.com", "science.org", "thelancet.com", "nejm.org",
+    "pnas.org", "pubmed.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov", "springer.com",
+    "link.springer.com", "sciencedirect.com", "wiley.com", "onlinelibrary.wiley.com",
+    "tandfonline.com", "sagepub.com", "ieee.org", "ieeexplore.ieee.org", "dl.acm.org",
+    "jstor.org", "cell.com", "bmj.com", "plos.org", "journals.plos.org",
+    "frontiersin.org", "academic.oup.com", "cambridge.org", "openalex.org",
+    "semanticscholar.org", "crossref.org", "mdpi.com",
+}
+_EPISTEMIC_PREPRINT_HOSTS = {
+    "arxiv.org", "biorxiv.org", "medrxiv.org", "ssrn.com", "osf.io",
+    "chemrxiv.org", "psyarxiv.com", "eartharxiv.org", "preprints.org",
+}
+_EPISTEMIC_PRIMARY_DATA_HOSTS = {
+    "un.org", "population.un.org", "data.un.org", "who.int", "ipcc.ch",
+    "worldbank.org", "data.worldbank.org", "imf.org", "oecd.org",
+    "ourworldindata.org", "ec.europa.eu", "eurostat.ec.europa.eu", "destatis.de",
+    "rki.de", "bpb.de", "census.gov", "cdc.gov", "nih.gov", "nasa.gov",
+    "noaa.gov", "esa.int", "pewresearch.org", "gapminder.org",
+}
+_EPISTEMIC_PRESS_HOSTS = {
+    "tagesschau.de", "dw.com", "faz.net", "zeit.de", "spiegel.de", "sueddeutsche.de",
+    "deutschlandfunk.de", "heise.de", "netzpolitik.org", "reuters.com", "apnews.com",
+    "bbc.com", "bbc.co.uk", "theguardian.com", "nytimes.com", "washingtonpost.com",
+    "ft.com", "economist.com", "quantamagazine.org", "arstechnica.com",
+    "theatlantic.com", "newyorker.com", "lemonde.fr", "nzz.ch", "orf.at", "srf.ch",
+    "taz.de", "wired.com", "scientificamerican.com", "newscientist.com",
+}
+_EPISTEMIC_REFERENCE_HOSTS = {
+    "wikipedia.org", "wikimedia.org", "wikidata.org", "archive.org",
+    "openlibrary.org", "publicdomainreview.org", "standardebooks.org",
+    "britannica.com", "plato.stanford.edu",
+}
+_EPISTEMIC_MEDIA_HOSTS = {
+    "bandcamp.com", "audius.co", "mixcloud.com", "soundcloud.com", "discogs.com",
+    "ninaprotocol.com", "freesound.org", "radio-browser.info", "artic.edu",
+    "openmuseum.org", "clevelandart.org", "openverse.org", "are.na",
+}
+_VERIFY_FRAMING_STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "into", "over", "under", "about",
+    "will", "have", "been", "being", "their", "there", "they", "what", "when", "where", "which",
+    "plummet", "plummets", "plummeting", "shocking", "slams", "blasts", "destroys", "insane",
+    "viral", "breaking", "exclusive", "watch", "read", "single", "digit", "digits", "could",
+    "might", "should", "would", "says", "said", "report", "reports", "study", "shows", "show",
+    "opinion", "claim", "claims", "without", "sources", "source", "article", "post", "blog",
+    "people", "world", "years", "year", "today", "every", "just", "very", "much", "many",
+    "more", "most", "less", "than", "then", "also", "only", "still", "even", "here", "make",
+    "der", "die", "das", "und", "mit", "von", "aus", "für", "über", "unter", "nach", "bei",
+    "eine", "einer", "einem", "einen", "sind", "wird", "werden", "nicht", "auch", "noch", "mehr",
+    "schock", "krass", "wahnsinn", "warum", "wie", "was", "jetzt", "bald", "meinung", "artikel",
+}
+_VERIFY_BIO_CUES = {
+    "species", "animal", "animals", "cattle", "dairy", "deer", "bird", "birds", "petrel",
+    "fish", "wildlife", "bacteria", "virus", "cell", "cells", "gene", "genes", "plant",
+    "plants", "forest", "reef", "insect", "insects", "fungal", "whale", "wolf", "wolves",
+    "eagle", "mouse", "mice", "rat", "rats", "livestock", "breed", "biology", "ecology",
+}
+_VERIFY_DEMOGRAPHY_CUES = {
+    "population", "populations", "bevölkerung", "demography", "demographic", "demographics",
+    "demografie", "fertility", "birth", "births", "geburten", "migration", "census",
+}
+_DOI_RE = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)", re.I)
+_ARXIV_ID_RE = re.compile(r"(?:arxiv\.org/(?:abs|pdf|html)/|arxiv:\s*)(\d{4}\.\d{4,5}(?:v\d+)?)", re.I)
+_VERIFY_CACHE: dict[str, tuple[float, dict]] = {}
+_VERIFY_CACHE_LOCK = threading.Lock()
+_VERIFY_CACHE_TTL_SEC = 1800.0
+_OPENALEX_UA = "FeedLocalReader/0.95 (+https://feed.aethelburg.network; mailto:hello@aethelburg.network)"
+
+
+def _host_matches_set(host: str, domain_set: set[str]) -> bool:
+    h = str(host or "").lower().lstrip(".").strip()
+    if h.startswith("www."):
+        h = h[4:]
+    if not h:
+        return False
+    if h in domain_set:
+        return True
+    parts = h.split(".")
+    for i in range(1, len(parts) - 1):
+        if ".".join(parts[i:]) in domain_set:
+            return True
+    return False
+
+
+def _classify_single_url_tier(raw_url: str) -> tuple[str, str]:
+    try:
+        u = urllib.parse.urlparse(str(raw_url or "").strip())
+        host = (u.hostname or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+    except Exception:
+        return ("", "")
+    if not host:
+        return ("", "")
+    if _host_matches_set(host, _EPISTEMIC_PEER_REVIEWED_HOSTS) or _DOI_RE.search(str(raw_url or "")):
+        return ("peer_reviewed", host)
+    if _host_matches_set(host, _EPISTEMIC_PREPRINT_HOSTS):
+        return ("preprint", host)
+    if _host_matches_set(host, _EPISTEMIC_PRIMARY_DATA_HOSTS) or host.endswith(".gov") or host.endswith(".europa.eu"):
+        return ("primary_data", host)
+    if _host_matches_set(host, _EPISTEMIC_PRESS_HOSTS):
+        return ("press", host)
+    if _host_matches_set(host, _EPISTEMIC_REFERENCE_HOSTS):
+        return ("reference", host)
+    if _host_matches_set(host, _EPISTEMIC_MEDIA_HOSTS):
+        return ("media", host)
+    return ("opinion_blog", host)
+
+
+def classify_epistemic_source(
+    *,
+    url: str = "",
+    author: str = "",
+    title: str = "",
+    card_format: str = "",
+    outgoing_links: list | None = None,
+    body: str = "",
+) -> dict:
+    """Deterministic, non-moralizing source-type and primary-evidence classifier."""
+    tier_labels = {
+        "peer_reviewed": ("Peer-Reviewed", "Peer-Reviewed"),
+        "preprint": ("Preprint (ungeprüft)", "Preprint (unreviewed)"),
+        "primary_data": ("Primärdaten / Behörde", "Primary Data / Agency"),
+        "press": ("Presse / Redaktion", "Press / Editorial"),
+        "reference": ("Lexikon / Archiv", "Reference / Archive"),
+        "opinion_blog": ("Blog / Meinung", "Blog / Opinion"),
+        "media": ("Medien / Kultur", "Media / Culture"),
+    }
+    main_url = str(url or "").strip()
+    tier, host = _classify_single_url_tier(main_url)
+    if not tier:
+        au_low = str(author or "").lower()
+        if any(k in au_low for k in ("arxiv", "biorxiv", "medrxiv")):
+            tier = "preprint"
+        elif any(k in au_low for k in ("crossref", "openalex", "pubmed", "nature", "science")):
+            tier = "peer_reviewed"
+        elif any(k in au_low for k in ("tagesschau", "dw ", "reuters", "bbc", "guardian", "zeit", "spiegel", "faz", "heise", "netzpolitik")):
+            tier = "press"
+        elif any(k in au_low for k in ("wikipedia", "archive", "openlibrary", "public domain")):
+            tier = "reference"
+        elif str(card_format or "").lower() in ("audio", "image", "photo"):
+            tier = "media"
+        else:
+            tier = "opinion_blog"
+
+    # Gather all URLs from outgoing_links + inline Markdown links in body
+    all_urls: list[tuple[str, str]] = []
+    seen_u: set[str] = set()
+    main_norm = main_url.rstrip("/").lower()
+
+    def _add_u(u_str: str, lbl: str = ""):
+        u_clean = str(u_str or "").strip()
+        if not re.match(r"^https?://", u_clean, re.I):
+            return
+        key = u_clean.rstrip("/").lower()
+        if key in seen_u:
+            return
+        seen_u.add(key)
+        all_urls.append((u_clean, clean_ws(str(lbl or ""))[:80]))
+
+    for lnk in (outgoing_links or []):
+        if isinstance(lnk, dict):
+            _add_u(lnk.get("url") or "", lnk.get("label") or "")
+        elif isinstance(lnk, str):
+            _add_u(lnk, "")
+    for m in re.finditer(r"\[([^\]]{1,90})\]\((https?://[^\s)]+)\)", str(body or "")):
+        _add_u(m.group(2), m.group(1))
+
+    # Extract DOIs & arXiv IDs from main URL, outgoing URLs, title, and body
+    blob_txt = " ".join([main_url, str(title or ""), str(body or ""), " ".join(u for u, _ in all_urls)])
+    dois: list[str] = []
+    for m in _DOI_RE.finditer(blob_txt):
+        d_val = m.group(1).rstrip(".,;:)]}>\"'")
+        if d_val and d_val.lower() not in {x.lower() for x in dois}:
+            dois.append(d_val)
+            if len(dois) >= 5:
+                break
+    arxiv_ids: list[str] = []
+    for m in _ARXIV_ID_RE.finditer(blob_txt):
+        aid = m.group(1).strip()
+        if aid and aid not in arxiv_ids:
+            arxiv_ids.append(aid)
+            if len(arxiv_ids) >= 5:
+                break
+
+    if dois and tier == "opinion_blog" and _DOI_RE.search(main_url):
+        tier = "peer_reviewed"
+    if arxiv_ids and tier == "opinion_blog" and "arxiv.org" in main_url.lower():
+        tier = "preprint"
+
+    primary_evidence_links: list[dict] = []
+    for u_str, lbl in all_urls:
+        if u_str.rstrip("/").lower() == main_norm:
+            continue
+        u_tier, u_host = _classify_single_url_tier(u_str)
+        if u_tier in ("peer_reviewed", "preprint", "primary_data", "reference"):
+            primary_evidence_links.append({
+                "url": u_str,
+                "label": lbl or u_host,
+                "tier": u_tier,
+                "host": u_host,
+            })
+
+    lbl_de, lbl_en = tier_labels.get(tier, ("Quelle", "Source"))
+    return {
+        "tier": tier,
+        "labelDe": lbl_de,
+        "labelEn": lbl_en,
+        "host": host,
+        "dois": dois,
+        "arxivIds": arxiv_ids,
+        "primaryEvidenceCount": len(primary_evidence_links) + (1 if tier in ("peer_reviewed", "primary_data") else 0),
+        "linkedPrimaryCount": len(primary_evidence_links),
+        "primaryEvidenceLinks": primary_evidence_links[:10],
+    }
+
+
+def _build_factual_verify_query(title: str = "", body: str = "", tags: list | None = None) -> str:
+    """Strip clickbait/framing verbs and return a compact factual query for OpenAlex."""
+    raw_title = clean_ws(f"{title or ''}")
+    raw_body = clean_ws(str(body or "")[:360])
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _collect(text_src: str, limit: int):
+        for tok in re.findall(r"[A-Za-zÄÖÜäöüß]{3,}", text_src):
+            low = tok.lower()
+            if low in _VERIFY_FRAMING_STOPWORDS or low in seen:
+                continue
+            seen.add(low)
+            out.append(tok)
+            if len(out) >= limit:
+                break
+
+    _collect(raw_title, 5)
+    if len(out) < 5 and raw_body:
+        _collect(raw_body, 6)
+    if len(out) < 4 and tags:
+        for tg in tags:
+            t_clean = re.sub(r"[^A-Za-zÄÖÜäöüß0-9\s-]", "", str(tg or "")).strip()
+            if t_clean and t_clean.lower() not in seen and t_clean.lower() not in _VERIFY_FRAMING_STOPWORDS:
+                seen.add(t_clean.lower())
+                out.append(t_clean)
+                if len(out) >= 5:
+                    break
+    all_low = set(re.findall(r"[a-zäöüß]{3,}", f"{raw_title} {raw_body}".lower()))
+    if (all_low & _VERIFY_DEMOGRAPHY_CUES) and not (all_low & _VERIFY_BIO_CUES):
+        if "demographic" not in seen and "demography" not in seen and "demografie" not in seen:
+            out.append("demographic")
+            seen.add("demographic")
+        if "projections" not in seen and "fertility" not in seen and len(out) <= 5:
+            out.append("projections")
+            seen.add("projections")
+    return " ".join(out[:7])
+
+
+def _reconstruct_openalex_abstract(inv_idx: dict | None, max_chars: int = 240) -> str:
+    if not isinstance(inv_idx, dict) or not inv_idx:
+        return ""
+    pos_map: list[tuple[int, str]] = []
+    for word, positions in inv_idx.items():
+        if not isinstance(positions, list):
+            continue
+        for p in positions:
+            if isinstance(p, int) and 0 <= p < 120:
+                pos_map.append((p, str(word)))
+    if not pos_map:
+        return ""
+    pos_map.sort(key=lambda x: x[0])
+    txt = clean_ws(" ".join(w for _, w in pos_map))
+    return (txt[: max_chars - 1].rstrip() + "…") if len(txt) > max_chars else txt
+
+
+def _parse_openalex_work(w: dict) -> dict | None:
+    if not isinstance(w, dict):
+        return None
+    title = clean_ws(html.unescape(str(w.get("title") or w.get("display_name") or "")))
+    if not title:
+        return None
+    doi_raw = str(w.get("doi") or "").strip()
+    doi_clean = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi_raw, flags=re.I)
+    doi_url = f"https://doi.org/{doi_clean}" if doi_clean else ""
+    prim = w.get("primary_location") if isinstance(w.get("primary_location"), dict) else {}
+    src = prim.get("source") if isinstance(prim.get("source"), dict) else {}
+    venue = clean_ws(str(src.get("display_name") or ""))[:80]
+    oa = w.get("open_access") if isinstance(w.get("open_access"), dict) else {}
+    oa_url = str(oa.get("oa_url") or prim.get("pdf_url") or prim.get("landing_page_url") or "").strip()
+    if oa_url and not re.match(r"^https?://", oa_url, re.I):
+        oa_url = ""
+    authors: list[str] = []
+    for auth in (w.get("authorships") or [])[:3]:
+        if isinstance(auth, dict):
+            a_obj = auth.get("author") if isinstance(auth.get("author"), dict) else {}
+            nm = clean_ws(str(a_obj.get("display_name") or ""))
+            if nm:
+                authors.append(nm)
+    ref_cnt = w.get("referenced_works_count")
+    if not isinstance(ref_cnt, int):
+        ref_cnt = len(w.get("referenced_works") or []) if isinstance(w.get("referenced_works"), list) else 0
+    pt = w.get("primary_topic") if isinstance(w.get("primary_topic"), dict) else {}
+    pt_field = pt.get("field") if isinstance(pt.get("field"), dict) else {}
+    field_name = clean_ws(str(pt_field.get("display_name") or ""))[:48]
+    return {
+        "id": str(w.get("id") or ""),
+        "title": title[:160],
+        "year": w.get("publication_year") or None,
+        "citedByCount": max(0, int(w.get("cited_by_count") or 0)),
+        "referencedWorksCount": max(0, int(ref_cnt or 0)),
+        "isRetracted": bool(w.get("is_retracted")),
+        "isOpenAccess": bool(oa.get("is_oa")),
+        "workType": str(w.get("type") or "article"),
+        "venue": venue,
+        "field": field_name,
+        "authors": authors,
+        "doi": doi_clean,
+        "doiUrl": doi_url,
+        "oaUrl": oa_url,
+        "openalexUrl": str(w.get("id") or ""),
+        "abstract": _reconstruct_openalex_abstract(w.get("abstract_inverted_index")),
+    }
+
+
+def verify_claim_via_openalex(
+    *,
+    title: str = "",
+    body: str = "",
+    url: str = "",
+    author: str = "",
+    card_format: str = "",
+    tags: list | None = None,
+    outgoing_links: list | None = None,
+    custom_query: str = "",
+    allow_local_test: bool = False,
+) -> dict:
+    """
+    Deterministic epistemic evidence check via OpenAlex (zero API key, zero tracking).
+    Returns: source tier, primary evidence count, exact DOI/arXiv citation & retraction status,
+    and top relevance-weighted scholarly works on the underlying topic.
+    """
+    epistemic = classify_epistemic_source(
+        url=url,
+        author=author,
+        title=title,
+        card_format=card_format,
+        outgoing_links=outgoing_links,
+        body=body,
+    )
+    custom_clean = clean_ws(str(custom_query or ""))[:140]
+    query_used = custom_clean or _build_factual_verify_query(title=title, body=body, tags=tags)
+    cache_key = hashlib.sha256(
+        json.dumps(
+            {"u": url, "t": title[:100], "d": epistemic["dois"][:2], "a": epistemic["arxivIds"][:2], "q": query_used},
+            sort_keys=True,
+        ).encode("utf-8", errors="ignore")
+    ).hexdigest()
+    now = time.time()
+    with _VERIFY_CACHE_LOCK:
+        cached = _VERIFY_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _VERIFY_CACHE_TTL_SEC:
+            return {**cached[1], "epistemic": epistemic}
+
+    select_fields = "id,doi,title,display_name,publication_year,cited_by_count,referenced_works_count,is_retracted,type,primary_location,primary_topic,open_access,authorships,abstract_inverted_index"
+    headers = {"Accept": "application/json", "User-Agent": _OPENALEX_UA}
+    exact_work: dict | None = None
+    related_works: list[dict] = []
+    offline_note = ""
+
+    # 1. Exact DOI lookup first (highest precision: exact citations & is_retracted!)
+    if epistemic["dois"]:
+        doi0 = epistemic["dois"][0]
+        try:
+            enc_doi = urllib.parse.quote(f"https://doi.org/{doi0}", safe="")
+            raw, ctype, _ = fetch_url_bytes(
+                f"https://api.openalex.org/works/{enc_doi}?select={select_fields}",
+                allow_local_test=allow_local_test,
+                extra_headers=headers,
+            )
+            exact_work = _parse_openalex_work(json.loads(decode_bytes(raw, ctype)))
+        except Exception:
+            pass
+    elif epistemic["arxivIds"]:
+        aid0 = re.sub(r"v\d+$", "", epistemic["arxivIds"][0], flags=re.I)
+        try:
+            q_aid = urllib.parse.quote(aid0)
+            raw, ctype, _ = fetch_url_bytes(
+                f"https://api.openalex.org/works?search={q_aid}&per-page=3&select={select_fields}",
+                allow_local_test=allow_local_test,
+                extra_headers=headers,
+            )
+            pl = json.loads(decode_bytes(raw, ctype))
+            for cand in (pl.get("results") or []):
+                pw = _parse_openalex_work(cand)
+                if pw:
+                    exact_work = pw
+                    break
+        except Exception:
+            pass
+
+    # 2. Factual topic scholarly literature lookup (relevance-first + light citation weight)
+    if query_used:
+        try:
+            q_enc = urllib.parse.quote(query_used)
+            raw, ctype, _ = fetch_url_bytes(
+                f"https://api.openalex.org/works?search={q_enc}&per-page=10&select={select_fields}",
+                allow_local_test=allow_local_test,
+                extra_headers=headers,
+            )
+            pl = json.loads(decode_bytes(raw, ctype))
+            scored: list[tuple[float, dict]] = []
+            exact_id = (exact_work or {}).get("id") or ""
+            q_low_set = set(re.findall(r"[a-zäöüß]{3,}", f"{query_used} {title} {body[:200]}".lower()))
+            is_human_demo = bool(q_low_set & _VERIFY_DEMOGRAPHY_CUES) and not bool(q_low_set & _VERIFY_BIO_CUES)
+            for rank_idx, item in enumerate(pl.get("results") or []):
+                pw = _parse_openalex_work(item)
+                if not pw or (exact_id and pw["id"] == exact_id):
+                    continue
+                if pw["isRetracted"]:
+                    continue
+                rel_base = max(0.32, 1.0 - rank_idx * 0.07)
+                cite_boost = 1.0 + 0.14 * math.log1p(pw["citedByCount"])
+                venue_boost = 1.12 if pw["venue"] else 1.0
+                bio_penalty = 0.22 if (is_human_demo and pw["field"] in ("Agricultural and Biological Sciences", "Veterinary")) else 1.0
+                scored.append((rel_base * cite_boost * venue_boost * bio_penalty, pw))
+            scored.sort(key=lambda x: x[0], reverse=True)
+            related_works = [w for _, w in scored[:4]]
+        except Exception as exc:
+            offline_note = f"OpenAlex momentan nicht erreichbar ({str(exc)[:60]})"
+
+    res = {
+        "ok": True,
+        "epistemic": epistemic,
+        "queryUsed": query_used,
+        "exactWork": exact_work,
+        "relatedWorks": related_works,
+        "offlineNote": offline_note,
+    }
+    if not offline_note:
+        with _VERIFY_CACHE_LOCK:
+            if len(_VERIFY_CACHE) > 256:
+                _VERIFY_CACHE.clear()
+            _VERIFY_CACHE[cache_key] = (now, res)
+    return res
+
+
 # ==================== SOCIAL RELAY (v60): STDLIB ECDSA P-256 + SQLITE + ATOM 1.0 ====================
 # Zero external dependencies, Kerckhoffs-safe: every post & deletion is cryptographically verified!
 P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
@@ -7641,6 +8087,20 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     keys=body.get("keys") if isinstance(body.get("keys"), dict) else {},
                     exclude_ids=body.get("excludeIds") if isinstance(body.get("excludeIds"), list) else [],
                     limit=int(body.get("limit") or 10),
+                    allow_local_test=self.allow_local_test,
+                )
+                self._send_json(res, status=HTTPStatus.OK)
+                return
+            if parsed.path == "/api/verify/claim":
+                res = verify_claim_via_openalex(
+                    title=str(body.get("title") or ""),
+                    body=str(body.get("body") or ""),
+                    url=str(body.get("url") or ""),
+                    author=str(body.get("author") or ""),
+                    card_format=str(body.get("cardFormat") or ""),
+                    tags=body.get("tags") if isinstance(body.get("tags"), list) else [],
+                    outgoing_links=body.get("outgoingLinks") if isinstance(body.get("outgoingLinks"), list) else [],
+                    custom_query=str(body.get("customQuery") or ""),
                     allow_local_test=self.allow_local_test,
                 )
                 self._send_json(res, status=HTTPStatus.OK)
