@@ -11899,13 +11899,32 @@
       }
     }
 
-    // Smooth FLIP Labyrinth Glide when unfolding or folding a card so neighbors physically slide aside & back!
-    if (opts && opts.animateLabyrinth && prevBoxes.size && tilesHost) {
+    // Smooth FLIP Labyrinth Glide + v100 Paper Fan-Out when unfolding from ½× / ¼×!
+    const fanOrigins = (opts && opts.fanOutOrigins) || null;
+    if (opts && opts.animateLabyrinth && (prevBoxes.size || (fanOrigins && fanOrigins.size)) && tilesHost) {
       const gliding = [];
       const unfolding = [];
       tilesHost.querySelectorAll(".tile[data-base-id]").forEach((el) => {
-        const prev = prevBoxes.get(el.dataset.baseId);
+        const bid = el.dataset.baseId;
+        const prev = prevBoxes.get(bid);
         if (!prev) {
+          const fanSrc = fanOrigins && fanOrigins.get(bid);
+          if (fanSrc && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+            const target = {
+              left: el.style.left,
+              top: el.style.top,
+              width: el.style.width || `${el.offsetWidth}px`,
+              height: el.style.height || `${el.offsetHeight}px`,
+              clearSizeAfter: !el.style.width,
+              fromFoldFan: true,
+            };
+            el.style.transition = "none";
+            el.style.left = `${fanSrc.wx}px`;
+            el.style.top = `${fanSrc.wy}px`;
+            el.style.opacity = "0.35";
+            gliding.push({ el, target });
+            return;
+          }
           if (opts && opts.leporello === "unfold" && el.classList.contains("is-interstitial")) {
             unfolding.push(el);
           }
@@ -11936,11 +11955,13 @@
           el.style.top = target.top;
           el.style.width = target.width;
           el.style.height = target.height;
+          if (target.fromFoldFan) el.style.opacity = "";
         }
         setTimeout(() => {
           for (const el of unfolding) el.classList.remove("is-leporello-in");
           for (const { el, target } of gliding) {
             el.classList.remove("is-labyrinth-glide");
+            if (target.fromFoldFan) el.style.opacity = "";
             if (target.clearSizeAfter && !el.classList.contains("is-unfolded")) {
               el.style.width = "";
               el.style.height = "";
@@ -12877,7 +12898,16 @@
   function resolveSurfacingPlan() {
     if (state.floorZ >= 1) return null;
     if (state.diveStack.length === 0) {
-      return { kind: "weitwinkel", label: "Weitwinkel öffnen" };
+      if (state.floorZ === 0 && state.dilationLevel === 0) {
+        return { kind: "fold-half", label: T("In Inseln einklappen (½×)", "Fold into islands (½×)") };
+      }
+      if (state.floorZ === 0 && state.dilationLevel === -1) {
+        return { kind: "fold-quarter", label: T("In Stapel zusammenlegen (¼×)", "Gather into stack (¼×)") };
+      }
+      if (state.floorZ === 0 && state.dilationLevel > 0) {
+        return { kind: "unfold-back", label: T("Zurück zum offenen Tisch (1×)", "Back to open desk (1×)") };
+      }
+      return { kind: "weitwinkel", label: T("Weitwinkel öffnen", "Open Wide View") };
     }
 
     const popped = state.diveStack[state.diveStack.length - 1];
@@ -13346,6 +13376,23 @@
         };
       }
     }
+    // v100: Capture anchor origins BEFORE unfolding ½× -> 1× or ¼× -> ½× so tucked cards physically fan out!
+    const fanOutOrigins = new Map();
+    if (delta > 0 && oldLevel < 0) {
+      for (const t of state.currentTiles || []) {
+        if (!t || t.isToothGap || t.isClearing) continue;
+        if (oldLevel === -1 && Array.isArray(t.islandTiles) && t.islandTiles.length >= 2) {
+          for (const sub of t.islandTiles) {
+            if (sub && sub.baseId && sub.baseId !== t.baseId) {
+              fanOutOrigins.set(sub.baseId, { wx: t.wx, wy: t.wy });
+            }
+          }
+        } else if (oldLevel === -2 && t.baseId) {
+          fanOutOrigins.set(t.baseId, { wx: 0, wy: 0 });
+        }
+      }
+    }
+    clearLivePaperFoldPreview();
     state.dilationLevel = nextLevel;
     state.autoZoom = null;
     state.zoomTargetTile = null;
@@ -13362,7 +13409,11 @@
     }
     state.vel.x = state.vel.y = 0;
     state.zoom = state.targetZoom = 1.0;
-    renderGrid(null, { animateLabyrinth: true, leporello: delta > 0 ? "unfold" : "fold" });
+    renderGrid(null, {
+      animateLabyrinth: true,
+      leporello: delta > 0 ? "unfold" : "fold",
+      fanOutOrigins: fanOutOrigins.size ? fanOutOrigins : null,
+    });
     if (surfacedSubCard) {
       const landed = state.currentTiles.find(
         (x) =>
@@ -13963,6 +14014,131 @@
     try { new ResizeObserver(syncCachedViewportSize).observe(viewport); } catch {}
   }
 
+  // ==================== v100: LIVE PAPER-FOLD PREVIEW WHILE ZOOMING OUT (1× -> ½× -> ¼×) ====================
+  let _foldPreviewCache = { key: "", map: new Map() };
+  let _foldPreviewActive = false;
+
+  function computeLivePaperFoldMap() {
+    const sp = activeSpace();
+    const tiles = (state.currentTiles || []).filter((t) => t && !t.isToothGap && !t.isClearing);
+    const cacheKey = `${sp?.id || ""}|${state.dilationLevel}|${tiles.length}|${tiles.slice(0, 8).map((t) => `${t.baseId}:${t.gx},${t.gy}`).join(";")}`;
+    if (_foldPreviewCache.key === cacheKey) return _foldPreviewCache.map;
+    const map = new Map();
+    if (state.dilationLevel === 0 && tiles.length >= 2) {
+      const pinnedIds = new Set(activePins(sp).map((p) => p.baseId));
+      const curatedSet = new Set(Array.isArray(sp?.curatedCardIds) ? sp.curatedCardIds : []);
+      let cores = tiles.filter((ct) => ct.isUserLocal || ct.isForgeDoc || pinnedIds.has(ct.baseId) || isCardSaved(ct) || curatedSet.has(ct.baseId));
+      if (!cores.length) cores = tiles.slice(0, Math.min(3, tiles.length));
+      const coreIds = new Set(cores.map((c) => c.baseId));
+      const depthByCore = new Map(cores.map((c) => [c.baseId, 0]));
+      for (const ct of tiles) {
+        if (coreIds.has(ct.baseId)) {
+          map.set(ct.baseId, { isCore: true, dx: 0, dy: 0, rot: 0, depth: 0 });
+          continue;
+        }
+        let best = null;
+        let bestSc = -Infinity;
+        const cTags = new Set((ct.tags || []).map((x) => String(x).toLowerCase()));
+        for (const core of cores) {
+          let sc = -Math.hypot(ct.gx - core.gx, ct.gy - core.gy) * 0.45;
+          if (core.cluster && ct.cluster && String(core.cluster).toLowerCase() === String(ct.cluster).toLowerCase()) sc += 3.0;
+          for (const tg of core.tags || []) {
+            if (cTags.has(String(tg).toLowerCase())) sc += 1.4;
+          }
+          if (sc > bestSc) {
+            bestSc = sc;
+            best = core;
+          }
+        }
+        if (best) {
+          const d = (depthByCore.get(best.baseId) || 0) + 1;
+          depthByCore.set(best.baseId, d);
+          const off = Math.min(d, 3) * 3.5;
+          const tilt = (d % 2 === 0 ? 1 : -1) * Math.min(d, 3) * 0.65;
+          map.set(ct.baseId, {
+            isCore: false,
+            dx: best.wx - ct.wx + off,
+            dy: best.wy - ct.wy + off,
+            rot: tilt,
+            depth: d,
+          });
+        }
+      }
+    } else if (state.dilationLevel === -1 && tiles.length >= 2) {
+      tiles.forEach((ct, idx) => {
+        const tilt = (idx % 2 === 0 ? 1 : -1) * 0.8;
+        map.set(ct.baseId, {
+          isCore: idx === 0,
+          dx: -ct.wx * 0.52,
+          dy: -ct.wy * 0.52,
+          rot: idx === 0 ? 0 : tilt,
+          depth: idx === 0 ? 0 : Math.min(idx, 4),
+        });
+      });
+    }
+    _foldPreviewCache = { key: cacheKey, map };
+    return map;
+  }
+
+  function clearLivePaperFoldPreview() {
+    if (!_foldPreviewActive) return;
+    _foldPreviewActive = false;
+    document.querySelectorAll("#grid-tiles .tile.is-folding-in, #grid-tiles .tile.is-fold-anchor").forEach((el) => {
+      el.classList.remove("is-folding-in", "is-fold-anchor");
+      el.style.removeProperty("--fold-dx");
+      el.style.removeProperty("--fold-dy");
+      el.style.removeProperty("--fold-rot");
+      el.style.removeProperty("--fold-scale");
+      el.style.removeProperty("--fold-op");
+      el.style.removeProperty("--fold-z");
+    });
+  }
+
+  function updateLivePaperFoldPreview(z) {
+    const canFold =
+      state.floorZ === 0 &&
+      (state.dilationLevel === 0 || state.dilationLevel === -1) &&
+      !state.unfoldedCard &&
+      !state.labyrinthDrag &&
+      !state.inPlaceFocusZoom &&
+      !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    if (!canFold || z >= 0.94) {
+      clearLivePaperFoldPreview();
+      return;
+    }
+    const rawP = clamp((0.94 - z) / Math.max(0.05, 0.94 - ZOOM_OUT_THRESHOLD), 0, 1);
+    const eased = rawP * rawP * (3 - 2 * rawP);
+    if (eased < 0.015) {
+      clearLivePaperFoldPreview();
+      return;
+    }
+    const map = computeLivePaperFoldMap();
+    if (!map.size) {
+      clearLivePaperFoldPreview();
+      return;
+    }
+    _foldPreviewActive = true;
+    document.querySelectorAll("#grid-tiles .tile[data-base-id]").forEach((el) => {
+      const info = map.get(el.dataset.baseId);
+      if (!info) return;
+      if (info.isCore) {
+        el.classList.add("is-fold-anchor");
+        el.classList.remove("is-folding-in");
+      } else {
+        const sc = 1 - eased * Math.min(0.08, 0.02 + info.depth * 0.014);
+        const op = info.depth > 3 ? Math.max(0.12, 1 - eased * 0.85) : Math.max(0.42, 1 - eased * (0.14 * info.depth));
+        el.classList.add("is-folding-in");
+        el.classList.remove("is-fold-anchor");
+        el.style.setProperty("--fold-dx", `${(info.dx * eased).toFixed(1)}px`);
+        el.style.setProperty("--fold-dy", `${(info.dy * eased).toFixed(1)}px`);
+        el.style.setProperty("--fold-rot", `${(info.rot * eased).toFixed(2)}deg`);
+        el.style.setProperty("--fold-scale", sc.toFixed(3));
+        el.style.setProperty("--fold-op", op.toFixed(3));
+        el.style.setProperty("--fold-z", String(Math.max(1, 14 - info.depth)));
+      }
+    });
+  }
+
   function tick() {
     let speed = 0;
     if (!isPanning && activePointers.size === 0) {
@@ -14018,6 +14194,7 @@
       _lastPlaneTy = ty;
       _lastPlaneZ = z;
       plane.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${z.toFixed(4)})`;
+      updateLivePaperFoldPreview(z);
       updateViewportCulling(false);
 
       // Only shift background-position when a patterned room/lens texture is actually rendered (zero full-viewport repaints on flat paper!)
@@ -14173,19 +14350,28 @@
         ghost.style.transform = "translate(-50%,-50%)";
         ghost.classList.remove("hidden", "is-blocked", "is-push");
         ghost.classList.add("is-spatial-drop-label");
-        const edgeLabels = { left: "| Links tilen", right: "Rechts tilen |", top: "— Oben tilen", bottom: "— Unten tilen" };
+        const edgeLabels = {
+          left: T("Collage · Links", "Collage · Left"),
+          right: T("Collage · Rechts", "Collage · Right"),
+          top: T("Collage · Oben", "Collage · Top"),
+          bottom: T("Collage · Unten", "Collage · Bottom"),
+        };
         if (hit.kind === "bsp-pane") {
           ghost.textContent =
             hit.zone === "center"
               ? hit.isEmpty
-                ? "↳ In Zelle einbetten"
-                : "↳ Zelle ersetzen"
-              : edgeLabels[hit.zone] || "Tilen";
+                ? T("↳ In Zelle legen", "↳ Place in pane")
+                : T("↳ Zelle ersetzen", "↳ Replace pane")
+              : edgeLabels[hit.zone] || "Collage";
         } else {
+          const targetTileObj = (state.currentTiles || []).find((x) => x.baseId === hit.cardId);
+          const targetStackLen = Number(targetTileObj?.islandLen || 1);
           ghost.textContent =
             hit.zone === "center"
-              ? "⧉ Aufeinander stapeln (Insel)"
-              : `Kachel ${edgeLabels[hit.zone] || "tilen"}`;
+              ? targetStackLen >= 2
+                ? T(`In Stapel legen (1/${targetStackLen + 1})`, `Add to stack (1/${targetStackLen + 1})`)
+                : T("Stapeln (Mitte)", "Stack (Center)")
+              : edgeLabels[hit.zone] || "Collage";
         }
         return;
       }

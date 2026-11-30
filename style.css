@@ -17148,3 +17148,24 @@ summary:focus-visible {
 .src-rchip:hover {
   border-color: var(--text);
 }
+
+/* ==================== v100: LIVE PAPER-FOLD INTERPOLATION & CLEAR STACK VS COLLAGE DROP CUES ==================== */
+#grid-tiles .tile.is-fold-anchor {
+  z-index: 22 !important;
+  box-shadow: 2px 2px 0 var(--surface), 3px 3px 0 var(--border-strong);
+}
+#grid-tiles .tile.is-folding-in {
+  z-index: var(--fold-z, 8) !important;
+  opacity: var(--fold-op, 0.9);
+  transform: translate(-50%, -50%) translate3d(var(--fold-dx, 0px), var(--fold-dy, 0px), 0) scale(var(--fold-scale, 1)) rotate(var(--fold-rot, 0deg)) !important;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+#grid-tiles .tile.is-drop-zone-stack {
+  box-shadow: inset 0 0 0 2px var(--text), 4px 4px 0 var(--surface), 5px 5px 0 var(--border-strong) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  #grid-tiles .tile.is-folding-in {
+    transform: translate(-50%, -50%) !important;
+  }
+}
