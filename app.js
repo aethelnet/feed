@@ -2006,6 +2006,188 @@
     return false;
   }
 
+  // ==================== V81A: 4-CLASS CONTENT TAXONOMY, THEMATIC DENSITY & ANTI-CLUMPING FOUNDATION ====================
+  const RANKING_CLASS_BIAS = {
+    primary: 0.28,
+    editorial: 0.22,
+    discourse: 0.0,
+    catalog: -0.55,
+  };
+
+  function classifyCardContent(card) {
+    if (!card || card.isClearing) {
+      return { contentClass: "discourse", subkind: "system", hasPlayableMedia: false, isCatalogStub: false };
+    }
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    const hasAudio = blocks.some((b) => b && b.type === "audio" && (b.audioUrl || b.archiveIdentifier || b.blobCid));
+    const hasVideo = blocks.some((b) => b && b.type === "video" && (b.videoUrl || b.embedUrl || b.videoId));
+    const hasPlayableMedia = hasAudio || hasVideo;
+    const aid = String(card.adapterId || "").toLowerCase();
+
+    // 1. Pure Database / Catalog Metadata Stubs (automatically promote to 'primary' once Find Audio attaches a playable stream!)
+    if (!hasPlayableMedia && (aid === "musicbrainz" || aid === "discogs" || (aid === "openlibrary" && !card.isArchiveHarvest))) {
+      const subkind = aid === "musicbrainz" ? "catalog-mb" : aid === "discogs" ? "catalog-vinyl" : "catalog-book";
+      return { contentClass: "catalog", subkind, hasPlayableMedia: false, isCatalogStub: true };
+    }
+
+    // 2. Primary Playable / Visual / Authored Works
+    if (hasAudio) return { contentClass: "primary", subkind: "audio-track", hasPlayableMedia: true, isCatalogStub: false };
+    if (hasVideo) return { contentClass: "primary", subkind: "video", hasPlayableMedia: true, isCatalogStub: false };
+    const imgCount = Math.max(
+      Number(card.galleryFrameCount || 0),
+      blocks.filter((b) => b && (b.type === "image" || b.type === "linked-photo" || b.type === "gallery")).length
+    );
+    if (card.sheetDocId || card.isForgeDoc || (card.layout && card.layout.root)) {
+      return { contentClass: "primary", subkind: "sheet", hasPlayableMedia: false, isCatalogStub: false };
+    }
+    if (imgCount >= 2 || aid === "arena") {
+      return { contentClass: "primary", subkind: "gallery", hasPlayableMedia: false, isCatalogStub: false };
+    }
+    if (["wikimedia", "artic", "cleveland_art", "nasa", "openverse"].includes(aid) || card.format === "image") {
+      return { contentClass: "primary", subkind: "photo", hasPlayableMedia: false, isCatalogStub: false };
+    }
+
+    // 3. Discourse: Comments, Replies, Forum Threads & Social Posts
+    const srcHay = `${card.cluster || ""} ${card.source || ""} ${card.rssFeedUrl || ""} ${(card.outgoingLinks?.[0]?.url || "")}`.toLowerCase();
+    const isForumOrSocial =
+      !!card.isSocialPost ||
+      !!card.replyTo ||
+      !!card.isCuratorReaction ||
+      /(reddit\.com|news\.ycombinator|lobste\.rs|mastodon|chaos\.social|fosstodon|lemmy|forum|discourse|community\.)/i.test(srcHay);
+    if (card.replyTo || card.isCuratorReaction) {
+      return { contentClass: "discourse", subkind: "comment", hasPlayableMedia: false, isCatalogStub: false };
+    }
+
+    // 4. Editorial: Scientific Papers, Books, Deep Dossiers & Longform Essays/Blogs
+    const hasFormula = blocks.some((b) => b && b.type === "formula");
+    const hasCode = blocks.some((b) => b && b.type === "code");
+    const wordCount = String(card.body || "").trim().split(/\s+/).filter(Boolean).length;
+    const srcCount = Array.isArray(card.provenance) ? card.provenance.length : 0;
+    const depthLayers = card.depthFloors ? Object.keys(card.depthFloors).length : 0;
+
+    if (aid === "arxiv" || card.format === "paper" || hasFormula) {
+      return { contentClass: "editorial", subkind: "paper", hasPlayableMedia: false, isCatalogStub: false };
+    }
+    if (card.isArchiveHarvest) {
+      return { contentClass: "editorial", subkind: "book", hasPlayableMedia: false, isCatalogStub: false };
+    }
+    if (isForumOrSocial) {
+      return { contentClass: "discourse", subkind: "forum-thread", hasPlayableMedia: false, isCatalogStub: false };
+    }
+    if (card.isRssItem || card.isWebDistilled || wordCount >= 40 || srcCount >= 1 || depthLayers >= 1 || hasCode) {
+      return { contentClass: "editorial", subkind: "blog-essay", hasPlayableMedia: false, isCatalogStub: false };
+    }
+    return { contentClass: "discourse", subkind: "micro-note", hasPlayableMedia: false, isCatalogStub: false };
+  }
+
+  function computeThematicDensity(card, sp, recipeMatch, seedProf, sub, contentMeta, ramMatchCount) {
+    // A. Thematic relevance (0..1): tag density + RAM pin hits + Seed term overlap + era proximity
+    const posTags = Math.max(0, Number(recipeMatch?.posTagSum || 0));
+    const cardTags = Array.isArray(card.tags) ? card.tags : [];
+    const tagHitRatio = cardTags.length ? Math.min(1, (recipeMatch?.matchedTags?.length || 0) / Math.min(4, cardTags.length)) : 0;
+    let seedOverlap = 0;
+    if (seedProf && seedProf.terms) {
+      const cTerms = new Set([
+        ...cardTags.map((t) => String(t).toLowerCase()),
+        ...((card.signals?.text?.terms || []).map((t) => String(t).toLowerCase())),
+      ]);
+      let hits = 0;
+      for (const t of cTerms) {
+        if (Number(seedProf.terms[t] || 0) > 0.2) hits += 1;
+      }
+      seedOverlap = Math.min(1, hits / 3);
+    }
+    const relevance = clamp(
+      Math.min(1, posTags / 2.2) * 0.42 +
+        tagHitRatio * 0.22 +
+        Math.min(1, Number(ramMatchCount || 0) / 2) * 0.18 +
+        seedOverlap * 0.18,
+      0,
+      1
+    );
+
+    // B. Content / substance density (0..1): separates rich works from bare metadata stubs
+    let substanceDensity = 0.35;
+    if (contentMeta.isCatalogStub) {
+      substanceDensity = contentMeta.subkind === "catalog-mb" ? 0.06 : 0.14;
+    } else {
+      const subNorm = clamp((Number(sub?.substanceScore || 0) + 1) / 2, 0, 1); // maps [-1..1] -> [0..1]
+      const mediaBonus = contentMeta.hasPlayableMedia ? 0.28 : contentMeta.contentClass === "primary" ? 0.2 : 0;
+      const editorialBonus = contentMeta.contentClass === "editorial" ? 0.18 : 0;
+      substanceDensity = clamp(subNorm * 0.65 + mediaBonus + editorialBonus, 0.1, 1);
+    }
+
+    const density = round2(clamp(relevance * 0.58 + substanceDensity * 0.42, 0, 1));
+    return {
+      density,
+      relevance: round2(relevance),
+      substanceDensity: round2(substanceDensity),
+    };
+  }
+
+  function interleaveRankedDeck(ordered, pinnedIds) {
+    if (!Array.isArray(ordered) || ordered.length <= 3) return ordered;
+    const anchors = [];
+    const mainPool = [];
+    const catalogTail = [];
+
+    for (const c of ordered) {
+      const isAnchor =
+        (pinnedIds && pinnedIds.has(c.id)) ||
+        c._eval?.directPin ||
+        c.isStarterGuide ||
+        c._isCuratedInSpace ||
+        c._pinnedTop;
+      if (isAnchor) {
+        anchors.push(c);
+      } else if (c._eval?.contentClass === "catalog") {
+        catalogTail.push(c);
+      } else {
+        mainPool.push(c);
+      }
+    }
+
+    // Gentle deterministic anti-clumping lookahead (window k=6) across real content:
+    // preserves relevance order while breaking 3+ consecutive runs of the same source/class!
+    const mixed = [];
+    const remaining = mainPool.slice();
+    const LOOKAHEAD = 8;
+    const srcKeyOf = (c) => String(c.adapterId || c.cluster || c.pool || "").toLowerCase();
+    const clsOf = (c) => String(c._eval?.contentClass || "discourse");
+
+    while (remaining.length) {
+      const n = Math.min(LOOKAHEAD, remaining.length);
+      let bestIdx = 0;
+      let bestAdj = -Infinity;
+      const prev1 = mixed.length >= 1 ? mixed[mixed.length - 1] : null;
+      const prev2 = mixed.length >= 2 ? mixed[mixed.length - 2] : null;
+      const prev1Src = prev1 ? srcKeyOf(prev1) : "";
+      const prev2Src = prev2 ? srcKeyOf(prev2) : "";
+      const prev1Cls = prev1 ? clsOf(prev1) : "";
+      const prev2Cls = prev2 ? clsOf(prev2) : "";
+
+      for (let i = 0; i < n; i++) {
+        const cand = remaining[i];
+        const baseScore = Number(cand._eval?.score || 0) - i * 0.1;
+        const cSrc = srcKeyOf(cand);
+        const cCls = clsOf(cand);
+        let penalty = 0;
+        if (cSrc && cSrc === prev1Src && cSrc === prev2Src) penalty += 1.85;
+        else if (cSrc && cSrc === prev1Src) penalty += 0.55;
+        if (cCls === prev1Cls && cCls === prev2Cls) penalty += 0.65;
+        else if (cCls === prev1Cls) penalty += 0.18;
+        const adj = baseScore - penalty;
+        if (adj > bestAdj) {
+          bestAdj = adj;
+          bestIdx = i;
+        }
+      }
+      mixed.push(remaining.splice(bestIdx, 1)[0]);
+    }
+
+    return [...anchors, ...mixed, ...catalogTail];
+  }
+
   function scoreBaseCard(card, sp, isWeitwinkel) {
     const tw = flattenedTags(sp);
     const radPct = activeSocialRadiusPct(sp);
@@ -2095,33 +2277,29 @@
       if (!directPin) score += sigRes.bonus;
       matchReasons = sigRes.reasons || [];
     }
-    // Distinguish real playable/readable content from pure database/catalog metadata stubs:
-    // Playable audio/video & full works stay upfront; un-matched MusicBrainz/catalog stubs sit calmly at the back
-    // (unless pinned or enriched with a playable track via Find Audio!).
-    const hasPlayableMedia =
-      Array.isArray(card.blocks) &&
-      card.blocks.some(
-        (b) =>
-          b &&
-          ((b.type === "audio" && (b.audioUrl || b.archiveIdentifier || b.blobCid)) ||
-            (b.type === "video" && (b.videoUrl || b.embedUrl || b.videoId)))
-      );
-    const isCatalogStub =
-      !directPin &&
-      !hasPlayableMedia &&
-      (card.adapterId === "musicbrainz" ||
-        card.adapterId === "discogs" ||
-        (card.adapterId === "openlibrary" && !card.isArchiveHarvest));
+    // V81A: 4-Class Content Taxonomy (primary / editorial / discourse / catalog) + Thematic Density
+    const contentMeta = classifyCardContent(card);
+    const densityInfo = computeThematicDensity(card, sp, recipeMatch, seedProf, sub, contentMeta, ramMatchCount);
+    const classBias = directPin ? 0 : Number(RANKING_CLASS_BIAS[contentMeta.contentClass] || 0);
+    if (!directPin) {
+      score += classBias + densityInfo.density * 0.55;
+      // Discourse cards gain a gentle boost when tightly connected to the space's active pins/topics
+      if (contentMeta.contentClass === "discourse" && densityInfo.relevance >= 0.45) {
+        score += 0.24;
+      }
+    }
+
+    const isCatalogStub = !directPin && contentMeta.isCatalogStub;
     if (card.isLiveAdapter && cardMatchesDugSpace(card, sp.id)) {
-      if (card.adapterId === "musicbrainz" && !hasPlayableMedia) {
-        score -= 1.35;
+      if (contentMeta.subkind === "catalog-mb" && !directPin) {
+        score -= 1.45;
       } else if (isCatalogStub) {
-        score += 0.15;
+        score += 0.1;
       } else {
         score += 0.95;
       }
     } else if (isCatalogStub) {
-      score -= card.adapterId === "musicbrainz" ? 1.35 : 0.45;
+      score -= contentMeta.subkind === "catalog-mb" ? 1.45 : 0.4;
     }
 
     return {
@@ -2129,6 +2307,11 @@
       isHorizonGuest: !inPool,
       directPin,
       substance: sub,
+      contentClass: contentMeta.contentClass,
+      subkind: contentMeta.subkind,
+      thematicDensity: densityInfo.density,
+      densityParts: densityInfo,
+      classBias,
       ramMatchCount,
       ramTotalPins: pins.length,
       reasons: matchReasons,
@@ -3650,6 +3833,11 @@
         .sort((a, b) => b.topScore - a.topScore);
 
       for (const cl of orderedClusters) for (const card of cl.list) ordered.push(card);
+    }
+
+    // V81A: Anti-clumping interleaving across content classes + push unpinned catalog stubs behind real content
+    if (!isCollectionOnly) {
+      ordered = interleaveRankedDeck(ordered, pinnedIds);
     }
 
     // Gradual Unfolding (v66 New-User Experience): on fresh spaces, incoming RSS stream items bloom step-by-step
