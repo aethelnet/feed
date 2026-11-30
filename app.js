@@ -9574,6 +9574,7 @@
     state.diveStack = [];
     state.originReturn = null;
     updateOriginBanner();
+    syncTopFormatButton(sp);
     state.target.x = state.cam.x = 0;
     state.target.y = state.cam.y = 0;
     state.vel.x = state.vel.y = 0;
@@ -15943,26 +15944,54 @@
   function syncTopFormatButton(sp = activeSpace()) {
     const ff = normalizeFormatFilter(sp && sp.formatFilter);
     const inc = ff.include || [];
+    const exc = ff.exclude || [];
     const lblEl = $("#top-fmt-active-lbl");
     const caretBtn = $("#btn-format-pop-toggle");
-    const hasFilter = !!state.fotoMode || inc.length > 0;
+    const hasFilter = !!state.fotoMode || inc.length > 0 || exc.length > 0;
+    const summaryTxt = state.fotoMode
+      ? T("Nur Foto", "Photo only")
+      : formatFilterSummary(sp);
     if (lblEl) {
       if (state.fotoMode) {
         lblEl.textContent = T("Foto", "Photo");
-      } else if (!inc.length) {
+      } else if (!inc.length && !exc.length) {
         lblEl.textContent = T("Format", "Format");
-      } else if (inc.length === 1) {
+      } else if (inc.length === 1 && !exc.length) {
         const def = FORMAT_DEFS.find((f) => f.id === inc[0]);
         lblEl.textContent = def ? def.label : inc[0];
       } else {
-        lblEl.textContent = `${T("Format", "Format")} · ${inc.length}`;
+        lblEl.textContent = `${T("Format", "Format")} · ${inc.length + exc.length}`;
       }
     }
     if (caretBtn) {
       caretBtn.classList.toggle("is-active", hasFilter);
       caretBtn.setAttribute("aria-pressed", hasFilter ? "true" : "false");
     }
+    const pill = $("#active-filter-pill");
+    if (pill) {
+      if (!hasFilter) {
+        pill.classList.add("hidden");
+        pill.innerHTML = "";
+      } else {
+        pill.innerHTML = `<span class="afp-lbl">${T("Filter aktiv", "Filter active")}: <strong>${esc(summaryTxt || T("Aktiv", "Active"))}</strong></span><button type="button" class="afp-clear" id="btn-afp-clear" title="${T("Alle Formate wieder anzeigen", "Show all formats again")}">× ${T("Alle zeigen", "Show all")}</button>`;
+        pill.classList.remove("hidden");
+      }
+    }
   }
+  $("#active-filter-pill")?.addEventListener("click", (e) => {
+    if (!e.target.closest("#btn-afp-clear")) return;
+    const sp = activeSpace();
+    if (state.fotoMode) setFotoMode(false, true);
+    sp.formatFilter = { include: [], exclude: [] };
+    persistSpacesLocal();
+    state.readerViewMode = "all";
+    syncTopFormatButton(sp);
+    if (state.formatPopOpen) renderFormatPopover();
+    renderMediaDock();
+    renderGrid();
+    if (state.drawerOpen) renderRecipeDrawer();
+    toast(T("Alle Formate wieder sichtbar", "All formats visible again"));
+  });
 
   function renderFormatPopover() {
     const host = $("#format-pop-list");
@@ -16022,6 +16051,7 @@
       sp.formatFilter = { include: [], exclude: [] };
       persistSpacesLocal();
       state.readerViewMode = "all";
+      syncTopFormatButton(sp);
       renderFormatPopover();
       renderMediaDock();
       renderGrid();
@@ -16037,6 +16067,7 @@
       }
       setFotoMode(nextFoto, false);
       state.readerViewMode = computeDefaultReaderViewMode(activeReaderCard(), sp);
+      syncTopFormatButton(sp);
       renderFormatPopover();
       renderMediaDock();
       if (state.drawerOpen) renderRecipeDrawer();
@@ -16049,6 +16080,7 @@
     sp.formatFilter = ff;
     persistSpacesLocal();
     state.readerViewMode = computeDefaultReaderViewMode(activeReaderCard(), sp);
+    syncTopFormatButton(sp);
     renderFormatPopover();
     renderMediaDock();
     renderGrid();
@@ -17741,7 +17773,7 @@
       const effVis = c.visibility || (c.pool === "freunde" ? "e2ee" : c.isUserLocal ? "local" : "public");
       const readerExtUrl = getCardPrimaryExternalUrl(c);
       const isDirectMediaExt = !!(readerExtUrl && detectAutoMediaBlockFromUrl(readerExtUrl));
-      const showTopDistillBtn = !!(readerExtUrl && !c.isWebDistilled && !(hasPlayableVideoNow && isDirectMediaExt));
+      const showTopDistillBtn = !!(readerExtUrl && !c.isWebDistilled && !realCardObj._autoDistilling && !(hasPlayableVideoNow && isDirectMediaExt) && (isDirectMediaExt || !state.localCompanionOnline));
       const topDistillBtnHtml = showTopDistillBtn
         ? `<button type="button" class="btn sm cm-distill-top-btn" data-distill-open-url="${esc(readerExtUrl)}" data-distill-open-lbl="${esc(c.title || "")}" title="${isDirectMediaExt ? T("Direkt im In-App-Player abspielen ohne die App zu verlassen", "Play directly in-app without leaving Feed") : T("Vollständigen Artikel & Bilder werbefrei direkt hier in Feed lesen", "Read full article & gallery ad-free right inside Feed")}">${isDirectMediaExt ? `▶ ${T("Im Player", "In Player")}` : T("Hier lesen", "Read here")}</button>`
         : "";
@@ -17760,17 +17792,18 @@
         </div>
         <div class="cm-head-acts">
           ${topDistillBtnHtml}
-          ${readerExtUrl ? `<a class="btn ghost sm cm-ext-origin-btn" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Originalartikel direkt im offenen Web öffnen", "Open original article on the open web")}">Original ↗</a>` : ""}
           ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="${T("Direkt als Zelle in deine Fokus-Karte einbauen", "Absorb directly into your focus card")}">${T("↑ Auf Karte", "↑ Absorb")}</button>` : ""}
           <button type="button" class="btn ghost sm ${isSavedNow ? "is-on" : ""}" id="btn-cm-save-gal" title="${T("Dauerhaft merken", "Save permanently")}">${isSavedNow ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
           <button type="button" class="btn ghost sm ${isPinnedNow ? "is-on" : ""}" id="btn-cm-pin" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${isPinnedNow ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
-          ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-to-table" title="${T("Kurzes Zitat auf deinen 2D-Tisch legen", "Drop quote onto your 2D desk")}">${T("→ Tisch", "→ Desk")}</button>` : ""}
           ${c.isUserLocal && c.layout ? `<button type="button" class="btn ghost sm" data-cm-inline-edit="${esc(c.id)}" title="${T("Text &amp; Kachel-Zellen direkt bearbeiten", "Edit card text &amp; panes in-place")}">✎ ${T("Text", "Edit")}</button>` : ""}
           ${c.isUserLocal && c.sheetDocId ? `<button type="button" class="btn primary sm" id="btn-cm-open-in-sheet" title="${T("Dieses Blatt im Vollbild weiterbearbeiten", "Continue editing this sheet full-screen")}">${T("Im Blatt öffnen", "Open in Sheet")}</button>` : ""}
           ${!c.isUserLocal ? `<button type="button" class="btn primary sm" id="btn-cm-remix" title="${T("Ganze Karte als eigene bearbeitbare Kachel auf den Tisch forken", "Remix as editable tile on your desk")}">⑂ Remix</button>` : ""}
           <details class="cm-more-details">
             <summary class="btn ghost sm" title="${T("Weitere Aktionen", "More actions")}">⋯</summary>
             <div class="cm-more-pop">
+              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-to-table">${T("→ Zitat auf Tisch", "→ Quote to Desk")}</button>` : ""}
+              ${readerExtUrl ? `<a class="btn ghost sm" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>` : ""}
+              ${readerExtUrl && !c.isWebDistilled ? `<button type="button" class="btn ghost sm" data-distill-open-url="${esc(readerExtUrl)}" data-distill-open-lbl="${esc(c.title || "")}">${T("Neu entschlacken", "Re-distill here")}</button>` : ""}
               <button type="button" class="btn ghost sm" id="btn-cm-quick-comment">${T("+ Notiz", "+ Note")}${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-to-sheet">${T("→ Im Blatt zitieren", "→ Cite in Sheet")}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-dive">${T("Reinzoomen", "Zoom In")}</button>
@@ -22698,6 +22731,35 @@
       });
     }
     out.sort((a, b) => b.score - a.score);
+    const trimmed = String(rawQuery || "").trim();
+    const looksLikeUrl = /^(https?:\/\/|www\.)\S+/i.test(trimmed) || (/^[a-z0-9-]+(\.[a-z]{2,})(\/\S*)?$/i.test(trimmed) && !/\s/.test(trimmed));
+    if (looksLikeUrl) {
+      const fullUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      const isDirectMed = !!detectAutoMediaBlockFromUrl(fullUrl);
+      out.unshift({
+        kind: "open_url",
+        id: `qs-url:${fullUrl}`,
+        url: fullUrl,
+        title: isDirectMed ? T(`▶ Im Player öffnen: ${shortLabel(fullUrl, 48)}`, `▶ Play in-app: ${shortLabel(fullUrl, 48)}`) : T(`Werbefrei in Feed lesen: ${shortLabel(fullUrl, 48)}`, `Read ad-free in Feed: ${shortLabel(fullUrl, 48)}`),
+        sub: T("Enter öffnet diese URL direkt in Feed (ohne die App zu verlassen)", "Press Enter to open this URL directly inside Feed"),
+        color: "#2b7a68",
+        badge: isDirectMed ? "Player" : "In-App",
+        score: 999,
+      });
+    } else if (trimmed.length >= 2) {
+      const digItem = {
+        kind: "dig_web",
+        id: `qs-dig:${trimmed}`,
+        query: trimmed,
+        title: T(`Im offenen Netz nach „${shortLabel(trimmed, 42)}“ graben`, `Dig open web for "${shortLabel(trimmed, 42)}"`),
+        sub: T("Lädt passende Karten direkt auf deinen Tisch", "Fetches matching cards right onto your desk"),
+        color: "#445a7c",
+        badge: T("Graben ↘", "Dig ↘"),
+        score: out.length === 0 ? 500 : 1,
+      };
+      if (out.length === 0) out.unshift(digItem);
+      else out.push(digItem);
+    }
     return out.slice(0, 18);
   }
 
@@ -22752,6 +22814,14 @@
   function jumpToSearchResult(item) {
     if (!item) return;
     closeQuickSearch();
+    if (item.kind === "open_url" && item.url) {
+      openOutgoingLinkInApp(item.url, item.url);
+      return;
+    }
+    if (item.kind === "dig_web" && item.query) {
+      digWithAdapters({ customQuery: item.query });
+      return;
+    }
     if (item.kind === "space") {
       const sp = state.spaces.find((s) => s.id === item.id);
       if (sp) {

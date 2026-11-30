@@ -145,8 +145,11 @@
   <!-- v77: Live Co-Watch & Shared Browsing Bar (visible only during active #cowatch= session) -->
   <section id="cowatch-bar" class="cowatch-bar hidden" aria-label="Live Co-Watch"></section>
 
-  <!-- v82c: Persistent Top Media Dock (keeps Mixcloud/YouTube/PeerTube/MP4 alive across card close, space switch & deep dives) -->
+  <!-- v82c: Persistent Bottom-Right Media Dock (keeps Mixcloud/YouTube/PeerTube/MP4 alive across card close, space switch & deep dives) -->
   <section id="media-dock" class="media-dock hidden" role="region" aria-label="Medien-Player"></section>
+
+  <!-- v83: Calm Active-Filter Pill (only visible when a Format/Foto filter hides cards — 1 click resets!) -->
+  <div id="active-filter-pill" class="active-filter-pill hidden" role="status" aria-live="polite"></div>
 
   <!-- Main Omnidirectional Ordered 2D Tile Grid Viewport (Infinite Zoom-In!) -->
   <main id="grid-viewport" class="grid-viewport">
@@ -749,7 +752,7 @@
     <div class="qs-card">
       <div class="qs-head">
         <span class="qs-slash mono" aria-hidden="true">/</span>
-        <input type="search" id="qs-input" class="qs-input" placeholder="Artikel, Autoren, #Tags oder Räume suchen…" autocomplete="off" spellcheck="false" />
+        <input type="search" id="qs-input" class="qs-input" placeholder="Suchen, https://-Link werbefrei öffnen oder Thema graben…" autocomplete="off" spellcheck="false" />
         <button type="button" class="qs-kbd mono" id="btn-qs-close" title="Schließen (Esc)">Esc</button>
       </div>
       <div id="qs-results" class="qs-results" role="listbox"></div>
