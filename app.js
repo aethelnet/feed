@@ -26245,8 +26245,8 @@
           ${hasCustomBoard ? `<button type="button" class="cf-link" data-shelf-act="reset-board" title="${T("Verschobene Karten wieder kompakt um die Mitte verdichten", "Re-compact moved cards cleanly around center")}">${T("Verdichten", "Compact")}</button>` : ""}
         </div>
         <div class="shelf-dial-row">
-          <span class="mono sm muted">Format</span>
-          <div class="seg-switch" role="group" aria-label="${T("Tisch-Format", "Desk format")}">
+          <span class="mono sm muted">${T("Raster", "Grid")}</span>
+          <div class="seg-switch" role="group" aria-label="${T("Tisch-Raster", "Desk grid")}">
             <button type="button" class="seg-btn ${curMod === "auto" ? "active" : ""}" data-table-mod="auto" title="${T("Museums-Hängung — jede Karte in ihrer echten Ratio", "Museum hanging — native aspect ratios")}">${T("Echt", "True")}</button>
             <button type="button" class="seg-btn ${curMod === "1:1" ? "active" : ""}" data-table-mod="1:1">1:1</button>
             <button type="button" class="seg-btn ${curMod === "4:3" ? "active" : ""}" data-table-mod="4:3">4:3</button>

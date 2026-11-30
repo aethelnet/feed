@@ -147,7 +147,7 @@
     "#btn-floor-down": "Zoom in closer (wheel up / pinch out / E)",
     "#btn-floor-up": "Zoom out / surface here (wheel down / pinch in / Q / Esc)",
     "#btn-grid-center": "Center on origin (key C)",
-    "#btn-shelf-toggle": "Desk format, proximity, pins, recipe & trail",
+    "#btn-shelf-toggle": "Desk grid, proximity, pins, recipe & trail",
     "#btn-hud-search": "Quick search (/)",
   };
 
