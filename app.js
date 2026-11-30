@@ -1283,6 +1283,9 @@
     readerHistory: [],
     focusHistory: [],
     rssSubs: loadRssSubsLocal(),
+    pendingRssNewCards: [], // v101: Silent background RSS staging queue (merged only on '+N neu' click)
+    rssBgChecking: false,
+    rssBgLastRunAt: 0,
     userSpaceData: {}, // v67: pubId -> { profile, viewerPubId, viewerWot, cards, lockedCount, fetchedAt }
     faceDownStacks: (() => {
       try {
@@ -4565,6 +4568,8 @@
     if (sp && sp.isUserSpace && sp.ownerPubId) {
       const unfoldPill = $("#hud-unfold-pill");
       if (unfoldPill) unfoldPill.classList.add("hidden");
+      const rssNewPill = $("#hud-rss-new-pill");
+      if (rssNewPill) rssNewPill.classList.add("hidden");
       const us = state.userSpaceData[sp.ownerPubId];
       const cards = (us && Array.isArray(us.cards)) ? us.cards : [];
       const savedMap = spacePlacements(sp);
@@ -4846,6 +4851,7 @@
         unfoldPill.classList.add("hidden");
       }
     }
+    syncRssNewPill(sp, tw, pinnedIds);
 
     // Free center (0, 0) — NO fixed Regal card blocking the table!
     // First place saved manual placements (honoring multi-span footprints), then keep (0, 0) as a calm '+' start square if unoccupied!
@@ -4957,24 +4963,147 @@
     const xRankMap = new Map(xSorted.map((c, i) => [c.id, xSorted.length > 1 ? (i / (xSorted.length - 1)) * 2 - 1 : 0]));
     const yRankMap = new Map(ySorted.map((c, i) => [c.id, ySorted.length > 1 ? (i / (ySorted.length - 1)) * 2 - 1 : 0]));
 
-    // Compact Hole-Free 2D Compass Packing helper:
-    // Collects the EXACT K tightest free slots around (0,0) (slightly landscape-weighted for calm desk balance)
-    // and bijectively assigns each card to the slot best matching its (nx, ny) compass vector -> ZERO empty white desert!
-    const packDynamicCompassSlots = (items, usedSet, canFitRect, markFitRect) => {
+    // v101: Semantic Fingerprint + Stack Context Magnet + Local 1x Island Cohesion helpers (pure field physics, zero extra chrome)
+    const FIELD_STOP_WORDS = new Set([
+      "über", "unter", "nicht", "eine", "einen", "einem", "einer", "nach", "mehr", "wird", "sind", "auch", "oder",
+      "dass", "sich", "beim", "ohne", "durch", "gegen", "aber", "noch", "schon", "diese", "dieser", "dieses",
+      "warum", "heute", "immer", "wieder", "macht", "neue", "neuen", "neuer", "neues", "artikel", "video", "bericht",
+      "with", "from", "that", "this", "your", "have", "about", "into", "their", "what", "when", "where", "there", "after",
+    ]);
+    const GENERIC_FIELD_CLUSTERS = new Set([
+      "offen", "rss", "web", "lokal", "local", "feed", "artikel", "notiz", "mein tisch", "unbekannt", "allgemein", "",
+    ]);
+    const buildSemanticProfile = (cardOrList) => {
+      const list = (Array.isArray(cardOrList) ? cardOrList : [cardOrList]).filter(Boolean);
+      const tagCounts = new Map();
+      const spatialTags = new Set();
+      const clusterCounts = new Map();
+      const words = new Set();
+      for (const c of list) {
+        const seenCardTags = new Set();
+        for (const rawT of c.tags || []) {
+          const t = String(rawT || "").trim().toLowerCase();
+          if (!t || seenCardTags.has(t)) continue;
+          seenCardTags.add(t);
+          tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+        }
+        const cid = c.baseId || c.id;
+        const spTags = cid && state.spatialTagsByCard ? state.spatialTagsByCard[cid] : null;
+        if (Array.isArray(spTags)) {
+          for (const st of spTags) {
+            const t = String(st || "").trim().toLowerCase();
+            if (t) spatialTags.add(t);
+          }
+        }
+        const cl = String(c.cluster || "").trim().toLowerCase();
+        if (cl && !GENERIC_FIELD_CLUSTERS.has(cl)) {
+          clusterCounts.set(cl, (clusterCounts.get(cl) || 0) + 1);
+        }
+        let addedWords = 0;
+        for (const w of String(c.title || "").toLowerCase().split(/[^a-z0-9äöüß]+/)) {
+          if (w.length >= 5 && !FIELD_STOP_WORDS.has(w)) {
+            words.add(w);
+            addedWords += 1;
+            if (addedWords >= 10) break;
+          }
+        }
+      }
+      const isStack = list.length >= 2;
+      const tagWeights = new Map();
+      for (const [t, cnt] of tagCounts.entries()) {
+        // Sharpened Stack Context: tags shared by 2+ cards inside a stack receive 2x gravity!
+        tagWeights.set(t, isStack ? (cnt >= 2 ? 2.0 : 0.9) : 1.0);
+      }
+      for (const st of spatialTags) {
+        if (!tagWeights.has(st)) tagWeights.set(st, 0.72);
+      }
+      const clusters = new Set(clusterCounts.keys());
+      const sharedClusters = new Set();
+      if (isStack) {
+        for (const [cl, cnt] of clusterCounts.entries()) {
+          if (cnt >= 2) sharedClusters.add(cl);
+        }
+      }
+      return { tagWeights, clusters, sharedClusters, words, isStack };
+    };
+
+    const semanticAffinity = (profA, profB, ubiquitousClusters = null) => {
+      if (!profA || !profB) return 0;
+      let score = 0;
+      // 1. Cluster / source affinity (adaptive IDF: scaled down when >60% of desk shares one single RSS feed!)
+      let clusterBonus = 0;
+      for (const cl of profA.clusters) {
+        if (!profB.clusters.has(cl)) continue;
+        const isUbiquitous = !!(ubiquitousClusters && ubiquitousClusters.has(cl));
+        const isSharedStackCl = profA.sharedClusters.has(cl) || profB.sharedClusters.has(cl);
+        const bonus = isUbiquitous ? (isSharedStackCl ? 0.24 : 0.12) : (isSharedStackCl ? 0.72 : 0.52);
+        if (bonus > clusterBonus) clusterBonus = bonus;
+      }
+      score += clusterBonus;
+
+      // 2. Tag overlap (shared 2x stack tags pull matching single cards strongly into the stack's halo)
+      const [smallMap, largeMap] =
+        profA.tagWeights.size <= profB.tagWeights.size
+          ? [profA.tagWeights, profB.tagWeights]
+          : [profB.tagWeights, profA.tagWeights];
+      let tagScore = 0;
+      for (const [t, wA] of smallMap.entries()) {
+        const wB = largeMap.get(t);
+        if (wB) {
+          tagScore += ((wA + wB) * 0.5) * 0.48;
+        }
+      }
+      score += Math.min(1.18, tagScore);
+
+      // 3. Significant title-token overlap (bridges cross-feed articles even before manual tags align)
+      if (profA.words.size && profB.words.size) {
+        const [sw, lw] = profA.words.size <= profB.words.size ? [profA.words, profB.words] : [profB.words, profA.words];
+        let wordScore = 0;
+        for (const w of sw) {
+          if (lw.has(w)) {
+            wordScore += 0.16;
+            if (wordScore >= 0.34) break;
+          }
+        }
+        score += Math.min(0.34, wordScore);
+      }
+      return Math.min(1.55, score);
+    };
+
+    // Compact Hole-Free 2D Compass + Local 1x Island + Stack Context Magnet Packing:
+    // Collects the EXACT K tightest free slots around (0,0) (landscape-weighted for calm desk balance)
+    // and assigns cards preserving 2D compass quadrants while pulling matching cards around manual stacks/pins
+    // and forming calm local 1x thematic islands with zero empty desert!
+    const packDynamicCompassSlots = (items, usedSet, canFitRect, markFitRect, anchorMagnets = []) => {
       const n = items.length;
       if (!n) return new Map();
-      // Gather candidate free 1x1 slots in expanding rings around (0,0)
+      // Gather candidate free 1x1 slots in expanding rings around (0,0) AND immediate 1-ring halos of explicit manual stacks
+      const magnets = Array.isArray(anchorMagnets) ? anchorMagnets.filter((m) => m && m.profile) : [];
+      const stackMagnets = magnets.filter((m) => (m.strength || 1) >= 1.2);
+      let maxMagnetCoord = 0;
+      for (const m of stackMagnets) {
+        maxMagnetCoord = Math.max(maxMagnetCoord, Math.ceil(Math.abs(m.gx)), Math.ceil(Math.abs(m.gy)));
+      }
       const freeSlots = [];
-      const maxR = Math.max(3, Math.ceil(Math.sqrt(n + usedSet.size + 6)) + 3);
+      const maxR = Math.max(3, Math.ceil(Math.sqrt(n + usedSet.size + 6)) + 3, maxMagnetCoord + 2);
       for (let gx = -maxR; gx <= maxR; gx++) {
         for (let gy = -maxR; gy <= maxR; gy++) {
           if (canFitRect(gx, gy, 1, 1)) {
-            // Subtle landscape aspect (0.86 on X) fills widescreen desktops harmoniously around (0,0)
-            freeSlots.push({ gx, gy, dist: Math.hypot(gx * 0.86, gy) });
+            // Subtle landscape aspect (0.86 on X) fills widescreen desktops harmoniously around (0,0),
+            // while gently favoring immediate orthogonal 1-ring slots around explicit manual stacks
+            let dist = Math.hypot(gx * 0.86, gy);
+            for (const m of stackMagnets) {
+              const dm = Math.hypot((gx - m.gx) * 0.9, gy - m.gy);
+              if (dm <= 1.08) {
+                dist = Math.min(dist, dm + 0.78);
+              }
+            }
+            freeSlots.push({ gx, gy, dist });
           }
         }
       }
       freeSlots.sort((a, b) => a.dist - b.dist || Math.abs(a.gy) - Math.abs(b.gy) || Math.abs(a.gx) - Math.abs(b.gx));
+      // Strict bijective N-slot pool guarantees ZERO empty white holes around (0,0)!
       const pool = freeSlots.slice(0, n);
       if (!pool.length) return new Map();
 
@@ -4995,15 +5124,127 @@
         taken: false,
       }));
 
-      // Most compass-distinct cards (strong corners/edges) claim their semantic direction first; neutral cards settle near center!
-      const rankedItems = [...items].sort((a, b) => Math.hypot(b.nx, b.ny) - Math.hypot(a.nx, a.ny));
+      // Detect ubiquitous single-feed clusters (>60% of dynamic items) so fine #tags still carve sub-islands inside one feed!
+      const clusterFreq = new Map();
+      for (const it of items) {
+        if (!it.profile) continue;
+        for (const cl of it.profile.clusters) clusterFreq.set(cl, (clusterFreq.get(cl) || 0) + 1);
+      }
+      const ubiquitousClusters = new Set();
+      if (n >= 4) {
+        for (const [cl, cnt] of clusterFreq.entries()) {
+          if (cnt / n > 0.6) ubiquitousClusters.add(cl);
+        }
+      }
+
+      // Precompute Stack/Pin magnet pull & local peer cohesion so strong context matches claim their halo first
+      const enriched = items.map((it) => {
+        let maxAnchorPull = 0;
+        const magnetAffs = [];
+        if (it.profile && magnets.length) {
+          for (let mi = 0; mi < magnets.length; mi++) {
+            const m = magnets[mi];
+            const aff = semanticAffinity(it.profile, m.profile, ubiquitousClusters);
+            if (aff >= 0.3) {
+              const pull = aff * (m.strength || 1);
+              magnetAffs.push({ m, aff, pull });
+              if (pull > maxAnchorPull) maxAnchorPull = pull;
+            }
+          }
+        }
+        let peerDegree = 0;
+        if (it.profile && n > 1) {
+          const topPeers = [];
+          for (const other of items) {
+            if (other.id === it.id || !other.profile) continue;
+            const aff = semanticAffinity(it.profile, other.profile, ubiquitousClusters);
+            if (aff >= 0.34) topPeers.push(aff);
+          }
+          if (topPeers.length) {
+            topPeers.sort((a, b) => b - a);
+            peerDegree = (topPeers[0] || 0) + (topPeers[1] || 0) + (topPeers[2] || 0);
+          }
+        }
+        return {
+          ...it,
+          magnetAffs,
+          maxAnchorPull,
+          peerDegree,
+          compassMag: Math.hypot(it.nx, it.ny),
+        };
+      });
+
+      // Placement priority:
+      //  1) Cards strongly magnetized to an explicit Stack/Pin claim its immediate 1-ring halo first
+      //  2) Cohesive island seeds + compass-distinct cards anchor their local neighborhood cleanly
+      //  3) Weak / isolated side-topics settle last gently toward the outer perimeter
+      const rankedItems = [...enriched].sort((a, b) => {
+        const aMag = a.maxAnchorPull >= 0.42 ? a.maxAnchorPull : 0;
+        const bMag = b.maxAnchorPull >= 0.42 ? b.maxAnchorPull : 0;
+        if (Math.abs(bMag - aMag) > 0.04) return bMag - aMag;
+        const aPri = a.peerDegree * 0.58 + a.compassMag * 0.42;
+        const bPri = b.peerDegree * 0.58 + b.compassMag * 0.42;
+        return bPri - aPri;
+      });
+
+      const placedDynamic = [];
       const result = new Map();
       for (const it of rankedItems) {
         let best = null;
         let bestCost = Infinity;
+        const isWeakOutlier = it.maxAnchorPull < 0.22 && it.peerDegree < 0.34 && Number(it.score || 0) < 0.18;
+
         for (const s of normPool) {
           if (s.taken) continue;
-          const cost = Math.hypot(s.sx - it.nx, s.sy - it.ny);
+          // 1. Base global 2D compass vector cost (keeps ← Gegenblick / Vertiefung → & ↑ Aktuell / ↓ Archiv coherent)
+          let cost = Math.hypot(s.sx - it.nx, s.sy - it.ny) * 0.86;
+
+          // 2. Stack Context Magnet & Pin pull (pulls matching cards into 1-ring / 2-ring around sharpened stacks & pins;
+          //    gently keeps unrelated cards from wedging right against an explicit manual stack!)
+          if (it.magnetAffs.length) {
+            let magBonus = 0;
+            for (const ma of it.magnetAffs) {
+              const d = Math.hypot(s.gx - ma.m.gx, s.gy - ma.m.gy);
+              if (d <= 1.55) {
+                magBonus += ma.pull * (d <= 1.05 ? 1.22 : 0.95);
+              } else if (d <= 2.35) {
+                magBonus += ma.pull * 0.48;
+              }
+            }
+            cost -= Math.min(2.2, magBonus);
+          } else if (stackMagnets.length) {
+            for (const m of stackMagnets) {
+              if (Math.hypot(s.gx - m.gx, s.gy - m.gy) <= 1.05) {
+                cost += 0.34;
+              }
+            }
+          }
+
+          // 3. Local 1x Island Cohesion (pulls matching unpinned peers next door; gently separates unrelated islands)
+          if (it.profile && placedDynamic.length) {
+            let peerBonus = 0;
+            let unrelatedPush = 0;
+            for (const p of placedDynamic) {
+              const d = Math.hypot(s.gx - p.gx, s.gy - p.gy);
+              if (d > 2.25) continue;
+              const aff = semanticAffinity(it.profile, p.profile, ubiquitousClusters);
+              if (aff >= 0.36) {
+                if (d <= 1.05) peerBonus += aff * 1.12;
+                else if (d <= 1.5) peerBonus += aff * 0.86;
+                else peerBonus += aff * 0.22;
+              } else if (aff < 0.08 && d <= 1.05) {
+                unrelatedPush += 0.18;
+              }
+            }
+            cost -= Math.min(1.85, peerBonus);
+            cost += Math.min(0.45, unrelatedPush);
+          }
+
+          // 4. Calm Perimeter Drift for low-affinity isolated side-topics
+          if (isWeakOutlier) {
+            cost -= Math.min(0.28, s.dist * 0.065);
+          }
+
           if (cost < bestCost) {
             bestCost = cost;
             best = s;
@@ -5013,10 +5254,41 @@
           best.taken = true;
           markFitRect(best.gx, best.gy, 1, 1);
           result.set(it.id, { gx: best.gx, gy: best.gy });
+          if (it.profile) {
+            placedDynamic.push({ gx: best.gx, gy: best.gy, profile: it.profile });
+          }
         }
       }
       return result;
     };
+
+    // Build Pass-1 anchor magnets from already-placed cards & manual stacks (pooling shared stack tags at 2x!)
+    const orderedById = new Map(ordered.map((c) => [c.id, c]));
+    const activeManualStacks = Array.isArray(state.manualStacksBySpace && state.manualStacksBySpace[sp.id])
+      ? state.manualStacksBySpace[sp.id]
+      : [];
+    const manualStackByAnchorId = new Map();
+    for (const ms of activeManualStacks) {
+      if (!ms || !Array.isArray(ms.ids) || ms.ids.length < 2) continue;
+      const members = ms.ids.map((id) => orderedById.get(id)).filter(Boolean);
+      if (members.length >= 2) {
+        manualStackByAnchorId.set(members[members.length - 1].id, members);
+      }
+    }
+    const pass1Magnets = [];
+    for (const [aid, slot] of assignedCoords.entries()) {
+      const stackMembers = manualStackByAnchorId.get(aid);
+      const cx = slot.gx + ((slot.spanX || 1) - 1) * 0.5;
+      const cy = slot.gy + ((slot.spanY || 1) - 1) * 0.5;
+      if (stackMembers) {
+        pass1Magnets.push({ gx: cx, gy: cy, strength: 1.38, profile: buildSemanticProfile(stackMembers) });
+      } else {
+        const baseCard = orderedById.get(aid);
+        if (baseCard) {
+          pass1Magnets.push({ gx: cx, gy: cy, strength: 0.85, profile: buildSemanticProfile(baseCard) });
+        }
+      }
+    }
 
     // Place any multi-span unplaced cards first, then pack all 1x1 dynamic cards compactly with zero holes
     const singleDynamicItems = [];
@@ -5029,10 +5301,16 @@
         markRectUsed(found.gx, found.gy, sx, sy);
         assignedCoords.set(base.id, { gx: found.gx, gy: found.gy, spanX: sx, spanY: sy, neighbors: null, manual: false });
       } else {
-        singleDynamicItems.push({ id: base.id, nx: xRankMap.get(base.id) ?? 0, ny: yRankMap.get(base.id) ?? 0 });
+        singleDynamicItems.push({
+          id: base.id,
+          nx: xRankMap.get(base.id) ?? 0,
+          ny: yRankMap.get(base.id) ?? 0,
+          score: Number((base._eval && base._eval.score) || 0),
+          profile: buildSemanticProfile(base),
+        });
       }
     }
-    const packedCoords = packDynamicCompassSlots(singleDynamicItems, used, canReserveRect, markRectUsed);
+    const packedCoords = packDynamicCompassSlots(singleDynamicItems, used, canReserveRect, markRectUsed, pass1Magnets);
     for (const it of singleDynamicItems) {
       const c = packedCoords.get(it.id) || { gx: 1, gy: 0 };
       assignedCoords.set(it.id, { gx: c.gx, gy: c.gy, spanX: 1, spanY: 1, neighbors: null, manual: false });
@@ -5230,32 +5508,57 @@
           ? state.stackPeeledBySpace[sp.id]
           : []
       );
+      const tileByBaseId = new Map(cardTiles.map((ct) => [ct.baseId, ct]));
+      const manualHalfMembersByAnchor = new Map();
+      const manualHalfTuckedIds = new Set();
+      for (const ms of activeManualStacks) {
+        if (!ms || !Array.isArray(ms.ids) || ms.ids.length < 2) continue;
+        const presentTiles = ms.ids.map((id) => tileByBaseId.get(id)).filter(Boolean);
+        if (presentTiles.length < 2) continue;
+        const anchorTile = presentTiles[presentTiles.length - 1];
+        manualHalfMembersByAnchor.set(anchorTile.baseId, presentTiles);
+        for (let i = 0; i < presentTiles.length - 1; i++) {
+          manualHalfTuckedIds.add(presentTiles[i].baseId);
+        }
+      }
       let coreTiles = cardTiles.filter(
         (ct) =>
-          ct.isUserLocal ||
-          ct.isForgeDoc ||
-          pinnedIds.has(ct.baseId) ||
-          isCardSaved(ct) ||
-          curatedSet.has(ct.baseId) ||
-          peeledHalfSet.has(ct.baseId)
+          !manualHalfTuckedIds.has(ct.baseId) &&
+          (ct.isUserLocal ||
+            ct.isForgeDoc ||
+            pinnedIds.has(ct.baseId) ||
+            isCardSaved(ct) ||
+            curatedSet.has(ct.baseId) ||
+            peeledHalfSet.has(ct.baseId) ||
+            manualHalfMembersByAnchor.has(ct.baseId))
       );
       if (!coreTiles.length) {
-        coreTiles = cardTiles.slice(0, 3);
+        coreTiles = cardTiles.filter((ct) => !manualHalfTuckedIds.has(ct.baseId)).slice(0, 3);
       }
       const coreIdSet = new Set(coreTiles.map((c) => c.baseId));
-      const tuckedPool = cardTiles.filter((ct) => !coreIdSet.has(ct.baseId));
-      const groupsByCore = new Map(coreTiles.map((ct) => [ct.baseId, [ct]]));
+      const tuckedPool = cardTiles.filter((ct) => !coreIdSet.has(ct.baseId) && !manualHalfTuckedIds.has(ct.baseId));
+      const groupsByCore = new Map(
+        coreTiles.map((ct) => {
+          const mGroup = manualHalfMembersByAnchor.get(ct.baseId);
+          if (mGroup && mGroup.length >= 2) {
+            return [ct.baseId, mGroup.map((m, idx) => (idx === 0 ? { ...m, gx: ct.gx, gy: ct.gy } : m))];
+          }
+          return [ct.baseId, [ct]];
+        })
+      );
+      const coreProfileById = new Map(
+        coreTiles.map((ct) => [ct.baseId, buildSemanticProfile(groupsByCore.get(ct.baseId) || [ct])])
+      );
       const extraByCore = new Map();
       for (const ct of tuckedPool) {
         let bestCore = null;
         let bestScore = -Infinity;
-        const cTags = new Set((ct.tags || []).map((x) => String(x).toLowerCase()));
+        const cProf = buildSemanticProfile(ct);
         for (const core of coreTiles) {
-          let sc = -Math.hypot(ct.gx - core.gx, ct.gy - core.gy) * 0.45;
-          if (core.cluster && ct.cluster && String(core.cluster).toLowerCase() === String(ct.cluster).toLowerCase()) sc += 3.0;
-          for (const tg of core.tags || []) {
-            if (cTags.has(String(tg).toLowerCase())) sc += 1.4;
-          }
+          const coreProf = coreProfileById.get(core.baseId);
+          const aff = semanticAffinity(cProf, coreProf);
+          let sc = -Math.hypot(ct.gx - core.gx, ct.gy - core.gy) * 0.42 + aff * 3.1;
+          if (manualHalfMembersByAnchor.has(core.baseId) && aff >= 0.45) sc += 0.65;
           if (sc > bestScore) {
             bestScore = sc;
             bestCore = core;
@@ -5263,14 +5566,15 @@
         }
         if (bestCore) {
           const arr = groupsByCore.get(bestCore.baseId);
-          if (arr.length < 4) arr.push(ct);
+          const cap = manualHalfMembersByAnchor.has(bestCore.baseId) ? Math.max(5, arr.length + 2) : 4;
+          if (arr.length < cap) arr.push(ct);
           else extraByCore.set(bestCore.baseId, (extraByCore.get(bestCore.baseId) || 0) + 1);
         }
       }
       const islandCoreTiles = coreTiles.map((ct) => {
         const grp = groupsByCore.get(ct.baseId) || [ct];
-        const key = `half::${sp.id}::${ct.baseId}`;
-        const built = grp.length > 1 ? buildIslandTileFromGroup(grp, key, "island", extraByCore.get(ct.baseId) || 0) : ct;
+        const key = manualHalfMembersByAnchor.has(ct.baseId) ? `ustack::${sp.id}::${ct.baseId}` : `half::${sp.id}::${ct.baseId}`;
+        const built = grp.length > 1 ? buildIslandTileFromGroup(grp, key, manualHalfMembersByAnchor.has(ct.baseId) ? "manual" : "island", extraByCore.get(ct.baseId) || 0) : ct;
         return { ...built, isHomeCore: true };
       });
       const coreGaps = toothGapTiles.filter((gt) => gt.gx === 0 && gt.gy === 0);
@@ -6182,6 +6486,7 @@
         ct.isManualPlaced ||
         ct.isUserLocal ||
         ct.isForgeDoc ||
+        ct.islandKind === "manual" ||
         pinnedIds.has(ct.baseId) ||
         (ct.spanX || 1) > 1 ||
         (ct.spanY || 1) > 1 ||
@@ -6191,8 +6496,20 @@
           Date.now() < state.activeIslandAnchor.until &&
           (ct.islandKey === state.activeIslandAnchor.key || ct.baseId === state.activeIslandAnchor.baseId));
 
+      const pass2Magnets = [];
       for (const ct of surfaceCards) {
-        if (isStickySurface(ct)) markCompact(ct.gx, ct.gy, ct.spanX || 1, ct.spanY || 1);
+        if (isStickySurface(ct)) {
+          markCompact(ct.gx, ct.gy, ct.spanX || 1, ct.spanY || 1);
+          const cx = ct.gx + ((ct.spanX || 1) - 1) * 0.5;
+          const cy = ct.gy + ((ct.spanY || 1) - 1) * 0.5;
+          const isManualStack = ct.islandKind === "manual" && Array.isArray(ct.islandTiles) && ct.islandTiles.length >= 2;
+          pass2Magnets.push({
+            gx: cx,
+            gy: cy,
+            strength: isManualStack ? 1.38 : 0.85,
+            profile: buildSemanticProfile(isManualStack ? ct.islandTiles : ct),
+          });
+        }
       }
       for (const g of toothGapTiles) {
         if (canCompact(g.gx, g.gy, 1, 1)) markCompact(g.gx, g.gy, 1, 1);
@@ -6204,8 +6521,10 @@
           id: ct.baseId,
           nx: xRankMap.get(ct.baseId) ?? clamp(ct.gx / 3, -1, 1),
           ny: yRankMap.get(ct.baseId) ?? clamp(ct.gy / 3, -1, 1),
+          score: Number(ct.score || 0),
+          profile: buildSemanticProfile(Array.isArray(ct.islandTiles) && ct.islandTiles.length >= 2 ? ct.islandTiles : ct),
         }));
-        const repacked = packDynamicCompassSlots(dynItems, compactUsed, canCompact, markCompact);
+        const repacked = packDynamicCompassSlots(dynItems, compactUsed, canCompact, markCompact, pass2Magnets);
         surfaceCards = surfaceCards.map((ct) => {
           const nc = repacked.get(ct.baseId);
           if (!nc) return ct;
@@ -22753,14 +23072,20 @@
             renderGrid();
           })();
         } else if (state.localCompanionOnline && !state._rssAutoRefreshedOnBoot && state.rssSubs.length) {
-          // Quietly auto-refresh stale subscribed RSS feeds (> 15 min old) on boot!
+          // v101: Never-fetched subs load directly; already-populated stale subs (>15 min) stage new articles silently into '+N neu'
+          // so the desk NEVER jumps under the user's eyes!
           state._rssAutoRefreshedOnBoot = true;
           const staleCutoff = Date.now() - 15 * 60 * 1000;
-          const stale = state.rssSubs.filter((s) => !s.lastFetchedAt || s.lastFetchedAt < staleCutoff).slice(0, 4);
-          if (stale.length) {
+          const activeSubs = state.rssSubs.filter((s) => s && !s.muted && /^https?:\/\//i.test(s.url || ""));
+          const neverFetched = activeSubs.filter((s) => !s.lastFetchedAt || !s.count).slice(0, 4);
+          const stalePopulated = activeSubs.filter((s) => s.lastFetchedAt && s.count > 0 && s.lastFetchedAt < staleCutoff).slice(0, 4);
+          if (neverFetched.length || stalePopulated.length) {
             (async () => {
-              for (const sub of stale) {
+              for (const sub of neverFetched) {
                 try { await fetchAndStoreRssFeed(sub.url, true, 8); } catch {}
+              }
+              if (stalePopulated.length) {
+                try { await checkSubscribedRssInBackground({ forceStale: true, maxSubs: 4 }); } catch {}
               }
             })();
           }
@@ -23670,6 +23995,160 @@
     }
   }
 
+  // ==================== V101 CALM BACKGROUND RSS CHECK ('+N neu' HUD PILL) ====================
+  const RSS_BG_POLL_MS = 20 * 60 * 1000; // 20 minutes, strictly silent & visible-tab only
+
+  function normalizeRssLink(rawUrl) {
+    const s = String(rawUrl || "").trim().toLowerCase();
+    if (!s) return "";
+    return s.replace(/#.*$/, "").replace(/\/+$/, "");
+  }
+
+  function rssCardCanonicalLink(card) {
+    if (!card) return "";
+    const firstOut = Array.isArray(card.outgoingLinks) && card.outgoingLinks[0] && card.outgoingLinks[0].url;
+    return normalizeRssLink(firstOut || card.archiveUrl || card.sourceUrl || "");
+  }
+
+  function prunePendingRssAgainstDesk() {
+    if (!Array.isArray(state.pendingRssNewCards) || !state.pendingRssNewCards.length) return;
+    const existingIds = new Set((DATA.cards || []).map((c) => c && c.id).filter(Boolean));
+    const existingLinks = new Set((DATA.cards || []).map((c) => rssCardCanonicalLink(c)).filter(Boolean));
+    state.pendingRssNewCards = state.pendingRssNewCards.filter((c) => {
+      if (!c || !c.id || existingIds.has(c.id)) return false;
+      const lnk = rssCardCanonicalLink(c);
+      if (lnk && existingLinks.has(lnk)) return false;
+      if (isCardFromMutedFeed(c)) return false;
+      return true;
+    });
+  }
+
+  function getPendingRssCardsForSpace(spOverride = null, twOverride = null, pinnedOverride = null) {
+    prunePendingRssAgainstDesk();
+    if (!state.pendingRssNewCards.length) return [];
+    const sp = spOverride || activeSpace();
+    if (!sp || sp.isUserSpace) return [];
+    const tw = twOverride || flattenedTags(sp);
+    const pinnedIds = pinnedOverride || new Set((activePins(sp) || []).map((p) => p && p.baseId).filter(Boolean));
+    const dismissed = new Set((state.coreLoop && state.coreLoop.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
+    return state.pendingRssNewCards.filter((c) => !dismissed.has(c.id) && isLiveWebCardInSpace(c, sp, tw, pinnedIds, false));
+  }
+
+  function syncRssNewPill(spOverride = null, twOverride = null, pinnedOverride = null) {
+    const pill = $("#hud-rss-new-pill");
+    if (!pill) return;
+    const visibleNew = getPendingRssCardsForSpace(spOverride, twOverride, pinnedOverride);
+    const n = visibleNew.length;
+    if (n > 0) {
+      pill.textContent = T(`+${n} neu`, `+${n} new`);
+      pill.title = T(
+        `${n} ${n === 1 ? "neuer Artikel" : "neue Artikel"} aus deinen RSS-Abos — Klick legt ${n === 1 ? "ihn" : "sie"} ruhig oben auf den Tisch`,
+        `${n} new ${n === 1 ? "article" : "articles"} from your RSS subscriptions — click to place calmly on the desk`
+      );
+      pill.classList.remove("hidden");
+    } else {
+      pill.classList.add("hidden");
+      pill.textContent = "";
+    }
+  }
+
+  async function checkSubscribedRssInBackground(opts = {}) {
+    if (!state.localCompanionOnline) return 0;
+    if (!opts.ignoreVisibility && document.visibilityState !== "visible") return 0;
+    if (state.rssBgChecking) return 0;
+    const now = Date.now();
+    if (!opts.forceStale && state.rssBgLastRunAt && now - state.rssBgLastRunAt < RSS_BG_POLL_MS - 30_000) return 0;
+    const subs = (state.rssSubs || [])
+      .filter((s) => s && !s.muted && /^https?:\/\//i.test(s.url || ""))
+      .sort((a, b) => Number(a.lastFetchedAt || 0) - Number(b.lastFetchedAt || 0))
+      .slice(0, Math.max(1, Number(opts.maxSubs || 6)));
+    if (!subs.length) return 0;
+
+    state.rssBgChecking = true;
+    state.rssBgLastRunAt = now;
+    let stagedNow = 0;
+    try {
+      prunePendingRssAgainstDesk();
+      const seenIds = new Set([
+        ...(DATA.cards || []).map((c) => c && c.id).filter(Boolean),
+        ...state.pendingRssNewCards.map((c) => c && c.id).filter(Boolean),
+      ]);
+      const seenLinks = new Set([
+        ...(DATA.cards || []).map((c) => rssCardCanonicalLink(c)).filter(Boolean),
+        ...state.pendingRssNewCards.map((c) => rssCardCanonicalLink(c)).filter(Boolean),
+      ]);
+      const sp = activeSpace();
+      const dismissed = new Set((sp && state.coreLoop && state.coreLoop.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
+
+      let touchedSubMeta = false;
+      for (const sub of subs) {
+        try {
+          const r = await fetch("/api/rss/fetch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: sub.url, maxItems: 8 }),
+          });
+          if (!r.ok) continue;
+          const data = await r.json();
+          if (!data || !data.ok || !Array.isArray(data.cards)) continue;
+          sub.lastFetchedAt = Date.now();
+          if (data.feedTitle && !sub.title) sub.title = data.feedTitle;
+          touchedSubMeta = true;
+          for (const card of data.cards) {
+            if (!card || !card.id || seenIds.has(card.id) || dismissed.has(card.id)) continue;
+            const lnk = rssCardCanonicalLink(card);
+            if (lnk && seenLinks.has(lnk)) continue;
+            if (!card.rssFeedUrl) card.rssFeedUrl = data.feedUrl || sub.url;
+            state.pendingRssNewCards.push(card);
+            seenIds.add(card.id);
+            if (lnk) seenLinks.add(lnk);
+            stagedNow += 1;
+          }
+        } catch {}
+      }
+      if (touchedSubMeta) persistRssSubs();
+      // Keep staging queue bounded cleanly
+      if (state.pendingRssNewCards.length > 60) {
+        state.pendingRssNewCards = state.pendingRssNewCards.slice(-60);
+      }
+    } finally {
+      state.rssBgChecking = false;
+      syncRssNewPill();
+    }
+    return stagedNow;
+  }
+
+  async function mergePendingRssNewCards() {
+    const sp = activeSpace();
+    const toMerge = getPendingRssCardsForSpace(sp);
+    if (!toMerge.length) {
+      syncRssNewPill();
+      return 0;
+    }
+    const mergedIds = new Set();
+    for (const card of toMerge) {
+      // Fresh arrivals sit calmly along the '↑ Aktuell' top edge
+      const freshCard = {
+        ...card,
+        minutesAgo: typeof card.minutesAgo === "number" ? Math.min(card.minutesAgo, 25) : 5,
+      };
+      await upsertPersistedCard(freshCard, false);
+      mergedIds.add(card.id);
+    }
+    state.pendingRssNewCards = state.pendingRssNewCards.filter((c) => c && !mergedIds.has(c.id));
+    syncRssNewPill();
+    renderSourcesDrawer();
+    renderGrid(null, { animateLabyrinth: true });
+    const n = mergedIds.size;
+    toast(
+      T(
+        `+${n} ${n === 1 ? "neuer Artikel" : "neue Artikel"} ruhig auf den Tisch gelegt`,
+        `+${n} new ${n === 1 ? "article" : "articles"} placed calmly on the desk`
+      )
+    );
+    return n;
+  }
+
   async function fetchAndStoreRssFeed(rawUrl, addSub = true, maxItems = 10, opts = {}) {
     const url = String(rawUrl || "").trim();
     if (!url) return 0;
@@ -23687,6 +24166,8 @@
     for (const card of data.cards) {
       await upsertPersistedCard(card, false);
     }
+    prunePendingRssAgainstDesk();
+    syncRssNewPill();
     if (addSub) {
       const existing = state.rssSubs.find((s) => s.url === feedUrl);
       if (existing) {
@@ -24577,12 +25058,26 @@
     renderGrid();
     toast(T("Alle Karten in diesem Fach aufgeklappt", "All cards unfolded in this bay"));
   });
+  $("#hud-rss-new-pill")?.addEventListener("click", () => {
+    mergePendingRssNewCards();
+  });
+  // v101: Silent 20-minute background RSS check (strictly visible tab only; stages into '+N neu', never reshuffles desk!)
+  setInterval(() => {
+    if (document.visibilityState === "visible") checkSubscribedRssInBackground();
+  }, RSS_BG_POLL_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && Date.now() - (state.rssBgLastRunAt || 0) >= RSS_BG_POLL_MS) {
+      checkSubscribedRssInBackground();
+    }
+  });
   $("#btn-src-fresh-start")?.addEventListener("click", () => {
     ensureFreshStarterCards();
     state.spaces = buildFreshStarterSpaces();
     state.activeSpaceId = state.spaces[0].id;
     state.hideDemoCards = true;
     state.rssSubs = [];
+    state.pendingRssNewCards = [];
+    syncRssNewPill();
     state.pinsBySpace = {};
     state.placementsBySpace = {};
     state.unfoldedCard = null;
@@ -26733,7 +27228,16 @@
     if (target.kind === "plain-card") {
       if (target.zone === "center") {
         // Center drop on a plain card -> Stack A onto B as a swipeable Island-Stack (zero destructive overwrite!)
+        // Anchor target card cleanly at its current desk slot so the sharpened stack stays put while matching neighbors glide around it!
         pushBoardUndo("Karten gestapelt");
+        const dstTile = state.currentTiles.find((x) => x.baseId === dstCard.id);
+        if (dstTile && Number.isFinite(dstTile.gx) && Number.isFinite(dstTile.gy)) {
+          const pm = spacePlacements(sp);
+          if (!pm[dstCard.id]) {
+            pm[dstCard.id] = { gx: dstTile.gx, gy: dstTile.gy, neighbors: null };
+            ENG.saveSpacePlacements({ spaceId: sp.id, positions: pm, updatedAt: Date.now() });
+          }
+        }
         state.manualStacksBySpace ||= {};
         const list = (state.manualStacksBySpace[sp.id] ||= []);
         // Remove draggedBaseId from any previous manual stack first
