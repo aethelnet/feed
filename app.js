@@ -4776,12 +4776,18 @@
       });
     }
 
-    // v102: Honest Hard-Exclude (recipe tags <= -1.2 cleanly filter unpinned polluting cards off the desk,
+    // v102/v104: Honest Hard-Exclude (recipe tags <= -1.2 + per-Space muted sources cleanly filter unpinned polluting cards off the desk,
     // while recording exact suppressed counts + full Space context snapshot for the 360-degree Recipe Audit!)
     const suppressedByTag = {};
+    const suppressedBySource = {};
     const suppressedCards = [];
     const hasHardNegativeInRecipe = Object.values(tw || {}).some((w) => Number(w || 0) <= -1.2);
-    if (!isWeitwinkel && hasHardNegativeInRecipe) {
+    const mutedSourceSet = new Set(
+      (Array.isArray(sp.mutedSources) ? sp.mutedSources : [])
+        .map((s) => String(s || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+    if (!isWeitwinkel && (hasHardNegativeInRecipe || mutedSourceSet.size > 0)) {
       const keptPool = [];
       for (const c of poolCards) {
         const isProtected =
@@ -4791,19 +4797,34 @@
           c.isForgeDoc ||
           c.isStarterGuide;
         if (!isProtected) {
-          const rm = evaluateCardRecipeMatch(c, tw);
-          if (rm.hardExcludedBy && rm.hardExcludedBy.length > 0) {
+          const srcLabel = cleanCardSourceName(c.cluster || c.author || c.pool || "");
+          const srcKey = srcLabel.trim().toLowerCase();
+          if (srcKey && mutedSourceSet.has(srcKey)) {
+            suppressedBySource[srcLabel] = (suppressedBySource[srcLabel] || 0) + 1;
             suppressedCards.push({
               id: c.id,
               title: c.title || "",
-              cluster: cleanCardSourceName(c.cluster || c.author || c.pool || ""),
+              cluster: srcLabel,
               tags: Array.isArray(c.tags) ? c.tags : [],
-              by: rm.hardExcludedBy,
+              by: [`src:${srcLabel}`],
             });
-            for (const ht of rm.hardExcludedBy) {
-              suppressedByTag[ht] = (suppressedByTag[ht] || 0) + 1;
-            }
             continue;
+          }
+          if (hasHardNegativeInRecipe) {
+            const rm = evaluateCardRecipeMatch(c, tw);
+            if (rm.hardExcludedBy && rm.hardExcludedBy.length > 0) {
+              suppressedCards.push({
+                id: c.id,
+                title: c.title || "",
+                cluster: srcLabel,
+                tags: Array.isArray(c.tags) ? c.tags : [],
+                by: rm.hardExcludedBy,
+              });
+              for (const ht of rm.hardExcludedBy) {
+                suppressedByTag[ht] = (suppressedByTag[ht] || 0) + 1;
+              }
+              continue;
+            }
           }
         }
         keptPool.push(c);
@@ -4818,6 +4839,7 @@
       totalVisible: poolCards.length,
       suppressedCount: suppressedCards.length,
       suppressedByTag,
+      suppressedBySource,
       suppressedCards: suppressedCards.slice(0, 40),
       radPct,
       isWeitwinkel: !!isWeitwinkel,
@@ -5356,8 +5378,9 @@
       }
     }
     const pass1Magnets = [];
+    const stackMagnetActive = !sp.stackMagnetOff;
     for (const [aid, slot] of assignedCoords.entries()) {
-      const stackMembers = manualStackByAnchorId.get(aid);
+      const stackMembers = stackMagnetActive ? manualStackByAnchorId.get(aid) : null;
       const cx = slot.gx + ((slot.spanX || 1) - 1) * 0.5;
       const cy = slot.gy + ((slot.spanY || 1) - 1) * 0.5;
       if (stackMembers) {
@@ -6647,7 +6670,7 @@
           markCompact(ct.gx, ct.gy, ct.spanX || 1, ct.spanY || 1);
           const cx = ct.gx + ((ct.spanX || 1) - 1) * 0.5;
           const cy = ct.gy + ((ct.spanY || 1) - 1) * 0.5;
-          const isManualStack = ct.islandKind === "manual" && Array.isArray(ct.islandTiles) && ct.islandTiles.length >= 2;
+          const isManualStack = !sp.stackMagnetOff && ct.islandKind === "manual" && Array.isArray(ct.islandTiles) && ct.islandTiles.length >= 2;
           pass2Magnets.push({
             gx: cx,
             gy: cy,
@@ -15651,42 +15674,92 @@
           <span>${T("Rezept", "Recipe")} <strong>${audit.weightScale} %</strong> · ${esc(radLabel)} (${audit.radPct} %) · ${T("Aktualität", "Fresh")} ${Math.round(Number(sp.freshness ?? 0.5) * 100)} % · ${esc(fmtSubstancePref(Number(sp.substancePref ?? 0)))}</span>
         </div>`);
 
-      // Line 2: Hard-excluded count (transparent & 1-click reversible)
+      // Line 2: Hard-excluded count (tags + muted sources, transparent & 1-click reversible)
       if (supCount > 0) {
-        const byList = Object.entries(audit.suppressedByTag || {})
+        const byTagParts = Object.entries(audit.suppressedByTag || {})
           .sort((a, b) => b[1] - a[1])
-          .slice(0, 4)
-          .map(([k, n]) => `${/^["']/.test(k) ? esc(k) : `#${esc(k)}`} (${n})`)
-          .join(" · ");
+          .slice(0, 3)
+          .map(([k, n]) => `${/^["']/.test(k) ? esc(k) : `#${esc(k)}`} (${n})`);
+        const bySrcParts = Object.entries(audit.suppressedBySource || {})
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 3)
+          .map(([k, n]) => `${esc(shortLabel(k, 16))} (${n})`);
+        const byList = [...byTagParts, ...bySrcParts].slice(0, 4).join(" · ");
         rows.push(`
           <div class="rd-audit-line">
             <span class="rd-audit-k">${T("Gefiltert", "Hidden")}</span>
             <div class="rd-audit-chips">
-              <span class="rd-audit-chip is-neg">${supCount} ${T("raus durch", "hidden by")} ${byList || T("Negativ-Filter", "excludes")}</span>
-              <button type="button" class="rd-audit-chip is-btn" data-audit-clear-excludes="1" title="${T("Alle harten Negativ-Filter (<= -1.2) in diesem Fach entfernen", "Remove all hard exclude filters in this bay")}">${T("Alle zeigen", "Show all")}</button>
+              <span class="rd-audit-chip is-neg">${supCount} ${T("raus durch", "hidden by")} ${byList || T("Filter", "filters")}</span>
+              <button type="button" class="rd-audit-chip is-btn" data-audit-clear-excludes="1" title="${T("Alle Negativ-Tags & stummen Quellen in diesem Fach wieder einblenden", "Restore all excluded tags & muted sources in this bay")}">${T("Alle zeigen", "Show all")}</button>
             </div>
           </div>`);
       }
 
-      // Line 3: Actual sources/clusters feeding this Space right now
-      if (topSources.length) {
+      // Line 3: Interactive Sources toggle (click any source chip to mute/unmute it cleanly in THIS Space!)
+      const mutedList = Array.isArray(sp.mutedSources) ? sp.mutedSources : [];
+      const mutedLower = new Set(mutedList.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean));
+      const suppressedSrcEntries = Object.entries(audit.suppressedBySource || {});
+      const mutedSrcDisplay = [];
+      const seenMutedLow = new Set();
+      for (const [src, cnt] of suppressedSrcEntries) {
+        const low = src.toLowerCase();
+        seenMutedLow.add(low);
+        mutedSrcDisplay.push([src, cnt]);
+      }
+      for (const m of mutedList) {
+        const low = String(m || "").trim().toLowerCase();
+        if (low && !seenMutedLow.has(low)) {
+          seenMutedLow.add(low);
+          mutedSrcDisplay.push([m, 0]);
+        }
+      }
+      if (topSources.length || mutedSrcDisplay.length) {
+        const srcBtns = [
+          ...topSources.map(
+            ([src, cnt]) =>
+              `<button type="button" class="rd-audit-chip is-btn" data-audit-toggle-source="${esc(src)}" title="${T(`Quelle „${src}“ in diesem Fach ausblenden (Klick schaltet um)`, `Mute source "${src}" in this bay (click to toggle)`)}">${esc(shortLabel(src, 22))} <span class="muted">(${cnt})</span></button>`
+          ),
+          ...mutedSrcDisplay.map(
+            ([src, cnt]) =>
+              `<button type="button" class="rd-audit-chip is-neg is-btn is-muted-src" data-audit-toggle-source="${esc(src)}" title="${T(`Quelle „${src}“ wieder einblenden`, `Restore source "${src}"`)}"><span>${esc(shortLabel(src, 20))}${cnt > 0 ? ` (${cnt} ${T("raus", "out")})` : ""}</span><span class="rd-audit-chip-x" aria-hidden="true">×</span></button>`
+          ),
+        ];
         rows.push(`
           <div class="rd-audit-line">
             <span class="rd-audit-k">${T("Quellen", "Sources")}</span>
-            <div class="rd-audit-chips">
-              ${topSources.map(([src, cnt]) => `<span class="rd-audit-chip">${esc(shortLabel(src, 22))} <span class="muted">(${cnt})</span></span>`).join("")}
-            </div>
+            <div class="rd-audit-chips">${srcBtns.join("")}</div>
           </div>`);
       }
 
-      // Line 4: Active Pin & Stack magnets
-      if (pinPulledTags.length || stackSharedTags.length) {
+      // Line 4: Interactive Pin & Stack Magnets (toggle magnet on/off OR click any pulled #tag to toggle it in recipe!)
+      const hasStackControls = manualStacks.some((ms) => ms && Array.isArray(ms.ids) && ms.ids.length >= 2);
+      if (pinPulledTags.length || stackSharedTags.length || hasStackControls || pins.length) {
         const magChips = [];
-        for (const [tl] of stackSharedTags) {
-          magChips.push(`<span class="rd-audit-chip is-pos" title="${T("Durch manuell gestapelte Karten 2x verstärkt", "Amplified 2x by manual stack")}">${T("Stapel", "Stack")} #${esc(tl)} 2×</span>`);
+        if (hasStackControls) {
+          const smOn = !sp.stackMagnetOff;
+          magChips.push(
+            `<button type="button" class="rd-audit-chip is-btn ${smOn ? "is-pos" : ""}" data-audit-toggle-stack-magnet="1" title="${T("Stapel-Kontext-Magnet für dieses Fach an-/ausschalten", "Toggle stack context magnet on/off for this bay")}">${T("Stapel-Magnet", "Stack magnet")}: ${smOn ? T("An", "On") : T("Aus", "Off")}</button>`
+          );
+        }
+        if (!sp.stackMagnetOff) {
+          for (const [tl] of stackSharedTags) {
+            const inRec = twLowerMap.has(tl);
+            magChips.push(
+              `<button type="button" class="rd-audit-chip is-btn ${inRec ? "is-pos" : ""}" data-audit-promote-tag="${esc(tl)}" title="${inRec ? T("Im Rezept aktiv — Klick entfernt wieder", "Active in recipe — click to remove") : T("Klick übernimmt #tag (+0.85) dauerhaft ins Rezept", "Click to toggle #tag (+0.85) in recipe")}">${T("Stapel", "Stack")} #${esc(tl)} 2×${inRec ? " ✓" : ""}</button>`
+            );
+          }
+        }
+        if (pins.length) {
+          const pinLabels = { anchor: T("Aus", "Off"), soft: T("Leise", "Soft"), strong: T("Stark", "Strong") };
+          magChips.push(
+            `<button type="button" class="rd-audit-chip is-btn ${pinAlgo !== "anchor" ? "is-pos" : ""}" data-audit-cycle-pin-algo="1" title="${T("Pin-Einfluss umschalten: Aus → Leise → Stark", "Cycle pin steering: Off → Soft → Strong")}">Pins (${pins.length}): ${esc(pinLabels[pinAlgo] || pinAlgo)}</button>`
+          );
         }
         for (const [tg, w] of pinPulledTags) {
-          magChips.push(`<span class="rd-audit-chip ${w >= 0 ? "is-pos" : "is-neg"}" title="${T("Aktiv durch gepinnte Karten gezogen", "Pulled by active pins")}">Pin #${esc(tg)} ${fmtW(w)}</span>`);
+          const inRec = twLowerMap.has(String(tg).toLowerCase());
+          magChips.push(
+            `<button type="button" class="rd-audit-chip is-btn ${w >= 0 ? "is-pos" : "is-neg"}" data-audit-promote-tag="${esc(tg)}" title="${T("Klick übernimmt oder entfernt diesen Pin-Tag im Rezept", "Click to toggle this pin tag in recipe")}">Pin #${esc(tg)} ${fmtW(w)}${inRec ? " ✓" : ""}</button>`
+          );
         }
         rows.push(`
           <div class="rd-audit-line">
@@ -15758,7 +15831,7 @@
       }
 
       const denom = Math.max(1, totalVis + supCount);
-      const entries = Array.from(tagMap.entries())
+      const allEntries = Array.from(tagMap.entries())
         .map(([low, item]) => {
           const rec = twLowerMap.get(low);
           const w = rec ? rec.w : 0;
@@ -15771,12 +15844,20 @@
           if (b.totalHits !== a.totalHits) return b.totalHits - a.totalHits;
           if (a.isBanned !== b.isBanned) return a.isBanned ? -1 : 1;
           return a.tag.localeCompare(b.tag);
-        })
-        .slice(0, 14);
+        });
+      const isRadarExpanded = !!(state.radarExpandedBySpace && state.radarExpandedBySpace[sp.id]);
+      const limit = isRadarExpanded ? 24 : 8;
+      const entries = allEntries.slice(0, limit);
+      const hiddenMore = Math.max(0, Math.min(24, allEntries.length) - entries.length);
 
       if (entries.length) {
         if (radarWrap) radarWrap.classList.remove("hidden");
         if (quickEl) quickEl.classList.add("hidden");
+        const moreBtnHtml = hiddenMore > 0
+          ? `<button type="button" class="rd-radar-more" data-radar-expand="1">${T(`+ ${hiddenMore} weitere Themen anzeigen`, `+ Show ${hiddenMore} more topics`)}</button>`
+          : isRadarExpanded && allEntries.length > 8
+          ? `<button type="button" class="rd-radar-more" data-radar-expand="0">${T("Weniger anzeigen", "Show less")}</button>`
+          : "";
         radarEl.innerHTML = entries
           .map((e) => {
             const labelTxt = /^["']/.test(e.tag) ? e.tag : `#${e.tag}`;
@@ -15789,15 +15870,15 @@
               : `${e.count} (${e.pct}%)`;
             return `
               <div class="rd-radar-row ${rowCls}" style="--radar-pct:${e.pct}%">
-                <span class="rd-radar-info">
-                  <span class="rd-radar-tag" title="${esc(labelTxt)}">${esc(labelTxt)}</span>
+                <button type="button" class="rd-radar-info" data-radar-cycle="${esc(e.tag)}" title="${T("Klick schaltet um: neutral → +0.85 → −1.35 (raus) → neutral", "Click cycles: neutral → +0.85 → −1.35 (hide) → neutral")}">
+                  <span class="rd-radar-tag">${esc(labelTxt)}</span>
                   <span class="rd-radar-meta ${metaCls}">${esc(metaTxt)}</span>
-                </span>
+                </button>
                 <button type="button" class="rd-radar-btn is-pos${e.w >= 0.15 ? " is-on" : ""}" data-radar-boost="${esc(e.tag)}" title="${T("Mehr davon (+0.85 ins Rezept)", "Boost in recipe (+0.85)")}" aria-label="${esc(labelTxt)} verstärken">+</button>
                 <button type="button" class="rd-radar-btn is-neg${e.isBanned ? " is-on" : ""}" data-radar-ban="${esc(e.tag)}" title="${e.isBanned ? T("Ausschluss aufheben", "Remove exclude") : T("Aus diesem Fach ausblenden (−1.35)", "Exclude from this bay (−1.35)")}" aria-label="${e.isBanned ? `${esc(labelTxt)} wieder zulassen` : `${esc(labelTxt)} ausblenden`}">${e.isBanned ? "×" : "−"}</button>
               </div>`;
           })
-          .join("");
+          .join("") + moreBtnHtml;
 
         // Enrich shared autocomplete datalist with real live tags from this Space too
         const dl = $("#known-tags-list");
@@ -17473,10 +17554,40 @@
     renderGrid();
   });
   $("#rd-context-radar")?.addEventListener("click", (e) => {
+    const expBtn = e.target.closest("[data-radar-expand]");
+    const cycleBtn = e.target.closest("[data-radar-cycle]");
     const boostBtn = e.target.closest("[data-radar-boost]");
     const banBtn = e.target.closest("[data-radar-ban]");
     const sp = activeSpace();
     if (!sp) return;
+    if (expBtn) {
+      state.radarExpandedBySpace = state.radarExpandedBySpace || {};
+      state.radarExpandedBySpace[sp.id] = expBtn.dataset.radarExpand === "1";
+      renderRecipeAuditAndRadar(sp);
+      return;
+    }
+    if (cycleBtn) {
+      const tg = cycleBtn.dataset.radarCycle;
+      const twNow = flattenedTags(sp);
+      const curEntry = Object.entries(twNow).find(([k]) => k.toLowerCase() === String(tg).toLowerCase());
+      const curW = curEntry ? Number(curEntry[1] || 0) : 0;
+      const lbl = /^["']/.test(tg) ? tg : `#${tg}`;
+      if (curW <= -1.2) {
+        removeRecipeTagEverywhere(sp, tg);
+        toast(`${lbl} ${T("wieder neutral", "back to neutral")}`);
+      } else if (curW >= 0.15) {
+        setRecipeTagWeight(sp, tg, -1.35);
+        toast(`${lbl} ${T("ausgeblendet (−1.35)", "excluded (−1.35)")}`);
+      } else {
+        setRecipeTagWeight(sp, tg, 0.85);
+        toast(`${lbl} ${T("verstärkt (+0.85)", "boosted (+0.85)")}`);
+      }
+      persistSpacesLocal();
+      renderRecipeDrawer();
+      renderSourcesDrawer();
+      renderGrid(null, { animateLabyrinth: true });
+      return;
+    }
     if (boostBtn) {
       const tg = boostBtn.dataset.radarBoost;
       const curW = Number(flattenedTags(sp)[tg] || 0);
@@ -17525,13 +17636,79 @@
           }
         }
       }
+      if (Array.isArray(sp.mutedSources) && sp.mutedSources.length) {
+        cleared += sp.mutedSources.length;
+        sp.mutedSources = [];
+      }
       if (cleared > 0) {
         persistSpacesLocal();
         renderRecipeDrawer();
         renderSourcesDrawer();
         renderGrid(null, { animateLabyrinth: true });
-        toast(T("Alle harten Negativ-Filter in diesem Fach entfernt", "Cleared all hard exclude filters in this bay"));
+        toast(T("Alle Negativ-Filter & stummen Quellen in diesem Fach wieder eingeblendet", "Restored all excluded tags & muted sources in this bay"));
       }
+      return;
+    }
+    const toggleSrcBtn = e.target.closest("[data-audit-toggle-source]");
+    if (toggleSrcBtn) {
+      const src = String(toggleSrcBtn.dataset.auditToggleSource || "").trim();
+      if (!src) return;
+      const low = src.toLowerCase();
+      const prev = Array.isArray(sp.mutedSources) ? sp.mutedSources : [];
+      const exists = prev.some((x) => String(x || "").trim().toLowerCase() === low);
+      sp.mutedSources = exists
+        ? prev.filter((x) => String(x || "").trim().toLowerCase() !== low)
+        : [...prev, src];
+      persistSpacesLocal();
+      renderGrid(null, { animateLabyrinth: true });
+      renderRecipeAuditAndRadar(sp);
+      toast(
+        exists
+          ? T(`Quelle „${src}“ wieder eingeblendet`, `Source "${src}" restored`)
+          : T(`Quelle „${src}“ in diesem Fach ausgeblendet`, `Source "${src}" muted in this bay`)
+      );
+      return;
+    }
+    if (e.target.closest("[data-audit-toggle-stack-magnet]")) {
+      sp.stackMagnetOff = !sp.stackMagnetOff;
+      persistSpacesLocal();
+      renderGrid(null, { animateLabyrinth: true });
+      renderRecipeAuditAndRadar(sp);
+      toast(
+        sp.stackMagnetOff
+          ? T("Stapel-Magnet in diesem Fach pausiert", "Stack magnet paused in this bay")
+          : T("Stapel-Magnet wieder aktiv", "Stack magnet active again")
+      );
+      return;
+    }
+    if (e.target.closest("[data-audit-cycle-pin-algo]")) {
+      const order = ["anchor", "soft", "strong"];
+      const cur = activePinAlgoMode(sp);
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      state.pinAlgoModeBySpace[sp.id] = next;
+      renderRecipeDrawer();
+      renderGrid(null, { animateLabyrinth: true });
+      const lbls = { anchor: T("Aus (nur Anker)", "Off (anchor only)"), soft: T("Leise", "Soft"), strong: T("Stark", "Strong") };
+      toast(`${T("Pins beeinflussen Feed", "Pin steering")}: ${lbls[next]}`);
+      return;
+    }
+    const promTagBtn = e.target.closest("[data-audit-promote-tag]");
+    if (promTagBtn) {
+      const tg = promTagBtn.dataset.auditPromoteTag;
+      if (!tg) return;
+      const twNow = flattenedTags(sp);
+      const inRec = Object.keys(twNow).some((k) => k.toLowerCase() === String(tg).toLowerCase());
+      if (inRec) {
+        removeRecipeTagEverywhere(sp, tg);
+        toast(`#${tg} ${T("aus dem Rezept entfernt", "removed from recipe")}`);
+      } else {
+        setRecipeTagWeight(sp, tg, 0.85);
+        toast(`#${tg} ${T("ins Rezept übernommen (+0.85)", "added to recipe (+0.85)")}`);
+      }
+      persistSpacesLocal();
+      renderRecipeDrawer();
+      renderSourcesDrawer();
+      renderGrid(null, { animateLabyrinth: true });
       return;
     }
     const delNeg = e.target.closest("[data-audit-del-negterm]");
@@ -21627,16 +21804,24 @@
     }
     const galStepBtn = e.target.closest("[data-gal-step]");
     if (galStepBtn) {
-      const [gKey, deltaStr] = (galStepBtn.dataset.galStep || "").split("::");
-      const parts = gKey.split("::");
-      const bi = Number(parts[parts.length - 1]);
-      const gBlk = Array.isArray(c.blocks) ? c.blocks[bi] : null;
-      const len = Array.isArray(gBlk?.items) ? gBlk.items.length : 0;
-      if (len >= 2) {
-        state.galleryIdxByKey = state.galleryIdxByKey || {};
-        const cur = Number(state.galleryIdxByKey[gKey] || 0);
-        state.galleryIdxByKey[gKey] = (cur + Number(deltaStr || 1) + len) % len;
-        refreshActiveReader();
+      const raw = galStepBtn.dataset.galStep || "";
+      const lastSep = raw.lastIndexOf("::");
+      if (lastSep > 0) {
+        const gKey = raw.slice(0, lastSep);
+        const delta = Number(raw.slice(lastSep + 2)) || 1;
+        const keySep = gKey.lastIndexOf("::");
+        const bi = keySep >= 0 ? Number(gKey.slice(keySep + 2)) : NaN;
+        const gBlk = Number.isFinite(bi) && Array.isArray(c.blocks) ? c.blocks[bi] : null;
+        const validItems = Array.isArray(gBlk?.items)
+          ? gBlk.items.filter((it) => it && (it.imageUrl || (it.blobCid && state.blobUrls[it.blobCid]) || it.svgScene))
+          : [];
+        const len = validItems.length;
+        if (len >= 2) {
+          state.galleryIdxByKey = state.galleryIdxByKey || {};
+          const cur = Number(state.galleryIdxByKey[gKey] || 0);
+          state.galleryIdxByKey[gKey] = ((cur + delta) % len + len) % len;
+          refreshActiveReader();
+        }
       }
       return true;
     }
