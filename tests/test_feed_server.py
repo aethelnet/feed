@@ -1609,6 +1609,50 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         self.assertEqual(len(mc_vids), 1)
         self.assertIn("player-widget.mixcloud.com", mc_vids[0]["embedUrl"])
 
+    def test_v82c_relevance_filter_and_editorial_context_dive(self):
+        fs = self.fs
+        # 1. Relevance filter rejects off-topic PeerTube hits ("Rihanna - Cake" for "Spritpreisbremse")
+        self.assertFalse(fs._query_matches_text("Spritpreisbremse", "Rihanna - Birthday Cake Official Video"))
+        self.assertTrue(fs._query_matches_text("Spritpreisbremse", "Comeback der Margendeckel auf #Sprit dringend notwendig"))
+        self.assertTrue(fs._query_matches_text("Mietpreisbremse", "Mietpreisbremse: Was bringt das jetzt?"))
+
+        # 2. Diving into a Tagesschau news article stays editorial (never fires Bandcamp/Mixcloud/Audius!)
+        called_adapters: list[str] = []
+        orig_handlers = dict(fs.ADAPTER_HANDLERS)
+        try:
+            def _spy(name):
+                def _fn(query, limit, keys, *, allow_local_test=False):
+                    called_adapters.append(name)
+                    return [{
+                        "id": f"{name}-1",
+                        "title": f"{name} Hintergrund: {query}",
+                        "body": "Analyse",
+                        "tags": [name],
+                        "adapterId": name,
+                    }]
+                return _fn
+            for k in list(fs.ADAPTER_HANDLERS.keys()):
+                fs.ADAPTER_HANDLERS[k] = _spy(k)
+            res = fs.context_dive_for_card(
+                title="Debatte über Spritpreisbremse im Bundestag",
+                body="Kurzer RSS-Teasertext zur Energiepolitik.",
+                author="tagesschau.de",
+                card_format="text",
+                card_source="https://www.tagesschau.de/wirtschaft/spritpreisbremse-101.html",
+                tags=["news", "wirtschaft"],
+                depth=1,
+                limit=8,
+            )
+        finally:
+            fs.ADAPTER_HANDLERS.clear()
+            fs.ADAPTER_HANDLERS.update(orig_handlers)
+
+        self.assertEqual(res["spec"].get("domainMode"), "editorial")
+        self.assertNotIn("bandcamp", called_adapters)
+        self.assertNotIn("mixcloud", called_adapters)
+        self.assertNotIn("audius", called_adapters)
+        self.assertTrue(any(a in called_adapters for a in ("openlibrary", "arxiv", "peertube")))
+
 
 if __name__ == "__main__":
     unittest.main()

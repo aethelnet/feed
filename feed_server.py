@@ -3412,6 +3412,31 @@ def _srt_to_vtt(raw_text: str) -> str:
     return "WEBVTT\n\n" + converted + "\n"
 
 
+_QUERY_STOPWORDS = {
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer",
+    "und", "oder", "aber", "mit", "von", "für", "auf", "aus", "bei", "nach", "über", "unter",
+    "the", "and", "for", "with", "from", "that", "this", "into", "about", "video", "audio",
+}
+
+
+def _query_matches_text(query: str, text: str) -> bool:
+    """Return True if at least one meaningful query token (or 5-char stem for compound words) matches text."""
+    q_low = (query or "").lower()
+    t_low = (text or "").lower()
+    tokens = [
+        tok for tok in re.findall(r"[a-zäöüß0-9]{3,}", q_low)
+        if tok not in _QUERY_STOPWORDS
+    ]
+    if not tokens:
+        return True
+    for tok in tokens:
+        if tok in t_low:
+            return True
+        if len(tok) >= 8 and tok[:5] in t_low:
+            return True
+    return False
+
+
 def _adapter_archive_video(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
     """Key-free Internet Archive Movies/Prelinger/Film archive -> true native <video> MP4 cards (with auto CC subtitles)!"""
     q = urllib.parse.quote(f"mediatype:movies AND ({query})")
@@ -3476,6 +3501,8 @@ def _adapter_archive_video(query: str, limit: int, keys: dict, *, allow_local_te
         era = int(yr_raw) if re.fullmatch(r"(18|19|20)\d\d", yr_raw) else None
         subj = doc.get("subject")
         subj_list = [str(s).lower() for s in (subj if isinstance(subj, list) else ([subj] if subj else []))][:4]
+        if not _query_matches_text(query, f"{title} {desc} {' '.join(subj_list)}"):
+            continue
         tags, terms = extract_content_tags(title, desc, "archive.org", existing_tags=[*subj_list, "film", "archiv"])
         cid = make_cid(f"archive_video:{ident}")
         page_url = f"https://archive.org/details/{urllib.parse.quote(ident)}"
@@ -3543,6 +3570,8 @@ def _adapter_peertube(query: str, limit: int, keys: dict, *, allow_local_test: b
         poster = proxy_image_url(thumb_raw) if thumb_raw else ""
         desc = clean_ws(str(v.get("truncatedDescription") or v.get("description") or ""))[:220] or f"PeerTube · {author}"
         raw_tags = [str(t).lower() for t in (v.get("tags") or []) if t][:4]
+        if not _query_matches_text(query, f"{title} {desc} {' '.join(raw_tags)}"):
+            continue
         tags, terms = extract_content_tags(title, desc, "peertube", existing_tags=[*raw_tags, "video", "peertube"])
         cid = make_cid(f"peertube:{uuid or embed_url}")
         cards.append({
@@ -4808,6 +4837,8 @@ def context_dive_for_card(
     title: str = "",
     body: str = "",
     author: str = "",
+    card_format: str = "",
+    card_source: str = "",
     tags: list[str] | None = None,
     anchors: list[str] | None = None,
     include_tags: list[str] | None = None,
@@ -4855,99 +4886,135 @@ def context_dive_for_card(
             "reports": [],
         }
 
-    # Silent 1-hop graph resolution for up to 2 anchors (cached in memory!)
+    # v82c: Domain-aware Context Dive — never hijack a Tagesschau/FAZ/Essay article with Bandcamp/Mixcloud music!
+    _music_hints = {
+        "music", "musik", "audio", "hiphop", "hip-hop", "rap", "jazz", "ambient", "techno", "dub",
+        "house", "electronic", "vinyl", "album", "track", "beats", "dj", "dj-set", "mixcloud",
+        "bandcamp", "audius", "discogs", "soul", "funk", "folk", "rock", "punk", "experimental",
+        "sound", "synth", "noise", "modular", "radio", "podcast", "poetry", "spoken-word", "lyrics",
+    }
+    _editorial_hints = {
+        "news", "nachrichten", "politik", "wirtschaft", "gesellschaft", "tagesschau", "faz", "zeit",
+        "spiegel", "heise", "netzpolitik", "reuters", "guardian", "bbc", "nytimes", "wikipedia",
+        "arxiv", "paper", "forschung", "science", "wissenschaft", "artikel", "essay", "rss", "recht",
+        "klima", "energie", "verkehr", "finanzen", "gesetz", "regierung", "bundestag", "eu",
+    }
+    card_fmt_hint = str(card_format or "").lower()
+    card_src_hint = str(card_source or author or "").lower()
+    all_hint_tokens = set(re.findall(r"[a-zäöüß0-9_-]{2,}", f"{body} {title} {' '.join(cur_include)} {card_src_hint}".lower()))
+    has_music_intent = (card_fmt_hint == "audio") or bool(all_hint_tokens & _music_hints)
+    has_editorial_intent = (
+        bool(all_hint_tokens & _editorial_hints)
+        or bool(re.search(r"(tagesschau|faz\.net|zeit\.de|spiegel\.de|sueddeutsche|heise\.de|netzpolitik|wikipedia|arxiv|reuters|bbc\.|guardian|deutschlandfunk)", card_src_hint))
+        or (card_fmt_hint in ("text", "paper", "article") and not has_music_intent)
+    )
+    is_editorial_dive = has_editorial_intent and not has_music_intent
+
+    # Silent 1-hop graph resolution for up to 2 anchors (cached in memory!) — skip for pure news/editorial articles
     neighbor_infos: list[dict] = []
-    for anc in cur_anchors[:2]:
-        neighbor_infos.append(_fetch_musicbrainz_graph_neighbors(anc, allow_local_test=allow_local_test))
+    if not is_editorial_dive:
+        for anc in cur_anchors[:2]:
+            neighbor_infos.append(_fetch_musicbrainz_graph_neighbors(anc, allow_local_test=allow_local_test))
 
     inferred_tags = _ctx_infer_ghost_tags(neighbor_infos, cur_anchors, cur_include, cur_exclude)
-    spec_out = {**spec, "inferredTags": inferred_tags}
+    spec_out = {**spec, "inferredTags": inferred_tags, "domainMode": "editorial" if is_editorial_dive else "music_cross"}
 
     # Build negative query suffix for search engines that support -term (YouTube / Archive)
     neg_q_suffix = " ".join(f"-{t}" for t in cur_exclude[:3])
-    playable_adapters = (["youtube"] if has_yt else []) + ["bandcamp", "audius", "mixcloud"]
-    if has_dg:
-        playable_adapters.append("discogs")
+    playable_adapters = (
+        ["openlibrary", "arxiv", "peertube", "wikimedia", "arena"]
+        if is_editorial_dive
+        else ((["youtube"] if has_yt else []) + ["bandcamp", "audius", "mixcloud"] + (["discogs"] if has_dg else []))
+    )
 
     # Assemble context-driven query jobs: (adapter_id, query_str, limit, bridge_kind, bridge_reason, boost)
     jobs: list[tuple[str, str, int, str, str, float]] = []
     inc_hint = " ".join(cur_include[:2])
 
-    # Ray 1: Direct Multi-Anchor Intersection ("Pink Siifu Alva Noto") — gold if both co-occur!
-    if len(cur_anchors) >= 2:
-        pair_q = f"{cur_anchors[0]} {cur_anchors[1]}" + (f" {cur_include[0]}" if cur_include else "")
-        pair_reason = f"Schnittmenge · {cur_anchors[0]} × {cur_anchors[1]}"
-        if has_yt:
-            jobs.append(("youtube", clean_ws(f"{pair_q} {neg_q_suffix}"), 3, "direct_intersection", pair_reason, 3.0))
-        jobs.append(("arena", pair_q, 3, "direct_intersection", pair_reason, 2.8))
-        jobs.append(("mixcloud", pair_q, 2, "direct_intersection", pair_reason, 2.7))
+    if is_editorial_dive:
+        ed_q = clean_ws(" ".join((cur_anchors[:2] + cur_include[:2])) or title[:64])
+        if ed_q:
+            jobs.append(("openlibrary", ed_q, 3, "anchor_match", f"Bücher & Hintergrund · {ed_q[:32]}", 2.4))
+            jobs.append(("arxiv", ed_q, 2, "anchor_match", f"Studien & Paper · {ed_q[:32]}", 2.2))
+            jobs.append(("peertube", ed_q, 3, "anchor_match", f"Vorträge & Doku · {ed_q[:32]}", 2.1))
+            jobs.append(("wikimedia", ed_q, 2, "context_leap", f"Bild-Archiv · {ed_q[:32]}", 1.8))
+            jobs.append(("arena", ed_q, 2, "context_leap", f"Kuratiert · {ed_q[:32]}", 1.7))
+    else:
+        # Ray 1: Direct Multi-Anchor Intersection ("Pink Siifu Alva Noto") — gold if both co-occur!
+        if len(cur_anchors) >= 2:
+            pair_q = f"{cur_anchors[0]} {cur_anchors[1]}" + (f" {cur_include[0]}" if cur_include else "")
+            pair_reason = f"Schnittmenge · {cur_anchors[0]} × {cur_anchors[1]}"
+            if has_yt:
+                jobs.append(("youtube", clean_ws(f"{pair_q} {neg_q_suffix}"), 3, "direct_intersection", pair_reason, 3.0))
+            jobs.append(("arena", pair_q, 3, "direct_intersection", pair_reason, 2.8))
+            jobs.append(("mixcloud", pair_q, 2, "direct_intersection", pair_reason, 2.7))
 
-    # Ray 2: Direct Anchor + Explicit Context (e.g. "Pink Siifu poetry" / "Billy Woods poetry")
-    for idx_a, anc in enumerate(cur_anchors[:2]):
-        q_main = clean_ws(f"{anc} {inc_hint}".strip())
-        reason_main = f"Kontext · {anc}" + (f" + #{cur_include[0]}" if cur_include else "")
-        aid_primary = "youtube" if (has_yt and idx_a == 0) else ("bandcamp" if idx_a == 0 else "audius")
-        q_send = clean_ws(f"{q_main} {neg_q_suffix}") if aid_primary == "youtube" else q_main
-        jobs.append((aid_primary, q_send, 3, "anchor_match", reason_main, 2.1))
-        if idx_a == 0:
-            jobs.append(("mixcloud", q_main, 2, "anchor_match", f"Radio & Mixes · {anc}", 1.9))
+        # Ray 2: Direct Anchor + Explicit Context (e.g. "Pink Siifu poetry" / "Billy Woods poetry")
+        for idx_a, anc in enumerate(cur_anchors[:2]):
+            q_main = clean_ws(f"{anc} {inc_hint}".strip())
+            reason_main = f"Kontext · {anc}" + (f" + #{cur_include[0]}" if cur_include else "")
+            aid_primary = "youtube" if (has_yt and idx_a == 0) else ("bandcamp" if idx_a == 0 else "audius")
+            q_send = clean_ws(f"{q_main} {neg_q_suffix}") if aid_primary == "youtube" else q_main
+            jobs.append((aid_primary, q_send, 3, "anchor_match", reason_main, 2.1))
+            if idx_a == 0:
+                jobs.append(("mixcloud", q_main, 2, "anchor_match", f"Radio & Mixes · {anc}", 1.9))
 
-    # Ray 3: Silent 1-Hop Collaborators & Labels (e.g. Pink Siifu -> Turich Benjy / Label)
-    seen_hop_terms = {a.lower() for a in cur_anchors}
-    for info in neighbor_infos[:2]:
-        src_artist = info.get("artist") or ""
-        collabs = [c for c in (info.get("collaborators") or []) if c.lower() not in seen_hop_terms]
-        labels = [l for l in (info.get("labels") or []) if l.lower() not in seen_hop_terms]
-        if collabs:
-            hop_idx = min(len(collabs) - 1, max(0, depth_n - 1))
-            col = collabs[hop_idx]
-            seen_hop_terms.add(col.lower())
-            col_q = clean_ws(f"{col} {cur_include[0]}" if cur_include else col)
-            jobs.append((
-                "bandcamp" if depth_n == 1 else "audius",
-                col_q,
-                2,
-                "collab_hop",
-                f"Kollabo · {src_artist} → {col}",
-                2.2,
-            ))
-        if labels:
-            lbl = labels[0]
-            seen_hop_terms.add(lbl.lower())
-            jobs.append((
-                "discogs" if has_dg else "bandcamp",
-                lbl,
-                2,
-                "label_hop",
-                f"Label · {src_artist} ({lbl})",
-                1.85,
-            ))
+        # Ray 3: Silent 1-Hop Collaborators & Labels (e.g. Pink Siifu -> Turich Benjy / Label)
+        seen_hop_terms = {a.lower() for a in cur_anchors}
+        for info in neighbor_infos[:2]:
+            src_artist = info.get("artist") or ""
+            collabs = [c for c in (info.get("collaborators") or []) if c.lower() not in seen_hop_terms]
+            labels = [l for l in (info.get("labels") or []) if l.lower() not in seen_hop_terms]
+            if collabs:
+                hop_idx = min(len(collabs) - 1, max(0, depth_n - 1))
+                col = collabs[hop_idx]
+                seen_hop_terms.add(col.lower())
+                col_q = clean_ws(f"{col} {cur_include[0]}" if cur_include else col)
+                jobs.append((
+                    "bandcamp" if depth_n == 1 else "audius",
+                    col_q,
+                    2,
+                    "collab_hop",
+                    f"Kollabo · {src_artist} → {col}",
+                    2.2,
+                ))
+            if labels:
+                lbl = labels[0]
+                seen_hop_terms.add(lbl.lower())
+                jobs.append((
+                    "discogs" if has_dg else "bandcamp",
+                    lbl,
+                    2,
+                    "label_hop",
+                    f"Label · {src_artist} ({lbl})",
+                    1.85,
+                ))
 
-    # Ray 4: Context-Driven Cross-Medium Leaps (ALWAYS offered based on context, not rigid medium silos!)
-    concept_pool = _ctx_dedupe_ci(cur_include + inferred_tags, 4)
-    concept_q = " ".join(concept_pool[:2]) or (cur_anchors[0] if cur_anchors else "")
-    has_book_ctx = bool(set(concept_pool) & _CTX_BOOK_LEAP_TERMS) or depth_n >= 2 or len(cur_anchors) >= 2
-    has_art_ctx = bool(set(concept_pool) & _CTX_ART_LEAP_TERMS) or depth_n >= 2
+        # Ray 4: Context-Driven Cross-Medium Leaps (ALWAYS offered based on context, not rigid medium silos!)
+        concept_pool = _ctx_dedupe_ci(cur_include + inferred_tags, 4)
+        concept_q = " ".join(concept_pool[:2]) or (cur_anchors[0] if cur_anchors else "")
+        has_book_ctx = bool(set(concept_pool) & _CTX_BOOK_LEAP_TERMS) or depth_n >= 2 or len(cur_anchors) >= 2
+        has_art_ctx = bool(set(concept_pool) & _CTX_ART_LEAP_TERMS) or depth_n >= 2
 
-    if concept_q:
-        # Cross-medium leap 1: Books / Poetry / Essays (OpenLibrary + Archive Audio)
-        if has_book_ctx:
-            book_q = clean_ws(f"{cur_anchors[0]} {cur_include[0]}" if (cur_anchors and cur_include and cur_include[0] in _CTX_BOOK_LEAP_TERMS) else concept_q)
-            leap_lbl = f"Quersprung · #{concept_pool[0]} → Bücher" if concept_pool else f"Quersprung · {cur_anchors[0]} → Bücher"
-            jobs.append(("openlibrary", book_q, 2, "context_leap", leap_lbl, 1.75 if (set(cur_include) & _CTX_BOOK_LEAP_TERMS) else 1.45))
-            jobs.append(("archive_audio", clean_ws(f"{concept_q} {neg_q_suffix}"), 2, "context_leap", f"Archiv · {concept_q}", 1.55))
-        # Cross-medium leap 2: Curated Are.na cultural moodboards
-        if len(cur_anchors) < 2 or depth_n >= 2:
-            jobs.append(("arena", concept_q, 2, "context_leap", f"Quersprung · {concept_q} → Are.na", 1.65))
-        # Cross-medium leap 3: Visual / Art museum archive when aesthetic/abstract/art context present
-        if has_art_ctx and depth_n >= 2:
-            jobs.append(("artic", concept_q, 2, "context_leap", f"Quersprung · {concept_q} → Kunst", 1.35))
+        if concept_q:
+            # Cross-medium leap 1: Books / Poetry / Essays (OpenLibrary + Archive Audio)
+            if has_book_ctx:
+                book_q = clean_ws(f"{cur_anchors[0]} {cur_include[0]}" if (cur_anchors and cur_include and cur_include[0] in _CTX_BOOK_LEAP_TERMS) else concept_q)
+                leap_lbl = f"Quersprung · #{concept_pool[0]} → Bücher" if concept_pool else f"Quersprung · {cur_anchors[0]} → Bücher"
+                jobs.append(("openlibrary", book_q, 2, "context_leap", leap_lbl, 1.75 if (set(cur_include) & _CTX_BOOK_LEAP_TERMS) else 1.45))
+                jobs.append(("archive_audio", clean_ws(f"{concept_q} {neg_q_suffix}"), 2, "context_leap", f"Archiv · {concept_q}", 1.55))
+            # Cross-medium leap 2: Curated Are.na cultural moodboards
+            if len(cur_anchors) < 2 or depth_n >= 2:
+                jobs.append(("arena", concept_q, 2, "context_leap", f"Quersprung · {concept_q} → Are.na", 1.65))
+            # Cross-medium leap 3: Visual / Art museum archive when aesthetic/abstract/art context present
+            if has_art_ctx and depth_n >= 2:
+                jobs.append(("artic", concept_q, 2, "context_leap", f"Quersprung · {concept_q} → Kunst", 1.35))
 
-    # Fallback if only tags (no anchors)
-    if not cur_anchors and cur_include:
-        tag_q = " ".join(cur_include[:3])
-        jobs.append((playable_adapters[0], clean_ws(f"{tag_q} {neg_q_suffix}") if playable_adapters[0] == "youtube" else tag_q, 4, "anchor_match", f"Kontext · #{cur_include[0]}", 2.0))
-        jobs.append(("archive_audio", tag_q, 2, "context_leap", f"Archiv · #{cur_include[0]}", 1.6))
+        # Fallback if only tags (no anchors)
+        if not cur_anchors and cur_include:
+            tag_q = " ".join(cur_include[:3])
+            jobs.append((playable_adapters[0], clean_ws(f"{tag_q} {neg_q_suffix}") if playable_adapters[0] == "youtube" else tag_q, 4, "anchor_match", f"Kontext · #{cur_include[0]}", 2.0))
+            jobs.append(("archive_audio", tag_q, 2, "context_leap", f"Archiv · #{cur_include[0]}", 1.6))
 
     # Filter jobs to existing handlers and cap max jobs for snappy latency
     valid_jobs = [j for j in jobs if j[0] in ADAPTER_HANDLERS][:10]
@@ -7281,6 +7348,8 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     title=str(body.get("title") or ""),
                     body=str(body.get("body") or ""),
                     author=str(body.get("author") or ""),
+                    card_format=str(body.get("cardFormat") or ""),
+                    card_source=str(body.get("cardSource") or ""),
                     tags=body.get("tags") if isinstance(body.get("tags"), list) else [],
                     anchors=body.get("anchors") if isinstance(body.get("anchors"), list) else [],
                     include_tags=body.get("includeTags") if isinstance(body.get("includeTags"), list) else [],
