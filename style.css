@@ -15666,27 +15666,31 @@ body.dark .audio-now-bar {
 }
 .media-dock {
   position: fixed;
-  top: 40px;
-  left: 0;
-  right: 0;
+  bottom: 14px;
+  right: 14px;
+  left: auto;
+  top: auto;
+  width: min(460px, calc(100vw - 28px));
   z-index: 79;
+  display: flex;
+  flex-direction: column-reverse;
   background: var(--surface);
-  border-bottom: 1px solid var(--border-strong);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.14);
 }
 .md-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 5px 14px;
+  gap: 8px;
+  padding: 5px 10px;
   min-height: 34px;
 }
 .md-left,
 .md-acts {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
 }
 .md-dot {
@@ -15708,13 +15712,13 @@ body.dark .audio-now-bar {
   background: transparent;
   color: var(--ink);
   font-family: var(--grotesk);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 46vw;
+  max-width: 210px;
   text-align: left;
   padding: 0;
 }
@@ -15722,7 +15726,7 @@ body.dark .audio-now-bar {
   text-decoration: underline;
 }
 .md-stage {
-  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   background: #0d0d0f;
   display: flex;
   justify-content: center;
@@ -15730,7 +15734,6 @@ body.dark .audio-now-bar {
 }
 .md-stage iframe {
   width: 100%;
-  max-width: 680px;
   height: 220px;
   border: 0;
   display: block;
@@ -15739,13 +15742,11 @@ body.dark .audio-now-bar {
   background: var(--surface-2);
 }
 .md-stage.is-audio-embed iframe {
-  max-width: 720px;
   height: 120px;
 }
 .md-stage .md-video-el {
   width: 100%;
-  max-width: 680px;
-  max-height: 240px;
+  max-height: 230px;
   display: block;
   background: #000;
 }
@@ -15753,23 +15754,9 @@ body.dark .audio-now-bar {
 .md-stage.is-collapsed {
   height: 1px !important;
   min-height: 0 !important;
-  border-top: none !important;
+  border-bottom: none !important;
   opacity: 0.001;
   pointer-events: none;
-}
-/* Unify native audio transport cleanly into the top output zone (right under topbar) */
-.audio-now-bar {
-  top: 40px !important;
-  bottom: auto !important;
-  left: 50% !important;
-  transform: translateX(-50%) !important;
-  border-top: none !important;
-  border-bottom: 1px solid var(--border-strong) !important;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
-  z-index: 78;
-}
-body.has-media-dock .audio-now-bar {
-  top: 76px !important;
 }
 .trail-sec-lbl {
   padding: 6px 8px 2px;

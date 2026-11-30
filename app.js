@@ -16483,9 +16483,9 @@
     if (provEl) provEl.textContent = dm.provider || "Media";
     if (toggleBtn) {
       if (dm.isAudioEmbed) {
-        toggleBtn.textContent = dm.expanded ? T("▴ Kompakt", "▴ Compact") : T("▾ Player", "▾ Player");
+        toggleBtn.textContent = dm.expanded ? T("▾ Kompakt", "▾ Compact") : T("▴ Player", "▴ Player");
       } else {
-        toggleBtn.textContent = showStage ? T("▴ Nur Ton", "▴ Audio only") : T("▾ Video zeigen", "▾ Show video");
+        toggleBtn.textContent = showStage ? T("▾ Nur Ton", "▾ Audio only") : T("▴ Video", "▴ Video");
       }
     }
     if (stageWrap && dm.el.parentNode !== stageWrap) {
@@ -17268,7 +17268,7 @@
                   <div class="vid-ctrl-right">
                     <button type="button" class="vid-btn ${isCcOn ? "is-on" : ""}" data-vid-act="cc" title="${subList.length ? T("Untertitel (CC) ein/aus", "Toggle subtitles (CC)") : T("Untertitel (.vtt / .srt) laden", "Load subtitles (.vtt / .srt)")}">CC${subList.length ? "" : "+"}</button>
                     ${isAudOnly ? `<button type="button" class="vid-btn is-on" data-vid-act="audio-only">${T("Video zeigen", "Show video")}</button>` : ""}
-                    <button type="button" class="vid-btn" data-vid-act="dock" title="${T("Oben im Player andocken (läuft beim Schließen & Space-Wechsel weiter)", "Pin to top player dock (keeps playing across card close & space switches)")}">↑ ${T("Oben", "Dock")}</button>
+                    <button type="button" class="vid-btn" data-vid-act="dock" title="${T("Unten rechts im Mini-Player andocken (läuft beim Schließen & Space-Wechsel weiter)", "Pin to bottom-right mini dock (keeps playing across card close & space switches)")}">↘ ${T("Dock", "Dock")}</button>
                     <button type="button" class="vid-btn" data-vid-act="fs" title="${T("Vollbild", "Fullscreen")}">⛶</button>
                   </div>
                 </div>
@@ -17330,7 +17330,7 @@
                   <span class="mono sm muted">${isAudOnly ? "♪ " : ""}${esc(provName)}${durLbl ? ` · ${esc(durLbl)}` : ""}</span>
                   <div class="vid-ctrl-right">
                     ${isAudOnly ? `<button type="button" class="vid-btn is-on" data-vid-act="audio-only" title="${T("Video-Bild für diese Karte wieder einblenden", "Show video picture for this card")}">${T("Video zeigen", "Show video")}</button>` : ""}
-                    <button type="button" class="vid-btn" data-vid-act="dock" title="${T("Oben im Player andocken (spielt beim Schließen & Space-Wechsel weiter)", "Pin to top player dock (keeps playing across card close & space switches)")}">↑ ${T("Oben", "Dock")}</button>
+                    <button type="button" class="vid-btn" data-vid-act="dock" title="${T("Unten rechts im Mini-Player andocken (spielt beim Schließen & Space-Wechsel weiter)", "Pin to bottom-right mini dock (keeps playing across card close & space switches)")}">↘ ${T("Dock", "Dock")}</button>
                   </div>
                 </div>
                 ${trackPillsHtml}
