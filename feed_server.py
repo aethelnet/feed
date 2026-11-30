@@ -535,7 +535,12 @@ class ArticleDistiller(HTMLParser):
         self.blocks_main: list[dict] = []
         self.blocks_all: list[dict] = []
         self.images: list[str] = []
+        self.images_main: list[str] = []
         self.image_captions: dict[str, str] = {}
+        self._in_picture = False
+        self._pic_best_url = ""
+        self._pic_best_score = -1
+        self._pic_alt = ""
         self.audio_urls: list[str] = []
         self.video_urls: list[str] = []
         self.embed_urls: list[str] = []
@@ -580,7 +585,7 @@ class ArticleDistiller(HTMLParser):
             tokens = [tok for tok in re.split(r"\s+", cls_id.strip()) if tok]
             skip_by_cls = any(
                 re.fullmatch(
-                    r"(cookie[-_]?banner|cookie[-_]?consent|consent[-_]?banner|sidebar|site[-_]?sidebar|advert(isement)?|ad[-_]?slot|promo[-_]?box|newsletter[-_]?(box|popup|form)|popup|modal|site[-_]?nav|navbar|nav[-_]?menu|breadcrumb(s)?)",
+                    r"(cookie[-_]?banner|cookie[-_]?consent|consent[-_]?banner|sidebar|site[-_]?sidebar|advert(isement)?|ad[-_]?slot|promo[-_]?box|newsletter[-_]?(box|popup|form)|popup|modal|site[-_]?nav|navbar|nav[-_]?menu|breadcrumb(s)?|related[-_]?(articles|stories|posts|links|content|news)|more[-_]?stories|recommendations)",
                     tok,
                 )
                 for tok in tokens
@@ -605,23 +610,52 @@ class ArticleDistiller(HTMLParser):
             return
         if t in ("article", "main") or re.search(r"\b(article|post-content|entry-content|story-body|prose)\b", cls_id):
             self.in_main += 1
+        if t == "picture":
+            self._in_picture = True
+            self._pic_best_url = ""
+            self._pic_best_score = -1
+            self._pic_alt = ""
+            return
         if t == "img":
             best_ss = _pick_best_srcset_url(attr.get("data-srcset") or attr.get("srcset") or "")
             src = best_ss or attr.get("data-original") or attr.get("data-lazy-src") or attr.get("data-src") or attr.get("src") or ""
+            alt_txt = clean_ws(attr.get("alt") or attr.get("title") or "")[:140]
             if src and not src.startswith("data:") and not re.search(r"(pixel|tracker|1x1|spacer|avatar|icon|logo|badge)", src, re.I):
                 full = urllib.parse.urljoin(self.base_url, src)
-                if full not in self.images:
-                    self.images.append(full)
-                    alt_txt = clean_ws(attr.get("alt") or attr.get("title") or "")[:140]
-                    if alt_txt:
-                        self.image_captions[full] = alt_txt
+                if self._in_picture:
+                    if alt_txt and not self._pic_alt:
+                        self._pic_alt = alt_txt
+                    m_w = re.search(r"(?:[-_/]|w=)(\d{3,4})(?:[px\.\-_&]|$)", full)
+                    sc = int(m_w.group(1)) if m_w else 500
+                    if sc >= self._pic_best_score:
+                        self._pic_best_score = sc
+                        self._pic_best_url = full
+                else:
+                    if full not in self.images:
+                        self.images.append(full)
+                        if alt_txt:
+                            self.image_captions[full] = alt_txt
+                    if self.in_main > 0 and full not in self.images_main:
+                        self.images_main.append(full)
         if t == "source":
             best_ss = _pick_best_srcset_url(attr.get("srcset") or attr.get("data-srcset") or "")
             stype = attr.get("type", "").lower()
             if best_ss and (not stype or stype.startswith("image/")) and not re.search(r"(pixel|tracker|1x1|spacer|avatar|icon|logo)", best_ss, re.I):
                 full_p = urllib.parse.urljoin(self.base_url, best_ss)
-                if full_p not in self.images:
-                    self.images.append(full_p)
+                if self._in_picture:
+                    m_w = re.search(r"(?:[-_/]|w=)(\d{3,4})(?:[px\.\-_&]|$)", full_p)
+                    sc = int(m_w.group(1)) if m_w else 600
+                    # Prefer landscape 16:9 / wide crops over tiny square 1:1 mobile crops
+                    if "16x9" in full_p or "16-9" in full_p:
+                        sc += 400
+                    if sc >= self._pic_best_score:
+                        self._pic_best_score = sc
+                        self._pic_best_url = full_p
+                else:
+                    if full_p not in self.images:
+                        self.images.append(full_p)
+                    if self.in_main > 0 and full_p not in self.images_main:
+                        self.images_main.append(full_p)
         if t in ("audio", "source"):
             src = attr.get("src") or ""
             stype = attr.get("type", "").lower()
@@ -664,6 +698,19 @@ class ArticleDistiller(HTMLParser):
             return
         if t in ("article", "main") and self.in_main > 0:
             self.in_main -= 1
+        if t == "picture" and self._in_picture:
+            self._in_picture = False
+            if self._pic_best_url:
+                if self._pic_best_url not in self.images:
+                    self.images.append(self._pic_best_url)
+                if self._pic_alt and self._pic_best_url not in self.image_captions:
+                    self.image_captions[self._pic_best_url] = self._pic_alt
+                if self.in_main > 0 and self._pic_best_url not in self.images_main:
+                    self.images_main.append(self._pic_best_url)
+            self._pic_best_url = ""
+            self._pic_best_score = -1
+            self._pic_alt = ""
+            return
         if t == "a" and self.active_link_href:
             href = self.active_link_href
             lbl = clean_ws("".join(self.active_link_buf))[:96]
@@ -1098,24 +1145,79 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     if not blocks:
         blocks = [{"type": "text", "text": f"Entschlackter Web-Fund von {domain}."}]
 
-    # Prepend crisp cover + up to 12 high-res gallery images (proxied with zero third-party tracking!) & playable audio/video if found
+    # v84: Extract progressive MP4/WebM & MP3/M4A/OGG from JSON-LD VideoObject/AudioObject and embedded player configs (Tagesschau/ARD/DLF/blogs!)
+    ld_videos: list[str] = []
+    ld_audios: list[str] = []
+    for obj in _extract_json_ld_objects(html_text):
+        otype = str(obj.get("@type") or "").lower()
+        c_url = str(obj.get("contentUrl") or "").strip()
+        e_url = str(obj.get("embedUrl") or "").strip()
+        if "video" in otype:
+            if c_url and re.search(r"\.(mp4|webm|ogv)(\?|$)", c_url, re.I):
+                ld_videos.append(urllib.parse.urljoin(url, c_url))
+            elif e_url and re.match(r"^https?://", e_url, re.I):
+                parser.embed_urls.append(e_url)
+        elif "audio" in otype or "podcast" in otype:
+            if c_url and re.search(r"\.(mp3|m4a|ogg|opus|wav)(\?|$)", c_url, re.I):
+                ld_audios.append(urllib.parse.urljoin(url, c_url))
+    if not parser.video_urls and not ld_videos:
+        unesc_html = html.unescape(html_text[:300000])
+        raw_mp4s = re.findall(r'https?://[^\s"\'<>\\,]+?\.(?:mp4|webm)(?:\?[^\s"\'<>\\,]*)?', unesc_html, re.I)
+        clean_mp4s = [
+            u for u in dict.fromkeys(raw_mp4s)
+            if not re.search(r"(csmil|master\.m3u8|preview|sprite|thumb|logo|adserver|doubleclick)", u, re.I)
+        ]
+        if clean_mp4s:
+            # Prefer crisp 720p/960p/1280p progressive variants (e.g. ARD/Tagesschau webl/webxl/webm) over tiny or massive 4K
+            def _mp4_rank(u: str) -> int:
+                ul = u.lower()
+                if "webxl." in ul or "1080" in ul or "720" in ul or "webl." in ul:
+                    return 0
+                if "webm.h264" in ul or "med" in ul:
+                    return 1
+                if "webs." in ul or "low" in ul:
+                    return 3
+                return 2
+            clean_mp4s.sort(key=_mp4_rank)
+            ld_videos.append(clean_mp4s[0])
+    if not parser.audio_urls and not ld_audios:
+        unesc_a = html.unescape(html_text[:240000])
+        raw_auds = re.findall(r'https?://[^\s"\'<>\\,]+?\.(?:mp3|m4a|ogg|opus)(?:\?[^\s"\'<>\\,]*)?', unesc_a, re.I)
+        clean_auds = [
+            u for u in dict.fromkeys(raw_auds)
+            if not re.search(r"(adserver|doubleclick|jingle|beep|notification)", u, re.I)
+        ]
+        if clean_auds:
+            ld_audios.append(clean_auds[0])
+
+    # Prepend crisp cover + up to 12 high-res gallery images (scoped to <article>/<main> when available so sidebar teasers never pollute!)
+    scoped_imgs = parser.images_main if parser.images_main else parser.images
     raw_img_cands = [
         bc_meta.get("cover") or "",
         nina_meta.get("cover") or "",
         (f"https://i.ytimg.com/vi/{yt_vid}/hqdefault.jpg" if yt_vid else ""),
         parser.meta.get("og:image") or "",
         parser.meta.get("twitter:image") or "",
-        *(parser.images[:14] if parser.images else []),
+        *(scoped_imgs[:14] if scoped_imgs else []),
     ]
     media_images: list[dict] = []
     seen_media: set[str] = set()
+    def _img_dedupe_key(abs_url: str) -> str:
+        # Collapse responsive variants sharing the same UUID asset ID (e.g. ARD/Tagesschau/Zeit/Behance CDN sizes)
+        m_uuid = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", abs_url, re.I)
+        if m_uuid:
+            return f"uuid:{m_uuid.group(1).lower()}"
+        no_q = abs_url.split("?", 1)[0]
+        return re.sub(r"(?:[-_](?:\d{2,4}x\d{2,4}|\d{3,4}w?))(?=\.[a-z]{3,4}$)", "", no_q, flags=re.I).lower()
+
     for rc in raw_img_cands:
         if not rc or re.search(r"(pixel|tracker|1x1|spacer|favicon|avatar|emoji|sprite|\.svg(\?|$))", rc, re.I):
             continue
         abs_u = urllib.parse.urljoin(url, rc)
-        if abs_u in seen_media:
+        dkey = _img_dedupe_key(abs_u)
+        if dkey in seen_media:
             continue
-        seen_media.add(abs_u)
+        seen_media.add(dkey)
         prox = proxy_image_url(abs_u)
         if prox:
             cap = parser.image_captions.get(abs_u) or author or domain
@@ -1204,8 +1306,8 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "label": title[:64],
         })
         has_audio = True
-    elif parser.video_urls or (parser.meta.get("og:video") and re.search(r"\.(mp4|webm|ogv)(\?|$)", parser.meta.get("og:video", ""), re.I)):
-        vurl = parser.video_urls[0] if parser.video_urls else parser.meta.get("og:video", "")
+    elif parser.video_urls or ld_videos or (parser.meta.get("og:video") and re.search(r"\.(mp4|webm|ogv)(\?|$)", parser.meta.get("og:video", ""), re.I)):
+        vurl = parser.video_urls[0] if parser.video_urls else (ld_videos[0] if ld_videos else parser.meta.get("og:video", ""))
         blocks.insert(0, {
             "type": "video",
             "provider": "native",
@@ -1214,6 +1316,18 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "label": title[:64],
         })
         has_video = True
+    if not has_audio and (parser.audio_urls or ld_audios):
+        aurl = parser.audio_urls[0] if parser.audio_urls else ld_audios[0]
+        blocks.insert(0, {
+            "type": "audio",
+            "label": f"{author} — {title}"[:58],
+            "audioUrl": aurl,
+            "sourceUrl": url,
+            "durationSec": 0,
+            "startSec": 0,
+            "endSec": 0,
+        })
+        has_audio = True
 
     if bc_meta.get("tracks"):
         for tr in reversed(bc_meta["tracks"][:5]):
@@ -2864,60 +2978,194 @@ def _adapter_openlibrary(query: str, limit: int, keys: dict, *, allow_local_test
 
 
 def _adapter_arxiv(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
-    qs = urllib.parse.urlencode({"search_query": f"all:{query}", "start": "0", "max_results": str(limit)})
-    raw, ctype, _ = fetch_url_bytes(f"https://export.arxiv.org/api/query?{qs}", allow_local_test=allow_local_test)
-    root = ET.fromstring(decode_bytes(raw, ctype).strip())
     cards: list[dict] = []
-    for entry in root:
-        if _strip_ns(entry.tag) != "entry":
-            continue
-        title = clean_ws(_child_text(entry, "title"))
-        summary = clean_ws(_child_text(entry, "summary"))
-        entry_id = clean_ws(_child_text(entry, "id"))
-        published = clean_ws(_child_text(entry, "published"))
-        ym = re.search(r"\b(19\d\d|20[0-2]\d)\b", published)
-        era = int(ym.group(1)) if ym else None
-        authors = []
-        for ch in entry:
-            if _strip_ns(ch.tag) == "author":
-                nm = clean_ws(_child_text(ch, "name"))
-                if nm:
-                    authors.append(nm)
-        author = ", ".join(authors[:2]) + (" et al." if len(authors) > 2 else "") if authors else "arXiv"
-        if not title:
-            continue
-        cid = make_cid(f"arxiv:{entry_id or title}")
-        cards.append({
-            "id": f"ad-ax-{cid.split(':')[1]}",
-            "cid": cid,
-            "pool": "adapter",
-            "adapterId": "arxiv",
-            "isLiveAdapter": True,
-            "cluster": "arXiv",
-            "author": author[:48],
-            "initials": "AX",
-            "color": "#554b8a",
-            "title": title[:140],
-            "body": summary[:230],
-            "meta": f"arXiv Paper{f' · {era}' if era else ''}",
-            "tags": ["paper", "forschung"],
-            "minutesAgo": 35,
-            "visibility": "public",
-            "blocks": [{"type": "text", "text": summary[:1200] or title}],
-            "outgoingLinks": _adapter_link(entry_id, f"arXiv · {title}"),
-            "signals": {"text": {"terms": ["paper", "forschung"], "era": era}},
-        })
-        if len(cards) >= limit:
-            break
+    try:
+        qs = urllib.parse.urlencode({"search_query": f"all:{query}", "start": "0", "max_results": str(limit)})
+        raw, ctype, _ = fetch_url_bytes(f"https://export.arxiv.org/api/query?{qs}", allow_local_test=allow_local_test)
+        root = ET.fromstring(decode_bytes(raw, ctype).strip())
+        for entry in root:
+            if _strip_ns(entry.tag) != "entry":
+                continue
+            title = clean_ws(_child_text(entry, "title"))
+            summary = clean_ws(_child_text(entry, "summary"))
+            entry_id = clean_ws(_child_text(entry, "id"))
+            published = clean_ws(_child_text(entry, "published"))
+            ym = re.search(r"\b(19\d\d|20[0-2]\d)\b", published)
+            era = int(ym.group(1)) if ym else None
+            authors = []
+            for ch in entry:
+                if _strip_ns(ch.tag) == "author":
+                    nm = clean_ws(_child_text(ch, "name"))
+                    if nm:
+                        authors.append(nm)
+            author = ", ".join(authors[:2]) + (" et al." if len(authors) > 2 else "") if authors else "arXiv"
+            if not title:
+                continue
+            cid = make_cid(f"arxiv:{entry_id or title}")
+            out_links = _adapter_link(entry_id, f"arXiv · {title}")
+            # v84: Attach official arXiv HTML full-paper URL so users can read papers + figures right inside Feed!
+            m_axid = re.search(r"arxiv\.org/abs/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)", entry_id or "", re.I)
+            if m_axid:
+                html_paper_url = f"https://arxiv.org/html/{m_axid.group(1)}"
+                out_links = _adapter_link(html_paper_url, f"Volltext HTML · arXiv {m_axid.group(1)}") + out_links
+            cards.append({
+                "id": f"ad-ax-{cid.split(':')[1]}",
+                "cid": cid,
+                "pool": "adapter",
+                "adapterId": "arxiv",
+                "isLiveAdapter": True,
+                "cluster": "arXiv",
+                "author": author[:48],
+                "initials": "AX",
+                "color": "#554b8a",
+                "title": title[:140],
+                "body": summary[:230],
+                "meta": f"arXiv Paper{f' · {era}' if era else ''}",
+                "tags": ["paper", "forschung"],
+                "minutesAgo": 35,
+                "visibility": "public",
+                "blocks": [{"type": "text", "text": summary[:1200] or title}],
+                "outgoingLinks": out_links,
+                "signals": {"text": {"terms": ["paper", "forschung"], "era": era}},
+            })
+            if len(cards) >= limit:
+                break
+    except Exception:
+        pass
+    # Fast zero-key Crossref fallback whenever export.arxiv.org throttles or times out!
+    if not cards:
+        cr_qs = urllib.parse.urlencode({"query": query, "rows": str(limit)})
+        raw, ctype, _ = fetch_url_bytes(f"https://api.crossref.org/works?{cr_qs}", allow_local_test=allow_local_test)
+        payload = json.loads(decode_bytes(raw, ctype))
+        for it in ((payload.get("message") or {}).get("items") or [])[:limit]:
+            if not isinstance(it, dict):
+                continue
+            titles = it.get("title") or []
+            title = clean_ws(str(titles[0] if titles else ""))[:140]
+            url = str(it.get("URL") or "").strip()
+            if not title or not url:
+                continue
+            auths = []
+            for a in (it.get("author") or [])[:2]:
+                if isinstance(a, dict):
+                    nm = clean_ws(f"{a.get('given', '')} {a.get('family', '')}")
+                    if nm:
+                        auths.append(nm)
+            author = ", ".join(auths) or clean_ws(str(it.get("publisher") or "Crossref"))[:48]
+            abstract = clean_ws(strip_html_tags(str(it.get("abstract") or "")))[:1000]
+            pub_parts = ((it.get("issued") or {}).get("date-parts") or [[]])[0]
+            era = int(pub_parts[0]) if pub_parts and str(pub_parts[0]).isdigit() else None
+            cid = make_cid(f"crossref:{url}")
+            cards.append({
+                "id": f"ad-ax-{cid.split(':')[1]}",
+                "cid": cid,
+                "pool": "adapter",
+                "adapterId": "arxiv",
+                "isLiveAdapter": True,
+                "cluster": "Forschung",
+                "author": author[:48],
+                "initials": "AX",
+                "color": "#554b8a",
+                "title": title,
+                "body": (abstract[:230] if abstract else f"{author} · {it.get('publisher') or 'Paper'}"),
+                "meta": f"Paper{f' · {era}' if era else ''}",
+                "tags": ["paper", "forschung"],
+                "minutesAgo": 35,
+                "visibility": "public",
+                "blocks": [{"type": "text", "text": abstract or f"{title} — {author}"}],
+                "outgoingLinks": _adapter_link(url, f"Paper · {title}"),
+                "signals": {"text": {"terms": ["paper", "forschung"], "era": era}},
+            })
     return cards
 
 
 def _adapter_bandcamp(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
-    """Key-free Bandcamp public catalog search -> standard FeedCards with real tags & lazy playable stream."""
+    """Key-free Bandcamp public catalog search via official JSON autocomplete (with legacy HTML fallback)."""
+    cards: list[dict] = []
+    seen_urls: set[str] = set()
+    # 1. Primary path: Bandcamp public fuzzysearch JSON API (zero HTML bot interstitials!)
+    try:
+        qs_j = urllib.parse.urlencode({"q": query, "param_with_locations": "true"})
+        raw_j, ctype_j, _ = fetch_url_bytes(
+            f"https://bandcamp.com/api/fuzzysearch/2/app_autocomplete?{qs_j}",
+            allow_local_test=allow_local_test,
+        )
+        jdata = json.loads(decode_bytes(raw_j, ctype_j))
+        rows = jdata.get("results") if isinstance(jdata, dict) else []
+        # Prefer albums ('a') and tracks ('t') over generic artist/label profiles ('b')
+        rows_sorted = sorted(
+            [r for r in (rows or []) if isinstance(r, dict)],
+            key=lambda r: 0 if r.get("type") == "a" else (1 if r.get("type") == "t" else 2),
+        )
+        for it in rows_sorted:
+            if len(cards) >= limit:
+                break
+            raw_u = str(it.get("url") or "").strip()
+            # Bandcamp fuzzysearch occasionally doubles the origin prefix ('https://x.bandcamp.comhttps://x.bandcamp.com/album/...')
+            item_url = re.sub(r"^https?://[^/]+(?=https?://)", "", raw_u).split("?", 1)[0].strip()
+            title = clean_ws(str(it.get("name") or ""))[:140]
+            if not title or not re.match(r"^https?://", item_url, re.I) or item_url in seen_urls:
+                continue
+            seen_urls.add(item_url)
+            artist = clean_ws(str(it.get("band_name") or it.get("name") or "Bandcamp"))[:54]
+            art_id = it.get("art_id")
+            img_id = it.get("img_id")
+            cover_raw = (
+                f"https://f4.bcbits.com/img/a{art_id}_10.jpg" if art_id
+                else (f"https://f4.bcbits.com/img/{str(img_id).zfill(10)}_10.jpg" if img_id else "")
+            )
+            cover = proxy_image_url(cover_raw) if cover_raw else ""
+            raw_tag_list = it.get("tag_names") if isinstance(it.get("tag_names"), list) else []
+            tags = list(dict.fromkeys(["bandcamp", *(_slug_tag(str(t)) for t in raw_tag_list if t)]))[:6]
+            loc = clean_ws(str(it.get("location") or ""))[:40]
+            cid = make_cid(f"bandcamp:{item_url}")
+            blocks: list[dict] = [
+                {
+                    "type": "audio",
+                    "label": f"{artist} — {title}"[:64],
+                    "audioUrl": None,
+                    "adapterId": "bandcamp",
+                    "sourceUrl": item_url,
+                    "durationSec": 0,
+                    "startSec": 0,
+                    "endSec": 0,
+                }
+            ]
+            if cover:
+                blocks.append({"type": "image", "imageUrl": cover, "caption": f"Bandcamp · {artist}"})
+            sub_desc = " · ".join(x for x in [artist, loc, ", ".join(str(t) for t in raw_tag_list[:4])] if x) or "Bandcamp Release"
+            blocks.append({"type": "text", "text": sub_desc})
+            cards.append({
+                "id": f"ad-bc-{cid.split(':')[1]}",
+                "cid": cid,
+                "pool": "adapter",
+                "adapterId": "bandcamp",
+                "isLiveAdapter": True,
+                "format": "audio",
+                "cluster": "Bandcamp",
+                "author": artist,
+                "initials": "BC",
+                "color": "#2b7a68",
+                "title": title,
+                "body": sub_desc[:180],
+                "meta": f"Bandcamp{f' · {loc}' if loc else ''}",
+                "tags": tags,
+                "minutesAgo": 12,
+                "visibility": "public",
+                "coverImage": cover or None,
+                "blocks": blocks,
+                "outgoingLinks": _adapter_link(item_url, f"Bandcamp · {title}"),
+                "signals": {"text": {"terms": tags, "era": None}},
+            })
+    except Exception:
+        pass
+    if cards:
+        return cards
+
+    # 2. Legacy HTML search fallback (keeps offline fixture tests compatible)
     qs = urllib.parse.urlencode({"q": query, "item_type": "a"})
     raw, ctype, _ = fetch_url_bytes(f"https://bandcamp.com/search?{qs}", allow_local_test=allow_local_test)
     page = decode_bytes(raw, ctype)
-    cards: list[dict] = []
     for blk in re.findall(r'<li[^>]+class=["\'][^"\']*searchresult[^"\']*["\'][^>]*>(.*?)</li>', page, re.I | re.S):
         m_head = re.search(r'<div[^>]+class=["\'][^"\']*heading[^"\']*["\'][^>]*>.*?<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', blk, re.I | re.S)
         if not m_head:
@@ -4338,6 +4586,17 @@ def query_source_adapters(
         fn = ADAPTER_HANDLERS[aid]
         try:
             got = fn(clean_q, lim, keys or {}, allow_local_test=allow_local_test)
+            # v84: Universal query relevance guard across all remote adapters (hard on video, soft-clean on audio/books/art)
+            if clean_q and got and aid not in ("radio_browser", "local_media"):
+                rel_got = [
+                    c for c in got
+                    if _query_matches_text(
+                        clean_q,
+                        f"{c.get('title', '')} {c.get('author', '')} {c.get('body', '')} {' '.join(c.get('tags') or [])}",
+                    )
+                ]
+                if rel_got or aid in ("peertube", "archive_video", "dailymotion", "youtube"):
+                    got = rel_got
             added = 0
             merged = 0
             for c in got:

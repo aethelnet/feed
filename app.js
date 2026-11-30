@@ -16501,7 +16501,8 @@
           </div>
           <div class="md-acts">
             <button type="button" class="btn ghost sm" id="btn-md-expand"></button>
-            <button type="button" class="btn ghost sm" id="btn-md-jump-btn">${T("Zur Karte", "Card")}</button>
+            <button type="button" class="btn ghost sm" id="btn-md-jump-btn">${T("Karte", "Card")}</button>
+            <a class="btn ghost sm hidden" id="btn-md-ext" target="_blank" rel="noopener noreferrer" title="${T("Falls Browser-Tracker-Schutz den Embed blockiert: direkt beim Anbieter öffnen", "If browser tracking protection blocks the embed: open directly at source")}">↗</a>
             <button type="button" class="btn ghost icon sm" id="btn-md-close" title="${T("Player schließen & stoppen", "Close & stop player")}">×</button>
           </div>
         </div>
@@ -16513,6 +16514,15 @@
     if (metaEl) metaEl.textContent = shortLabel(dm.title || "Wiedergabe", 46);
     const provEl = host.querySelector(".md-prov");
     if (provEl) provEl.textContent = dm.provider || "Media";
+    const extEl = host.querySelector("#btn-md-ext");
+    if (extEl) {
+      if (dm.extUrl && /^https?:\/\//i.test(dm.extUrl)) {
+        extEl.href = dm.extUrl;
+        extEl.classList.remove("hidden");
+      } else {
+        extEl.classList.add("hidden");
+      }
+    }
     if (toggleBtn) {
       if (dm.isAudioEmbed) {
         toggleBtn.textContent = dm.expanded ? T("▾ Kompakt", "▾ Compact") : T("▴ Player", "▴ Player");
@@ -16555,6 +16565,7 @@
       title: base.title || "Wiedergabe",
       author: cleanCardSourceName(base.author || base.cluster || ""),
       provider,
+      extUrl: getCardPrimaryExternalUrl(base) || "",
       isAudioEmbed: !!isAudioEmbed,
       expanded: isAudioEmbed ? true : !!expanded,
       el: mediaEl,

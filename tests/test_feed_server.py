@@ -1669,6 +1669,77 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         self.assertNotIn("javascript:", joined)
         self.assertNotIn("twitter.com/intent", joined)
 
+    def test_v84_media_formats_pass_mp4_audio_main_images_bandcamp_json_and_arxiv_fallback(self):
+        fs = self.fs
+        # 1. ArticleDistiller extracts ARD/Tagesschau progressive MP4 + JSON-LD AudioObject + scopes images to <article>!
+        html_doc = """
+        <html><head>
+          <title>Tagesschau Video &amp; Audio Report</title>
+          <script type="application/ld+json">
+            {"@type": "AudioObject", "contentUrl": "https://cdn.example.org/audio/dlf-beitrag.mp3"}
+          </script>
+        </head><body>
+          <aside class="related-stories"><img src="https://cdn.example.org/teaser-junk.jpg" alt="Teaser" /></aside>
+          <article>
+            <img src="https://cdn.example.org/main-photo.jpg" alt="Hauptbild" />
+            <div data-config='{"url":"https://tagesschau-progressive.ard-mcdn.de/video/2026/TV-test.webxl.h264.mp4"}'></div>
+            <p>Ausfuehrlicher Bericht direkt aus dem Hauptartikel mit Video und Audio-Spur.</p>
+          </article>
+          <div class="footer-teasers"><img src="https://cdn.example.org/sidebar-unrelated.jpg" alt="Sidebar" /></div>
+        </body></html>
+        """
+        card = fs.distill_html_to_card(html_doc, "https://www.tagesschau.de/inland/test-100.html")["card"]
+        vids = [b for b in card["blocks"] if b.get("type") == "video"]
+        auds = [b for b in card["blocks"] if b.get("type") == "audio"]
+        imgs = [b.get("imageUrl", "") for b in card["blocks"] if b.get("type") == "image"]
+        self.assertEqual(len(vids), 1)
+        self.assertIn("TV-test.webxl.h264.mp4", vids[0]["videoUrl"])
+        self.assertEqual(len(auds), 1)
+        self.assertIn("dlf-beitrag.mp3", auds[0]["audioUrl"])
+        # Only main-photo is kept — related/sidebar thumbnails are excluded!
+        self.assertEqual(len(imgs), 1)
+        self.assertIn("main-photo.jpg", imgs[0])
+
+        # 2. Bandcamp fuzzysearch JSON handles Bandcamp's doubled-origin URL bug & builds crisp art cover
+        fake_bc_json = json.dumps({
+            "results": [{
+                "type": "a",
+                "name": "NEGRO",
+                "band_name": "Pink Siifu",
+                "url": "https://ronee.bandcamp.comhttps://ronee.bandcamp.com/album/negro",
+                "art_id": 1062361932,
+                "tag_names": ["experimental", "hip-hop"],
+                "location": "Los Angeles",
+            }]
+        }).encode("utf-8")
+        orig_fetch = fs.fetch_url_bytes
+        try:
+            def _mock_fetch(url, *args, **kwargs):
+                if "bandcamp.com/api/fuzzysearch" in url:
+                    return fake_bc_json, "application/json", url
+                if "export.arxiv.org" in url:
+                    raise TimeoutError("simulated arxiv timeout")
+                if "api.crossref.org" in url:
+                    cr_json = json.dumps({"message": {"items": [{
+                        "title": ["Liquid Time-Constant Networks"],
+                        "URL": "https://doi.org/10.1000/ltc",
+                        "author": [{"given": "Ramin", "family": "Hasani"}],
+                        "issued": {"date-parts": [[2021]]},
+                    }]}}).encode("utf-8")
+                    return cr_json, "application/json", url
+                return orig_fetch(url, *args, **kwargs)
+            fs.fetch_url_bytes = _mock_fetch
+            bc_cards = fs._adapter_bandcamp("pink siifu", 2, {}, allow_local_test=True)
+            self.assertEqual(len(bc_cards), 1)
+            self.assertEqual(bc_cards[0]["outgoingLinks"][0]["url"], "https://ronee.bandcamp.com/album/negro")
+            self.assertIn("a1062361932_10.jpg", bc_cards[0]["coverImage"])
+
+            ax_cards = fs._adapter_arxiv("liquid neural", 2, {}, allow_local_test=True)
+            self.assertEqual(len(ax_cards), 1)
+            self.assertIn("Liquid Time-Constant Networks", ax_cards[0]["title"])
+        finally:
+            fs.fetch_url_bytes = orig_fetch
+
 
 if __name__ == "__main__":
     unittest.main()
