@@ -16490,69 +16490,176 @@
     dropQuoteOntoTable(base, clean);
   }
 
-  // ==================== v82c: PERSISTENT TOP MEDIA DOCK (ZERO-STUTTER LIVE IFRAME / VIDEO PERSISTENCE) ====================
+  // ==================== v86: UNIFIED OMNI-MEDIA-DOCK (AUDIO + EMBEDS + VIDEO IN ONE PLACE) ====================
+  function detectNativeAudioProvider(card) {
+    if (!card) return "Audio";
+    const cid = String(card.id || card.baseId || "").toLowerCase();
+    const u = String(card.sourceUrl || card.externalUrl || card.url || card.archiveUrl || "").toLowerCase();
+    const au = String(card.author || "").toLowerCase();
+    const src = String(card.source || card.sourceLabel || "").toLowerCase();
+    const cl = String(card.cluster || "").toLowerCase();
+    if (cid.startsWith("ad-ia-") || u.includes("archive.org") || au.includes("archive") || src.includes("archive")) return "Archive";
+    if (cid.startsWith("ad-bc-") || u.includes("bandcamp.com") || au.includes("bandcamp") || src.includes("bandcamp")) return "Bandcamp";
+    if (cid.startsWith("ad-au-") || u.includes("audius.co") || au.includes("audius") || src.includes("audius")) return "Audius";
+    if (cid.startsWith("ad-na-") || u.includes("ninaprotocol.com") || au.includes("nina") || src.includes("nina")) return "Nina";
+    if (cid.startsWith("ad-fs-") || u.includes("freesound.org") || au.includes("freesound") || src.includes("freesound")) return "Freesound";
+    if (cid.startsWith("ad-rd-") || card.isLiveRadio || cl.includes("radio") || au.includes("radio") || src.includes("radio")) return "Radio";
+    if (card.isLocalFile || card.isUserLocal) return "Lokal";
+    return "Audio";
+  }
+
+  function formatSafeAudioTimeLabel(st) {
+    if (!st) return "00:00";
+    const cur = Number.isFinite(Number(st.currentTime)) && Number(st.currentTime) >= 0 ? Number(st.currentTime) : 0;
+    if (st.isLive) return `LIVE · ${ENG.fmtTime(cur)}`;
+    const rawEnd = Number(st.endSec || st.duration || 0);
+    if (Number.isFinite(rawEnd) && rawEnd > 0 && rawEnd < 86400 * 7) {
+      return `${ENG.fmtTime(cur)} / ${ENG.fmtTime(rawEnd)}`;
+    }
+    return ENG.fmtTime(cur);
+  }
+
   function renderMediaDock() {
     const host = $("#media-dock");
     if (!host) return;
     const dm = state.dockedMedia;
-    if (!dm || !dm.el) {
-      host.classList.add("hidden");
-      host.innerHTML = "";
-      document.body.classList.remove("has-media-dock");
+
+    // Mode A: Live Embeds (Mixcloud, SoundCloud, YouTube, PeerTube) & Docked Native <video>
+    if (dm && dm.el) {
+      const vidSuppressed = !dm.isAudioEmbed && isVideoSuppressedByFormat(activeSpace()) && !dm.expanded;
+      const showStage = dm.isAudioEmbed || (dm.expanded && !vidSuppressed);
+      const canTheater = showStage && !dm.isAudioEmbed;
+      if (host.dataset.mdMode !== "embed") {
+        host.innerHTML = `
+          <div class="md-bar">
+            <div class="md-left">
+              <span class="md-dot" aria-hidden="true"></span>
+              <span class="md-prov mono sm"></span>
+              <button type="button" class="md-title" id="btn-md-jump" title="${T("Zur Ursprungs-Karte springen", "Jump back to source card")}"></button>
+            </div>
+            <div class="md-acts">
+              <button type="button" class="btn ghost sm hidden" id="btn-md-theater" title="${T("Video groß / kompakt umschalten", "Toggle large / compact video")}"></button>
+              <button type="button" class="btn ghost sm" id="btn-md-expand"></button>
+              <button type="button" class="btn ghost sm" id="btn-md-jump-btn">${T("Karte", "Card")}</button>
+              <a class="btn ghost sm hidden" id="btn-md-ext" target="_blank" rel="noopener noreferrer" title="${T("Falls Browser-Tracker-Schutz den Embed blockiert: direkt beim Anbieter öffnen", "If browser tracking protection blocks the embed: open directly at source")}">↗</a>
+              <button type="button" class="btn ghost icon sm" id="btn-md-close" title="${T("Player schließen & stoppen", "Close & stop player")}">×</button>
+            </div>
+          </div>
+          <div class="md-stage"></div>`;
+        host.dataset.mdMode = "embed";
+      }
+      const stageWrap = host.querySelector(".md-stage");
+      const metaEl = host.querySelector(".md-title");
+      const toggleBtn = host.querySelector("#btn-md-expand");
+      const theaterBtn = host.querySelector("#btn-md-theater");
+      if (metaEl) metaEl.textContent = shortLabel(dm.title || "Wiedergabe", 46);
+      const provEl = host.querySelector(".md-prov");
+      if (provEl) provEl.textContent = dm.provider || "Media";
+      const extEl = host.querySelector("#btn-md-ext");
+      if (extEl) {
+        if (dm.extUrl && /^https?:\/\//i.test(dm.extUrl)) {
+          extEl.href = dm.extUrl;
+          extEl.classList.remove("hidden");
+        } else {
+          extEl.classList.add("hidden");
+        }
+      }
+      if (theaterBtn) {
+        theaterBtn.classList.toggle("hidden", !canTheater);
+        theaterBtn.textContent = dm.theater ? "⤡" : "⤢";
+      }
+      if (toggleBtn) {
+        if (dm.isAudioEmbed) {
+          toggleBtn.textContent = dm.expanded ? T("▾ Kompakt", "▾ Compact") : T("▴ Player", "▴ Player");
+        } else {
+          toggleBtn.textContent = showStage ? T("▾ Nur Ton", "▾ Audio only") : T("▴ Video", "▴ Video");
+        }
+      }
+      if (stageWrap && dm.el.parentNode !== stageWrap) {
+        stageWrap.innerHTML = "";
+        stageWrap.appendChild(dm.el);
+      }
+      if (stageWrap) {
+        stageWrap.classList.toggle("is-audio-embed", !!dm.isAudioEmbed);
+        stageWrap.classList.toggle("is-collapsed", !showStage);
+      }
+      host.classList.toggle("is-theater", !!(canTheater && dm.theater));
+      host.classList.remove("is-native-audio", "hidden");
+      document.body.classList.add("has-media-dock");
       return;
     }
-    const vidSuppressed = !dm.isAudioEmbed && isVideoSuppressedByFormat(activeSpace()) && !dm.expanded;
-    const showStage = dm.isAudioEmbed || (dm.expanded && !vidSuppressed);
-    let stageWrap = host.querySelector(".md-stage");
-    let metaEl = host.querySelector(".md-title");
-    let toggleBtn = host.querySelector("#btn-md-expand");
-    if (!stageWrap) {
+
+    // Mode B: Native HTML5 Audio Streams (Internet Archive, Bandcamp, Audius, Radio, Podcasts, Local)
+    if (ENG.isAudioPlaying()) {
+      const cur = state.audioNow || {
+        key: ENG.getActiveAudioKey?.() || "audio",
+        cardId: null,
+        title: T("Aktive Wiedergabe", "Active playback"),
+        author: "",
+        artwork: "",
+        provider: "Audio",
+        extUrl: "",
+        next: null,
+      };
+      const st = ENG.getAudioState ? ENG.getAudioState() : { paused: false, currentTime: 0, endSec: 30, progress: 0, loop: false };
+      const hasPrev = Array.isArray(state.audioHistory) && state.audioHistory.length > 0;
+      const pct = Math.round(clamp(Number(st.progress || 0), 0, 1) * 100);
+      const timeStr = formatSafeAudioTimeLabel(st);
+      const thumbHtml = cur.artwork && /^https?:\/\//i.test(cur.artwork)
+        ? `<img class="md-thumb" src="${esc(cur.artwork)}" alt="" loading="lazy" />`
+        : "";
+      const extHtml = cur.extUrl && /^https?:\/\//i.test(cur.extUrl)
+        ? `<a class="btn ghost sm" href="${esc(cur.extUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Originalquelle öffnen", "Open original source")}">↗</a>`
+        : "";
+      const nextHtml = cur.next
+        ? `<button type="button" class="md-next-btn" id="btn-anb-skip" title="${T(`Direkt weiter zu: ${cur.next.label} (${cur.next.reason}) · Taste ]`, `Skip to: ${cur.next.label} (${cur.next.reason}) · key ]`)}"><span>${esc(shortLabel(cur.next.label, 18))}</span> ⏭</button>`
+        : "";
+      host.dataset.mdMode = "audio";
+      host.classList.remove("is-theater", "hidden");
+      host.classList.add("is-native-audio");
       host.innerHTML = `
-        <div class="md-bar">
-          <div class="md-left">
-            <span class="md-dot" aria-hidden="true"></span>
-            <span class="md-prov mono sm">${esc(dm.provider || "Media")}</span>
-            <button type="button" class="md-title" id="btn-md-jump" title="${T("Zur Ursprungs-Karte springen", "Jump back to source card")}">${esc(shortLabel(dm.title || "Wiedergabe", 46))}</button>
+        <div class="md-audio-shell">
+          <div class="md-bar">
+            <div class="md-left">
+              ${thumbHtml}
+              <span class="md-dot" aria-hidden="true"></span>
+              <span class="md-prov mono sm">${esc(cur.provider || "Audio")}</span>
+              <button type="button" class="md-title" id="btn-anb-open" title="${T("Zur Ursprungs-Karte springen", "Jump back to source card")}">${esc(shortLabel(cur.title, 34))}${cur.author ? `<span class="md-author"> · ${esc(shortLabel(cleanCardSourceName(cur.author), 18))}</span>` : ""}</button>
+            </div>
+            <div class="md-acts">
+              ${cur.cardId ? `<button type="button" class="btn ghost sm" id="btn-anb-open-btn">${T("Karte", "Card")}</button>` : ""}
+              ${extHtml}
+              <button type="button" class="btn ghost icon sm" id="btn-anb-stop" title="${T("Wiedergabe stoppen & schließen", "Stop playback & close")}">×</button>
+            </div>
           </div>
-          <div class="md-acts">
-            <button type="button" class="btn ghost sm" id="btn-md-expand"></button>
-            <button type="button" class="btn ghost sm" id="btn-md-jump-btn">${T("Karte", "Card")}</button>
-            <a class="btn ghost sm hidden" id="btn-md-ext" target="_blank" rel="noopener noreferrer" title="${T("Falls Browser-Tracker-Schutz den Embed blockiert: direkt beim Anbieter öffnen", "If browser tracking protection blocks the embed: open directly at source")}">↗</a>
-            <button type="button" class="btn ghost icon sm" id="btn-md-close" title="${T("Player schließen & stoppen", "Close & stop player")}">×</button>
+          <div class="md-audio-ctrl">
+            <div class="md-audio-btns">
+              <button type="button" class="md-btn" id="btn-anb-prev" title="${hasPrev ? T("Vorheriger Track (Taste [)", "Previous track (key [)") : T("An den Anfang (0:00)", "Restart track (0:00)")}">⏮</button>
+              <button type="button" class="md-btn" id="btn-anb-back10" title="${T("10s zurück (Taste J)", "Back 10s (key J)")}">−10</button>
+              <button type="button" class="md-btn is-play" id="btn-anb-pause" title="${st.paused ? T("Fortsetzen (Taste K)", "Resume (key K)") : T("Pausieren (Taste K)", "Pause (key K)")}">${st.paused ? "▶" : "❚❚"}</button>
+              <button type="button" class="md-btn" id="btn-anb-fwd10" title="${T("10s vor (Taste L)", "Forward 10s (key L)")}">+10</button>
+              <button type="button" class="md-btn ${st.loop ? "is-on" : ""}" id="btn-anb-loop" title="${T("Wiederholen (Loop) umschalten", "Toggle Loop")}">↻</button>
+            </div>
+            <span class="md-audio-time mono" id="anb-time">${esc(timeStr)}</span>
+            <div class="md-audio-right">
+              ${nextHtml}
+              <button type="button" class="md-btn mono ${state.audioAutoContinue ? "is-on" : ""}" id="btn-anb-auto" title="${T("Automatisch nächste verwandte Audio-Karte abspielen", "Auto-advance to next related audio card")}">${T("Auto", "Auto")}</button>
+            </div>
           </div>
-        </div>
-        <div class="md-stage"></div>`;
-      stageWrap = host.querySelector(".md-stage");
-      metaEl = host.querySelector(".md-title");
-      toggleBtn = host.querySelector("#btn-md-expand");
+          <div class="md-scrub-track" id="anb-scrub-track" role="slider" aria-label="${T("Wiedergabe-Timeline spulen", "Scrub playback timeline")}" title="${T("Klicken oder ziehen zum Spulen", "Click or drag to scrub")}">
+            <div class="md-scrub-rail"><div class="md-scrub-fill" id="anb-scrub-fill" style="width:${pct}%"></div></div>
+          </div>
+        </div>`;
+      document.body.classList.add("has-media-dock");
+      return;
     }
-    if (metaEl) metaEl.textContent = shortLabel(dm.title || "Wiedergabe", 46);
-    const provEl = host.querySelector(".md-prov");
-    if (provEl) provEl.textContent = dm.provider || "Media";
-    const extEl = host.querySelector("#btn-md-ext");
-    if (extEl) {
-      if (dm.extUrl && /^https?:\/\//i.test(dm.extUrl)) {
-        extEl.href = dm.extUrl;
-        extEl.classList.remove("hidden");
-      } else {
-        extEl.classList.add("hidden");
-      }
-    }
-    if (toggleBtn) {
-      if (dm.isAudioEmbed) {
-        toggleBtn.textContent = dm.expanded ? T("▾ Kompakt", "▾ Compact") : T("▴ Player", "▴ Player");
-      } else {
-        toggleBtn.textContent = showStage ? T("▾ Nur Ton", "▾ Audio only") : T("▴ Video", "▴ Video");
-      }
-    }
-    if (stageWrap && dm.el.parentNode !== stageWrap) {
-      stageWrap.innerHTML = "";
-      stageWrap.appendChild(dm.el);
-    }
-    stageWrap.classList.toggle("is-audio-embed", !!dm.isAudioEmbed);
-    stageWrap.classList.toggle("is-collapsed", !showStage);
-    host.classList.remove("hidden");
-    document.body.classList.add("has-media-dock");
+
+    // Mode C: Idle — completely hidden
+    host.classList.add("hidden");
+    host.classList.remove("is-theater", "is-native-audio");
+    host.innerHTML = "";
+    delete host.dataset.mdMode;
+    document.body.classList.remove("has-media-dock");
   }
 
   function closeDockedMedia() {
@@ -16569,20 +16676,38 @@
     if (state.dockedMedia && state.dockedMedia.el && state.dockedMedia.el !== mediaEl && state.dockedMedia.el.tagName === "VIDEO") {
       try { state.dockedMedia.el.pause(); } catch {}
     }
-    if (ENG.isAudioPlaying()) ENG.stopAudio(true, false);
+    if (ENG.isAudioPlaying()) {
+      state.audioNow = null;
+      ENG.stopAudio(true, false);
+      document.querySelectorAll("#grid-tiles .tile.is-audio-active").forEach((el) => el.classList.remove("is-audio-active"));
+    }
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
     if (mediaEl.tagName === "VIDEO") {
       mediaEl.controls = true;
       mediaEl.classList.add("md-video-el");
     }
+    const rawProv = String(provider || "").trim();
+    const srcHint = `${rawProv} ${mediaEl.src || ""} ${getCardPrimaryExternalUrl(base) || ""}`.toLowerCase();
+    let cleanProv = rawProv;
+    if (!cleanProv || /^https?:\/\//i.test(cleanProv) || cleanProv.length > 18) {
+      if (srcHint.includes("mixcloud")) cleanProv = "Mixcloud";
+      else if (srcHint.includes("soundcloud")) cleanProv = "SoundCloud";
+      else if (srcHint.includes("youtube") || srcHint.includes("youtu.be")) cleanProv = "YouTube";
+      else if (srcHint.includes("vimeo")) cleanProv = "Vimeo";
+      else if (srcHint.includes("archive.org")) cleanProv = "Archive";
+      else if (srcHint.includes("tagesschau") || srcHint.includes("ard")) cleanProv = "ARD";
+      else if (srcHint.includes("peertube")) cleanProv = "PeerTube";
+      else cleanProv = isAudioEmbed ? "Audio" : "Video";
+    }
     state.dockedMedia = {
       cardId: base.id,
       title: base.title || "Wiedergabe",
       author: cleanCardSourceName(base.author || base.cluster || ""),
-      provider,
+      provider: cleanProv,
       extUrl: getCardPrimaryExternalUrl(base) || "",
       isAudioEmbed: !!isAudioEmbed,
       expanded: isAudioEmbed ? true : !!expanded,
+      theater: false,
       el: mediaEl,
     };
     renderMediaDock();
@@ -16608,14 +16733,78 @@
     return false;
   }
 
+  $("#media-dock")?.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("#anb-scrub-track")) {
+      _anbScrubbing = true;
+      e.preventDefault();
+      scrubAnbFromEvent(e);
+    }
+  });
+
   $("#media-dock")?.addEventListener("click", (e) => {
+    // Native audio transport controls inside Omni-Dock
+    if (e.target.closest("#btn-anb-prev")) {
+      playPreviousAudio();
+      return;
+    }
+    if (e.target.closest("#btn-anb-pause")) {
+      ENG.togglePauseAudio?.();
+      renderAudioNowBar();
+      return;
+    }
+    if (e.target.closest("#btn-anb-back10")) {
+      ENG.seekAudioBy?.(-10);
+      return;
+    }
+    if (e.target.closest("#btn-anb-fwd10")) {
+      ENG.seekAudioBy?.(10);
+      return;
+    }
+    if (e.target.closest("#btn-anb-loop")) {
+      const nextLoop = !ENG.getAudioLoop?.();
+      ENG.setAudioLoop?.(nextLoop);
+      renderAudioNowBar();
+      toast(nextLoop ? T("Loop aktiviert ↻", "Loop enabled ↻") : T("Loop aus", "Loop off"));
+      return;
+    }
+    if (e.target.closest("#btn-anb-stop")) {
+      state.audioNow = null;
+      ENG.stopAudio(true, false);
+      renderAudioNowBar();
+      return;
+    }
+    if (e.target.closest("#btn-anb-auto")) {
+      state.audioAutoContinue = !state.audioAutoContinue;
+      renderAudioNowBar();
+      return;
+    }
+    if (e.target.closest("#btn-anb-skip")) {
+      const nxt = state.audioNow?.next;
+      if (nxt) {
+        const pMs = state.audioNow?.previewMs || null;
+        startCardAudioPlayback(nxt.card, nxt.blockIdx, { previewMs: pMs });
+      }
+      return;
+    }
+    if (e.target.closest("#btn-anb-open, #btn-anb-open-btn") && state.audioNow?.cardId) {
+      jumpToCardInContext(state.audioNow.cardId);
+      return;
+    }
+
+    // Embed & docked video controls inside Omni-Dock
     if (!state.dockedMedia) return;
     if (e.target.closest("#btn-md-close")) {
       closeDockedMedia();
       return;
     }
+    if (e.target.closest("#btn-md-theater")) {
+      state.dockedMedia.theater = !state.dockedMedia.theater;
+      renderMediaDock();
+      return;
+    }
     if (e.target.closest("#btn-md-expand")) {
       state.dockedMedia.expanded = !state.dockedMedia.expanded;
+      if (!state.dockedMedia.expanded) state.dockedMedia.theater = false;
       renderMediaDock();
       return;
     }
@@ -18732,8 +18921,13 @@
       const rawEmbed = ytBtn.dataset.ytEmbedUrl || `https://www.youtube-nocookie.com/embed/${encodeURIComponent(vidId)}?rel=0`;
       if (box && isSafeVideoEmbedUrl(rawEmbed)) {
         pauseAllNativeVideos();
-        if (ENG.isAudioPlaying()) ENG.stopAudio(true, false);
+        if (ENG.isAudioPlaying()) {
+          state.audioNow = null;
+          ENG.stopAudio(true, false);
+          renderAudioNowBar();
+        }
         const isAudEmb = box.classList.contains("is-audio-embed");
+        if (!isAudEmb && state.dockedMedia) closeDockedMedia();
         let srcUrl = rawEmbed;
         if (/player-widget\.mixcloud\.com\/widget\/iframe/i.test(srcUrl) && !/mini=1/i.test(srcUrl)) {
           srcUrl += (srcUrl.includes("?") ? "&" : "?") + "mini=1";
@@ -19906,6 +20100,7 @@
   function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false } = {}) {
     if (!card) return false;
     pauseAllNativeVideos();
+    if (state.dockedMedia) closeDockedMedia();
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
     const blks = getPlayableAudioBlocksForCard(base);
     if (!blks.length) return false;
@@ -19931,6 +20126,8 @@
       title: base.title || entry.label || "Audio",
       author: base.author || "",
       artwork: base.coverImage || "",
+      provider: detectNativeAudioProvider(base),
+      extUrl: getCardPrimaryExternalUrl(base) || "",
       next,
       previewMs,
     };
@@ -19977,15 +20174,15 @@
   }
 
   function syncAudioNowBarProgress(st) {
-    const bar = $("#audio-now-bar");
-    if (!bar || bar.classList.contains("hidden") || !st) return;
-    const fill = bar.querySelector("#anb-scrub-fill");
+    const dock = $("#media-dock");
+    if (!dock || dock.classList.contains("hidden") || dock.dataset.mdMode !== "audio" || !st) return;
+    const fill = dock.querySelector("#anb-scrub-fill");
     if (fill) fill.style.width = `${Math.round(clamp(Number(st.progress || 0), 0, 1) * 100)}%`;
-    const tm = bar.querySelector("#anb-time");
-    if (tm) tm.textContent = st.isLive ? `LIVE · ${ENG.fmtTime(st.currentTime)}` : `${ENG.fmtTime(st.currentTime)} / ${ENG.fmtTime(st.endSec || st.duration || 0)}`;
-    const pBtn = bar.querySelector("#btn-anb-pause");
+    const tm = dock.querySelector("#anb-time");
+    if (tm) tm.textContent = formatSafeAudioTimeLabel(st);
+    const pBtn = dock.querySelector("#btn-anb-pause");
     if (pBtn) pBtn.textContent = st.paused ? "▶" : "❚❚";
-    const lBtn = bar.querySelector("#btn-anb-loop");
+    const lBtn = dock.querySelector("#btn-anb-loop");
     if (lBtn) lBtn.classList.toggle("is-on", !!st.loop);
     if (state.audioNow?.cardId && st.playing && !st.isLive) {
       recordMediaProgress(state.audioNow.cardId, st.currentTime, st.endSec || st.duration || 60);
@@ -19993,120 +20190,32 @@
   }
 
   function renderAudioNowBar() {
-    const bar = $("#audio-now-bar");
-    if (!bar) return;
+    const legacyBar = $("#audio-now-bar");
+    if (legacyBar) {
+      legacyBar.classList.add("hidden");
+      legacyBar.innerHTML = "";
+    }
     const activeAudioCardId = ENG.isAudioPlaying() && state.audioNow ? state.audioNow.cardId : null;
     document.querySelectorAll("#grid-tiles .tile").forEach((el) => {
       const isAct = !!activeAudioCardId && el.dataset.baseId === activeAudioCardId;
       el.classList.toggle("is-audio-active", isAct);
     });
-    if (!ENG.isAudioPlaying()) {
-      bar.classList.add("hidden");
-      return;
-    }
-    // Never allow orphaned audio without a visible Stop/Transport bar!
-    const cur = state.audioNow || {
-      key: ENG.getActiveAudioKey?.() || "audio",
-      cardId: null,
-      title: T("Aktive Wiedergabe", "Active playback"),
-      next: null,
-    };
-    const st = ENG.getAudioState ? ENG.getAudioState() : { paused: false, currentTime: 0, endSec: 30, progress: 0, loop: false };
-    const hasPrev = Array.isArray(state.audioHistory) && state.audioHistory.length > 0;
-    const pct = Math.round(clamp(Number(st.progress || 0), 0, 1) * 100);
-    const nextHtml = cur.next
-      ? `<button type="button" class="anb-next-btn" id="btn-anb-skip" title="${T(`Direkt weiter zu: ${cur.next.label} (${cur.next.reason}) · Taste ]`, `Skip to: ${cur.next.label} (${cur.next.reason}) · key ]`)}">${esc(shortLabel(cur.next.label, 24))} <span class="anb-tag mono">${esc(cur.next.reason)}</span> ⏭</button>`
-      : "";
-    bar.innerHTML = `
-      <div class="anb-row">
-        <div class="anb-transport">
-          <button type="button" class="anb-btn" id="btn-anb-prev" title="${hasPrev ? T("Vorheriger Track (Taste [)", "Previous track (key [)") : T("An den Anfang (0:00)", "Restart track (0:00)")}">⏮</button>
-          <button type="button" class="anb-btn" id="btn-anb-back10" title="${T("10s zurück (Taste J)", "Back 10s (key J)")}">−10</button>
-          <button type="button" class="anb-btn is-playpause" id="btn-anb-pause" title="${st.paused ? T("Fortsetzen (Taste K)", "Resume (key K)") : T("Pausieren (Taste K)", "Pause (key K)")}">${st.paused ? "▶" : "❚❚"}</button>
-          <button type="button" class="anb-btn" id="btn-anb-fwd10" title="${T("10s vor (Taste L)", "Forward 10s (key L)")}">+10</button>
-          <button type="button" class="anb-btn ${st.loop ? "is-on" : ""}" id="btn-anb-loop" title="${T("Wiederholen (Loop) umschalten", "Toggle Loop")}">↻</button>
-          <button type="button" class="anb-btn is-stop" id="btn-anb-stop" title="${T("Audio stoppen", "Stop audio")}">■</button>
-        </div>
-        <button type="button" class="anb-cur-btn" id="btn-anb-open" title="${T("Zur Note dieses Tracks springen (Tisch & gepinnte Karten bleiben offen)", "Jump to this track's note context (keeps desk & pinned cards open)")}">${esc(shortLabel(cur.title, 26))}${cur.author ? `<span class="anb-cur-src"> · ${esc(shortLabel(cleanCardSourceName(cur.author), 16))}</span>` : ""}</button>
-        <span class="anb-time mono" id="anb-time">${st.isLive ? `LIVE · ${ENG.fmtTime(st.currentTime)}` : `${ENG.fmtTime(st.currentTime)} / ${ENG.fmtTime(st.endSec || st.duration || 0)}`}</span>
-        ${nextHtml}
-        <button type="button" class="anb-btn mono ${state.audioAutoContinue ? "is-on" : ""}" id="btn-anb-auto" title="${T("Automatisch nächste verbundene/verwandte Audio-Karte abspielen", "Auto-advance to next connected or related audio card")}">${T("Auto", "Auto")}: ${state.audioAutoContinue ? T("An", "On") : T("Aus", "Off")}</button>
-      </div>
-      <div class="anb-scrub-track" id="anb-scrub-track" role="slider" aria-label="${T("Wiedergabe-Timeline spulen", "Scrub playback timeline")}" title="${T("Klicken oder ziehen zum Spulen", "Click or drag to scrub")}">
-        <div class="anb-scrub-fill" id="anb-scrub-fill" style="width:${pct}%"></div>
-      </div>`;
-    bar.classList.remove("hidden");
+    renderMediaDock();
   }
 
   let _anbScrubbing = false;
   const scrubAnbFromEvent = (e) => {
-    const track = $("#anb-scrub-track");
+    const track = $("#media-dock #anb-scrub-track");
     if (!track || !ENG.seekAudioRatio) return;
     const r = track.getBoundingClientRect();
     if (!r.width) return;
     const ratio = clamp((e.clientX - r.left) / r.width, 0, 1);
     ENG.seekAudioRatio(ratio);
   };
-  $("#audio-now-bar")?.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("#anb-scrub-track")) {
-      _anbScrubbing = true;
-      e.preventDefault();
-      scrubAnbFromEvent(e);
-    }
-  });
   window.addEventListener("pointermove", (e) => {
     if (_anbScrubbing) scrubAnbFromEvent(e);
   });
   window.addEventListener("pointerup", () => { _anbScrubbing = false; });
-
-  $("#audio-now-bar")?.addEventListener("click", (e) => {
-    if (e.target.closest("#btn-anb-prev")) {
-      playPreviousAudio();
-      return;
-    }
-    if (e.target.closest("#btn-anb-pause")) {
-      ENG.togglePauseAudio?.();
-      renderAudioNowBar();
-      return;
-    }
-    if (e.target.closest("#btn-anb-back10")) {
-      ENG.seekAudioBy?.(-10);
-      return;
-    }
-    if (e.target.closest("#btn-anb-fwd10")) {
-      ENG.seekAudioBy?.(10);
-      return;
-    }
-    if (e.target.closest("#btn-anb-loop")) {
-      const nextLoop = !ENG.getAudioLoop?.();
-      ENG.setAudioLoop?.(nextLoop);
-      renderAudioNowBar();
-      toast(nextLoop ? T("Loop aktiviert ↻", "Loop enabled ↻") : T("Loop aus", "Loop off"));
-      return;
-    }
-    if (e.target.closest("#btn-anb-stop")) {
-      state.audioNow = null;
-      ENG.stopAudio(true, false);
-      renderAudioNowBar();
-      return;
-    }
-    if (e.target.closest("#btn-anb-auto")) {
-      state.audioAutoContinue = !state.audioAutoContinue;
-      renderAudioNowBar();
-      return;
-    }
-    if (e.target.closest("#btn-anb-skip")) {
-      const nxt = state.audioNow?.next;
-      if (nxt) {
-        const pMs = state.audioNow?.previewMs || null;
-        startCardAudioPlayback(nxt.card, nxt.blockIdx, { previewMs: pMs });
-      }
-      return;
-    }
-    if (e.target.closest("#btn-anb-open") && state.audioNow?.cardId) {
-      jumpToCardInContext(state.audioNow.cardId);
-    }
-  });
 
   function findBestSpaceForCard(card) {
     if (!card) return null;
@@ -20227,7 +20336,14 @@
     const vid = e.target;
     if (vid && vid.tagName === "VIDEO") {
       pauseAllNativeVideos(vid);
-      if (ENG.isAudioPlaying()) ENG.stopAudio(true, false);
+      if (ENG.isAudioPlaying()) {
+        state.audioNow = null;
+        ENG.stopAudio(true, false);
+        renderAudioNowBar();
+      }
+      if (state.dockedMedia && state.dockedMedia.el !== vid) {
+        closeDockedMedia();
+      }
       syncNativeVideoControls(vid);
     }
   }, true);
