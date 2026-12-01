@@ -572,7 +572,16 @@
       };
     }
     if (raw.type === "math") return { id, type: "math", tex: String(raw.tex || ""), caption: String(raw.caption || "") };
-    if (raw.type === "image") return { id, type: "image", url: String(raw.url || ""), caption: String(raw.caption || "") };
+    if (raw.type === "image") {
+      return {
+        id,
+        type: "image",
+        url: String(raw.url || ""),
+        caption: String(raw.caption || ""),
+        overlayText: String(raw.overlayText || ""),
+        overlayPos: ["top", "center", "bottom"].includes(raw.overlayPos) ? raw.overlayPos : "bottom",
+      };
+    }
     if (raw.type === "divider") return { id, type: "divider" };
     return { id, type: "text", html: sanitizeInlineHtml(raw.html != null ? raw.html : esc(raw.text || "")) };
   }
@@ -742,13 +751,63 @@
     return lum < 0.52 ? "#f2f1ec" : "#1a1a1a";
   }
 
+  function sanitizeSheetBgImage(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    if (/^(https?:\/\/|data:image\/[a-z0-9.+-]+;base64,)/i.test(s) && s.length < 3_500_000) return s;
+    return "";
+  }
+
   function normalizeSheetStyle(st) {
     const raw = st && typeof st === "object" ? st : {};
     const font = ["modern", "editorial", "mono"].includes(raw.font) ? raw.font : "modern";
     const density = ["calm", "normal", "compact"].includes(raw.density) ? raw.density : "normal";
     const bg = /^#[a-f0-9]{6}$/i.test(String(raw.bg || "").trim()) ? String(raw.bg).trim() : "";
-    const ink = bg ? (/^#[a-f0-9]{6}$/i.test(String(raw.ink || "").trim()) ? String(raw.ink).trim() : sheetAutoContrastInk(bg)) : "";
-    return { font, density, bg, ink };
+    const bgImage = sanitizeSheetBgImage(raw.bgImage);
+    const rawDim = Number(raw.bgDim);
+    const bgDim = Number.isFinite(rawDim) ? Math.max(0, Math.min(80, Math.round(rawDim))) : (bgImage ? 38 : 0);
+    const accent = /^#[a-f0-9]{6}$/i.test(String(raw.accent || "").trim()) ? String(raw.accent).trim() : "";
+    const explicitInk = /^#[a-f0-9]{6}$/i.test(String(raw.ink || "").trim()) ? String(raw.ink).trim() : "";
+    const ink = explicitInk || (bgImage ? "#f5f4ef" : bg ? sheetAutoContrastInk(bg) : "");
+    return { font, density, bg, bgImage, bgDim, accent, ink };
+  }
+
+  function isCircleActiveForSheet() {
+    const S = window.FEED_SOCIAL;
+    if (!S) return false;
+    const prefs = S.getPrefs ? S.getPrefs() : null;
+    if (!prefs || !prefs.enabled) return false;
+    const id = S.getIdentitySync ? S.getIdentitySync() : null;
+    const hasPeers = Object.keys(prefs.following || {}).length > 0 || Object.keys(prefs.vouches || {}).length > 0;
+    return !!(id && id.pubId) || hasPeers;
+  }
+
+  function buildSheetPageStyleVars(docStyle) {
+    const parts = [];
+    const dimAlpha = (Math.max(0, Math.min(80, Number(docStyle.bgDim || 0))) / 100).toFixed(2);
+    if (docStyle.bgImage) {
+      const safeUrl = docStyle.bgImage.replace(/"/g, "%22").replace(/\)/g, "%29");
+      parts.push(`background-color:${docStyle.bg || "#151517"};`);
+      parts.push(`background-image:linear-gradient(rgba(12,12,15,${dimAlpha}),rgba(12,12,15,${dimAlpha})),url("${safeUrl}");`);
+      parts.push(`background-size:cover;background-position:center;`);
+    } else if (docStyle.bg) {
+      parts.push(`background:${docStyle.bg};--surface:${docStyle.bg};`);
+    }
+    if (docStyle.ink) {
+      parts.push(`color:${docStyle.ink};--text:${docStyle.ink};--text-2:color-mix(in srgb,${docStyle.ink} 78%,transparent);--muted:color-mix(in srgb,${docStyle.ink} 66%,transparent);--border:color-mix(in srgb,${docStyle.ink} 22%,transparent);--border-strong:color-mix(in srgb,${docStyle.ink} 38%,transparent);`);
+    }
+    if (docStyle.accent) {
+      parts.push(`--sh-accent:${docStyle.accent};`);
+    }
+    return parts.join("");
+  }
+
+  function renderImageStageHtml(b, imgCls = "") {
+    const pos = ["top", "center", "bottom"].includes(b.overlayPos) ? b.overlayPos : "bottom";
+    const ovTxt = String(b.overlayText || "").trim();
+    const imgTag = `<img ${imgCls ? `class="${imgCls}" ` : ""}src="${esc(b.url)}" alt="${esc(b.caption || ovTxt || "")}" />`;
+    if (!ovTxt) return imgTag;
+    return `<div class="sh-img-stage">${imgTag}<div class="sh-img-overlay is-pos-${pos}">${esc(ovTxt)}</div></div>`;
   }
 
   function getActiveFeedSpaceId() {
@@ -781,7 +840,7 @@
       author: T("Du", "You"),
       tags: [],
       template: "editorial",
-      sheetStyle: { font: "modern", density: "normal", bg: "", ink: "" },
+      sheetStyle: { font: "modern", density: "normal", bg: "", bgImage: "", bgDim: 0, accent: "", ink: "" },
       boardMode: "auto", // "auto" (calm 740px Bogen -> organically widens per column) | "a4" (794px print reflow)
       replyTo: null, // { baseId, cid, author, title, passage }
       createdAt: Date.now(),
@@ -1170,7 +1229,7 @@
       return `<figure class="cite-block sh-quote-box ${hasImg && !hasText && !hasTitle ? "is-img-only" : ""}" id="cite-${qState.n}">${imgHtml}${titleHtml}${textHtml}${audioHtml}<figcaption class="sh-quote-meta"><span><span class="mono">[${qState.n}]</span> <strong>${esc(b.author || "")}</strong>${!hasTitle && b.title ? ` — <em>${esc(b.title)}</em>` : ""}${webLink}</span>${cardBtn}</figcaption>${noteClean ? `<div class="cite-note sh-quote-note">${noteClean}</div>` : ""}</figure>`;
     }
     if (b.type === "image" && (b.url || "").trim()) {
-      return `<figure class="img-block sh-img-figure"><img src="${esc(b.url)}" alt="${esc(b.caption || "")}" />${b.caption ? `<figcaption class="sh-fig-cap">${esc(b.caption)}</figcaption>` : ""}</figure>`;
+      return `<figure class="img-block sh-img-figure">${renderImageStageHtml(b)}${b.caption ? `<figcaption class="sh-fig-cap">${esc(b.caption)}</figcaption>` : ""}</figure>`;
     }
     if (b.type === "divider") return `<hr class="sh-blk-hr" />`;
     return "";
@@ -1295,6 +1354,11 @@
         : 'system-ui, -apple-system, "Segoe UI", sans-serif';
     const exportBg = st.bg || surface;
     const exportInk = st.ink || text;
+    const exportAccent = st.accent || exportInk;
+    const exportDim = (Math.max(0, Math.min(80, Number(st.bgDim || 0))) / 100).toFixed(2);
+    const exportMainBgRule = st.bgImage
+      ? `background-color:${st.bg || "#151517"}; background-image:linear-gradient(rgba(12,12,15,${exportDim}),rgba(12,12,15,${exportDim})),url("${st.bgImage.replace(/"/g, "%22").replace(/\)/g, "%29")}"); background-size:cover; background-position:center;`
+      : `background: var(--surface);`;
     return `<!doctype html>
 <html lang="${window.FEED_I18N ? window.FEED_I18N.getLang() : "de"}">
 <head>
@@ -1304,17 +1368,17 @@
 <title>${esc(titleTxt)}</title>
 <style>
   @page { size: A4; margin: 22mm 20mm; }
-  :root { --bg:${bg}; --surface:${exportBg}; --text:${exportInk}; --muted:${muted}; --border:${border}; }
+  :root { --bg:${bg}; --surface:${exportBg}; --text:${exportInk}; --sh-accent:${exportAccent}; --muted:${st.ink ? `color-mix(in srgb,${exportInk} 66%,transparent)` : muted}; --border:${st.ink ? `color-mix(in srgb,${exportInk} 22%,transparent)` : border}; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 400 ${st.density === "calm" ? "17px/1.78" : st.density === "compact" ? "14.5px/1.54" : "16px/1.68"} ${exportFont}; -webkit-font-smoothing: auto; }
-  main { max-width: ${mainMaxW}; margin: 0 auto; padding: 56px 24px 88px; background: var(--surface); }
+  main { max-width: ${mainMaxW}; margin: 0 auto; padding: 56px 24px 88px; ${exportMainBgRule} }
   header { border-bottom: 1px solid var(--border); padding-bottom: 22px; margin-bottom: 32px; }
-  h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.15; letter-spacing: -0.025em; }
+  h1 { margin: 0 0 8px; font-size: 32px; line-height: 1.15; letter-spacing: -0.025em; color: var(--sh-accent); }
   .sub { margin: 0 0 12px; color: var(--muted); font-size: 16px; }
   .meta { font: 400 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); display: flex; flex-wrap: wrap; gap: 10px; }
-  h2 { font-size: 22px; margin: 32px 0 10px; letter-spacing: -0.018em; }
-  h3 { font-size: 18px; margin: 24px 0 8px; }
-  h4 { font-size: 15.5px; margin: 20px 0 6px; }
+  h2 { font-size: 22px; margin: 32px 0 10px; letter-spacing: -0.018em; color: var(--sh-accent); }
+  h3 { font-size: 18px; margin: 24px 0 8px; color: var(--sh-accent); }
+  h4 { font-size: 15.5px; margin: 20px 0 6px; color: var(--sh-accent); }
   p { margin: 0 0 16px; }
   ul, ol { margin: 0 0 16px; padding-left: 24px; }
   li { margin-bottom: 5px; }
@@ -1346,6 +1410,11 @@
   .eq figcaption, .img-block figcaption { margin-top: 6px; text-align: center; font-size: 12.5px; color: var(--muted); }
   .img-block { margin: 20px 0; }
   .img-block img { max-width: 100%; height: auto; display: block; border: 1px solid var(--border); }
+  .sh-img-stage { position: relative; display: block; overflow: hidden; }
+  .sh-img-overlay { position: absolute; left: 0; right: 0; padding: 14px 16px; color: #ffffff; font-weight: 700; font-size: clamp(16px, 2.4vw, 24px); line-height: 1.25; text-shadow: 0 1px 10px rgba(0,0,0,0.68); }
+  .sh-img-overlay.is-pos-bottom { bottom: 0; background: linear-gradient(transparent, rgba(0,0,0,0.72)); padding-top: 32px; }
+  .sh-img-overlay.is-pos-top { top: 0; background: linear-gradient(rgba(0,0,0,0.72), transparent); padding-bottom: 32px; }
+  .sh-img-overlay.is-pos-center { top: 50%; transform: translateY(-50%); text-align: center; background: rgba(0,0,0,0.46); }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .bib { margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--border); font-size: 13.5px; }
   .bib ol { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 8px; }
@@ -2611,13 +2680,36 @@
     if (b.type === "image") {
       if (isPreview) {
         return b.url
-          ? `<figure class="sh-img-figure"><img src="${esc(b.url)}" alt="${esc(b.caption || "")}" />${b.caption ? `<figcaption class="sh-fig-cap">${esc(b.caption)}</figcaption>` : ""}</figure>`
+          ? `<figure class="sh-img-figure">${renderImageStageHtml(b)}${b.caption ? `<figcaption class="sh-fig-cap">${esc(b.caption)}</figcaption>` : ""}</figure>`
           : "";
       }
+      const pos = ["top", "center", "bottom"].includes(b.overlayPos) ? b.overlayPos : "bottom";
+      const ovTxt = String(b.overlayText || "").trim();
       return `
         <div class="sh-img-editor">
-          ${b.url ? `<img class="sh-img-preview" src="${esc(b.url)}" alt="${esc(b.caption || "")}" />` : ""}
-          <input type="url" class="sh-cap-inp mono" data-sh-field="url" data-sh-bid="${esc(b.id)}" value="${esc(b.url || "")}" placeholder="${T("Bild-URL einfügen oder Bilddatei hierher ziehen…", "Paste image URL or drop image file here…")}" />
+          ${
+            b.url
+              ? `<div class="sh-img-stage" data-sh-img-stage="${esc(b.id)}">
+                   <img class="sh-img-preview" src="${esc(b.url)}" alt="${esc(b.caption || ovTxt || "")}" />
+                   <div class="sh-img-overlay is-pos-${pos} ${ovTxt ? "" : "hidden"}" data-sh-img-ov="${esc(b.id)}">${esc(ovTxt)}</div>
+                 </div>`
+              : ""
+          }
+          <div class="sh-img-url-row">
+            <input type="url" class="sh-cap-inp mono" data-sh-field="url" data-sh-bid="${esc(b.id)}" value="${esc(b.url || "")}" placeholder="${T("Bild-URL einfügen oder Bilddatei hierher ziehen…", "Paste image URL or drop image file here…")}" />
+            <label class="sh-tb-btn sh-img-file-lbl" title="${T("Bilddatei lokal wählen", "Choose local image file")}">
+              <input type="file" accept="image/*" data-sh-img-file="${esc(b.id)}" hidden />
+              <span>${T("Datei", "File")}</span>
+            </label>
+          </div>
+          <div class="sh-img-ov-row">
+            <input type="text" class="sh-cap-inp" data-sh-field="overlayText" data-sh-bid="${esc(b.id)}" value="${esc(b.overlayText || "")}" placeholder="${T("Text auf Bild (optional, z. B. Titel für Post-Export)…", "Text on image (optional, e.g. headline for post export)…")}" />
+            <div class="sh-mode-seg" role="group" aria-label="${T("Textposition auf Bild", "Image text position")}">
+              <button type="button" class="sh-tb-btn ${pos === "top" ? "active" : ""}" data-sh-img-pos="top" data-sh-bid="${esc(b.id)}" title="${T("Oben auf dem Bild", "Top of image")}">${T("Oben", "Top")}</button>
+              <button type="button" class="sh-tb-btn ${pos === "center" ? "active" : ""}" data-sh-img-pos="center" data-sh-bid="${esc(b.id)}" title="${T("Mittig auf dem Bild", "Center of image")}">${T("Mitte", "Mid")}</button>
+              <button type="button" class="sh-tb-btn ${pos === "bottom" ? "active" : ""}" data-sh-img-pos="bottom" data-sh-bid="${esc(b.id)}" title="${T("Unten auf dem Bild", "Bottom of image")}">${T("Unten", "Bot")}</button>
+            </div>
+          </div>
           <input type="text" class="sh-cap-inp" data-sh-field="caption" data-sh-bid="${esc(b.id)}" value="${esc(b.caption || "")}" placeholder="${T("Bildunterschrift / Quelle…", "Caption / credit…")}" />
         </div>`;
     }
@@ -2915,7 +3007,15 @@
       </div>`;
 
     const docStyle = normalizeSheetStyle(doc.sheetStyle);
-    const hasCustomStyle = docStyle.font !== "modern" || docStyle.density !== "normal" || !!docStyle.bg;
+    const hasCustomStyle =
+      docStyle.font !== "modern" ||
+      docStyle.density !== "normal" ||
+      !!docStyle.bg ||
+      !!docStyle.bgImage ||
+      !!docStyle.accent ||
+      !!docStyle.ink;
+    const circleActive = isCircleActiveForSheet();
+    if (!circleActive && sheetState.relayBarOpen) sheetState.relayBarOpen = false;
     const shStyleTones = [
       { bg: "", ink: "", lbl: T("Standard", "Default") },
       { bg: "#fbf9f5", ink: "#1b1a17", lbl: T("Warm", "Warm") },
@@ -2941,23 +3041,53 @@
              </div>
            </div>
            <div class="sh-style-grp">
-             <span class="mono sm muted">${T("Papier", "Paper")}</span>
+             <span class="mono sm muted">${T("Hintergrund", "Background")}</span>
              <div class="sh-style-tones">
                ${shStyleTones
-                 .map((tt) => `<button type="button" class="sh-tone-swatch ${docStyle.bg.toLowerCase() === tt.bg.toLowerCase() ? "active" : ""}" data-sh-st-bg="${esc(tt.bg)}" data-sh-st-ink="${esc(tt.ink)}" style="background:${tt.bg || "var(--surface)"};" title="${esc(tt.lbl)}"></button>`)
+                 .map((tt) => `<button type="button" class="sh-tone-swatch ${!docStyle.bgImage && docStyle.bg.toLowerCase() === tt.bg.toLowerCase() ? "active" : ""}" data-sh-st-bg="${esc(tt.bg)}" data-sh-st-ink="${esc(tt.ink)}" style="background:${tt.bg || "var(--surface)"};" title="${esc(tt.lbl)}"></button>`)
                  .join("")}
-               <label class="sh-tone-pick mono" title="${T("Eigenen Papier-Ton frei wählen", "Pick custom paper tone")}">
-                 <input type="color" id="sh-style-custom-bg" value="${esc(docStyle.bg || "#fbf9f5")}" aria-label="${T("Eigener Papier-Ton", "Custom paper tone")}" />
-                 <span>${T("Frei", "Pick")}</span>
+               <label class="sh-tone-pick mono" title="${T("Hintergrundfarbe frei wählen", "Pick custom background color")}">
+                 <input type="color" id="sh-style-custom-bg" value="${esc(docStyle.bg || "#fbf9f5")}" aria-label="${T("Hintergrundfarbe", "Background color")}" />
+                 <span>${T("Farbe", "Color")}</span>
                </label>
+               <label class="sh-tone-pick mono ${docStyle.bgImage ? "is-on" : ""}" title="${T("Hintergrundbild wählen (mit Abdunklungs-Overlay)", "Pick background image (with dim overlay)")}">
+                 <input type="file" id="sh-style-bg-file" accept="image/*" hidden />
+                 <span>${docStyle.bgImage ? T("Bild ✓", "Img ✓") : T("Bild", "Image")}</span>
+               </label>
+               ${
+                 docStyle.bgImage
+                   ? `<label class="sh-tone-pick mono" title="${T("Hintergrundbild abdunkeln (0–80 %)", "Dim background image (0–80%)")}">
+                        <span>${T("Dimm", "Dim")}</span>
+                        <input type="range" id="sh-style-bg-dim" class="sh-style-dim-slider" min="0" max="80" step="5" value="${docStyle.bgDim}" aria-label="${T("Hintergrund-Abdunklung", "Background dim")}" />
+                        <span id="sh-style-dim-val">${docStyle.bgDim}%</span>
+                      </label>
+                      <button type="button" class="sh-tb-btn" id="btn-sh-bg-img-clear" title="${T("Hintergrundbild entfernen", "Remove background image")}">×</button>`
+                   : ""
+               }
              </div>
+           </div>
+           <div class="sh-style-grp">
+             <span class="mono sm muted">${T("Überschrift", "Heading")}</span>
+             <label class="sh-tone-pick mono ${docStyle.accent ? "is-on" : ""}" title="${T("Farbe für Titel & Überschriften", "Color for title & headings")}">
+               <input type="color" id="sh-style-accent" value="${esc(docStyle.accent || docStyle.ink || "#1a1a1a")}" aria-label="${T("Überschrift-Farbe", "Heading color")}" />
+               <span>${docStyle.accent ? esc(docStyle.accent) : T("Auto", "Auto")}</span>
+             </label>
+             ${docStyle.accent ? `<button type="button" class="sh-tb-btn" id="btn-sh-accent-clear" title="${T("Überschrift-Farbe zurücksetzen", "Reset heading color")}">×</button>` : ""}
+           </div>
+           <div class="sh-style-grp">
+             <span class="mono sm muted">${T("Text", "Text")}</span>
+             <label class="sh-tone-pick mono ${docStyle.ink ? "is-on" : ""}" title="${T("Textfarbe frei wählen", "Pick custom text color")}">
+               <input type="color" id="sh-style-ink" value="${esc(docStyle.ink || "#1a1a1a")}" aria-label="${T("Textfarbe", "Text color")}" />
+               <span>${docStyle.ink ? esc(docStyle.ink) : T("Auto", "Auto")}</span>
+             </label>
+             ${docStyle.ink ? `<button type="button" class="sh-tb-btn" id="btn-sh-ink-clear" title="${T("Textfarbe zurücksetzen", "Reset text color")}">×</button>` : ""}
            </div>
            ${hasCustomStyle ? `<button type="button" class="sh-tb-btn" id="btn-sh-style-reset" style="margin-left:auto;">${T("Zurücksetzen", "Reset")}</button>` : ""}
          </div>`
       : "";
     const pageInlineVars = [
       isBoard ? `--sh-board-minw:${boardMinPx}px;` : "",
-      docStyle.bg ? `background:${docStyle.bg};color:${docStyle.ink};--text:${docStyle.ink};--surface:${docStyle.bg};--muted:color-mix(in srgb,${docStyle.ink} 62%,transparent);--border:color-mix(in srgb,${docStyle.ink} 18%,transparent);--border-strong:color-mix(in srgb,${docStyle.ink} 34%,transparent);` : "",
+      buildSheetPageStyleVars(docStyle),
     ].filter(Boolean).join("");
 
     host.innerHTML = `
@@ -2977,7 +3107,7 @@
           <div class="sh-tb-right">
             <button type="button" class="sh-tb-btn is-primary" id="btn-sh-to-feed" title="${doc.replyTo ? T("Als belegte Antwort-Karte lokal an den Ausgangs-Post im Feed hängen", "Save locally as illustrated reply card on Feed desk") : T("Fertiges Blatt lokal auf den Feed-Tisch legen", "Place sheet locally onto Feed desk")}">${doc.replyTo ? T("→ Antwort lokal", "→ Local Reply") : T("→ Auf Feed", "→ To Feed")}</button>
             ${
-              window.FEED_SOCIAL
+              circleActive && window.FEED_SOCIAL
                 ? (() => {
                     const S = window.FEED_SOCIAL;
                     const sprefs = S.getPrefs();
@@ -2997,7 +3127,7 @@
         </div>
         ${styleBarHtml}
         ${
-          sheetState.relayBarOpen && window.FEED_SOCIAL
+          circleActive && sheetState.relayBarOpen && window.FEED_SOCIAL
             ? (() => {
                 const S = window.FEED_SOCIAL;
                 const sprefs = S.getPrefs();
@@ -3202,15 +3332,58 @@
         const hex = String(e.target.value || "").trim();
         if (/^#[a-f0-9]{6}$/i.test(hex)) {
           const cur = normalizeSheetStyle(doc.sheetStyle);
-          const ink = sheetAutoContrastInk(hex);
-          doc.sheetStyle = { ...cur, bg: hex, ink };
+          const ink = cur.ink && !cur.bg ? cur.ink : sheetAutoContrastInk(hex);
+          doc.sheetStyle = { ...cur, bg: hex, bgImage: "", bgDim: 0, ink };
           touchDoc(doc);
           const pageEl = host.querySelector(".sh-page");
           if (pageEl) {
+            pageEl.style.backgroundImage = "";
             pageEl.style.background = hex;
             pageEl.style.color = ink;
             pageEl.style.setProperty("--text", ink);
             pageEl.style.setProperty("--surface", hex);
+          }
+        }
+        return;
+      }
+      if (e.target.id === "sh-style-bg-dim") {
+        const dim = Math.max(0, Math.min(80, Math.round(Number(e.target.value || 0))));
+        const cur = normalizeSheetStyle(doc.sheetStyle);
+        doc.sheetStyle = { ...cur, bgDim: dim };
+        touchDoc(doc);
+        const valEl = document.getElementById("sh-style-dim-val");
+        if (valEl) valEl.textContent = `${dim}%`;
+        const pageEl = host.querySelector(".sh-page");
+        if (pageEl && cur.bgImage) {
+          const a = (dim / 100).toFixed(2);
+          const safeUrl = cur.bgImage.replace(/"/g, "%22").replace(/\)/g, "%29");
+          pageEl.style.backgroundImage = `linear-gradient(rgba(12,12,15,${a}),rgba(12,12,15,${a})),url("${safeUrl}")`;
+        }
+        return;
+      }
+      if (e.target.id === "sh-style-accent") {
+        const hex = String(e.target.value || "").trim();
+        if (/^#[a-f0-9]{6}$/i.test(hex)) {
+          const cur = normalizeSheetStyle(doc.sheetStyle);
+          doc.sheetStyle = { ...cur, accent: hex };
+          touchDoc(doc);
+          const pageEl = host.querySelector(".sh-page");
+          if (pageEl) pageEl.style.setProperty("--sh-accent", hex);
+        }
+        return;
+      }
+      if (e.target.id === "sh-style-ink") {
+        const hex = String(e.target.value || "").trim();
+        if (/^#[a-f0-9]{6}$/i.test(hex)) {
+          const cur = normalizeSheetStyle(doc.sheetStyle);
+          doc.sheetStyle = { ...cur, ink: hex };
+          touchDoc(doc);
+          const pageEl = host.querySelector(".sh-page");
+          if (pageEl) {
+            pageEl.style.color = hex;
+            pageEl.style.setProperty("--text", hex);
+            pageEl.style.setProperty("--text-2", `color-mix(in srgb,${hex} 78%,transparent)`);
+            pageEl.style.setProperty("--muted", `color-mix(in srgb,${hex} 66%,transparent)`);
           }
         }
         return;
@@ -3252,6 +3425,14 @@
         const blk = loc.block;
         blk[field] = e.target.value;
         touchDoc(doc);
+        if (blk.type === "image" && field === "overlayText") {
+          const ovEl = host.querySelector(`[data-sh-img-ov="${CSS.escape(bid)}"]`);
+          if (ovEl) {
+            const txt = String(blk.overlayText || "").trim();
+            ovEl.textContent = txt;
+            ovEl.classList.toggle("hidden", !txt);
+          }
+        }
         if (e.target.tagName === "TEXTAREA") autoSizeTextarea(e.target);
         if (blk.type === "math" && field === "tex") {
           const live = document.getElementById(`sh-math-live-${bid}`);
@@ -3271,6 +3452,46 @@
     });
 
     host.addEventListener("change", (e) => {
+      if (e.target.id === "sh-style-bg-file") {
+        const file = e.target.files?.[0];
+        if (!file || !/^image\//i.test(file.type)) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const doc = activeDoc();
+          const cur = normalizeSheetStyle(doc.sheetStyle);
+          const dataUrl = sanitizeSheetBgImage(reader.result);
+          if (!dataUrl) return;
+          doc.sheetStyle = { ...cur, bgImage: dataUrl, bgDim: cur.bgDim || 38, ink: cur.ink || "#f5f4ef" };
+          touchDoc(doc);
+          renderSheet();
+        };
+        reader.readAsDataURL(file);
+        e.target.value = "";
+        return;
+      }
+      if (e.target.dataset?.shImgFile) {
+        const bid = e.target.dataset.shImgFile;
+        const file = e.target.files?.[0];
+        if (!file || !/^image\//i.test(file.type)) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const doc = activeDoc();
+          const loc = findBlockLoc(doc, bid);
+          if (loc && loc.block && loc.block.type === "image") {
+            loc.block.url = String(reader.result || "");
+            if (!loc.block.caption) loc.block.caption = file.name.replace(/\.[^.]+$/, "");
+            touchDoc(doc);
+            renderSheet();
+          }
+        };
+        reader.readAsDataURL(file);
+        e.target.value = "";
+        return;
+      }
+      if (e.target.id === "sh-style-custom-bg" || e.target.id === "sh-style-accent" || e.target.id === "sh-style-ink") {
+        renderSheet();
+        return;
+      }
       if (e.target.id === "sh-db-space") {
         sheetState.spaceId = e.target.value || "all";
         sheetState.tagFilter = "";
@@ -3857,13 +4078,45 @@
         const cur = normalizeSheetStyle(doc.sheetStyle);
         const bg = stBgBtn.dataset.shStBg || "";
         const ink = stBgBtn.dataset.shStInk || (bg ? sheetAutoContrastInk(bg) : "");
-        doc.sheetStyle = { ...cur, bg, ink };
+        doc.sheetStyle = { ...cur, bg, bgImage: "", bgDim: 0, ink };
         touchDoc(doc);
         renderSheet();
         return;
       }
+      if (e.target.closest("#btn-sh-bg-img-clear")) {
+        const cur = normalizeSheetStyle(doc.sheetStyle);
+        doc.sheetStyle = { ...cur, bgImage: "", bgDim: 0, ink: cur.bg ? sheetAutoContrastInk(cur.bg) : "" };
+        touchDoc(doc);
+        renderSheet();
+        return;
+      }
+      if (e.target.closest("#btn-sh-accent-clear")) {
+        const cur = normalizeSheetStyle(doc.sheetStyle);
+        doc.sheetStyle = { ...cur, accent: "" };
+        touchDoc(doc);
+        renderSheet();
+        return;
+      }
+      if (e.target.closest("#btn-sh-ink-clear")) {
+        const cur = normalizeSheetStyle(doc.sheetStyle);
+        doc.sheetStyle = { ...cur, ink: cur.bg ? sheetAutoContrastInk(cur.bg) : "" };
+        touchDoc(doc);
+        renderSheet();
+        return;
+      }
+      const imgPosBtn = e.target.closest("[data-sh-img-pos]");
+      if (imgPosBtn) {
+        const bid = imgPosBtn.dataset.shBid;
+        const loc = findBlockLoc(doc, bid);
+        if (loc && loc.block && loc.block.type === "image") {
+          loc.block.overlayPos = imgPosBtn.dataset.shImgPos || "bottom";
+          touchDoc(doc);
+          renderSheet();
+        }
+        return;
+      }
       if (e.target.closest("#btn-sh-style-reset")) {
-        doc.sheetStyle = { font: "modern", density: "normal", bg: "", ink: "" };
+        doc.sheetStyle = { font: "modern", density: "normal", bg: "", bgImage: "", bgDim: 0, accent: "", ink: "" };
         touchDoc(doc);
         renderSheet();
         return;
@@ -4446,7 +4699,12 @@
         const noteMd = htmlToMarkdown(b.noteHtml);
         if (noteMd) cardBlocks.push({ type: "text", text: noteMd });
       } else if (b.type === "image" && (b.url || "").trim()) {
-        cardBlocks.push({ type: "image", imageUrl: b.url.trim(), caption: b.caption || "" });
+        cardBlocks.push({
+          type: "image",
+          imageUrl: b.url.trim(),
+          caption: b.caption || "",
+          ...(b.overlayText ? { overlayText: b.overlayText, overlayPos: b.overlayPos || "bottom" } : {}),
+        });
       }
     });
 

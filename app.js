@@ -1338,6 +1338,16 @@
         return {};
       }
     })(),
+    audioResume: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_last_audio_v1") || "null");
+        if (!raw || typeof raw !== "object" || !raw.cardId) return null;
+        if (raw.savedAt && Date.now() - Number(raw.savedAt) > 14 * 86400 * 1000) return null;
+        return raw;
+      } catch {
+        return null;
+      }
+    })(),
     audioHistory: [],
     readerHistory: [],
     focusHistory: [],
@@ -1409,7 +1419,9 @@
     })(),
     sublayerDuel: null, // { key, entryBaseId, newBaseId } 2-card duel stack on sub-layer return
     lastIslandSwipe: null, // { key, dir, until } micro paper-slide feedback on Carousel-Flick
-    snapEnabled: false, // v112: calm free desk placement (Snap/Free toggle removed)
+    snapEnabled: (() => {
+      try { return localStorage.getItem("feed_snap_enabled_v1") !== "0"; } catch { return true; }
+    })(),
     visibleThreadEdges: [], // Exact rendered dashed trail/link edges for directional thread-riding swipes!
     snappySnapUntil: 0, // Fast Tinder-snappy spring lerp window after directional flick-swipe
     sublayerResonance: null, // { cardId, tags, cluster, until } when returning from 2x/4x on a new sub-layer card
@@ -19405,6 +19417,77 @@
     try { localStorage.setItem("feed_media_queue_v1", JSON.stringify((state.mediaQueue || []).slice(0, 40))); } catch {}
   }
 
+  let _lastAudioSaveMs = 0;
+  function persistLastAudioSnapshot(audioNow, sec = 0, dur = 0, force = false) {
+    if (!audioNow || !audioNow.cardId) return;
+    const now = Date.now();
+    if (!force && now - _lastAudioSaveMs < 2000) return;
+    _lastAudioSaveMs = now;
+    const safeSec = Number.isFinite(Number(sec)) && Number(sec) >= 0 ? Math.floor(Number(sec)) : 0;
+    const safeDur = Number.isFinite(Number(dur)) && Number(dur) > 0 && Number(dur) < 86400 * 7 ? Math.floor(Number(dur)) : 0;
+    const snap = {
+      cardId: String(audioNow.cardId),
+      blockIdx: Number(audioNow.blockIdx || 0),
+      title: String(audioNow.title || "Audio").slice(0, 140),
+      author: String(audioNow.author || "").slice(0, 80),
+      artwork: String(audioNow.artwork || "").slice(0, 400),
+      provider: String(audioNow.provider || "Audio").slice(0, 28),
+      extUrl: String(audioNow.extUrl || "").slice(0, 500),
+      sec: safeSec,
+      dur: safeDur,
+      fallbackBlock: audioNow.fallbackBlock || null,
+      savedAt: now,
+    };
+    try { localStorage.setItem("feed_last_audio_v1", JSON.stringify(snap)); } catch {}
+  }
+
+  function clearLastAudioSnapshot() {
+    state.audioResume = null;
+    try { localStorage.removeItem("feed_last_audio_v1"); } catch {}
+  }
+
+  function resumeSavedAudio() {
+    const res = state.audioResume;
+    if (!res || !res.cardId) return false;
+    let card = DATA.cards.find((x) => x.id === res.cardId);
+    if (card && Number(res.sec || 0) > 1) {
+      const d = Number(res.dur || 0) || Math.max(60, Number(res.sec) + 30);
+      state.mediaProgressById[card.id] = {
+        sec: Number(res.sec),
+        dur: d,
+        ratio: clamp(Number(res.sec) / Math.max(1, d), 0, 0.95),
+        updatedAt: Date.now(),
+      };
+    }
+    if (!card && res.fallbackBlock && (res.fallbackBlock.audioUrl || res.fallbackBlock.blobCid || res.fallbackBlock.sourceUrl || res.fallbackBlock.archiveIdentifier)) {
+      card = {
+        id: res.cardId,
+        title: res.title || "Audio",
+        author: res.author || "",
+        coverImage: res.artwork || "",
+        sourceUrl: res.extUrl || "",
+        blocks: [{ type: "audio", ...res.fallbackBlock }],
+      };
+      if (Number(res.sec || 0) > 1) {
+        const d = Number(res.dur || 0) || Math.max(60, Number(res.sec) + 30);
+        state.mediaProgressById[card.id] = {
+          sec: Number(res.sec),
+          dur: d,
+          ratio: clamp(Number(res.sec) / Math.max(1, d), 0, 0.95),
+          updatedAt: Date.now(),
+        };
+      }
+    }
+    if (!card) {
+      toast(T("Letzte Audio-Karte ist nicht mehr lokal vorhanden.", "Last audio card is no longer available locally."));
+      clearLastAudioSnapshot();
+      renderMediaDock();
+      return false;
+    }
+    state.audioResume = null;
+    return startCardAudioPlayback(card, Number(res.blockIdx || 0), { fromStart: false });
+  }
+
   // Hydrate persisted volume, mute & playback rate into card-engine on boot
   if (ENG.setAudioVolume) ENG.setAudioVolume(state.mediaPrefs.volume);
   if (ENG.setAudioMuted) ENG.setAudioMuted(state.mediaPrefs.muted);
@@ -19921,7 +20004,7 @@
         stageWrap.classList.toggle("is-collapsed", !showStage);
       }
       host.classList.toggle("is-theater", !!(canTheater && dm.theater));
-      host.classList.remove("is-native-audio", "hidden");
+      host.classList.remove("is-native-audio", "is-resume-dock", "hidden");
       document.body.classList.add("has-media-dock");
       syncDockedMediaGeometry();
       ensureMediaGeometryLoop();
@@ -19957,7 +20040,7 @@
         : "";
       const volVal = st.muted ? 0 : (Number.isFinite(Number(st.volume)) ? Number(st.volume) : state.mediaPrefs.volume);
       host.dataset.mdMode = "audio";
-      host.classList.remove("is-theater", "is-in-card", "hidden");
+      host.classList.remove("is-theater", "is-in-card", "is-resume-dock", "hidden");
       host.style.left = "";
       host.style.top = "";
       host.style.height = "";
@@ -20010,9 +20093,53 @@
       return;
     }
 
+    // Mode B2: Reload-safe Paused Audio Resume Dock (never autoplays — 1-click resume!)
+    if (state.audioResume && state.audioResume.cardId) {
+      const res = state.audioResume;
+      const thumbHtml = res.artwork && /^https?:\/\//i.test(res.artwork)
+        ? `<img class="md-thumb" src="${esc(res.artwork)}" alt="" loading="lazy" />`
+        : "";
+      const timeTxt = formatSafeAudioTimeLabel({
+        currentTime: Number(res.sec || 0),
+        duration: Number(res.dur || 0),
+        endSec: Number(res.dur || 0),
+        isLive: false,
+      });
+      const extHtml = res.extUrl && /^https?:\/\//i.test(res.extUrl)
+        ? `<a class="btn ghost sm" href="${esc(res.extUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Originalquelle öffnen", "Open original source")}">↗</a>`
+        : "";
+      const hasCard = DATA.cards.some((x) => x.id === res.cardId);
+      host.dataset.mdMode = "resume";
+      host.classList.remove("is-theater", "is-in-card", "is-resume-dock", "hidden");
+      host.style.left = "";
+      host.style.top = "";
+      host.style.height = "";
+      host.style.width = window.innerWidth > 720 && state.mediaPrefs?.dockWidth ? `${clamp(Number(state.mediaPrefs.dockWidth), 360, 820)}px` : "";
+      host.classList.add("is-native-audio", "is-resume-dock");
+      host.innerHTML = `
+        <div class="md-audio-shell">
+          <div class="md-bar" id="md-drag-bar">
+            <div class="md-left">
+              ${thumbHtml}
+              <span class="md-dot is-paused" aria-hidden="true"></span>
+              <span class="md-prov mono sm">${esc(res.provider || "Audio")}</span>
+              <button type="button" class="md-title" id="btn-anb-resume-open" title="${hasCard ? T("Zur Ursprungs-Karte springen", "Jump back to source card") : T("Zuletzt gehört", "Last played")}">${esc(shortLabel(res.title, 30))}${res.author ? `<span class="md-author"> · ${esc(shortLabel(cleanCardSourceName(res.author), 16))}</span>` : ""}</button>
+            </div>
+            <div class="md-acts">
+              <span class="md-audio-time mono">${esc(timeTxt)}</span>
+              <button type="button" class="btn primary sm" id="btn-anb-resume" title="${T("Wiedergabe an gespeicherter Stelle fortsetzen", "Resume playback from saved position")}">&#x25B8; ${T("Fortsetzen", "Resume")}</button>
+              ${extHtml}
+              <button type="button" class="btn ghost icon sm" id="btn-anb-resume-close" title="${T("Verwerfen", "Dismiss")}">×</button>
+            </div>
+          </div>
+        </div>`;
+      document.body.classList.add("has-media-dock");
+      return;
+    }
+
     // Mode C: Idle — completely hidden
     host.classList.add("hidden");
-    host.classList.remove("is-theater", "is-native-audio", "is-in-card");
+    host.classList.remove("is-theater", "is-native-audio", "is-resume-dock", "is-in-card");
     host.style.left = "";
     host.style.top = "";
     host.style.width = "";
@@ -20245,8 +20372,24 @@
       toast(nextLoop ? T("Loop aktiviert ↻", "Loop enabled ↻") : T("Loop aus", "Loop off"));
       return;
     }
+    if (e.target.closest("#btn-anb-resume")) {
+      resumeSavedAudio();
+      return;
+    }
+    if (e.target.closest("#btn-anb-resume-close")) {
+      clearLastAudioSnapshot();
+      renderMediaDock();
+      return;
+    }
+    if (e.target.closest("#btn-anb-resume-open") && state.audioResume?.cardId) {
+      if (!jumpToCardInContext(state.audioResume.cardId)) {
+        resumeSavedAudio();
+      }
+      return;
+    }
     if (e.target.closest("#btn-anb-stop")) {
       state.audioNow = null;
+      clearLastAudioSnapshot();
       ENG.stopAudio(true, false);
       renderAudioNowBar();
       return;
@@ -24229,17 +24372,23 @@
     }
   }
 
-  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false } = {}) {
+  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false, silent = false } = {}) {
     if (!card) return false;
     pauseAllNativeVideos();
     if (state.dockedMedia) closeDockedMedia();
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
     const blks = getPlayableAudioBlocksForCard(base);
-    if (!blks.length) return false;
+    if (!blks.length) {
+      if (!silent) {
+        toast(T("Kein abspielbarer Stream — öffne die Karte für „Audio finden“ oder Original ↗", "No playable stream — open card for 'Find Audio' or Original ↗"));
+      }
+      return false;
+    }
     const safeIdx = Math.max(0, Math.min(blks.length - 1, Number(blockIdx || 0)));
     const entry = blks[safeIdx];
     const deskTile = (state.currentTiles || []).find((t) => (t.baseId || t.id) === base.id);
     const key = keyOverride || (deskTile && safeIdx === 0 ? `tile::${deskTile.uid}` : `card-audio::${base.id}::${safeIdx}`);
+    const wasSameKey = ENG.isAudioPlaying(key);
     // Push currently playing track onto real Previous (⏮) history stack!
     if (!isBack && state.audioNow && state.audioNow.cardId && state.audioNow.cardId !== base.id) {
       state.audioHistory = [
@@ -24257,6 +24406,19 @@
       blks.length > 1 && trackLbl && albumTitle && trackLbl.toLowerCase() !== albumTitle.toLowerCase()
         ? `${trackLbl} · ${albumTitle}`
         : albumTitle || trackLbl || "Audio";
+    const fallbackBlock = {
+      audioUrl: entry.block?.audioUrl || null,
+      blobCid: entry.block?.blobCid || null,
+      adapterId: entry.block?.adapterId || null,
+      trackId: entry.block?.trackId || null,
+      sourceUrl: entry.block?.sourceUrl || null,
+      archiveIdentifier: entry.block?.archiveIdentifier || null,
+      label: trackLbl,
+      durationSec: Number(entry.block?.durationSec || 0),
+      startSec: Number(entry.block?.startSec || 0),
+      endSec: Number(entry.block?.endSec || 0),
+      isLiveStream: !!entry.block?.isLiveStream,
+    };
     state.audioNow = {
       key,
       cardId: base.id,
@@ -24267,6 +24429,7 @@
       artwork: extractCardCoverUrl(base) || "",
       provider: detectNativeAudioProvider(base),
       extUrl: getCardPrimaryExternalUrl(base) || "",
+      fallbackBlock,
       next,
       previewMs,
     };
@@ -24275,7 +24438,23 @@
       ...(previewMs ? { previewMs } : {}),
       ...(resumeSec !== undefined ? { resumeSec } : {}),
     };
-    ENG.togglePlayAudio(key, blkToPlay);
+    Promise.resolve(ENG.togglePlayAudio(key, blkToPlay)).then((started) => {
+      if (!started) {
+        if (!wasSameKey && state.audioNow && state.audioNow.key === key) {
+          state.audioNow = null;
+          renderAudioNowBar();
+          if (!silent) {
+            toast(T("Kein abspielbarer Stream — öffne die Karte für „Audio finden“ oder Original ↗", "No playable stream — open card for 'Find Audio' or Original ↗"));
+          }
+        }
+        return;
+      }
+      if (state.audioNow && state.audioNow.key === key) {
+        state.audioResume = null;
+        persistLastAudioSnapshot(state.audioNow, resumeSec || 0, Number(entry.block?.durationSec || 0), true);
+        renderAudioNowBar();
+      }
+    });
     if (ENG.updateMediaSession) {
       ENG.updateMediaSession({
         title: state.audioNow.title,
@@ -24324,9 +24503,20 @@
     const lBtn = dock.querySelector("#btn-anb-loop");
     if (lBtn) lBtn.classList.toggle("is-on", !!st.loop);
     if (state.audioNow?.cardId && st.playing && !st.isLive) {
-      recordMediaProgress(state.audioNow.cardId, st.currentTime, st.endSec || st.duration || 60);
+      const endDur = st.endSec || st.duration || 60;
+      recordMediaProgress(state.audioNow.cardId, st.currentTime, endDur);
+      persistLastAudioSnapshot(state.audioNow, st.currentTime, endDur, !!st.paused);
     }
   }
+
+  window.addEventListener("beforeunload", () => {
+    if (ENG.isAudioPlaying() && state.audioNow?.cardId) {
+      const st = ENG.getAudioState ? ENG.getAudioState() : null;
+      if (st && !st.isLive) {
+        persistLastAudioSnapshot(state.audioNow, st.currentTime || 0, st.endSec || st.duration || 0, true);
+      }
+    }
+  });
 
   function renderAudioNowBar() {
     const activeAudioCardId = ENG.isAudioPlaying() && state.audioNow ? state.audioNow.cardId : null;
@@ -25723,7 +25913,21 @@
       try { return relayBase ? new URL(relayBase).host : ""; } catch { return relayBase; }
     })();
     const customCbHex = /^#[0-9a-f]{6}$/i.test(cb.bg || "") ? cb.bg : "#ece6d8";
+    const showEmptyKreisIntro = !id && peerList.length === 0;
+    const emptyIntroHtml = showEmptyKreisIntro
+      ? `<div class="soc-empty-intro" id="soc-empty-intro">
+           <p>${T(
+             "100 % ohne Account oder Passwort — dein Schlüssel entsteht lokal in diesem Browser.",
+             "100% account-free and password-free — your key is created locally in this browser."
+           )}</p>
+           <p class="muted">${T(
+             "Gib unten einen Namen ein und teile deinen Profil-Link mit Freunden — gegenseitige Annahme öffnet deinen 1. Grad.",
+             "Enter a name below and share your profile link with friends — mutual confirmation opens your 1st degree."
+           )}</p>
+         </div>`
+      : "";
     body.innerHTML = `
+      ${emptyIntroHtml}
       ${reqHtml}
 
       <div class="soc-sub-blk soc-net-card">
@@ -25731,7 +25935,11 @@
           <span class="mono sm">${T("NETZ & DEIN SCHLÜSSEL", "NETWORK & YOUR KEY")}</span>
           <button type="button" class="btn ghost sm ${prefs.enabled ? "is-on" : ""}" id="btn-soc-toggle-enabled">${prefs.enabled ? T(`Verbunden · ${relayHost || "Relay"}`, `Connected · ${relayHost || "Relay"}`) : T("Nur lokal", "Local-only")}</button>
         </div>
-        <div class="muted sm">${T("Kein Server-Konto wie bei Mastodon: dein Schlüssel liegt lokal auf diesem Gerät. Relays sind austauschbare Briefkästen — Freunde & Karten bleiben beim Wechsel erhalten.", "No Mastodon-style server lock-in: your key lives on this device. Relays are swappable mailboxes — your friends and cards stay with you.")}</div>
+        ${
+          showEmptyKreisIntro
+            ? ""
+            : `<div class="muted sm">${T("Kein Server-Konto: dein Schlüssel liegt lokal auf diesem Gerät. Relays sind austauschbare Briefkästen — Freunde & Karten bleiben beim Wechsel erhalten.", "No server lock-in: your key lives on this device. Relays are swappable mailboxes — your friends and cards stay with you.")}</div>`
+        }
         <div class="soc-inline-form">
           <input type="text" id="inp-soc-name" class="soc-inp" value="${esc(id?.name || "")}" placeholder="${T("Anzeigename (z. B. Niklas)…", "Display name…")}" maxlength="48" />
           <button type="button" class="btn sm" id="btn-soc-save-name">${T("Speichern", "Save")}</button>
@@ -31083,6 +31291,13 @@
             <button type="button" class="seg-btn ${curGap === 28 ? "active" : ""}" data-table-gap="28">28</button>
           </div>
         </div>
+        <div class="shelf-dial-row">
+          <span class="mono sm muted">${T("Einrasten", "Snap")}</span>
+          <div class="seg-switch" role="group" aria-label="${T("Tisch-Einrasten", "Desk snap")}">
+            <button type="button" class="seg-btn ${state.snapEnabled ? "active" : ""}" data-table-snap="on" title="${T("Swipes rasten auf Spur-Linien & Karten ein", "Swipes snap along tracks & cards")}">Snap</button>
+            <button type="button" class="seg-btn ${!state.snapEnabled ? "active" : ""}" data-table-snap="off" title="${T("Freies Gleiten ohne Einrasten", "Free smooth panning without snapping")}">${T("Frei", "Free")}</button>
+          </div>
+        </div>
       </div>`;
 
     host.innerHTML = `${tableCfgHtml}${tilesIdxHtml}`;
@@ -31137,7 +31352,11 @@
       state.snapEnabled = snapBtn.dataset.tableSnap !== "off";
       try { localStorage.setItem("feed_snap_enabled_v1", state.snapEnabled ? "1" : "0"); } catch {}
       renderShelfPopover();
-      toast(state.snapEnabled ? "Snap an — Swipes folgen Spur-Linien & Karten" : "Snap frei — freies Gleiten auf dem Tisch");
+      toast(
+        state.snapEnabled
+          ? T("Einrasten an — Swipes folgen Spur-Linien & Karten", "Snap on — swipes align to tracks & cards")
+          : T("Frei — glattes Gleiten ohne Einrasten", "Free — smooth panning without snap")
+      );
       return;
     }
     const algoBtn = e.target.closest("[data-shelf-pin-algo]");
@@ -33077,6 +33296,7 @@
       const next = !S.getPrefs().enabled;
       S.setEnabled(next);
       renderSocialSourcesSection();
+      if (state.appMode === "sheet" && window.FEED_SHEET?.render) window.FEED_SHEET.render();
       toast(next ? T("Social-Relay aktiviert", "Social relay enabled") : T("Social auf „Nur lokal“ gestellt", "Social set to local-only"));
       if (next) syncSocialFeedCards();
       return;
@@ -33097,6 +33317,7 @@
       try {
         const id = await S.setDisplayName(v);
         renderSocialSourcesSection();
+        if (state.appMode === "sheet" && window.FEED_SHEET?.render) window.FEED_SHEET.render();
         toast(T(`Anzeigename: ${id.name}`, `Display name: ${id.name}`));
       } catch (err) {
         toast(err.message || String(err));
@@ -34262,6 +34483,7 @@
   renderSocialRadiusBar();
   applyTableGeometry();
   renderGrid();
+  renderMediaDock();
   requestAnimationFrame(tick);
   checkArtifactHashOpen();
   syncSocialFeedCards();
@@ -34316,6 +34538,7 @@
       }
       for (const c of DATA.cards) hydrateCardSavedEditions(c);
       renderGrid();
+      renderMediaDock();
       const bootSp = activeSpace();
       if (bootSp && bootSp.isUserSpace && bootSp.ownerPubId) {
         openUserSpace(bootSp.ownerPubId, { silent: true, stayInMode: true });

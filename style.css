@@ -17796,3 +17796,115 @@ summary:focus-visible {
   border: 1px solid var(--border);
   background: var(--surface-2);
 }
+
+/* ==================== V116 BLOCK E: SHEET 4-LAYER STYLING, IMAGE OVERLAY, RESUME DOCK & KREIS INTRO ==================== */
+body .sh-page .sh-page-head .sh-doc-title-inp,
+.sh-page .sh-page-head .sh-doc-title-view,
+.sh-page h1,
+.sh-page h2,
+.sh-page h3,
+.sh-page h4,
+.sh-page .sh-heading-inp,
+.sh-page .sh-blk-h {
+  color: var(--sh-accent, var(--text)) !important;
+}
+.sh-page .sh-quote-box,
+.sh-page .sh-callout-ed,
+.sh-page .sh-callout-view {
+  border-left-color: var(--sh-accent, var(--text));
+}
+.sh-tone-pick.is-on {
+  border-color: var(--text);
+  background: var(--surface-2);
+}
+.sh-style-dim-slider {
+  width: 64px;
+  height: 12px;
+  accent-color: var(--text);
+  cursor: pointer;
+}
+.sh-img-url-row,
+.sh-img-ov-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.sh-img-url-row .sh-cap-inp,
+.sh-img-ov-row .sh-cap-inp {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+}
+.sh-img-file-lbl {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sh-img-stage {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  margin-top: 8px;
+  border: 1px solid var(--border);
+}
+.sh-img-stage img,
+.sh-img-stage .sh-img-preview {
+  width: 100%;
+  height: auto;
+  display: block;
+  margin-top: 0;
+  border: none;
+}
+.sh-img-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  padding: 14px 16px;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: clamp(16px, 2.2vw, 24px);
+  line-height: 1.24;
+  letter-spacing: -0.015em;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+.sh-img-overlay.is-pos-bottom {
+  bottom: 0;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.74));
+  padding-top: 32px;
+}
+.sh-img-overlay.is-pos-top {
+  top: 0;
+  background: linear-gradient(rgba(0, 0, 0, 0.74), transparent);
+  padding-bottom: 32px;
+}
+.sh-img-overlay.is-pos-center {
+  top: 50%;
+  transform: translateY(-50%);
+  text-align: center;
+  background: rgba(0, 0, 0, 0.48);
+}
+.md-dot.is-paused {
+  background: var(--muted);
+  opacity: 0.75;
+  animation: none;
+}
+.media-dock.is-resume-dock .md-bar {
+  border-bottom: none;
+}
+.soc-empty-intro {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--text);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.48;
+}
+.soc-empty-intro p {
+  margin: 0;
+}
