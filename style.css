@@ -17670,19 +17670,60 @@ summary:focus-visible {
   outline-offset: 1px;
 }
 
-/* ==================== V114 BLOCK C: AUDIO COVER + PLAY STRIP, UNIFIED CARD BACK & READER TOC ==================== */
+/* ==================== V114/V131: UNCROPPED 1:1 AUDIO SLEEVE + FULL-WIDTH SCRUB STRIP ==================== */
+.t-audio-sleeve-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+}
 .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-audio-cover {
-  height: 52%;
-  min-height: 112px;
-  max-height: 184px;
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--border);
+  flex: 0 0 104px;
+  width: 104px;
+  height: 104px;
+  min-height: 104px;
+  max-height: 104px;
+  aspect-ratio: 1 / 1;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  overflow: hidden;
+  cursor: pointer;
+}
+.tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-audio-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.tile.has-audio-cover.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-audio-cover {
+  display: none;
+}
+.t-audio-sleeve-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.t-audio-sleeve-meta .t-vhead {
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.t-audio-sleeve-tag {
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 1px 5px;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
 }
 .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
-  gap: 5px;
+  gap: 8px;
 }
 .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded) .t-title {
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   font-size: 14px;
   line-height: 1.25;
 }
@@ -17888,13 +17929,14 @@ summary:focus-visible {
   height: 120px;
   overflow: hidden;
   border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
   cursor: pointer;
   flex-shrink: 0;
 }
 .lens-audio-cover img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 .cm-audio-box.is-playing-track {

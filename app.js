@@ -642,19 +642,27 @@
     return card.format === "image";
   }
 
+  function isAudioEmbedBlock(b) {
+    if (!b || b.type !== "video") return false;
+    const p = String(b.provider || "").toLowerCase();
+    return !!(b.isAudioEmbed || p === "mixcloud" || p === "soundcloud" || p === "bandcamp");
+  }
+
   function detectCardFormats(card) {
     if (!card) return ["text"];
     const set = new Set();
     const blocks = Array.isArray(card.blocks) ? card.blocks : [];
     const tags = card.tags || [];
-    if (cardHasRealAudio(card)) set.add("audio");
+    const hasAudioEmbed = blocks.some(isAudioEmbedBlock);
+    const hasRealVideoBlock = blocks.some((b) => b && b.type === "video" && !isAudioEmbedBlock(b));
+    if (cardHasRealAudio(card) || hasAudioEmbed) set.add("audio");
     if (cardHasRealImage(card)) set.add("image");
     if (card.format === "paper" || blocks.some((b) => b.type === "formula")) set.add("paper");
     if (card.format === "forum" || (blocks.some((b) => b.type === "quote") && blocks.some((b) => b.type === "code"))) set.add("forum");
     if (card.isArchiveHarvest) set.add("archive");
     if (card.isCollage || card.isForgeDoc) set.add("collage");
     if (card.replyTo || card.isCuratorReaction) set.add("reply");
-    if (card.format === "video" || blocks.some((b) => b.type === "video") || tags.some((t) => ["video", "reel", "reels", "choreo", "clip"].includes(t))) set.add("video");
+    if (card.format === "video" || hasRealVideoBlock || (!hasAudioEmbed && tags.some((t) => ["video", "reel", "reels", "choreo", "clip"].includes(t)))) set.add("video");
     const isPrimaryMedia = set.has("video") || set.has("audio") || set.has("image");
     const textBlocks = blocks.filter((b) => b && b.type === "text" && typeof b.text === "string" && b.text.trim().length > 0);
     const textChars = textBlocks.reduce((acc, b) => acc + b.text.trim().length, 0);
@@ -13271,7 +13279,8 @@
         } else if (visMeta.kind === "video-facade") {
           heroMediaHtml = `<div class="t-hero-media is-video-facade-tile" data-open-uid="${esc(t.uid)}"><span class="t-vf-glyph mono">${visMeta.isAudioEmbed ? "♪" : "▶"}</span>${mediaBadgeHtml}</div>`;
         } else if (isAudioWithCover) {
-          heroMediaHtml = `<div class="t-hero-media is-audio-cover is-img-loading" data-open-uid="${esc(t.uid)}"><img src="${esc(visMeta.coverUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" onload="this.closest('.t-hero-media')?.classList.remove('is-img-loading')" onerror="const m=this.closest('.t-hero-media');m?.classList.remove('is-img-loading');m?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />${mediaBadgeHtml}</div>`;
+          // Square 1:1 uncropped record-sleeve header lives cleanly inside .t-vinner so 1:1 album covers are NEVER cropped into landscape!
+          heroMediaHtml = "";
         } else if (isHeroImage && mediaImgs.length >= 2) {
           const galBadge = mediaBadgeHtml || `<span class="t-media-badge mono">1 / ${mediaImgs.length}</span>`;
           const duoErr = "this.dataset.imgErr='1';this.style.display='none';const m=this.closest('.t-hero-media');if(m&&[...m.querySelectorAll('img')].every(i=>i.dataset.imgErr==='1')){m.classList.remove('is-img-loading');m.classList.add('is-broken');m.closest('.tile')?.classList.add('is-hero-broken')}";
@@ -13445,6 +13454,18 @@
             ${renderFeedCardBackHtml(t, sp)}
           </article>`;
         }
+        const audioSleeveHeadHtml = isAudioWithCover
+          ? `<div class="t-audio-sleeve-row">
+              <div class="t-hero-media is-audio-cover is-img-loading" data-open-uid="${esc(t.uid)}">
+                <img src="${esc(visMeta.coverUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" onload="this.closest('.t-hero-media')?.classList.remove('is-img-loading')" onerror="const m=this.closest('.t-hero-media');m?.classList.remove('is-img-loading');m?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />
+              </div>
+              <div class="t-audio-sleeve-meta">
+                ${vHeadHtml}
+                <h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>
+                <span class="t-audio-sleeve-tag mono">♪${(visMeta.trackCount || 0) >= 2 ? ` ${visMeta.trackCount} Tracks` : " Audio"}</span>
+              </div>
+            </div>`
+          : "";
         return `
         <article class="${cls}${mediaCls}${arCls}${edCls}${deckStackCls}${islandCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
           ${stackIdxBadge}
@@ -13453,8 +13474,7 @@
           ${stampHtml}
           ${heroMediaHtml}
           <div class="t-vinner">
-            ${vHeadHtml}
-            <h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>
+            ${isAudioWithCover ? audioSleeveHeadHtml : `${vHeadHtml}<h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>`}
             ${traceHtml}
             ${repostHtml}
             ${replyHtml}
