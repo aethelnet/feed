@@ -2191,6 +2191,52 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         for u in good_urls:
             self.assertFalse(fs._is_ui_icon_or_junk_image(u), f"Expected real image to be preserved: {u}")
 
+    def test_v129_youtube_oembed_distill_title(self):
+        """POST /api/web/distill on a YouTube URL must parse the real video title & channel via oEmbed with nocookie embed."""
+        import threading
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        from unittest import mock
+
+        fs = self.fs
+        fake_oembed = json.dumps({
+            "title": "Dieter Rams — Less, but Better (1976 Archive Lecture)",
+            "author_name": "Vitsoe Design Archive",
+            "thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            "width": 480,
+            "height": 270,
+        }).encode("utf-8")
+
+        def _fake_fetch(url, *args, **kwargs):
+            if "youtube.com/oembed" in url:
+                return fake_oembed, "application/json", url
+            raise AssertionError(f"Unexpected network call: {url}")
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), fs.FeedRequestHandler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with mock.patch.object(fs, "fetch_url_bytes", side_effect=_fake_fetch):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/web/distill",
+                    data=json.dumps({"url": "https://youtu.be/dQw4w9WgXcQ"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(data.get("ok"))
+            card = data["card"]
+            self.assertEqual(card["title"], "Dieter Rams — Less, but Better (1976 Archive Lecture)")
+            self.assertEqual(card["author"], "Vitsoe Design Archive")
+            self.assertEqual(card["blocks"][0]["provider"], "youtube")
+            self.assertEqual(card["blocks"][0]["embedUrl"], "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0")
+            self.assertNotIn("autoLoadEmbed", card["blocks"][0])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

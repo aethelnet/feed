@@ -8700,6 +8700,70 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                             return
                     except Exception:
                         pass
+                yt_id = extract_youtube_video_id(url)
+                if yt_id:
+                    try:
+                        yt_canon = f"https://www.youtube.com/watch?v={yt_id}"
+                        oe_raw, oe_type, _ = fetch_url_bytes(
+                            f"https://www.youtube.com/oembed?format=json&url={urllib.parse.quote(yt_canon, safe='')}",
+                            allow_local_test=self.allow_local_test,
+                        )
+                        oe = json.loads(decode_bytes(oe_raw, oe_type))
+                        if isinstance(oe, dict) and oe.get("title"):
+                            y_title = clean_ws(str(oe.get("title") or "YouTube Video"))[:140]
+                            y_auth = clean_ws(str(oe.get("author_name") or "YouTube"))[:60]
+                            raw_thumb = str(oe.get("thumbnail_url") or f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg")
+                            y_poster = proxy_image_url(raw_thumb) or raw_thumb
+                            is_short = "/shorts/" in (p_in.path or "").lower()
+                            y_ar = 0.5625 if is_short else _clamp_aspect_ratio(oe.get("width"), oe.get("height"), 1.7778)
+                            y_desc = f"YouTube · {y_auth}"
+                            y_tags, y_terms = extract_content_tags(y_title, y_desc, "youtube.com", existing_tags=["youtube", "video"], is_youtube=True)
+                            y_cid = make_cid(f"youtube:{yt_id}")
+                            self._send_json({
+                                "ok": True,
+                                "card": {
+                                    "id": f"web-{y_cid.split(':')[1]}",
+                                    "cid": y_cid,
+                                    "pool": "offen",
+                                    "cluster": "YouTube",
+                                    "minutesAgo": 1,
+                                    "author": y_auth,
+                                    "initials": "YT",
+                                    "meta": f"YouTube · {y_auth}",
+                                    "source": "Web · YouTube",
+                                    "color": "#7d3d3d",
+                                    "visibility": "local",
+                                    "isUserLocal": True,
+                                    "isWebDistilled": True,
+                                    "coverImage": y_poster or None,
+                                    "aspectRatio": y_ar,
+                                    "format": "video",
+                                    "title": y_title,
+                                    "body": y_desc,
+                                    "blocks": [
+                                        {
+                                            "type": "video",
+                                            "provider": "youtube",
+                                            "videoId": yt_id,
+                                            "embedUrl": f"https://www.youtube-nocookie.com/embed/{yt_id}?rel=0",
+                                            "posterUrl": y_poster,
+                                            "aspectRatio": y_ar,
+                                            "label": y_title[:80],
+                                        },
+                                        {"type": "text", "text": y_desc},
+                                    ],
+                                    "artifact": f"YouTube · {y_cid}",
+                                    "tags": y_tags[:6],
+                                    "signals": {"text": {"terms": y_terms, "era": None}},
+                                    "calmFriendly": True,
+                                    "outgoingLinks": _adapter_link(url, f"YouTube · {y_title}"),
+                                    "depthFloors": {},
+                                },
+                                "discoveredFeeds": [],
+                            })
+                            return
+                    except Exception:
+                        pass
                 use_wayback = bool(body.get("useWayback"))
                 if use_wayback:
                     snap_url = resolve_wayback_snapshot(url, allow_local_test=self.allow_local_test)

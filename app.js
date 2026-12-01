@@ -1405,7 +1405,24 @@
     redoStack: [],
     traceTab: "seen", // "seen" | "interacted" | "discussions"
     tagColors: { ...(DATA.defaultTagColors || {}) },
-    activeSpaceId: (initialSpaces[0] && initialSpaces[0].id) || "mein-tisch",
+    _activeSpaceId: (() => {
+      try {
+        const saved = String(localStorage.getItem("feed_active_space_v1") || "").trim();
+        if (saved && Array.isArray(initialSpaces) && initialSpaces.some((s) => s && s.id === saved)) {
+          return saved;
+        }
+      } catch {}
+      return (initialSpaces[0] && initialSpaces[0].id) || "mein-tisch";
+    })(),
+    get activeSpaceId() {
+      return this._activeSpaceId;
+    },
+    set activeSpaceId(val) {
+      const next = String(val || "").trim();
+      if (!next) return;
+      this._activeSpaceId = next;
+      try { localStorage.setItem("feed_active_space_v1", next); } catch {}
+    },
     floorZ: 0, // 0 = Tisch / Stapel & Decks, -1..-N = deep dive
     dilationLevel: 0, // -2 = Stapel & Decks, 0 = 1× Tisch
     dilationFocus: { gx: 0, gy: 0, baseId: null, label: "" }, // Focal anchor card
@@ -11785,6 +11802,25 @@
     return { label, timePart };
   }
 
+  function formatMediaProviderTag(provider, isNative = false, videoUrl = "") {
+    const p = String(provider || "").trim().toLowerCase();
+    if (p === "youtube") return "YOUTUBE";
+    if (p === "vimeo") return "VIMEO";
+    if (p === "peertube") return "PEERTUBE";
+    if (p === "mixcloud") return "MIXCLOUD";
+    if (p === "soundcloud") return "SOUNDCLOUD";
+    if (p === "bandcamp") return "BANDCAMP";
+    if (p === "dailymotion") return "DAILYMOTION";
+    if (isNative || p === "native" || p === "video") {
+      const u = String(videoUrl || "").toLowerCase();
+      if (u.includes("archive.org")) return "ARCHIV-FILM";
+      if (u.includes("wikimedia.org") || u.includes("wikipedia.org")) return "WIKIMEDIA";
+      if (u.startsWith("blob:") || u.startsWith("data:") || u.startsWith("/api/blob")) return "LOKAL-VIDEO";
+      return "VIDEO";
+    }
+    return p ? p.toUpperCase().slice(0, 14) : "VIDEO";
+  }
+
   function detectTileDefaultVisual(t) {
     const blocks = Array.isArray(t.blocks) ? t.blocks : [];
     if (t.isCollage && t.provenance && t.provenance.length) return { kind: "collage", blk: null };
@@ -11797,9 +11833,12 @@
     const vidBlk = blocks.find((b) => b && b.type === "video");
     if (vidBlk) {
       const poster = vidBlk.posterUrl || extractCardCoverUrl(t) || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg` : "");
+      const isAudioEmbed = !!(vidBlk.isAudioEmbed || vidBlk.provider === "mixcloud" || vidBlk.provider === "soundcloud");
+      const providerTag = formatMediaProviderTag(vidBlk.provider, !!vidBlk.videoUrl, vidBlk.videoUrl);
       if (poster) {
-        return { kind: "image", blk: { imageUrl: poster, aspectRatio: vidBlk.aspectRatio }, isVideoPoster: true, durationSec: Number(vidBlk.durationSec || 0) };
+        return { kind: "image", blk: { imageUrl: poster, aspectRatio: vidBlk.aspectRatio }, isVideoPoster: true, isAudioEmbed, providerTag, durationSec: Number(vidBlk.durationSec || 0) };
       }
+      return { kind: "video-facade", blk: vidBlk, isVideoPoster: true, isAudioEmbed, providerTag, durationSec: Number(vidBlk.durationSec || 0) };
     }
     const galBlk = blocks.find((b) => b && b.type === "gallery" && Array.isArray(b.items) && b.items.length);
     if (galBlk) {
@@ -13117,7 +13156,7 @@
         const isAudioWithCover = !compLayout && visMeta.kind === "audio" && !!visMeta.coverUrl;
         let heroMediaHtml = "";
         const mediaBadgeHtml = visMeta?.isVideoPoster
-          ? `<span class="t-media-badge mono">▶${visMeta.durationSec ? ` ${ENG.fmtTime(visMeta.durationSec)}` : " Video"}</span>`
+          ? `<span class="t-media-badge is-video mono">${visMeta.isAudioEmbed ? "♪" : "▶"} ${esc(visMeta.providerTag || "VIDEO")}${visMeta.durationSec ? ` · ${ENG.fmtTime(visMeta.durationSec)}` : ""}</span>`
           : isAudioWithCover
             ? `<span class="t-media-badge mono">♪${(visMeta.trackCount || 0) >= 2 ? ` ${visMeta.trackCount} Tracks` : " Audio"}</span>`
           : (visMeta?.galleryCount || 0) >= 2
@@ -13125,6 +13164,8 @@
             : "";
         if (compLayout) {
           heroMediaHtml = `<div class="t-comp-stage-wrap" data-open-uid="${esc(t.uid)}">${renderCompositionStageHtml(compLayout, cs || t.cardStyle, { mode: "mini", cardUid: t.uid })}</div>`;
+        } else if (visMeta.kind === "video-facade") {
+          heroMediaHtml = `<div class="t-hero-media is-video-facade-tile" data-open-uid="${esc(t.uid)}"><span class="t-vf-glyph mono">${visMeta.isAudioEmbed ? "♪" : "▶"}</span>${mediaBadgeHtml}</div>`;
         } else if (isAudioWithCover) {
           heroMediaHtml = `<div class="t-hero-media is-audio-cover is-img-loading" data-open-uid="${esc(t.uid)}"><img src="${esc(visMeta.coverUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" onload="this.closest('.t-hero-media')?.classList.remove('is-img-loading')" onerror="const m=this.closest('.t-hero-media');m?.classList.remove('is-img-loading');m?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />${mediaBadgeHtml}</div>`;
         } else if (isHeroImage && mediaImgs.length >= 2) {
@@ -13183,7 +13224,7 @@
             <span class="t-vstate">
               ${isAudioPlayingThis ? `<span class="t-vpill is-playing" title="${T("Spielt gerade", "Now playing")}">♪ ${T("Läuft", "Playing")}</span>` : ""}
               ${tileEpiPillHtml}
-              ${hasVideoBlk ? `<span class="t-vpill is-vid">▶ Video</span>` : ""}
+              ${hasVideoBlk && !visMeta?.isVideoPoster ? `<span class="t-vpill is-vid">${visMeta?.isAudioEmbed ? "♪ Audio" : "▶ Video"}</span>` : ""}
               ${pinned ? `<span class="t-vpill is-pin">${T("Gepinnt", "Pinned")}</span>` : ""}
               ${saved ? `<span class="t-vpill is-saved" title="${T("Dauerhaft gemerkt", "Saved")}">${T("Gemerkt ✓", "Saved ✓")}</span>` : ""}
               ${!isAudioPlayingThis && mediaHeardBadge ? mediaHeardBadge : !pinned && !saved && seen ? `<span class="t-vpill">${T("Gesehen", "Seen")}</span>` : ""}
@@ -20940,26 +20981,28 @@
       return;
     }
 
-    // Fast path: direct YouTube/Vimeo/Dailymotion/Mixcloud/SoundCloud links open instantaneously in-app!
+    // Fast path: direct YouTube/Vimeo/Dailymotion/Mixcloud/SoundCloud links open instantaneously with calm zero-autoplay facade
+    // and silently enrich real title/channel/poster via /api/web/distill when the local companion is online!
     if (directMedia) {
       let dom = "media";
       try { dom = new URL(url).hostname.replace(/^www\./, ""); } catch {}
       const cid = makeCid(`inapp:${url}`);
       const cardId = `inapp-${cid.split(":")[1]}`;
+      const hasHumanLabel = !!(linkLabel && linkLabel !== "Externe Quelle" && !/^https?:\/\//i.test(String(linkLabel).trim()));
       const mediaCard = {
         id: cardId,
         baseId: cardId,
         cid,
         pool: "offen",
-        cluster: directMedia.provider.toUpperCase(),
+        cluster: formatMediaProviderTag(directMedia.provider, false, ""),
         author: dom,
         initials: dom.slice(0, 2).toUpperCase(),
         color: "#2b7a68",
-        title: linkLabel && linkLabel !== "Externe Quelle" ? linkLabel : `${directMedia.label} · ${dom}`,
-        body: `Direkt im In-App-Player eingebettet (${dom}) — ohne die App zu verlassen.`,
-        blocks: [{ ...directMedia, autoLoadEmbed: true }],
+        title: hasHumanLabel ? linkLabel : `${directMedia.label} · ${dom}`,
+        body: `Ruhige Medien-Fassade (${dom}) — Player lädt erst auf Klick.`,
+        blocks: [{ ...directMedia }],
         coverImage: directMedia.posterUrl || "",
-        outgoingLinks: [{ id: `lnk-${cid.split(":")[1]}`, label: linkLabel || dom, url, status: "active" }],
+        outgoingLinks: [{ id: `lnk-${cid.split(":")[1]}`, label: hasHumanLabel ? linkLabel : dom, url, status: "active" }],
         tags: [directMedia.provider, "media"],
         dugForSpaceId: sp.id,
         dugForSpaceIds: [sp.id],
@@ -20974,21 +21017,55 @@
       } else if (!DATA.cards.some((c) => c.id === cardId)) {
         DATA.cards.push(mediaCard);
       }
-      if (directMedia.isAudioEmbed && directMedia.embedUrl && isSafeVideoEmbedUrl(directMedia.embedUrl)) {
-        let srcUrl = directMedia.embedUrl;
-        if (/player-widget\.mixcloud\.com\/widget\/iframe/i.test(srcUrl) && !/mini=1/i.test(srcUrl)) {
-          srcUrl += (srcUrl.includes("?") ? "&" : "?") + "mini=1";
-        }
-        const ifr = document.createElement("iframe");
-        ifr.src = srcUrl;
-        ifr.title = directMedia.label || "Audio";
-        ifr.setAttribute("scrolling", "no");
-        ifr.frameBorder = "0";
-        ifr.referrerPolicy = "origin";
-        ifr.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share";
-        dockLiveMediaElement(mediaCard, ifr, { provider: directMedia.label || directMedia.provider, isAudioEmbed: true, expanded: true });
-      }
       openCardReader(mediaCard);
+      // Background metadata enrichment: fetch real video title, channel/author, duration & poster without blocking open!
+      if (state.localCompanionOnline && !hasHumanLabel) {
+        fetch("/api/web/distill", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, useWayback: false }),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then(async (data) => {
+            const dc = data && data.ok && data.card ? data.card : null;
+            if (!dc || !dc.title) return;
+            const liveCard = DATA.cards.find((x) => x.id === cardId) || mediaCard;
+            liveCard.title = dc.title;
+            if (dc.author) liveCard.author = dc.author;
+            if (dc.body) liveCard.body = dc.body;
+            if (dc.coverImage) liveCard.coverImage = dc.coverImage;
+            if (Array.isArray(dc.tags) && dc.tags.length) liveCard.tags = dc.tags;
+            const dVid = Array.isArray(dc.blocks) ? dc.blocks.find((b) => b && b.type === "video") : null;
+            const curVid = Array.isArray(liveCard.blocks) ? liveCard.blocks[0] : null;
+            if (curVid && curVid.type === "video") {
+              curVid.label = dc.title.slice(0, 80);
+              if (dVid?.posterUrl) curVid.posterUrl = dVid.posterUrl;
+              if (dVid?.durationSec) curVid.durationSec = dVid.durationSec;
+              if (dVid?.aspectRatio) curVid.aspectRatio = dVid.aspectRatio;
+            }
+            if (Array.isArray(liveCard.outgoingLinks) && liveCard.outgoingLinks[0]) {
+              liveCard.outgoingLinks[0].label = `${directMedia.label || dom} · ${dc.title}`;
+            }
+            if (persistToDesk) {
+              await upsertPersistedCard(liveCard, false);
+            }
+            if (state.unfoldedCard && (state.unfoldedCard.baseId === cardId || state.unfoldedCard.card?.id === cardId)) {
+              Object.assign(state.unfoldedCard.card, {
+                title: liveCard.title,
+                author: liveCard.author,
+                body: liveCard.body,
+                coverImage: liveCard.coverImage,
+                blocks: liveCard.blocks,
+                outgoingLinks: liveCard.outgoingLinks,
+                tags: liveCard.tags,
+              });
+              refreshActiveReader();
+            } else {
+              renderGrid();
+            }
+          })
+          .catch(() => {});
+      }
       return;
     }
 
@@ -21751,12 +21828,15 @@
             : b.provider === "dailymotion" ? "Dailymotion"
             : b.provider === "mixcloud" ? "Mixcloud"
             : b.provider === "soundcloud" ? "SoundCloud"
+            : b.videoUrl ? (String(b.videoUrl).toLowerCase().includes("archive.org") ? "Internet Archive" : T("HTML5 Video", "HTML5 Video"))
             : b.provider || "Embed";
+          const provTag = formatMediaProviderTag(b.provider, !!b.videoUrl, b.videoUrl);
           const fmtSuppressedVid = !isAudioEmbed && isVideoSuppressedByFormat(sp);
           const manualShowPic = !!(state.videoShowPicOverrideById && state.videoShowPicOverrideById[c.id]);
           const isAudOnly = !isAudioEmbed && ((fmtSuppressedVid && !manualShowPic) || !!(state.videoAudioOnlyById && state.videoAudioOnlyById[c.id]));
           if (b.videoUrl) {
-            const posterAttr = b.posterUrl ? ` poster="${esc(b.posterUrl)}"` : "";
+            const nativePoster = b.posterUrl || c.coverImage || "";
+            const posterAttr = nativePoster ? ` poster="${esc(nativePoster)}"` : "";
             const savedV = state.mediaProgressById && state.mediaProgressById[c.id] ? state.mediaProgressById[c.id] : null;
             const initPct = savedV ? Math.round(clamp(Number(savedV.ratio || 0), 0, 1) * 100) : 0;
             const initTime = `${ENG.fmtTime(savedV?.sec || 0)} / ${durLbl || ENG.fmtTime(savedV?.dur || 0)}`;
@@ -21769,6 +21849,13 @@
               <div class="cm-video-box is-native ${isVert ? "is-vertical" : ""} ${isAudOnly ? "is-audio-only" : ""}" data-video-box-card="${esc(c.id)}" data-video-box-bi="${bi}" style="--vid-ar:${arVal.toFixed(4)};">
                 <div class="vid-stage-wrap">
                   <video class="cm-native-video" playsinline preload="metadata" data-video-card-id="${esc(c.id)}"${posterAttr} src="${esc(b.videoUrl)}">${tracksHtml}</video>
+                  <div class="cm-media-facade is-native-overlay" data-vid-act="toggle" role="button" tabindex="0" aria-label="${esc(T("Video abspielen", "Play video"))}">
+                    ${nativePoster ? `<img class="cm-facade-poster" src="${esc(nativePoster)}" alt="${esc(b.label || c.title)}" loading="lazy" onerror="this.style.display='none';this.closest('.cm-media-facade')?.classList.add('is-poster-broken')" />` : `<div class="cm-facade-blank"><span class="cm-facade-blank-title">${esc(shortLabel(b.label || c.title || "Video", 64))}</span></div>`}
+                    <span class="cm-facade-prov mono">${esc(provTag)}</span>
+                    ${durLbl ? `<span class="cm-facade-dur mono">${esc(durLbl)}</span>` : ""}
+                    <span class="cm-facade-note mono">${esc(T("Direkt · HTML5", "Direct · HTML5"))}</span>
+                    <button type="button" class="cm-facade-play mono" data-vid-act="toggle" title="${esc(T("Video abspielen (kein Autoplay)", "Play video (zero autoplay)"))}">▶ ${esc(T("Abspielen", "Play"))}</button>
+                  </div>
                   <div class="vid-cc-overlay hidden" aria-live="polite"></div>
                 </div>
                 <div class="vid-audio-only-deck">
@@ -21835,11 +21922,11 @@
             const isMountedInCardSlot = !!(isDockedHere && !state.dockedMedia.isAudioEmbed && !state.dockedMedia.pinnedToCorner && !state.dockedMedia.theater);
             const isYtEmbed = /youtube(?:-nocookie)?\.com\/embed\//i.test(embUrl) || b.provider === "youtube";
             const useStdYt = !!(b.useStandardYoutube);
+            const facadeGlyph = isAudioEmbed ? "♪" : "▶";
             const loadActionLbl =
-              b.provider === "mixcloud" ? T("Im Player unten öffnen", "Open in bottom player")
-              : b.provider === "soundcloud" ? T("Im Player unten öffnen", "Open in bottom player")
+              isAudioEmbed ? T("Anhören", "Listen")
               : isAudOnly ? T("Tonspur laden", "Load audio track")
-              : T("Video laden", "Load video");
+              : T("Abspielen", "Play");
             let immediateIframeHtml = "";
             if (isMountedInCardSlot) {
               // Single-Player-Host slot: fixed #media-dock aligns seamlessly right over this frame (zero iframe reload + true fullscreen!)
@@ -21848,9 +21935,12 @@
               immediateIframeHtml = `<div class="cm-dm-fallback"><span class="mono sm">${esc(provName)} ${T("läuft im Eck-Player (kein Neustart beim Wiederöffnen)", "running in corner player (zero reload on reopen)")}</span>${!isAudioEmbed ? `<button type="button" class="btn sm" data-vid-act="pin-in-card">${T("↑ Groß in Karte", "↑ Back in Card")}</button>` : ""}</div>`;
             }
             const stageHtml = immediateIframeHtml || `
-                <div class="cm-video-yt-stage ${isAudioEmbed ? "is-audio-embed" : ""}" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" role="button" tabindex="0">
-                  ${poster ? `<img src="${esc(poster)}" alt="${esc(b.label || c.title)}" loading="lazy" />` : ""}
-                  <button type="button" class="btn primary sm cm-video-load-btn" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" title="${T(`Player erst auf Klick laden (${provName}, null Tracking vorher)`, `Load player only on click (${provName}, zero tracking before)`)}">&#x25B8; ${esc(loadActionLbl)} (${esc(provName)})${durLbl ? ` · ${esc(durLbl)}` : ""}</button>
+                <div class="cm-video-yt-stage cm-media-facade ${isAudioEmbed ? "is-audio-embed" : ""}" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" role="button" tabindex="0" aria-label="${esc(`${loadActionLbl} (${provName})`)}">
+                  ${poster ? `<img class="cm-facade-poster" src="${esc(poster)}" alt="${esc(b.label || c.title)}" loading="lazy" onerror="this.style.display='none';this.closest('.cm-media-facade')?.classList.add('is-poster-broken')" />` : `<div class="cm-facade-blank"><span class="cm-facade-blank-title">${esc(shortLabel(b.label || c.title || provName, 64))}</span></div>`}
+                  <span class="cm-facade-prov mono">${esc(provTag)}</span>
+                  ${durLbl ? `<span class="cm-facade-dur mono">${esc(durLbl)}</span>` : ""}
+                  <span class="cm-facade-note mono">${esc(T("Extern · erst auf Klick", "External · click to load"))}</span>
+                  <button type="button" class="cm-facade-play mono" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" title="${T(`Player erst auf Klick laden (${provName}, null Tracking vorher)`, `Load player only on click (${provName}, zero tracking before)`)}">${facadeGlyph} ${esc(loadActionLbl)}</button>
                 </div>`;
             blkInner = `
               <div class="cm-video-box ${isVert ? "is-vertical" : ""} ${isAudioEmbed ? "is-audio-embed" : ""} ${isAudOnly ? "is-audio-only" : ""} ${isMountedInCardSlot ? "is-host-mounted" : ""}" data-yt-box="${esc(b.videoId || b.provider || "vid")}" data-video-box-card="${esc(c.id)}" data-video-box-bi="${bi}" style="--vid-ar:${arVal.toFixed(4)};">
@@ -23742,8 +23832,8 @@
         const blkA = Array.isArray(realC?.blocks) ? realC.blocks[boxBi] : null;
         const blkB = Array.isArray(c?.blocks) ? c.blocks[boxBi] : null;
         const nextStd = !(blkA?.useStandardYoutube || blkB?.useStandardYoutube);
-        if (blkA) { blkA.useStandardYoutube = nextStd; blkA.autoLoadEmbed = true; }
-        if (blkB) { blkB.useStandardYoutube = nextStd; blkB.autoLoadEmbed = true; }
+        if (blkA) { blkA.useStandardYoutube = nextStd; delete blkA.autoLoadEmbed; }
+        if (blkB) { blkB.useStandardYoutube = nextStd; delete blkB.autoLoadEmbed; }
         const liveIfr = box?.querySelector(".cm-video-iframe-wrap iframe");
         const baseEmb = liveIfr?.src || box?.querySelector("[data-load-yt-embed]")?.dataset?.ytEmbedUrl || blkA?.embedUrl || "";
         if (baseEmb && isSafeVideoEmbedUrl(baseEmb)) {
@@ -25252,6 +25342,9 @@
     if (!vid) return;
     const box = vid.closest(".cm-video-box");
     if (!box) return;
+    box.classList.toggle("is-native-playing", !vid.paused && !vid.ended);
+    if (!vid.paused && !vid.ended) box.classList.add("has-started");
+    if (vid.ended) box.classList.remove("has-started");
     const playBtn = box.querySelector('[data-vid-act="toggle"]');
     if (playBtn) playBtn.textContent = vid.paused ? "\u25B8" : "||";
     const muteBtn = box.querySelector('[data-vid-act="mute"]');
@@ -25312,12 +25405,31 @@
 
   document.addEventListener("ended", (e) => {
     const vid = e.target;
-    if (vid && vid.tagName === "VIDEO" && !vid.loop) {
-      if (Array.isArray(state.mediaQueue) && state.mediaQueue.length > 0) {
+    if (vid && vid.tagName === "VIDEO") {
+      syncNativeVideoControls(vid);
+      if (!vid.loop && Array.isArray(state.mediaQueue) && state.mediaQueue.length > 0) {
         setTimeout(() => playNextInMediaQueue(), 200);
       }
     }
   }, true);
+
+  // Clicking directly on a playing/paused native <video> toggles play cleanly, and Enter/Space activates focused facades!
+  document.addEventListener("click", (e) => {
+    const vid = e.target && e.target.tagName === "VIDEO" && e.target.classList.contains("cm-native-video") ? e.target : null;
+    if (!vid) return;
+    if (vid.paused) vid.play().catch(() => {});
+    else vid.pause();
+    syncNativeVideoControls(vid);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const el = e.target;
+    if (!el || !el.matches) return;
+    if (el.matches(".cm-media-facade[data-load-yt-embed], .cm-media-facade[data-vid-act='toggle']")) {
+      e.preventDefault();
+      el.click();
+    }
+  });
 
   document.addEventListener("pause", (e) => {
     if (e.target && e.target.tagName === "VIDEO") syncNativeVideoControls(e.target);
