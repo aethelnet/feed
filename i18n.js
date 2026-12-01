@@ -30,7 +30,6 @@
 
   // Exact static HTML element translations (DE originals are preserved on first run for instant DE <-> EN toggle!)
   const STATIC_TEXT = {
-    "#mine-btn-lbl": "Mine",
     "#kreis-btn-lbl": "Circle",
     "#kreis-drawer-title": "Circle",
     "#btn-src-open-kreis": "Circle →",
@@ -140,7 +139,6 @@
   };
 
   const STATIC_TITLES = {
-    "#btn-mine-toggle": "Mine only — hide incoming feed and show only your own, pinned & saved cards (key M)",
     "#btn-spaces-overview": "Manage all bays & collections",
     "#btn-edit-active": "Manage RSS/Atom feeds, web links & archive sources",
     "#btn-foto-toggle": "Silent Light-Table — hide text, uncropped images on any paper",

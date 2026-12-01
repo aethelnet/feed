@@ -119,6 +119,29 @@
   }
   ensureFreshStarterCards();
 
+  function buildPersonalDeskSpace(now = Date.now()) {
+    return {
+      id: "schreibtisch",
+      name: T("Schreibtisch", "Personal Desk"),
+      color: "#222222",
+      roomStyle: { bg: "#ffffff", pattern: "none" },
+      mode: "fixed",
+      socialRadius: 0,
+      freshness: 0.5,
+      substancePref: 0,
+      sources: [],
+      liveOnly: true,
+      gradualUnfold: false,
+      unfoldAll: true,
+      pinnedHome: true,
+      lastUsedAt: now - 1000,
+      curatedCardIds: [],
+      collectionOnly: true,
+      isPersonalDesk: true,
+      tagGroups: [],
+    };
+  }
+
   function buildFreshStarterSpaces() {
     const now = Date.now();
     return [
@@ -141,6 +164,7 @@
         collectionOnly: false,
         tagGroups: [],
       },
+      buildPersonalDeskSpace(now),
     ];
   }
 
@@ -1158,7 +1182,13 @@
       cl.liveOnly = !!cl.liveOnly;
       return cl;
     });
-    const defaults = IS_DEMO_BOOT ? demoDefaults : buildFreshStarterSpaces();
+    const ensurePersonalDesk = (list) => {
+      if (!list.some((s) => s && (s.isPersonalDesk || s.id === "schreibtisch"))) {
+        list.push(buildPersonalDeskSpace(Date.now()));
+      }
+      return list;
+    };
+    const defaults = ensurePersonalDesk(IS_DEMO_BOOT ? demoDefaults : buildFreshStarterSpaces());
     try {
       const raw = JSON.parse(localStorage.getItem(SPACES_STORAGE_KEY) || "null");
       if (!Array.isArray(raw) || !raw.length) return defaults;
@@ -1168,7 +1198,8 @@
         cl.pinnedHome = typeof sp.pinnedHome === "boolean" ? sp.pinnedHome : idx < 5;
         cl.lastUsedAt = Number(sp.lastUsedAt || Date.now() - idx * 60000);
         cl.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
-        cl.collectionOnly = !!sp.collectionOnly;
+        cl.isPersonalDesk = !!(sp.isPersonalDesk || sp.id === "schreibtisch");
+        cl.collectionOnly = cl.isPersonalDesk ? true : !!sp.collectionOnly;
         cl.liveOnly = IS_DEMO_BOOT ? !!sp.liveOnly : true;
         cl.gradualUnfold = !!sp.gradualUnfold;
         cl.unfoldAll = !!sp.unfoldAll;
@@ -1182,7 +1213,7 @@
           }
         }
       }
-      return merged;
+      return ensurePersonalDesk(merged);
     } catch {
       return defaults;
     }
@@ -1421,9 +1452,6 @@
     lastIslandSwipe: null, // { key, dir, until } micro paper-slide feedback on Carousel-Flick
     snapEnabled: (() => {
       try { return localStorage.getItem("feed_snap_enabled_v1") !== "0"; } catch { return true; }
-    })(),
-    mineOnly: (() => {
-      try { return localStorage.getItem("feed_mine_only_v1") === "1"; } catch { return false; }
     })(),
     visibleThreadEdges: [], // Exact rendered dashed trail/link edges for directional thread-riding swipes!
     snappySnapUntil: 0, // Fast Tinder-snappy spring lerp window after directional flick-swipe
@@ -4161,12 +4189,17 @@
   async function digWithAdapters({ customQuery = "", adaptersOverride = null } = {}) {
     if (state.adapterDigLoading) return;
     const sp = activeSpace();
-    if (sp && sp.collectionOnly) {
+    if (sp && (sp.isPersonalDesk || sp.collectionOnly)) {
       toast(
-        T(
-          `„${sp.name}“ ist eine feste Sammlung (0 % Fremd-Zulauf). Grabe in einem Live-Feed-Fach und lege Funde per „+ Fach“ hier ab.`,
-          `"${sp.name}" is a fixed collection (0% incoming feed). Dig in a Live Feed bay and add picks via "+ Bay".`
-        )
+        sp.isPersonalDesk
+          ? T(
+              `Dein „${sp.name}“ ist nur für deine eigenen Karten & Blätter — grabe in einem Live-Feed-Fach.`,
+              `Your "${sp.name}" is strictly for your own cards & sheets — dig in a Live Feed bay.`
+            )
+          : T(
+              `„${sp.name}“ ist eine feste Sammlung (0 % Fremd-Zulauf). Grabe in einem Live-Feed-Fach und lege Funde per „+ Fach“ hier ab.`,
+              `"${sp.name}" is a fixed collection (0% incoming feed). Dig in a Live Feed bay and add picks via "+ Bay".`
+            )
       );
       return;
     }
@@ -5274,23 +5307,9 @@
 
     const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
     const dismissedSet = new Set((state.coreLoop && state.coreLoop.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
-    const isCollectionOnly = !!sp.collectionOnly && !isWeitwinkel;
-    const isMineOnly = !!state.mineOnly && !sp.isUserSpace;
+    const isPersonalDesk = !!sp.isPersonalDesk;
+    const isCollectionOnly = (!!sp.collectionOnly || isPersonalDesk) && !isWeitwinkel;
     const interMap = computeNodeInteractionMap(sp);
-
-    const isCardMineInSpace = (c) => {
-      if (!c) return false;
-      if (pinnedIds.has(c.id)) return true;
-      if (state.savedByBaseId && state.savedByBaseId[c.id]) return true;
-      if (c.isUserLocal || c.isForgeDoc || c.sheetDocId) {
-        if (c.originSpaceId) return c.originSpaceId === sp.id;
-        if (c.spaceId) return c.spaceId === sp.id;
-        const homeId = state.spaces[0]?.id;
-        return !homeId || sp.id === homeId;
-      }
-      if (isCollectionOnly && curatedSet.has(c.id)) return true;
-      return false;
-    };
 
     const rawCandidates = DATA.cards
       .filter((c) => {
@@ -5299,8 +5318,9 @@
         // Strict honest media filter: when Foto or a format lens (Audio/Video/Bild/…) is active,
         // sort out every card that does not actually contain that medium (zero fake covers!).
         if (!cardMatchesFormatFilter(c, sp)) return false;
-        if (isMineOnly) {
-          return isCardMineInSpace(c);
+        if (isPersonalDesk) {
+          if (c.isStarterGuide) return false;
+          return !!(c.isUserLocal || c.isForgeDoc || c.sheetDocId || curatedSet.has(c.id) || pinnedIds.has(c.id));
         }
         if (isCollectionOnly) {
           if (curatedSet.has(c.id) || pinnedIds.has(c.id)) return true;
@@ -5376,7 +5396,7 @@
     // v76: Internet Archive & external catalog adapters respect the slider cleanly — pulling to Freunde (0%) collapses them away!
     let poolCards = rawCandidates;
     const distCeiling = Math.round(26 + radPct * 0.74);
-    if (!isCollectionOnly && !isMineOnly && radPct < 100) {
+    if (!isCollectionOnly && radPct < 100) {
       poolCards = rawCandidates.filter((c) => {
         if (c._dist === 0) return true; // Your own anchor cards, local files & starter cards always stay anchored
         if (pinnedIds.has(c.id)) return true;
@@ -5511,7 +5531,7 @@
     }
 
     // V81A: Anti-clumping interleaving across content classes + push unpinned catalog stubs behind real content
-    if (!isCollectionOnly && !isMineOnly) {
+    if (!isCollectionOnly) {
       ordered = interleaveRankedDeck(ordered, pinnedIds);
     }
 
@@ -11433,10 +11453,12 @@
       const ring = buildSpaceRing(sp);
       const curCnt = (sp.curatedCardIds || []).length;
       const isAct = sp.id === state.activeSpaceId;
-      const kindTxt = sp.collectionOnly
-        ? T(`Sammlung · ${curCnt}`, `Collection · ${curCnt}`)
-        : `${sp.mode === "fixed" ? T("Fix", "Fixed") : T("Adaptiv", "Adaptive")}${curCnt ? ` · ${curCnt}` : ""}`;
-      const isDefault = DATA.defaultSpaces.some((d) => d.id === sp.id);
+      const kindTxt = sp.isPersonalDesk
+        ? T(`Nur Eigene · ${DATA.cards.filter((c) => c && !c.isStarterGuide && (c.isUserLocal || c.isForgeDoc || c.sheetDocId)).length}`, `Own only · ${DATA.cards.filter((c) => c && !c.isStarterGuide && (c.isUserLocal || c.isForgeDoc || c.sheetDocId)).length}`)
+        : sp.collectionOnly
+          ? T(`Sammlung · ${curCnt}`, `Collection · ${curCnt}`)
+          : `${sp.mode === "fixed" ? T("Fix", "Fixed") : T("Adaptiv", "Adaptive")}${curCnt ? ` · ${curCnt}` : ""}`;
+      const isDefault = !!sp.isPersonalDesk || DATA.defaultSpaces.some((d) => d.id === sp.id);
       return `
         <div class="sp-item ${isAct ? "is-active" : ""}" data-sp-row="${esc(sp.id)}">
           <div class="sp-item-top">
@@ -11446,10 +11468,10 @@
           </div>
           <div class="sp-item-actions">
             <button type="button" class="sp-mini-btn ${sp.pinnedHome ? "is-pinned" : ""}" data-sp-pin-home="${esc(sp.id)}" title="${sp.pinnedHome ? T("Aus Home-Leiste lösen", "Unpin from top bar") : T("In Home-Leiste anpinnen", "Pin to top bar")}">${sp.pinnedHome ? "Home ✓" : "+ Home"}</button>
-            <button type="button" class="sp-mini-btn" data-sp-edit="${esc(sp.id)}" title="${T("Fach umbenennen, Farbe & Rezept bearbeiten", "Rename bay, edit color & recipe")}">✎</button>
-            <button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="${T("Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten", "Switch between fixed collection (0% incoming feed) and live feed")}">${sp.collectionOnly ? T("Live-Feed", "Live Feed") : T("Sammlung", "Collection")}</button>
-            <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Als Sammlung / Rezept-Link teilen", "Share as collection / recipe link")}">${T("Teilen", "Share")}</button>
-            ${!isAct ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="${T(`Karten &amp; Themen (+35 %) in „${esc(curSp.name)}“ aufnehmen`, `Blend cards &amp; topics (+35%) into "${esc(curSp.name)}"`)}">→ ${esc(shortLabel(curSp.name, 12))}</button>` : ""}
+            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-edit="${esc(sp.id)}" title="${T("Fach umbenennen, Farbe & Rezept bearbeiten", "Rename bay, edit color & recipe")}">✎</button>` : ""}
+            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="${T("Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten", "Switch between fixed collection (0% incoming feed) and live feed")}">${sp.collectionOnly ? T("Live-Feed", "Live Feed") : T("Sammlung", "Collection")}</button>` : ""}
+            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Als Sammlung / Rezept-Link teilen", "Share as collection / recipe link")}">${T("Teilen", "Share")}</button>` : ""}
+            ${!isAct && !sp.isPersonalDesk && !curSp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="${T(`Karten &amp; Themen aus „${esc(sp.name)}“ (+35 %) ins aktuell geöffnete Fach „${esc(curSp.name)}“ mischen`, `Blend cards &amp; topics from "${esc(sp.name)}" (+35%) into the currently open bay "${esc(curSp.name)}"`)}">${T(`+ in „${esc(shortLabel(curSp.name, 10))}“`, `+ into "${esc(shortLabel(curSp.name, 10))}"`)}</button>` : ""}
             ${!isDefault && state.spaces.length > 1 ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="${T("Fach entfernen", "Remove bay")}">×</button>` : ""}
           </div>
         </div>`;
@@ -11841,6 +11863,14 @@
             <button type="button" class="wf-play-btn ${isPlayingThisCard ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="${T("Audio abspielen", "Play audio")}">${isPlayingThisCard ? "Stop" : "▶ Play"}</button>
             <span class="t-audio-strip-lbl" title="${esc(subLbl)}">${esc(shortLabel(subLbl, 34))}</span>
             <span class="t-audio-strip-dur mono sm muted">${esc(sliceLbl)}</span>
+          </div>
+          <div class="lens-wave-deck is-tile-wave is-cover-fallback">
+            <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, wfDur, startS, wfEnd)}</div>
+            <div class="lens-wave-foot">
+              <button type="button" class="wf-play-btn ${isPlayingThisCard ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="${T("Audio abspielen", "Play audio")}">${isPlayingThisCard ? "Stop" : "Play"}</button>
+              <span class="mono sm">${esc(sliceLbl)}</span>
+              ${audioBlk.label && audioBlk.label !== t.title ? `<span class="mono sm muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(shortLabel(audioBlk.label, 24))}</span>` : ""}
+            </div>
           </div>`;
       }
       return `
@@ -12843,7 +12873,7 @@
           const lensCover = extractCardCoverUrl(t);
           return `
           <article class="${cls} lens-audio${lensCover ? " has-lens-cover" : ""}" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="audio" data-sub-tier="${sub.tier}">
-            ${lensCover ? `<div class="lens-audio-cover" data-open-uid="${esc(t.uid)}"><img src="${esc(lensCover)}" alt="${esc(capTitle)}" loading="lazy" onerror="this.parentElement.style.display='none'" /></div>` : ""}
+            ${lensCover ? `<div class="lens-audio-cover" data-open-uid="${esc(t.uid)}"><img src="${esc(lensCover)}" alt="${esc(capTitle)}" loading="lazy" onerror="this.parentElement.style.display='none';this.closest('.tile')?.classList.remove('has-lens-cover')" /></div>` : ""}
             <div class="lens-wave-deck">
               <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, wfDur, startS, wfEnd)}</div>
               <div class="lens-wave-foot">
@@ -14323,7 +14353,6 @@
     }
     if (sectorSep) sectorSep.classList.add("hidden");
     updateShelfToggleLabel(sp);
-    syncMineToggleUI(sp);
 
     const nextCenterEl = nearest ? _cachedTileByUid.get(nearest.uid) || null : null;
     if (_lastCenterEl && _lastCenterEl !== nextCenterEl) {
@@ -17366,67 +17395,6 @@
   });
 
   $("#btn-edit-active").addEventListener("click", () => setSourcesDrawerOpen(!state.sourcesDrawerOpen));
-  function countMineCardsInSpace(sp = activeSpace()) {
-    if (!sp) return 0;
-    const pinnedIds = new Set(activePins(sp).map((p) => p.baseId));
-    const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
-    let n = 0;
-    for (const c of DATA.cards) {
-      if (!c) continue;
-      if (pinnedIds.has(c.id) || (state.savedByBaseId && state.savedByBaseId[c.id])) {
-        n += 1;
-        continue;
-      }
-      if (c.isUserLocal || c.isForgeDoc || c.sheetDocId) {
-        const homeId = state.spaces[0]?.id;
-        const belongs = c.originSpaceId
-          ? c.originSpaceId === sp.id
-          : c.spaceId
-            ? c.spaceId === sp.id
-            : !homeId || sp.id === homeId;
-        if (belongs) n += 1;
-        continue;
-      }
-      if (sp.collectionOnly && curatedSet.has(c.id)) n += 1;
-    }
-    return n;
-  }
-
-  function syncMineToggleUI(sp = activeSpace()) {
-    const btn = $("#btn-mine-toggle");
-    const badge = $("#mine-count-badge");
-    const on = !!state.mineOnly;
-    if (btn) {
-      btn.classList.toggle("is-on", on);
-      btn.setAttribute("aria-pressed", on ? "true" : "false");
-    }
-    if (badge) {
-      const cnt = on ? countMineCardsInSpace(sp) : 0;
-      badge.textContent = on && cnt > 0 ? ` · ${cnt}` : "";
-    }
-    document.body.dataset.mineOnly = on ? "1" : "0";
-  }
-
-  function toggleMineOnly(force = null, silent = false) {
-    const next = force === null ? !state.mineOnly : !!force;
-    state.mineOnly = next;
-    try { localStorage.setItem("feed_mine_only_v1", next ? "1" : "0"); } catch {}
-    syncMineToggleUI();
-    renderGrid(null, { animateLabyrinth: true });
-    if (state.shelfOpen) renderShelfPopover();
-    if (!silent) {
-      toast(
-        next
-          ? T("Nur Meins — fremder Feed ausgeblendet (nur Eigene, Gepinnte & Gemerkte)", "Mine only — incoming feed hidden (own, pinned & saved only)")
-          : T("Alle Quellen — Live-Feed wieder eingeblendet", "All sources — live feed restored")
-      );
-    }
-  }
-
-  $("#btn-mine-toggle")?.addEventListener("click", () => {
-    if (state.appMode !== "feed") setAppMode("feed");
-    toggleMineOnly();
-  });
   $("#btn-kreis-open")?.addEventListener("click", () => setKreisDrawerOpen(!state.kreisDrawerOpen));
   $("#btn-kreis-close")?.addEventListener("click", () => setKreisDrawerOpen(false));
   $("#btn-src-open-kreis")?.addEventListener("click", () => setKreisDrawerOpen(true));
@@ -25446,11 +25414,6 @@
       surfaceHomeWithFind();
       return;
     }
-    if (e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && !state.editingTileId) {
-      e.preventDefault();
-      toggleMineOnly();
-      return;
-    }
     if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
       e.preventDefault();
       const order = ["vanilla", "light", "dark", "zeitung"];
@@ -31331,7 +31294,7 @@
     const rad = activeSocialRadius(sp);
     const def = SOCIAL_RADIUS_DEFS[rad];
     const defShort = I18N.isEn() ? (["Friends", "Acquaintances", "Topics", "World"][rad] || def?.short) : def?.short;
-    if (def && rad !== 2) hints.push(defShort);
+    if (!sp.isPersonalDesk && !sp.collectionOnly && def && rad !== 2) hints.push(defShort);
     lbl.textContent = hints.length ? `${T("Tisch", "Desk")} · ${hints.slice(0, 2).join(" · ")}` : T("Tisch & Filter", "Desk & Filter");
     lbl.classList.toggle("has-active-filter", hints.length > 0);
   }
@@ -31391,14 +31354,13 @@
     const feedSecEl = $(".shelf-feed-sec");
     const radBarEl = $("#social-radius-bar");
     const feedHeadEl = feedSecEl ? feedSecEl.querySelector(".bp-head") : null;
-    const isQuietDesk = !!state.mineOnly || !!sp.collectionOnly;
+    const isQuietDesk = !!sp.isPersonalDesk || !!sp.collectionOnly;
     if (radBarEl) radBarEl.classList.toggle("hidden", isQuietDesk);
     if (feedHeadEl) feedHeadEl.classList.toggle("hidden", isQuietDesk);
 
-    const quietBannerHtml = state.mineOnly
+    const quietBannerHtml = sp.isPersonalDesk
       ? `<div class="shelf-quiet-banner">
-           <span>${T("Nur Meins — Eigene, Gepinnte & Gemerkte", "Mine only — Own, Pinned & Saved")}</span>
-           <button type="button" class="cf-link" data-shelf-act="mine-off">${T("Feed zeigen", "Show feed")}</button>
+           <span>${T("Schreibtisch — nur deine eigenen Karten & Blätter", "Personal Desk — strictly your own cards & sheets")}</span>
          </div>`
       : sp.collectionOnly
         ? `<div class="shelf-quiet-banner">
@@ -31411,7 +31373,7 @@
         ${quietBannerHtml}
         ${pinsHtml}
         ${
-          sp.collectionOnly
+          isQuietDesk
             ? ""
             : `<div class="shelf-feed-actions">
                  <button type="button" class="btn primary sm" style="flex:1;justify-content:center;" data-shelf-act="recipe" title="${T("Feed-Rezept, #Tag-Gewichte, Pin-Einfluss & Formate öffnen", "Open recipe, #tag weights, pin steering & formats")}">${T("Rezept", "Recipe")}${activeTagCount ? ` (${activeTagCount})` : ""}</button>
@@ -31471,7 +31433,6 @@
 
     host.innerHTML = `${tableCfgHtml}${tilesIdxHtml}`;
     updateShelfToggleLabel(sp);
-    syncMineToggleUI(sp);
   }
 
   function toggleShelfPopover(force = null) {
@@ -31565,7 +31526,6 @@
     if (!actBtn) return;
     const act = actBtn.dataset.shelfAct;
     if (act === "close") toggleShelfPopover(false);
-    else if (act === "mine-off") toggleMineOnly(false);
     else if (act === "new-tile") { toggleShelfPopover(false); spawnInPlaceTiledCardNearCamera(); }
     else if (act === "search") { toggleShelfPopover(false); openQuickSearch(); }
     else if (act === "recipe") { toggleShelfPopover(false); setDrawerOpen(true); }

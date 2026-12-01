@@ -14956,11 +14956,11 @@ body.dark .audio-now-bar {
   --aud-border: #2f3331;
 }
 
-/* 1. Idle Desk Audio Cards: calm paper surface + crisp full-width symmetric dark waveform (zero visual black-hole distraction!) */
+/* 1. Idle Desk Audio Cards: crisp high-contrast paper waveform (never washed out or transparent!) */
 .lens-wave-deck {
-  background: var(--surface-2) !important;
+  background: color-mix(in srgb, var(--text) 5%, var(--surface)) !important;
   color: var(--text) !important;
-  border: 1px solid var(--border) !important;
+  border: 1px solid var(--border-strong) !important;
   border-radius: 0 !important;
   padding: 12px 13px 10px;
   gap: 10px;
@@ -14973,11 +14973,11 @@ body.dark .audio-now-bar {
   width: 100%;
 }
 .lens-wave-deck .wf-bar {
-  background: color-mix(in srgb, var(--muted) 28%, transparent) !important;
+  background: color-mix(in srgb, var(--text) 30%, transparent) !important;
   border-radius: 2px;
 }
 .lens-wave-deck .wf-bar.in-slice {
-  background: var(--text) !important;
+  background: color-mix(in srgb, var(--text) 84%, transparent) !important;
 }
 .lens-wave-deck .wf-bar.is-head {
   background: var(--text) !important;
@@ -17909,11 +17909,15 @@ body .sh-page .sh-page-head .sh-doc-title-inp,
   margin: 0;
 }
 
-/* ==================== V117: GLOBAL MINE TOGGLE & STRICT COLLECTION QUIET STATE ==================== */
-.topbar .top-mine-btn.is-on {
-  color: var(--text) !important;
-  font-weight: 700 !important;
-  border-bottom: 1.5px solid var(--text) !important;
+/* ==================== V118: PERSONAL DESK, QUIET COLLECTION & AUDIO COVER-BROKEN WAVEFORM FALLBACK ==================== */
+.lens-wave-deck.is-cover-fallback {
+  display: none !important;
+}
+.tile.is-hero-broken .lens-wave-deck.is-cover-fallback {
+  display: flex !important;
+}
+.tile.is-hero-broken .t-audio-strip {
+  display: none !important;
 }
 .shelf-quiet-banner {
   display: flex;
