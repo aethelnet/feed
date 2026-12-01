@@ -15966,7 +15966,17 @@
     }
 
     if (e.target.closest("button, input, textarea, select, label, a, .inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging, .tile.is-in-place-edit")) {
+      // Never allow stale pan/drag/pointer state to hijack text selection inside an open Reader or Editor!
+      cancelHoldLift();
+      isPanning = false;
       moved = false;
+      activePointers.clear();
+      panCapturedPointerId = null;
+      if (state.labyrinthDrag) {
+        state.labyrinthDrag = null;
+        $("#labyrinth-ghost")?.classList.add("hidden");
+      }
+      viewport.classList.remove("is-panning");
       return;
     }
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -16074,6 +16084,12 @@
     }
 
     if (!isPanning) return;
+    if (e.target && e.target.closest && e.target.closest(".tile.is-unfolded, .tile.is-inline-forging, .tile.is-in-place-edit")) {
+      isPanning = false;
+      activePointers.clear();
+      viewport.classList.remove("is-panning");
+      return;
+    }
     if (!moved) {
       const baseThresh = downPointerType === "touch" ? 11 : 6;
       const moveThresh = holdLiftCandidate ? 13 : baseThresh;
@@ -16103,6 +16119,25 @@
 
   const endPointer = (e) => {
     cancelHoldLift();
+    if (
+      state.unfoldedCard &&
+      e.target &&
+      e.target.closest &&
+      e.target.closest(".tile.is-unfolded") &&
+      !state.inPlaceSeamDrag &&
+      !state.inPlaceBoxDrag &&
+      !state.inPlaceSwapDrag
+    ) {
+      // Never rebuild #grid-tiles or touch selection on pointerup inside an open Reader!
+      if (state.labyrinthDrag) {
+        state.labyrinthDrag = null;
+        $("#labyrinth-ghost")?.classList.add("hidden");
+      }
+      activePointers.delete(e.pointerId);
+      isPanning = false;
+      viewport.classList.remove("is-panning");
+      return;
+    }
     if (state.inPlaceSeamDrag && e.pointerId === state.inPlaceSeamDrag.pointerId) {
       endInPlaceSeamDrag(e);
       return;
@@ -16345,7 +16380,23 @@
   };
   viewport.addEventListener("pointerup", endPointer);
   viewport.addEventListener("pointercancel", endPointer);
+  window.addEventListener("pointerup", endPointer);
+  window.addEventListener("pointercancel", endPointer);
+  window.addEventListener("blur", () => {
+    cancelHoldLift();
+    isPanning = false;
+    moved = false;
+    activePointers.clear();
+    panCapturedPointerId = null;
+    if (state.labyrinthDrag) {
+      state.labyrinthDrag = null;
+      $("#labyrinth-ghost")?.classList.add("hidden");
+    }
+    viewport.classList.remove("is-panning");
+    document.body.classList.remove("sh-is-resizing", "sh-is-resizing-v");
+  });
   viewport.addEventListener("dragstart", (e) => {
+    if (e.target && e.target.closest && e.target.closest(".tile.is-unfolded, .tile.is-inline-forging, .tile.is-in-place-edit")) return;
     if (!state.inlineForgeOpen) e.preventDefault();
   });
 
@@ -19469,13 +19520,13 @@
       hideSelectionPopover();
       return;
     }
-    const forbidden = ".cm-passage-composer, .cm-reply-post-card, button, input, textarea, .cm-foot, .cm-head, .cm-reader-bar";
+    const forbidden = ".cm-passage-composer, .cm-reply-post-card, .cm-passage-act-row, button, input, textarea, .cm-foot, .cm-head, .cm-back-strip, .cm-reader-bar";
     if (startEl.closest(forbidden) || endEl.closest(forbidden)) {
       hideSelectionPopover();
       return;
     }
-    const readable = ".cm-text, .rq, .cm-code, .cm-formula, .cm-title";
-    if (!startEl.closest(readable) || !endEl.closest(readable)) {
+    const readable = ".cm-text, .rq, .cm-code, .cm-formula, .cm-title, .cm-sheet-body, .cm-comp-stage, .comp-pane, .cm-epi-work, .cm-passage-wrap, .cm-blocks";
+    if (!startEl.closest(readable) && !endEl.closest(readable)) {
       hideSelectionPopover();
       return;
     }
@@ -19488,7 +19539,8 @@
     const blockIndex = wrap ? Number(wrap.dataset.passageBi) : 0;
     const text = raw.slice(0, 420);
     // Capture surrounding original paragraph context around the exact marked sentence (prevents out-of-context quoting!)
-    const blkNode = startEl.closest(readable);
+    const paraSel = ".cm-text, .rq, .cm-code, .cm-formula, .sh-p-view, .sh-q-view, .sh-li-view, .sh-quote-ctx-body, .comp-pane-in, .cm-epi-work-abs, .cm-title";
+    const blkNode = startEl.closest(paraSel) || endEl.closest(paraSel);
     let contextText = "";
     if (blkNode) {
       const fullPara = String(blkNode.textContent || "").replace(/\s+/g, " ").trim();
@@ -21184,6 +21236,15 @@
   }
 
   function openCardReader(tile, { isBack = false } = {}) {
+    cancelHoldLift();
+    if (state.labyrinthDrag) {
+      state.labyrinthDrag = null;
+      $("#labyrinth-ghost")?.classList.add("hidden");
+    }
+    isPanning = false;
+    activePointers.clear();
+    panCapturedPointerId = null;
+    viewport.classList.remove("is-panning");
     const prevOpenId = state.unfoldedCard?.baseId || null;
     const nextBaseId = tile?.baseId || tile?.id || null;
     if (prevOpenId && nextBaseId && prevOpenId !== nextBaseId) {
@@ -22556,6 +22617,9 @@
     el.addEventListener("touchend", () => { if (activeReaderCard()) scheduleInspectSelection(80); });
     el.addEventListener("keyup", () => { if (activeReaderCard()) scheduleInspectSelection(30); });
   }
+  document.addEventListener("mouseup", () => {
+    if (activeReaderCard()) scheduleInspectSelection(20);
+  });
   document.addEventListener("scroll", () => { if (state.modalSelection) hideSelectionPopover(); }, true);
   document.addEventListener("selectionchange", () => {
     if (!activeReaderCard()) return;

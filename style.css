@@ -18139,3 +18139,32 @@ body .sh-page .sh-page-head .sh-doc-title-inp,
   color: var(--text);
   text-decoration: underline;
 }
+
+/* ==================== V125: BULLETPROOF READER TEXT SELECTION ==================== */
+.tile.is-unfolded,
+.tile.is-unfolded .uf-scroll,
+.tile.is-unfolded .cm-title,
+.tile.is-unfolded .cm-blocks,
+.tile.is-unfolded .cm-passage-wrap,
+.tile.is-unfolded .cm-text,
+.tile.is-unfolded .rq,
+.tile.is-unfolded .cm-code,
+.tile.is-unfolded .cm-formula,
+.tile.is-unfolded .cm-sheet-body,
+.tile.is-unfolded .cm-comp-stage,
+.tile.is-unfolded .comp-pane,
+.tile.is-unfolded .cm-epi-work {
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  cursor: auto;
+}
+.tile.is-unfolded .cm-head,
+.tile.is-unfolded .cm-foot,
+.tile.is-unfolded .cm-back-strip,
+.tile.is-unfolded .cm-passage-act-row,
+.tile.is-unfolded .cm-view-filter,
+.tile.is-unfolded .cm-reader-bar,
+.tile.is-unfolded button {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
