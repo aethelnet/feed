@@ -17908,3 +17908,25 @@ body .sh-page .sh-page-head .sh-doc-title-inp,
 .soc-empty-intro p {
   margin: 0;
 }
+
+/* ==================== V117: GLOBAL MINE TOGGLE & STRICT COLLECTION QUIET STATE ==================== */
+.topbar .top-mine-btn.is-on {
+  color: var(--text) !important;
+  font-weight: 700 !important;
+  border-bottom: 1.5px solid var(--text) !important;
+}
+.shelf-quiet-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.shelf-quiet-banner .cf-link {
+  white-space: nowrap;
+  flex-shrink: 0;
+}

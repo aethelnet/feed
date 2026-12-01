@@ -1422,6 +1422,9 @@
     snapEnabled: (() => {
       try { return localStorage.getItem("feed_snap_enabled_v1") !== "0"; } catch { return true; }
     })(),
+    mineOnly: (() => {
+      try { return localStorage.getItem("feed_mine_only_v1") === "1"; } catch { return false; }
+    })(),
     visibleThreadEdges: [], // Exact rendered dashed trail/link edges for directional thread-riding swipes!
     snappySnapUntil: 0, // Fast Tinder-snappy spring lerp window after directional flick-swipe
     sublayerResonance: null, // { cardId, tags, cluster, until } when returning from 2x/4x on a new sub-layer card
@@ -4158,9 +4161,24 @@
   async function digWithAdapters({ customQuery = "", adaptersOverride = null } = {}) {
     if (state.adapterDigLoading) return;
     const sp = activeSpace();
+    if (sp && sp.collectionOnly) {
+      toast(
+        T(
+          `„${sp.name}“ ist eine feste Sammlung (0 % Fremd-Zulauf). Grabe in einem Live-Feed-Fach und lege Funde per „+ Fach“ hier ab.`,
+          `"${sp.name}" is a fixed collection (0% incoming feed). Dig in a Live Feed bay and add picks via "+ Bay".`
+        )
+      );
+      return;
+    }
     const seedProf = computeSpaceSeedProfile(sp);
     const built = ENG.buildAdapterQueryFromSeed ? ENG.buildAdapterQueryFromSeed(seedProf, []) : { query: "", tags: [], signals: {} };
     const finalQuery = String(customQuery || "").trim() || built.query;
+    const recipePosTags = Object.entries(flattenedTags(sp) || {})
+      .filter(([, w]) => Number(w || 0) >= 0.2)
+      .sort((a, b) => Number(b[1]) - Number(a[1]))
+      .slice(0, 6)
+      .map(([k]) => String(k).replace(/^#/, ""));
+    const anchorTags = Array.from(new Set([...(built.tags || []), ...recipePosTags])).slice(0, 8);
     if (!finalQuery) {
       toast("Pinne erst 1+ Karten oder gib Suchbegriffe in Quellen ein");
       setSourcesDrawerOpen(true);
@@ -4183,7 +4201,7 @@
         body: JSON.stringify({
           adapters,
           query: finalQuery,
-          tags: built.tags,
+          tags: anchorTags,
           signals: built.signals,
           limit: 6,
           keys: state.coreLoop.keys || {},
@@ -4240,10 +4258,6 @@
         added += 1;
         newCards.push(enriched);
         ENG.saveLocalCard(enriched).catch(() => {});
-      }
-      if (sp.collectionOnly && newCards.length) {
-        sp.curatedCardIds = Array.from(new Set([...newCards.map((c) => c.id), ...(sp.curatedCardIds || [])]));
-        persistSpacesLocal();
       }
       // Quietly extract visual signals from returned covers to refine multimodal moodboard ranking
       newCards.slice(0, 12).forEach((c) => ensureCardVisualSignal(c, true));
@@ -5261,7 +5275,22 @@
     const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
     const dismissedSet = new Set((state.coreLoop && state.coreLoop.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
     const isCollectionOnly = !!sp.collectionOnly && !isWeitwinkel;
+    const isMineOnly = !!state.mineOnly && !sp.isUserSpace;
     const interMap = computeNodeInteractionMap(sp);
+
+    const isCardMineInSpace = (c) => {
+      if (!c) return false;
+      if (pinnedIds.has(c.id)) return true;
+      if (state.savedByBaseId && state.savedByBaseId[c.id]) return true;
+      if (c.isUserLocal || c.isForgeDoc || c.sheetDocId) {
+        if (c.originSpaceId) return c.originSpaceId === sp.id;
+        if (c.spaceId) return c.spaceId === sp.id;
+        const homeId = state.spaces[0]?.id;
+        return !homeId || sp.id === homeId;
+      }
+      if (isCollectionOnly && curatedSet.has(c.id)) return true;
+      return false;
+    };
 
     const rawCandidates = DATA.cards
       .filter((c) => {
@@ -5270,8 +5299,15 @@
         // Strict honest media filter: when Foto or a format lens (Audio/Video/Bild/…) is active,
         // sort out every card that does not actually contain that medium (zero fake covers!).
         if (!cardMatchesFormatFilter(c, sp)) return false;
+        if (isMineOnly) {
+          return isCardMineInSpace(c);
+        }
         if (isCollectionOnly) {
-          return curatedSet.has(c.id) || pinnedIds.has(c.id);
+          if (curatedSet.has(c.id) || pinnedIds.has(c.id)) return true;
+          if (c.isUserLocal || c.isForgeDoc || c.sheetDocId) {
+            return c.originSpaceId === sp.id || c.spaceId === sp.id;
+          }
+          return false;
         }
         if (c.isStarterGuide) return curatedSet.has(c.id) || pinnedIds.has(c.id);
         if (sp.isCreatorChannel) {
@@ -5340,7 +5376,7 @@
     // v76: Internet Archive & external catalog adapters respect the slider cleanly — pulling to Freunde (0%) collapses them away!
     let poolCards = rawCandidates;
     const distCeiling = Math.round(26 + radPct * 0.74);
-    if (!isCollectionOnly && radPct < 100) {
+    if (!isCollectionOnly && !isMineOnly && radPct < 100) {
       poolCards = rawCandidates.filter((c) => {
         if (c._dist === 0) return true; // Your own anchor cards, local files & starter cards always stay anchored
         if (pinnedIds.has(c.id)) return true;
@@ -5475,7 +5511,7 @@
     }
 
     // V81A: Anti-clumping interleaving across content classes + push unpinned catalog stubs behind real content
-    if (!isCollectionOnly) {
+    if (!isCollectionOnly && !isMineOnly) {
       ordered = interleaveRankedDeck(ordered, pinnedIds);
     }
 
@@ -14287,6 +14323,7 @@
     }
     if (sectorSep) sectorSep.classList.add("hidden");
     updateShelfToggleLabel(sp);
+    syncMineToggleUI(sp);
 
     const nextCenterEl = nearest ? _cachedTileByUid.get(nearest.uid) || null : null;
     if (_lastCenterEl && _lastCenterEl !== nextCenterEl) {
@@ -17329,6 +17366,67 @@
   });
 
   $("#btn-edit-active").addEventListener("click", () => setSourcesDrawerOpen(!state.sourcesDrawerOpen));
+  function countMineCardsInSpace(sp = activeSpace()) {
+    if (!sp) return 0;
+    const pinnedIds = new Set(activePins(sp).map((p) => p.baseId));
+    const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
+    let n = 0;
+    for (const c of DATA.cards) {
+      if (!c) continue;
+      if (pinnedIds.has(c.id) || (state.savedByBaseId && state.savedByBaseId[c.id])) {
+        n += 1;
+        continue;
+      }
+      if (c.isUserLocal || c.isForgeDoc || c.sheetDocId) {
+        const homeId = state.spaces[0]?.id;
+        const belongs = c.originSpaceId
+          ? c.originSpaceId === sp.id
+          : c.spaceId
+            ? c.spaceId === sp.id
+            : !homeId || sp.id === homeId;
+        if (belongs) n += 1;
+        continue;
+      }
+      if (sp.collectionOnly && curatedSet.has(c.id)) n += 1;
+    }
+    return n;
+  }
+
+  function syncMineToggleUI(sp = activeSpace()) {
+    const btn = $("#btn-mine-toggle");
+    const badge = $("#mine-count-badge");
+    const on = !!state.mineOnly;
+    if (btn) {
+      btn.classList.toggle("is-on", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    if (badge) {
+      const cnt = on ? countMineCardsInSpace(sp) : 0;
+      badge.textContent = on && cnt > 0 ? ` · ${cnt}` : "";
+    }
+    document.body.dataset.mineOnly = on ? "1" : "0";
+  }
+
+  function toggleMineOnly(force = null, silent = false) {
+    const next = force === null ? !state.mineOnly : !!force;
+    state.mineOnly = next;
+    try { localStorage.setItem("feed_mine_only_v1", next ? "1" : "0"); } catch {}
+    syncMineToggleUI();
+    renderGrid(null, { animateLabyrinth: true });
+    if (state.shelfOpen) renderShelfPopover();
+    if (!silent) {
+      toast(
+        next
+          ? T("Nur Meins — fremder Feed ausgeblendet (nur Eigene, Gepinnte & Gemerkte)", "Mine only — incoming feed hidden (own, pinned & saved only)")
+          : T("Alle Quellen — Live-Feed wieder eingeblendet", "All sources — live feed restored")
+      );
+    }
+  }
+
+  $("#btn-mine-toggle")?.addEventListener("click", () => {
+    if (state.appMode !== "feed") setAppMode("feed");
+    toggleMineOnly();
+  });
   $("#btn-kreis-open")?.addEventListener("click", () => setKreisDrawerOpen(!state.kreisDrawerOpen));
   $("#btn-kreis-close")?.addEventListener("click", () => setKreisDrawerOpen(false));
   $("#btn-src-open-kreis")?.addEventListener("click", () => setKreisDrawerOpen(true));
@@ -18411,11 +18509,54 @@
     }
     const delBtn = e.target.closest("[data-rd-del-dig]");
     if (delBtn) {
-      const q = String(delBtn.dataset.rdDelDig || "").trim().toLowerCase();
+      const rawQ = String(delBtn.dataset.rdDelDig || "").trim();
+      const q = rawQ.toLowerCase();
       sp.digs = (Array.isArray(sp.digs) ? sp.digs : []).filter((d) => d && String(d.query || "").trim().toLowerCase() !== q);
+      // Cleanly remove unpinned, unsaved, non-user cards pulled in by this exact Dig!
+      const pinnedIds = new Set(activePins(sp).map((p) => p.baseId));
+      let cleanedCount = 0;
+      const orphanIds = [];
+      for (let i = DATA.cards.length - 1; i >= 0; i--) {
+        const c = DATA.cards[i];
+        if (!c || !c.dugQuery || String(c.dugQuery).trim().toLowerCase() !== q) continue;
+        if (!cardMatchesDugSpace(c, sp.id)) continue;
+        const keep =
+          pinnedIds.has(c.id) ||
+          !!(state.savedByBaseId && state.savedByBaseId[c.id]) ||
+          !!(c.isUserLocal || c.isForgeDoc || c.sheetDocId);
+        if (keep) continue;
+        if (Array.isArray(c.dugForSpaceIds)) {
+          c.dugForSpaceIds = c.dugForSpaceIds.filter((sid) => sid !== sp.id);
+        }
+        if (c.dugForSpaceId === sp.id) {
+          c.dugForSpaceId = Array.isArray(c.dugForSpaceIds) && c.dugForSpaceIds.length ? c.dugForSpaceIds[0] : "";
+        }
+        if (Array.isArray(sp.curatedCardIds)) {
+          sp.curatedCardIds = sp.curatedCardIds.filter((id) => id !== c.id);
+        }
+        cleanedCount += 1;
+        const stillUsedElsewhere =
+          (Array.isArray(c.dugForSpaceIds) && c.dugForSpaceIds.length > 0) ||
+          (state.spaces || []).some((other) => other.id !== sp.id && Array.isArray(other.curatedCardIds) && other.curatedCardIds.includes(c.id));
+        if (!stillUsedElsewhere) {
+          DATA.cards.splice(i, 1);
+          orphanIds.push(c.id);
+        } else {
+          ENG.saveLocalCard(c).catch(() => {});
+        }
+      }
+      for (const oid of orphanIds) {
+        if (ENG.deleteLocalCard) ENG.deleteLocalCard(oid).catch(() => {});
+      }
       persistSpacesLocal();
+      renderGrid();
       renderRecipeDrawer();
-      toast(T(`Dig „${delBtn.dataset.rdDelDig}“ aus Rezept entfernt`, `Removed dig "${delBtn.dataset.rdDelDig}" from recipe`));
+      if (state.sourcesDrawerOpen) renderSourcesDrawer();
+      toast(
+        cleanedCount > 0
+          ? T(`Dig „${rawQ}“ entfernt — ${cleanedCount} Karten aufgeräumt (Gepinnte/Gemerkte behalten)`, `Removed dig "${rawQ}" — cleared ${cleanedCount} cards (kept pinned/saved)`)
+          : T(`Dig „${rawQ}“ aus Rezept entfernt`, `Removed dig "${rawQ}" from recipe`)
+      );
     }
   });
   $("#rd-add-tag-form").addEventListener("submit", (e) => {
@@ -25305,6 +25446,11 @@
       surfaceHomeWithFind();
       return;
     }
+    if (e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && !state.editingTileId) {
+      e.preventDefault();
+      toggleMineOnly();
+      return;
+    }
     if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen) {
       e.preventDefault();
       const order = ["vanilla", "light", "dark", "zeitung"];
@@ -31242,12 +31388,35 @@
         </div>`;
     }
 
+    const feedSecEl = $(".shelf-feed-sec");
+    const radBarEl = $("#social-radius-bar");
+    const feedHeadEl = feedSecEl ? feedSecEl.querySelector(".bp-head") : null;
+    const isQuietDesk = !!state.mineOnly || !!sp.collectionOnly;
+    if (radBarEl) radBarEl.classList.toggle("hidden", isQuietDesk);
+    if (feedHeadEl) feedHeadEl.classList.toggle("hidden", isQuietDesk);
+
+    const quietBannerHtml = state.mineOnly
+      ? `<div class="shelf-quiet-banner">
+           <span>${T("Nur Meins — Eigene, Gepinnte & Gemerkte", "Mine only — Own, Pinned & Saved")}</span>
+           <button type="button" class="cf-link" data-shelf-act="mine-off">${T("Feed zeigen", "Show feed")}</button>
+         </div>`
+      : sp.collectionOnly
+        ? `<div class="shelf-quiet-banner">
+             <span>${T("Feste Sammlung — 0 % Fremd-Zulauf", "Fixed Collection — 0% incoming feed")}</span>
+           </div>`
+        : "";
+
     if (feedExtraHost) {
       feedExtraHost.innerHTML = `
+        ${quietBannerHtml}
         ${pinsHtml}
-        <div class="shelf-feed-actions">
-          <button type="button" class="btn primary sm" style="flex:1;justify-content:center;" data-shelf-act="recipe" title="${T("Feed-Rezept, #Tag-Gewichte, Pin-Einfluss & Formate öffnen", "Open recipe, #tag weights, pin steering & formats")}">${T("Rezept", "Recipe")}${activeTagCount ? ` (${activeTagCount})` : ""}</button>
-        </div>`;
+        ${
+          sp.collectionOnly
+            ? ""
+            : `<div class="shelf-feed-actions">
+                 <button type="button" class="btn primary sm" style="flex:1;justify-content:center;" data-shelf-act="recipe" title="${T("Feed-Rezept, #Tag-Gewichte, Pin-Einfluss & Formate öffnen", "Open recipe, #tag weights, pin steering & formats")}">${T("Rezept", "Recipe")}${activeTagCount ? ` (${activeTagCount})` : ""}</button>
+               </div>`
+        }`;
     }
 
     const tilesIdxHtml = userTiles.length
@@ -31302,6 +31471,7 @@
 
     host.innerHTML = `${tableCfgHtml}${tilesIdxHtml}`;
     updateShelfToggleLabel(sp);
+    syncMineToggleUI(sp);
   }
 
   function toggleShelfPopover(force = null) {
@@ -31395,6 +31565,7 @@
     if (!actBtn) return;
     const act = actBtn.dataset.shelfAct;
     if (act === "close") toggleShelfPopover(false);
+    else if (act === "mine-off") toggleMineOnly(false);
     else if (act === "new-tile") { toggleShelfPopover(false); spawnInPlaceTiledCardNearCamera(); }
     else if (act === "search") { toggleShelfPopover(false); openQuickSearch(); }
     else if (act === "recipe") { toggleShelfPopover(false); setDrawerOpen(true); }

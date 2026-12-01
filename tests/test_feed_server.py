@@ -2092,6 +2092,52 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         self.assertEqual(headings, ["**CHAPTER I**", "**CHAPTER II**", "**CHAPTER III**"])
         self.assertEqual(next_off, total)
 
+    def test_v117_strict_entity_query_and_context_anchor_ranking(self):
+        """Multi-word entity queries like 'billy woods' must reject single-token random hits and boost context-matching hits."""
+        import feed_server as fs
+        from unittest import mock
+        fake_cards = [
+            {
+                "id": "rand-woods",
+                "title": "Deep Woods in Autumn",
+                "author": "Nature Photo",
+                "body": "Trees and forest paths.",
+                "tags": ["photo", "nature"],
+                "blocks": [],
+            },
+            {
+                "id": "rand-billy",
+                "title": "Billy Piano Ballad",
+                "author": "Billy Random",
+                "body": "Pop rock piano ballad.",
+                "tags": ["pop"],
+                "blocks": [],
+            },
+            {
+                "id": "bw-generic",
+                "title": "Woods and Billy documentary",
+                "author": "Archive",
+                "body": "Unrelated film.",
+                "tags": ["film"],
+                "blocks": [],
+            },
+            {
+                "id": "bw-segal",
+                "title": "Maps",
+                "author": "billy woods & Kenny Segal",
+                "body": "Abstract hip-hop album produced by Kenny Segal.",
+                "tags": ["hip-hop", "rap", "abstract"],
+                "blocks": [],
+            },
+        ]
+        with mock.patch.dict(fs.ADAPTER_HANDLERS, {"audius": lambda q, lim, keys, allow_local_test=False: list(fake_cards)}):
+            res = fs.query_source_adapters(["audius"], "billy woods", tags=["hip-hop", "abstract"], limit_per_adapter=6)
+        ids = [c["id"] for c in res["cards"]]
+        self.assertNotIn("rand-woods", ids)
+        self.assertNotIn("rand-billy", ids)
+        self.assertEqual(ids[0], "bw-segal")
+        self.assertEqual(len(ids), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

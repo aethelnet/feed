@@ -5025,21 +5025,46 @@ def query_source_adapters(
     dedupe_index: dict[str, dict] = {}
     deduped_count = 0
     reports: list[dict] = []
+    q_tokens = [
+        tok for tok in re.findall(r"[a-zäöüß0-9]{3,}", clean_q.lower())
+        if tok not in _QUERY_STOPWORDS
+    ]
+    # v117: For 2–3 word entity/name queries (e.g. "billy woods", "pink siifu", "slavoj žižek") where tokens are
+    # not just broad genre tags, require ALL tokens (or exact phrase) so random single-word hits never pollute the desk!
+    is_strict_entity_query = (
+        2 <= len(q_tokens) <= 3
+        and not all(tok in _CTX_KNOWN_CONCEPT_TAGS for tok in q_tokens)
+    )
+    anchor_tag_set = {
+        clean_ws(str(t)).lstrip("#").lower()
+        for t in (tags or [])
+        if str(t).strip() and len(str(t).strip()) >= 2
+    }
+
+    def _card_search_hay(card: dict) -> str:
+        return f"{card.get('title', '')} {card.get('author', '')} {card.get('body', '')} {' '.join(card.get('tags') or [])}".lower()
+
     for aid in selected:
         fn = ADAPTER_HANDLERS[aid]
         try:
             got = fn(clean_q, lim, keys or {}, allow_local_test=allow_local_test)
-            # v84: Universal query relevance guard across all remote adapters (hard on video, soft-clean on audio/books/art)
+            # v84/v117: Universal query relevance guard across remote adapters
             if clean_q and got and aid not in ("radio_browser", "local_media"):
-                rel_got = [
-                    c for c in got
-                    if _query_matches_text(
-                        clean_q,
-                        f"{c.get('title', '')} {c.get('author', '')} {c.get('body', '')} {' '.join(c.get('tags') or [])}",
-                    )
-                ]
-                if rel_got or aid in ("peertube", "archive_video", "dailymotion", "youtube"):
-                    got = rel_got
+                if is_strict_entity_query:
+                    phrase_low = clean_q.lower()
+                    strict_got = [
+                        c for c in got
+                        if phrase_low in _card_search_hay(c)
+                        or all(tok in _card_search_hay(c) for tok in q_tokens)
+                    ]
+                    got = strict_got
+                else:
+                    rel_got = [
+                        c for c in got
+                        if _query_matches_text(clean_q, _card_search_hay(c))
+                    ]
+                    if rel_got or aid in ("peertube", "archive_video", "dailymotion", "youtube"):
+                        got = rel_got
             added = 0
             merged = 0
             for c in got:
@@ -5065,6 +5090,14 @@ def query_source_adapters(
             reports.append(rep)
         except Exception as exc:
             reports.append({"adapter": aid, "ok": False, "count": 0, "error": str(exc)})
+    if all_cards and (is_strict_entity_query or anchor_tag_set):
+        phrase_low = clean_q.lower()
+        def _rank_card(c: dict) -> tuple[int, int]:
+            hay = _card_search_hay(c)
+            exact_bonus = 2 if phrase_low and phrase_low in hay else 0
+            ctx_hits = sum(1 for at in anchor_tag_set if at in hay)
+            return (exact_bonus, ctx_hits)
+        all_cards.sort(key=_rank_card, reverse=True)
     return {"query": clean_q, "cards": all_cards, "reports": reports, "deduped": deduped_count}
 
 
