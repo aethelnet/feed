@@ -2138,6 +2138,34 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         self.assertEqual(ids[0], "bw-segal")
         self.assertEqual(len(ids), 2)
 
+    def test_v120_pdf_fulltext_parser_headings_and_doi(self):
+        """Open-Access PDF distiller must de-hyphenate prose, detect section headings for Reader-TOC, and extract DOI."""
+        import feed_server as fs
+        from unittest import mock
+
+        sample_pdf_txt = (
+            "Local-First Information Spaces for Journalists\n\n"
+            "Abstract\n"
+            "We examine how selective quo-\ntation with preserved context improves verification (DOI: 10.1145/3544548.3581234).\n\n"
+            "1. Introduction\n"
+            "Modern feeds detach claims from primary literature and erase provenance.\n\n"
+            "2. Methods\n"
+            "We evaluate open-access PDF distillation and context-preserving citations.\n\n"
+            "Conclusion\n"
+            "Primary-source resolution works reliably on open standards.\n"
+        )
+        with mock.patch.object(fs, "extract_pdf_text", return_value=sample_pdf_txt):
+            res = fs.distill_pdf_bytes_to_card(b"%PDF-1.4 mock", "https://example.org/papers/local-first.pdf")
+        card = res["card"]
+        self.assertEqual(card["format"], "paper")
+        self.assertEqual(card["title"], "Local-First Information Spaces for Journalists")
+        self.assertEqual(card["doi"], "10.1145/3544548.3581234")
+        headings = [b["text"] for b in card["blocks"] if b["text"].startswith("**") and b["text"].endswith("**")]
+        self.assertEqual(headings, ["**Abstract**", "**1. Introduction**", "**2. Methods**", "**Conclusion**"])
+        full_body = " ".join(b["text"] for b in card["blocks"])
+        self.assertIn("quotation with preserved context", full_body)
+        self.assertTrue(any("doi.org/10.1145/3544548.3581234" in l["url"] for l in card["outgoingLinks"]))
+
 
 if __name__ == "__main__":
     unittest.main()

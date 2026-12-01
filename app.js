@@ -2197,13 +2197,15 @@
             <div class="cm-epi-work-title">${esc(ex.title)}</div>
             <div class="cm-epi-work-meta mono sm">
               <strong>${ex.citedByCount} ${T("Zitationen", "citations")}</strong>
+              ${ex.isOpenAccess ? `<span class="cm-epi-oa-badge">OA</span>` : ""}
               ${ex.referencedWorksCount ? ` · ${ex.referencedWorksCount} ${T("Referenzen", "references")}` : ""}
               ${ex.venue ? ` · ${esc(ex.venue)}` : ""}
               ${ex.year ? ` · ${esc(String(ex.year))}` : ""}
             </div>
             ${ex.authors && ex.authors.length ? `<div class="cm-epi-work-auth muted sm">${esc(ex.authors.join(", "))}</div>` : ""}
             <div class="cm-epi-work-acts">
-              ${ex.oaUrl ? `<button type="button" class="btn ghost sm" data-distill-open-url="${esc(ex.oaUrl)}" data-distill-open-lbl="${esc(ex.title)}">${T("Hier lesen", "Read here")}</button>` : ""}
+              ${ex.oaUrl ? `<button type="button" class="btn primary sm" data-distill-open-url="${esc(ex.oaUrl)}" data-distill-open-lbl="${esc(ex.title)}">${T("Volltext laden", "Load full text")}</button>` : ""}
+              ${ex.oaUrl && /\.pdf(?:[?#]|$)|\/pdf\//i.test(ex.oaUrl) ? `<a class="btn ghost sm" href="${esc(ex.oaUrl)}" target="_blank" rel="noopener noreferrer">PDF ↗</a>` : ""}
               ${ex.doiUrl ? `<a class="btn ghost sm" href="${esc(ex.doiUrl)}" target="_blank" rel="noopener noreferrer">DOI ↗</a>` : ""}
             </div>
           </div>`
@@ -2247,6 +2249,7 @@
                 <div class="cm-epi-work-title">${esc(w.title)}</div>
                 <div class="cm-epi-work-meta mono sm">
                   <strong>${w.citedByCount} ${T("Zitationen", "citations")}</strong>
+                  ${w.isOpenAccess ? `<span class="cm-epi-oa-badge">OA</span>` : ""}
                   ${w.venue ? ` · ${esc(shortLabel(w.venue, 36))}` : ""}
                   ${w.year ? ` · ${esc(String(w.year))}` : ""}
                   ${w.field ? ` · ${esc(shortLabel(w.field, 28))}` : ""}
@@ -2255,7 +2258,8 @@
                 ${w.abstract ? `<div class="cm-epi-work-abs muted sm">${esc(w.abstract)}</div>` : ""}
                 <div class="cm-epi-work-acts">
                   <button type="button" class="btn sm" data-spawn-verified-work="${esc(cid)}::${wi}" title="${T("Diese Studie als verknüpfte Karte auf deinen Tisch legen (inkl. Backlink)", "Add this study as a linked card on your desk (with backlink)")}">+ ${T("Auf Tisch", "To Desk")}</button>
-                  ${w.oaUrl ? `<button type="button" class="btn ghost sm" data-distill-open-url="${esc(w.oaUrl)}" data-distill-open-lbl="${esc(w.title)}">${T("Hier lesen", "Read here")}</button>` : ""}
+                  ${w.oaUrl ? `<button type="button" class="btn ghost sm" data-distill-open-url="${esc(w.oaUrl)}" data-distill-open-lbl="${esc(w.title)}">${T("Volltext laden", "Load full text")}</button>` : ""}
+                  ${w.oaUrl && /\.pdf(?:[?#]|$)|\/pdf\//i.test(w.oaUrl) ? `<a class="btn ghost sm" href="${esc(w.oaUrl)}" target="_blank" rel="noopener noreferrer">PDF ↗</a>` : ""}
                   ${w.doiUrl ? `<a class="btn ghost sm" href="${esc(w.doiUrl)}" target="_blank" rel="noopener noreferrer">DOI ↗</a>` : w.openalexUrl ? `<a class="btn ghost sm" href="${esc(w.openalexUrl)}" target="_blank" rel="noopener noreferrer">OpenAlex ↗</a>` : ""}
                 </div>
               </div>`
@@ -2374,6 +2378,7 @@
         initials: "OA",
         color: "#2b6e5b",
         title: w.title,
+        doi: w.doi || "",
         body: w.abstract || metaParts.join(" · "),
         meta: metaParts.join(" · "),
         citedByCount: w.citedByCount,
@@ -19456,12 +19461,29 @@
     }
     const wrap = startEl.closest("[data-passage-bi]") || endEl.closest("[data-passage-bi]");
     const blockIndex = wrap ? Number(wrap.dataset.passageBi) : 0;
-    const text = raw.slice(0, 280);
+    const text = raw.slice(0, 420);
+    // Capture surrounding original paragraph context around the exact marked sentence (prevents out-of-context quoting!)
+    const blkNode = startEl.closest(readable);
+    let contextText = "";
+    if (blkNode) {
+      const fullPara = String(blkNode.textContent || "").replace(/\s+/g, " ").trim();
+      if (fullPara.length > text.length + 14) {
+        const hitIdx = fullPara.toLowerCase().indexOf(text.toLowerCase());
+        if (hitIdx >= 0 && fullPara.length > 680) {
+          const pad = 220;
+          const s0 = Math.max(0, hitIdx - pad);
+          const e0 = Math.min(fullPara.length, hitIdx + text.length + pad);
+          contextText = `${s0 > 0 ? "…" : ""}${fullPara.slice(s0, e0).trim()}${e0 < fullPara.length ? "…" : ""}`;
+        } else {
+          contextText = fullPara.slice(0, 760);
+        }
+      }
+    }
     const pop = $("#sel-popover");
     if (!pop) return;
 
     pop.classList.remove("hidden", "is-below");
-    const pw = pop.offsetWidth || 236;
+    const pw = pop.offsetWidth || 276;
     const ph = pop.offsetHeight || 36;
     let top = rect.top - ph - 10;
     let below = false;
@@ -19476,6 +19498,7 @@
 
     state.modalSelection = {
       text,
+      contextText,
       blockIndex,
       cardId: readerCard.baseId || readerCard.id,
     };
@@ -22686,7 +22709,23 @@
       try { window.getSelection().removeAllRanges(); } catch {}
       hideSelectionPopover();
 
-      if (act === "table" || act === "embed" || act === "forge") {
+      if (act === "sheet") {
+        const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+        recordCardHighlight(base, selInfo.text, "clip", selInfo.blockIndex);
+        if (window.FEED_SHEET?.citePassage) {
+          const res = window.FEED_SHEET.citePassage(base, {
+            excerpt: selInfo.text,
+            contextText: selInfo.contextText || "",
+            blockIndex: selInfo.blockIndex,
+          });
+          refreshActiveReader();
+          toast(
+            selInfo.contextText
+              ? T(`Zitat + Kontext [${res?.num || 1}] ins Blatt gelegt`, `Quote + context [${res?.num || 1}] added to sheet`)
+              : T(`Zitat [${res?.num || 1}] ins Blatt gelegt`, `Quote [${res?.num || 1}] added to sheet`)
+          );
+        }
+      } else if (act === "table" || act === "embed" || act === "forge") {
         dropQuoteOntoTable(card, selInfo.text);
       } else if (act === "note" || act === "reply") {
         state.modalReplyBlockIdx = Number.isFinite(selInfo.blockIndex) ? selInfo.blockIndex : 0;

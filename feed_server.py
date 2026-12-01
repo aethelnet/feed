@@ -1347,6 +1347,142 @@ def extract_catalog_and_search(html_text: str, base_url: str) -> tuple[list[dict
     return clean_items, cp.search_form, next_u
 
 
+_PDF_SECTION_RE = re.compile(
+    r"^(?:(?:\d{1,2}(?:\.\d{1,2})*\.?\s+|[IVX]{1,4}\.\s+)?(?:abstract|introduction|background|related work|methods?|methodology|materials and methods|experiments?|results?|evaluation|discussion|limitations?|conclusion|conclusions|summary|acknowledgements?|references|einleitung|methodik|ergebnisse|diskussion|fazit|zusammenfassung)|\d{1,2}\.\s+[A-ZÄÖÜ][A-Za-zÄÖÜäöüß0-9\s,&:-]{2,64})$",
+    re.I,
+)
+
+
+def extract_pdf_text(raw_bytes: bytes) -> str:
+    """Extract readable plain text from an Open-Access PDF via pdftotext (stdlib subprocess) or PyMuPDF fallback."""
+    if not raw_bytes or not raw_bytes.lstrip()[:5].startswith(b"%PDF-"):
+        return ""
+    import shutil as _shutil
+    import subprocess as _subprocess
+
+    pdftotext_bin = _shutil.which("pdftotext")
+    if pdftotext_bin:
+        try:
+            proc = _subprocess.run(
+                [pdftotext_bin, "-nopgbrk", "-enc", "UTF-8", "-", "-"],
+                input=raw_bytes,
+                capture_output=True,
+                timeout=12,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                txt = proc.stdout.decode("utf-8", errors="replace").strip()
+                if len(txt) >= 40:
+                    return txt
+        except Exception:
+            pass
+    try:
+        import fitz  # type: ignore
+        doc = fitz.open(stream=raw_bytes, filetype="pdf")
+        pages: list[str] = []
+        for idx, page in enumerate(doc):
+            if idx >= 40:
+                break
+            pages.append(page.get_text("text") or "")
+        doc.close()
+        txt = "\n\n".join(pages).strip()
+        if len(txt) >= 40:
+            return txt
+    except Exception:
+        pass
+    return ""
+
+
+def _parse_pdf_text_to_blocks(raw_text: str, max_blocks: int = 110) -> tuple[str, list[dict]]:
+    """Convert raw PDF text into clean de-hyphenated paragraphs and **Heading** blocks (feeds Reader-TOC)."""
+    normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = re.sub(r"([A-Za-zÄÖÜäöüß])-\n([a-zäöüß])", r"\1\2", normalized)
+    raw_paras = re.split(r"\n{2,}", normalized)
+    blocks: list[dict] = []
+    detected_title = ""
+    for para in raw_paras:
+        if len(blocks) >= max_blocks:
+            break
+        lines = [clean_ws(ln) for ln in para.split("\n") if clean_ws(ln)]
+        if not lines:
+            continue
+        joined = clean_ws(" ".join(lines))
+        if not joined or re.fullmatch(r"\d{1,4}", joined):
+            continue
+        if not detected_title and 10 <= len(joined) <= 180 and not _PDF_SECTION_RE.match(joined):
+            detected_title = joined
+            continue
+        if len(joined) <= 84 and _PDF_SECTION_RE.match(joined):
+            blocks.append({"type": "text", "text": f"**{joined}**"})
+            continue
+        if len(lines) >= 2 and len(lines[0]) <= 72 and _PDF_SECTION_RE.match(lines[0]):
+            blocks.append({"type": "text", "text": f"**{lines[0]}**"})
+            rest = clean_ws(" ".join(lines[1:]))
+            if rest and len(blocks) < max_blocks:
+                blocks.append({"type": "text", "text": rest[:2400]})
+            continue
+        blocks.append({"type": "text", "text": joined[:2400]})
+    return detected_title, blocks
+
+
+def distill_pdf_bytes_to_card(raw_bytes: bytes, url: str, fallback_title: str = "") -> dict:
+    """Distill an Open-Access PDF into a clean readable Feed paper card with section headings & PDF link."""
+    parsed_u = urllib.parse.urlparse(url)
+    domain = (parsed_u.hostname or "pdf").replace("www.", "")
+    path_name = urllib.parse.unquote(os.path.basename(parsed_u.path or "")).replace(".pdf", "").replace("_", " ").replace("-", " ").strip()
+    raw_txt = extract_pdf_text(raw_bytes)
+    det_title, blocks = _parse_pdf_text_to_blocks(raw_txt) if raw_txt else ("", [])
+    title = (clean_ws(fallback_title) or det_title or path_name or f"PDF · {domain}")[:160]
+    if not blocks:
+        blocks = [{
+            "type": "text",
+            "text": "Dieser Open-Access-PDF-Volltext konnte nicht direkt als Text extrahiert werden (z. B. reiner Bild-Scan) — nutze den direkten PDF-Link oben.",
+        }]
+    lead = next((b["text"] for b in blocks if not b["text"].startswith("**") and len(b["text"]) >= 36), blocks[0]["text"])[:320]
+    doi_m = re.search(r"\b(10\.\d{4,9}/[^\s\"'<>)\]]+)", raw_txt[:4000] if raw_txt else "")
+    doi_val = doi_m.group(1).rstrip(".,;)") if doi_m else ""
+    cid = make_cid(f"pdf:{url}:{title}")
+    card_id = f"pdf-{cid.split(':')[1]}"
+    wayback = f"https://web.archive.org/web/*/{url}"
+    outgoing = [
+        {"id": f"lnk-pdf-{cid.split(':')[1]}", "label": f"PDF Volltext ({domain})", "url": url, "status": "ok", "archiveFallback": wayback},
+    ]
+    if doi_val:
+        outgoing.append({"id": f"lnk-doi-{cid.split(':')[1]}", "label": f"DOI · {doi_val}", "url": f"https://doi.org/{doi_val}", "status": "ok"})
+    tags, text_terms = extract_content_tags(title, lead, domain, existing_tags=["paper", "open-access", "pdf"])
+    return {
+        "card": {
+            "id": card_id,
+            "cid": cid,
+            "pool": "offen",
+            "cluster": domain,
+            "minutesAgo": 1,
+            "author": domain,
+            "initials": "OA",
+            "meta": f"Open-Access PDF · {domain}",
+            "source": f"PDF · {domain}",
+            "color": "#2b6e5b",
+            "visibility": "local",
+            "isUserLocal": True,
+            "isWebDistilled": True,
+            "isPaperFulltext": True,
+            "format": "paper",
+            "doi": doi_val,
+            "pdfUrl": url,
+            "title": title,
+            "body": lead,
+            "blocks": blocks,
+            "artifact": f"PDF · {cid}",
+            "tags": tags,
+            "signals": {"text": {"terms": text_terms, "era": None}},
+            "calmFriendly": True,
+            "outgoingLinks": outgoing,
+            "depthFloors": {},
+        },
+        "discoveredFeeds": [],
+    }
+
+
 def distill_html_to_card(html_text: str, url: str) -> dict:
     parser = ArticleDistiller(url)
     parser.feed(html_text)
@@ -8547,7 +8683,42 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     self._send_json({"ok": True, "fromWayback": True, "snapshotUrl": final_url, **res})
                     return
                 try:
-                    raw, ctype, final_url = fetch_url_bytes(url, allow_local_test=self.allow_local_test)
+                    # v120: Prefer native arXiv HTML5 fulltext when given an arXiv /pdf/ or /abs/ link (falls back cleanly to PDF text extraction!)
+                    arxiv_m = re.match(r"^https?://(?:www\.)?arxiv\.org/(?:pdf|abs)/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?|[a-z-]+/[0-9]{7})(?:\.pdf)?(?:[?#].*)?$", url, re.I)
+                    if arxiv_m:
+                        aid = arxiv_m.group(1)
+                        pdf_canonical = f"https://arxiv.org/pdf/{aid}.pdf"
+                        try:
+                            h_raw, h_ctype, h_final = fetch_url_bytes(f"https://arxiv.org/html/{aid}", allow_local_test=self.allow_local_test, max_bytes=4_000_000)
+                            if "html" in (h_ctype or "").lower() and len(h_raw) > 2500:
+                                res = distill_html_to_card(decode_bytes(h_raw, h_ctype), h_final)
+                                if isinstance(res.get("card"), dict) and len(res["card"].get("blocks") or []) >= 3:
+                                    res["card"]["format"] = "paper"
+                                    res["card"]["pdfUrl"] = pdf_canonical
+                                    res["card"]["outgoingLinks"] = [
+                                        {"id": f"lnk-pdf-{aid}", "label": "arXiv PDF", "url": pdf_canonical, "status": "ok"},
+                                        *(res["card"].get("outgoingLinks") or []),
+                                    ]
+                                    self._send_json({"ok": True, **res})
+                                    return
+                        except Exception:
+                            pass
+                        p_raw, p_ctype, p_final = fetch_url_bytes(pdf_canonical, allow_local_test=self.allow_local_test, max_bytes=8_000_000)
+                        if "pdf" in (p_ctype or "").lower() or p_raw.lstrip()[:5].startswith(b"%PDF-"):
+                            res = distill_pdf_bytes_to_card(p_raw, p_final)
+                            self._send_json({"ok": True, **res})
+                            return
+
+                    is_pdf_hint = bool(re.search(r"\.pdf(?:[?#]|$)|/pdf/", url, re.I))
+                    raw, ctype, final_url = fetch_url_bytes(
+                        url,
+                        allow_local_test=self.allow_local_test,
+                        max_bytes=8_000_000 if is_pdf_hint else MAX_FETCH_BYTES,
+                    )
+                    if "pdf" in (ctype or "").lower() or raw.lstrip()[:5].startswith(b"%PDF-"):
+                        res = distill_pdf_bytes_to_card(raw, final_url)
+                        self._send_json({"ok": True, **res})
+                        return
                     res = distill_html_to_card(decode_bytes(raw, ctype), final_url)
                     self._send_json({"ok": True, **res})
                 except ValueError as exc:

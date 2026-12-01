@@ -108,6 +108,7 @@
     "#rd-advanced-details > summary": "Fine-tuning · Substance & Mode",
     "#btn-fork-space": "Duplicate",
     "#btn-delete-space": "Delete Bay",
+    '#sel-popover [data-sel-act="sheet"]': "→ Sheet",
     '#sel-popover [data-sel-act="table"]': "→ To Desk",
     '#sel-popover [data-sel-act="note"]': "Note",
     '#art-frame-switch [data-art-frame="matte"]': "Matte",

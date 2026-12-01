@@ -17934,3 +17934,51 @@ body .sh-page .sh-page-head .sh-doc-title-inp,
   white-space: nowrap;
   flex-shrink: 0;
 }
+
+/* ==================== V120: JOURNALIST CITATION CONTEXT, BIBTEX FOOTER & OA FULLTEXT ==================== */
+.sh-quote-ctx {
+  margin: 6px 0 4px;
+  padding: 5px 8px;
+  border-top: 1px dashed var(--border);
+  background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+  font-size: 12px;
+}
+.sh-quote-ctx summary {
+  cursor: pointer;
+  list-style: none;
+  color: var(--muted);
+  user-select: none;
+}
+.sh-quote-ctx summary::-webkit-details-marker {
+  display: none;
+}
+.sh-quote-ctx summary:hover {
+  color: var(--text);
+}
+.sh-quote-ctx-body {
+  margin: 6px 0 2px;
+  line-height: 1.55;
+  color: var(--text);
+  opacity: 0.88;
+}
+.sh-ctx-hit {
+  background: color-mix(in srgb, var(--sh-accent, var(--accent)) 18%, transparent);
+  color: inherit;
+  padding: 0 2px;
+  font-weight: 600;
+}
+.sh-bib-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cm-epi-oa-badge {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 1.4;
+  margin-left: 4px;
+}

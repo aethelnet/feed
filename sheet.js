@@ -552,6 +552,9 @@
         cardId: raw.cardId || "", cid: raw.cid || "", author: raw.author || "",
         cluster: raw.cluster || "", title: raw.title || "", url: raw.url || "",
         excerpt: raw.excerpt || "",
+        contextText: String(raw.contextText || ""),
+        accessedAt: String(raw.accessedAt || ""),
+        doi: String(raw.doi || ""),
         origTitle: raw.origTitle,
         origExcerpt: raw.origExcerpt,
         origImageUrl: raw.origImageUrl,
@@ -1151,6 +1154,74 @@
     return { all: allCards, filtered, topTags, counts, mediaCounts, mediaById, savedSet, pinnedSet, spaces: ctx.spaces || [] };
   }
 
+  function extractCardDoi(card) {
+    if (!card) return "";
+    if (card.doi) return String(card.doi).replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "").trim();
+    const urls = [
+      card.url,
+      card.externalUrl,
+      card.sourceUrl,
+      ...(Array.isArray(card.outgoingLinks) ? card.outgoingLinks.map((l) => l && l.url) : []),
+    ];
+    for (const u of urls) {
+      const m = /doi\.org\/(10\.\d{4,9}\/[^\s#?]+)/i.exec(String(u || ""));
+      if (m) return m[1].replace(/[.,;)]+$/, "");
+    }
+    return "";
+  }
+
+  function renderQuoteContextHtml(b) {
+    const ctx = String(b.contextText || "").trim();
+    const ex = String(b.excerpt || "").trim();
+    if (!ctx || ctx.length <= ex.length + 10) return "";
+    let bodyHtml = esc(ctx);
+    if (ex.length >= 6) {
+      const idx = ctx.toLowerCase().indexOf(ex.toLowerCase());
+      if (idx >= 0) {
+        const before = ctx.slice(0, idx);
+        const match = ctx.slice(idx, idx + ex.length);
+        const after = ctx.slice(idx + ex.length);
+        bodyHtml = `${esc(before)}<mark class="sh-ctx-hit">${esc(match)}</mark>${esc(after)}`;
+      }
+    }
+    return `<details class="sh-quote-ctx"><summary class="mono sm">${T("Kontext im Original", "Original context")} ▾</summary><p class="sh-quote-ctx-body">${bodyHtml}</p></details>`;
+  }
+
+  function buildSheetBibtex(doc) {
+    const cites = collectCitations(doc);
+    if (!cites.length) return "";
+    const usedKeys = new Set();
+    const entries = [];
+    for (const { num, block } of cites) {
+      const auth = String(block.author || "Unknown").trim();
+      const title = String(block.title || `Source ${num}`).trim();
+      const url = /^https?:\/\//i.test(block.url || "") ? block.url.trim() : "";
+      const doi = String(block.doi || "").trim();
+      const acc = String(block.accessedAt || new Date().toISOString().slice(0, 10)).trim();
+      const yrMatch = /\b(19|20)\d{2}\b/.exec(`${acc} ${title} ${block.cluster || ""}`);
+      const yr = yrMatch ? yrMatch[0] : new Date().toISOString().slice(0, 4);
+      const authSlug = auth.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 12) || "src";
+      const titleSlug = title.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 10) || String(num);
+      let key = `${authSlug}${yr}${titleSlug}`;
+      let suffix = 2;
+      while (usedKeys.has(key)) { key = `${authSlug}${yr}${titleSlug}${suffix++}`; }
+      usedKeys.add(key);
+      const kind = doi || /arxiv\.org|doi\.org/i.test(url) ? "article" : "misc";
+      const bibEsc = (s) => String(s || "").replace(/[{}]/g, "");
+      const flds = [
+        `  author = {${bibEsc(auth)}}`,
+        `  title = {${bibEsc(title)}}`,
+        `  year = {${yr}}`,
+      ];
+      if (doi) flds.push(`  doi = {${bibEsc(doi)}}`);
+      if (url) flds.push(`  howpublished = {\\url{${url}}}`);
+      if (acc) flds.push(`  urldate = {${acc}}`);
+      if (url) flds.push(`  note = {Archived: https://web.archive.org/web/*/${url}}`);
+      entries.push(`@${kind}{${key},\n${flds.join(",\n")}\n}`);
+    }
+    return entries.join("\n\n") + "\n";
+  }
+
   /* ==================== 5. SHARED 1:1 HTML5 BODY RENDERER (FEED READER & EXPORT) ==================== */
   function renderLeafExportHtml(b, eqState, qState, forReader = false) {
     if (b.type === "heading") {
@@ -1226,7 +1297,8 @@
           ? ` <button type="button" class="sh-mini-btn" ${jumpAttrs}>${T("Karte ↗", "Card ↗")}</button>`
           : "";
       const webLink = safeUrl ? ` · <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">↗</a>` : "";
-      return `<figure class="cite-block sh-quote-box ${hasImg && !hasText && !hasTitle ? "is-img-only" : ""}" id="cite-${qState.n}">${imgHtml}${titleHtml}${textHtml}${audioHtml}<figcaption class="sh-quote-meta"><span><span class="mono">[${qState.n}]</span> <strong>${esc(b.author || "")}</strong>${!hasTitle && b.title ? ` — <em>${esc(b.title)}</em>` : ""}${webLink}</span>${cardBtn}</figcaption>${noteClean ? `<div class="cite-note sh-quote-note">${noteClean}</div>` : ""}</figure>`;
+      const ctxHtml = renderQuoteContextHtml(b);
+      return `<figure class="cite-block sh-quote-box ${hasImg && !hasText && !hasTitle ? "is-img-only" : ""}" id="cite-${qState.n}">${imgHtml}${titleHtml}${textHtml}${ctxHtml}${audioHtml}<figcaption class="sh-quote-meta"><span><span class="mono">[${qState.n}]</span> <strong>${esc(b.author || "")}</strong>${!hasTitle && b.title ? ` — <em>${esc(b.title)}</em>` : ""}${b.accessedAt ? ` <span class="mono sm muted">(${esc(b.accessedAt)})</span>` : ""}${webLink}</span>${cardBtn}</figcaption>${noteClean ? `<div class="cite-note sh-quote-note">${noteClean}</div>` : ""}</figure>`;
     }
     if (b.type === "image" && (b.url || "").trim()) {
       return `<figure class="img-block sh-img-figure">${renderImageStageHtml(b)}${b.caption ? `<figcaption class="sh-fig-cap">${esc(b.caption)}</figcaption>` : ""}</figure>`;
@@ -1300,7 +1372,7 @@
         quoteNum += 1;
         const body = (b.excerpt || b.title || "").trim().replace(/\n/g, "\n> ");
         lines.push(`> ${body}`);
-        lines.push(`> — **${b.author || "Quelle"}**, *${b.title || ""}* [${quoteNum}]`);
+        lines.push(`> — **${b.author || "Quelle"}**, *${b.title || ""}*[^${quoteNum}]`);
         const noteMd = htmlToMarkdown(b.noteHtml);
         if (noteMd) lines.push("", noteMd);
         lines.push("");
@@ -1315,8 +1387,12 @@
     if (refs.length) {
       lines.push("---", "", `## ${T("Quellen", "References")}`, "");
       for (const r of refs) {
-        const linkPart = r.url ? ` — ${r.url}` : "";
-        lines.push(`[${r.num}] ${r.author || ""}: ${r.title || ""}${linkPart}`);
+        const safeU = /^https?:\/\//i.test(r.url || "") ? r.url.trim() : "";
+        const acc = r.accessedAt ? ` (${T("Abgerufen", "Accessed")} ${r.accessedAt})` : "";
+        const doiPart = r.doi ? ` · DOI: https://doi.org/${r.doi}` : "";
+        const linkPart = safeU ? ` — ${safeU}` : "";
+        const wbPart = safeU ? ` · Wayback: https://web.archive.org/web/*/${safeU}` : "";
+        lines.push(`[^${r.num}]: **${r.author || T("Quelle", "Source")}**: *${r.title || ""}*${acc}${linkPart}${doiPart}${wbPart}`);
       }
       lines.push("");
     }
@@ -1337,7 +1413,10 @@
       ? `<section class="bib"><h2>${T("Quellen", "References")}</h2><ol>${cites
           .map(({ num, block }) => {
             const safeUrl = /^https?:\/\//i.test(block.url || "") ? block.url : "";
-            return `<li id="ref-${num}"><span class="mono">[${num}]</span> <strong>${esc(block.author || "")}</strong> — ${esc(block.title || "")}${safeUrl ? ` <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(safeUrl)}</a>` : ""}</li>`;
+            const acc = block.accessedAt ? ` <span class="mono">(${T("Abgerufen", "Accessed")} ${esc(block.accessedAt)})</span>` : "";
+            const doiHtml = block.doi ? ` · <a href="https://doi.org/${encodeURIComponent(block.doi)}" target="_blank" rel="noopener noreferrer">DOI ↗</a>` : "";
+            const wbHtml = safeUrl ? ` · <a href="https://web.archive.org/web/*/${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Wayback ↗</a>` : "";
+            return `<li id="ref-${num}"><span class="mono">[${num}]</span> <strong>${esc(block.author || "")}</strong> — ${esc(block.title || "")}${acc}${safeUrl ? ` <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(safeUrl)}</a>` : ""}${doiHtml}${wbHtml}</li>`;
           })
           .join("")}</ol></section>`
       : "";
@@ -1402,6 +1481,10 @@
   .sh-clip-audio { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); margin: 8px 0; font-size: 12.5px; }
   .cite-block blockquote { margin: 0; font-style: italic; }
   .cite-block figcaption { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+  .sh-quote-ctx { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border); font-size: 13px; color: var(--muted); }
+  .sh-quote-ctx summary { cursor: pointer; list-style: none; user-select: none; }
+  .sh-quote-ctx-body { margin: 6px 0 0; line-height: 1.55; color: var(--text); opacity: 0.86; }
+  .sh-ctx-hit { background: color-mix(in srgb, var(--sh-accent, var(--text)) 16%, transparent); color: inherit; padding: 0 2px; font-weight: 600; }
   .cite-note { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--border); font-size: 14.5px; }
   .eq { margin: 20px 0; padding: 10px 0; }
   .eq-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -1897,6 +1980,9 @@
       origTitle: titleTxt,
       url: safeUrl,
       excerpt: excerptStr,
+      contextText: "",
+      accessedAt: new Date().toISOString().slice(0, 10),
+      doi: extractCardDoi(card),
       origExcerpt: excerptStr,
       imageUrl: imgStr,
       origImageUrl: imgStr,
@@ -1947,6 +2033,43 @@
         T(`Ausschnitt [${hit ? hit.num : cites.length}] ins Blatt übernommen`, `Clip [${hit ? hit.num : cites.length}] added to sheet`)
       );
     }
+  }
+
+  function citePassageIntoActiveSheet(card, { excerpt = "", contextText = "", blockIndex = 0 } = {}) {
+    if (!card) return null;
+    const cleanEx = String(excerpt || "").replace(/\s+/g, " ").trim().slice(0, 480);
+    if (!cleanEx) return null;
+    const doc = activeDoc();
+    const blk = makeQuoteBlockFromCard(card, "text");
+    blk.excerpt = cleanEx;
+    blk.origExcerpt = cleanEx;
+    const cleanCtx = String(contextText || "").replace(/\s+/g, " ").trim().slice(0, 800);
+    blk.contextText = cleanCtx.length > cleanEx.length + 10 ? cleanCtx : "";
+    blk.accessedAt = new Date().toISOString().slice(0, 10);
+    blk.doi = extractCardDoi(card);
+    blk.blockIndex = Number(blockIndex || 0);
+    blk.showImage = false;
+    blk.showAudio = false;
+    blk.showTitle = !!(blk.title || "").trim();
+    blk.showText = true;
+
+    const onlyEmpty = doc.blocks.length === 1 && isBlockEmpty(doc.blocks[0]);
+    if (onlyEmpty) {
+      doc.blocks = [blk, makeBlockByType("text")];
+    } else {
+      doc.blocks.push(blk);
+    }
+    sheetState.activeBlockId = blk.id;
+    let added = 0;
+    for (const tg of card.tags || []) {
+      if (added >= 2) break;
+      if (addTagToDoc(doc, tg)) added++;
+    }
+    touchDoc(doc);
+    if (document.body.dataset.appMode === "sheet") renderSheet();
+    const cites = collectCitations(doc);
+    const hit = cites.find((c) => c.block.id === blk.id);
+    return { num: hit ? hit.num : cites.length, blockId: blk.id };
   }
 
   function startReplySheetForCard(card) {
@@ -2655,6 +2778,7 @@
            </div>`
         : "";
 
+      const ctxPart = renderQuoteContextHtml(b);
       const isImgOnly = showImg && !showTitle && !showText && !showAudio;
       return `
         <figure class="sh-quote-box ${isImgOnly ? "is-img-only" : ""}" data-sh-cite-anchor="${qNum}">
@@ -2662,12 +2786,14 @@
           ${imgPart}
           ${titlePart}
           ${textPart}
+          ${ctxPart}
           ${audioPart}
           <figcaption class="sh-quote-meta">
-            <span><span class="mono">[${qNum}]</span> <strong>${esc(b.author || "")}</strong>${!showTitle && b.title ? ` — ${esc(b.title)}` : ""}</span>
+            <span><span class="mono">[${qNum}]</span> <strong>${esc(b.author || "")}</strong>${!showTitle && b.title ? ` — ${esc(b.title)}` : ""}${b.accessedAt ? ` <span class="mono sm muted">(${esc(b.accessedAt)})</span>` : ""}</span>
             <span class="sh-quote-links">
               ${b.cardId ? `<button type="button" class="sh-mini-btn" data-sh-open-card="${esc(b.cardId)}" title="${T("Original-Post im Feed öffnen", "Open original post in Feed")}">${T("Original ↗", "Original ↗")}</button>` : ""}
               ${safeUrl ? `<a class="sh-mini-btn" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Web ↗</a>` : ""}
+              ${safeUrl ? `<a class="sh-mini-btn" href="https://web.archive.org/web/*/${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Archiv-Schnappschuss auf Wayback Machine prüfen/sichern", "Check or archive snapshot on Wayback Machine")}">Wayback ↗</a>` : ""}
             </span>
           </figcaption>
           ${
@@ -2971,20 +3097,23 @@
          </div>`
       : "";
 
-    const bibHtml =
-      cites.length && isPreview
-        ? `<section class="sh-bib">
-             <div class="sh-bib-head mono">${T("QUELLEN", "REFERENCES")} (${cites.length})</div>
-             <ol class="sh-bib-list">
-               ${cites
-                 .map(
-                   ({ num, block }) =>
-                     `<li><span class="mono">[${num}]</span> <strong>${esc(block.author || "")}</strong> — ${esc(block.title || "")}${block.cardId ? ` <button type="button" class="sh-mini-btn" data-sh-open-card="${esc(block.cardId)}">${T("Im Feed ↗", "In Feed ↗")}</button>` : ""}</li>`
-                 )
-                 .join("")}
-             </ol>
-           </section>`
-        : "";
+    const bibHtml = cites.length
+      ? `<section class="sh-bib">
+           <div class="sh-bib-head">
+             <span class="mono">${T("QUELLEN", "REFERENCES")} (${cites.length})</span>
+             <button type="button" class="sh-mini-btn mono" id="btn-sh-copy-bib" title="${T("Alle zitierten Quellen als BibTeX (.bib) kopieren", "Copy all cited sources as BibTeX (.bib)")}">BibTeX</button>
+           </div>
+           <ol class="sh-bib-list">
+             ${cites
+               .map(({ num, block }) => {
+                 const safeU = /^https?:\/\//i.test(block.url || "") ? block.url : "";
+                 const acc = block.accessedAt ? ` <span class="mono sm muted">(${T("Abgerufen", "Accessed")} ${esc(block.accessedAt)})</span>` : "";
+                 return `<li><span class="mono">[${num}]</span> <strong>${esc(block.author || "")}</strong> — ${esc(block.title || "")}${acc}${block.cardId ? ` <button type="button" class="sh-mini-btn" data-sh-open-card="${esc(block.cardId)}">${T("Im Feed ↗", "In Feed ↗")}</button>` : ""}${block.doi ? ` <a class="sh-mini-btn" href="https://doi.org/${encodeURIComponent(block.doi)}" target="_blank" rel="noopener noreferrer">DOI ↗</a>` : ""}${safeU ? ` <a class="sh-mini-btn" href="${esc(safeU)}" target="_blank" rel="noopener noreferrer">Web ↗</a> <a class="sh-mini-btn" href="https://web.archive.org/web/*/${esc(safeU)}" target="_blank" rel="noopener noreferrer">Wayback ↗</a>` : ""}</li>`;
+               })
+               .join("")}
+           </ol>
+         </section>`
+      : "";
 
     const fmtPopHtml = `
       <div id="sh-fmt-pop" class="sh-fmt-pop hidden" role="toolbar" aria-label="${T("Textformatierung", "Text formatting")}">
@@ -4232,6 +4361,14 @@
         return;
       }
 
+      if (e.target.closest("#btn-sh-copy-bib")) {
+        const bib = buildSheetBibtex(doc);
+        if (bib) {
+          navigator.clipboard?.writeText(bib).catch(() => {});
+          sheetState.bridge?.toast?.(T("Quellen als BibTeX (.bib) kopiert", "References copied as BibTeX (.bib)"));
+        }
+        return;
+      }
       if (e.target.closest("#btn-sh-export-html")) {
         const html = buildSheetHtml5(doc);
         const slug = (doc.title || "blatt").toLowerCase().replace(/[^a-z0-9äöüß]+/g, "-").replace(/^-|-$/g, "") || "blatt";
@@ -4805,6 +4942,8 @@
       renderSheet();
     },
     citeCard(card) { citeCardIntoActiveSheet(card); },
+    citePassage(card, opts) { return citePassageIntoActiveSheet(card, opts); },
+    buildSheetBibtex,
     replyToCard(card) { startReplySheetForCard(card); },
     openFromCanvasCard(card) { openCanvasCardInSheet(card); },
     syncActiveLinkedDocToFeed,
