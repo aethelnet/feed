@@ -9193,6 +9193,11 @@ body[data-floor-depth="3"] .compass-edge-labels {
 }
 .tile.is-stack-top:not(.is-unfolded):not(.is-in-place-edit) {
   overflow: visible !important;
+  cursor: grab;
+}
+.tile.is-peeled-side:not(.is-unfolded):not(.is-in-place-edit),
+.tile.is-finished-deck:not(.is-unfolded):not(.is-in-place-edit) {
+  cursor: grab;
 }
 .tile.is-island-stack:not(.is-unfolded):not(.is-bsp-tile) > .t-hero-media,
 .tile.is-island-stack:not(.is-unfolded):not(.is-bsp-tile) > .t-vinner,

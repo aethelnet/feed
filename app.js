@@ -14044,6 +14044,12 @@
           fd.ids = fd.ids.filter((id) => id !== draggedBaseId && id !== targetKey);
         }
       }
+      if (state.manualStacksBySpace && Array.isArray(state.manualStacksBySpace[sp.id])) {
+        state.manualStacksBySpace[sp.id] = state.manualStacksBySpace[sp.id]
+          .map((ms) => ({ ...ms, ids: (ms.ids || []).filter((id) => id !== draggedBaseId && id !== targetKey) }))
+          .filter((ms) => ms.ids.length >= 2);
+        persistManualStacksLocal();
+      }
       const num = decks.length + 1;
       const fd = {
         id: `fd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
@@ -16000,9 +16006,16 @@
               hitTarget = { type: "peeled-side", key: el.dataset.baseId, el };
               break;
             }
-            if (el.classList.contains("is-stack-card") && (ld.fromPeeledSide || ld.fromFinishedDeckId)) {
-              hitTarget = { type: "main-deck", key: "main", el };
-              break;
+            if (el.classList.contains("is-stack-card")) {
+              if (state.stackSpread !== "deck" && el.dataset.baseId) {
+                hitTarget = { type: "peeled-side", key: el.dataset.baseId, el };
+                break;
+              }
+              if (ld.fromPeeledSide || ld.fromFinishedDeckId) {
+                const topMainEl = $("#grid-tiles .tile.is-stack-top") || el;
+                hitTarget = { type: "main-deck", key: "main", el: topMainEl };
+                break;
+              }
             }
           }
         }
@@ -16267,7 +16280,7 @@
           const canLift =
             tileObj &&
             (state.dilationLevel === -2
-              ? (tileObj.isStackCard && tileObj.stackDepth === 0) || tileObj.isPeeledSide || tileObj.isFinishedDeck
+              ? (tileObj.isStackCard && (tileObj.stackDepth === 0 || state.stackSpread !== "deck")) || tileObj.isPeeledSide || tileObj.isFinishedDeck
               : true);
           if (canLift) {
             const pId = e.pointerId;
@@ -16351,6 +16364,26 @@
       const baseThresh = downPointerType === "touch" ? 11 : 6;
       const moveThresh = holdLiftCandidate ? 13 : baseThresh;
       if (Math.hypot(e.clientX - downX, e.clientY - downY) <= moveThresh) return;
+      // v136: In Stack mode (dilationLevel === -2), dragging directly on a card immediately lifts it to peel/stack,
+      // while dragging on empty table canvas pans freely across all stacks & decks!
+      if (
+        state.dilationLevel === -2 &&
+        holdLiftCandidate &&
+        holdLiftCandidate.pointerId === e.pointerId &&
+        downPointerType !== "touch"
+      ) {
+        const c = holdLiftCandidate;
+        cancelHoldLift();
+        moved = true;
+        startCardSlideDrag(c.pointerId, c.tileEl, c.tileObj, c.x, c.y);
+        if (state.labyrinthDrag) {
+          state.labyrinthDrag.clientX = e.clientX;
+          state.labyrinthDrag.clientY = e.clientY;
+          const wNow = screenToWorld(e.clientX, e.clientY);
+          updateLabyrinthGhost(wNow.wx, wNow.wy);
+        }
+        return;
+      }
       cancelHoldLift();
       moved = true;
       try { window.getSelection()?.removeAllRanges(); } catch {}
@@ -16572,6 +16605,11 @@
       downIslandInfo = null;
       clearDragArmPreview();
       if (wasMovedPan && !state.unfoldedCard && !state.inlineForgeOpen && !state.inPlaceFocusZoom) {
+        if (state.dilationLevel === -2) {
+          // v136: Free 2D panning in Stack mode! Never hijack empty-canvas pan into Tinder-swipe or snap back to (0,0).
+          // Users can freely pan right/left/up/down to inspect all side stacks & peeled cards.
+          state.pendingSnap = false;
+        } else {
         const dist = Math.hypot(totalDx, totalDy);
         const speed = dist / Math.max(16, elapsed); // px/ms
         // Real tactile spring-back detent (v36):
@@ -16589,20 +16627,6 @@
             const res = stepIslandStack(capturedIsland.key, totalDx < 0 ? 1 : -1, false);
             if ((!res || res.wrappedOut) && state.snapEnabled) {
               stepCameraInDirection(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
-            }
-          } else if (state.dilationLevel === -2 && state.stackSpread === "deck" && Math.abs(totalDx) >= Math.abs(totalDy)) {
-            // Tinder-fast swipe right/left in ¼× Stapel flips straight to next/prev card & marks outgoing seen!
-            const stackTiles = state.currentTiles.filter((t) => t.isStackCard);
-            const n = stackTiles.length;
-            if (n > 1) {
-              const curCard = stackTiles.find((t) => t.stackIdx === state.stackIndex);
-              if (curCard) recordVisit(curCard);
-              state.stackIndex = (state.stackIndex + (totalDx < 0 ? 1 : -1) + n) % n;
-              state.target.x = 0;
-              state.target.y = 0;
-              state.vel.x = 0;
-              state.vel.y = 0;
-              renderGrid(null, { animateLabyrinth: true });
             }
           } else if (state.snapEnabled) {
             stepCameraInDirection(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
@@ -16626,6 +16650,7 @@
           } else {
             state.pendingSnap = true;
           }
+        }
         }
       }
     } else if (activePointers.size === 1) {
@@ -16697,29 +16722,34 @@
           return;
         }
         if (state.dilationLevel === -2 && state.stackSpread === "deck") {
-          islandWheelAcc += rawDelta;
-          if (Date.now() >= islandWheelLockUntil && Math.abs(islandWheelAcc) >= 32) {
-            const stackTiles = state.currentTiles.filter((t) => t.isStackCard);
-            const n = stackTiles.length;
-            if (n > 1) {
-              const curCard = stackTiles.find((t) => t.stackIdx === state.stackIndex);
-              if (curCard) recordVisit(curCard);
-              state.stackIndex = (state.stackIndex + (islandWheelAcc > 0 ? 1 : -1) + n) % n;
-              renderGrid(null, { animateLabyrinth: true });
+          const hoverMainStack = e.target.closest("#grid-tiles .tile.is-stack-top");
+          if (hoverMainStack) {
+            islandWheelAcc += rawDelta;
+            if (Date.now() >= islandWheelLockUntil && Math.abs(islandWheelAcc) >= 32) {
+              const stackTiles = state.currentTiles.filter((t) => t.isStackCard);
+              const n = stackTiles.length;
+              if (n > 1) {
+                const curCard = stackTiles.find((t) => t.stackIdx === state.stackIndex);
+                if (curCard) recordVisit(curCard);
+                state.stackIndex = (state.stackIndex + (islandWheelAcc > 0 ? 1 : -1) + n) % n;
+                renderGrid(null, { animateLabyrinth: true });
+              }
+              islandWheelAcc = 0;
+              islandWheelLockUntil = Date.now() + 210;
             }
-            islandWheelAcc = 0;
-            islandWheelLockUntil = Date.now() + 210;
+            return;
           }
-          return;
         }
         islandWheelKey = null;
         islandWheelAcc = 0;
         state.target.x += (rawDelta * 1.05) / state.zoom;
         state.target.y += (e.shiftKey ? 0 : e.deltaY * 1.05) / state.zoom;
-        clearTimeout(wheelPanSnapTimer);
-        wheelPanSnapTimer = setTimeout(() => {
-          if (!isPanning && activePointers.size === 0) snapCameraToNearestCard();
-        }, 160);
+        if (state.dilationLevel !== -2) {
+          clearTimeout(wheelPanSnapTimer);
+          wheelPanSnapTimer = setTimeout(() => {
+            if (!isPanning && activePointers.size === 0) snapCameraToNearestCard();
+          }, 160);
+        }
         return;
       }
 
