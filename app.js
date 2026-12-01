@@ -22495,27 +22495,95 @@
   });
   window.addEventListener("resize", hideSelectionPopover);
 
-  function dropQuoteOntoTable(card, passageText = "") {
+  function dropQuoteOntoTable(card, passageText = "", contextText = "") {
     if (!card) return;
-    const text = shortLabel(String(passageText || card.title || card.body || "").trim(), 220);
-    const author = cleanCardSourceName(card.author || card.cluster || "");
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const text = shortLabel(String(passageText || base.title || base.body || "").trim(), 240);
+    const author = cleanCardSourceName(base.author || base.cluster || T("Quelle", "Source"));
+    const extUrl = getCardPrimaryExternalUrl(base) || "";
+    const origCid = base.cid || makeCid((base.id || "") + (base.title || ""));
+
+    // Capture exact grid coordinates of the source card BEFORE closing the Reader so we place right beside it!
+    const srcTile = (state.currentTiles || []).find((t) => t.baseId === base.id);
+    const hasSrcCoord =
+      (srcTile && Number.isFinite(Number(srcTile.gx)) && Number.isFinite(Number(srcTile.gy))) ||
+      (state.unfoldedCard && state.unfoldedCard.baseId === base.id && Number.isFinite(Number(state.unfoldedCard.anchorGx)));
+    const srcGx = srcTile && Number.isFinite(Number(srcTile.gx))
+      ? Number(srcTile.gx)
+      : Number(state.unfoldedCard?.anchorGx || 0);
+    const srcGy = srcTile && Number.isFinite(Number(srcTile.gy))
+      ? Number(srcTile.gy)
+      : Number(state.unfoldedCard?.anchorGy || 0);
+    const occBefore = new Set((state.currentTiles || []).filter((t) => !t.isClearing && !t.isToothGap).map((t) => `${t.gx},${t.gy}`));
+
     closeCardModal();
     closeUnfoldedCard(false);
-    const newCard = spawnInPlaceTiledCardNearCamera();
+
+    let targetGx = srcGx + 1;
+    let targetGy = srcGy;
+    if (hasSrcCoord) {
+      const adj = [
+        [srcGx + 1, srcGy],
+        [srcGx, srcGy + 1],
+        [srcGx - 1, srcGy],
+        [srcGx, srcGy - 1],
+      ];
+      const freeAdj = adj.find(([gx, gy]) => !occBefore.has(`${gx},${gy}`));
+      if (freeAdj) {
+        [targetGx, targetGy] = freeAdj;
+      }
+    }
+
+    const newCard = hasSrcCoord
+      ? spawnInPlaceTiledCard(targetGx, targetGy, { kind: "quote", text, startEditing: false })
+      : spawnInPlaceTiledCardNearCamera({ kind: "quote", text, startEditing: false });
+
     if (newCard && newCard.layout && newCard.layout.root) {
+      newCard.title = `${author} — ${shortLabel(text, 44)}`;
+      newCard.tags = [...(base.tags || [])].slice(0, 4);
+      newCard.provenance = [
+        {
+          originBaseId: base.id,
+          originCid: origCid,
+          originAuthor: author,
+          originCluster: base.cluster || "",
+          originTitle: base.title || "",
+          originUrl: extUrl,
+          sliceMode: "quote",
+          sliceText: text,
+        },
+      ];
       const leaf = bspCollectLeaves(newCard.layout.root)[0];
       if (leaf) {
         leaf.kind = "quote";
         leaf.text = text;
-        leaf.originBaseId = card.baseId || card.id;
+        leaf.originBaseId = base.id;
         leaf.originAuthor = author;
-        leaf.originTitle = card.title || "";
-        leaf.originCid = card.cid || "";
+        leaf.originTitle = base.title || "";
+        leaf.originUrl = extUrl;
+        leaf.originCid = origCid;
+        if (contextText && contextText.length > text.length + 10) {
+          leaf.contextText = contextText;
+        }
         syncBspCardSummary(newCard, true);
-        renderGrid();
+        renderGrid(null, { animateLabyrinth: true });
+      }
+      // Keep BOTH source card and new quote tile calmly in view + pulse the new quote tile!
+      const landedNew = (state.currentTiles || []).find((t) => t.baseId === newCard.id);
+      const landedSrc = (state.currentTiles || []).find((t) => t.baseId === base.id);
+      if (landedNew) {
+        if (landedSrc && Math.hypot(landedNew.wx - landedSrc.wx, landedNew.wy - landedSrc.wy) <= cellW() * 1.8) {
+          state.target.x = Math.round((landedNew.wx + landedSrc.wx) / 2);
+          state.target.y = Math.round((landedNew.wy + landedSrc.wy) / 2);
+        } else {
+          state.target.x = landedNew.wx;
+          state.target.y = landedNew.wy;
+        }
+        state.vel.x = state.vel.y = 0;
+        triggerFlyPulse(newCard.id);
       }
     }
-    toast(`Zitat aus „${shortLabel(author || card.title, 24)}“ auf den Tisch gelegt`);
+    toast(T(`Zitat direkt neben „${shortLabel(author || base.title, 22)}“ abgelegt`, `Quote placed right beside "${shortLabel(author || base.title, 22)}"`));
   }
 
   function remixCardOntoTable(card) {
@@ -22726,7 +22794,7 @@
           );
         }
       } else if (act === "table" || act === "embed" || act === "forge") {
-        dropQuoteOntoTable(card, selInfo.text);
+        dropQuoteOntoTable(card, selInfo.text, selInfo.contextText || "");
       } else if (act === "note" || act === "reply") {
         state.modalReplyBlockIdx = Number.isFinite(selInfo.blockIndex) ? selInfo.blockIndex : 0;
         state.modalReplyCustomPassage = selInfo.text;
@@ -28594,13 +28662,21 @@
     if (p.kind === "heading") return `<h3 class="comp-h">${esc(p.text || "")}</h3>`;
     if (p.kind === "caption") return `<p class="comp-cap">${esc(p.text || "")}</p>`;
     if (p.kind === "quote") {
-      const authorMeta = p.originAuthor
-        ? !isMini && leafExtUrl
-          ? `<div class="fe-pane-quote-meta"><a class="comp-quote-link" href="${esc(leafExtUrl)}" target="_blank" rel="noopener noreferrer" title="Originalquelle im neuen Tab öffnen">— ${esc(p.originAuthor)} ↗</a>${p.originBaseId ? ` <button type="button" class="comp-quote-card-btn" data-ip-open-origin="${esc(p.originBaseId)}" title="Karte im Tisch öffnen">Karte</button>` : ""}</div>`
-          : p.originBaseId && !isMini
-          ? `<div class="fe-pane-quote-meta"><button type="button" class="comp-quote-link" data-ip-open-origin="${esc(p.originBaseId)}" title="Zur Original-Karte springen">— ${esc(p.originAuthor)} ↗</button></div>`
-          : `<div class="fe-pane-quote-meta">— ${esc(p.originAuthor)}</div>`
-        : "";
+      const lbl = p.originAuthor || p.originTitle || T("Quelle", "Source");
+      const cardJumpBtn =
+        !isMini && p.originBaseId
+          ? `<button type="button" class="comp-quote-link" data-ip-open-origin="${esc(p.originBaseId)}" title="${esc(T(`Original-Karte „${p.originTitle || lbl}“ im Reader öffnen`, `Open source card "${p.originTitle || lbl}" in Reader`))}">← ${esc(shortLabel(lbl, 24))}</button>`
+          : "";
+      const webLink =
+        !isMini && leafExtUrl
+          ? `<a class="comp-quote-card-btn" href="${esc(leafExtUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Originalquelle im Web öffnen", "Open original source on web")}">${T("Web ↗", "Web ↗")}</a>`
+          : "";
+      const authorMeta =
+        cardJumpBtn || webLink
+          ? `<div class="fe-pane-quote-meta">${cardJumpBtn}${cardJumpBtn && webLink ? " " : ""}${webLink}</div>`
+          : p.originAuthor
+            ? `<div class="fe-pane-quote-meta">— ${esc(p.originAuthor)}</div>`
+            : "";
       return `<blockquote class="comp-quote">„${esc(p.text || "")}“${authorMeta}</blockquote>`;
     }
     return `<p class="comp-txt">${esc(p.text || "")}</p>`;
@@ -29437,8 +29513,9 @@
       pushCellsOutOfRect(sp, cardId, gx + free.gx, gy + free.gy, 1, 1, 1, 0);
     }
     syncBspCardSummary(card, true);
-    state.editingTileId = cardId;
-    state.editingPaneId = leaf1.id;
+    const shouldEdit = opts.startEditing !== false;
+    state.editingTileId = shouldEdit ? cardId : null;
+    state.editingPaneId = shouldEdit ? leaf1.id : null;
     state.inPlaceStyleOpen = false;
     renderGrid(null, { animateLabyrinth: true });
     const landed = state.currentTiles.find((t) => t.baseId === cardId);
@@ -29447,13 +29524,15 @@
       state.target.y = landed.wy;
       state.vel.x = state.vel.y = 0;
     }
-    setTimeout(() => {
-      $(`#grid-tiles [data-ip-ta="${CSS.escape(leaf1.id)}"][data-ip-card="${CSS.escape(cardId)}"]`)?.focus();
-    }, 30);
+    if (shouldEdit) {
+      setTimeout(() => {
+        $(`#grid-tiles [data-ip-ta="${CSS.escape(leaf1.id)}"][data-ip-card="${CSS.escape(cardId)}"]`)?.focus();
+      }, 30);
+    }
     return card;
   }
 
-  function spawnInPlaceTiledCardNearCamera() {
+  function spawnInPlaceTiledCardNearCamera(opts = {}) {
     const cw = cellW();
     const ch = cellH();
     const cx = Math.round(state.cam.x / cw);
@@ -29463,10 +29542,10 @@
     if (openGaps.length) {
       openGaps.sort((a, b) => Math.hypot(a.gx - cx, a.gy - cy) - Math.hypot(b.gx - cx, b.gy - cy));
       if (Math.hypot(openGaps[0].gx - cx, openGaps[0].gy - cy) <= 2.5) {
-        return spawnInPlaceTiledCard(openGaps[0].gx, openGaps[0].gy);
+        return spawnInPlaceTiledCard(openGaps[0].gx, openGaps[0].gy, opts);
       }
     }
-    return spawnInPlaceTiledCard(cx, cy);
+    return spawnInPlaceTiledCard(cx, cy, opts);
   }
 
   function enterInPlaceEdit(cardId, paneId = null, opts = {}) {
@@ -30340,6 +30419,7 @@
     if (e.target.closest("a[href]")) return false;
     const origBtn = e.target.closest("[data-ip-open-origin]");
     if (origBtn) {
+      e.stopPropagation();
       const origId = origBtn.dataset.ipOpenOrigin;
       if (state.editingTileId) exitInPlaceEdit();
       const origTile = state.currentTiles.find((x) => x.baseId === origId);
@@ -30348,10 +30428,7 @@
       } else {
         const origCard = DATA.cards.find((x) => x.id === origId);
         if (origCard) {
-          promoteCardToSurface(origCard.id);
-          const promotedTile = state.currentTiles.find((x) => x.baseId === origId);
-          if (promotedTile) openCardReader(promotedTile);
-          else flyToSavedOrTrailItem(origId, activeSpace().id);
+          openCardReader(origCard);
         } else {
           flyToSavedOrTrailItem(origId, activeSpace().id);
         }
