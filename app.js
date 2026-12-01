@@ -8609,7 +8609,11 @@
           <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(uid)}" data-back-pin-id="${esc(baseId)}">${pinned ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
           <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(uid)}" data-back-space-id="${esc(baseId)}">${spacesContainingCount ? `${T("Fach", "Bay")} (${spacesContainingCount})` : T("+ Fach", "+ Bay")}</button>
           <button type="button" class="cb-act" data-back-remix="${esc(baseId)}" title="${T("Als eigenen bearbeitbaren Ableger (inkl. Audio/Bild) auf den Tisch legen — Original bleibt unberührt", "Branch as an editable tile (incl. audio/image) on your desk — original stays intact")}">⑂ ${T("Ableger", "Branch")}</button>
-          ${!t.isUserLocal ? `<button type="button" class="cb-act" data-back-dismiss="${esc(baseId)}" title="${T("Ausblenden & im lokalen Fach-Profil dämpfen", "Hide & downweight in local bay profile")}">× ${T("Weg", "Hide")}</button>` : ""}
+          ${
+            t.isUserLocal || t.isForgeDoc || t.sheetDocId
+              ? `<button type="button" class="cb-act is-del" data-ip-del-card="${esc(baseId)}" title="${T("Eigene Karte / Notiz dauerhaft löschen", "Permanently delete your card / note")}">× ${T("Löschen", "Delete")}</button>`
+              : `<button type="button" class="cb-act" data-back-dismiss="${esc(baseId)}" title="${T("Ausblenden & im lokalen Fach-Profil dämpfen", "Hide & downweight in local bay profile")}">× ${T("Weg", "Hide")}</button>`
+          }
         </div>
         <div class="cb-foot">
           <span class="mono">${esc(cidShort)}</span>
@@ -22890,7 +22894,7 @@
         return true;
       }
       if (handleInPlaceGridClick(e)) {
-        if (hostKind === "modal") renderCardModal();
+        if (hostKind === "modal" && state.modal) renderCardModal();
         return true;
       }
     }
@@ -29566,12 +29570,29 @@
   }
 
   function deleteInPlaceCard(cardId) {
+    if (!cardId) return;
     const sp = activeSpace();
     const tile = state.currentTiles.find((t) => t.baseId === cardId);
     DATA.cards = DATA.cards.filter((c) => c.id !== cardId);
     for (const s of state.spaces) {
       if (Array.isArray(s.curatedCardIds)) s.curatedCardIds = s.curatedCardIds.filter((id) => id !== cardId);
       if (state.placementsBySpace[s.id]) delete state.placementsBySpace[s.id][cardId];
+      if (Array.isArray(state.pinsBySpace[s.id])) {
+        state.pinsBySpace[s.id] = state.pinsBySpace[s.id].filter((p) => p && p.baseId !== cardId);
+      }
+    }
+    try { localStorage.setItem("feed_pins_v1", JSON.stringify(state.pinsBySpace || {})); } catch {}
+    if (state.savedByBaseId && state.savedByBaseId[cardId]) {
+      delete state.savedByBaseId[cardId];
+      if (ENG.deleteGalleryItem) ENG.deleteGalleryItem(cardId).catch(() => {});
+    }
+    if (state.flippedCardId === cardId) state.flippedCardId = null;
+    if (state.unfoldedCard && state.unfoldedCard.baseId === cardId) {
+      state.unfoldedCard = null;
+      state.readerShowBack = false;
+    }
+    if (state.modal && (state.modal.card?.id === cardId || state.modal.card?.baseId === cardId)) {
+      closeCardModal();
     }
     if (tile) {
       const gaps = state.openedGapsBySpace[sp.id] || [];
@@ -29586,8 +29607,10 @@
     persistSpacesLocal();
     ENG.saveSpacePlacements({ spaceId: sp.id, positions: spacePlacements(sp), updatedAt: Date.now() });
     if (ENG.deleteLocalCard) ENG.deleteLocalCard(cardId).catch(() => {});
+    renderPinRail();
     renderGrid(null, { animateLabyrinth: true });
-    toast("Kachel entfernt");
+    if (state.spacesDrawerOpen) renderSpacesOverview();
+    toast(T("Karte dauerhaft gelöscht", "Card permanently deleted"));
   }
 
   async function attachFileToInPlacePane(cardId, paneId, file) {
