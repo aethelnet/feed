@@ -187,8 +187,8 @@
 
   <!-- Minimal optical zoom controls (Google-Maps calm: no numeric floor scaffolding!) -->
   <aside class="zoom-dock" id="floor-elevator" aria-label="Zoom-Steuerung">
-    <button type="button" class="zd-btn zd-in" id="btn-floor-down" title="Näher reinzoomen (Mausrad hoch / Pinch-Out / E)">+</button>
-    <button type="button" class="zd-btn" id="btn-floor-up" title="Weiter rauszoomen / Hier auftauchen (Mausrad runter / Pinch-In / Q / Esc)">−</button>
+    <button type="button" class="zd-btn zd-in" id="btn-floor-down" title="Reinzoomen: Stapel → Tisch → Tiefe (Mausrad hoch / Pinch-Out / E)">+</button>
+    <button type="button" class="zd-btn" id="btn-floor-up" title="Rauszoomen: Tiefe → Tisch → Stapel &amp; Decks (Mausrad runter / Pinch-In / Q)">−</button>
     <button type="button" class="zd-btn zd-center" id="btn-grid-center" title="Auf Mitte zentrieren (Taste C)">◎</button>
   </aside>
 
@@ -229,14 +229,14 @@
   <input type="file" accept="audio/*" id="ip-pane-audio-inp" class="hidden" />
   <datalist id="ip-channel-list"></datalist>
 
-  <!-- Floating Vanilla Stationery Stack Control Bar (visible ONLY at ¼× Stapel zoom-out!) -->
+  <!-- Floating Vanilla Stationery Stack Control Bar (visible ONLY in Stapel & Decks!) -->
   <div id="stack-control-bar" class="stack-control-bar hidden" role="toolbar" aria-label="Stapel &amp; Karten legen"></div>
 
   <!-- Minimal bottom-left orientation & Desk/Feed trigger (clear labels, zero mystery carets!) -->
   <footer class="hud-bottom">
     <div class="hud-pill hud-crumb-pill" id="hud-where">
       <nav id="dive-breadcrumbs" class="dive-breadcrumbs" aria-label="Tiefe"></nav>
-      <span id="hud-horizon-badge" class="horizon-pill hidden">Weitwinkel</span>
+      <span id="hud-horizon-badge" class="horizon-pill hidden">Stapel &amp; Decks</span>
       <span id="hud-focus-sep" class="muted hidden">·</span>
       <span id="hud-focus-sector" class="muted hidden"></span>
       <span id="surfaced-origin" class="surfaced-origin hidden">

@@ -278,7 +278,7 @@
   }
 
   const ZOOM_IN_THRESHOLD = 1.54;
-  const ZOOM_OUT_THRESHOLD = 0.50; // Safe optical overview cushion (0.55..0.85x) before collapsing into ½× / ¼×!
+  const ZOOM_OUT_THRESHOLD = 0.50; // Safe optical overview cushion (0.55..0.85x) before folding into Stapel & Decks!
 
   // Ordered outward spiral coordinates starting at (0, 0)
   function spiralCoords(count) {
@@ -1309,15 +1309,15 @@
     traceTab: "seen", // "seen" | "interacted" | "discussions"
     tagColors: { ...(DATA.defaultTagColors || {}) },
     activeSpaceId: (initialSpaces[0] && initialSpaces[0].id) || "mein-tisch",
-    floorZ: 0, // +1 = Weitwinkel, 0 = Tisch, -1..-N = deep dive
-    dilationLevel: 0, // -2 = ¼× Stapel, -1 = ½× Kern (Eigene & Gepinnt), 0 = 1× Tisch, +1 = 2× Aufgeklappt, +2 = 4× Tief
-    dilationFocus: { gx: 0, gy: 0, baseId: null, label: "" }, // Level-0 grid focal point & anchor card
+    floorZ: 0, // 0 = Tisch / Stapel & Decks, -1..-N = deep dive
+    dilationLevel: 0, // -2 = Stapel & Decks, 0 = 1× Tisch
+    dilationFocus: { gx: 0, gy: 0, baseId: null, label: "" }, // Focal anchor card
     openDeckFocus: null, // { spaceId, key, name, ids, returnDilation, originWx, originWy } — isolated 2–3 card deck unfold!
     stackLayerSet: [], // [] = Alle Karten; subset of ["own", "pinned", "saved"] = only selected layers!
     stackOrder: "layers", // "layers" (Ebenen) | "table" (Tisch) | "custom" (Eigene Folge)
-    stackSpread: "deck", // "deck" (Stapel) | "grid" (Raster) | "line" (Linie) | "circle" (Kreis) | "fan" (Fächer)
+    stackSpread: "deck", // "deck" (Stapel) | "grid" (Raster) | "circle" (Kreis) | "fan" (Fächer)
     stackIndex: 0, // Active top card index in compact Stapel (Anki/Karteikasten flip)
-    activeStackCardId: null, // Keeps focused card on top across ¼× <-> ½× <-> 1× zoom transitions
+    activeStackCardId: null, // Keeps focused card on top across Stapel & Decks <-> 1× Tisch transitions
     quarterOrderSnapshot: null, // v103: Freezes ¼× Spaced-Repetition order while browsing/toggling cards so cards NEVER jump on click!
     stackCustomOrderBySpace: (() => {
       try {
@@ -4950,7 +4950,7 @@
       key: islandKey,
       name,
       ids,
-      returnDilation: clamp(Number(state.dilationLevel || 0), -2, 2),
+      returnDilation: Number(state.dilationLevel || 0) < 0 ? -2 : 0,
       originWx,
       originWy,
     };
@@ -4974,7 +4974,7 @@
     state.openDeckFocus = null;
     state.unfoldedCard = null;
     hideSelectionPopover();
-    state.dilationLevel = clamp(Number(prev.returnDilation || 0), -2, 2);
+    state.dilationLevel = Number(prev.returnDilation || 0) < 0 ? -2 : 0;
     state.autoZoom = null;
     state.zoomLockUntil = Date.now() + 360;
     state.cam.x = state.target.x = Number(prev.originWx || 0);
@@ -6001,7 +6001,7 @@
       .filter(Boolean);
 
     // ==================== V31/V34 HOMEWARD ZOOM-OUT (1x -> ½x INSELN -> ¼x STAPEL & KARTEN LEGEN) ====================
-    const rawDilLevel = !isWeitwinkel ? clamp(Number(state.dilationLevel || 0), -2, 2) : 0;
+    const rawDilLevel = !isWeitwinkel && Number(state.dilationLevel || 0) < 0 ? -2 : 0;
 
     // v111: Isolated Deck/Stack Unfold Focus — opening a 2–3 card deck shows ONLY those exact cards cleanly side-by-side!
     if (!isWeitwinkel && state.openDeckFocus && state.openDeckFocus.spaceId === sp.id && Array.isArray(state.openDeckFocus.ids) && state.openDeckFocus.ids.length) {
@@ -6202,9 +6202,9 @@
       return [...islandCoreTiles, ...coreGaps];
     }
 
-    // ¼× STAPEL (dilationLevel === -2): True Multi-Toggle Layers (none active = ALL cards; Eigene / Gepinnt / Gemerkt)
+    // STAPEL & DECKS (dilationLevel === -2): True Multi-Toggle Layers (none active = ALL cards; Eigene / Gepinnt / Gemerkt)
     // + Order (Ebenen w/ Spaced Repetition | Tisch | Eigene Folge persisted)
-    // + Spread Geometry ("Karten legen": Stapel | Raster | Linie | Kreis | Fächer)!
+    // + Spread Geometry ("Karten legen": Stapel | Raster | Kreis | Fächer)!
     if (rawDilLevel === -2) {
       const activeLayers = new Set(normalizeStackLayerSet(state.stackLayerSet));
       const layerSnapTag = activeLayers.size ? [...activeLayers].sort().join(",") : "all";
@@ -6212,7 +6212,7 @@
         ? state.stackCustomOrderBySpace[sp.id]
         : [];
       const orderMode = ["layers", "table", "custom"].includes(state.stackOrder) ? state.stackOrder : "layers";
-      const spread = ["deck", "grid", "line", "circle", "fan"].includes(state.stackSpread) ? state.stackSpread : "deck";
+      const spread = ["deck", "grid", "circle", "fan"].includes(state.stackSpread) ? state.stackSpread : "deck";
 
       const tierOf = (ct) => {
         if (ct.isUserLocal || ct.isForgeDoc) return 0;
@@ -6469,11 +6469,6 @@
           wy = visOffset * 5;
           stackRot = rel === 0 ? 0 : (rel % 2 === 0 ? 0.6 : -0.6) * Math.min(rel, 3);
           stackZ = rel === 0 ? 40 : Math.max(2, 30 - rel);
-        } else if (spread === "line") {
-          const stepX = twBase + 26;
-          wx = (i - (n - 1) / 2) * stepX;
-          wy = 0;
-          stackZ = 10 + i;
         } else if (spread === "circle") {
           if (i === 0) {
             wx = 0;
@@ -11261,7 +11256,9 @@
   }
 
   function renderElevator() {
-    $("#btn-floor-up").disabled = state.floorZ >= 1;
+    $("#btn-floor-up").disabled =
+      state.floorZ >= 1 ||
+      (state.floorZ === 0 && state.dilationLevel <= -2 && !state.openDeckFocus && !state.unfoldedCard);
   }
 
   function renderBreadcrumbs() {
@@ -11272,7 +11269,10 @@
     if (depth === 0) {
       // Quiet 1x surface: active bay is already in the topbar; show Tiefe/Depth only once dived in!
       $("#dive-breadcrumbs").innerHTML = "";
-      if (crumbSep) crumbSep.classList.add("hidden");
+      if (crumbSep) {
+        const hasHorizon = state.floorZ === 0 && (state.dilationLevel < 0 || !!state.openDeckFocus);
+        crumbSep.classList.toggle("hidden", !hasHorizon);
+      }
       if (state.trailOpen) toggleTrailPopover(false);
       return;
     }
@@ -11835,7 +11835,7 @@
         !!unfoldedTile.isPeeledSide ||
         !!unfoldedTile.isFinishedDeck;
       if (isQuarterMode) {
-        const spread = ["deck", "grid", "line", "circle", "fan"].includes(state.stackSpread) ? state.stackSpread : "deck";
+        const spread = ["deck", "grid", "circle", "fan"].includes(state.stackSpread) ? state.stackSpread : "deck";
         const ux = Number(unfoldedTile.wx || 0);
         const uy = Number(unfoldedTile.wy || 0);
         const twNow = tileW();
@@ -11860,7 +11860,7 @@
           } else if (spread === "deck") {
             if (Math.abs(dx) > 12) sx = dx > 0 ? d.pushX : -d.pushX;
             else sy = dy >= 0 ? d.pushY : -d.pushY;
-          } else if (spread === "line" || spread === "fan") {
+          } else if (spread === "fan") {
             if (dy > thNow * 0.6) {
               sy = d.pushY;
             } else if (dy < -thNow * 0.6) {
@@ -11874,7 +11874,7 @@
                   : Number(t.stackIdx || 0) < Number(unfoldedTile.stackIdx || 0)
                   ? -1
                   : 1;
-              sx = dir * (spread === "fan" ? fanShift : d.pushX);
+              sx = dir * fanShift;
             }
           } else if (spread === "grid") {
             sx = dx > 16 ? d.pushX : dx < -16 ? -d.pushX : 0;
@@ -12706,7 +12706,7 @@
         }
         const traceHtml = traceChips.length ? `<div class="t-trace-row">${traceChips.join("")}</div>` : "";
         const anchorBannerHtml = t.isAnchorTile
-          ? `<div class="anchor-depth-banner"><span>EBENE ${state.floorZ} · IN DIESER KARTE</span><button type="button" class="anchor-exit-pill" data-exit-anchor="1" title="Eine Ebene höher zurückkehren">↑ Raus</button></div>`
+          ? `<div class="anchor-depth-banner"><span>${esc(T(`TIEFE ${Math.abs(state.floorZ)} · IN DIESER KARTE`, `DEPTH ${Math.abs(state.floorZ)} · INSIDE CARD`))}</span><button type="button" class="anchor-exit-pill" data-exit-anchor="1" title="${esc(T("Eine Ebene höher zurückkehren", "Step up one level"))}">${T("↑ Raus", "↑ Out")}</button></div>`
           : "";
         const spacesContainingCount = state.spaces.filter((s) => Array.isArray(s.curatedCardIds) && s.curatedCardIds.includes(t.baseId)).length;
         const isBloomDown = transitionDir === "down" && state.floorZ < 0;
@@ -13502,34 +13502,22 @@
 
   function focusPeeledCardDeep(baseId) {
     if (!baseId) return false;
-    const sp = activeSpace();
     promoteCardToSurface(baseId);
-    const card = DATA.cards.find((c) => c.id === baseId);
-    const pm = spacePlacements(sp);
-    const pos = pm[baseId] || { gx: 1, gy: 0 };
+    const tileBefore = (state.currentTiles || []).find((t) => t && t.baseId === baseId) || null;
+    state.openDeckFocus = null;
     state.floorZ = 0;
-    state.dilationLevel = 1; // 2× Leporello focused squarely on this single peeled card!
-    state.dilationFocus = {
-      gx: pos.gx,
-      gy: pos.gy,
-      baseId,
-      label: shortLabel((card && (card.title || card.author)) || "Vertiefung", 18),
-    };
+    state.dilationLevel = 0;
     state.sublayerDuel = null;
     state.autoZoom = null;
     state.zoom = state.targetZoom = 1.0;
-    renderGrid(null, { animateLabyrinth: true, leporello: "unfold" });
-    const landed = state.currentTiles.find((t) => t.baseId === baseId);
-    if (landed) {
-      state.cam.x = state.target.x = landed.wx;
-      state.cam.y = state.target.y = landed.wy;
-    }
-    if (card) {
-      hydrateArchiveDepthForCard(card);
-      hydrateWebDepthForCard(card);
+    renderGrid(null, { animateLabyrinth: false });
+    const surfaceTile = state.currentTiles.find((t) => t && t.baseId === baseId) || tileBefore;
+    if (surfaceTile) {
+      enterClusterForTile(surfaceTile);
+      toast(T("In Karte abgetaucht — Rauszoomen oder H bringt dich zurück", "Dived into card — zoom out or press H to return"));
+      return true;
     }
     updateHudNow();
-    toast("Karte einzeln aufgeklappt (2×) — Rauszoomen bringt dich zurück");
     return true;
   }
 
@@ -13538,7 +13526,7 @@
     const idEsc = esc(t.baseId);
     return `
       <div class="island-top-bar is-peeled-bar">
-        <button type="button" class="island-peel-btn" data-peeled-deep="${idEsc}" title="Karte alleine in der Tiefe (2×) betrachten">Vertiefen</button>
+        <button type="button" class="island-peel-btn" data-peeled-deep="${idEsc}" title="${esc(T("Direkt in diese Karte abtauchen (Tiefe)", "Dive directly into this card (Depth)"))}">${T("Vertiefen", "Dive")}</button>
         <button type="button" class="island-peel-btn" data-peeled-deck="${idEsc}" title="Aus dieser Karte ein eigenes Deck machen (weitere draufstapeln)">+ Deck</button>
         <button type="button" class="island-peel-btn" data-peeled-return="${idEsc}" title="Zurück in den Hauptstapel legen">↩</button>
         <span class="island-pill is-peeled-pill mono">Abgehoben</span>
@@ -13800,7 +13788,7 @@
     const curIdx = n ? ((state.stackIndex % n) + n) % n : 0;
     const activeLayers = new Set(normalizeStackLayerSet(state.stackLayerSet));
     const or = ["layers", "table", "custom"].includes(state.stackOrder) ? state.stackOrder : "layers";
-    const sp = state.stackSpread || "deck";
+    const sp = ["deck", "grid", "circle", "fan"].includes(state.stackSpread) ? state.stackSpread : "deck";
 
     const flipHtml =
       sp === "deck" && n > 1
@@ -13847,9 +13835,8 @@
           <span class="scb-lbl">${T("Legen", "Spread")}</span>
           <button type="button" class="scb-btn ${sp === "deck" ? "is-on" : ""}" data-stack-spread="deck">${T("Stapel", "Deck")}</button>
           <button type="button" class="scb-btn ${sp === "grid" ? "is-on" : ""}" data-stack-spread="grid">${T("Raster", "Grid")}</button>
-          <button type="button" class="scb-btn ${sp === "line" ? "is-on" : ""}" data-stack-spread="line">${T("Linie", "Row")}</button>
-          <button type="button" class="scb-btn ${sp === "circle" ? "is-on" : ""}" data-stack-spread="circle">${T("Kreis", "Circle")}</button>
           <button type="button" class="scb-btn ${sp === "fan" ? "is-on" : ""}" data-stack-spread="fan">${T("Fächer", "Fan")}</button>
+          <button type="button" class="scb-btn ${sp === "circle" ? "is-on" : ""}" data-stack-spread="circle">${T("Kreis", "Circle")}</button>
         </div>
       </div>
       <div class="scb-row is-actions">
@@ -13991,22 +13978,23 @@
 
     const horizonBadge = $("#hud-horizon-badge");
     if (horizonBadge) {
-      if (state.floorZ === 1) {
-        horizonBadge.textContent = "Weitwinkel";
+      if (state.floorZ === 0 && state.openDeckFocus) {
+        horizonBadge.textContent = shortLabel(state.openDeckFocus.name || T("Deck", "Deck"), 22);
+        horizonBadge.title = T("Geöffnetes Deck — klicken zum Einklappen", "Open deck — click to fold back");
         horizonBadge.classList.remove("hidden");
-      } else if (state.floorZ === 0 && state.dilationLevel > 0) {
-        const fLbl = state.dilationFocus && state.dilationFocus.label ? ` · ${state.dilationFocus.label}` : " Aufgeklappt";
-        horizonBadge.textContent = `${1 << state.dilationLevel}×${fLbl}`;
-        horizonBadge.title = "Klicken zum Zusammenklappen (1×)";
-        horizonBadge.classList.remove("hidden");
-      } else if (state.floorZ === 0 && state.dilationLevel === -1) {
-        horizonBadge.textContent = "½× · Kern";
-        horizonBadge.title = "Nur eigene, gepinnte & gemerkte Anker — klicken für 1×";
-        horizonBadge.classList.remove("hidden");
-      } else if (state.floorZ === 0 && state.dilationLevel === -2) {
-        const spNames = { deck: "Stapel", grid: "Raster", line: "Linie", circle: "Kreis", fan: "Fächer" };
-        horizonBadge.textContent = `¼× · ${spNames[state.stackSpread] || "Stapel"}`;
-        horizonBadge.title = "Kompakter Stapel — klicken für 1×";
+      } else if (state.floorZ === 0 && state.dilationLevel < 0) {
+        const spNames = {
+          deck: T("Stapel", "Deck"),
+          grid: T("Raster", "Grid"),
+          fan: T("Fächer", "Fan"),
+          circle: T("Kreis", "Circle"),
+        };
+        const curSpread = ["deck", "grid", "circle", "fan"].includes(state.stackSpread) ? state.stackSpread : "deck";
+        horizonBadge.textContent =
+          curSpread === "deck"
+            ? T("Stapel & Decks", "Stacks & Decks")
+            : `${T("Stapel", "Stacks")} · ${spNames[curSpread]}`;
+        horizonBadge.title = T("Stapel & Decks — klicken für 1× Tisch", "Stacks & Decks — click for 1× desk");
         horizonBadge.classList.remove("hidden");
       } else {
         horizonBadge.classList.add("hidden");
@@ -14053,17 +14041,14 @@
   // Resolve WHERE Spatial Surfacing ("Hier auftauchen") will break the surface — zero numeric floor labels!
   function resolveSurfacingPlan() {
     if (state.floorZ >= 1) return null;
+    if (state.openDeckFocus) {
+      return { kind: "fold-deck", label: T("Deck einklappen", "Fold deck back") };
+    }
     if (state.diveStack.length === 0) {
       if (state.floorZ === 0 && state.dilationLevel === 0) {
-        return { kind: "fold-half", label: T("In Inseln einklappen (½×)", "Fold into islands (½×)") };
+        return { kind: "fold-quarter", label: T("Stapel & Decks", "Stacks & Decks") };
       }
-      if (state.floorZ === 0 && state.dilationLevel === -1) {
-        return { kind: "fold-quarter", label: T("In Stapel zusammenlegen (¼×)", "Gather into stack (¼×)") };
-      }
-      if (state.floorZ === 0 && state.dilationLevel > 0) {
-        return { kind: "unfold-back", label: T("Zurück zum offenen Tisch (1×)", "Back to open desk (1×)") };
-      }
-      return { kind: "weitwinkel", label: T("Weitwinkel öffnen", "Open Wide View") };
+      return null;
     }
 
     const popped = state.diveStack[state.diveStack.length - 1];
@@ -14153,17 +14138,32 @@
     const fill = $("#zp-fill");
     const z = state.zoom;
 
-    if (z > 1.07 && state.zoomTargetTile) {
+    if (z > 1.07 && (state.zoomTargetTile || (state.floorZ === 0 && state.dilationLevel < 0))) {
       const t = state.zoomTargetTile;
       const pct = clamp(((z - 1.0) / (ZOOM_IN_THRESHOLD - 1.0)) * 100, 0, 100);
-      const actionLabel = t.provenance && t.provenance.length ? "Provenienz" : "Rein";
-      lbl.textContent = `${actionLabel} → ${t.cluster}: „${shortLabel(t.title, 34)}“`;
+      if (state.floorZ === 0 && state.dilationLevel < 0 && !state.openDeckFocus) {
+        if (t && t.isFinishedDeck && Number(t.islandLen || 0) >= 2) {
+          lbl.textContent = `${T("Deck öffnen", "Open deck")} → „${shortLabel(t.deckName || t.title || "", 28)}“`;
+        } else {
+          lbl.textContent = T("Auf den Tisch (1×)", "Open desk (1×)");
+        }
+      } else if (t) {
+        const actionLabel = t.provenance && t.provenance.length ? T("Provenienz", "Provenance") : T("Tiefe", "Depth");
+        lbl.textContent = `${actionLabel} → ${t.cluster}: „${shortLabel(t.title, 34)}“`;
+      } else {
+        hud.classList.add("hidden");
+        return;
+      }
       fill.style.width = `${pct.toFixed(0)}%`;
       hud.classList.remove("hidden");
     } else if (z < 0.93 && state.floorZ < 1) {
-      const pct = clamp(((1.0 - z) / (1.0 - ZOOM_OUT_THRESHOLD)) * 100, 0, 100);
       const plan = resolveSurfacingPlan();
-      lbl.textContent = plan ? plan.label : "Rauszoomen";
+      if (!plan) {
+        hud.classList.add("hidden");
+        return;
+      }
+      const pct = clamp(((1.0 - z) / (1.0 - ZOOM_OUT_THRESHOLD)) * 100, 0, 100);
+      lbl.textContent = plan.label;
       fill.style.width = `${pct.toFixed(0)}%`;
       hud.classList.remove("hidden");
     } else {
@@ -14383,9 +14383,12 @@
 
   function surfaceHomeWithFind() {
     toggleTrailPopover(false);
+    if (state.openDeckFocus) {
+      state.openDeckFocus = null;
+    }
     if (state.floorZ === 0 && state.diveStack.length === 0) {
       if (state.dilationLevel !== 0) {
-        stepDilationZoom(-state.dilationLevel);
+        stepDilationZoom(2);
       }
       return;
     }
@@ -14465,8 +14468,9 @@
     if (delta < 0 && state.openDeckFocus) {
       return closeDeckFocus();
     }
-    const oldLevel = clamp(Number(state.dilationLevel || 0), -2, 2);
-    // v111: Zooming IN while centered on a finished/manual deck on ¼× opens ONLY those 2–3 cards cleanly!
+    // v113: Clean 3-tier vertical navigation on surface: ONLY -2 (Stapel & Decks) <-> 0 (1× Tisch)!
+    const oldLevel = Number(state.dilationLevel || 0) < 0 ? -2 : 0;
+    // v111: Zooming IN while centered on a finished/manual deck in Stapel & Decks opens ONLY those 2–3 cards cleanly!
     if (oldLevel === -2 && delta > 0 && !state.openDeckFocus) {
       const hoveredDeck =
         (focusTile && focusTile.isFinishedDeck && focusTile.islandKey && Number(focusTile.islandLen || 0) >= 2 ? focusTile : null) ||
@@ -14478,7 +14482,7 @@
         return openDeckFocusByKey(hoveredDeck.islandKey);
       }
     }
-    const nextLevel = clamp(oldLevel + delta, -2, 2);
+    const nextLevel = delta < 0 ? -2 : 0;
     if (nextLevel === oldLevel) return false;
     if (state.unfoldedCard) {
       state.unfoldedCard = null;
@@ -14487,22 +14491,6 @@
     if (state.editingTileId && nextLevel < 0) {
       exitInPlaceEdit();
     }
-    const prevStride = oldLevel > 0 ? (1 << oldLevel) : 1;
-    const nextStride = nextLevel > 0 ? (1 << nextLevel) : 1;
-    const ratio = nextStride / prevStride;
-    const cw = cellW();
-    const ch = cellH();
-    const targetTile = nextLevel > 0 ? (focusTile || state.zoomTargetTile || nearestDiveableTile(state.cam.x, state.cam.y) || null) : null;
-    const fx = targetTile ? targetTile.wx : state.cam.x;
-    const fy = targetTile ? targetTile.wy : state.cam.y;
-    const focLabel = targetTile
-      ? shortLabel(
-          targetTile.isUserLocal
-            ? (targetTile.title || targetTile.cluster || "Eigene Kachel")
-            : cleanCardSourceName(targetTile.author || targetTile.cluster || targetTile.title || ""),
-          18
-        )
-      : "";
     const focusedBefore = nearestTileToWorld(state.cam.x, state.cam.y);
     const leavingStackTop =
       oldLevel === -2
@@ -14511,57 +14499,17 @@
           state.currentTiles.find((t) => t.isStackCard && t.stackIdx === state.stackIndex) ||
           focusedBefore
         : null;
-    if (nextLevel > 0 && delta > 0) {
-      // Only set/update entry focus when zooming DEEPER (1x -> 2x or 2x -> 4x), preserving true entry anchor on 4x -> 2x -> 1x return!
-      if (oldLevel <= 0 || !state.dilationFocus || !state.dilationFocus.baseId) {
-        state.dilationFocus = {
-          gx: Math.round(fx / Math.max(1, cw * prevStride)),
-          gy: Math.round(fy / Math.max(1, ch * prevStride)),
-          baseId: targetTile ? targetTile.baseId : null,
-          label: focLabel,
-        };
-      }
-      state.sublayerDuel = null;
-    } else if (nextLevel === -2) {
-      // Carry whichever card you were focused on right to the TOP of the ¼× Stapel!
+    if (nextLevel === -2) {
+      // Carry whichever card you were focused on right to the TOP of Stapel & Decks!
       state.activeStackCardId = focusedBefore && !focusedBefore.isToothGap ? focusedBefore.baseId : null;
       if (!state.activeStackCardId) state.stackIndex = 0;
     }
-    let surfacedSubCard = null;
-    if (oldLevel > 0 && nextLevel === 0) {
-      // Check if user zoomed out while resting on a NEW sub-layer card (different from entry anchor)!
-      // Pair Entry Anchor + New Sub-Layer Card as a crisp 1/2 Duel Island-Stack (new card on top) + gentle upper resonance!
-      const curCenter = focusedBefore;
-      const entryId = state.dilationFocus && state.dilationFocus.baseId;
-      if (curCenter && curCenter.baseId && entryId && curCenter.baseId !== entryId && !curCenter.isToothGap) {
-        surfacedSubCard = curCenter;
-        promoteCardToSurface(curCenter.baseId);
-        const duelKey = `duel::${entryId}::${curCenter.baseId}`;
-        state.sublayerDuel = { key: duelKey, entryBaseId: entryId, newBaseId: curCenter.baseId };
-        state.islandIndexByKey[duelKey] = 0;
-        state.sublayerResonance = {
-          spaceId: activeSpace().id,
-          cardId: curCenter.baseId,
-          tags: [...(curCenter.tags || [])],
-          cluster: curCenter.cluster || "",
-          until: Date.now() + 1000 * 60 * 15,
-        };
-      }
-    }
-    // v100: Capture anchor origins BEFORE unfolding ½× -> 1× or ¼× -> ½× so tucked cards physically fan out!
+    // Capture anchor origins BEFORE unfolding Stapel & Decks -> 1× Tisch so tucked cards physically fan out!
     const fanOutOrigins = new Map();
-    if (delta > 0 && oldLevel < 0) {
+    if (delta > 0 && oldLevel === -2) {
       for (const t of state.currentTiles || []) {
-        if (!t || t.isToothGap || t.isClearing) continue;
-        if (oldLevel === -1 && Array.isArray(t.islandTiles) && t.islandTiles.length >= 2) {
-          for (const sub of t.islandTiles) {
-            if (sub && sub.baseId && sub.baseId !== t.baseId) {
-              fanOutOrigins.set(sub.baseId, { wx: t.wx, wy: t.wy });
-            }
-          }
-        } else if (oldLevel === -2 && t.baseId) {
-          fanOutOrigins.set(t.baseId, { wx: 0, wy: 0 });
-        }
+        if (!t || t.isToothGap || t.isClearing || !t.baseId) continue;
+        fanOutOrigins.set(t.baseId, { wx: 0, wy: 0 });
       }
     }
     clearLivePaperFoldPreview();
@@ -14572,12 +14520,6 @@
     if (nextLevel === -2) {
       state.cam.x = state.target.x = 0;
       state.cam.y = state.target.y = 0;
-    } else if (oldLevel === -2 && nextLevel === -1) {
-      state.cam.x = state.target.x = 0;
-      state.cam.y = state.target.y = 0;
-    } else {
-      state.cam.x = state.target.x = fx * ratio;
-      state.cam.y = state.target.y = fy * ratio;
     }
     state.vel.x = state.vel.y = 0;
     state.zoom = state.targetZoom = 1.0;
@@ -14586,19 +14528,8 @@
       leporello: delta > 0 ? "unfold" : "fold",
       fanOutOrigins: fanOutOrigins.size ? fanOutOrigins : null,
     });
-    if (surfacedSubCard) {
-      const landed = state.currentTiles.find(
-        (x) =>
-          x.baseId === surfacedSubCard.baseId ||
-          (state.sublayerDuel && x.islandKey === state.sublayerDuel.key)
-      );
-      if (landed) {
-        state.target.x = landed.wx;
-        state.target.y = landed.wy;
-        state.snappySnapUntil = Date.now() + 260;
-      }
-    } else if (leavingStackTop && leavingStackTop.baseId) {
-      // Zooming back IN from ¼× Stapel unfolds the table directly centered on the active top stack card!
+    if (leavingStackTop && leavingStackTop.baseId) {
+      // Zooming back IN from Stapel & Decks unfolds the table directly centered on the active top stack card!
       const landed = state.currentTiles.find(
         (x) =>
           x.baseId === leavingStackTop.baseId ||
@@ -14609,63 +14540,25 @@
         state.cam.y = state.target.y = landed.wy;
         state.snappySnapUntil = Date.now() + 260;
       }
-    } else if (oldLevel === -1 && nextLevel === 0 && focusedBefore && focusedBefore.baseId) {
-      const landed = state.currentTiles.find(
-        (x) =>
-          x.baseId === focusedBefore.baseId ||
-          (Array.isArray(x.islandCards) && x.islandCards.some((ic) => ic.baseId === focusedBefore.baseId))
-      );
-      if (landed) {
-        state.target.x = landed.wx;
-        state.target.y = landed.wy;
-        state.snappySnapUntil = Date.now() + 240;
-      }
     }
     updateHudNow();
-    if (delta > 0 && nextLevel > 0 && targetTile) {
-      const targetBase = DATA.cards.find((c) => c.id === targetTile.baseId) || targetTile;
-      hydrateArchiveDepthForCard(targetBase);
-      hydrateWebDepthForCard(targetBase);
-      // If zooming into a user's quote/remix BSP card, also live-hydrate its referenced origin article!
-      if (targetBase.layout && targetBase.layout.root) {
-        for (const lf of bspCollectLeaves(targetBase.layout.root)) {
-          if (lf.originBaseId) {
-            const orig = DATA.cards.find((c) => c.id === lf.originBaseId);
-            if (orig) {
-              hydrateArchiveDepthForCard(orig);
-              hydrateWebDepthForCard(orig);
-            }
-          }
-        }
-      }
-      if (targetBase.forkedFrom && targetBase.forkedFrom.baseId) {
-        const orig = DATA.cards.find((c) => c.id === targetBase.forkedFrom.baseId);
-        if (orig) {
-          hydrateArchiveDepthForCard(orig);
-          hydrateWebDepthForCard(orig);
-        }
-      }
-    }
     toast(
-      surfacedSubCard
-        ? `Duell (1/2): „${shortLabel(surfacedSubCard.title, 22)}“ oben — Swipe wechselt zur Einstiegskarte`
-        : nextLevel === -2
-        ? "Kompakter Stapel (¼×) — deine Karten griffbereit"
-        : nextLevel === -1
-        ? "Insel-Ansicht (½×) — deine Anker mit zugeklappten Grüppchen"
-        : nextLevel === 0
-        ? "Offener Tisch (1×)"
-        : focLabel
-        ? `${nextStride}× aufgeklappt um „${focLabel}“`
-        : `Zwischenräume aufgeklappt (${nextStride}×)`
+      nextLevel === -2
+        ? T("Stapel & Decks — deine Karten kompakt griffbereit", "Stacks & Decks — cards gathered cleanly")
+        : T("Offener Tisch (1×)", "Open desk (1×)")
     );
     return true;
   }
 
   function animateDiveInto(tile) {
-    if (state.floorZ === 0 && state.dilationLevel < 2) {
-      stepDilationZoom(1, tile || null);
-      return;
+    if (state.floorZ === 0 && state.dilationLevel < 0) {
+      if (state.openDeckFocus) {
+        state.openDeckFocus = null;
+        state.dilationLevel = 0;
+      } else {
+        stepDilationZoom(2, tile || null);
+        return;
+      }
     }
     if (state.unfoldedCard) {
       state.unfoldedCard = null;
@@ -14691,8 +14584,10 @@
       closeDeckFocus();
       return;
     }
-    if (state.floorZ === 0 && state.dilationLevel > -2) {
-      stepDilationZoom(-1);
+    if (state.floorZ === 0) {
+      if (state.dilationLevel > -2) {
+        stepDilationZoom(-2);
+      }
       return;
     }
     if (state.floorZ >= 1) return;
@@ -14723,7 +14618,8 @@
     const vh = _vpH;
 
     const oldZ = state.targetZoom;
-    const minZ = state.floorZ >= 1 ? 0.88 : 0.42;
+    const atTopCeiling = state.floorZ >= 1 || (state.floorZ === 0 && state.dilationLevel <= -2 && !state.openDeckFocus);
+    const minZ = atTopCeiling ? 0.88 : 0.42;
     const newZ = clamp(oldZ * factor, minZ, 1.72);
     if (Math.abs(newZ - oldZ) < 0.0005) return;
 
@@ -15207,54 +15103,20 @@
     if (_foldPreviewCache.key === cacheKey) return _foldPreviewCache.map;
     const map = new Map();
     if (state.dilationLevel === 0 && tiles.length >= 2) {
-      const pinnedIds = new Set(activePins(sp).map((p) => p.baseId));
-      const curatedSet = new Set(Array.isArray(sp?.curatedCardIds) ? sp.curatedCardIds : []);
-      let cores = tiles.filter((ct) => ct.isUserLocal || ct.isForgeDoc || pinnedIds.has(ct.baseId) || isCardSaved(ct) || curatedSet.has(ct.baseId));
-      if (!cores.length) cores = tiles.slice(0, Math.min(3, tiles.length));
-      const coreIds = new Set(cores.map((c) => c.baseId));
-      const depthByCore = new Map(cores.map((c) => [c.baseId, 0]));
-      for (const ct of tiles) {
-        if (coreIds.has(ct.baseId)) {
-          map.set(ct.baseId, { isCore: true, dx: 0, dy: 0, rot: 0, depth: 0 });
-          continue;
-        }
-        let best = null;
-        let bestSc = -Infinity;
-        const cTags = new Set((ct.tags || []).map((x) => String(x).toLowerCase()));
-        for (const core of cores) {
-          let sc = -Math.hypot(ct.gx - core.gx, ct.gy - core.gy) * 0.45;
-          if (core.cluster && ct.cluster && String(core.cluster).toLowerCase() === String(ct.cluster).toLowerCase()) sc += 3.0;
-          for (const tg of core.tags || []) {
-            if (cTags.has(String(tg).toLowerCase())) sc += 1.4;
-          }
-          if (sc > bestSc) {
-            bestSc = sc;
-            best = core;
-          }
-        }
-        if (best) {
-          const d = (depthByCore.get(best.baseId) || 0) + 1;
-          depthByCore.set(best.baseId, d);
-          const off = Math.min(d, 3) * 3.5;
-          const tilt = (d % 2 === 0 ? 1 : -1) * Math.min(d, 3) * 0.65;
-          map.set(ct.baseId, {
-            isCore: false,
-            dx: best.wx - ct.wx + off,
-            dy: best.wy - ct.wy + off,
-            rot: tilt,
-            depth: d,
-          });
-        }
-      }
-    } else if (state.dilationLevel === -1 && tiles.length >= 2) {
+      const focal = nearestTileToWorld(state.cam.x, state.cam.y) || tiles[0];
+      const fx = focal ? Number(focal.wx || 0) : 0;
+      const fy = focal ? Number(focal.wy || 0) : 0;
       tiles.forEach((ct, idx) => {
-        const tilt = (idx % 2 === 0 ? 1 : -1) * 0.8;
+        const isAnchor = focal && ct.baseId === focal.baseId;
+        const d = isAnchor ? 0 : Math.min(idx + 1, 4);
+        const off = isAnchor ? 0 : Math.min(d, 3) * 3.5;
+        const tilt = isAnchor ? 0 : (d % 2 === 0 ? 1 : -1) * Math.min(d, 3) * 0.65;
         map.set(ct.baseId, {
-          isCore: idx === 0,
-          dx: -ct.wx * 0.52,
-          dy: -ct.wy * 0.52,
-          rot: idx === 0 ? 0 : tilt,
-          depth: idx === 0 ? 0 : Math.min(idx, 4),
+          isCore: isAnchor,
+          dx: isAnchor ? 0 : (fx - ct.wx) * 0.62 + off,
+          dy: isAnchor ? 0 : (fy - ct.wy) * 0.62 + off,
+          rot: tilt,
+          depth: d,
         });
       });
     }
@@ -15279,7 +15141,7 @@
   function updateLivePaperFoldPreview(z) {
     const canFold =
       state.floorZ === 0 &&
-      (state.dilationLevel === 0 || state.dilationLevel === -1) &&
+      state.dilationLevel === 0 &&
       !state.unfoldedCard &&
       !state.labyrinthDrag &&
       !state.openDeckFocus &&
@@ -15350,14 +15212,20 @@
     if (now >= state.zoomLockUntil && !state.inPlaceFocusZoom) {
       if (state.zoom >= ZOOM_IN_THRESHOLD) {
         const diveTile = (state.autoZoom && state.autoZoom.tile) || state.zoomTargetTile || nearestDiveableTile(state.cam.x, state.cam.y);
-        if (state.floorZ === 0 && state.dilationLevel < 2) {
-          stepDilationZoom(1, diveTile);
+        if (state.floorZ === 0 && state.dilationLevel < 0 && !state.openDeckFocus) {
+          stepDilationZoom(2, diveTile);
         } else {
+          if (state.openDeckFocus) {
+            state.openDeckFocus = null;
+            state.dilationLevel = 0;
+          }
           enterClusterForTile(diveTile);
         }
       } else if (state.zoom <= ZOOM_OUT_THRESHOLD && state.floorZ < 1) {
-        if (state.floorZ === 0 && state.dilationLevel > -2) {
-          stepDilationZoom(-1);
+        if (state.openDeckFocus) {
+          closeDeckFocus();
+        } else if (state.floorZ === 0 && state.dilationLevel > -2) {
+          stepDilationZoom(-2);
         } else if (state.floorZ < 0) {
           exitFloorUp();
         }
@@ -24517,7 +24385,7 @@
       }
       return;
     }
-    if (e.key.toLowerCase() === "h" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && !state.editingTileId && (state.floorZ < 0 || state.dilationLevel > 0)) {
+    if (e.key.toLowerCase() === "h" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && !state.editingTileId && (state.floorZ < 0 || state.dilationLevel !== 0 || state.openDeckFocus)) {
       e.preventDefault();
       surfaceHomeWithFind();
       return;
@@ -24574,9 +24442,13 @@
     } else if (e.key === "e" || e.key === "+" || e.key === "=") {
       animateDiveInto(nearestDiveableTile(state.cam.x, state.cam.y));
     }
-    else if (e.key === "q" || e.key === "-" || e.key === "Escape") {
+    else if (e.key === "q" || e.key === "-") {
       if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen || state.sourcesDrawerOpen) closeAllSideDrawers();
       else animateZoomOut();
+    } else if (e.key === "Escape") {
+      if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen || state.sourcesDrawerOpen) closeAllSideDrawers();
+      else if (state.floorZ < 0) animateZoomOut();
+      else if (state.floorZ === 0 && state.dilationLevel < 0) stepDilationZoom(2);
     } else if (e.key.toLowerCase() === "c") {
       state.target.x = 0;
       state.target.y = 0;
@@ -26156,7 +26028,8 @@
       if (Array.isArray(obj.stackView.layerSet)) state.stackLayerSet = normalizeStackLayerSet(obj.stackView.layerSet);
       else if (["own", "pinned", "saved"].includes(obj.stackView.layer)) state.stackLayerSet = normalizeStackLayerSet(obj.stackView.layer);
       if (["layers", "table", "custom"].includes(obj.stackView.order)) state.stackOrder = obj.stackView.order;
-      if (["deck", "grid", "line", "circle", "fan"].includes(obj.stackView.spread)) state.stackSpread = obj.stackView.spread;
+      if (["deck", "grid", "circle", "fan"].includes(obj.stackView.spread)) state.stackSpread = obj.stackView.spread;
+      else if (obj.stackView.spread === "line") state.stackSpread = "deck";
     }
     if (typeof obj.snapEnabled === "boolean") {
       state.snapEnabled = obj.snapEnabled;
@@ -30681,8 +30554,10 @@
   }
 
   $("#hud-horizon-badge")?.addEventListener("click", () => {
-    if (state.floorZ === 0 && state.dilationLevel !== 0) {
-      stepDilationZoom(-state.dilationLevel);
+    if (state.openDeckFocus) {
+      closeDeckFocus();
+    } else if (state.floorZ === 0 && state.dilationLevel !== 0) {
+      stepDilationZoom(2);
     }
   });
 
@@ -30773,7 +30648,7 @@
     });
     state.stackLayerSet = [];
     state.stackOrder = deck.or === "table" ? "table" : "layers";
-    state.stackSpread = ["deck", "grid", "line", "circle", "fan"].includes(deck.sp) ? deck.sp : "circle";
+    state.stackSpread = ["deck", "grid", "circle", "fan"].includes(deck.sp) ? deck.sp : "deck";
     state.stackIndex = 0;
     state.floorZ = 0;
     state.dilationLevel = -2;
@@ -30781,7 +30656,7 @@
     state.cam.y = state.target.y = 0;
     state.zoom = state.targetZoom = 1.0;
     renderGrid(null, { animateLabyrinth: true });
-    const spNames = { deck: "Stapel", grid: "Raster", line: "Linie", circle: "Kreis", fan: "Fächer" };
+    const spNames = { deck: "Stapel", grid: "Raster", circle: "Kreis", fan: "Fächer" };
     toast(`Stapel „${shortLabel(deck.t || "Geteilt", 22)}“ gelegt · ${importedIds.length} Karten (${spNames[state.stackSpread] || "Stapel"})`);
     return true;
   }
@@ -30851,7 +30726,7 @@
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(fullUrl).catch(() => {});
       }
-      const spNames = { deck: "Stapel", grid: "Raster", line: "Linie", circle: "Kreis", fan: "Fächer" };
+      const spNames = { deck: "Stapel", grid: "Raster", circle: "Kreis", fan: "Fächer" };
       toast(`Stapel-Link kopiert (${spNames[state.stackSpread] || "Stapel"} · Anonym)`);
       return;
     }

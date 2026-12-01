@@ -10507,7 +10507,7 @@ body[data-floor-depth] .grid-viewport {
   background: transparent !important;
   border-bottom: 1px solid var(--border);
   margin: 0 0 6px !important;
-  padding: 4px 0 !important;
+  padding: 6px 12px !important;
   font-weight: 600;
 }
 .anchor-exit-pill {
