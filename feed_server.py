@@ -7553,6 +7553,11 @@ class SocialStore:
     ) -> tuple[dict[str, list[tuple[str, int, str, int]]], dict[str, str]]:
         adj: dict[str, list[tuple[str, int, str, int]]] = {}
         names: dict[str, str] = {}
+        # Prefer explicit signed profile display names first so incoming friend requests show real names!
+        for r in conn.execute("SELECT pub_id, display_name FROM social_profiles WHERE display_name != ''"):
+            dn = str(r["display_name"] or "").strip()
+            if dn:
+                names[r["pub_id"]] = dn
         for r in conn.execute(
             "SELECT voucher_pub_id, target_pub_id, weight, target_name, created_at FROM social_vouches WHERE weight > 0"
         ):

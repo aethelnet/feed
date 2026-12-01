@@ -26928,6 +26928,39 @@
     }
   }
 
+  let _lastWotLivePollAt = 0;
+  async function refreshSocialWotLive({ force = false } = {}) {
+    if (!window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    if (!S.getPrefs().enabled || !S.getRelayBase()) return;
+    const now = Date.now();
+    if (!force && now - _lastWotLivePollAt < 4000) return;
+    _lastWotLivePollAt = now;
+    try {
+      await S.ensureIdentity();
+      await S.fetchWotGraph({ force: true });
+      const wotSum = S.getWotSummarySync();
+      const reqBadge = $("#kreis-req-badge");
+      if (reqBadge) {
+        const cnt = (wotSum.incomingRequests || []).length;
+        reqBadge.textContent = cnt ? ` (${cnt})` : "";
+      }
+      if (state.kreisDrawerOpen) renderSocialSourcesSection();
+      renderUserSpaceBar();
+    } catch {}
+  }
+
+  window.addEventListener("focus", () => {
+    refreshSocialWotLive({ force: false });
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") refreshSocialWotLive({ force: false });
+  });
+  setInterval(() => {
+    if (document.visibilityState === "visible") refreshSocialWotLive({ force: false });
+  }, 25000);
+  setTimeout(() => refreshSocialWotLive({ force: true }), 900);
+
   function setKreisDrawerOpen(open) {
     state.kreisDrawerOpen = !!open;
     if (state.kreisDrawerOpen) closeAllSideDrawers("kreis");
@@ -26936,11 +26969,7 @@
     syncRightDrawerBodyClass();
     if (state.kreisDrawerOpen) {
       renderSocialSourcesSection();
-      if (window.FEED_SOCIAL) {
-        window.FEED_SOCIAL.fetchWotGraph({ force: true }).then(() => {
-          if (state.kreisDrawerOpen) renderSocialSourcesSection();
-        }).catch(() => {});
-      }
+      refreshSocialWotLive({ force: true });
     }
   }
 
@@ -35376,9 +35405,19 @@
       if (!v) return;
       try {
         const id = await S.setDisplayName(v);
+        if (state.userSpaceData[id.pubId] && state.userSpaceData[id.pubId].profile) {
+          state.userSpaceData[id.pubId].profile.displayName = id.name;
+        }
+        const ownSp = state.spaces.find((s) => s && s.id === `user::${id.pubId}`);
+        if (ownSp) {
+          ownSp.name = id.name;
+          persistSpacesLocal();
+          renderSpacePills();
+        }
+        renderUserSpaceBar();
         renderSocialSourcesSection();
         if (state.appMode === "sheet" && window.FEED_SHEET?.render) window.FEED_SHEET.render();
-        toast(T(`Anzeigename: ${id.name}`, `Display name: ${id.name}`));
+        toast(T(`Anzeigename & Profil aktualisiert: ${id.name}`, `Display name & profile synced: ${id.name}`));
       } catch (err) {
         toast(err.message || String(err));
       }
@@ -35681,9 +35720,21 @@
               : T("Öffentlicher Blick", "Public view");
     const gridLockLbl = prof?.gridLock !== false ? T("Grid-Lock", "Grid-Lock") : T("Freies Grid", "Free grid");
     const prefs = S ? S.getPrefs() : null;
+    const wotSum = S ? S.getWotSummarySync() : { incomingRequests: [], mutualSet: new Set() };
+    const reqList = wotSum.incomingRequests || [];
+    const reqCnt = reqList.length;
     const isVouched = !!(prefs && prefs.vouches && prefs.vouches[sp.ownerPubId]);
+    const isMutualPeer = !!(wot?.isMutual || (wotSum.mutualSet && wotSum.mutualSet.has(sp.ownerPubId)));
+    const hasIncomingFromPeer = !isSelf && reqList.some((r) => r && r.pubId === sp.ownerPubId);
     const isKept = !!sp.pinnedHome;
     const countsTxt = `${openCnt} ${T("offen", "open")}${lockedCnt ? ` · ${lockedCnt} ${T("verdeckt", "locked")}` : ""}`;
+    const friendBtnLabel = isMutualPeer
+      ? T("Freunde ↔ ✓", "Friends ↔ ✓")
+      : hasIncomingFromPeer
+        ? T("Anfrage annehmen ↔", "Accept request ↔")
+        : isVouched
+          ? T("Anfrage gesendet ✓", "Request sent ✓")
+          : T("Als Freund anfragen", "Add friend");
 
     bar.innerHTML = `
       <div class="us-bar-main">
@@ -35696,13 +35747,14 @@
         ${
           isSelf
             ? `
-              <button type="button" class="btn primary sm" id="btn-us-save-layout" title="${T("Aktuelle Karten-Positionen signieren & als Grid-Lock im Portfolio speichern", "Sign & save current card positions as portfolio Grid-Lock")}">${T("Grid & Rücken sichern", "Save Grid-Lock")}</button>
+              ${reqCnt ? `<button type="button" class="btn primary sm" id="btn-us-requests" title="${T("Eingehende Freundschaftsanfragen im Kreis öffnen", "Open incoming friend requests in Circle")}">${T("Anfragen", "Requests")} (${reqCnt})</button>` : ""}
+              <button type="button" class="btn ${reqCnt ? "ghost" : "primary"} sm" id="btn-us-save-layout" title="${T("Aktuelle Karten-Positionen signieren & als Grid-Lock im Portfolio speichern", "Sign & save current card positions as portfolio Grid-Lock")}">${T("Grid & Rücken sichern", "Save Grid-Lock")}</button>
               <button type="button" class="btn ghost sm" id="btn-us-new-sheet" title="${T("Neues Blatt schreiben und übers Relay in dein Portfolio stellen", "Write a new Sheet and share it to your portfolio via relay")}">${T("+ Blatt", "+ Sheet")}</button>
               <button type="button" class="btn ghost sm" id="btn-us-copy-link">${T("Link (#u=…)", "Link (#u=…)")}</button>
               <button type="button" class="btn ghost sm" id="btn-us-edit-back">${T("Kartenrücken", "Card-Back")}</button>
             `
             : `
-              <button type="button" class="btn ${isVouched ? "ghost" : "primary"} sm" id="btn-us-vouch">${isVouched ? T("Gebürgt ✓", "Vouched ✓") : T("Bürgen / Folgen", "Vouch / Follow")}</button>
+              <button type="button" class="btn ${isVouched && !hasIncomingFromPeer ? "ghost" : "primary"} sm" id="btn-us-vouch">${friendBtnLabel}</button>
               <button type="button" class="btn ghost sm" id="btn-us-keep">${isKept ? T("In Leiste ✓", "Pinned ✓") : T("Als Fach behalten", "Keep as Bay")}</button>
             `
         }
@@ -35896,6 +35948,10 @@
       toast(T("Portfolio-Link (#u=…) kopiert", "Portfolio link (#u=…) copied"));
       return;
     }
+    if (e.target.closest("#btn-us-requests")) {
+      setKreisDrawerOpen(true);
+      return;
+    }
     if (e.target.closest("#btn-us-edit-back")) {
       setKreisDrawerOpen(true);
       return;
@@ -35904,12 +35960,18 @@
       const us = state.userSpaceData[sp.ownerPubId];
       const name = us?.profile?.displayName || sp.name || sp.ownerPubId;
       const curW = Number(S.getPrefs().vouches?.[sp.ownerPubId]?.weight || 0);
-      const nextW = curW > 0 ? 0 : 1;
+      const nextW = curW > 0 ? 0 : 2;
       try {
         await S.vouchPerson({ pubId: sp.ownerPubId, name, weight: nextW });
+        await S.fetchWotGraph({ force: true });
         renderSocialSourcesSection();
         await openUserSpace(sp.ownerPubId, { silent: true });
-        toast(nextW > 0 ? T(`Gebürgt (1. Grad): ${name}`, `Vouched (1st deg): ${name}`) : T(`Bürgschaft gelöst: ${name}`, `Vouch removed: ${name}`));
+        const nowMut = S.getWotSummarySync().mutualSet?.has(sp.ownerPubId);
+        toast(
+          nextW > 0
+            ? (nowMut ? T(`Jetzt gegenseitig Freunde ↔: ${name}`, `Now mutual friends ↔: ${name}`) : T(`Freundschaftsanfrage gesendet an: ${name}`, `Friend request sent to: ${name}`))
+            : T(`Freundschaft / Bürgschaft gelöst: ${name}`, `Friendship / vouch removed: ${name}`)
+        );
       } catch (err) {
         toast(err.message || String(err));
       }

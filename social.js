@@ -207,6 +207,12 @@
     if (!clean) return id;
     const next = { ...id, name: clean };
     saveStoredIdentity(next);
+    saveLocalProfile({ displayName: clean });
+    if (prefs.enabled && getRelayBase()) {
+      try {
+        await publishProfile({ displayName: clean });
+      } catch {}
+    }
     return next;
   }
 
