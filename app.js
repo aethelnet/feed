@@ -13448,6 +13448,8 @@
           ? renderIslandControlsHtml(t)
           : t.isPeeledSide
           ? renderPeeledControlsHtml(t)
+          : t.isStackCard && t.stackSpread === "deck" && t.stackDepth === 0
+          ? renderMainStackControlsHtml(t)
           : "";
         const stackRot = t.isStackCard && t.stackRot ? ` rotate(${t.stackRot.toFixed(1)}deg)` : "";
         const stackScale = (t.isStackCard || t.isPeeledSide || t.isFinishedDeck) && t.stackScale && t.stackScale !== 1 ? ` scale(${t.stackScale.toFixed(3)})` : "";
@@ -13984,38 +13986,49 @@
       return true;
     }
     if (targetType === "finished-deck" && targetKey) {
+      const decksAll = (state.finishedDecksBySpace[sp.id] ||= []);
+      const mListAll = (state.manualStacksBySpace ||= {})[sp.id] || [];
       if (String(targetKey).startsWith("ustack::")) {
-        const mList = (state.manualStacksBySpace ||= {})[sp.id] || [];
-        const msTarget = mList.find((ms) => ms && ms.key === targetKey);
+        const msTarget = mListAll.find((ms) => ms && ms.key === targetKey);
         if (!msTarget) return false;
         pushBoardUndo("Auf Stapel gelegt");
         state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter((id) => id !== draggedBaseId);
-        for (const ms of mList) {
+        for (const fd of decksAll) {
+          if (fd && Array.isArray(fd.ids)) fd.ids = fd.ids.filter((id) => id !== draggedBaseId);
+        }
+        state.finishedDecksBySpace[sp.id] = decksAll.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
+        for (const ms of mListAll) {
           if (ms && Array.isArray(ms.ids) && ms.key !== targetKey) {
             ms.ids = ms.ids.filter((id) => id !== draggedBaseId);
           }
         }
         msTarget.ids = [draggedBaseId, ...(msTarget.ids || []).filter((id) => id !== draggedBaseId)];
-        state.manualStacksBySpace[sp.id] = mList.filter((ms) => Array.isArray(ms.ids) && ms.ids.length >= 2);
+        state.manualStacksBySpace[sp.id] = mListAll.filter((ms) => Array.isArray(ms.ids) && ms.ids.length >= 2);
         state.islandIndexByKey[targetKey] = 0;
+        persistFinishedDecksLocal();
         persistManualStacksLocal();
         persistStackPeeledLocal();
         renderGrid(null, { animateLabyrinth: true });
         toast(`Auf Stapel gelegt (1/${msTarget.ids.length})`);
         return true;
       }
-      const decks = (state.finishedDecksBySpace[sp.id] ||= []);
-      const targetDeck = decks.find((d) => d && d.id === targetKey);
+      const targetDeck = decksAll.find((d) => d && d.id === targetKey);
       if (!targetDeck) return false;
       pushBoardUndo(`Auf „${targetDeck.name || "Deck"}“ gestapelt`);
       state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter((id) => id !== draggedBaseId);
-      for (const fd of decks) {
+      for (const fd of decksAll) {
         if (fd && Array.isArray(fd.ids) && fd.id !== targetDeck.id) {
           fd.ids = fd.ids.filter((id) => id !== draggedBaseId);
         }
       }
+      if (mListAll.length) {
+        state.manualStacksBySpace[sp.id] = mListAll
+          .map((ms) => ({ ...ms, ids: (ms.ids || []).filter((id) => id !== draggedBaseId) }))
+          .filter((ms) => ms.ids.length >= 2);
+        persistManualStacksLocal();
+      }
       targetDeck.ids = [draggedBaseId, ...targetDeck.ids.filter((id) => id !== draggedBaseId)];
-      state.finishedDecksBySpace[sp.id] = decks.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
+      state.finishedDecksBySpace[sp.id] = decksAll.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
       state.islandIndexByKey[`fdeck::${sp.id}::${targetDeck.id}`] = 0;
       persistFinishedDecksLocal();
       persistStackPeeledLocal();
@@ -14115,6 +14128,23 @@
     }
     updateHudNow();
     return true;
+  }
+
+  function renderMainStackControlsHtml(t) {
+    if (!t || !t.isStackCard || t.stackSpread !== "deck" || t.stackDepth !== 0) return "";
+    const len = Math.max(1, Number(t.stackTotal || 1));
+    const idx = clamp(Number(t.stackIdx || 0), 0, len - 1);
+    const navHtml = len >= 2
+      ? `
+      <button type="button" class="island-nav-btn is-prev" data-stack-flip="-1" title="${esc(T("Vorherige Karte im Hauptstapel (‹)", "Previous card in main stack (‹)"))}" aria-label="${esc(T("Vorherige Karte", "Previous card"))}">‹</button>
+      <button type="button" class="island-nav-btn is-next" data-stack-flip="1" title="${esc(T("Nächste Karte im Hauptstapel (›)", "Next card in main stack (›)"))}" aria-label="${esc(T("Nächste Karte", "Next card"))}">›</button>`
+      : "";
+    return `
+      <div class="island-top-bar is-main-stack-bar">
+        <button type="button" class="island-peel-btn" data-stack-peel="1" title="${esc(T("Oberste Karte vom Hauptstapel abheben", "Peel top card from main stack"))}" aria-label="${esc(T("Karte abheben", "Peel card"))}">↗</button>
+        <button type="button" class="island-pill" data-stack-flip="1" title="${esc(T("Weiterblättern im Hauptstapel (‹ › oder Pfeiltasten)", "Step through main stack (‹ › or arrow keys)"))}"><span class="mono">${idx + 1}/${len}</span> · ${esc(T("Stapel", "Stack"))}</button>
+      </div>
+      ${navHtml}`;
   }
 
   function renderPeeledControlsHtml(t) {
@@ -16243,7 +16273,7 @@
             const pId = e.pointerId;
             tileEl.classList.add("is-lift-arming");
             holdLiftCandidate = { pointerId: pId, tileEl, tileObj, x: e.clientX, y: e.clientY };
-            const holdDelay = tileEl.classList.contains("is-island-stack") ? 380 : 260;
+            const holdDelay = state.dilationLevel === -2 ? 240 : (tileEl.classList.contains("is-island-stack") ? 360 : 260);
             holdLiftTimer = setTimeout(() => {
               if (!moved && isPanning && holdLiftCandidate && holdLiftCandidate.pointerId === pId && activePointers.size === 1) {
                 const c = holdLiftCandidate;
@@ -17947,6 +17977,29 @@
       if (Number.isFinite(gx) && Number.isFinite(gy)) {
         spawnInPlaceTiledCard(gx, gy);
       }
+      return;
+    }
+    const mainStackFlipBtn = e.target.closest("[data-stack-flip]");
+    if (mainStackFlipBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const n = state.currentTiles.filter((t) => t.isStackCard).length;
+      if (n > 0) {
+        state.stackIndex = (state.stackIndex + Number(mainStackFlipBtn.dataset.stackFlip || 1) + n) % n;
+        const topCard = state.currentTiles.find((t) => t.isStackCard && t.stackIdx === state.stackIndex);
+        if (topCard) {
+          state.activeStackCardId = topCard.baseId;
+          recordVisit(topCard);
+        }
+        renderGrid(null, { animateLabyrinth: true });
+      }
+      return;
+    }
+    const mainStackPeelBtn = e.target.closest("[data-stack-peel]");
+    if (mainStackPeelBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      peelCardFromQuarterDeck();
       return;
     }
     const islandFaceDownBtn = e.target.closest("[data-island-facedown]");
@@ -24858,13 +24911,16 @@
             rawIdx: -1,
             block: {
               type: "audio",
-              audioUrl: leaf.blobCid ? state.blobUrls[leaf.blobCid] : null,
+              audioUrl: (leaf.blobCid ? state.blobUrls[leaf.blobCid] : null) || leaf.audioUrl || null,
+              archiveIdentifier: leaf.archiveIdentifier || null,
+              audioEmbedUrl: leaf.audioEmbedUrl || null,
+              audioProvider: leaf.audioProvider || null,
               blobCid: leaf.blobCid || null,
               durationSec: leaf.durationSec || 30,
-              label: leaf.title || card.title || "Audio",
+              label: leaf.audioLabel || leaf.title || card.title || "Audio",
               synthPreset: "tape",
             },
-            label: leaf.title || card.title || "Audio",
+            label: leaf.audioLabel || leaf.title || card.title || "Audio",
           });
         }
       });
@@ -24911,6 +24967,45 @@
 
     const recentSet = new Set(state.audioRecentIds || []);
     recentSet.add(currentCard.id);
+
+    // 0. STACK-FIRST PLAYBACK: if this track lives inside a stack/deck (manual stack, finished deck, or active Main Stack),
+    // finish playing that exact stack in order BEFORE jumping elsewhere on the desk!
+    const activeStackOrders = [];
+    for (const ms of (state.manualStacksBySpace && state.manualStacksBySpace[sp.id]) || []) {
+      if (ms && Array.isArray(ms.ids) && ms.ids.length >= 2) activeStackOrders.push(ms.ids);
+    }
+    for (const fd of (state.finishedDecksBySpace && state.finishedDecksBySpace[sp.id]) || []) {
+      if (fd && Array.isArray(fd.ids) && fd.ids.length >= 2) activeStackOrders.push(fd.ids);
+    }
+    if (state.dilationLevel === -2) {
+      const mainStackIds = (state.currentTiles || [])
+        .filter((t) => t && t.isStackCard && t.baseId)
+        .sort((a, b) => Number(a.stackOrderNum || 0) - Number(b.stackOrderNum || 0))
+        .map((t) => t.baseId);
+      if (mainStackIds.length >= 2) activeStackOrders.push(mainStackIds);
+    }
+    for (const stackIds of activeStackOrders) {
+      const pos = stackIds.indexOf(currentCard.id);
+      if (pos < 0) continue;
+      // Walk forward from pos+1 .. end, then wrap 0 .. pos-1 for any unheard cards in this exact stack
+      const orderedRest = [...stackIds.slice(pos + 1), ...stackIds.slice(0, pos)];
+      for (const cid of orderedRest) {
+        if (recentSet.has(cid)) continue;
+        const cand = DATA.cards.find((x) => x.id === cid);
+        if (!isEligibleAudioCard(cand)) continue;
+        const blks = getPlayableAudioBlocksForCard(cand);
+        const hasAudEmb = !blks.length && Array.isArray(cand.blocks) && cand.blocks.some((b) => isAudioEmbedBlock(b) && b.embedUrl);
+        if (blks.length || hasAudEmb) {
+          return {
+            card: cand,
+            blockIdx: 0,
+            label: cand.title || (blks[0] && blks[0].label) || "Audio",
+            reason: T("Nächster im Stapel", "Next in stack"),
+            kind: "stack",
+          };
+        }
+      }
+    }
 
     // 1. Directly CONNECTED audio cards (provenance sources via originBaseId/cardId, forkedFrom, reply parent, or cards referencing currentCard!)
     const connectedIds = new Set();
@@ -25295,6 +25390,17 @@
     }
     const safeIdx = Math.max(0, Math.min(blks.length - 1, Number(blockIdx || 0)));
     const entry = blks[safeIdx];
+    if (entry && entry.block && entry.block.audioEmbedUrl && !entry.block.audioUrl && !entry.block.blobCid && isSafeVideoEmbedUrl(entry.block.audioEmbedUrl)) {
+      const provLbl = formatMediaProviderTag(entry.block.audioProvider || "", false, "");
+      mountEmbedInOmniPlayer(base, entry.block.audioEmbedUrl, {
+        provider: provLbl,
+        isAudioEmbed: true,
+        pinnedToCorner: true,
+        blockIdx: safeIdx,
+      });
+      if (!silent) toast(T(`${provLbl} im Player unten geöffnet`, `${provLbl} opened in bottom player`));
+      return true;
+    }
     const deskTile = (state.currentTiles || []).find((t) => (t.baseId || t.id) === base.id);
     const key = keyOverride || (deskTile && safeIdx === 0 ? `tile::${deskTile.uid}` : `card-audio::${base.id}::${safeIdx}`);
     const wasSameKey = ENG.isAudioPlaying(key);
@@ -30287,7 +30393,10 @@
           </div>`;
       }
 
-      outerRailsHtml = `
+      const inStackView = !!(t.isStackCard || t.isPeeledSide || t.isFinishedDeck || state.dilationLevel === -2);
+      outerRailsHtml = inStackView
+        ? ""
+        : `
         <div class="ip-span-rail is-right">
           ${sx < 4 ? `<button type="button" class="ip-span-btn" data-ip-grow="1,0" data-ip-card="${esc(t.baseId)}" title="Nach rechts über nächste Spalte erweitern (+ Spalte)">+</button>` : ""}
           ${sx > 1 ? `<button type="button" class="ip-span-btn is-minus" data-ip-grow="-1,0" data-ip-card="${esc(t.baseId)}" title="Eine Spalte schmaler">−</button>` : ""}
@@ -30340,6 +30449,8 @@
       ? renderIslandControlsHtml(t)
       : t.isPeeledSide
       ? renderPeeledControlsHtml(t)
+      : t.isStackCard && t.stackSpread === "deck" && t.stackDepth === 0
+      ? renderMainStackControlsHtml(t)
       : "";
     const stackRot = t.isStackCard && t.stackRot ? ` rotate(${t.stackRot.toFixed(1)}deg)` : "";
     const stackScale = (t.isStackCard || t.isPeeledSide || t.isFinishedDeck) && t.stackScale && t.stackScale !== 1 ? ` scale(${t.stackScale.toFixed(3)})` : "";
@@ -31783,6 +31894,7 @@
 
     const growBtn = e.target.closest("[data-ip-grow]");
     if (growBtn) {
+      if (state.dilationLevel === -2) return true;
       const card = DATA.cards.find((c) => c.id === growBtn.dataset.ipCard);
       const [dx, dy] = growBtn.dataset.ipGrow.split(",").map(Number);
       if (card) growInPlaceCard(card, dx || 0, dy || 0);

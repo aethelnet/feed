@@ -9191,8 +9191,13 @@ body[data-floor-depth="3"] .compass-edge-labels {
     5px 5px 0 -1px var(--surface),
     5px 5px 0 0 var(--text) !important;
 }
+.tile.is-stack-top:not(.is-unfolded):not(.is-in-place-edit) {
+  overflow: visible !important;
+}
 .tile.is-island-stack:not(.is-unfolded):not(.is-bsp-tile) > .t-hero-media,
-.tile.is-island-stack:not(.is-unfolded):not(.is-bsp-tile) > .t-vinner {
+.tile.is-island-stack:not(.is-unfolded):not(.is-bsp-tile) > .t-vinner,
+.tile.is-stack-top:not(.is-unfolded):not(.is-bsp-tile) > .t-hero-media,
+.tile.is-stack-top:not(.is-unfolded):not(.is-bsp-tile) > .t-vinner {
   overflow: hidden;
 }
 .island-top-bar {
@@ -9252,7 +9257,9 @@ body[data-floor-depth="3"] .compass-edge-labels {
 .tile.is-island-stack:hover .island-peel-btn,
 .tile.is-island-stack:focus-within .island-peel-btn,
 .tile.is-peeled-side:hover .island-peel-btn,
-.tile.is-peeled-side:focus-within .island-peel-btn {
+.tile.is-peeled-side:focus-within .island-peel-btn,
+.tile.is-stack-top:hover .island-peel-btn,
+.tile.is-stack-top:focus-within .island-peel-btn {
   opacity: 1;
   pointer-events: auto;
 }
@@ -9275,7 +9282,8 @@ body.mode-foto .island-peel-btn {
   opacity: 0;
   pointer-events: none;
 }
-.tile.is-bsp-tile.is-island-stack .ip-idle-actions {
+.tile.is-bsp-tile.is-island-stack .ip-idle-actions,
+.tile.is-bsp-tile.is-stack-top .ip-idle-actions {
   top: 31px;
 }
 @keyframes islandSwipeNext {
@@ -9469,9 +9477,16 @@ body.mode-foto .island-peel-btn {
 }
 .island-nav-btn.is-prev { left: -12px; }
 .island-nav-btn.is-next { right: -12px; }
+.tile.is-stack-top .island-nav-btn,
+.tile.is-finished-deck .island-nav-btn {
+  opacity: 0.72;
+  pointer-events: auto;
+}
 .tile.is-island-stack:hover .island-nav-btn,
-.tile.is-island-stack:focus-within .island-nav-btn {
-  opacity: 0.96;
+.tile.is-island-stack:focus-within .island-nav-btn,
+.tile.is-stack-top:hover .island-nav-btn,
+.tile.is-stack-top:focus-within .island-nav-btn {
+  opacity: 0.98;
   pointer-events: auto;
 }
 .island-nav-btn:hover {
@@ -15077,7 +15092,7 @@ body.dark .cp-guard-banner {
 
 /* ==================== v80b: SMOOTH 60FPS CANVAS CONTAINMENT + CALM IDLE AUDIO / BOLD ACTIVE OBSIDIAN ==================== */
 /* Offscreen tile paint-skipping without breaking getBoundingClientRect() or overflowing active editors/popovers */
-.tile:not(.is-in-place-edit):not(.is-unfolded):not(.is-flipped):not(.is-labyrinth-dragging):not(.is-box-moving):not(.is-stack-card) {
+.tile:not(.is-in-place-edit):not(.is-unfolded):not(.is-flipped):not(.is-labyrinth-dragging):not(.is-box-moving):not(.is-stack-card):not(.is-island-stack):not(.is-finished-deck) {
   contain: layout style;
   content-visibility: auto;
   contain-intrinsic-size: 308px 308px;
