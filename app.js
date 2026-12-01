@@ -18894,12 +18894,12 @@
     renderGrid();
   });
 
-  // ==================== V43: UNIFIED PAPIER PRESETS, BUILDER & STANDALONE FOTO LIGHT-TABLE ====================
+  // ==================== V43 / V126: UNIFIED PAPIER PRESETS, BUILDER & STANDALONE FOTO LIGHT-TABLE ====================
   const PAPER_ZEITUNG = {
-    bg: "#f3efe4",
-    surface: "#f8f5ec",
-    text: "#1b1a17",
-    accent: "#3f5b4e",
+    bg: "#ece5d5",
+    surface: "#f3ede0",
+    text: "#181714",
+    accent: "#23415a",
     media: "soft",
     font: "serif",
     fx: "grain",
@@ -19008,6 +19008,7 @@
     } catch {}
     document.body.classList.toggle("mode-light", next === "light");
     document.body.classList.toggle("dark", next === "dark");
+    document.body.classList.toggle("paper-zeitung", next === "zeitung");
     if (next === "zeitung") {
       state.displayLens = normalizeDisplayLens({ ...state.displayLens, ...PAPER_ZEITUNG, active: true, activeSavedId: "__zeitung__" });
     } else if (next !== "custom") {
@@ -19189,9 +19190,9 @@
   });
 
   const PAPER_PRESET_PALETTES = {
-    vanilla: { bg: "#ffffff", surface: "#ffffff", text: "#0a0a0a", accent: "#0a0a0a", media: "full", font: "auto", fx: "none" },
-    light: { bg: "#f8f7f4", surface: "#fcfbf9", text: "#121413", accent: "#2e6656", media: "full", font: "auto", fx: "none" },
-    dark: { bg: "#111111", surface: "#151515", text: "#f5f5f5", accent: "#63ad97", media: "full", font: "auto", fx: "none" },
+    vanilla: { bg: "#fcfcfa", surface: "#ffffff", text: "#0e0e0d", accent: "#0e0e0d", media: "full", font: "auto", fx: "none" },
+    light: { bg: "#f4efe4", surface: "#faf7ef", text: "#181714", accent: "#27584a", media: "full", font: "auto", fx: "none" },
+    dark: { bg: "#0f0f0e", surface: "#151513", text: "#efece4", accent: "#dfd9cb", media: "full", font: "auto", fx: "none" },
     zeitung: { ...PAPER_ZEITUNG },
   };
   function seedCustomLensFromActivePreset() {
@@ -21550,6 +21551,60 @@
       return null;
     };
 
+    const renderMarginaliaItemHtml = (r) => {
+      const authorClean = String(r.author || "").trim();
+      const isFullReplySheet = !!(r.sheetDocId || r.isForgeDoc);
+      const isEditingThis = !isFullReplySheet && state.editingMarginaliaId === r.id;
+      const actBtnHtml = isFullReplySheet
+        ? `<button type="button" class="cm-fmt-btn" data-cm-fly-reply="${esc(r.id)}">${T("Blatt öffnen", "Open sheet")}</button>`
+        : r.isUserLocal
+        ? `<span class="cm-marg-acts">${!isEditingThis ? `<button type="button" class="cm-fmt-btn" data-edit-marginalia="${esc(r.id)}" title="${T("Notiz bearbeiten", "Edit note")}">✎</button>` : ""}<button type="button" class="ts-del" data-del-marginalia="${esc(r.id)}" title="${T("Notiz löschen", "Delete note")}">×</button></span>`
+        : "";
+      const bodyOrEditHtml = isEditingThis
+        ? `<div class="cm-marg-edit-box">
+             <textarea id="cm-edit-marginalia-ta" class="cm-textarea" rows="2">${esc(r.body || "")}</textarea>
+             <div class="cm-marg-edit-bar">
+               <span class="mono sm muted">${T("Enter speichert · #Tags klickbar", "Enter saves · #Tags clickable")}</span>
+               <div style="display:flex;gap:5px;">
+                 <button type="button" class="btn ghost sm" data-cancel-marginalia="1">${T("Abbrechen", "Cancel")}</button>
+                 <button type="button" class="btn primary sm" data-save-marginalia="${esc(r.id)}">${T("Speichern", "Save")}</button>
+               </div>
+             </div>
+           </div>`
+        : `<div class="cm-reply-post-body">${renderNoteBodyWithTagsHtml(r.body)}</div>`;
+      const metaLabel = isFullReplySheet
+        ? `<strong>${esc(authorClean)}</strong> · ${T("Antwort-Blatt", "Reply Sheet")}`
+        : `<strong>${T("Notiz", "Note")}</strong> · ${T("Privat", "Private")}`;
+      return `
+          <div class="cm-reply-post-card" data-reply-card-id="${esc(r.id)}">
+            <div class="cm-reply-post-head">
+              <span>${metaLabel}</span>
+              ${actBtnHtml}
+            </div>
+            ${r.replyTo && r.replyTo.passage ? `<div class="cm-reply-quote">„${esc(shortLabel(r.replyTo.passage, 110))}“</div>` : ""}
+            ${bodyOrEditHtml}
+          </div>`;
+    };
+
+    const renderMarginaliaComposerHtml = (bi) => {
+      const customQuoteHtml = state.modalReplyCustomPassage
+        ? `<div class="cm-sel-quote-preview"><span>„${esc(shortLabel(state.modalReplyCustomPassage, 150))}“</span><button type="button" class="ts-del" data-reply-clear-passage="1" title="${T("Markierung entfernen", "Clear selection")}">×</button></div>`
+        : "";
+      return `
+          <div class="cm-passage-composer">
+            <div class="rd-row-between">
+              <span class="mono sm muted">${state.modalReplyCustomPassage ? T("Randnotiz zur markierten Stelle", "Margin note on selection") : T("Randnotiz (privat)", "Margin note (private)")}</span>
+              <button type="button" class="ts-del" data-reply-cancel="1" title="${T("Schließen (Esc)", "Close (Esc)")}">×</button>
+            </div>
+            ${customQuoteHtml}
+            <textarea id="cm-reply-text" class="cm-textarea" rows="2" placeholder="${T("Kurzer Merker für dich (#tag optional)…", "Quick private margin note (#tag optional)…")}"></textarea>
+            <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
+              <span class="mono sm muted">${T("Nur für dich · Enter speichert", "Private to you · Enter saves")}</span>
+              <button type="button" class="btn primary sm" data-reply-submit="${bi}">${T("Notiz speichern", "Save note")}</button>
+            </div>
+          </div>`;
+    };
+
     const blocksHtml = (c.blocks || [])
       .map((b, bi) => {
         if (!b) return "";
@@ -21818,68 +21873,9 @@
         if (!blkInner) return "";
 
         const hereReplies = cardReplies.filter((r) => r.replyTo.blockIndex === bi || (bi === 0 && r.replyTo.blockIndex == null));
-        const repliesHtml = hereReplies
-          .map((r) => {
-            const visLbl = ENG.visibilityShort(r.visibility);
-            const authorClean = String(r.author || "").trim();
-            const visSuffix = visLbl && !authorClean.toLowerCase().includes(visLbl.toLowerCase()) ? ` · ${visLbl}` : "";
-            const isFullReplySheet = !!(r.sheetDocId || r.isForgeDoc);
-            const isEditingThis = !isFullReplySheet && state.editingMarginaliaId === r.id;
-            const actBtnHtml = isFullReplySheet
-              ? `<button type="button" class="cm-fmt-btn" data-cm-fly-reply="${esc(r.id)}">${T("Blatt öffnen", "Open sheet")}</button>`
-              : r.isUserLocal
-              ? `<span class="cm-marg-acts">${!isEditingThis ? `<button type="button" class="cm-fmt-btn" data-edit-marginalia="${esc(r.id)}" title="${T("Notiz bearbeiten", "Edit note")}">✎</button>` : ""}<button type="button" class="ts-del" data-del-marginalia="${esc(r.id)}" title="${T("Notiz löschen", "Delete note")}">×</button></span>`
-              : "";
-            const bodyOrEditHtml = isEditingThis
-              ? `<div class="cm-marg-edit-box">
-                   <textarea id="cm-edit-marginalia-ta" class="cm-textarea" rows="2">${esc(r.body || "")}</textarea>
-                   <div class="cm-marg-edit-bar">
-                     <span class="mono sm muted">${T("#Tags im Text werden klickbar", "#Tags in text become clickable")}</span>
-                     <div style="display:flex;gap:5px;">
-                       <button type="button" class="btn ghost sm" data-cancel-marginalia="1">${T("Abbrechen", "Cancel")}</button>
-                       <button type="button" class="btn primary sm" data-save-marginalia="${esc(r.id)}">${T("Speichern", "Save")}</button>
-                     </div>
-                   </div>
-                 </div>`
-              : `<div class="cm-reply-post-body">${renderNoteBodyWithTagsHtml(r.body)}</div>`;
-            return `
-          <div class="cm-reply-post-card" data-reply-card-id="${esc(r.id)}">
-            <div class="cm-reply-post-head">
-              <span><strong>${esc(authorClean)}</strong> · ${isFullReplySheet ? T("Antwort-Blatt", "Reply Sheet") : T("Notiz", "Note")}${esc(visSuffix)}</span>
-              ${actBtnHtml}
-            </div>
-            ${r.replyTo && r.replyTo.passage ? `<div class="cm-reply-quote">„${esc(shortLabel(r.replyTo.passage, 110))}“</div>` : ""}
-            ${bodyOrEditHtml}
-          </div>`;
-          })
-          .join("");
-
+        const repliesHtml = hereReplies.map(renderMarginaliaItemHtml).join("");
         const isReplyingHere = state.modalReplyBlockIdx === bi;
-        const customQuoteHtml =
-          isReplyingHere && state.modalReplyCustomPassage
-            ? `<div class="cm-sel-quote-preview"><span>„${esc(shortLabel(state.modalReplyCustomPassage, 150))}“</span><button type="button" class="ts-del" data-reply-clear-passage="1" title="${T("Auf ganzen Block zurücksetzen", "Reset to full block")}">×</button></div>`
-            : "";
-        const composerHtml = isReplyingHere
-          ? `
-          <div class="cm-passage-composer">
-            <div class="rd-row-between">
-              <span class="mono sm muted">${state.modalReplyCustomPassage ? T("Notiz zu deiner markierten Stelle", "Note on your highlighted passage") : T("Notiz zu diesem Absatz", "Note on this paragraph")}</span>
-              <button type="button" class="ts-del" data-reply-cancel="1">×</button>
-            </div>
-            ${customQuoteHtml}
-            <textarea id="cm-reply-text" class="cm-textarea" rows="2" placeholder="${T("Gedanke, Einordnung oder Frage an Kollegen zu dieser Stelle…", "Thought, context, or question for colleagues on this passage…")}"></textarea>
-            <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
-              <div class="seg-switch" role="group">
-                <button type="button" class="seg-btn ${curModalVis === "local" ? "active" : ""}" data-mrep-vis="local">${T("Lokal", "Local")}</button>
-                <button type="button" class="seg-btn ${curModalVis === "e2ee" ? "active" : ""}" data-mrep-vis="e2ee">E2EE</button>
-                <button type="button" class="seg-btn ${curModalVis === "public" ? "active" : ""}" data-mrep-vis="public" ${replyPubAllowed ? "" : "disabled"}>${T("Öffentlich", "Public")}</button>
-              </div>
-              <div style="display:flex;gap:5px;">
-                <button type="button" class="btn primary sm" data-reply-submit="${bi}">${T("Notiz speichern", "Save note")}</button>
-              </div>
-            </div>
-          </div>`
-          : "";
+        const composerHtml = isReplyingHere ? renderMarginaliaComposerHtml(bi) : "";
 
         return `
         <div class="cm-passage-wrap" data-passage-bi="${bi}">
@@ -22243,6 +22239,13 @@
             <button type="button" class="btn primary sm" data-book-load-more="${esc(realCardObj.id)}">${T("Buch hier lesen", "Read book here")}</button>
           </div>`
         : "";
+    const sheetOrCompMarginaliaHtml =
+      (hasSheetBody || hasCompLayout) && (cardReplies.length || state.modalReplyBlockIdx !== null)
+        ? `<div class="cm-sheet-marginalia">
+             ${cardReplies.map(renderMarginaliaItemHtml).join("")}
+             ${state.modalReplyBlockIdx !== null ? renderMarginaliaComposerHtml(Number(state.modalReplyBlockIdx || 0)) : ""}
+           </div>`
+        : "";
     const blocksClass = `cm-blocks${viewMode === "read" ? " is-mode-read" : viewMode === "media" ? " is-mode-media" : ""}`;
     const bodyContent = state.readerShowBack
       ? `<div class="cm-back-stage">${renderCardBackForReader(c, sp)}</div>`
@@ -22258,10 +22261,10 @@
       ${viewMode !== "images" ? catalogBrowserHtml : ""}
       ${
         hasSheetBody
-          ? `<div class="cm-sheet-body">${c.sheetBodyHtml}</div>`
+          ? `<div class="cm-sheet-body">${c.sheetBodyHtml}</div>${sheetOrCompMarginaliaHtml}`
           : viewMode === "images"
             ? imagesGridHtml
-            : `${compStageHtml}${hasCompLayout ? "" : `<div class="${blocksClass}">${blocksHtml}</div>`}`
+            : `${compStageHtml}${hasCompLayout ? sheetOrCompMarginaliaHtml : `<div class="${blocksClass}">${blocksHtml}</div>`}`
       }
       ${bookMoreHtml}
       ${viewMode === "all" ? outLinksHtml : ""}
@@ -22616,6 +22619,20 @@
     el.addEventListener("mouseup", () => { if (activeReaderCard()) scheduleInspectSelection(15); });
     el.addEventListener("touchend", () => { if (activeReaderCard()) scheduleInspectSelection(80); });
     el.addEventListener("keyup", () => { if (activeReaderCard()) scheduleInspectSelection(30); });
+    el.addEventListener("keydown", (e) => {
+      const t = e.target;
+      if (!t || (t.id !== "cm-reply-text" && t.id !== "cm-edit-marginalia-ta")) return;
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        const box = t.closest(".cm-passage-composer, .cm-marg-edit-box");
+        box?.querySelector("[data-reply-submit], [data-save-marginalia]")?.click();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        const box = t.closest(".cm-passage-composer, .cm-marg-edit-box");
+        box?.querySelector("[data-reply-cancel], [data-cancel-marginalia]")?.click();
+      }
+    });
   }
   document.addEventListener("mouseup", () => {
     if (activeReaderCard()) scheduleInspectSelection(20);
@@ -22980,7 +22997,14 @@
         state.modalReplyBlockIdx = Number.isFinite(selInfo.blockIndex) ? selInfo.blockIndex : 0;
         state.modalReplyCustomPassage = selInfo.text;
         refreshActiveReader();
-        setTimeout(() => $("#cm-reply-text")?.focus(), 30);
+        setTimeout(() => {
+          const nh = getActiveReaderHost();
+          const ta = nh ? nh.querySelector("#cm-reply-text") : $("#cm-reply-text");
+          if (ta) {
+            ta.closest(".cm-passage-composer")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            ta.focus();
+          }
+        }, 40);
       } else if (act === "clip") {
         clipSelectedTextToCollage(card, selInfo.text, selInfo.blockIndex);
         refreshActiveReader();
@@ -23959,9 +23983,14 @@
       state.modalReplyCustomPassage = null;
       state.modalReplyBlockIdx = state.modalReplyBlockIdx === bi ? null : bi;
       rerenderSelf();
-      const nh = getActiveReaderHost();
-      const ta = nh ? nh.querySelector("#cm-reply-text") : $("#cm-reply-text");
-      if (ta) ta.focus();
+      setTimeout(() => {
+        const nh = getActiveReaderHost();
+        const ta = nh ? nh.querySelector("#cm-reply-text") : $("#cm-reply-text");
+        if (ta) {
+          ta.closest(".cm-passage-composer")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          ta.focus();
+        }
+      }, 30);
       return true;
     }
     if (e.target.closest("[data-reply-clear-passage]")) {
@@ -24008,7 +24037,7 @@
         blockIndex: bi,
         title: "",
         text: txt,
-        visibility: state.modalReplyVis,
+        visibility: "local",
         targetCoord: null,
       });
       if (created) {
@@ -24131,7 +24160,14 @@
       state.modalReplyBlockIdx = state.modalReplyBlockIdx === 0 ? null : 0;
       state.modalReplyCustomPassage = null;
       rerenderSelf();
-      setTimeout(() => (hostEl ? hostEl.querySelector("#cm-reply-text") : $("#cm-reply-text"))?.focus(), 30);
+      setTimeout(() => {
+        const nh = getActiveReaderHost();
+        const ta = nh ? nh.querySelector("#cm-reply-text") : $("#cm-reply-text");
+        if (ta) {
+          ta.closest(".cm-passage-composer")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          ta.focus();
+        }
+      }, 40);
       return true;
     }
     if (e.target.closest("#btn-cm-save-gal")) {

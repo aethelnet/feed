@@ -155,13 +155,77 @@
   const loadSpacePlacements = () => idbGetAll("placements", memPlacements, "spaceId");
   const deleteSpacePlacements = (spaceId) => idbDelete("placements", memPlacements, spaceId);
 
+  // ==================== CLIENT-SIDE EXIF / GPS / CAMERA METADATA STRIPPER (V126) ====================
+  async function stripImageExifToBlob(blob, { maxDim = 3200, quality = 0.92 } = {}) {
+    if (!blob || typeof document === "undefined") return blob;
+    const rawType = String(blob.type || "").toLowerCase();
+    if (!rawType.startsWith("image/") || rawType === "image/svg+xml" || rawType === "image/gif") {
+      return blob;
+    }
+    let srcObj = null;
+    let objUrl = null;
+    try {
+      let w = 0;
+      let h = 0;
+      if (typeof createImageBitmap === "function") {
+        srcObj = await createImageBitmap(blob);
+        w = srcObj.width || 0;
+        h = srcObj.height || 0;
+      } else {
+        objUrl = URL.createObjectURL(blob);
+        srcObj = await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => resolve(img);
+          img.onerror = reject;
+          img.src = objUrl;
+        });
+        w = srcObj.naturalWidth || srcObj.width || 0;
+        h = srcObj.naturalHeight || srcObj.height || 0;
+      }
+      if (!w || !h) return blob;
+      const scale = Math.max(w, h) > maxDim ? maxDim / Math.max(w, h) : 1;
+      const cw = Math.max(1, Math.round(w * scale));
+      const ch = Math.max(1, Math.round(h * scale));
+      const cv = document.createElement("canvas");
+      cv.width = cw;
+      cv.height = ch;
+      const ctx = cv.getContext("2d");
+      if (!ctx) return blob;
+      ctx.drawImage(srcObj, 0, 0, cw, ch);
+      const outMime = rawType === "image/png" ? "image/png" : rawType === "image/webp" ? "image/webp" : "image/jpeg";
+      const cleanBlob = await new Promise((resolve) => cv.toBlob((b) => resolve(b || null), outMime, quality));
+      return cleanBlob || blob;
+    } catch {
+      return blob;
+    } finally {
+      if (srcObj && typeof srcObj.close === "function") {
+        try { srcObj.close(); } catch {}
+      }
+      if (objUrl) {
+        try { URL.revokeObjectURL(objUrl); } catch {}
+      }
+    }
+  }
+
+  async function stripImageExifToDataUrl(file, opts = {}) {
+    const clean = await stripImageExifToBlob(file, opts);
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("read failed"));
+      reader.readAsDataURL(clean);
+    });
+  }
+
   async function putBlob(cid, blob, meta = {}) {
-    const rec = { cid, blob, type: blob.type || meta.type || "application/octet-stream", name: meta.name || cid };
+    const rawType = String((blob && blob.type) || meta.type || "").toLowerCase();
+    const safeBlob = rawType.startsWith("image/") ? await stripImageExifToBlob(blob) : blob;
+    const rec = { cid, blob: safeBlob, type: (safeBlob && safeBlob.type) || meta.type || "application/octet-stream", name: meta.name || cid };
     memBlobs.set(cid, rec);
     if (blobUrlCache.has(cid)) {
       try { URL.revokeObjectURL(blobUrlCache.get(cid)); } catch {}
     }
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(safeBlob);
     blobUrlCache.set(cid, url);
     const db = await openDB();
     if (!db) return url;
@@ -2110,6 +2174,8 @@
     loadSpacePlacements,
     deleteSpacePlacements,
     putBlob,
+    stripImageExifToBlob,
+    stripImageExifToDataUrl,
     getBlobUrl,
     getBlobBuffer,
     renderRichText,

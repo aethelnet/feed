@@ -3615,17 +3615,18 @@
       if (e.target.id === "sh-style-bg-file") {
         const file = e.target.files?.[0];
         if (!file || !/^image\//i.test(file.type)) return;
-        const reader = new FileReader();
-        reader.onload = () => {
+        const readClean = window.FEED_ENGINE?.stripImageExifToDataUrl
+          ? window.FEED_ENGINE.stripImageExifToDataUrl(file)
+          : new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result || "")); r.readAsDataURL(file); });
+        readClean.then((rawUrl) => {
           const doc = activeDoc();
           const cur = normalizeSheetStyle(doc.sheetStyle);
-          const dataUrl = sanitizeSheetBgImage(reader.result);
+          const dataUrl = sanitizeSheetBgImage(rawUrl);
           if (!dataUrl) return;
           doc.sheetStyle = { ...cur, bgImage: dataUrl, bgDim: cur.bgDim || 38, ink: cur.ink || "#f5f4ef" };
           touchDoc(doc);
           renderSheet();
-        };
-        reader.readAsDataURL(file);
+        }).catch(() => {});
         e.target.value = "";
         return;
       }
@@ -3633,18 +3634,19 @@
         const bid = e.target.dataset.shImgFile;
         const file = e.target.files?.[0];
         if (!file || !/^image\//i.test(file.type)) return;
-        const reader = new FileReader();
-        reader.onload = () => {
+        const readClean = window.FEED_ENGINE?.stripImageExifToDataUrl
+          ? window.FEED_ENGINE.stripImageExifToDataUrl(file)
+          : new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result || "")); r.readAsDataURL(file); });
+        readClean.then((rawUrl) => {
           const doc = activeDoc();
           const loc = findBlockLoc(doc, bid);
           if (loc && loc.block && loc.block.type === "image") {
-            loc.block.url = String(reader.result || "");
+            loc.block.url = String(rawUrl || "");
             if (!loc.block.caption) loc.block.caption = file.name.replace(/\.[^.]+$/, "");
             touchDoc(doc);
             renderSheet();
           }
-        };
-        reader.readAsDataURL(file);
+        }).catch(() => {});
         e.target.value = "";
         return;
       }
@@ -4687,10 +4689,12 @@
         clearDropIndicator();
         const targetQuoteEl = e.target.closest(".sh-quote-box")?.closest("[data-sh-block]");
         const targetQuoteId = targetQuoteEl?.dataset?.shBlock || null;
-        const reader = new FileReader();
-        reader.onload = () => {
+        const readClean = window.FEED_ENGINE?.stripImageExifToDataUrl
+          ? window.FEED_ENGINE.stripImageExifToDataUrl(imgFile)
+          : new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result || "")); r.readAsDataURL(imgFile); });
+        readClean.then((rawUrl) => {
           const doc = activeDoc();
-          const dataUrl = String(reader.result || "");
+          const dataUrl = String(rawUrl || "");
           if (targetQuoteId) {
             const qLoc = findBlockLoc(doc, targetQuoteId);
             if (qLoc && qLoc.block.type === "quote") {
@@ -4711,8 +4715,7 @@
             insertBlockAfter(doc, sheetState.activeBlockId, nb);
           }
           renderSheet();
-        };
-        reader.readAsDataURL(imgFile);
+        }).catch(() => {});
         return;
       }
 

@@ -16681,7 +16681,7 @@ body:has(.tile.is-unfolded) .compass-edge-labels {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text) 5%, transparent), transparent);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
   animation: feedImgPulse 1.6s ease-in-out infinite;
   pointer-events: none;
 }
@@ -17867,24 +17867,25 @@ body .sh-page .sh-page-head .sh-doc-title-inp,
   font-size: clamp(16px, 2.2vw, 24px);
   line-height: 1.24;
   letter-spacing: -0.015em;
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.7);
+  text-shadow: none;
   pointer-events: none;
 }
 .sh-img-overlay.is-pos-bottom {
   bottom: 0;
-  background: linear-gradient(transparent, rgba(0, 0, 0, 0.74));
-  padding-top: 32px;
+  background: rgba(14, 14, 13, 0.80);
+  padding: 12px 16px;
 }
 .sh-img-overlay.is-pos-top {
   top: 0;
-  background: linear-gradient(rgba(0, 0, 0, 0.74), transparent);
-  padding-bottom: 32px;
+  background: rgba(14, 14, 13, 0.80);
+  padding: 12px 16px;
 }
 .sh-img-overlay.is-pos-center {
   top: 50%;
   transform: translateY(-50%);
   text-align: center;
-  background: rgba(0, 0, 0, 0.48);
+  background: rgba(14, 14, 13, 0.72);
+  padding: 12px 16px;
 }
 .md-dot.is-paused {
   background: var(--muted);
@@ -18167,4 +18168,152 @@ body .sh-page .sh-page-head .sh-doc-title-inp,
 .tile.is-unfolded button {
   user-select: none !important;
   -webkit-user-select: none !important;
+}
+
+/* ==================== V126: ARCHIVAL PAPER REFINEMENT & ZERO-BLUR SWISS PRINT CRAFT ==================== */
+:root {
+  --bg: #fcfcfa;
+  --surface: #ffffff;
+  --surface-2: #f4f3ef;
+  --text: #0e0e0d;
+  --text-2: #242421;
+  --muted: #595954;
+  --border: #dedcd6;
+  --border-strong: #9c9990;
+  --accent: #0e0e0d;
+  --paper-plate: rgba(14, 14, 13, 0.08);
+  --shadow-sm: none;
+  --shadow-md: none;
+}
+body.mode-light {
+  --bg: #f4efe4;
+  --surface: #faf7ef;
+  --surface-2: #e9e2d3;
+  --text: #181714;
+  --text-2: #2d2b25;
+  --muted: #5d584d;
+  --border: #d7cebc;
+  --border-strong: #a39985;
+  --accent: #27584a;
+  --paper-plate: rgba(24, 23, 20, 0.09);
+}
+body.dark {
+  --bg: #0f0f0e;
+  --surface: #151513;
+  --surface-2: #1f1e1b;
+  --text: #efece4;
+  --text-2: #ccc8be;
+  --muted: #8c887e;
+  --border: #2a2a26;
+  --border-strong: #4d4c45;
+  --accent: #dfd9cb;
+  --paper-plate: rgba(239, 236, 228, 0.12);
+}
+body.paper-zeitung {
+  --paper-plate: rgba(24, 23, 20, 0.11);
+}
+
+body {
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "kern" 1, "liga" 1;
+}
+.mono,
+.t-meta,
+.sh-bib-list {
+  font-variant-numeric: tabular-nums;
+}
+::selection {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--text);
+}
+
+/* Solid paper topbar — zero frosted-glass fog */
+.topbar {
+  background: var(--surface) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  border-bottom: 1px solid var(--border) !important;
+}
+
+/* Broadsheet double hairline rules on Zeitung paper */
+body.paper-zeitung .topbar {
+  border-bottom: 3px double var(--border-strong) !important;
+}
+body.paper-zeitung .tile.is-unfolded .cm-title,
+body.paper-zeitung .sh-doc-title-view {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
+}
+body.paper-zeitung.dlfx-grain::after {
+  opacity: 0.028;
+}
+
+/* Banish ALL soft blurred SaaS drop-shadows — pure 1px hairlines on grounded UI */
+.tile,
+.tile:hover,
+.tile.is-bsp-tile,
+.tile.is-bsp-tile.is-in-place-edit,
+.hud-pill,
+.zoom-dock,
+.drawer,
+.sh-page,
+.sh-sidebar,
+.audio-now-bar,
+.cm-reader-bar,
+.cm-epi-box,
+.cm-ctx-lens,
+.rd-card,
+.stack-control-bar {
+  box-shadow: none !important;
+}
+
+/* Crisp 0px-blur print-plate offset ONLY on floating sheets, popovers & toasts */
+.tile.is-unfolded,
+#card-modal,
+.qs-card,
+.tile.is-inline-forging {
+  border: 1px solid var(--text) !important;
+  box-shadow: 4px 4px 0 var(--paper-plate) !important;
+}
+#sel-popover,
+#paper-popover,
+#shelf-popover,
+#trail-popover,
+#card-space-popover,
+.cm-more-pop,
+.toast,
+.sh-fmt-pop,
+#media-dock:not(.is-in-card),
+.labyrinth-ghost {
+  border: 1px solid var(--text) !important;
+  box-shadow: 2px 2px 0 var(--paper-plate) !important;
+}
+.tile.is-bsp-tile.is-box-moving {
+  box-shadow: 5px 5px 0 var(--paper-plate) !important;
+}
+
+/* Preserve crisp stacked-paper edge illusion on Island Stacks (hard 0px-blur step) */
+.tile.is-island-stack:not(.is-unfolded) {
+  box-shadow: 2px 2px 0 var(--surface), 3px 3px 0 var(--border-strong) !important;
+}
+.tile.is-island-stack:not(.is-unfolded):hover {
+  box-shadow: 3px 3px 0 var(--surface), 4px 4px 0 var(--text) !important;
+}
+
+/* Subtle warm-paper hairline distinction on hover for grounded cards */
+.tile:not(.is-unfolded):not(.is-quiet-empty-slot):hover {
+  border-color: var(--border-strong);
+}
+
+/* Marginalia tray below Sheet / Ableger bodies */
+.cm-sheet-marginalia {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
