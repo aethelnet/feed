@@ -1725,14 +1725,18 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
         has_video = True
     elif embed_peertube:
         video_ar = 1.7778
-        blocks.insert(0, {
+        pt_mp4 = _resolve_peertube_mp4_url(embed_peertube)
+        pt_blk = {
             "type": "video",
             "provider": "peertube",
             "embedUrl": embed_peertube,
             "posterUrl": cover_proxied or "",
             "aspectRatio": video_ar,
             "label": title[:64],
-        })
+        }
+        if pt_mp4:
+            pt_blk["videoUrl"] = pt_mp4
+        blocks.insert(0, pt_blk)
         has_video = True
     elif mc_key:
         blocks.insert(0, {
@@ -4430,6 +4434,53 @@ def _adapter_archive_video(query: str, limit: int, keys: dict, *, allow_local_te
     return cards
 
 
+def _resolve_peertube_mp4_url(embed_or_watch_url: str, uuid: str = "", *, allow_local_test: bool = False) -> str:
+    """Resolve a direct progressive MP4 stream URL from a PeerTube instance's public /api/v1/videos/<uuid> endpoint."""
+    raw_u = str(embed_or_watch_url or "").strip()
+    if not raw_u:
+        return ""
+    try:
+        pu = urllib.parse.urlparse(raw_u)
+        if pu.scheme not in ("http", "https") or not pu.netloc:
+            return ""
+        vid_id = str(uuid or "").strip()
+        if not vid_id:
+            m = re.search(r"/(?:videos/embed|videos/watch|w)/([A-Za-z0-9_-]{8,64})", pu.path or "")
+            if m:
+                vid_id = m.group(1)
+        if not vid_id:
+            return ""
+        api_url = f"{pu.scheme}://{pu.netloc}/api/v1/videos/{urllib.parse.quote(vid_id, safe='')}"
+        raw, ctype, _ = fetch_url_bytes(api_url, timeout=4.0, max_bytes=350_000, allow_local_test=allow_local_test)
+        payload = json.loads(decode_bytes(raw, ctype))
+        if not isinstance(payload, dict):
+            return ""
+        candidates: list[tuple[int, str]] = []
+        file_lists = [payload.get("files") or []]
+        for pl in (payload.get("streamingPlaylists") or []):
+            if isinstance(pl, dict) and isinstance(pl.get("files"), list):
+                file_lists.append(pl["files"])
+        for flist in file_lists:
+            for fobj in flist:
+                if not isinstance(fobj, dict):
+                    continue
+                furl = str(fobj.get("fileUrl") or fobj.get("fileDownloadUrl") or "").strip()
+                if not furl or not re.match(r"^https?://", furl, re.I):
+                    continue
+                if not re.search(r"\.(?:mp4|webm|ogv)(?:\?|$)", furl, re.I):
+                    continue
+                res_id = int(((fobj.get("resolution") or {}).get("id")) or 0)
+                # Prefer crisp 720p/480p/1080p progressive files for snappy in-app playback
+                rank = 0 if res_id == 720 else (1 if res_id == 480 else (2 if res_id == 1080 else (3 if res_id >= 360 else 4)))
+                candidates.append((rank, furl))
+        if not candidates:
+            return ""
+        candidates.sort(key=lambda x: x[0])
+        return candidates[0][1]
+    except Exception:
+        return ""
+
+
 def _adapter_peertube(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
     """Key-free PeerTube / SepiaSearch Fediverse independent video search."""
     q = urllib.parse.quote(query)
@@ -4457,8 +4508,21 @@ def _adapter_peertube(query: str, limit: int, keys: dict, *, allow_local_test: b
         raw_tags = [str(t).lower() for t in (v.get("tags") or []) if t][:4]
         if not _query_matches_text(query, f"{title} {desc} {' '.join(raw_tags)}"):
             continue
+        native_mp4 = _resolve_peertube_mp4_url(embed_url, uuid, allow_local_test=allow_local_test)
         tags, terms = extract_content_tags(title, desc, "peertube", existing_tags=[*raw_tags, "video", "peertube"])
         cid = make_cid(f"peertube:{uuid or embed_url}")
+        vid_blk = {
+            "type": "video",
+            "provider": "peertube",
+            "videoId": uuid or cid.split(":")[1],
+            "embedUrl": embed_url,
+            "posterUrl": poster or "",
+            "durationSec": dur,
+            "aspectRatio": 1.7778,
+            "label": title[:64],
+        }
+        if native_mp4:
+            vid_blk["videoUrl"] = native_mp4
         cards.append({
             "id": f"ad-pt-{cid.split(':')[1]}",
             "cid": cid,
@@ -4479,16 +4543,7 @@ def _adapter_peertube(query: str, limit: int, keys: dict, *, allow_local_test: b
             "coverImage": poster or None,
             "aspectRatio": 1.7778,
             "blocks": [
-                {
-                    "type": "video",
-                    "provider": "peertube",
-                    "videoId": uuid or cid.split(":")[1],
-                    "embedUrl": embed_url,
-                    "posterUrl": poster or "",
-                    "durationSec": dur,
-                    "aspectRatio": 1.7778,
-                    "label": title[:64],
-                },
+                vid_blk,
                 {"type": "text", "text": desc},
             ],
             "outgoingLinks": _adapter_link(watch_url or embed_url, f"PeerTube · {title}"),

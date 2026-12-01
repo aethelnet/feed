@@ -186,7 +186,7 @@
     "3:4": { dw: 232, dh: 308, mw: 204, mh: 272 },
     "1:1": { dw: 308, dh: 308, mw: 272, mh: 272 },
     "4:3": { dw: 308, dh: 232, mw: 272, mh: 204 },
-    "16:9": { dw: 308, dh: 182, mw: 272, mh: 164 },
+    "16:9": { dw: 308, dh: 214, mw: 272, mh: 192 },
   };
   const TABLE_MODULES = {
     auto: { dw: 308, dh: 308, mw: 272, mh: 272 },
@@ -210,6 +210,20 @@
       return 16;
     }
   })();
+  let _audioCoverMode = (() => {
+    try {
+      const v = String(localStorage.getItem("feed_audio_cover_fit_v1") || "").trim();
+      return v === "fill" ? "fill" : "sleeve";
+    } catch {
+      return "sleeve";
+    }
+  })();
+  const getAudioCoverMode = () => _audioCoverMode;
+  function setAudioCoverMode(mode) {
+    _audioCoverMode = mode === "fill" ? "fill" : "sleeve";
+    try { localStorage.setItem("feed_audio_cover_fit_v1", _audioCoverMode); } catch {}
+    applyTableGeometry();
+  }
   const isMobile = () => window.innerWidth <= 780;
   const getTableModule = () => _tableMod;
   const getTableGap = () => _tableGap;
@@ -265,6 +279,7 @@
     document.documentElement.style.setProperty("--tile-h", `${tileH()}px`);
     document.body.classList.toggle("table-contact-sheet", _tableGap === 0);
     document.body.classList.toggle("table-mod-auto", _tableMod === "auto");
+    document.body.classList.toggle("audio-cover-fill", _audioCoverMode === "fill");
   }
   function setTableModule(mod) {
     if (!TABLE_MODULES[mod]) return;
@@ -1372,6 +1387,14 @@
     mediaProgressById: (() => {
       try {
         const raw = JSON.parse(localStorage.getItem("feed_media_progress_v1") || "{}");
+        return raw && typeof raw === "object" ? raw : {};
+      } catch {
+        return {};
+      }
+    })(),
+    readProgressById: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_read_progress_v1") || "{}");
         return raw && typeof raw === "object" ? raw : {};
       } catch {
         return {};
@@ -5406,6 +5429,11 @@
         // Strict Space Isolation (1 Space = 1 independent Feed — zero cross-pollination!):
         if (cardHasExplicitDugScope(c) && !cardMatchesDugSpace(c, sp.id) && !pinnedIds.has(c.id)) return false;
         if (c.isLiveAdapter && !cardMatchesDugSpace(c, sp.id) && !pinnedIds.has(c.id)) return false;
+        // Respect disabled Sources adapters immediately on unsaved/unpinned live-dig cards (keep anything user saved/pinned/curated!)
+        if (c.isLiveAdapter && c.adapterId && !pinnedIds.has(c.id) && !state.savedByBaseId[c.id]) {
+          const actAd = state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) ? state.coreLoop.activeAdapters : null;
+          if (actAd && actAd.length && !actAd.includes(c.adapterId)) return false;
+        }
         if (sp.liveOnly && !isWeitwinkel && isBuiltInDemoCard(c) && !pinnedIds.has(c.id)) return false;
         if (isCardFromMutedFeed(c) && !pinnedIds.has(c.id)) return false;
         if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
@@ -13492,7 +13520,16 @@
               </div>
             </div>
           </div>
-          ${mediaProg && Number(mediaProg.ratio || 0) > 0.02 ? `<div class="t-media-progress" title="${esc(T(`Fortschritt: ${ENG.fmtTime(mediaProg.sec)} / ${ENG.fmtTime(mediaProg.dur)}`, `Progress: ${ENG.fmtTime(mediaProg.sec)} / ${ENG.fmtTime(mediaProg.dur)}`))}" aria-hidden="true"><div class="t-media-progress-fill" style="width:${Math.min(100, Math.round(mediaProg.ratio * 100))}%"></div></div>` : ""}
+          ${(() => {
+            const readProg = state.readProgressById && state.readProgressById[t.baseId] ? state.readProgressById[t.baseId] : null;
+            if (mediaProg && Number(mediaProg.ratio || 0) > 0.02) {
+              return `<div class="t-media-progress" title="${esc(T(`Fortschritt: ${ENG.fmtTime(mediaProg.sec)} / ${ENG.fmtTime(mediaProg.dur)}`, `Progress: ${ENG.fmtTime(mediaProg.sec)} / ${ENG.fmtTime(mediaProg.dur)}`))}" aria-hidden="true"><div class="t-media-progress-fill" style="width:${Math.min(100, Math.round(mediaProg.ratio * 100))}%"></div></div>`;
+            }
+            if (readProg && Number(readProg.ratio || 0) > 0.04) {
+              return `<div class="t-media-progress is-read-progress" title="${esc(T(`Lesestand: ${Math.round(readProg.ratio * 100)} %`, `Reading progress: ${Math.round(readProg.ratio * 100)}%`))}" aria-hidden="true"><div class="t-media-progress-fill" style="width:${Math.min(100, Math.round(readProg.ratio * 100))}%"></div></div>`;
+            }
+            return "";
+          })()}
         </article>`;
       })
       .join("");
@@ -13531,9 +13568,22 @@
         const ufReplies = DATA.cards.filter((x) => x.replyTo && x.replyTo.baseId === ufBaseId);
         applyReaderHighlights(ufEl, state.unfoldedCard.card, ufReplies);
         hydrateSocialThreadInHost(ufEl, state.unfoldedCard.card);
-        if (prevScrollTop !== null) {
-          const sc = ufEl.querySelector(".uf-scroll");
-          if (sc) sc.scrollTop = prevScrollTop;
+        const sc = ufEl.querySelector(".uf-scroll");
+        if (sc) {
+          if (prevScrollTop !== null) {
+            sc.scrollTop = prevScrollTop;
+          } else {
+            const savedRead = state.readProgressById && state.readProgressById[ufBaseId];
+            if (savedRead && Number(savedRead.scrollTop || 0) > 24) {
+              requestAnimationFrame(() => {
+                const maxSc = Math.max(0, sc.scrollHeight - sc.clientHeight);
+                if (maxSc > 24) {
+                  const byRatio = Number(savedRead.ratio || 0) > 0 ? Math.round(savedRead.ratio * maxSc) : savedRead.scrollTop;
+                  sc.scrollTop = Math.min(maxSc, Math.max(savedRead.scrollTop || 0, byRatio));
+                }
+              });
+            }
+          }
         }
       }
     }
@@ -22608,6 +22658,9 @@
               <button type="button" class="btn ghost sm" id="btn-cm-extract-feed">${T("Rezept extrahieren", "Extract Recipe")}</button>
               ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? T("Profil aktiv", "Following") : T("Profil folgen", "Follow")}</button>` : ""}
               ${c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-edit">${T("Bearbeiten", "Edit")}</button>` : ""}
+              ${c.isUserLocal
+                ? `<button type="button" class="btn ghost sm is-danger" data-ip-del-card="${esc(c.baseId || c.id)}" title="${T("Diese Karte dauerhaft löschen", "Permanently delete this card")}">× ${T("Löschen", "Delete")}</button>`
+                : `<button type="button" class="btn ghost sm is-danger" data-back-dismiss="${esc(c.baseId || c.id)}" title="${T("Karte ausblenden & im lokalen Fach-Profil dämpfen", "Hide card & downweight in local bay profile")}">× ${T("Ausblenden", "Hide")}</button>`}
             </div>
           </details>
           <button type="button" class="btn ghost icon" id="btn-cm-close" title="${isUnfolded ? T("Einklappen (Esc)", "Collapse (Esc)") : T("Schließen (Esc)", "Close (Esc)")}">×</button>
@@ -23635,6 +23688,24 @@
       closeSelf();
       return true;
     }
+    const cmDelLocalBtn = e.target.closest("[data-ip-del-card]");
+    if (cmDelLocalBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const delId = cmDelLocalBtn.dataset.ipDelCard || c.baseId || c.id;
+      closeQuiet();
+      deleteInPlaceCard(delId);
+      return true;
+    }
+    const cmDismissBtn = e.target.closest("[data-back-dismiss]");
+    if (cmDismissBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const orig = DATA.cards.find((x) => x.id === cmDismissBtn.dataset.backDismiss) || c;
+      closeQuiet();
+      dismissCardAndLearn(orig, activeSpace());
+      return true;
+    }
     if (e.target.closest("#btn-cm-open-forge") && c.layout && c.layout.root) {
       closeQuiet();
       enterInPlaceEdit(c.baseId || c.id, null, { focusZoom: true });
@@ -23648,42 +23719,10 @@
         (c.layout && c.layout.root ? bspFindLeaf(c.layout.root, paneId) : null) ||
         (c.layout && Array.isArray(c.layout.panes) ? c.layout.panes : []).find((p) => p.id === paneId);
       if (pane) {
-        const audioUrl = pane.audioUrl || (pane.blobCid ? state.blobUrls[pane.blobCid] : null) || null;
-        if (ENG.isAudioPlaying(key)) {
-          ENG.stopAudio(true);
-        } else {
-          state.audioNow = {
-            key,
-            cardId: c.baseId || c.id,
-            blockIdx: 0,
-            title: pane.audioLabel || c.title || "Audio",
-            author: pane.originAuthor || c.author || "",
-            artwork: c.coverImage || "",
-            next: findNextAudioTarget(c, 0),
-          };
-          const playSrcKey = pane.adapterId || extractSourceKeyFromUrl(pane.sourceUrl || "") || extractCardSourceKey(c);
-          if (playSrcKey) recordSourcePreference(playSrcKey, 0.35);
-          ENG.playAudioSlice(
-            {
-              key,
-              audioUrl,
-              blobCid: pane.blobCid || null,
-              adapterId: pane.adapterId || null,
-              trackId: pane.trackId || null,
-              sourceUrl: pane.sourceUrl || null,
-              startSec: Number(pane.startSec || 0),
-              endSec: Number(pane.endSec || pane.durationSec || 30),
-              durationSec: Number(pane.durationSec || 30),
-              synthPreset: pane.synthPreset || "tape",
-            },
-            () => {
-              renderAudioNowBar();
-              refreshActiveReader();
-            }
-          );
+        playBspAudioPane(c, pane, key, () => {
           renderAudioNowBar();
-        }
-        refreshActiveReader();
+          refreshActiveReader();
+        });
       }
       return true;
     }
@@ -24989,6 +25028,47 @@
     renderAudioNowBar();
   }
 
+  let _readProgPersistTimer = null;
+  function recordReadProgress(cardId, scrollTop, scrollHeight, clientHeight) {
+    if (!cardId) return;
+    const maxSc = Math.max(0, Number(scrollHeight || 0) - Number(clientHeight || 0));
+    if (maxSc < 40) return;
+    const st = clamp(Math.round(Number(scrollTop || 0)), 0, maxSc);
+    const ratio = clamp(st / maxSc, 0, 1);
+    state.readProgressById ||= {};
+    state.readProgressById[cardId] = { scrollTop: st, ratio, updatedAt: Date.now() };
+    const tileEl = document.querySelector(`#grid-tiles .tile:not(.is-unfolded)[data-base-id="${CSS.escape(cardId)}"]`);
+    if (tileEl && !(state.mediaProgressById && state.mediaProgressById[cardId])) {
+      let bar = tileEl.querySelector(".t-media-progress");
+      if (!bar && ratio > 0.04) {
+        bar = document.createElement("div");
+        bar.className = "t-media-progress is-read-progress";
+        bar.setAttribute("aria-hidden", "true");
+        bar.innerHTML = `<div class="t-media-progress-fill"></div>`;
+        tileEl.appendChild(bar);
+      }
+      const fill = bar?.querySelector(".t-media-progress-fill");
+      if (fill) fill.style.width = `${Math.min(100, Math.round(ratio * 100))}%`;
+    }
+    if (!_readProgPersistTimer) {
+      _readProgPersistTimer = setTimeout(() => {
+        _readProgPersistTimer = null;
+        try { localStorage.setItem("feed_read_progress_v1", JSON.stringify(state.readProgressById || {})); } catch {}
+      }, 320);
+    }
+  }
+  document.addEventListener("scroll", (e) => {
+    const el = e.target;
+    if (!el || !el.classList) return;
+    if (el.classList.contains("uf-scroll") && state.unfoldedCard) {
+      const cid = state.unfoldedCard.baseId || state.unfoldedCard.card?.id;
+      if (cid) recordReadProgress(cid, el.scrollTop, el.scrollHeight, el.clientHeight);
+    } else if (el.id === "card-modal" && state.modal && state.modal.mode === "read" && state.modal.card) {
+      const cid = state.modal.card.baseId || state.modal.card.id;
+      if (cid) recordReadProgress(cid, el.scrollTop, el.scrollHeight, el.clientHeight);
+    }
+  }, true);
+
   let _mediaProgPersistTimer = null;
   function recordMediaProgress(cardId, sec, dur) {
     if (!cardId) return;
@@ -25191,6 +25271,23 @@
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
     const blks = getPlayableAudioBlocksForCard(base);
     if (!blks.length) {
+      // One-click fallback for Mixcloud / SoundCloud audio-embed cards directly from the 2D desk!
+      const embIdx = Array.isArray(base.blocks) ? base.blocks.findIndex((b) => isAudioEmbedBlock(b) && b.embedUrl && isSafeVideoEmbedUrl(b.embedUrl)) : -1;
+      if (embIdx >= 0) {
+        const emb = base.blocks[embIdx];
+        const provLbl = formatMediaProviderTag(emb.provider, false, "");
+        mountEmbedInOmniPlayer(base, emb.embedUrl, {
+          provider: provLbl,
+          isAudioEmbed: true,
+          pinnedToCorner: true,
+          blockIdx: embIdx,
+          videoId: emb.videoId || "",
+        });
+        if (!silent) {
+          toast(T(`${provLbl} im Player unten geöffnet`, `${provLbl} opened in bottom player`));
+        }
+        return true;
+      }
       if (!silent) {
         toast(T("Kein abspielbarer Stream — öffne die Karte für „Audio finden“ oder Original ↗", "No playable stream — open card for 'Find Audio' or Original ↗"));
       }
@@ -29445,6 +29542,18 @@
         : `<div class="muted sm" style="margin:auto;opacity:0.4;">Bild</div>`;
     }
     if (p.kind === "audio") {
+      if (p.audioEmbedUrl) {
+        const provTag = formatMediaProviderTag(p.audioProvider || "mixcloud", false, "");
+        const poster = p.audioPosterUrl || p.originImageUrl || p.imageUrl || "";
+        const durSec = Number(p.durationSec || 0);
+        const durLbl = durSec > 0 ? ENG.fmtTime(durSec) : "";
+        return `<div class="comp-vid-facade is-audio-embed${isMini ? " is-mini" : ""}" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(opts.cardUid || "")}" data-comp-play="comp::${esc(opts.cardUid || "c")}::${esc(p.id)}" data-comp-pane-id="${esc(p.id)}" role="button" tabindex="0">
+          ${poster ? `<img class="comp-vid-poster" src="${esc(poster)}" alt="${esc(p.audioLabel || provTag)}" loading="lazy" onerror="this.style.display='none'" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.audioLabel || provTag, 48))}</span></div>`}
+          <span class="cm-facade-prov mono">${esc(provTag)}</span>
+          ${durLbl && !isMini ? `<span class="cm-facade-dur mono">${esc(durLbl)}</span>` : ""}
+          <button type="button" class="cm-facade-play comp-vid-play mono" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(opts.cardUid || "")}" data-comp-play="comp::${esc(opts.cardUid || "c")}::${esc(p.id)}" data-comp-pane-id="${esc(p.id)}">${isMini ? "♪" : `♪ ${T("Anhören", "Listen")}`}</button>
+        </div>`;
+      }
       const playKey = `comp::${opts.cardUid || "c"}::${p.id}`;
       const playing = ENG.isAudioPlaying(playKey);
       const peaks = p.peaks || ENG.syntheticPeaks((opts.cardUid || "") + (p.audioLabel || p.id), isMini ? 16 : 24);
@@ -29559,7 +29668,20 @@
             label: p.videoLabel || p.text || "Video",
           };
         }
-        if (p.kind === "audio" && (p.audioUrl || audCid || p.audioLabel || p.sourceUrl)) {
+        if (p.kind === "audio" && (p.audioEmbedUrl || p.audioUrl || audCid || p.audioLabel || p.sourceUrl)) {
+          if (p.audioEmbedUrl) {
+            return {
+              type: "video",
+              provider: p.audioProvider || "mixcloud",
+              isAudioEmbed: true,
+              videoId: p.audioVideoId || "",
+              embedUrl: p.audioEmbedUrl,
+              posterUrl: p.audioPosterUrl || p.originImageUrl || "",
+              durationSec: Number(p.durationSec || 0),
+              aspectRatio: 2.6,
+              label: p.audioLabel || "Audio",
+            };
+          }
           return {
             type: "audio",
             audioUrl: p.audioUrl || null,
@@ -29567,6 +29689,7 @@
             adapterId: p.adapterId || null,
             trackId: p.trackId || null,
             sourceUrl: p.sourceUrl || null,
+            archiveIdentifier: p.archiveIdentifier || null,
             label: p.audioLabel || "Audio",
             durationSec: Number(p.durationSec || 0),
             startSec: Number(p.startSec || 0),
@@ -29932,14 +30055,26 @@
                  </button>`;
           } else if (p.kind === "audio") {
             const audCid = p.audioBlobCid || p.blobCid || null;
-            const hasAud = Boolean(p.audioUrl || audCid || p.audioLabel || p.sourceUrl);
+            const hasAudEmb = Boolean(p.audioEmbedUrl);
+            const hasAud = Boolean(hasAudEmb || p.audioUrl || audCid || p.audioLabel || p.sourceUrl);
             const playKey = `comp::${t.baseId}::${p.id}`;
             const playing = ENG.isAudioPlaying(playKey);
             const peaks = p.peaks || ENG.syntheticPeaks(t.baseId + p.id, 24);
             const rawDur = Number(p.durationSec || 0);
             const durLbl = rawDur > 0 ? ENG.fmtTime(rawDur) : "♪";
             const wfDur = rawDur > 0 ? rawDur : 1;
-            innerHtml = hasAud
+            const embProv = formatMediaProviderTag(p.audioProvider || "mixcloud", false, "");
+            const embPoster = p.audioPosterUrl || p.originImageUrl || p.imageUrl || "";
+            innerHtml = hasAudEmb
+              ? `<div class="fe-pane-video-wrap is-audio-embed">
+                   ${embPoster ? `<img class="comp-vid-poster" src="${esc(embPoster)}" alt="${esc(p.audioLabel || embProv)}" onerror="this.style.display='none'" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.audioLabel || embProv, 48))}</span></div>`}
+                   <span class="cm-facade-prov mono">${esc(embProv)}</span>
+                   <button type="button" class="cm-facade-play comp-vid-play mono" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">♪ ${T("Anhören", "Listen")}</button>
+                   <div class="fe-pane-video-edit-bar">
+                     <button type="button" class="fe-pane-img-chip" data-ip-pick-audio="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">${T("Datei", "File")}</button>
+                   </div>
+                 </div>`
+              : hasAud
               ? `<div class="fe-pane-audio-box">
                    <div class="t-wave-strip">
                      <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">${playing ? "Stop" : "Play"}</button>
@@ -29950,7 +30085,7 @@
                  </div>`
               : `<button type="button" class="fe-pane-media-empty" data-ip-pick-audio="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">
                    <span style="font-size:18px;line-height:1;">♪</span>
-                   <span>Audio laden</span>
+                   <span>${T("Audio-Datei oder Karte/Mixcloud reinziehen", "Drop audio file, card or Mixcloud URL")}</span>
                  </button>`;
           } else if (p.kind === "video") {
             const vidCid = p.videoBlobCid || (p.kind === "video" ? p.blobCid : null) || null;
@@ -31091,6 +31226,7 @@
     }
     if (!audio && Array.isArray(srcCard.blocks)) {
       const ab = srcCard.blocks.find((b) => b && b.type === "audio");
+      const aEmb = !ab ? srcCard.blocks.find((b) => isAudioEmbedBlock(b) && b.embedUrl) : null;
       if (ab) {
         audio = {
           audioUrl: ab.audioUrl || null,
@@ -31098,6 +31234,7 @@
           adapterId: ab.adapterId || null,
           trackId: ab.trackId || null,
           sourceUrl: ab.sourceUrl || getCardPrimaryExternalUrl(srcCard) || null,
+          archiveIdentifier: ab.archiveIdentifier || null,
           audioLabel: ab.label || srcCard.title || "Audio",
           durationSec: Number(ab.durationSec || 30),
           startSec: Number(ab.startSec || 0),
@@ -31105,8 +31242,33 @@
           peaks: ab.peaks || null,
           synthPreset: ab.synthPreset || "tape",
         };
+      } else if (aEmb) {
+        audio = {
+          audioEmbedUrl: aEmb.embedUrl,
+          audioProvider: aEmb.provider || "mixcloud",
+          audioVideoId: aEmb.videoId || "",
+          audioPosterUrl: aEmb.posterUrl || extractCardCoverUrl(srcCard) || "",
+          sourceUrl: getCardPrimaryExternalUrl(srcCard) || null,
+          audioLabel: aEmb.label || srcCard.title || "Audio",
+          durationSec: Number(aEmb.durationSec || 0),
+        };
       }
     }
+    const vidBlkSrc = Array.isArray(srcCard.blocks) ? srcCard.blocks.find((b) => b && b.type === "video" && !isAudioEmbedBlock(b) && (b.videoUrl || b.videoBlobCid || b.embedUrl || b.videoId)) : null;
+    const video = vidBlkSrc
+      ? {
+          videoProvider: vidBlkSrc.provider || (vidBlkSrc.videoUrl ? "native" : "youtube"),
+          videoId: vidBlkSrc.videoId || "",
+          videoEmbedUrl: vidBlkSrc.embedUrl || "",
+          videoUrl: vidBlkSrc.videoUrl || "",
+          videoBlobCid: vidBlkSrc.videoBlobCid || null,
+          videoPosterUrl: vidBlkSrc.posterUrl || extractCardCoverUrl(srcCard) || "",
+          videoLabel: vidBlkSrc.label || srcCard.title || "Video",
+          videoDurationSec: Number(vidBlkSrc.durationSec || 0),
+          videoAspectRatio: Number(vidBlkSrc.aspectRatio || 1.7778),
+          videoSourceUrl: getCardPrimaryExternalUrl(srcCard) || "",
+        }
+      : null;
 
     const rawTitle = String(srcCard.title || "").trim();
     const isPlaceholderTitle = !rawTitle || /^kachel$/i.test(rawTitle) || /^kachel-komposition$/i.test(rawTitle);
@@ -31125,13 +31287,15 @@
       (isPlaceholderTitle ||
         (srcCard.layout && srcCard.layout.root && bspTextParts.length === 0) ||
         (!srcCard.isRssItem && !srcCard.isWebDistilled && srcCard.format === "image" && cleanBody.length < 40));
-    const isAudioPrimary = !!audio && (!cleanTitle || srcCard.format === "audio");
+    const isAudioPrimary = !!audio && (!cleanTitle || srcCard.format === "audio" || !!audio.audioEmbedUrl);
+    const isVideoPrimary = !!video && !isAudioPrimary;
     return {
-      kind: isImagePrimary ? "image" : isAudioPrimary ? "audio" : "quote",
+      kind: isAudioPrimary ? "audio" : isVideoPrimary ? "video" : isImagePrimary ? "image" : "quote",
       hasImage,
       imageUrl,
       blobCid,
       audio,
+      video,
       cleanTitle,
       cleanBody,
       originUrl,
@@ -31170,7 +31334,13 @@
     if ((leaf.kind === "audio" && info.audio) || (info.kind === "audio" && info.audio)) {
       leaf.kind = "audio";
       leaf.audioUrl = info.audio.audioUrl || null;
+      leaf.audioEmbedUrl = info.audio.audioEmbedUrl || null;
+      leaf.audioProvider = info.audio.audioProvider || null;
+      leaf.audioVideoId = info.audio.audioVideoId || "";
+      leaf.audioPosterUrl = info.audio.audioPosterUrl || "";
+      leaf.archiveIdentifier = info.audio.archiveIdentifier || null;
       leaf.blobCid = info.audio.blobCid || null;
+      leaf.audioBlobCid = info.audio.blobCid || null;
       leaf.adapterId = info.audio.adapterId || null;
       leaf.trackId = info.audio.trackId || null;
       leaf.sourceUrl = info.audio.sourceUrl || info.originUrl || null;
@@ -31180,8 +31350,34 @@
       leaf.endSec = Number(info.audio.endSec || info.audio.durationSec || 30);
       leaf.peaks = info.audio.peaks || null;
       leaf.synthPreset = info.audio.synthPreset || "tape";
+      leaf._audioStash = {
+        audioUrl: leaf.audioUrl,
+        audioEmbedUrl: leaf.audioEmbedUrl,
+        audioProvider: leaf.audioProvider,
+        audioVideoId: leaf.audioVideoId,
+        audioPosterUrl: leaf.audioPosterUrl,
+        archiveIdentifier: leaf.archiveIdentifier,
+        audioBlobCid: leaf.audioBlobCid,
+        adapterId: leaf.adapterId,
+        trackId: leaf.trackId,
+        sourceUrl: leaf.sourceUrl,
+        audioLabel: leaf.audioLabel,
+        durationSec: leaf.durationSec,
+        startSec: leaf.startSec,
+        endSec: leaf.endSec,
+        peaks: leaf.peaks,
+        synthPreset: leaf.synthPreset,
+      };
       syncBspCardSummary(targetCard, true);
       toast(`Audio „${shortLabel(leaf.audioLabel, 24)}“ in Zelle eingebettet`);
+      return;
+    }
+    if ((leaf.kind === "video" && info.video) || (info.kind === "video" && info.video)) {
+      leaf.kind = "video";
+      Object.assign(leaf, info.video);
+      leaf._videoStash = { ...info.video };
+      syncBspCardSummary(targetCard, true);
+      toast(`Video „${shortLabel(leaf.videoLabel || info.title, 24)}“ in Zelle eingebettet`);
       return;
     }
     if (leaf.kind === "link") {
@@ -31416,6 +31612,90 @@
       renderGrid();
       toast("Zellen getauscht");
     }
+  }
+
+  function playBspAudioPane(card, leaf, key, onUiRefresh) {
+    if (!card || !leaf) return false;
+    // Self-heal missing stream/embed metadata from referenced origin card if needed!
+    if (!leaf.audioUrl && !leaf.audioBlobCid && !leaf.audioEmbedUrl && leaf.originBaseId) {
+      const origC = DATA.cards.find((x) => x.id === leaf.originBaseId);
+      if (origC && Array.isArray(origC.blocks)) {
+        const ab = origC.blocks.find((b) => b && b.type === "audio");
+        const ae = !ab ? origC.blocks.find((b) => isAudioEmbedBlock(b) && b.embedUrl) : null;
+        if (ab) {
+          leaf.audioUrl = ab.audioUrl || null;
+          leaf.audioBlobCid = ab.blobCid || null;
+          leaf.adapterId = ab.adapterId || null;
+          leaf.trackId = ab.trackId || null;
+          leaf.sourceUrl = ab.sourceUrl || getCardPrimaryExternalUrl(origC) || null;
+          leaf.archiveIdentifier = ab.archiveIdentifier || null;
+        } else if (ae) {
+          leaf.audioEmbedUrl = ae.embedUrl;
+          leaf.audioProvider = ae.provider || "mixcloud";
+          leaf.audioVideoId = ae.videoId || "";
+        }
+      }
+    }
+    if (leaf.audioEmbedUrl && isSafeVideoEmbedUrl(leaf.audioEmbedUrl)) {
+      pauseAllNativeVideos();
+      if (ENG.isAudioPlaying()) {
+        state.audioNow = null;
+        ENG.stopAudio(true, false);
+        renderAudioNowBar();
+      }
+      const provLbl = formatMediaProviderTag(leaf.audioProvider || "mixcloud", false, "");
+      mountEmbedInOmniPlayer(card, leaf.audioEmbedUrl, {
+        provider: provLbl,
+        isAudioEmbed: true,
+        pinnedToCorner: true,
+        blockIdx: 0,
+        videoId: leaf.audioVideoId || "",
+      });
+      toast(T(`${provLbl} im Player unten geöffnet`, `${provLbl} opened in bottom player`));
+      if (typeof onUiRefresh === "function") onUiRefresh();
+      return true;
+    }
+    if (ENG.isAudioPlaying(key)) {
+      ENG.stopAudio(true);
+      if (typeof onUiRefresh === "function") onUiRefresh();
+      return true;
+    }
+    pauseAllNativeVideos();
+    if (state.dockedMedia) closeDockedMedia();
+    const audCid = leaf.audioBlobCid || (leaf.kind === "audio" ? leaf.blobCid : null) || null;
+    const resolvedUrl = leaf.audioUrl || (audCid ? state.blobUrls[audCid] : null) || null;
+    const blkObj = {
+      key,
+      audioUrl: resolvedUrl,
+      blobCid: audCid,
+      adapterId: leaf.adapterId || null,
+      trackId: leaf.trackId || null,
+      sourceUrl: leaf.sourceUrl || leaf.originUrl || null,
+      archiveIdentifier: leaf.archiveIdentifier || null,
+      startSec: Number(leaf.startSec || 0),
+      endSec: Number(leaf.endSec || leaf.durationSec || 0),
+      durationSec: Number(leaf.durationSec || 0),
+      synthPreset: leaf.synthPreset || "tape",
+    };
+    state.audioNow = {
+      key,
+      cardId: card.baseId || card.id,
+      blockIdx: 0,
+      title: leaf.audioLabel || card.title || "Audio",
+      author: leaf.originAuthor || card.author || "",
+      artwork: leaf.audioPosterUrl || card.coverImage || "",
+      fallbackBlock: blkObj,
+      next: findNextAudioTarget(card, 0),
+    };
+    const playSrcKey = leaf.adapterId || extractSourceKeyFromUrl(leaf.sourceUrl || "") || extractCardSourceKey(card);
+    if (playSrcKey) recordSourcePreference(playSrcKey, 0.35);
+    ENG.playAudioSlice(blkObj, () => {
+      renderAudioNowBar();
+      if (typeof onUiRefresh === "function") onUiRefresh();
+    });
+    renderAudioNowBar();
+    if (typeof onUiRefresh === "function") onUiRefresh();
+    return true;
   }
 
   function handleInPlaceGridClick(e) {
@@ -31903,44 +32183,12 @@
 
     const playPane = e.target.closest("[data-ip-play-pane]");
     if (playPane) {
+      e.preventDefault();
+      e.stopPropagation();
       const card = DATA.cards.find((c) => c.id === playPane.dataset.ipCard);
       const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, playPane.dataset.ipPlayPane);
-      if (leaf) {
-        const key = `comp::${card.id}::${leaf.id}`;
-        if (ENG.isAudioPlaying(key)) {
-          ENG.stopAudio(true);
-        } else {
-          const audCid = leaf.audioBlobCid || (leaf.kind === "audio" ? leaf.blobCid : null) || null;
-          const resolvedUrl = leaf.audioUrl || (audCid ? state.blobUrls[audCid] : null) || null;
-          state.audioNow = {
-            key,
-            cardId: card.id,
-            blockIdx: 0,
-            title: leaf.audioLabel || card.title || "Audio",
-            author: leaf.originAuthor || card.author || "",
-            artwork: card.coverImage || "",
-            next: findNextAudioTarget(card, 0),
-          };
-          const playSrcKey = leaf.adapterId || extractSourceKeyFromUrl(leaf.sourceUrl || "") || extractCardSourceKey(card);
-          if (playSrcKey) recordSourcePreference(playSrcKey, 0.35);
-          ENG.playAudioSlice(
-            {
-              key,
-              audioUrl: resolvedUrl,
-              blobCid: audCid,
-              adapterId: leaf.adapterId || null,
-              trackId: leaf.trackId || null,
-              sourceUrl: leaf.sourceUrl || null,
-              startSec: Number(leaf.startSec || 0),
-              endSec: Number(leaf.endSec || leaf.durationSec || 0),
-              durationSec: Number(leaf.durationSec || 0),
-              synthPreset: leaf.synthPreset || "tape",
-            },
-            () => { renderAudioNowBar(); renderGrid(); }
-          );
-          renderAudioNowBar();
-        }
-        renderGrid();
+      if (card && leaf) {
+        playBspAudioPane(card, leaf, `comp::${card.id}::${leaf.id}`, () => renderGrid());
       }
       return true;
     }
@@ -32518,6 +32766,28 @@
     } else if (uriStr) {
       const autoVid = detectAutoMediaBlockFromUrl(uriStr);
       const isVidFile = /\.(mp4|webm|ogv|mov|m4v)(\?|$)/i.test(uriStr);
+      if (autoVid && autoVid.isAudioEmbed && autoVid.embedUrl) {
+        leaf.kind = "audio";
+        leaf.audioEmbedUrl = autoVid.embedUrl;
+        leaf.audioProvider = autoVid.provider || "mixcloud";
+        leaf.audioVideoId = autoVid.videoId || "";
+        leaf.audioPosterUrl = autoVid.posterUrl || "";
+        leaf.audioLabel = autoVid.label || autoVid.provider || "Audio";
+        leaf.sourceUrl = uriStr;
+        leaf.originUrl = uriStr;
+        leaf._audioStash = {
+          audioEmbedUrl: leaf.audioEmbedUrl,
+          audioProvider: leaf.audioProvider,
+          audioVideoId: leaf.audioVideoId,
+          audioPosterUrl: leaf.audioPosterUrl,
+          audioLabel: leaf.audioLabel,
+          sourceUrl: uriStr,
+        };
+        syncBspCardSummary(card, true);
+        renderGrid();
+        toast(T(`${formatMediaProviderTag(leaf.audioProvider, false, "")}-Audio in Zelle eingebettet`, `${formatMediaProviderTag(leaf.audioProvider, false, "")} audio embedded in pane`));
+        return;
+      }
       if ((autoVid && !autoVid.isAudioEmbed) || isVidFile) {
         applyVideoUrlToBspLeaf(card, leaf, uriStr);
         return;
@@ -32712,6 +32982,13 @@
           </div>
         </div>
         <div class="shelf-dial-row">
+          <span class="mono sm muted">${T("Audio-Cover", "Audio cover")}</span>
+          <div class="seg-switch" role="group" aria-label="${T("Audio-Cover Darstellung", "Audio cover display")}">
+            <button type="button" class="seg-btn ${getAudioCoverMode() === "sleeve" ? "active" : ""}" data-audio-cover-mode="sleeve" title="${T("Unbeschnittenes 1:1-Plattencover neben dem Titel", "Uncropped 1:1 album sleeve beside title")}">1:1</button>
+            <button type="button" class="seg-btn ${getAudioCoverMode() === "fill" ? "active" : ""}" data-audio-cover-mode="fill" title="${T("Flächig oben gefüllt (ohne leeren Rand)", "Full-bleed top cover banner")}">${T("Gefüllt", "Fill")}</button>
+          </div>
+        </div>
+        <div class="shelf-dial-row">
           <span class="mono sm muted">${T("Einrasten", "Snap")}</span>
           <div class="seg-switch" role="group" aria-label="${T("Tisch-Einrasten", "Desk snap")}">
             <button type="button" class="seg-btn ${state.snapEnabled ? "active" : ""}" data-table-snap="on" title="${T("Swipes rasten auf Spur-Linien & Karten ein", "Swipes snap along tracks & cards")}">Snap</button>
@@ -32765,6 +33042,17 @@
       setTableGap(Number(gapBtn.dataset.tableGap));
       renderShelfPopover();
       renderGrid(null, { animateLabyrinth: true });
+      return;
+    }
+    const covModeBtn = e.target.closest("[data-audio-cover-mode]");
+    if (covModeBtn) {
+      setAudioCoverMode(covModeBtn.dataset.audioCoverMode);
+      renderShelfPopover();
+      toast(
+        getAudioCoverMode() === "fill"
+          ? T("Audio-Cover: Gefüllt", "Audio cover: Fill")
+          : T("Audio-Cover: 1:1 Plattencover", "Audio cover: 1:1 Sleeve")
+      );
       return;
     }
     const snapBtn = e.target.closest("[data-table-snap]");

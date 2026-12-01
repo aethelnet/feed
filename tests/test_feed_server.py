@@ -2237,6 +2237,32 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_v134_peertube_native_mp4_resolution(self):
+        """PeerTube adapter & helper must resolve progressive MP4 stream URLs so PeerTube plays natively in HTML5 <video>."""
+        from unittest import mock
+
+        fs = self.fs
+        fake_pt_meta = json.dumps({
+            "uuid": "abcd1234-ef56-7890-abcd-1234567890ab",
+            "files": [
+                {"resolution": {"id": 1080}, "fileUrl": "https://video.example.org/static/webseed/v-1080.mp4"},
+                {"resolution": {"id": 720}, "fileUrl": "https://video.example.org/static/webseed/v-720.mp4"},
+                {"resolution": {"id": 240}, "fileUrl": "https://video.example.org/static/webseed/v-240.mp4"},
+            ],
+        }).encode("utf-8")
+
+        def _fake_fetch(url, *args, **kwargs):
+            if "/api/v1/videos/abcd1234-ef56-7890-abcd-1234567890ab" in url:
+                return fake_pt_meta, "application/json", url
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with mock.patch.object(fs, "fetch_url_bytes", side_effect=_fake_fetch):
+            mp4 = fs._resolve_peertube_mp4_url(
+                "https://video.example.org/videos/embed/abcd1234-ef56-7890-abcd-1234567890ab",
+                allow_local_test=True,
+            )
+        self.assertEqual(mp4, "https://video.example.org/static/webseed/v-720.mp4")
+
 
 if __name__ == "__main__":
     unittest.main()
