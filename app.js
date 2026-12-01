@@ -1497,6 +1497,14 @@
         return {};
       }
     })(),
+    stackPositionsBySpace: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_stack_pos_v1") || "{}");
+        return raw && typeof raw === "object" ? raw : {};
+      } catch {
+        return {};
+      }
+    })(),
     sublayerDuel: null, // { key, entryBaseId, newBaseId } 2-card duel stack on sub-layer return
     lastIslandSwipe: null, // { key, dir, until } micro paper-slide feedback on Carousel-Flick
     snapEnabled: (() => {
@@ -6837,46 +6845,83 @@
           stackTotal: n,
           stackDepth,
           stackRot,
-          stackScale: fitScale,
+          stackScale: 1,
           stackZ,
           stackTier: tierOf(ct),
         };
       });
 
-      // Side-by-side Peeled Cards + Independent Finished Decks on the ¼× Frontpage!
+      // v137: Free 2D coordinates for Peeled Cards & Independent Sub-Stacks on the ¼× table!
+      // Every card/stack keeps its exact dropped (wx, wy) position and uniform 1×1 size (zero shrunken arrows, zero position shuffling).
       const sideStepX = twBase + 56;
       const sideCount = resolvedPeeled.length + resolvedFinishedDecks.length;
       const maxMainY = mainOut.length ? Math.max(...mainOut.map((t) => Number(t.wy || 0))) : 0;
       const shelfY = spread === "deck" ? 0 : maxMainY + thBase + 58;
+      const savedPosMap = (state.stackPositionsBySpace ||= {})[sp.id] ||= {};
+      const activePosKeys = new Set([
+        ...resolvedPeeled.map((ct) => `peel::${ct.baseId}`),
+        ...resolvedFinishedDecks.map(({ fd }) => (fd.isManualBridge && fd.key ? fd.key : `fdeck::${fd.id}`)),
+      ]);
+      const occupiedSpots = [];
+      if (spread === "deck" && mainOut.length > 0) occupiedSpots.push({ wx: 0, wy: 0 });
+      if (spread === "deck") {
+        for (const k of activePosKeys) {
+          const p = savedPosMap[k];
+          if (p && Number.isFinite(Number(p.wx)) && Number.isFinite(Number(p.wy))) {
+            occupiedSpots.push({ wx: Math.round(Number(p.wx)), wy: Math.round(Number(p.wy)) });
+          }
+        }
+      }
       let sideCol = spread === "deck" ? (mainOut.length > 0 ? 1 : 0) : 0;
-      const nextSidePos = () => {
-        const idx = sideCol++;
-        if (spread === "deck") return { wx: idx * sideStepX, wy: 0 };
-        return { wx: Math.round((idx - (sideCount - 1) / 2) * sideStepX), wy: shelfY };
+      const isSpotBusy = (wx, wy) =>
+        occupiedSpots.some((o) => Math.abs(o.wx - wx) < twBase * 0.72 && Math.abs(o.wy - wy) < thBase * 0.72);
+      const nextFreeSidePos = () => {
+        if (spread !== "deck") {
+          const idx = sideCol++;
+          return { wx: Math.round((idx - (sideCount - 1) / 2) * sideStepX), wy: shelfY };
+        }
+        for (let tries = 0; tries < 64; tries++) {
+          const idx = sideCol++;
+          const cand = { wx: idx * sideStepX, wy: 0 };
+          if (!isSpotBusy(cand.wx, cand.wy)) return cand;
+        }
+        return { wx: sideCol++ * sideStepX, wy: 0 };
+      };
+      const resolveSideSpot = (posKey) => {
+        if (spread === "deck") {
+          const saved = savedPosMap[posKey];
+          if (saved && Number.isFinite(Number(saved.wx)) && Number.isFinite(Number(saved.wy))) {
+            return { wx: Math.round(Number(saved.wx)), wy: Math.round(Number(saved.wy)) };
+          }
+          const pos = nextFreeSidePos();
+          savedPosMap[posKey] = { wx: pos.wx, wy: pos.wy };
+          occupiedSpots.push(pos);
+          return pos;
+        }
+        return nextFreeSidePos();
       };
 
       const peeledOut = resolvedPeeled.map((ct) => {
-        const dims = tilePixelDims(ct);
-        const fitScale = Math.min(1, twBase / Math.max(1, dims.w), thBase / Math.max(1, dims.h));
-        const pos = nextSidePos();
+        const posKey = `peel::${ct.baseId}`;
+        const pos = resolveSideSpot(posKey);
         return {
           ...ct,
           wx: pos.wx,
           wy: pos.wy,
           isPeeledSide: true,
-          stackScale: fitScale,
+          stackPosKey: posKey,
+          stackScale: 1,
           stackZ: 34,
         };
       });
 
       const finishedOut = resolvedFinishedDecks.map(({ fd, grp }) => {
         const key = fd.isManualBridge && fd.key ? fd.key : `fdeck::${sp.id}::${fd.id}`;
+        const posKey = fd.isManualBridge && fd.key ? fd.key : `fdeck::${fd.id}`;
         const rawIdx = Number(state.islandIndexByKey[key] || 0);
         const activeIdx = clamp(Number.isFinite(rawIdx) ? rawIdx : 0, 0, grp.length - 1);
         const topCard = grp[activeIdx] || grp[0];
-        const dims = tilePixelDims(topCard);
-        const fitScale = Math.min(1, twBase / Math.max(1, dims.w), thBase / Math.max(1, dims.h));
-        const pos = nextSidePos();
+        const pos = resolveSideSpot(posKey);
         return {
           ...topCard,
           wx: pos.wx,
@@ -6884,6 +6929,7 @@
           isFinishedDeck: true,
           finishedDeckId: fd.id,
           finishedDeckName: fd.name || "Deck",
+          stackPosKey: posKey,
           islandKey: key,
           islandKind: fd.isManualBridge ? "manual" : "finished-deck",
           islandIdx: activeIdx,
@@ -6897,7 +6943,7 @@
             cluster: c.cluster,
             cid: c.cid,
           })),
-          stackScale: fitScale,
+          stackScale: 1,
           stackZ: 36,
         };
       });
@@ -11874,6 +11920,16 @@
       const poster = vidBlk.posterUrl || extractCardCoverUrl(t) || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg` : "");
       const isAudioEmbed = !!(vidBlk.isAudioEmbed || vidBlk.provider === "mixcloud" || vidBlk.provider === "soundcloud");
       const providerTag = formatMediaProviderTag(vidBlk.provider, !!vidBlk.videoUrl, vidBlk.videoUrl);
+      if (isAudioEmbed) {
+        return {
+          kind: "audio",
+          blk: vidBlk,
+          coverUrl: poster || extractCardCoverUrl(t) || "",
+          isAudioEmbed: true,
+          providerTag,
+          durationSec: Number(vidBlk.durationSec || 0),
+        };
+      }
       if (poster) {
         return { kind: "image", blk: { imageUrl: poster, aspectRatio: vidBlk.aspectRatio }, isVideoPoster: true, isAudioEmbed, providerTag, durationSec: Number(vidBlk.durationSec || 0) };
       }
@@ -12006,10 +12062,15 @@
     }
 
     const blocks = Array.isArray(t.blocks) ? t.blocks : [];
-    const audioBlk = blocks.find((b) => b && b.type === "audio");
+    const audioBlk = blocks.find((b) => b && b.type === "audio") || blocks.find((b) => isAudioEmbedBlock(b));
     if (audioBlk) {
       const playKey = `tile::${t.uid}`;
-      const isPlayingThisCard = !!(ENG.isAudioPlaying(playKey) || (ENG.isAudioPlaying() && state.audioNow && state.audioNow.cardId === t.baseId));
+      const isEmbedAudio = isAudioEmbedBlock(audioBlk);
+      const isPlayingThisCard = !!(
+        ENG.isAudioPlaying(playKey) ||
+        (ENG.isAudioPlaying() && state.audioNow && state.audioNow.cardId === t.baseId) ||
+        (isEmbedAudio && state.dockedMedia && state.dockedMedia.cardId === t.baseId)
+      );
       const peaks = audioBlk.peaks || ENG.syntheticPeaks(t.baseId + (audioBlk.label || t.title), 36);
       const rawDur = Number(audioBlk.durationSec || 0);
       const startS = Number(audioBlk.startSec || 0);
@@ -12019,10 +12080,12 @@
         ? "LIVE"
         : rawDur > 0
         ? (startS > 0 && endS > startS && endS < rawDur ? `${ENG.fmtTime(startS)}–${ENG.fmtTime(endS)}` : ENG.fmtTime(rawDur))
+        : isEmbedAudio
+        ? formatMediaProviderTag(audioBlk.provider, false, "")
         : T("Stream", "Stream");
       const wfDur = rawDur > 0 ? rawDur : 1;
       const wfEnd = rawDur > 0 ? (endS > startS ? endS : rawDur) : 1;
-      const hasAudioCover = !!extractCardCoverUrl(t);
+      const hasAudioCover = !!(extractCardCoverUrl(t) || audioBlk.posterUrl);
       const trackCount = blocks.filter((b) => b && b.type === "audio").length;
       if (hasAudioCover) {
         const subLbl = isPlayingThisCard && state.audioNow?.trackLabel
@@ -13345,7 +13408,10 @@
             : mediaProg && Number(mediaProg.sec || 0) >= 2
               ? `<span class="t-vpill is-heard">${esc(ENG.fmtTime(mediaProg.sec))}</span>`
               : "";
-        const isAudioPlayingThis = !!(ENG.isAudioPlaying() && state.audioNow && state.audioNow.cardId === t.baseId);
+        const isAudioPlayingThis = !!(
+          (ENG.isAudioPlaying() && state.audioNow && state.audioNow.cardId === t.baseId) ||
+          (state.dockedMedia && state.dockedMedia.isAudioEmbed && state.dockedMedia.cardId === t.baseId)
+        );
         const tileEpi = classifyCardEpistemic(t);
         const tileEpiPillHtml =
           tileEpi && (tileEpi.isRetracted || ["peer_reviewed", "preprint", "primary_data", "press"].includes(tileEpi.tier) || (tileEpi.tier === "opinion_blog" && tileEpi.linkedPrimaryCount === 0))
@@ -13399,7 +13465,8 @@
         let arStyle = "";
         let arCls = "";
         let arKeyResolved = "1:1";
-        if (getTableModule() === "auto" || (t.aspectRatio && CARD_ASPECTS[t.aspectRatio])) {
+        const inStackTileView = !!(t.isStackCard || t.isPeeledSide || t.isFinishedDeck || state.dilationLevel === -2);
+        if (!inStackTileView && (getTableModule() === "auto" || (t.aspectRatio && CARD_ASPECTS[t.aspectRatio]))) {
           arKeyResolved = cardNativeAspect(t);
           const ad = CARD_ASPECTS[arKeyResolved];
           if (ad) {
@@ -13722,6 +13789,12 @@
     } catch {}
   }
 
+  function persistStackPositionsLocal() {
+    try {
+      localStorage.setItem("feed_stack_pos_v1", JSON.stringify(state.stackPositionsBySpace || {}));
+    } catch {}
+  }
+
   function peelCardFromStacks(sp, baseId, originGx, originGy, tileObj = null) {
     if (!sp || !baseId) return false;
     let touched = false;
@@ -13788,23 +13861,16 @@
     const tile = state.currentTiles.find((t) => t.islandKey === islandKey);
     if (!tile) return false;
 
-    // A. Finished Deck on ¼× Frontpage -> peel active sheet right beside the deck!
+    // A. Finished Deck or Manual Sub-Stack on ¼× Frontpage -> peel active sheet right beside the deck!
     if (tile.isFinishedDeck && tile.finishedDeckId) {
-      const decks = (state.finishedDecksBySpace[sp.id] ||= []);
-      const fd = decks.find((d) => d && d.id === tile.finishedDeckId);
-      if (!fd || !Array.isArray(fd.ids) || !fd.ids.length) return false;
-      pushBoardUndo(`Aus „${fd.name || "Deck"}“ abgehoben`);
-      fd.ids = fd.ids.filter((id) => id !== tile.baseId);
-      if (!fd.ids.length) {
-        state.finishedDecksBySpace[sp.id] = decks.filter((d) => d && d.id !== fd.id);
-        delete state.islandIndexByKey[islandKey];
-      } else {
-        state.islandIndexByKey[islandKey] = clamp(Number(state.islandIndexByKey[islandKey] || 0), 0, fd.ids.length - 1);
-      }
+      pushBoardUndo(`Aus „${tile.finishedDeckName || "Stapel"}“ abgehoben`);
+      detachCardFromQuarterStacks(sp, tile.baseId);
       const peeled = (state.stackPeeledBySpace[sp.id] ||= []);
       if (!peeled.includes(tile.baseId)) peeled.push(tile.baseId);
       persistFinishedDecksLocal();
+      persistManualStacksLocal();
       persistStackPeeledLocal();
+      persistStackPositionsLocal();
       renderGrid(null, { animateLabyrinth: true });
       const pt = state.currentTiles.find((x) => x.isPeeledSide && x.baseId === tile.baseId);
       if (pt) {
@@ -13959,29 +14025,98 @@
     return true;
   }
 
+  function detachCardFromQuarterStacks(sp, cardId, { skipDeckId = null, keepPeeledPos = false } = {}) {
+    if (!sp || !cardId) return;
+    const posMap = ((state.stackPositionsBySpace ||= {})[sp.id] ||= {});
+    state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter((id) => id !== cardId);
+    if (!keepPeeledPos) delete posMap[`peel::${cardId}`];
+
+    const decksAll = (state.finishedDecksBySpace[sp.id] ||= []);
+    for (const fd of decksAll) {
+      if (!fd || !Array.isArray(fd.ids) || fd.id === skipDeckId) continue;
+      if (fd.ids.includes(cardId)) {
+        fd.ids = fd.ids.filter((id) => id !== cardId);
+        const fKey = `fdeck::${sp.id}::${fd.id}`;
+        if (fd.ids.length > 0) {
+          state.islandIndexByKey[fKey] = clamp(Number(state.islandIndexByKey[fKey] || 0), 0, fd.ids.length - 1);
+        } else {
+          delete state.islandIndexByKey[fKey];
+          delete posMap[`fdeck::${fd.id}`];
+        }
+      }
+    }
+    state.finishedDecksBySpace[sp.id] = decksAll.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
+
+    const mListAll = (state.manualStacksBySpace ||= {})[sp.id] || [];
+    if (mListAll.length) {
+      const nextManual = [];
+      for (const ms of mListAll) {
+        if (!ms || !Array.isArray(ms.ids)) continue;
+        if (ms.key === skipDeckId || !ms.ids.includes(cardId)) {
+          if (ms.ids.length >= 2) nextManual.push(ms);
+          continue;
+        }
+        const rem = ms.ids.filter((id) => id !== cardId);
+        if (rem.length >= 2) {
+          ms.ids = rem;
+          state.islandIndexByKey[ms.key] = clamp(Number(state.islandIndexByKey[ms.key] || 0), 0, rem.length - 1);
+          nextManual.push(ms);
+        } else if (rem.length === 1) {
+          // Keep the last remaining card anchored right where the sub-stack stood instead of dropping it back to Main Stack!
+          const lastId = rem[0];
+          const oldPos = posMap[ms.key];
+          if (oldPos && Number.isFinite(Number(oldPos.wx)) && Number.isFinite(Number(oldPos.wy))) {
+            posMap[`peel::${lastId}`] = { wx: Math.round(Number(oldPos.wx)), wy: Math.round(Number(oldPos.wy)) };
+          }
+          delete posMap[ms.key];
+          delete state.islandIndexByKey[ms.key];
+          const peeled = (state.stackPeeledBySpace[sp.id] ||= []);
+          if (!peeled.includes(lastId)) peeled.push(lastId);
+        } else {
+          delete posMap[ms.key];
+          delete state.islandIndexByKey[ms.key];
+        }
+      }
+      state.manualStacksBySpace[sp.id] = nextManual;
+    }
+  }
+
+  function placeCardAtQuarterPos(draggedBaseId, dropWx, dropWy) {
+    if (!draggedBaseId) return false;
+    const sp = activeSpace();
+    const posMap = ((state.stackPositionsBySpace ||= {})[sp.id] ||= {});
+    const wasPeeled = (state.stackPeeledBySpace[sp.id] || []).includes(draggedBaseId);
+    pushBoardUndo(wasPeeled ? "Karte verschoben" : "Abgehoben & abgelegt");
+    detachCardFromQuarterStacks(sp, draggedBaseId, { keepPeeledPos: true });
+    const peeled = (state.stackPeeledBySpace[sp.id] ||= []);
+    if (!peeled.includes(draggedBaseId)) peeled.push(draggedBaseId);
+    posMap[`peel::${draggedBaseId}`] = { wx: Math.round(Number(dropWx || 0)), wy: Math.round(Number(dropWy || 0)) };
+    persistFinishedDecksLocal();
+    persistManualStacksLocal();
+    persistStackPeeledLocal();
+    persistStackPositionsLocal();
+    renderGrid(null, { animateLabyrinth: true });
+    toast(
+      wasPeeled
+        ? T("Karte neu platziert (Strg+Z legt zurück)", "Card repositioned (Ctrl+Z undoes)")
+        : T("Abgehoben & hier abgelegt (Strg+Z legt zurück)", "Peeled & placed here (Ctrl+Z undoes)")
+    );
+    return true;
+  }
+
   function stackCardOntoQuarterTarget(draggedBaseId, targetType, targetKey) {
     if (!draggedBaseId || !targetType) return false;
     const sp = activeSpace();
+    const posMap = ((state.stackPositionsBySpace ||= {})[sp.id] ||= {});
     if (targetType === "main-deck") {
       pushBoardUndo("Zurück in Hauptstapel");
-      state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter((id) => id !== draggedBaseId);
-      const decks = state.finishedDecksBySpace[sp.id] || [];
-      for (const fd of decks) {
-        if (fd && Array.isArray(fd.ids)) fd.ids = fd.ids.filter((id) => id !== draggedBaseId);
-      }
-      state.finishedDecksBySpace[sp.id] = decks.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
-      if (state.manualStacksBySpace && Array.isArray(state.manualStacksBySpace[sp.id])) {
-        state.manualStacksBySpace[sp.id] = state.manualStacksBySpace[sp.id]
-          .map((ms) => ({ ...ms, ids: (ms.ids || []).filter((id) => id !== draggedBaseId) }))
-          .filter((ms) => ms.ids.length >= 2);
-        persistManualStacksLocal();
-      }
+      detachCardFromQuarterStacks(sp, draggedBaseId);
       state.activeStackCardId = draggedBaseId;
       persistFinishedDecksLocal();
+      persistManualStacksLocal();
       persistStackPeeledLocal();
+      persistStackPositionsLocal();
       renderGrid(null, { animateLabyrinth: true });
-      state.target.x = 0;
-      state.target.y = 0;
       toast("Zurück in den Hauptstapel gelegt");
       return true;
     }
@@ -13992,22 +14127,13 @@
         const msTarget = mListAll.find((ms) => ms && ms.key === targetKey);
         if (!msTarget) return false;
         pushBoardUndo("Auf Stapel gelegt");
-        state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter((id) => id !== draggedBaseId);
-        for (const fd of decksAll) {
-          if (fd && Array.isArray(fd.ids)) fd.ids = fd.ids.filter((id) => id !== draggedBaseId);
-        }
-        state.finishedDecksBySpace[sp.id] = decksAll.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
-        for (const ms of mListAll) {
-          if (ms && Array.isArray(ms.ids) && ms.key !== targetKey) {
-            ms.ids = ms.ids.filter((id) => id !== draggedBaseId);
-          }
-        }
+        detachCardFromQuarterStacks(sp, draggedBaseId, { skipDeckId: targetKey });
         msTarget.ids = [draggedBaseId, ...(msTarget.ids || []).filter((id) => id !== draggedBaseId)];
-        state.manualStacksBySpace[sp.id] = mListAll.filter((ms) => Array.isArray(ms.ids) && ms.ids.length >= 2);
         state.islandIndexByKey[targetKey] = 0;
         persistFinishedDecksLocal();
         persistManualStacksLocal();
         persistStackPeeledLocal();
+        persistStackPositionsLocal();
         renderGrid(null, { animateLabyrinth: true });
         toast(`Auf Stapel gelegt (1/${msTarget.ids.length})`);
         return true;
@@ -14015,41 +14141,28 @@
       const targetDeck = decksAll.find((d) => d && d.id === targetKey);
       if (!targetDeck) return false;
       pushBoardUndo(`Auf „${targetDeck.name || "Deck"}“ gestapelt`);
-      state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter((id) => id !== draggedBaseId);
-      for (const fd of decksAll) {
-        if (fd && Array.isArray(fd.ids) && fd.id !== targetDeck.id) {
-          fd.ids = fd.ids.filter((id) => id !== draggedBaseId);
-        }
-      }
-      if (mListAll.length) {
-        state.manualStacksBySpace[sp.id] = mListAll
-          .map((ms) => ({ ...ms, ids: (ms.ids || []).filter((id) => id !== draggedBaseId) }))
-          .filter((ms) => ms.ids.length >= 2);
-        persistManualStacksLocal();
-      }
+      detachCardFromQuarterStacks(sp, draggedBaseId, { skipDeckId: targetDeck.id });
       targetDeck.ids = [draggedBaseId, ...targetDeck.ids.filter((id) => id !== draggedBaseId)];
-      state.finishedDecksBySpace[sp.id] = decksAll.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
       state.islandIndexByKey[`fdeck::${sp.id}::${targetDeck.id}`] = 0;
       persistFinishedDecksLocal();
+      persistManualStacksLocal();
       persistStackPeeledLocal();
+      persistStackPositionsLocal();
       renderGrid(null, { animateLabyrinth: true });
       toast(`Auf „${targetDeck.name}“ gestapelt (1/${targetDeck.ids.length})`);
       return true;
     }
     if (targetType === "peeled-side" && targetKey && targetKey !== draggedBaseId) {
       pushBoardUndo("Neuer Nebenstapel angelegt");
+      const targetTile = (state.currentTiles || []).find((x) => x && x.baseId === targetKey) || null;
+      const anchorPos =
+        posMap[`peel::${targetKey}`] ||
+        (targetTile && Number.isFinite(Number(targetTile.wx)) && Number.isFinite(Number(targetTile.wy))
+          ? { wx: Math.round(Number(targetTile.wx)), wy: Math.round(Number(targetTile.wy)) }
+          : null);
+      detachCardFromQuarterStacks(sp, draggedBaseId);
+      detachCardFromQuarterStacks(sp, targetKey);
       const decks = (state.finishedDecksBySpace[sp.id] ||= []);
-      for (const fd of decks) {
-        if (fd && Array.isArray(fd.ids)) {
-          fd.ids = fd.ids.filter((id) => id !== draggedBaseId && id !== targetKey);
-        }
-      }
-      if (state.manualStacksBySpace && Array.isArray(state.manualStacksBySpace[sp.id])) {
-        state.manualStacksBySpace[sp.id] = state.manualStacksBySpace[sp.id]
-          .map((ms) => ({ ...ms, ids: (ms.ids || []).filter((id) => id !== draggedBaseId && id !== targetKey) }))
-          .filter((ms) => ms.ids.length >= 2);
-        persistManualStacksLocal();
-      }
       const num = decks.length + 1;
       const fd = {
         id: `fd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
@@ -14058,20 +14171,15 @@
         createdAt: Date.now(),
       };
       decks.push(fd);
-      state.finishedDecksBySpace[sp.id] = decks.filter((d) => d && Array.isArray(d.ids) && d.ids.length > 0);
-      state.stackPeeledBySpace[sp.id] = (state.stackPeeledBySpace[sp.id] || []).filter(
-        (id) => id !== draggedBaseId && id !== targetKey
-      );
+      if (anchorPos) {
+        posMap[`fdeck::${fd.id}`] = { wx: Math.round(Number(anchorPos.wx)), wy: Math.round(Number(anchorPos.wy)) };
+      }
       state.islandIndexByKey[`fdeck::${sp.id}::${fd.id}`] = 0;
       persistFinishedDecksLocal();
+      persistManualStacksLocal();
       persistStackPeeledLocal();
+      persistStackPositionsLocal();
       renderGrid(null, { animateLabyrinth: true });
-      const dt = state.currentTiles.find((x) => x.finishedDeckId === fd.id);
-      if (dt) {
-        state.target.x = dt.wx;
-        state.target.y = dt.wy;
-        state.snappySnapUntil = Date.now() + 260;
-      }
       toast(`${fd.name} angelegt (1/2) — weitere Karten draufstapeln oder blättern`);
       return true;
     }
@@ -14337,12 +14445,14 @@
       }
     }
 
-    state.target.x = tile.wx;
-    state.target.y = tile.wy;
-    state.vel.x = 0;
-    state.vel.y = 0;
-    state.pendingSnap = false;
-    state.snappySnapUntil = Date.now() + 220;
+    if (state.dilationLevel !== -2) {
+      state.target.x = tile.wx;
+      state.target.y = tile.wy;
+      state.vel.x = 0;
+      state.vel.y = 0;
+      state.pendingSnap = false;
+      state.snappySnapUntil = Date.now() + 220;
+    }
 
     // Normal Island-Stack flip: swap ONLY this single stack's top sheet in place — ZERO other cards on the desk move or change!
     if (!isDuelFlip && Array.isArray(tile.islandTiles) && tile.islandTiles[nextIdx]) {
@@ -15283,6 +15393,7 @@
       manualStacks: JSON.parse(JSON.stringify(state.manualStacksBySpace[sp.id] || [])),
       finishedDecks: JSON.parse(JSON.stringify(state.finishedDecksBySpace[sp.id] || [])),
       stackPeeled: JSON.parse(JSON.stringify(state.stackPeeledBySpace[sp.id] || [])),
+      stackPositions: JSON.parse(JSON.stringify((state.stackPositionsBySpace && state.stackPositionsBySpace[sp.id]) || {})),
       sublayerDuel: state.sublayerDuel ? JSON.parse(JSON.stringify(state.sublayerDuel)) : null,
       socialRadiusPct: activeSocialRadiusPct(sp),
     };
@@ -15316,6 +15427,10 @@
     if (Array.isArray(snap.stackPeeled)) {
       state.stackPeeledBySpace[sp.id] = JSON.parse(JSON.stringify(snap.stackPeeled));
       persistStackPeeledLocal();
+    }
+    if (snap.stackPositions && typeof snap.stackPositions === "object") {
+      (state.stackPositionsBySpace ||= {})[sp.id] = JSON.parse(JSON.stringify(snap.stackPositions));
+      persistStackPositionsLocal();
     }
     if (Object.prototype.hasOwnProperty.call(snap, "sublayerDuel")) {
       state.sublayerDuel = snap.sublayerDuel ? JSON.parse(JSON.stringify(snap.sublayerDuel)) : null;
@@ -15677,6 +15792,7 @@
       el: tileEl,
       tileObj,
       isQuarterDrag: state.dilationLevel === -2,
+      startedAt: performance.now(),
       quarterDrop: null,
       fromIslandKey: tileObj.islandKey || null,
       fromIslandLen: Number(tileObj.islandLen || 0),
@@ -16020,6 +16136,11 @@
           }
         }
       }
+      const isMultiStack = Boolean(
+        (ld.tileObj && ld.tileObj.isStackCard && Number(ld.tileObj.stackTotal || 0) >= 2 && state.stackSpread === "deck") ||
+        (ld.fromFinishedDeckId && Number(ld.fromIslandLen || 0) >= 2)
+      );
+      const dragElapsed = performance.now() - Number(ld.startedAt || 0);
       if (hitTarget) {
         ld.quarterDrop = hitTarget;
         hitTarget.el.classList.add("is-embed-target", "is-drop-zone-stack");
@@ -16031,13 +16152,22 @@
         } else {
           ghost.textContent = "↩ Zurück in Hauptstapel";
         }
-      } else if (dist >= 85 && !ld.fromPeeledSide) {
-        ld.quarterDrop = { type: "peel-out" };
-        ghost.textContent = "↗ Abheben · daneben ablegen";
-      } else {
+      } else if (isMultiStack && dragElapsed < 260 && Math.abs(rawDx) > Math.abs(rawDy) * 1.35 && dist >= 32 && dist < 185) {
+        ld.quarterDrop = { type: "swipe-flip", dir: rawDx < 0 ? 1 : -1 };
+        ghost.textContent = rawDx < 0
+          ? T("› Nächste Karte · weiter ziehen zum Ablegen", "› Next card · keep dragging to place")
+          : T("‹ Vorherige Karte · weiter ziehen zum Ablegen", "‹ Previous card · keep dragging to place");
+      } else if (dist >= 80 && (!isMultiStack || dragElapsed >= 260 || dist >= 185 || Math.abs(rawDy) >= Math.abs(rawDx) * 0.72)) {
+        const dropWx = Math.round((Number(ld.tileObj?.wx) || 0) + rawDx);
+        const dropWy = Math.round((Number(ld.tileObj?.wy) || 0) + rawDy);
+        ld.quarterDrop = { type: "place-at", wx: dropWx, wy: dropWy };
         ghost.textContent = ld.fromPeeledSide
-          ? "Auf Karte oder Deck ziehen zum Stapeln"
-          : "Weiter ziehen zum Abheben";
+          ? T("↗ Hier ablegen", "↗ Place here")
+          : T("↗ Abheben & hier ablegen", "↗ Peel & place here");
+      } else {
+        ghost.textContent = isMultiStack
+          ? T("Kurz wischen = Blättern · auf Karte/Fläche ziehen = Ablegen", "Quick swipe = flip · drag onto card/table = place")
+          : T("Auf Karte stapeln oder frei auf dem Tisch ablegen", "Drop on a card to stack or place anywhere");
       }
       return;
     }
@@ -16457,7 +16587,25 @@
       clearSpatialDropPreview();
       if (ld.isQuarterDrag) {
         if (ld.quarterDrop) {
-          if (ld.quarterDrop.type === "peel-out") {
+          if (ld.quarterDrop.type === "swipe-flip") {
+            const dir = Number(ld.quarterDrop.dir || 1);
+            if (ld.fromIslandKey && Number(ld.fromIslandLen || 0) >= 2) {
+              stepIslandStack(ld.fromIslandKey, dir, false);
+            } else {
+              const stackTiles = state.currentTiles.filter((t) => t.isStackCard);
+              const n = stackTiles.length;
+              if (n > 1) {
+                const curCard = stackTiles.find((t) => t.stackIdx === state.stackIndex);
+                if (curCard) recordVisit(curCard);
+                state.stackIndex = (state.stackIndex + dir + n) % n;
+                const nextTop = stackTiles.find((t) => t.stackIdx === state.stackIndex);
+                if (nextTop) state.activeStackCardId = nextTop.baseId;
+                renderGrid(null, { animateLabyrinth: true });
+              }
+            }
+          } else if (ld.quarterDrop.type === "place-at") {
+            placeCardAtQuarterPos(ld.baseId, ld.quarterDrop.wx, ld.quarterDrop.wy);
+          } else if (ld.quarterDrop.type === "peel-out") {
             if (ld.fromFinishedDeckId && ld.fromIslandKey) {
               peelCardBesideStack(ld.fromIslandKey);
             } else {
@@ -18313,8 +18461,12 @@
         const isThisPlaying =
           ENG.isAudioPlaying(key) ||
           (ENG.isAudioPlaying() && state.audioNow && state.audioNow.cardId === baseCard.id);
+        const isDockedAudioThis = !!(state.dockedMedia && state.dockedMedia.isAudioEmbed && state.dockedMedia.cardId === baseCard.id);
         if (isThisPlaying) {
           ENG.stopAudio(true, false);
+        } else if (isDockedAudioThis) {
+          closeDockedMedia();
+          renderGrid();
         } else {
           startCardAudioPlayback(baseCard, 0, { keyOverride: key });
         }
@@ -24955,7 +25107,8 @@
         }
       });
     }
-    if (!list.length && card.format === "audio") {
+    const hasAudEmbed = Array.isArray(card.blocks) && card.blocks.some((b) => isAudioEmbedBlock(b) && b.embedUrl);
+    if (!list.length && card.format === "audio" && !hasAudEmbed) {
       list.push({
         idx: 0,
         rawIdx: 0,
@@ -25408,6 +25561,7 @@
           blockIdx: embIdx,
           videoId: emb.videoId || "",
         });
+        renderGrid();
         if (!silent) {
           toast(T(`${provLbl} im Player unten geöffnet`, `${provLbl} opened in bottom player`));
         }
@@ -30144,7 +30298,10 @@
     const sx = t.spanX || 1;
     const sy = t.spanY || 1;
     const cardAr = base.aspectRatio && CARD_ASPECTS[base.aspectRatio] ? base.aspectRatio : "1:1";
-    const dims = tilePixelDims({ spanX: sx, spanY: sy, aspectRatio: sx === 1 && sy === 1 ? base.aspectRatio : null });
+    const inStackView = !!(t.isStackCard || t.isPeeledSide || t.isFinishedDeck || state.dilationLevel === -2);
+    const dims = inStackView
+      ? { w: tileW(), h: tileH() }
+      : tilePixelDims({ spanX: sx, spanY: sy, aspectRatio: sx === 1 && sy === 1 ? base.aspectRatio : null });
     const isEditing = state.editingTileId === t.baseId;
     const leaves = [];
     const seams = [];
@@ -30423,7 +30580,6 @@
           </div>`;
       }
 
-      const inStackView = !!(t.isStackCard || t.isPeeledSide || t.isFinishedDeck || state.dilationLevel === -2);
       outerRailsHtml = inStackView
         ? ""
         : `
@@ -30441,7 +30597,7 @@
       ? `<div class="ip-idle-actions">
            <button type="button" class="ip-idle-flip" data-ip-unfold-card="${esc(t.baseId)}" title="Groß aufklappen — geparsten Kontext &amp; Anker anpassen">⤢</button>
            <button type="button" class="ip-idle-flip" data-flip-card="${esc(t.baseId)}" title="Kachel wenden — Rückseite (Schrift, Format, Kreis)">↻</button>
-           <button type="button" class="ip-idle-move" data-ip-move-card="${esc(t.baseId)}" title="Kasten frei verschieben">⋮⋮</button>
+           ${inStackView ? "" : `<button type="button" class="ip-idle-move" data-ip-move-card="${esc(t.baseId)}" title="Kasten frei verschieben">⋮⋮</button>`}
          </div>`
       : "";
 
