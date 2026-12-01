@@ -6207,6 +6207,7 @@
         format: base.format || null,
         aspectRatio: base.aspectRatio || (base.layout && base.layout.aspectRatio) || null,
         blocks: base.blocks || null,
+        coverImage: base.coverImage || null,
         mediaImages: Array.isArray(base.mediaImages) ? base.mediaImages : null,
         layout: base.layout || null,
         isUserLocal: !!base.isUserLocal,
@@ -6321,6 +6322,7 @@
           format: c.format || null,
           aspectRatio: c.aspectRatio || (c.layout && c.layout.aspectRatio) || null,
           blocks: c.blocks || null,
+          coverImage: c.coverImage || null,
           mediaImages: Array.isArray(c.mediaImages) ? c.mediaImages : null,
           layout: c.layout || null,
           outgoingLinks: c.outgoingLinks || null,
@@ -6536,6 +6538,7 @@
           format: c.format || null,
           aspectRatio: c.aspectRatio || (c.layout && c.layout.aspectRatio) || null,
           blocks: c.blocks || null,
+          coverImage: c.coverImage || null,
           mediaImages: Array.isArray(c.mediaImages) ? c.mediaImages : null,
           layout: c.layout || null,
           outgoingLinks: c.outgoingLinks || null,
@@ -11856,6 +11859,64 @@
     return { kind: "text", blk: null };
   }
 
+  function resampleWaveformPeaks(peaks, targetLen) {
+    const src = Array.isArray(peaks) && peaks.length ? peaks : ENG.syntheticPeaks("wf", targetLen);
+    if (src.length === targetLen) return src;
+    const out = [];
+    for (let i = 0; i < targetLen; i++) {
+      const start = Math.floor((i * src.length) / targetLen);
+      const end = Math.max(start + 1, Math.floor(((i + 1) * src.length) / targetLen));
+      let sum = 0;
+      for (let j = start; j < end && j < src.length; j++) sum += Number(src[j] || 0.25);
+      out.push(sum / Math.max(1, end - start));
+    }
+    return out;
+  }
+
+  function resolveInitialWaveformRatio(cardId, blockIdx = 0) {
+    const isAct = !!(ENG.isAudioPlaying() && state.audioNow && state.audioNow.cardId === cardId && Number(state.audioNow.blockIdx || 0) === Number(blockIdx || 0));
+    if (isAct && ENG.getAudioState) {
+      const st = ENG.getAudioState();
+      if (st && Number.isFinite(Number(st.progress))) return clamp(Number(st.progress), 0, 1);
+    }
+    if (Number(blockIdx || 0) === 0 && state.mediaProgressById && state.mediaProgressById[cardId]) {
+      const r = Number(state.mediaProgressById[cardId].ratio || 0);
+      if (r > 0.01 && r < 0.99) return clamp(r, 0, 1);
+    }
+    return -1;
+  }
+
+  function renderInteractiveWaveformHtml({
+    cardId,
+    blockIdx = 0,
+    peaks,
+    dur = 60,
+    startSec = 0,
+    endSec = dur,
+    isLive = false,
+    compact = false,
+    extraCls = "",
+    idAttr = "",
+  }) {
+    const safeDur = Math.max(1, Number(dur || 60));
+    const safeEnd = Number(endSec || 0) > Number(startSec || 0) ? Number(endSec) : safeDur;
+    const playRatio = isLive ? -1 : resolveInitialWaveformRatio(cardId, blockIdx);
+    const barCount = compact ? 22 : Math.min(48, Math.max(32, (Array.isArray(peaks) && peaks.length) || 38));
+    const sampled = resampleWaveformPeaks(peaks, barCount);
+    const pct = playRatio >= 0 ? (playRatio * 100).toFixed(2) : "0";
+    const ariaVal = playRatio >= 0 ? Math.round(playRatio * 100) : 0;
+    const tip = isLive
+      ? T("Live-Stream", "Live stream")
+      : T("Klicken oder ziehen zum Spulen in der Wellenform", "Click or drag to scrub waveform");
+    return `
+      <div class="wf-scrub-zone${compact ? " is-compact" : ""}${isLive ? " is-live" : ""}${playRatio >= 0 ? " has-progress" : ""}${extraCls ? ` ${extraCls}` : ""}"${idAttr ? ` id="${esc(idAttr)}"` : ""} data-wf-scrub="1" data-wf-card="${esc(cardId)}" data-wf-bi="${Number(blockIdx || 0)}" data-wf-dur="${safeDur}" data-wf-start="${Number(startSec || 0)}" data-wf-end="${safeEnd}" data-wf-live="${isLive ? "1" : "0"}" role="slider" tabindex="0" aria-label="${esc(T("Audio-Wellenform spulen", "Scrub audio waveform"))}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${ariaVal}" title="${esc(tip)}">
+        <div class="wf-scrub-bars">${ENG.renderWaveformBars(sampled, safeDur, startSec, safeEnd, playRatio)}</div>
+        <span class="wf-playhead${playRatio >= 0 ? " is-visible" : ""}" style="left:${pct}%" aria-hidden="true"></span>
+        <span class="wf-hover-line" aria-hidden="true"></span>
+        <span class="wf-hover-time mono" aria-hidden="true">0:00</span>
+      </div>`;
+  }
+
   function renderTileMidHtml(t, sourceLabel = "") {
     // 1. Collage / Sheet card: 0px clickable provenance frames with quiet known-source recognition (Option 2 × Option 3)
     if ((t.isCollage || t.sheetDocId) && t.provenance && t.provenance.length) {
@@ -11935,27 +11996,60 @@
           : trackCount > 1
           ? `${trackCount} Tracks`
           : cleanCardSourceName(t.author || t.cluster || "Audio");
+        const compactWfHtml = renderInteractiveWaveformHtml({
+          cardId: t.baseId,
+          blockIdx: 0,
+          peaks,
+          dur: wfDur,
+          startSec: startS,
+          endSec: wfEnd,
+          isLive,
+          compact: true,
+          extraCls: "t-audio-mini-wf",
+        });
+        const fullFallbackWfHtml = renderInteractiveWaveformHtml({
+          cardId: t.baseId,
+          blockIdx: 0,
+          peaks,
+          dur: wfDur,
+          startSec: startS,
+          endSec: wfEnd,
+          isLive,
+          compact: false,
+          extraCls: "lens-wave-bars",
+        });
         return `
-          <div class="t-audio-strip${isPlayingThisCard ? " is-playing" : ""}">
-            <button type="button" class="wf-play-btn ${isPlayingThisCard ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="${T("Audio abspielen", "Play audio")}">${isPlayingThisCard ? "Stop" : "▶ Play"}</button>
-            <span class="t-audio-strip-lbl" title="${esc(subLbl)}">${esc(shortLabel(subLbl, 34))}</span>
-            <span class="t-audio-strip-dur mono sm muted">${esc(sliceLbl)}</span>
+          <div class="t-audio-strip${isPlayingThisCard ? " is-playing" : ""}" data-wf-time-host="${esc(t.baseId)}::0">
+            <button type="button" class="wf-play-btn ${isPlayingThisCard ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="${T("Audio abspielen / stoppen", "Play / stop audio")}">${isPlayingThisCard ? "■" : "▶"}</button>
+            ${compactWfHtml}
+            <span class="t-audio-strip-dur mono sm muted" data-wf-live-time="1" title="${esc(subLbl)}">${esc(sliceLbl)}</span>
           </div>
-          <div class="lens-wave-deck is-tile-wave is-cover-fallback">
-            <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, wfDur, startS, wfEnd)}</div>
+          <div class="lens-wave-deck is-tile-wave is-cover-fallback" data-wf-time-host="${esc(t.baseId)}::0">
+            ${fullFallbackWfHtml}
             <div class="lens-wave-foot">
               <button type="button" class="wf-play-btn ${isPlayingThisCard ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="${T("Audio abspielen", "Play audio")}">${isPlayingThisCard ? "Stop" : "Play"}</button>
-              <span class="mono sm">${esc(sliceLbl)}</span>
+              <span class="mono sm" data-wf-live-time="1">${esc(sliceLbl)}</span>
               ${audioBlk.label && audioBlk.label !== t.title ? `<span class="mono sm muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(shortLabel(audioBlk.label, 24))}</span>` : ""}
             </div>
           </div>`;
       }
+      const fullTileWfHtml = renderInteractiveWaveformHtml({
+        cardId: t.baseId,
+        blockIdx: 0,
+        peaks,
+        dur: wfDur,
+        startSec: startS,
+        endSec: wfEnd,
+        isLive,
+        compact: false,
+        extraCls: "lens-wave-bars",
+      });
       return `
-        <div class="lens-wave-deck is-tile-wave">
-          <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, wfDur, startS, wfEnd)}</div>
+        <div class="lens-wave-deck is-tile-wave" data-wf-time-host="${esc(t.baseId)}::0">
+          ${fullTileWfHtml}
           <div class="lens-wave-foot">
             <button type="button" class="wf-play-btn ${isPlayingThisCard ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="${T("Audio abspielen", "Play audio")}">${isPlayingThisCard ? "Stop" : "Play"}</button>
-            <span class="mono sm">${esc(sliceLbl)}</span>
+            <span class="mono sm" data-wf-live-time="1">${esc(sliceLbl)}</span>
             ${audioBlk.label && audioBlk.label !== t.title ? `<span class="mono sm muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(shortLabel(audioBlk.label, 24))}</span>` : ""}
           </div>
         </div>
@@ -12951,12 +13045,22 @@
           return `
           <article class="${cls} lens-audio${lensCover ? " has-lens-cover" : ""}" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="audio" data-sub-tier="${sub.tier}">
             ${lensCover ? `<div class="lens-audio-cover" data-open-uid="${esc(t.uid)}"><img src="${esc(lensCover)}" alt="${esc(capTitle)}" loading="lazy" onerror="this.parentElement.style.display='none';this.closest('.tile')?.classList.remove('has-lens-cover')" /></div>` : ""}
-            <div class="lens-wave-deck">
-              <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, wfDur, startS, wfEnd)}</div>
+            <div class="lens-wave-deck" data-wf-time-host="${esc(t.baseId)}::0">
+              ${renderInteractiveWaveformHtml({
+                cardId: t.baseId,
+                blockIdx: 0,
+                peaks,
+                dur: wfDur,
+                startSec: startS,
+                endSec: wfEnd,
+                isLive: !!audioBlk.isLiveStream,
+                compact: false,
+                extraCls: "lens-wave-bars",
+              })}
               <div class="lens-wave-foot">
                 <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-play-tile="${esc(t.uid)}">${playing ? "Stop" : "Play"}</button>
                 <span class="lens-wave-cap-title" title="${esc(capTitle)}">${esc(capTitle)}</span>
-                <span class="mono sm muted lens-wave-dur">${esc(sliceLbl)}</span>
+                <span class="mono sm muted lens-wave-dur" data-wf-live-time="1">${esc(sliceLbl)}</span>
               </div>
             </div>
             <div class="lens-wave-subbar">
@@ -15973,6 +16077,14 @@
 
   viewport.addEventListener("pointerdown", (e) => {
     cancelHoldLift();
+    // 0. Interactive Audio Waveform Scrub (click or drag directly on desk tile or Reader waveform!)
+    const wfScrubEl = e.target.closest("[data-wf-scrub='1']");
+    if (wfScrubEl && e.button === 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      startWaveformScrubFromEvent(wfScrubEl, e);
+      return;
+    }
     // 1. In-Place BSP Seam Drag (stepped harmonic denominators 1/8..7/8 right on the 2D table!)
     const ipSeam = e.target.closest("[data-ip-seam]");
     if (ipSeam && e.button === 0) {
@@ -18033,6 +18145,10 @@
     if (saveBtn) {
       const tile = state.currentTiles.find((t) => t.uid === saveBtn.dataset.saveUid);
       if (tile) toggleSaveGallery(tile);
+      return;
+    }
+    if (e.target.closest("[data-wf-scrub='1']")) {
+      e.stopPropagation();
       return;
     }
     const playBtn = e.target.closest("[data-play-tile]");
@@ -21795,12 +21911,14 @@
             : hasKnownDur
               ? `${ENG.fmtTime(sSec)} – ${ENG.fmtTime(eSec)} (${T("Gesamt", "Total")} ${ENG.fmtTime(dur)})`
               : T("Voller Stream · Länge lädt beim Abspielen", "Full stream · duration loads on play");
+          const audioTrackIdx = getPlayableAudioBlocksForCard(c).findIndex((entry) => entry && entry.blockIdx === bi);
+          const wfBlockIdx = audioTrackIdx >= 0 ? audioTrackIdx : 0;
           blkInner = `
-            <div class="cm-audio-box${playing ? " is-playing-track" : ""}" data-audio-bi="${bi}">
+            <div class="cm-audio-box${playing ? " is-playing-track" : ""}" data-audio-bi="${bi}" data-wf-time-host="${esc(c.id)}::${wfBlockIdx}">
               <div class="cm-audio-top">
                 <div>
                   <strong style="font-size:13px;">${playing ? "♪ " : ""}${esc(b.label || T("Audio-Spur", "Audio track"))}</strong>
-                  <div class="mono sm muted">${durMeta}</div>
+                  <div class="mono sm muted" data-wf-live-time="1">${durMeta}</div>
                 </div>
                 <div style="display:flex;gap:5px;flex-wrap:wrap;">
                   <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-modal-play="${bi}">${playing ? "Stop" : isLive ? T("Live hören", "Listen live") : hasKnownDur ? T("Play Ausschnitt", "Play clip") : T("Abspielen", "Play")}</button>
@@ -21808,7 +21926,18 @@
                   ${!isLive ? `<button type="button" class="btn sm" data-clip-audio="${bi}" title="${T("Exakt diesen Zeit-Ausschnitt als Provenienz-Clip mitnehmen", "Take this exact audio slice as a provenance clip")}">${T("+ Audio-Clip", "+ Audio clip")}</button>` : ""}
                 </div>
               </div>
-              <div class="cm-audio-bars" id="cm-wf-${bi}">${ENG.renderWaveformBars(peaks, dur, sSec, eSec)}</div>
+              ${renderInteractiveWaveformHtml({
+                cardId: c.id,
+                blockIdx: wfBlockIdx,
+                peaks,
+                dur,
+                startSec: sSec,
+                endSec: eSec,
+                isLive,
+                compact: false,
+                extraCls: "cm-audio-bars",
+                idAttr: `cm-wf-${bi}`,
+              })}
               ${hasKnownDur ? `<div class="cm-slice-row">
                 <span>Start ${ENG.fmtTime(sSec)}</span>
                 <input type="range" min="0" max="${Math.max(1, dur - 1)}" step="1" value="${sSec}" data-slice-start="${bi}" />
@@ -25032,7 +25161,7 @@
     }
   }
 
-  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false, silent = false } = {}) {
+  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false, silent = false, resumeSecOverride = null } = {}) {
     if (!card) return false;
     pauseAllNativeVideos();
     if (state.dockedMedia) closeDockedMedia();
@@ -25059,7 +25188,12 @@
     state.audioRecentIds = [...(state.audioRecentIds || []).filter((id) => id !== base.id), base.id].slice(-12);
     const next = findNextAudioTarget(base, safeIdx);
     const savedProg = !fromStart && state.mediaProgressById ? state.mediaProgressById[base.id] : null;
-    const resumeSec = savedProg && savedProg.ratio > 0.04 && savedProg.ratio < 0.9 ? savedProg.sec : undefined;
+    const resumeSec =
+      Number.isFinite(Number(resumeSecOverride)) && resumeSecOverride !== null
+        ? Math.max(0, Number(resumeSecOverride))
+        : savedProg && savedProg.ratio > 0.04 && savedProg.ratio < 0.9
+          ? savedProg.sec
+          : undefined;
     const trackLbl = String(entry.label || entry.block?.label || "").trim();
     const albumTitle = String(base.title || "").trim();
     const displayTitle =
@@ -25151,7 +25285,180 @@
     });
   }
 
+  function applyWaveformRatioToEl(el, ratio, curSec = null, durSec = null) {
+    if (!el) return;
+    const r = clamp(Number(ratio || 0), 0, 1);
+    const pct = (r * 100).toFixed(2);
+    el.classList.add("has-progress");
+    el.setAttribute("aria-valuenow", String(Math.round(r * 100)));
+    const head = el.querySelector(".wf-playhead");
+    if (head) {
+      head.style.left = `${pct}%`;
+      head.classList.add("is-visible");
+    }
+    const bars = el.querySelectorAll(".wf-bar");
+    const n = bars.length;
+    if (n > 0) {
+      const headIdx = Math.min(n - 1, Math.floor(r * n));
+      for (let i = 0; i < n; i++) {
+        bars[i].classList.toggle("is-played", i <= headIdx);
+        bars[i].classList.toggle("is-head", i === headIdx);
+      }
+    }
+    const host = el.closest("[data-wf-time-host]");
+    const tmEl = host ? host.querySelector("[data-wf-live-time]") : null;
+    if (tmEl && Number.isFinite(Number(curSec)) && Number.isFinite(Number(durSec)) && Number(durSec) > 0) {
+      tmEl.textContent = el.classList.contains("is-compact")
+        ? ENG.fmtTime(curSec)
+        : `${ENG.fmtTime(curSec)} / ${ENG.fmtTime(durSec)}`;
+    }
+  }
+
+  function syncWaveformPlayheads(cardId, blockIdx, st) {
+    if (!cardId || !st || st.isLive) return;
+    const dur = Math.max(1, Number(st.endSec || st.duration || 0));
+    const cur = clamp(Number(st.currentTime || 0), 0, dur);
+    const ratio = clamp(Number.isFinite(Number(st.progress)) ? Number(st.progress) : cur / dur, 0, 1);
+    const bi = Number(blockIdx || 0);
+    document.querySelectorAll(`[data-wf-scrub="1"][data-wf-card="${CSS.escape(cardId)}"]`).forEach((el) => {
+      if (Number(el.dataset.wfBi || 0) !== bi) return;
+      applyWaveformRatioToEl(el, ratio, cur, dur);
+    });
+  }
+
+  let _activeWfScrub = null;
+  function computeWaveformPointerRatio(el, clientX) {
+    const rect = el.getBoundingClientRect();
+    if (!rect.width) return 0;
+    return clamp((clientX - rect.left) / rect.width, 0, 1);
+  }
+  function updateWaveformHoverPreview(el, clientX) {
+    if (!el || el.dataset.wfLive === "1") return;
+    const ratio = computeWaveformPointerRatio(el, clientX);
+    const startSec = Number(el.dataset.wfStart || 0);
+    const dur = Math.max(1, Number(el.dataset.wfDur || 60));
+    const endSec = Math.max(startSec + 1, Number(el.dataset.wfEnd || dur));
+    const sec = startSec + ratio * (endSec - startSec);
+    const hLine = el.querySelector(".wf-hover-line");
+    if (hLine) hLine.style.left = `${(ratio * 100).toFixed(2)}%`;
+    const hTime = el.querySelector(".wf-hover-time");
+    if (hTime) {
+      hTime.textContent = ENG.fmtTime(sec);
+      hTime.style.left = `${clamp(ratio * 100, 10, 90).toFixed(2)}%`;
+    }
+  }
+  function applyWaveformScrubAt(scrubCtx, clientX, commitStart = false) {
+    if (!scrubCtx || !scrubCtx.el) return;
+    const el = scrubCtx.el;
+    if (el.dataset.wfLive === "1") return;
+    const ratio = computeWaveformPointerRatio(el, clientX);
+    const startSec = Number(el.dataset.wfStart || 0);
+    const dur = Math.max(1, Number(el.dataset.wfDur || 60));
+    const endSec = Math.max(startSec + 1, Number(el.dataset.wfEnd || dur));
+    const targetSec = startSec + ratio * (endSec - startSec);
+    scrubCtx.lastRatio = ratio;
+    scrubCtx.lastSec = targetSec;
+    updateWaveformHoverPreview(el, clientX);
+    document.querySelectorAll(`[data-wf-scrub="1"][data-wf-card="${CSS.escape(scrubCtx.cardId)}"]`).forEach((node) => {
+      if (Number(node.dataset.wfBi || 0) !== scrubCtx.blockIdx) return;
+      applyWaveformRatioToEl(node, ratio, targetSec, dur);
+    });
+    recordMediaProgress(scrubCtx.cardId, targetSec, dur);
+    const isPlayingThis = !!(
+      ENG.isAudioPlaying() &&
+      state.audioNow &&
+      state.audioNow.cardId === scrubCtx.cardId &&
+      Number(state.audioNow.blockIdx || 0) === scrubCtx.blockIdx
+    );
+    if (isPlayingThis) {
+      if (ENG.seekAudio) ENG.seekAudio(targetSec);
+      else if (ENG.seekAudioRatio) ENG.seekAudioRatio(ratio);
+    } else if (commitStart) {
+      const base = DATA.cards.find((x) => x.id === scrubCtx.cardId);
+      if (base) {
+        startCardAudioPlayback(base, scrubCtx.blockIdx, { resumeSecOverride: targetSec });
+      }
+    }
+  }
+  function startWaveformScrubFromEvent(el, e) {
+    if (!el || el.dataset.wfLive === "1") return;
+    const cardId = String(el.dataset.wfCard || "").trim();
+    if (!cardId) return;
+    const blockIdx = Number(el.dataset.wfBi || 0);
+    el.classList.add("is-scrubbing");
+    _activeWfScrub = { el, cardId, blockIdx, lastRatio: 0, lastSec: 0 };
+    applyWaveformScrubAt(_activeWfScrub, e.clientX, false);
+  }
+
+  document.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || _activeWfScrub) return;
+    const wfEl = e.target && e.target.closest ? e.target.closest("[data-wf-scrub='1']") : null;
+    if (!wfEl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    startWaveformScrubFromEvent(wfEl, e);
+  });
+  document.addEventListener("pointermove", (e) => {
+    if (_activeWfScrub) {
+      applyWaveformScrubAt(_activeWfScrub, e.clientX, false);
+      return;
+    }
+    const wfEl = e.target && e.target.closest ? e.target.closest("[data-wf-scrub='1']") : null;
+    if (wfEl) updateWaveformHoverPreview(wfEl, e.clientX);
+  });
+  window.addEventListener("pointerup", (e) => {
+    if (_activeWfScrub) {
+      const ctx = _activeWfScrub;
+      _activeWfScrub = null;
+      ctx.el?.classList.remove("is-scrubbing");
+      applyWaveformScrubAt(ctx, e.clientX, true);
+    }
+  });
+  window.addEventListener("pointercancel", () => {
+    if (_activeWfScrub) {
+      _activeWfScrub.el?.classList.remove("is-scrubbing");
+      _activeWfScrub = null;
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    const wfEl = e.target && e.target.matches && e.target.matches("[data-wf-scrub='1']") ? e.target : null;
+    if (!wfEl || wfEl.dataset.wfLive === "1") return;
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const cardId = String(wfEl.dataset.wfCard || "");
+    const blockIdx = Number(wfEl.dataset.wfBi || 0);
+    const dur = Math.max(1, Number(wfEl.dataset.wfDur || 60));
+    const curPct = Number(wfEl.getAttribute("aria-valuenow") || 0) / 100;
+    const stepRatio = 5 / dur;
+    const nextRatio =
+      e.key === "Home" ? 0
+      : e.key === "End" ? 1
+      : clamp(curPct + (e.key === "ArrowRight" ? stepRatio : -stepRatio), 0, 1);
+    const nextSec = nextRatio * dur;
+    document.querySelectorAll(`[data-wf-scrub="1"][data-wf-card="${CSS.escape(cardId)}"]`).forEach((node) => {
+      if (Number(node.dataset.wfBi || 0) !== blockIdx) return;
+      applyWaveformRatioToEl(node, nextRatio, nextSec, dur);
+    });
+    recordMediaProgress(cardId, nextSec, dur);
+    const isPlayingThis = !!(
+      ENG.isAudioPlaying() &&
+      state.audioNow &&
+      state.audioNow.cardId === cardId &&
+      Number(state.audioNow.blockIdx || 0) === blockIdx
+    );
+    if (isPlayingThis) {
+      if (ENG.seekAudio) ENG.seekAudio(nextSec);
+    } else {
+      const base = DATA.cards.find((x) => x.id === cardId);
+      if (base) startCardAudioPlayback(base, blockIdx, { resumeSecOverride: nextSec });
+    }
+  });
+
   function syncAudioNowBarProgress(st) {
+    if (state.audioNow?.cardId && st) {
+      syncWaveformPlayheads(state.audioNow.cardId, state.audioNow.blockIdx || 0, st);
+    }
     const dock = $("#media-dock");
     if (!dock || dock.classList.contains("hidden") || dock.dataset.mdMode !== "audio" || !st) return;
     const fill = dock.querySelector("#anb-scrub-fill");

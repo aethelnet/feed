@@ -1558,9 +1558,10 @@
       .map((p, idx, arr) => {
         const pos = idx / arr.length;
         const inSlice = pos >= sR && pos <= eR;
+        const isPlayed = playRatio >= 0 && pos <= playRatio;
         const isHead = playRatio >= 0 && Math.abs(pos - playRatio) < 1.2 / arr.length;
         const h = Math.max(18, Math.round(p * 100));
-        return `<span class="wf-bar ${inSlice ? "in-slice" : ""} ${isHead ? "is-head" : ""}" style="height:${h}%"></span>`;
+        return `<span class="wf-bar ${inSlice ? "in-slice" : ""}${isPlayed ? " is-played" : ""}${isHead ? " is-head" : ""}" style="height:${h}%"></span>`;
       })
       .join("");
   }

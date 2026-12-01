@@ -17689,22 +17689,24 @@ summary:focus-visible {
 .t-audio-strip {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
+  gap: 7px;
+  padding: 4px 7px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   margin-top: 2px;
   min-width: 0;
 }
 .t-audio-strip.is-playing {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border-color: var(--text);
+  background: var(--surface);
 }
 .t-audio-strip .wf-play-btn {
   flex-shrink: 0;
-  padding: 2px 8px;
-  font-size: 11px;
+  padding: 2px 7px;
+  min-width: 26px;
+  font-size: 10.5px;
   line-height: 1.3;
+  text-align: center;
 }
 .t-audio-strip-lbl {
   flex: 1 1 auto;
@@ -17717,6 +17719,165 @@ summary:focus-visible {
 }
 .t-audio-strip-dur {
   flex-shrink: 0;
+  font-size: 10px;
+  min-width: 5ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==================== V130 BLOCK C: INTERACTIVE SCRUBBABLE WAVEFORMS & LOD ==================== */
+.wf-scrub-zone {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  overflow: visible;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+}
+.wf-scrub-zone.is-live {
+  cursor: default;
+}
+.wf-scrub-zone:focus-visible {
+  outline: 1px solid var(--text);
+  outline-offset: 2px;
+}
+.wf-scrub-bars {
+  display: flex;
+  align-items: center;
+  gap: 2.5px;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.wf-scrub-bars .wf-bar {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.wf-scrub-zone.is-compact {
+  flex: 1 1 auto;
+  min-width: 64px;
+  height: 22px;
+}
+.wf-scrub-zone.is-compact .wf-scrub-bars {
+  gap: 2px;
+}
+.wf-scrub-zone.is-compact .wf-bar {
+  flex: 1 1 0;
+  min-width: 0;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--text) 28%, transparent);
+}
+.wf-scrub-zone.is-compact .wf-bar.in-slice {
+  background: color-mix(in srgb, var(--text) 42%, transparent);
+}
+.wf-scrub-zone .wf-bar.is-played {
+  background: var(--text) !important;
+}
+.wf-scrub-zone .wf-bar.is-head {
+  background: var(--text) !important;
+}
+.lens-wave-deck .wf-scrub-zone:not(.is-compact) {
+  height: 58px;
+}
+.lens-wave-deck .wf-scrub-zone:not(.is-compact) .wf-bar {
+  border-radius: 0;
+  background: color-mix(in srgb, var(--text) 24%, transparent) !important;
+}
+.lens-wave-deck .wf-scrub-zone:not(.is-compact) .wf-bar.in-slice {
+  background: color-mix(in srgb, var(--text) 46%, transparent) !important;
+}
+.lens-wave-deck .wf-scrub-zone:not(.is-compact) .wf-bar.is-played {
+  background: var(--text) !important;
+}
+.tile.is-audio-active .lens-wave-deck .wf-scrub-zone .wf-bar.is-played,
+.tile.is-audio-active .lens-wave-deck .wf-scrub-zone .wf-bar.is-head {
+  background: #ffffff !important;
+}
+.cm-audio-box .wf-scrub-zone.cm-audio-bars {
+  height: 60px;
+  padding: 4px 0;
+  overflow: visible;
+}
+.cm-audio-box .wf-scrub-zone.cm-audio-bars .wf-bar {
+  border-radius: 0;
+  background: rgba(255, 255, 255, 0.18) !important;
+}
+.cm-audio-box .wf-scrub-zone.cm-audio-bars .wf-bar.in-slice {
+  background: rgba(255, 255, 255, 0.40) !important;
+}
+.cm-audio-box .wf-scrub-zone.cm-audio-bars .wf-bar.is-played,
+.cm-audio-box .wf-scrub-zone.cm-audio-bars .wf-bar.is-head {
+  background: #ffffff !important;
+}
+.cm-audio-box .wf-playhead {
+  background: #ffffff;
+}
+.cm-audio-box .wf-hover-line {
+  border-left-color: rgba(255, 255, 255, 0.78);
+}
+.lens-wave-foot [data-wf-live-time] {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.wf-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--text);
+  pointer-events: none;
+  opacity: 0;
+  z-index: 2;
+  transform: translateX(-0.5px);
+}
+.wf-playhead.is-visible {
+  opacity: 1;
+}
+.tile.is-audio-active .lens-wave-deck .wf-playhead {
+  background: #ffffff;
+}
+.wf-hover-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  border-left: 1px dashed var(--text);
+  pointer-events: none;
+  opacity: 0;
+  z-index: 3;
+}
+.wf-hover-time {
+  position: absolute;
+  top: -21px;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--text);
+  box-shadow: 2px 2px 0 var(--paper-plate, rgba(14, 14, 13, 0.22));
+  font-size: 9.5px;
+  line-height: 1.3;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 5;
+}
+.wf-scrub-zone:not(.is-live):hover .wf-hover-line,
+.wf-scrub-zone:not(.is-live).is-scrubbing .wf-hover-line,
+.wf-scrub-zone:not(.is-live):hover .wf-hover-time,
+.wf-scrub-zone:not(.is-live).is-scrubbing .wf-hover-time {
+  opacity: 1;
+}
+.tile.is-audio-active .lens-wave-deck .wf-hover-line {
+  border-left-color: rgba(255, 255, 255, 0.72);
+}
+.tile[data-sub-tier="1"] .wf-hover-time {
+  display: none;
 }
 .tile.lens-audio.has-lens-cover {
   display: flex;
