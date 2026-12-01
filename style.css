@@ -18317,3 +18317,17 @@ body.paper-zeitung.dlfx-grain::after {
   flex-direction: column;
   gap: 6px;
 }
+
+/* V127: Clickable quoted passages jumping straight to the exact quote in Blatt */
+mark.cm-hl-mark.is-clip[data-hl-sheet-doc] {
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+mark.cm-hl-mark.is-clip[data-hl-sheet-doc]:hover {
+  background: color-mix(in srgb, #d4a13c 40%, transparent);
+}
+.sh-blk.is-jump-pulse {
+  outline: 2px solid var(--text) !important;
+  outline-offset: 4px;
+  transition: outline-color 0.3s ease;
+}

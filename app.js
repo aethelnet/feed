@@ -19372,16 +19372,28 @@
     if (pop) pop.classList.add("hidden");
   }
 
-  function recordCardHighlight(card, text, kind = "clip", blockIndex = 0, replyId = null) {
+  function recordCardHighlight(card, text, kind = "clip", blockIndex = 0, replyId = null, meta = null) {
     if (!card || !text) return;
     const bid = card.baseId || card.id;
     const clean = String(text).replace(/\s+/g, " ").trim().slice(0, 260);
     if (clean.length < 2) return;
     const arr = (state.highlightsByCard[bid] ||= []);
     const exists = arr.find((h) => h.text.toLowerCase() === clean.toLowerCase() && h.kind === kind);
+    const extra = meta && typeof meta === "object"
+      ? {
+          sheetDocId: meta.sheetDocId || null,
+          sheetBlockId: meta.sheetBlockId || null,
+          sheetTitle: meta.sheetTitle || "",
+        }
+      : {};
     if (!exists) {
-      arr.unshift({ text: clean, kind, blockIndex, replyId, createdAt: Date.now() });
+      arr.unshift({ text: clean, kind, blockIndex, replyId, ...extra, createdAt: Date.now() });
       state.highlightsByCard[bid] = arr.slice(0, 24);
+      persistHighlights();
+    } else if (extra.sheetDocId) {
+      exists.sheetDocId = extra.sheetDocId;
+      exists.sheetBlockId = extra.sheetBlockId || exists.sheetBlockId || null;
+      exists.sheetTitle = extra.sheetTitle || exists.sheetTitle || "";
       persistHighlights();
     }
   }
@@ -19414,12 +19426,31 @@
     for (const h of state.highlightsByCard[bid] || []) {
       if (!h.text || h.text.length < 2) continue;
       if (marks.some((m) => m.text.toLowerCase() === h.text.toLowerCase())) continue;
+      let sheetDocId = h.sheetDocId || null;
+      let sheetBlockId = h.sheetBlockId || null;
+      let sheetTitle = h.sheetTitle || "";
+      if (!sheetDocId && h.kind !== "reply" && window.FEED_SHEET?.findQuoteLocation) {
+        const loc = window.FEED_SHEET.findQuoteLocation(bid, h.text);
+        if (loc) {
+          sheetDocId = loc.docId;
+          sheetBlockId = loc.blockId;
+          sheetTitle = loc.docTitle;
+        }
+      }
       marks.push({
         text: h.text,
         kind: h.kind || "clip",
         replyId: h.replyId || null,
+        sheetDocId,
+        sheetBlockId,
+        sheetTitle,
         blockIndex: h.blockIndex,
-        title: h.kind === "reply" ? "Beantwortete Stelle" : "Geclippte Textstelle",
+        title:
+          h.kind === "reply"
+            ? T("Notierte Stelle — klicken zum Springen", "Noted passage — click to jump")
+            : sheetDocId
+            ? T(`Zitiert in „${sheetTitle || "Blatt"}“ — Klick öffnet das Zitat im Blatt`, `Cited in "${sheetTitle || "Sheet"}" — click to open quote in Sheet`)
+            : T("Zitierte Textstelle", "Quoted passage"),
       });
     }
     if (!marks.length) return;
@@ -19470,6 +19501,11 @@
           markEl.textContent = hit;
           markEl.title = m.title;
           if (m.replyId) markEl.dataset.hlReplyId = m.replyId;
+          if (m.sheetDocId) {
+            markEl.dataset.hlSheetDoc = m.sheetDocId;
+            if (m.sheetBlockId) markEl.dataset.hlSheetBlock = m.sheetBlockId;
+            if (m.sheetTitle) markEl.dataset.hlSheetTitle = m.sheetTitle;
+          }
           frag.appendChild(markEl);
           if (after) frag.appendChild(document.createTextNode(after));
           seg.tn.parentNode.replaceChild(frag, seg.tn);
@@ -22927,7 +22963,6 @@
         try { window.getSelection().removeAllRanges(); } catch {}
         hideSelectionPopover();
         const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
-        recordCardHighlight(base, selInfo.text, "clip", selInfo.blockIndex);
         if (window.FEED_SHEET?.citePassage) {
           const res = window.FEED_SHEET.citePassage(base, {
             excerpt: selInfo.text,
@@ -22935,6 +22970,7 @@
             blockIndex: selInfo.blockIndex,
             targetDocId,
           });
+          recordCardHighlight(base, selInfo.text, "clip", selInfo.blockIndex, null, res ? { sheetDocId: res.docId, sheetBlockId: res.blockId, sheetTitle: res.docTitle } : null);
           refreshActiveReader();
           const tgtLbl = res?.docTitle || T("Blatt", "Sheet");
           toast(
@@ -22978,13 +23014,13 @@
 
       if (act === "sheet") {
         const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
-        recordCardHighlight(base, selInfo.text, "clip", selInfo.blockIndex);
         if (window.FEED_SHEET?.citePassage) {
           const res = window.FEED_SHEET.citePassage(base, {
             excerpt: selInfo.text,
             contextText: selInfo.contextText || "",
             blockIndex: selInfo.blockIndex,
           });
+          recordCardHighlight(base, selInfo.text, "clip", selInfo.blockIndex, null, res ? { sheetDocId: res.docId, sheetBlockId: res.blockId, sheetTitle: res.docTitle } : null);
           refreshActiveReader();
           const tgtLbl = res?.docTitle || T("Blatt", "Sheet");
           toast(
@@ -23967,6 +24003,20 @@
       rerenderSelf();
       return true;
     }
+    const hlSheet = e.target.closest("mark[data-hl-sheet-doc]");
+    if (hlSheet) {
+      const selNow = window.getSelection ? window.getSelection() : null;
+      if (selNow && !selNow.isCollapsed && selNow.toString().trim().length >= 2) return false;
+      const docId = hlSheet.dataset.hlSheetDoc;
+      const blkId = hlSheet.dataset.hlSheetBlock || null;
+      if (docId && window.FEED_SHEET?.openSheetAtBlock) {
+        setAppMode("sheet");
+        window.FEED_SHEET.openSheetAtBlock(docId, blkId);
+        const sTitle = hlSheet.dataset.hlSheetTitle || T("Blatt", "Sheet");
+        toast(T(`Zitat geöffnet in „${shortLabel(sTitle, 28)}“`, `Opened quote in "${shortLabel(sTitle, 28)}"`));
+        return true;
+      }
+    }
     const hlReply = e.target.closest("mark[data-hl-reply-id]");
     if (hlReply && hostEl) {
       const targetCard = hostEl.querySelector(`[data-reply-card-id="${CSS.escape(hlReply.dataset.hlReplyId)}"]`);
@@ -24135,20 +24185,15 @@
       const nextTxt = blks[bi + 1] ? String(blks[bi + 1].text || "").trim() : "";
       const ctxParts = [prevTxt.slice(-180), passageTxt, nextTxt.slice(0, 180)].filter(Boolean);
       const ctxTxt = ctxParts.join(" ").trim();
-      if (window.FEED_SHEET && typeof window.FEED_SHEET.citePassageIntoActiveSheet === "function") {
-        const res = window.FEED_SHEET.citePassageIntoActiveSheet({
-          title: c.title || "",
-          author: c.author || c.cluster || "",
-          url: cardPrimaryUrl(c) || "",
-          doi: c.doi || "",
-          cardId: c.baseId || c.id,
-          cid: c.cid || "",
+      const base = DATA.cards.find((x) => x.id === (c.baseId || c.id)) || c;
+      if (window.FEED_SHEET && typeof window.FEED_SHEET.citePassage === "function") {
+        const res = window.FEED_SHEET.citePassage(base, {
           excerpt: passageTxt,
           contextText: ctxTxt.length > passageTxt.length + 12 ? ctxTxt.slice(0, 760) : "",
-          accessedAt: new Date().toISOString(),
+          blockIndex: bi,
         });
-        recordCardHighlight(c, passageTxt, "quote", bi, "");
-        closeQuiet();
+        recordCardHighlight(base, passageTxt, "clip", bi, null, res ? { sheetDocId: res.docId, sheetBlockId: res.blockId, sheetTitle: res.docTitle } : null);
+        rerenderSelf();
         if (res && res.num) {
           const tgtName = res.docTitle ? `„${shortLabel(res.docTitle, 28)}“` : T("Blatt", "Sheet");
           toast(T(`Zitat [${res.num}] → ${tgtName}`, `Citation [${res.num}] → ${tgtName}`));

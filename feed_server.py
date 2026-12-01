@@ -617,6 +617,46 @@ def _pick_best_srcset_url(srcset_raw: str) -> str:
     return best_url
 
 
+_UI_ICON_CLASS_RE = re.compile(
+    r"\b(noviewer|mw-no-invert|mbox-image|ambox|flagicon|portal-icon|sisterproject|avatar|emoji|favicon|icon|badge)\b",
+    re.I,
+)
+_UI_ICON_URL_RE = re.compile(
+    r"("
+    r"pixel|tracker|1x1|spacer|favicon|avatar|emoji|sprite|"
+    r"static/images/|wikimedia-button|poweredby|special:|"
+    r"(?:^|[/_-])(?:icons?|logos?|badges?|buttons?)(?:[._/-]|$)|"
+    r"(?:^|[/_-])(?:16x16|20x20|24x24|32x32|40x40|48x48|64x64|80x80|96x96|100x100|120x120)(?:[._-]|$)|"
+    r"/(?:[1-9]|[1-9]\d|1[0-3]\d)px-|"
+    r"(?:ambox|oojs_ui|edit-clear|padlock|lock[-_]|question_book|commons-logo|"
+    r"wikisource|wiktionary|wikiquote|wikibooks|wikinews|wikiversity|wikidata|mediawiki|wikipedia[-_]logo|"
+    r"symbol_|flag_of_|crystal_clear|nuvola_|gnome-|loudspeaker|sound[-_]icon|speaker[-_]icon|"
+    r"blue_pencil|red_pencil|magnifying_glass|information_icon|disambig|stub_icon|folder_hexagonal|"
+    r"check_mark|x_mark|star_full|semi-protection|full-protection)|"
+    r"\.svg(?:\?|$)"
+    r")",
+    re.I,
+)
+_WIKIMEDIA_HI_THUMB_RE = re.compile(r"upload\.wikimedia\.org/.*/thumb/.*/(?:[2-9]\d{2}|\d{4})px-", re.I)
+
+
+def _is_ui_icon_or_junk_image(src: str, cls_id: str = "") -> bool:
+    s = str(src or "").strip()
+    if not s or s.startswith("data:"):
+        return True
+    if cls_id and _UI_ICON_CLASS_RE.search(cls_id):
+        return True
+    if _UI_ICON_URL_RE.search(s):
+        return True
+    # Drop tiny rasterized SVG icons (< 220px) on Wikipedia/MediaWiki while preserving real high-res charts/diagrams
+    if re.search(r"\.svg\.png(?:\?|$)", s, re.I) and not re.search(r"/(?:2[2-9]\d|[3-9]\d{2}|\d{4})px-", s, re.I):
+        return True
+    # Drop generic thumbnail paths EXCEPT Wikimedia high-res scaled photos (>=200px)
+    if re.search(r"[-_/]thumb(?:nail)?s?[-_/\.]", s, re.I) and not _WIKIMEDIA_HI_THUMB_RE.search(s):
+        return True
+    return False
+
+
 class ArticleDistiller(HTMLParser):
     """Lightweight stdlib HTML distiller stripping nav/ads/scripts into clean structured FeedCard blocks."""
 
@@ -731,7 +771,7 @@ class ArticleDistiller(HTMLParser):
             best_ss = _pick_best_srcset_url(attr.get("data-srcset") or attr.get("srcset") or "")
             src = best_ss or attr.get("data-original") or attr.get("data-lazy-src") or attr.get("data-src") or attr.get("src") or ""
             alt_txt = clean_ws(attr.get("alt") or attr.get("title") or "")[:140]
-            if src and not src.startswith("data:") and not re.search(r"(pixel|tracker|1x1|spacer|avatar|icon|logo|badge|emoji|sprite|[-_/]thumb(?:nail)?s?[-_/\.])", src, re.I):
+            if src and not _is_ui_icon_or_junk_image(src, cls_id):
                 full = urllib.parse.urljoin(self.base_url, src)
                 if self._in_picture:
                     if alt_txt and not self._pic_alt:
@@ -751,7 +791,7 @@ class ArticleDistiller(HTMLParser):
         if t == "source":
             best_ss = _pick_best_srcset_url(attr.get("srcset") or attr.get("data-srcset") or "")
             stype = attr.get("type", "").lower()
-            if best_ss and (not stype or stype.startswith("image/")) and not re.search(r"(pixel|tracker|1x1|spacer|avatar|icon|logo)", best_ss, re.I):
+            if best_ss and (not stype or stype.startswith("image/")) and not _is_ui_icon_or_junk_image(best_ss, cls_id):
                 full_p = urllib.parse.urljoin(self.base_url, best_ss)
                 if self._in_picture:
                     m_w = re.search(r"(?:[-_/]|w=)(\d{3,4})(?:[px\.\-_&]|$)", full_p)
@@ -1615,7 +1655,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
         return re.sub(r"(?:[-_](?:\d{2,4}x\d{2,4}|\d{3,4}w?))(?=\.[a-z]{3,4}$)", "", no_q, flags=re.I).lower()
 
     for rc in raw_img_cands:
-        if not rc or re.search(r"(pixel|tracker|1x1|spacer|favicon|avatar|emoji|sprite|[-_/]thumb(?:nail)?s?[-_/\.|]|(?:^|[/_-])(?:48x48|64x64|80x80|96x96|100x100|120x120)(?:[._-]|$)|\.svg(\?|$))", rc, re.I):
+        if not rc or _is_ui_icon_or_junk_image(rc):
             continue
         abs_u = urllib.parse.urljoin(url, rc)
         dkey = _img_dedupe_key(abs_u)

@@ -2166,6 +2166,31 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         self.assertIn("quotation with preserved context", full_body)
         self.assertTrue(any("doi.org/10.1145/3544548.3581234" in l["url"] for l in card["outgoingLinks"]))
 
+    def test_v127_wikipedia_ui_icon_image_filter(self):
+        """Distiller must drop Wikipedia UI icons/flags/padlocks/amboxes while preserving real Wikimedia high-res photos & diagrams."""
+        import feed_server as fs
+
+        junk_urls = [
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b4/Ambox_important.svg/40px-Ambox_important.svg.png",
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4a/Commons-logo.svg/30px-Commons-logo.svg.png",
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/b/ba/Flag_of_Germany.svg/20px-Flag_of_Germany.svg.png",
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1b/Semi-protection-shackle.svg/20px-Semi-protection-shackle.svg.png",
+            "https://de.wikipedia.org/static/images/icons/wikipedia.png",
+            "https://upload.wikimedia.org/wikipedia/commons/8/8a/Loudspeaker.svg",
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f8/Question_book-new.svg/50px-Question_book-new.svg.png",
+        ]
+        for u in junk_urls:
+            self.assertTrue(fs._is_ui_icon_or_junk_image(u), f"Expected junk icon to be rejected: {u}")
+        self.assertTrue(fs._is_ui_icon_or_junk_image("https://example.org/pic.jpg", "noviewer"))
+
+        good_urls = [
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Johannes_Gutenberg_press.jpg/800px-Johannes_Gutenberg_press.jpg",
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/1/12/Transformer_architecture.svg/640px-Transformer_architecture.svg.png",
+            "https://example.org/media/editorial-photo-1200.jpg",
+        ]
+        for u in good_urls:
+            self.assertFalse(fs._is_ui_icon_or_junk_image(u), f"Expected real image to be preserved: {u}")
+
 
 if __name__ == "__main__":
     unittest.main()

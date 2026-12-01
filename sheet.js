@@ -2035,6 +2035,49 @@
     }
   }
 
+  function findQuoteLocation(cardId, excerptText = "") {
+    const cid = String(cardId || "").trim();
+    const needle = String(excerptText || "").replace(/\s+/g, " ").trim().toLowerCase().slice(0, 72);
+    let fallback = null;
+    for (const d of sheetState.docs || []) {
+      const cites = collectCitations(d);
+      for (const item of cites) {
+        const b = item.block;
+        if (!b || b.type !== "quote") continue;
+        const sameCard = !!(cid && b.cardId === cid);
+        const exLow = String(b.excerpt || b.origExcerpt || "").replace(/\s+/g, " ").trim().toLowerCase();
+        const sameText = !!(needle && needle.length >= 6 && exLow && (exLow.includes(needle) || needle.includes(exLow.slice(0, 48))));
+        if (sameCard && sameText) {
+          return { docId: d.id, blockId: b.id, docTitle: String(d.title || "").trim() || T("Ohne Titel", "Untitled") };
+        }
+        if ((sameCard || sameText) && !fallback) {
+          fallback = { docId: d.id, blockId: b.id, docTitle: String(d.title || "").trim() || T("Ohne Titel", "Untitled") };
+        }
+      }
+    }
+    return fallback;
+  }
+
+  function openSheetAtBlock(docId, blockId = null) {
+    if (docId && sheetState.docs.some((d) => d.id === docId)) {
+      sheetState.activeId = docId;
+      persistSheets();
+    }
+    if (blockId) sheetState.activeBlockId = blockId;
+    sheetState.viewMode = "write";
+    renderSheet();
+    if (blockId) {
+      setTimeout(() => {
+        const el = document.querySelector(`#sheet-workspace [data-sh-block="${CSS.escape(blockId)}"]`);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.classList.add("is-jump-pulse");
+          setTimeout(() => el.classList.remove("is-jump-pulse"), 1600);
+        }
+      }, 60);
+    }
+  }
+
   function listDocsSummary() {
     const cur = activeDoc();
     const sorted = [...sheetState.docs]
@@ -4977,6 +5020,8 @@
     },
     citeCard(card) { citeCardIntoActiveSheet(card); },
     citePassage(card, opts) { return citePassageIntoActiveSheet(card, opts); },
+    findQuoteLocation,
+    openSheetAtBlock,
     listDocsSummary,
     buildSheetBibtex,
     replyToCard(card) { startReplySheetForCard(card); },
