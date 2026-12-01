@@ -17982,3 +17982,112 @@ body .sh-page .sh-page-head .sh-doc-title-inp,
   line-height: 1.4;
   margin-left: 4px;
 }
+
+/* ==================== V122: READER SELECTION POPOVER WITH TARGET SHEET PICKER ==================== */
+.sel-popover {
+  flex-direction: column;
+  align-items: stretch;
+}
+.sel-pop-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.sel-sheet-caret {
+  padding: 3px 5px !important;
+  font-size: 10px !important;
+  color: var(--muted);
+}
+.sel-sheet-menu {
+  display: flex;
+  flex-direction: column;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  min-width: 196px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.sel-sheet-opt {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: 400 11.5px/1.35 var(--grotesk);
+  padding: 5px 8px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+.sel-sheet-opt:hover {
+  background: var(--surface-2);
+}
+.sel-sheet-opt.is-active {
+  font-weight: 600;
+}
+.sel-sheet-opt.is-new {
+  border-top: 1px solid var(--border);
+  margin-top: 2px;
+  padding-top: 6px;
+  color: var(--accent);
+  font-weight: 500;
+}
+
+/* ==================== V122: CALM EDITORIAL MARGINALIA NOTES ==================== */
+.cm-reply-post-card {
+  margin: 8px 0 6px 12px;
+  padding: 10px 14px;
+  gap: 5px;
+  max-width: calc(100% - 12px);
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--text) 3.5%, var(--bg)) !important;
+  border: none !important;
+  border-left: 2px solid color-mix(in srgb, var(--text) 60%, var(--border)) !important;
+}
+.cm-reply-post-head {
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+.cm-reply-post-head strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.cm-reply-quote {
+  font-family: var(--serif);
+  font-size: 12px;
+  font-style: italic;
+  color: var(--muted);
+  border-left: 1.5px solid var(--border);
+  padding-left: 8px;
+  margin: 2px 0 4px;
+  line-height: 1.45;
+}
+.cm-reply-post-body {
+  font-size: 13px;
+  line-height: 1.52;
+  color: var(--text);
+}
+.cm-passage-composer {
+  margin: 8px 0 6px 12px;
+  padding: 11px 14px;
+  gap: 8px;
+  max-width: calc(100% - 12px);
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--text) 2.5%, var(--bg)) !important;
+  border: 1px solid var(--border) !important;
+  border-left: 2px solid var(--text) !important;
+}
+.cm-sel-quote-preview {
+  padding: 6px 10px;
+  border-radius: 0;
+  border-left: 2px solid color-mix(in srgb, var(--text) 45%, var(--border));
+  background: color-mix(in srgb, var(--text) 4%, var(--bg));
+  font-family: var(--serif);
+  font-size: 12px;
+  font-style: italic;
+  color: var(--muted);
+}

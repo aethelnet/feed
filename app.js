@@ -19481,6 +19481,19 @@
     }
     const pop = $("#sel-popover");
     if (!pop) return;
+    const sheetBtn = $("#btn-sel-to-sheet");
+    const sheetMenu = $("#sel-sheet-menu");
+    const pickBtn = $("#btn-sel-sheet-pick");
+    if (sheetMenu) sheetMenu.classList.add("hidden");
+    if (pickBtn) pickBtn.setAttribute("aria-expanded", "false");
+    if (sheetBtn && window.FEED_SHEET?.listDocsSummary) {
+      const info = window.FEED_SHEET.listDocsSummary();
+      const actTitle = String(info?.activeTitle || "").trim();
+      sheetBtn.textContent = actTitle ? `→ „${shortLabel(actTitle, 18)}“` : T("→ Blatt", "→ Sheet");
+      sheetBtn.title = actTitle
+        ? T(`Zitat + Original-Kontext ins Blatt „${actTitle}“ übernehmen`, `Add quote + original context to "${actTitle}"`)
+        : T("Exaktes Zitat + Original-Kontext ins aktive Blatt übernehmen", "Add exact quote + original context to active sheet");
+    }
 
     pop.classList.remove("hidden", "is-below");
     const pw = pop.offsetWidth || 276;
@@ -21714,33 +21727,36 @@
 
         const hereReplies = cardReplies.filter((r) => r.replyTo.blockIndex === bi || (bi === 0 && r.replyTo.blockIndex == null));
         const repliesHtml = hereReplies
-          .map(
-            (r) => `
+          .map((r) => {
+            const visLbl = ENG.visibilityShort(r.visibility);
+            const authorClean = String(r.author || "").trim();
+            const visSuffix = visLbl && !authorClean.toLowerCase().includes(visLbl.toLowerCase()) ? ` · ${visLbl}` : "";
+            return `
           <div class="cm-reply-post-card" data-reply-card-id="${esc(r.id)}">
             <div class="cm-reply-post-head">
-              <span><strong>${esc(r.author)}</strong> · ${T("Antwort-Post", "Reply")} (${esc(ENG.visibilityShort(r.visibility))})</span>
-              <button type="button" class="cm-fmt-btn" data-cm-fly-reply="${esc(r.id)}">${T("Auf Brett zeigen", "Show on desk")}</button>
+              <span><strong>${esc(authorClean)}</strong> · ${T("Notiz", "Note")}${esc(visSuffix)}</span>
+              <button type="button" class="cm-fmt-btn" data-cm-fly-reply="${esc(r.id)}">${T("Im Schreibtisch", "On Desk")}</button>
             </div>
-            ${r.replyTo && r.replyTo.passage ? `<div class="cm-reply-quote">${T("zu", "on")} „${esc(shortLabel(r.replyTo.passage, 110))}“</div>` : ""}
+            ${r.replyTo && r.replyTo.passage ? `<div class="cm-reply-quote">„${esc(shortLabel(r.replyTo.passage, 110))}“</div>` : ""}
             <div class="cm-reply-post-body">${esc(r.body)}</div>
-          </div>`
-          )
+          </div>`;
+          })
           .join("");
 
         const isReplyingHere = state.modalReplyBlockIdx === bi;
         const customQuoteHtml =
           isReplyingHere && state.modalReplyCustomPassage
-            ? `<div class="cm-sel-quote-preview"><span>${T("Markierte Stelle", "Selected passage")}: „${esc(shortLabel(state.modalReplyCustomPassage, 150))}“</span><button type="button" class="ts-del" data-reply-clear-passage="1" title="${T("Auf ganzen Block zurücksetzen", "Reset to full block")}">×</button></div>`
+            ? `<div class="cm-sel-quote-preview"><span>„${esc(shortLabel(state.modalReplyCustomPassage, 150))}“</span><button type="button" class="ts-del" data-reply-clear-passage="1" title="${T("Auf ganzen Block zurücksetzen", "Reset to full block")}">×</button></div>`
             : "";
         const composerHtml = isReplyingHere
           ? `
           <div class="cm-passage-composer">
             <div class="rd-row-between">
-              <span class="mono sm muted">${state.modalReplyCustomPassage ? T("Antwort-Post direkt auf deine markierte Textstelle", "Reply anchored directly to your selected passage") : T("Antwort-Post genau auf diese Passage (erscheint hier &amp; als Post auf dem Brett)", "Reply anchored to this passage (appears here &amp; on desk)")}</span>
+              <span class="mono sm muted">${state.modalReplyCustomPassage ? T("Notiz zu deiner markierten Stelle", "Note on your highlighted passage") : T("Notiz zu diesem Absatz", "Note on this paragraph")}</span>
               <button type="button" class="ts-del" data-reply-cancel="1">×</button>
             </div>
             ${customQuoteHtml}
-            <textarea id="cm-reply-text" class="cm-textarea" rows="2" placeholder="${T("Deine Perspektive, Gegen-Argument oder Ergänzung zu dieser Stelle…", "Your perspective, counterpoint, or note on this passage…")}"></textarea>
+            <textarea id="cm-reply-text" class="cm-textarea" rows="2" placeholder="${T("Gedanke, Einordnung oder Frage an Kollegen zu dieser Stelle…", "Thought, context, or question for colleagues on this passage…")}"></textarea>
             <div class="rd-row-between" style="flex-wrap:wrap;gap:6px;">
               <div class="seg-switch" role="group">
                 <button type="button" class="seg-btn ${curModalVis === "local" ? "active" : ""}" data-mrep-vis="local">${T("Lokal", "Local")}</button>
@@ -21748,7 +21764,7 @@
                 <button type="button" class="seg-btn ${curModalVis === "public" ? "active" : ""}" data-mrep-vis="public" ${replyPubAllowed ? "" : "disabled"}>${T("Öffentlich", "Public")}</button>
               </div>
               <div style="display:flex;gap:5px;">
-                <button type="button" class="btn primary sm" data-reply-submit="${bi}">${T("Antwort senden", "Post reply")}</button>
+                <button type="button" class="btn primary sm" data-reply-submit="${bi}">${T("Notiz speichern", "Save note")}</button>
               </div>
             </div>
           </div>`
@@ -21760,7 +21776,7 @@
           ${repliesHtml}
           <div class="cm-passage-act-row">
             <button type="button" class="cm-reply-trigger ${isReplyingHere ? "active" : ""}" data-reply-block="${bi}">${T("Notiz", "Note")}${hereReplies.length ? ` (${hereReplies.length})` : ""}</button>
-            <button type="button" class="cm-reply-trigger" data-table-block="${bi}" title="${T("Diese Stelle als Zitat direkt auf deinen 2D-Tisch legen", "Drop this passage as a quote onto your 2D desk")}">${T("→ Tisch", "→ Desk")}</button>
+            <button type="button" class="cm-reply-trigger" data-sheet-block="${bi}" title="${T("Diesen Absatz als Zitat direkt ins aktive Blatt übernehmen", "Pull this paragraph as a quote directly into your active Sheet")}">${T("→ Blatt", "→ Sheet")}</button>
           </div>
           ${composerHtml}
         </div>`;
@@ -22185,7 +22201,6 @@
           <details class="cm-more-details">
             <summary class="btn ghost sm" title="${T("Weitere Aktionen", "More actions")}">⋯</summary>
             <div class="cm-more-pop">
-              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-to-table">${T("→ Zitat auf Tisch", "→ Quote to Desk")}</button>` : ""}
               ${readerExtUrl && !c.isWebDistilled ? `<button type="button" class="btn ghost sm" data-distill-open-url="${esc(readerExtUrl)}" data-distill-open-lbl="${esc(c.title || "")}">${T("Neu entschlacken", "Re-distill here")}</button>` : ""}
               <button type="button" class="btn ghost sm" id="btn-cm-to-sheet">${T("→ Im Blatt zitieren", "→ Cite in Sheet")}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-dive">${T("In Tiefe eintauchen", "Dive into Depth")}</button>
@@ -22769,10 +22784,60 @@
       e.preventDefault();
     });
     selPopoverEl.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-sel-act]");
       const card = activeReaderCard();
-      if (!btn || !card || !state.modalSelection) return;
+      if (!card || !state.modalSelection) return;
+      const pickSheetItem = e.target.closest("[data-sel-target-doc]");
+      if (pickSheetItem) {
+        const targetDocId = pickSheetItem.dataset.selTargetDoc;
+        const selInfo = { ...state.modalSelection };
+        try { window.getSelection().removeAllRanges(); } catch {}
+        hideSelectionPopover();
+        const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+        recordCardHighlight(base, selInfo.text, "clip", selInfo.blockIndex);
+        if (window.FEED_SHEET?.citePassage) {
+          const res = window.FEED_SHEET.citePassage(base, {
+            excerpt: selInfo.text,
+            contextText: selInfo.contextText || "",
+            blockIndex: selInfo.blockIndex,
+            targetDocId,
+          });
+          refreshActiveReader();
+          const tgtLbl = res?.docTitle || T("Blatt", "Sheet");
+          toast(
+            selInfo.contextText
+              ? T(`Zitat + Kontext [${res?.num || 1}] → „${shortLabel(tgtLbl, 24)}“`, `Quote + context [${res?.num || 1}] → "${shortLabel(tgtLbl, 24)}"`)
+              : T(`Zitat [${res?.num || 1}] → „${shortLabel(tgtLbl, 24)}“`, `Quote [${res?.num || 1}] → "${shortLabel(tgtLbl, 24)}"`)
+          );
+        }
+        return;
+      }
+
+      const btn = e.target.closest("[data-sel-act]");
+      if (!btn) return;
       const act = btn.dataset.selAct;
+      if (act === "sheet-pick") {
+        const menu = $("#sel-sheet-menu");
+        if (!menu || !window.FEED_SHEET?.listDocsSummary) return;
+        const opening = menu.classList.contains("hidden");
+        if (!opening) {
+          menu.classList.add("hidden");
+          btn.setAttribute("aria-expanded", "false");
+          return;
+        }
+        const info = window.FEED_SHEET.listDocsSummary();
+        const rows = (info.docs || [])
+          .map((d) => {
+            const isAct = d.id === info.activeId;
+            const lbl = d.title || T("Ohne Titel", "Untitled");
+            return `<button type="button" class="sel-sheet-opt${isAct ? " is-active" : ""}" role="menuitem" data-sel-target-doc="${esc(d.id)}"><span>${esc(shortLabel(lbl, 28))}</span>${isAct ? `<span class="mono sm">✓</span>` : ""}</button>`;
+          })
+          .join("");
+        menu.innerHTML = `${rows}<button type="button" class="sel-sheet-opt is-new" role="menuitem" data-sel-target-doc="__new__">+ ${T("Neues Blatt anlegen", "Create new sheet")}</button>`;
+        menu.classList.remove("hidden");
+        btn.setAttribute("aria-expanded", "true");
+        return;
+      }
+
       const selInfo = { ...state.modalSelection };
       try { window.getSelection().removeAllRanges(); } catch {}
       hideSelectionPopover();
@@ -22787,14 +22852,13 @@
             blockIndex: selInfo.blockIndex,
           });
           refreshActiveReader();
+          const tgtLbl = res?.docTitle || T("Blatt", "Sheet");
           toast(
             selInfo.contextText
-              ? T(`Zitat + Kontext [${res?.num || 1}] ins Blatt gelegt`, `Quote + context [${res?.num || 1}] added to sheet`)
-              : T(`Zitat [${res?.num || 1}] ins Blatt gelegt`, `Quote [${res?.num || 1}] added to sheet`)
+              ? T(`Zitat + Kontext [${res?.num || 1}] → „${shortLabel(tgtLbl, 24)}“`, `Quote + context [${res?.num || 1}] → "${shortLabel(tgtLbl, 24)}"`)
+              : T(`Zitat [${res?.num || 1}] → „${shortLabel(tgtLbl, 24)}“`, `Quote [${res?.num || 1}] → "${shortLabel(tgtLbl, 24)}"`)
           );
         }
-      } else if (act === "table" || act === "embed" || act === "forge") {
-        dropQuoteOntoTable(card, selInfo.text, selInfo.contextText || "");
       } else if (act === "note" || act === "reply") {
         state.modalReplyBlockIdx = Number.isFinite(selInfo.blockIndex) ? selInfo.blockIndex : 0;
         state.modalReplyCustomPassage = selInfo.text;
@@ -23836,7 +23900,7 @@
         state.modalReplyCustomPassage = null;
         if (hostKind === "modal") renderCardModal();
         renderGrid();
-        toast("Antwort-Post genau auf diese Textstelle verankert & auf dem Brett platziert!");
+        toast(T("Notiz an dieser Stelle gespeichert.", "Note saved on this passage."));
       }
       return true;
     }
@@ -23852,16 +23916,35 @@
       absorbDepthCardIntoAnchor(c);
       return true;
     }
-    if (e.target.closest("#btn-cm-to-table")) {
-      dropQuoteOntoTable(c, c.title || c.body || "");
-      return true;
-    }
-    const tblBlk = e.target.closest("[data-table-block]");
-    if (tblBlk) {
-      const bi = Number(tblBlk.dataset.tableBlock);
+    const shtBlk = e.target.closest("[data-sheet-block]");
+    if (shtBlk) {
+      const bi = Number(shtBlk.dataset.sheetBlock);
       const blks = buildBlocksFallback(c);
       const b = blks[bi];
-      dropQuoteOntoTable(c, (b && (b.text || b.caption)) || c.title || "");
+      const passageTxt = String((b && (b.text || b.caption)) || c.title || "").trim();
+      const prevTxt = bi > 0 && blks[bi - 1] ? String(blks[bi - 1].text || "").trim() : "";
+      const nextTxt = blks[bi + 1] ? String(blks[bi + 1].text || "").trim() : "";
+      const ctxParts = [prevTxt.slice(-180), passageTxt, nextTxt.slice(0, 180)].filter(Boolean);
+      const ctxTxt = ctxParts.join(" ").trim();
+      if (window.FEED_SHEET && typeof window.FEED_SHEET.citePassageIntoActiveSheet === "function") {
+        const res = window.FEED_SHEET.citePassageIntoActiveSheet({
+          title: c.title || "",
+          author: c.author || c.cluster || "",
+          url: cardPrimaryUrl(c) || "",
+          doi: c.doi || "",
+          cardId: c.baseId || c.id,
+          cid: c.cid || "",
+          excerpt: passageTxt,
+          contextText: ctxTxt.length > passageTxt.length + 12 ? ctxTxt.slice(0, 760) : "",
+          accessedAt: new Date().toISOString(),
+        });
+        recordCardHighlight(c, passageTxt, "quote", bi, "");
+        closeQuiet();
+        if (res && res.num) {
+          const tgtName = res.docTitle ? `„${shortLabel(res.docTitle, 28)}“` : T("Blatt", "Sheet");
+          toast(T(`Zitat [${res.num}] → ${tgtName}`, `Citation [${res.num}] → ${tgtName}`));
+        }
+      }
       return true;
     }
     if (e.target.closest("#btn-cm-quick-comment-foot")) {

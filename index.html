@@ -666,13 +666,15 @@
     <div id="card-modal" class="card-modal"></div>
   </div>
 
-  <!-- Clean Stationery Text-Selection Popover inside Reader (Zero Black Blocks!) -->
+  <!-- Clean Stationery Text-Selection Popover inside Reader (2 clear actions: → Blatt [with sheet picker] | Notiz) -->
   <div id="sel-popover" class="sel-popover hidden" role="toolbar" aria-label="Markierte Textstelle">
-    <button type="button" class="sp-btn is-primary" data-sel-act="sheet" title="Exaktes Zitat + umgebenden Original-Kontext direkt ins aktive Blatt übernehmen">→ Blatt</button>
-    <span class="sp-sep"></span>
-    <button type="button" class="sp-btn" data-sel-act="table" title="Markierte Stelle als lebendes Zitat direkt auf deinen 2D-Tisch legen">→ Auf Tisch</button>
-    <span class="sp-sep"></span>
-    <button type="button" class="sp-btn" data-sel-act="note" title="Ruhige Randnotiz direkt an diese Textstelle hängen">Notiz</button>
+    <div class="sel-pop-row">
+      <button type="button" class="sp-btn is-primary" id="btn-sel-to-sheet" data-sel-act="sheet" title="Exaktes Zitat + umgebenden Original-Kontext direkt ins angezeigte Blatt übernehmen">→ Blatt</button>
+      <button type="button" class="sp-btn sel-sheet-caret" id="btn-sel-sheet-pick" data-sel-act="sheet-pick" aria-expanded="false" title="Ziel-Blatt wählen oder neues Blatt anlegen">▾</button>
+      <span class="sp-sep"></span>
+      <button type="button" class="sp-btn" data-sel-act="note" title="Randnotiz oder Diskussions-Stelle direkt an diesen Absatz hängen">Notiz</button>
+    </div>
+    <div id="sel-sheet-menu" class="sel-sheet-menu hidden" role="menu" aria-label="Ziel-Blatt wählen"></div>
   </div>
 
   <!-- Calm Quick-Search Palette ('/' or Ctrl+K) -->

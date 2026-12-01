@@ -2035,11 +2035,37 @@
     }
   }
 
-  function citePassageIntoActiveSheet(card, { excerpt = "", contextText = "", blockIndex = 0 } = {}) {
+  function listDocsSummary() {
+    const cur = activeDoc();
+    const sorted = [...sheetState.docs]
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .slice(0, 12)
+      .map((d) => ({
+        id: d.id,
+        title: String(d.title || "").trim(),
+        folder: String(d.folder || "").trim(),
+      }));
+    return { activeId: cur ? cur.id : null, activeTitle: cur ? String(cur.title || "").trim() : "", docs: sorted };
+  }
+
+  function citePassageIntoActiveSheet(card, { excerpt = "", contextText = "", blockIndex = 0, targetDocId = null } = {}) {
     if (!card) return null;
     const cleanEx = String(excerpt || "").replace(/\s+/g, " ").trim().slice(0, 480);
     if (!cleanEx) return null;
-    const doc = activeDoc();
+    let doc = activeDoc();
+    if (targetDocId === "__new__") {
+      const freshTitle = String(card.title || "").trim().slice(0, 48);
+      const fresh = createBlankSheet(freshTitle ? `${T("Notizen", "Notes")}: ${freshTitle}` : "");
+      sheetState.docs.unshift(fresh);
+      sheetState.activeId = fresh.id;
+      doc = fresh;
+    } else if (targetDocId) {
+      const found = sheetState.docs.find((d) => d.id === targetDocId);
+      if (found) {
+        sheetState.activeId = found.id;
+        doc = found;
+      }
+    }
     const blk = makeQuoteBlockFromCard(card, "text");
     blk.excerpt = cleanEx;
     blk.origExcerpt = cleanEx;
@@ -2069,7 +2095,12 @@
     if (document.body.dataset.appMode === "sheet") renderSheet();
     const cites = collectCitations(doc);
     const hit = cites.find((c) => c.block.id === blk.id);
-    return { num: hit ? hit.num : cites.length, blockId: blk.id };
+    return {
+      num: hit ? hit.num : cites.length,
+      blockId: blk.id,
+      docId: doc.id,
+      docTitle: String(doc.title || "").trim() || T("Ohne Titel", "Untitled"),
+    };
   }
 
   function startReplySheetForCard(card) {
@@ -4943,6 +4974,7 @@
     },
     citeCard(card) { citeCardIntoActiveSheet(card); },
     citePassage(card, opts) { return citePassageIntoActiveSheet(card, opts); },
+    listDocsSummary,
     buildSheetBibtex,
     replyToCard(card) { startReplySheetForCard(card); },
     openFromCanvasCard(card) { openCanvasCardInSheet(card); },
