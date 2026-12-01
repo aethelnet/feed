@@ -549,6 +549,51 @@
     return card.format === "audio";
   }
 
+  function extractMediaImageUrl(entry) {
+    if (!entry) return "";
+    if (typeof entry === "string") return entry.trim();
+    if (typeof entry === "object") {
+      if (typeof entry.imageUrl === "string" && entry.imageUrl.trim()) return entry.imageUrl.trim();
+      if (typeof entry.url === "string" && entry.url.trim()) return entry.url.trim();
+      if (entry.blobCid && state.blobUrls && state.blobUrls[entry.blobCid]) return state.blobUrls[entry.blobCid];
+    }
+    return "";
+  }
+
+  function extractMediaImageCaption(entry, fallback = "") {
+    if (entry && typeof entry === "object" && typeof entry.caption === "string" && entry.caption.trim()) {
+      return entry.caption.trim();
+    }
+    return fallback;
+  }
+
+  function extractCardCoverUrl(card) {
+    if (!card) return "";
+    if (typeof card.coverImage === "string" && card.coverImage.trim()) return card.coverImage.trim();
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    for (const b of blocks) {
+      if (!b) continue;
+      if (b.type === "gallery" && Array.isArray(b.items)) {
+        for (const it of b.items) {
+          const u = extractMediaImageUrl(it);
+          if (u) return u;
+        }
+      } else if (b.type === "image" || b.type === "linked-photo") {
+        const u = extractMediaImageUrl(b);
+        if (u) return u;
+      } else if (b.type === "video" && b.posterUrl) {
+        return String(b.posterUrl).trim();
+      }
+    }
+    if (Array.isArray(card.mediaImages)) {
+      for (const m of card.mediaImages) {
+        const u = extractMediaImageUrl(m);
+        if (u) return u;
+      }
+    }
+    return "";
+  }
+
   function cardHasRealImage(card) {
     if (!card) return false;
     const blocks = Array.isArray(card.blocks) ? card.blocks : [];
@@ -562,7 +607,8 @@
     ) {
       return true;
     }
-    if (Array.isArray(card.mediaImages) && card.mediaImages.length > 0) return true;
+    if (Array.isArray(card.mediaImages) && card.mediaImages.some((m) => !!extractMediaImageUrl(m))) return true;
+    if (typeof card.coverImage === "string" && card.coverImage.trim()) return true;
     if (Number(card.galleryFrameCount || 0) > 0) return true;
     if (card.cardStyle && (card.cardStyle.bgImageBlobCid || card.cardStyle.bgImageUrl)) return true;
     if (card.layout && card.layout.root) {
@@ -585,7 +631,15 @@
     if (card.isCollage || card.isForgeDoc) set.add("collage");
     if (card.replyTo || card.isCuratorReaction) set.add("reply");
     if (card.format === "video" || blocks.some((b) => b.type === "video") || tags.some((t) => ["video", "reel", "reels", "choreo", "clip"].includes(t))) set.add("video");
-    if (!set.size || blocks.some((b) => b.type === "text")) set.add("text");
+    const isPrimaryMedia = set.has("video") || set.has("audio") || set.has("image");
+    const textBlocks = blocks.filter((b) => b && b.type === "text" && typeof b.text === "string" && b.text.trim().length > 0);
+    const textChars = textBlocks.reduce((acc, b) => acc + b.text.trim().length, 0);
+    // Only mark media cards as "text" when they genuinely carry multi-paragraph article prose — NEVER for 1-line video/audio subtitles!
+    const hasRealArticleProse =
+      card.format === "text" ||
+      (!isPrimaryMedia && textBlocks.length > 0) ||
+      (!set.has("video") && textBlocks.length >= 2 && textChars >= 280);
+    if (!set.size || hasRealArticleProse) set.add("text");
     return Array.from(set);
   }
 
@@ -1155,6 +1209,7 @@
     linkRepairsByCard: loadLinkRepairsLocal(), // Self-healing outgoing link mirrors & warm stewardship entries!
     repairFormLinkId: null, // Active inline link-repair form inside unfolded Reader!
     addSourceFormCardId: null, // Active "+ Quelle / Link" distill form in Reader
+    readerShowBack: false, // Unified Card Back ("Rezept dieser Karte") toggle inside unfolded/modal Reader
     addSourceLoading: false,
     sourcePrefsBySpace: (() => {
       try {
@@ -8270,9 +8325,13 @@
     }
   }
 
-  function renderFeedCardBackHtml(t, sp) {
+  function renderFeedCardBackHtml(t, sp, opts = {}) {
+    const inReader = !!(opts && opts.inReader);
     const pinned = isTilePinned(t, sp);
-    const spacesContainingCount = state.spaces.filter((s) => Array.isArray(s.curatedCardIds) && s.curatedCardIds.includes(t.baseId)).length;
+    const saved = isCardSaved(t);
+    const baseId = t.baseId || t.id;
+    const uid = t.uid || `surf::${baseId}`;
+    const spacesContainingCount = state.spaces.filter((s) => Array.isArray(s.curatedCardIds) && s.curatedCardIds.includes(baseId)).length;
     const srcRaw = t.author || t.cluster || "Quelle";
     const srcKey = normalizeCuratorKey(srcRaw);
     const srcLbl = shortLabel(cleanCardSourceName(srcRaw), 22);
@@ -8291,7 +8350,7 @@
     for (const tg of filteredTags.length ? filteredTags : rawTags) {
       if (tg && !combinedTags.some((x) => x.toLowerCase() === String(tg).toLowerCase())) combinedTags.push(tg);
     }
-    const backTags = (combinedTags.length ? combinedTags : t.cluster ? [t.cluster] : []).slice(0, 4);
+    const backTags = (combinedTags.length ? combinedTags : t.cluster ? [t.cluster] : []).slice(0, 5);
     const tagRowsHtml = backTags
       .map((tg) => {
         const w = getSpaceTagWeight(sp, tg);
@@ -8303,25 +8362,32 @@
             <div class="cb-seg" role="group" aria-label="#${esc(tg)} gewichten">
               <button type="button" class="cb-btn ${w <= -0.25 ? "is-neg" : ""}" data-back-tag="${esc(tg)}" data-back-val="-1.0" title="Weniger #${esc(tg)}">−</button>
               <button type="button" class="cb-btn ${Math.abs(w) < 0.25 ? "is-zero" : ""}" data-back-tag="${esc(tg)}" data-back-val="0" title="Neutral">0</button>
-              <button type="button" class="cb-btn ${w >= 0.25 ? "is-pos" : ""}" data-back-tag="${esc(tg)}" data-back-val="1.2" title="Mehr #${esc(tg)} (Vertiefung →)">+</button>
+              <button type="button" class="cb-btn ${w >= 0.25 ? "is-pos" : ""}" data-back-tag="${esc(tg)}" data-back-val="1.2" title="Mehr #${esc(tg)}">+</button>
             </div>
           </div>`;
       })
       .join("");
     const extUrl = getCardPrimaryExternalUrl(t);
-    const scoreTxt = Number.isFinite(t.score) ? `${t.score >= 0 ? "+" : ""}${Number(t.score).toFixed(1)}` : "";
-    const cidShort = String(t.cid || makeCid(t.baseId || t.title || "")).replace(/^blake3:/i, "").slice(0, 8);
+    const cidShort = String(t.cid || makeCid(baseId || t.title || "")).replace(/^blake3:/i, "").slice(0, 8);
     const cardView = getCardViewOverride(t, sp);
     const hasImgView = cardHasRealImage(t) || cardView === "image";
     const hasAudView = cardHasRealAudio(t) || cardView === "audio";
+    const fmtLabel = cardHasRealAudio(t)
+      ? "Audio"
+      : (t.format === "video" || (Array.isArray(t.blocks) && t.blocks.some((b) => b && b.type === "video")))
+      ? "Video"
+      : cardHasRealImage(t)
+      ? T("Bild", "Image")
+      : T("Artikel", "Article");
+    const backSub = `${fmtLabel} · ${shortLabel(cleanCardSourceName(t.cluster || t.author || ""), 22)}`;
     const viewRowHtml = !t.isUserLocal
       ? `<div class="cb-row is-view-mode">
            <span class="cb-lbl" title="${T("Darstellung dieser einzelnen Karte auf deinem Tisch", "Display style of this individual card on your desk")}">${T("Ansicht", "View")}</span>
            <div class="cb-seg" role="group" aria-label="${T("Karten-Ansicht", "Card view")}">
-             <button type="button" class="cb-btn ${cardView === "auto" ? "is-on" : ""}" data-back-card-view="auto" data-back-card-id="${esc(t.baseId)}">${T("Auto", "Auto")}</button>
-             ${hasImgView ? `<button type="button" class="cb-btn ${cardView === "image" ? "is-on" : ""}" data-back-card-view="image" data-back-card-id="${esc(t.baseId)}">${T("Bild", "Image")}</button>` : ""}
-             ${hasAudView ? `<button type="button" class="cb-btn ${cardView === "audio" ? "is-on" : ""}" data-back-card-view="audio" data-back-card-id="${esc(t.baseId)}">${T("Audio", "Audio")}</button>` : ""}
-             <button type="button" class="cb-btn ${cardView === "text" ? "is-on" : ""}" data-back-card-view="text" data-back-card-id="${esc(t.baseId)}">${T("Text", "Text")}</button>
+             <button type="button" class="cb-btn ${cardView === "auto" ? "is-on" : ""}" data-back-card-view="auto" data-back-card-id="${esc(baseId)}">${T("Auto", "Auto")}</button>
+             ${hasImgView ? `<button type="button" class="cb-btn ${cardView === "image" ? "is-on" : ""}" data-back-card-view="image" data-back-card-id="${esc(baseId)}">${T("Bild", "Image")}</button>` : ""}
+             ${hasAudView ? `<button type="button" class="cb-btn ${cardView === "audio" ? "is-on" : ""}" data-back-card-view="audio" data-back-card-id="${esc(baseId)}">${T("Audio", "Audio")}</button>` : ""}
+             <button type="button" class="cb-btn ${cardView === "text" ? "is-on" : ""}" data-back-card-view="text" data-back-card-id="${esc(baseId)}">${T("Text", "Text")}</button>
            </div>
          </div>`
       : "";
@@ -8336,16 +8402,17 @@
            </div>
          </div>`
       : "";
+    const flipAttr = inReader ? `data-cm-toggle-back="1"` : `data-flip-card="${esc(baseId)}"`;
     return `
-      <div class="cb-wrap">
+      <div class="cb-wrap${inReader ? " is-in-reader" : ""}">
         <div class="cb-head">
           <div class="cb-head-meta">
-            <span class="cb-kicker">${T("RÜCKSEITE", "BACK")}</span>
-            <span class="cb-compass">${esc(t.compassSummary || T("Kompass · Mitte", "Compass · Center"))}</span>
+            <span class="cb-kicker">${T("REZEPT DIESER KARTE", "CARD RECIPE")}</span>
+            <span class="cb-compass">${esc(backSub)}</span>
           </div>
-          <button type="button" class="cb-flip-back" data-flip-card="${esc(t.baseId)}" title="${T("Vorderseite (R / Esc)", "Front (R / Esc)")}">↻</button>
+          <button type="button" class="cb-flip-back" ${flipAttr} title="${T("Vorderseite (R / Esc)", "Front (R / Esc)")}">↻</button>
         </div>
-        <div class="cb-title-mini">${esc(shortLabel(t.title || "", 58))}</div>
+        <div class="cb-title-mini">${esc(shortLabel(t.title || "", 64))}</div>
         <div class="cb-dials">
           ${
             srcKey
@@ -8354,7 +8421,7 @@
                    <div class="cb-seg" role="group" aria-label="${esc(srcLbl)}">
                      <button type="button" class="cb-btn ${srcW <= -0.25 ? "is-neg" : ""}" data-back-src="${esc(srcKey)}" data-back-val="-1.2" title="${T("Quelle leiser stellen", "Mute source")}">−</button>
                      <button type="button" class="cb-btn ${Math.abs(srcW) < 0.25 ? "is-zero" : ""}" data-back-src="${esc(srcKey)}" data-back-val="0" title="Neutral">0</button>
-                     <button type="button" class="cb-btn ${srcW >= 0.25 ? "is-pos" : ""}" data-back-src="${esc(srcKey)}" data-back-val="1.2" title="${T("Quelle verstärken (Vertiefung →)", "Boost source (Deep Dive →)")}">+</button>
+                     <button type="button" class="cb-btn ${srcW >= 0.25 ? "is-pos" : ""}" data-back-src="${esc(srcKey)}" data-back-val="1.2" title="${T("Quelle verstärken", "Boost source")}">+</button>
                    </div>
                  </div>`
               : ""
@@ -8364,27 +8431,33 @@
           ${pinAlgoRowHtml}
         </div>
         <div class="cb-actions">
-          <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}">${pinned ? T("Gepinnt", "Pinned") : T("Pinnen", "Pin")}</button>
-          <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(t.uid)}">${spacesContainingCount ? `${T("Fach", "Bay")} (${spacesContainingCount})` : T("+ Fach", "+ Bay")}</button>
-          <button type="button" class="cb-act" data-back-remix="${esc(t.baseId)}" title="${T("Als eigenen bearbeitbaren Ableger (inkl. Audio/Bild) auf den Tisch legen — Original bleibt unberührt", "Branch as an editable tile (incl. audio/image) on your desk — original stays intact")}">⑂ ${T("Ableger", "Branch")}</button>
-          ${!t.isUserLocal ? `<button type="button" class="cb-act" data-back-dismiss="${esc(t.baseId)}" title="${T("Ausblenden & im lokalen Fach-Profil dämpfen", "Hide & downweight in local bay profile")}">× ${T("Weg", "Hide")}</button>` : ""}
+          <button type="button" class="cb-act ${saved ? "is-on" : ""}" data-save-uid="${esc(uid)}" data-back-save-id="${esc(baseId)}">${saved ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
+          <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(uid)}" data-back-pin-id="${esc(baseId)}">${pinned ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
+          <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(uid)}" data-back-space-id="${esc(baseId)}">${spacesContainingCount ? `${T("Fach", "Bay")} (${spacesContainingCount})` : T("+ Fach", "+ Bay")}</button>
+          <button type="button" class="cb-act" data-back-remix="${esc(baseId)}" title="${T("Als eigenen bearbeitbaren Ableger (inkl. Audio/Bild) auf den Tisch legen — Original bleibt unberührt", "Branch as an editable tile (incl. audio/image) on your desk — original stays intact")}">⑂ ${T("Ableger", "Branch")}</button>
+          ${!t.isUserLocal ? `<button type="button" class="cb-act" data-back-dismiss="${esc(baseId)}" title="${T("Ausblenden & im lokalen Fach-Profil dämpfen", "Hide & downweight in local bay profile")}">× ${T("Weg", "Hide")}</button>` : ""}
         </div>
         <div class="cb-foot">
-          <span class="mono">${esc(cidShort)}${scoreTxt ? ` · ${esc(scoreTxt)}` : ""}</span>
+          <span class="mono">${esc(cidShort)}</span>
           <span class="cb-foot-links">
-            <button type="button" class="cb-link" data-back-share-recipe="${esc(t.baseId)}" title="${T("Diese einzelne Karte inkl. Rezept & Tiefen-Schichten isoliert an Freunde teilen", "Share this single card + its recipe & sub-layers isolated to friends")}">${T("Rezept teilen ↗", "Share recipe ↗")}</button>
-            <button type="button" class="cb-link" data-back-open-recipe="1" title="${T("Gesamtes Fach-Rezept & alle #Tag-Gewichte öffnen", "Open full bay recipe & #tag weights")}">${T("Rezept", "Recipe")}</button>
+            <button type="button" class="cb-link" data-back-share-recipe="${esc(baseId)}" title="${T("Diese einzelne Karte inkl. Rezept als Link teilen", "Share this single card + its recipe as a link")}">${T("Als Karte teilen ↗", "Share card ↗")}</button>
+            <button type="button" class="cb-link" data-back-open-recipe="1" title="${T("Gesamtes Fach-Rezept & alle #Tag-Gewichte öffnen", "Open full bay recipe & #tag weights")}">${T("Fach-Rezept", "Bay Recipe")}</button>
             ${
               extUrl
                 ? `<a class="cb-link" href="${esc(extUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>`
-                : `<button type="button" class="cb-link" data-open-uid="${esc(t.uid)}">${T("Dokument ↗", "Document ↗")}</button>`
+                : !inReader
+                ? `<button type="button" class="cb-link" data-open-uid="${esc(uid)}">${T("Dokument ↗", "Document ↗")}</button>`
+                : ""
             }
           </span>
         </div>
       </div>`;
   }
 
-  function renderBspCardBackHtml(t, sp, base, layout, st, sx, sy, cardAr, pinned) {
+  function renderBspCardBackHtml(t, sp, base, layout, st, sx, sy, cardAr, pinned, opts = {}) {
+    const inReader = !!(opts && opts.inReader);
+    const baseId = t.baseId || t.id || base.id;
+    const uid = t.uid || `surf::${baseId}`;
     const fontKey = ["modern", "editorial", "mono"].includes(st.font) ? st.font : "modern";
     const typoKey = BSP_TYPO_MODES[layout.typo] ? layout.typo : "standard";
     const gapPx = Number(layout.gap ?? 6);
@@ -8402,72 +8475,86 @@
     const toneBtns = paperTones
       .map((tt) => {
         const isOn = String(st.bg || "").toLowerCase() === tt.bg.toLowerCase();
-        return `<button type="button" class="fe-pane-tint ${isOn ? "is-on" : ""}" data-back-card-bg="${esc(tt.bg)}" data-back-card-ink="${esc(tt.ink)}" data-ip-card="${esc(t.baseId)}" style="background:${tt.bg || "var(--surface)"};" title="${esc(tt.lbl)}"></button>`;
+        return `<button type="button" class="fe-pane-tint ${isOn ? "is-on" : ""}" data-back-card-bg="${esc(tt.bg)}" data-back-card-ink="${esc(tt.ink)}" data-ip-card="${esc(baseId)}" style="background:${tt.bg || "var(--surface)"};" title="${esc(tt.lbl)}"></button>`;
       })
       .join("");
+    const cardTags = Array.isArray(base.tags) ? base.tags.filter(Boolean).slice(0, 8) : [];
+    const tagChipsHtml = cardTags
+      .map((tg) => `<span class="cb-tag-chip">#${esc(tg)}<button type="button" class="cb-tag-x" data-ip-del-tag="${esc(tg)}" data-ip-card="${esc(baseId)}" title="${T("Tag entfernen", "Remove tag")}" aria-label="×">×</button></span>`)
+      .join("");
+    const flipAttr = inReader ? `data-cm-toggle-back="1"` : `data-flip-card="${esc(baseId)}"`;
     return `
-      <div class="cb-wrap is-bsp-back">
+      <div class="cb-wrap is-bsp-back${inReader ? " is-in-reader" : ""}">
         <div class="cb-head">
           <div class="cb-head-meta">
-            <span class="cb-kicker">RÜCKSEITE · KACHEL</span>
+            <span class="cb-kicker">${T("REZEPT & STIL · KACHEL", "CARD RECIPE & STYLE")}</span>
             <span class="cb-compass">${sx}×${sy}${sx === 1 && sy === 1 ? ` · ${esc(cardAr)}` : ""}</span>
           </div>
           <div style="display:flex;gap:4px;align-items:center;">
-            <button type="button" class="cb-act" data-back-share-recipe="${esc(t.baseId)}" title="${T("Diese Karte als isoliertes Mini-Rezept an Freunde teilen", "Share this card as an isolated mini-recipe to friends")}">${T("Rezept ↗", "Recipe ↗")}</button>
-            <button type="button" class="cb-act" data-ip-artifact="${esc(t.baseId)}" title="Als Artifact drucken oder teilen">↗</button>
-            <button type="button" class="cb-flip-back" data-flip-card="${esc(t.baseId)}" title="Vorderseite (R / Esc)">↻</button>
+            <button type="button" class="cb-act" data-ip-artifact="${esc(baseId)}" title="${T("Als Bild/PNG exportieren oder teilen (Shift+E)", "Export as image/PNG or share (Shift+E)")}">${T("Export ↗", "Export ↗")}</button>
+            <button type="button" class="cb-flip-back" ${flipAttr} title="${T("Vorderseite (R / Esc)", "Front (R / Esc)")}">↻</button>
           </div>
         </div>
         <div class="cb-dials">
-          <div class="cb-bsp-row">
-            <span class="cb-lbl">Schrift</span>
-            <div class="cb-seg">
-              <button type="button" class="cb-btn ${fontKey === "modern" ? "is-on" : ""}" data-ip-font="modern" data-ip-card="${esc(t.baseId)}">Grotesk</button>
-              <button type="button" class="cb-btn ${fontKey === "editorial" ? "is-on" : ""}" data-ip-font="editorial" data-ip-card="${esc(t.baseId)}">Serif</button>
-              <button type="button" class="cb-btn ${fontKey === "mono" ? "is-on" : ""}" data-ip-font="mono" data-ip-card="${esc(t.baseId)}">Mono</button>
+          <div class="cb-bsp-row is-tags-row">
+            <span class="cb-lbl">Tags</span>
+            <div class="cb-tags-wrap">
+              ${tagChipsHtml}
+              <span class="cb-tag-add">
+                <input type="text" class="ip-chan-inp cb-tag-inp" data-ip-add-tag-inp="${esc(baseId)}" placeholder="${T("+ #tag…", "+ #tag…")}" aria-label="${T("Tag hinzufügen", "Add tag")}" />
+                <button type="button" class="cb-btn" data-ip-add-tag-btn="${esc(baseId)}" title="${T("Tag hinzufügen", "Add tag")}">+</button>
+              </span>
             </div>
           </div>
           <div class="cb-bsp-row">
-            <span class="cb-lbl">Satz</span>
+            <span class="cb-lbl">${T("Schrift", "Type")}</span>
             <div class="cb-seg">
-              <button type="button" class="cb-btn ${typoKey === "quiet" ? "is-on" : ""}" data-ip-typo="quiet" data-ip-card="${esc(t.baseId)}">Leise</button>
-              <button type="button" class="cb-btn ${typoKey === "standard" ? "is-on" : ""}" data-ip-typo="standard" data-ip-card="${esc(t.baseId)}">Normal</button>
-              <button type="button" class="cb-btn ${typoKey === "poster" ? "is-on" : ""}" data-ip-typo="poster" data-ip-card="${esc(t.baseId)}">Plakat</button>
+              <button type="button" class="cb-btn ${fontKey === "modern" ? "is-on" : ""}" data-ip-font="modern" data-ip-card="${esc(baseId)}">${T("Grotesk", "Sans")}</button>
+              <button type="button" class="cb-btn ${fontKey === "editorial" ? "is-on" : ""}" data-ip-font="editorial" data-ip-card="${esc(baseId)}">Serif</button>
+              <button type="button" class="cb-btn ${fontKey === "mono" ? "is-on" : ""}" data-ip-font="mono" data-ip-card="${esc(baseId)}">Mono</button>
             </div>
           </div>
           <div class="cb-bsp-row">
-            <span class="cb-lbl">Fuge · Linie</span>
+            <span class="cb-lbl">${T("Satz", "Scale")}</span>
             <div class="cb-seg">
-              ${[0, 6, 12].map((g) => `<button type="button" class="cb-btn mono ${gapPx === g ? "is-on" : ""}" data-ip-gap="${g}" data-ip-card="${esc(t.baseId)}">${g}</button>`).join("")}
-              <button type="button" class="cb-btn ${rulesKey === "none" ? "is-on" : ""}" data-ip-rules="none" data-ip-card="${esc(t.baseId)}">Ohne</button>
-              <button type="button" class="cb-btn ${rulesKey === "fine" ? "is-on" : ""}" data-ip-rules="fine" data-ip-card="${esc(t.baseId)}">Fein</button>
-              <button type="button" class="cb-btn ${rulesKey === "strong" ? "is-on" : ""}" data-ip-rules="strong" data-ip-card="${esc(t.baseId)}">Stark</button>
+              <button type="button" class="cb-btn ${typoKey === "quiet" ? "is-on" : ""}" data-ip-typo="quiet" data-ip-card="${esc(baseId)}">${T("Leise", "Quiet")}</button>
+              <button type="button" class="cb-btn ${typoKey === "standard" ? "is-on" : ""}" data-ip-typo="standard" data-ip-card="${esc(baseId)}">Normal</button>
+              <button type="button" class="cb-btn ${typoKey === "poster" ? "is-on" : ""}" data-ip-typo="poster" data-ip-card="${esc(baseId)}">${T("Plakat", "Poster")}</button>
+            </div>
+          </div>
+          <div class="cb-bsp-row">
+            <span class="cb-lbl">${T("Fuge · Linie", "Gap · Rules")}</span>
+            <div class="cb-seg">
+              ${[0, 6, 12].map((g) => `<button type="button" class="cb-btn mono ${gapPx === g ? "is-on" : ""}" data-ip-gap="${g}" data-ip-card="${esc(baseId)}">${g}</button>`).join("")}
+              <button type="button" class="cb-btn ${rulesKey === "none" ? "is-on" : ""}" data-ip-rules="none" data-ip-card="${esc(baseId)}">${T("Ohne", "None")}</button>
+              <button type="button" class="cb-btn ${rulesKey === "fine" ? "is-on" : ""}" data-ip-rules="fine" data-ip-card="${esc(baseId)}">${T("Fein", "Fine")}</button>
+              <button type="button" class="cb-btn ${rulesKey === "strong" ? "is-on" : ""}" data-ip-rules="strong" data-ip-card="${esc(baseId)}">${T("Stark", "Strong")}</button>
             </div>
           </div>
           ${
             sx === 1 && sy === 1
               ? `<div class="cb-bsp-row">
-                   <span class="cb-lbl">Format</span>
+                   <span class="cb-lbl">${T("Format", "Ratio")}</span>
                    <div class="cb-seg">
-                     ${["1:1", "4:3", "16:9", "3:4", "9:16"].map((ar) => `<button type="button" class="cb-btn mono ${cardAr === ar ? "is-on" : ""}" data-ip-ar="${ar}" data-ip-card="${esc(t.baseId)}">${ar}</button>`).join("")}
+                     ${["1:1", "4:3", "16:9", "3:4", "9:16"].map((ar) => `<button type="button" class="cb-btn mono ${cardAr === ar ? "is-on" : ""}" data-ip-ar="${ar}" data-ip-card="${esc(baseId)}">${ar}</button>`).join("")}
                    </div>
                  </div>`
               : ""
           }
           <div class="cb-bsp-row">
-            <span class="cb-lbl">Kreis</span>
+            <span class="cb-lbl">${T("Kreis", "Scope")}</span>
             <div class="cb-seg">
-              <button type="button" class="cb-btn ${cardVis === "local" ? "is-on" : ""}" data-ip-vis="local" data-ip-card="${esc(t.baseId)}">Privat</button>
-              <button type="button" class="cb-btn ${cardVis === "e2ee" ? "is-on" : ""}" data-ip-vis="e2ee" data-ip-card="${esc(t.baseId)}">Freunde</button>
-              <button type="button" class="cb-btn ${cardVis === "anon" ? "is-on" : ""}" data-ip-vis="anon" data-ip-card="${esc(t.baseId)}">Anonym</button>
-              <button type="button" class="cb-btn ${cardVis === "public" ? "is-on" : ""}" data-ip-vis="public" data-ip-card="${esc(t.baseId)}">Offen</button>
+              <button type="button" class="cb-btn ${cardVis === "local" ? "is-on" : ""}" data-ip-vis="local" data-ip-card="${esc(baseId)}">${T("Privat", "Private")}</button>
+              <button type="button" class="cb-btn ${cardVis === "e2ee" ? "is-on" : ""}" data-ip-vis="e2ee" data-ip-card="${esc(baseId)}">${T("Freunde", "Friends")}</button>
+              <button type="button" class="cb-btn ${cardVis === "anon" ? "is-on" : ""}" data-ip-vis="anon" data-ip-card="${esc(baseId)}">${T("Anonym", "Anon")}</button>
+              <button type="button" class="cb-btn ${cardVis === "public" ? "is-on" : ""}" data-ip-vis="public" data-ip-card="${esc(baseId)}">${T("Offen", "Public")}</button>
             </div>
           </div>
           ${
             cardVis !== "local"
               ? `<div class="cb-bsp-row">
-                   <span class="cb-lbl">Kanal</span>
-                   <input type="text" class="ip-chan-inp cb-chan-inp" data-ip-channel="${esc(t.baseId)}" list="ip-channel-list" value="${esc(cardChan)}" placeholder="${cardVis === "e2ee" ? "Alle Freunde" : "Kanal / Rolle…"}" aria-label="Kanal oder Rolle" />
+                   <span class="cb-lbl">${T("Kanal", "Channel")}</span>
+                   <input type="text" class="ip-chan-inp cb-chan-inp" data-ip-channel="${esc(baseId)}" list="ip-channel-list" value="${esc(cardChan)}" placeholder="${cardVis === "e2ee" ? T("Alle Freunde", "All friends") : T("Kanal / Rolle…", "Channel / role…")}" aria-label="${T("Kanal oder Rolle", "Channel or role")}" />
                  </div>`
               : ""
           }
@@ -8475,20 +8562,60 @@
             <span class="cb-lbl">${T("Papier", "Tone")}</span>
             <div style="display:flex;gap:5px;align-items:center;">${toneBtns}
               <label class="ip-tone-picker-wrap" title="${T("Eigenen Karten-Farbton wählen", "Pick custom card tone")}">
-                <input type="color" data-back-card-custom-bg="${esc(t.baseId)}" value="${/^#[0-9a-f]{6}$/i.test(st.bg || "") ? esc(st.bg) : "#fbf9f5"}" aria-label="${T("Eigener Karten-Ton", "Custom card tone")}" />
+                <input type="color" data-back-card-custom-bg="${esc(baseId)}" value="${/^#[0-9a-f]{6}$/i.test(st.bg || "") ? esc(st.bg) : "#fbf9f5"}" aria-label="${T("Eigener Karten-Ton", "Custom card tone")}" />
                 <span>${T("Frei", "Pick")}</span>
               </label>
             </div>
           </div>
         </div>
         <div class="cb-foot">
-          <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(t.uid)}" title="${T("Genau hier auf dem Tisch anpinnen (2.2× Blueprint-Anker)", "Pin right here on your desk (2.2× blueprint anchor)")}">${pinned ? T("Gepinnt ✓ · 2.2×", "Pinned ✓ · 2.2×") : T("Pinnen · 2.2×", "Pin · 2.2×")}</button>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <button type="button" class="cb-link is-del" data-ip-del-card="${esc(t.baseId)}">${T("Löschen", "Delete")}</button>
-            <button type="button" class="cb-link" data-flip-card="${esc(t.baseId)}">${T("Vorderseite ↻", "Front ↻")}</button>
+          <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(uid)}" data-back-pin-id="${esc(baseId)}" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${pinned ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" class="cb-link" data-back-share-recipe="${esc(baseId)}" title="${T("Als isoliertes Mini-Rezept an Freunde teilen", "Share as isolated mini-recipe to friends")}">${T("Rezept teilen", "Share recipe")}</button>
+            <button type="button" class="cb-link is-del" data-ip-del-card="${esc(baseId)}">${T("Löschen", "Delete")}</button>
+            <button type="button" class="cb-link" ${flipAttr}>${T("Vorderseite ↻", "Front ↻")}</button>
           </div>
         </div>
       </div>`;
+  }
+
+  function renderCardBackForReader(card, sp) {
+    if (!card) return "";
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const pinned = isTilePinned(base, sp);
+    if (base.isUserLocal && base.layout && base.layout.root) {
+      const layout = base.layout;
+      const st = normalizeCardStyle(base.cardStyle);
+      const sx = clamp(Number(layout.spanX || 1), 1, 4);
+      const sy = clamp(Number(layout.spanY || 1), 1, 4);
+      const cardAr = CARD_ASPECTS[layout.aspectRatio] ? layout.aspectRatio : "1:1";
+      return renderBspCardBackHtml(card, sp, base, layout, st, sx, sy, cardAr, pinned, { inReader: true });
+    }
+    return renderFeedCardBackHtml(card, sp, { inReader: true });
+  }
+
+  function addTagToLocalCard(cardId, rawTag) {
+    const clean = String(rawTag || "").trim().replace(/^#+/, "").toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9äöüß_-]/g, "").slice(0, 32);
+    if (!clean) return false;
+    const card = DATA.cards.find((c) => c.id === cardId);
+    if (!card) return false;
+    card.tags = Array.isArray(card.tags) ? card.tags : [];
+    if (!card.tags.some((x) => String(x).toLowerCase() === clean)) {
+      card.tags.push(clean);
+      if (card.isUserLocal && card.layout) syncBspCardSummary(card, true);
+      else ENG.saveLocalCard(card);
+    }
+    return true;
+  }
+
+  function removeTagFromLocalCard(cardId, rawTag) {
+    const norm = String(rawTag || "").trim().toLowerCase();
+    const card = DATA.cards.find((c) => c.id === cardId);
+    if (!card || !Array.isArray(card.tags)) return false;
+    card.tags = card.tags.filter((x) => String(x).toLowerCase() !== norm);
+    if (card.isUserLocal && card.layout) syncBspCardSummary(card, true);
+    else ENG.saveLocalCard(card);
+    return true;
   }
 
   function round2(n) {
@@ -11448,23 +11575,31 @@
   function detectTileDefaultVisual(t) {
     const blocks = Array.isArray(t.blocks) ? t.blocks : [];
     if (t.isCollage && t.provenance && t.provenance.length) return { kind: "collage", blk: null };
-    const audioBlk = blocks.find((b) => b.type === "audio");
-    if (audioBlk) return { kind: "audio", blk: audioBlk };
-    const vidBlk = blocks.find((b) => b.type === "video");
+    const audioBlk = blocks.find((b) => b && b.type === "audio");
+    if (audioBlk) {
+      const coverUrl = extractCardCoverUrl(t);
+      const trackCount = blocks.filter((b) => b && b.type === "audio").length;
+      return { kind: "audio", blk: audioBlk, coverUrl: coverUrl || "", trackCount };
+    }
+    const vidBlk = blocks.find((b) => b && b.type === "video");
     if (vidBlk) {
-      const poster = vidBlk.posterUrl || t.coverImage || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg` : "");
+      const poster = vidBlk.posterUrl || extractCardCoverUrl(t) || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg` : "");
       if (poster) {
         return { kind: "image", blk: { imageUrl: poster, aspectRatio: vidBlk.aspectRatio }, isVideoPoster: true, durationSec: Number(vidBlk.durationSec || 0) };
       }
     }
-    const galBlk = blocks.find((b) => b.type === "gallery" && Array.isArray(b.items) && b.items.length);
+    const galBlk = blocks.find((b) => b && b.type === "gallery" && Array.isArray(b.items) && b.items.length);
     if (galBlk) {
-      const first = galBlk.items.find((it) => it && (it.imageUrl || (it.blobCid && state.blobUrls[it.blobCid]) || it.svgScene));
-      if (first) return { kind: "image", blk: first, galleryCount: galBlk.items.length };
+      const first = galBlk.items.find((it) => it && (extractMediaImageUrl(it) || it.svgScene));
+      if (first) return { kind: "image", blk: { ...first, imageUrl: extractMediaImageUrl(first) || first.imageUrl }, galleryCount: galBlk.items.length };
     }
-    const imgBlk = blocks.find((b) => b.type === "image" || b.type === "linked-photo");
-    if (imgBlk && (imgBlk.imageUrl || (imgBlk.blobCid && state.blobUrls[imgBlk.blobCid]) || imgBlk.svgScene)) {
-      return { kind: "image", blk: imgBlk };
+    const imgBlk = blocks.find((b) => b && (b.type === "image" || b.type === "linked-photo"));
+    if (imgBlk && (extractMediaImageUrl(imgBlk) || imgBlk.svgScene)) {
+      return { kind: "image", blk: { ...imgBlk, imageUrl: extractMediaImageUrl(imgBlk) || imgBlk.imageUrl } };
+    }
+    const fallbackCover = extractCardCoverUrl(t);
+    if (fallbackCover) {
+      return { kind: "image", blk: { imageUrl: fallbackCover } };
     }
     return { kind: "text", blk: null };
   }
@@ -11522,10 +11657,10 @@
     }
 
     const blocks = Array.isArray(t.blocks) ? t.blocks : [];
-    const audioBlk = blocks.find((b) => b.type === "audio");
+    const audioBlk = blocks.find((b) => b && b.type === "audio");
     if (audioBlk) {
       const playKey = `tile::${t.uid}`;
-      const playing = ENG.isAudioPlaying(playKey);
+      const isPlayingThisCard = !!(ENG.isAudioPlaying(playKey) || (ENG.isAudioPlaying() && state.audioNow && state.audioNow.cardId === t.baseId));
       const peaks = audioBlk.peaks || ENG.syntheticPeaks(t.baseId + (audioBlk.label || t.title), 36);
       const rawDur = Number(audioBlk.durationSec || 0);
       const startS = Number(audioBlk.startSec || 0);
@@ -11538,11 +11673,28 @@
         : T("Stream", "Stream");
       const wfDur = rawDur > 0 ? rawDur : 1;
       const wfEnd = rawDur > 0 ? (endS > startS ? endS : rawDur) : 1;
+      const hasAudioCover = !!extractCardCoverUrl(t);
+      const trackCount = blocks.filter((b) => b && b.type === "audio").length;
+      if (hasAudioCover) {
+        const subLbl = isPlayingThisCard && state.audioNow?.trackLabel
+          ? state.audioNow.trackLabel
+          : audioBlk.label && audioBlk.label !== t.title
+          ? audioBlk.label
+          : trackCount > 1
+          ? `${trackCount} Tracks`
+          : cleanCardSourceName(t.author || t.cluster || "Audio");
+        return `
+          <div class="t-audio-strip${isPlayingThisCard ? " is-playing" : ""}">
+            <button type="button" class="wf-play-btn ${isPlayingThisCard ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="${T("Audio abspielen", "Play audio")}">${isPlayingThisCard ? "Stop" : "▶ Play"}</button>
+            <span class="t-audio-strip-lbl" title="${esc(subLbl)}">${esc(shortLabel(subLbl, 34))}</span>
+            <span class="t-audio-strip-dur mono sm muted">${esc(sliceLbl)}</span>
+          </div>`;
+      }
       return `
         <div class="lens-wave-deck is-tile-wave">
           <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, wfDur, startS, wfEnd)}</div>
           <div class="lens-wave-foot">
-            <button type="button" class="wf-play-btn ${playing ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="${T("Audio abspielen", "Play audio")}">${playing ? "Stop" : "Play"}</button>
+            <button type="button" class="wf-play-btn ${isPlayingThisCard ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="${T("Audio abspielen", "Play audio")}">${isPlayingThisCard ? "Stop" : "Play"}</button>
             <span class="mono sm">${esc(sliceLbl)}</span>
             ${audioBlk.label && audioBlk.label !== t.title ? `<span class="mono sm muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(shortLabel(audioBlk.label, 24))}</span>` : ""}
           </div>
@@ -12535,8 +12687,10 @@
           const wfEnd = rawDur > 0 ? (endS > startS ? endS : rawDur) : 1;
           const capTitle = (t.title || audioBlk.label || "Audio").trim();
           const capSub = cleanCardSourceName(t.author || t.cluster || "");
+          const lensCover = extractCardCoverUrl(t);
           return `
-          <article class="${cls} lens-audio" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="audio" data-sub-tier="${sub.tier}">
+          <article class="${cls} lens-audio${lensCover ? " has-lens-cover" : ""}" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="audio" data-sub-tier="${sub.tier}">
+            ${lensCover ? `<div class="lens-audio-cover" data-open-uid="${esc(t.uid)}"><img src="${esc(lensCover)}" alt="${esc(capTitle)}" loading="lazy" onerror="this.parentElement.style.display='none'" /></div>` : ""}
             <div class="lens-wave-deck">
               <div class="lens-wave-bars">${ENG.renderWaveformBars(peaks, wfDur, startS, wfEnd)}</div>
               <div class="lens-wave-foot">
@@ -12572,8 +12726,8 @@
             visualHtml = `<div class="lens-contact-grid">${galFrames.map((im) => `<div class="lens-contact-cell">${renderFrameVis(im)}</div>`).join("")}</div>`;
           } else if (galFrames.length === 1) {
             visualHtml = `<div class="lens-full-visual">${renderFrameVis(galFrames[0])}</div>`;
-          } else if (Array.isArray(t.mediaImages) && t.mediaImages[0]) {
-            visualHtml = `<div class="lens-full-visual"><img src="${esc(t.mediaImages[0])}" alt="${esc(t.title)}" loading="lazy" /></div>`;
+          } else if (Array.isArray(t.mediaImages) && extractMediaImageUrl(t.mediaImages[0])) {
+            visualHtml = `<div class="lens-full-visual"><img src="${esc(extractMediaImageUrl(t.mediaImages[0]))}" alt="${esc(t.title)}" loading="lazy" /></div>`;
           } else {
             const bgU = cs ? resolveBgImageUrl(cs) : "";
             visualHtml = `<div class="lens-full-visual">${bgU ? `<img src="${esc(bgU)}" alt="${esc(t.title)}" />` : ""}</div>`;
@@ -12723,7 +12877,8 @@
           const primaryUrl = visMeta.blk.imageUrl || (visMeta.blk.blobCid ? state.blobUrls[visMeta.blk.blobCid] : null);
           if (primaryUrl) mediaImgs.push(primaryUrl);
           if (Array.isArray(t.mediaImages)) {
-            for (const u of t.mediaImages) {
+            for (const entry of t.mediaImages) {
+              const u = extractMediaImageUrl(entry);
               if (u && !mediaImgs.includes(u)) mediaImgs.push(u);
               if (mediaImgs.length >= 2) break;
             }
@@ -12738,14 +12893,19 @@
             }
           }
         }
+        const isAudioWithCover = !compLayout && visMeta.kind === "audio" && !!visMeta.coverUrl;
         let heroMediaHtml = "";
         const mediaBadgeHtml = visMeta?.isVideoPoster
           ? `<span class="t-media-badge mono">▶${visMeta.durationSec ? ` ${ENG.fmtTime(visMeta.durationSec)}` : " Video"}</span>`
+          : isAudioWithCover
+            ? `<span class="t-media-badge mono">♪${(visMeta.trackCount || 0) >= 2 ? ` ${visMeta.trackCount} Tracks` : " Audio"}</span>`
           : (visMeta?.galleryCount || 0) >= 2
             ? `<span class="t-media-badge mono">1 / ${visMeta.galleryCount}</span>`
             : "";
         if (compLayout) {
           heroMediaHtml = `<div class="t-comp-stage-wrap" data-open-uid="${esc(t.uid)}">${renderCompositionStageHtml(compLayout, cs || t.cardStyle, { mode: "mini", cardUid: t.uid })}</div>`;
+        } else if (isAudioWithCover) {
+          heroMediaHtml = `<div class="t-hero-media is-audio-cover is-img-loading" data-open-uid="${esc(t.uid)}"><img src="${esc(visMeta.coverUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" onload="this.closest('.t-hero-media')?.classList.remove('is-img-loading')" onerror="const m=this.closest('.t-hero-media');m?.classList.remove('is-img-loading');m?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />${mediaBadgeHtml}</div>`;
         } else if (isHeroImage && mediaImgs.length >= 2) {
           const galBadge = mediaBadgeHtml || `<span class="t-media-badge mono">1 / ${mediaImgs.length}</span>`;
           const duoErr = "this.dataset.imgErr='1';this.style.display='none';const m=this.closest('.t-hero-media');if(m&&[...m.querySelectorAll('img')].every(i=>i.dataset.imgErr==='1')){m.classList.remove('is-img-loading');m.classList.add('is-broken');m.closest('.tile')?.classList.add('is-hero-broken')}";
@@ -12832,7 +12992,7 @@
           rawBodyClean.length >= 24 &&
           (isHeroImage || (!isLinkOnly && !cleanMidHtml.includes("is-link-host")))
         );
-        const mediaCls = ` is-v-${visMeta.kind}${isLinkOnly ? " is-v-link-only" : ""}${hasLeadText ? " has-lead" : ""}${isRawUrlBody ? " has-url-noise" : ""}${t.isInterstitial ? ` is-interstitial is-fold-${t.foldAxis || "xy"}` : ""}${t.isDilationAnchor ? " is-dilation-anchor" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}`;
+        const mediaCls = ` is-v-${visMeta.kind}${isAudioWithCover ? " has-audio-cover" : ""}${isLinkOnly ? " is-v-link-only" : ""}${hasLeadText ? " has-lead" : ""}${isRawUrlBody ? " has-url-noise" : ""}${t.isInterstitial ? ` is-interstitial is-fold-${t.foldAxis || "xy"}` : ""}${t.isDilationAnchor ? " is-dilation-anchor" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}`;
         let arStyle = "";
         let arCls = "";
         let arKeyResolved = "1:1";
@@ -17429,6 +17589,28 @@
       }
       return;
     }
+    const addTagBtn = e.target.closest("[data-ip-add-tag-btn]");
+    if (addTagBtn) {
+      e.stopPropagation();
+      const cid = addTagBtn.dataset.ipAddTagBtn;
+      const wrap = addTagBtn.closest(".cb-tag-add");
+      const inp = wrap && wrap.querySelector("[data-ip-add-tag-inp]");
+      if (cid && inp && addTagToLocalCard(cid, inp.value)) {
+        inp.value = "";
+        renderGrid();
+      }
+      return;
+    }
+    const delTagBtn = e.target.closest("[data-ip-del-tag]");
+    if (delTagBtn) {
+      e.stopPropagation();
+      const cid = delTagBtn.dataset.ipCard;
+      const tg = delTagBtn.dataset.ipDelTag;
+      if (cid && tg && removeTagFromLocalCard(cid, tg)) {
+        renderGrid();
+      }
+      return;
+    }
     if (handleInPlaceGridClick(e)) return;
     const tgOpen = e.target.closest("[data-tg-open]");
     if (tgOpen) {
@@ -17505,7 +17687,10 @@
       const baseCard = tile ? DATA.cards.find((x) => x.id === (tile.baseId || tile.id)) || tile : null;
       if (baseCard) {
         const key = `tile::${tile.uid}`;
-        if (ENG.isAudioPlaying(key)) {
+        const isThisPlaying =
+          ENG.isAudioPlaying(key) ||
+          (ENG.isAudioPlaying() && state.audioNow && state.audioNow.cardId === baseCard.id);
+        if (isThisPlaying) {
           ENG.stopAudio(true, false);
         } else {
           startCardAudioPlayback(baseCard, 0, { keyOverride: key });
@@ -19987,6 +20172,7 @@
     state.modalReplyBlockIdx = null;
     state.modalReplyCustomPassage = null;
     state.addSourceFormCardId = null;
+    state.readerShowBack = false;
     state.unfoldedCard = null;
     document.body.classList.remove("has-unfolded-card");
     // v70/v82c: Keep active audio & docked video/Mixcloud playing seamlessly when closing a note!
@@ -20016,6 +20202,7 @@
     state.modalReplyBlockIdx = null;
     state.modalReplyCustomPassage = null;
     state.addSourceFormCardId = null;
+    state.readerShowBack = false;
     state.modal = null;
     // v70: Never kill active audio when dismissing the reader overlay!
     $("#card-modal-backdrop").classList.add("hidden");
@@ -20125,6 +20312,7 @@
     if (!/^https?:\/\//i.test(url)) return;
     const useWayback = !!(opts && opts.useWayback);
     const forceRetry = !!(opts && opts.forceRetry);
+    const persistToDesk = !!(opts && opts.persistToDesk);
     const sp = activeSpace();
     const directMedia = !useWayback ? detectAutoMediaBlockFromUrl(url, linkLabel || url) : null;
 
@@ -20138,6 +20326,14 @@
           })
         : null;
     if (existing) {
+      if (persistToDesk) {
+        delete existing._inAppPreview;
+        existing.dugForSpaceId = sp.id;
+        existing.dugForSpaceIds = Array.from(new Set([...(existing.dugForSpaceIds || []), sp.id]));
+        await upsertPersistedCard(existing, false);
+        promoteCardToSurface(existing.id);
+        renderGrid();
+      }
       openCardReader(existing);
       return;
     }
@@ -20165,11 +20361,17 @@
         tags: [directMedia.provider, "media"],
         dugForSpaceId: sp.id,
         dugForSpaceIds: [sp.id],
-        _inAppPreview: true,
+        ...(persistToDesk ? {} : { _inAppPreview: true }),
         isWebDistilled: true,
         depthFloors: {},
       };
-      if (!DATA.cards.some((c) => c.id === cardId)) DATA.cards.push(mediaCard);
+      if (persistToDesk) {
+        await upsertPersistedCard(mediaCard, false);
+        promoteCardToSurface(cardId);
+        renderGrid();
+      } else if (!DATA.cards.some((c) => c.id === cardId)) {
+        DATA.cards.push(mediaCard);
+      }
       if (directMedia.isAudioEmbed && directMedia.embedUrl && isSafeVideoEmbedUrl(directMedia.embedUrl)) {
         let srcUrl = directMedia.embedUrl;
         if (/player-widget\.mixcloud\.com\/widget\/iframe/i.test(srcUrl) && !/mini=1/i.test(srcUrl)) {
@@ -20222,14 +20424,22 @@
         dugForSpaceIds: [sp.id],
         isWebDistilled: true,
         isDeadLinkFallback: false,
-        _inAppPreview: true,
+        ...(persistToDesk ? {} : { _inAppPreview: true }),
         depthFloors: data.card.depthFloors || {},
       };
-      const prevIdx = DATA.cards.findIndex((c) => c.id === distilled.id);
-      if (prevIdx >= 0) DATA.cards[prevIdx] = { ...DATA.cards[prevIdx], ...distilled };
-      else DATA.cards.push(distilled);
+      if (persistToDesk) {
+        await upsertPersistedCard(distilled, false);
+        promoteCardToSurface(distilled.id);
+        renderGrid();
+      } else {
+        const prevIdx = DATA.cards.findIndex((c) => c.id === distilled.id);
+        if (prevIdx >= 0) DATA.cards[prevIdx] = { ...DATA.cards[prevIdx], ...distilled };
+        else DATA.cards.push(distilled);
+      }
       if (data.fromWayback) {
         toast(T("Archiv-Snapshot aus der Wayback Machine geladen", "Loaded archive snapshot from Wayback Machine"));
+      } else if (persistToDesk) {
+        toast(T(`In „${sp.name}“ abgelegt: „${shortLabel(distilled.title || url, 32)}“`, `Added to "${sp.name}": "${shortLabel(distilled.title || url, 32)}"`));
       }
       openCardReader(distilled);
     } catch (err) {
@@ -20425,6 +20635,7 @@
     }
     state.modalReplyBlockIdx = null;
     state.modalReplyCustomPassage = null;
+    state.readerShowBack = false;
     if (state.modal) {
       state.modal = null;
       $("#card-modal-backdrop").classList.add("hidden");
@@ -20683,13 +20894,50 @@
         .join("");
     };
 
+    const tocEntries = [];
+    const parseBlockHeading = (b) => {
+      if (!b || b.type !== "text" || typeof b.text !== "string") return null;
+      const raw = b.text.trim();
+      if (!raw || raw.includes("\n")) return null;
+      const cleanHeading = (s) =>
+        String(s || "")
+          .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+          .replace(/\s*\[\s*(bearbeiten|quelltext bearbeiten|edit)\s*\]\s*$/i, "")
+          .replace(/\*\*/g, "")
+          .trim();
+      const mBold = raw.match(/^\*\*([^*]{3,140})\*\*$/);
+      if (mBold) {
+        const clean = cleanHeading(mBold[1]);
+        if (clean.length >= 3 && !/^(inhaltsverzeichnis|table of contents|contents|navigation)$/i.test(clean)) {
+          return { text: clean, level: 2 };
+        }
+      }
+      const mMd = raw.match(/^(#{1,3})\s+(.{3,140})$/);
+      if (mMd) {
+        const clean = cleanHeading(mMd[2]);
+        if (clean.length >= 3 && !/^(inhaltsverzeichnis|table of contents|contents|navigation)$/i.test(clean)) {
+          return { text: clean, level: mMd[1].length };
+        }
+      }
+      return null;
+    };
+
     const blocksHtml = (c.blocks || [])
       .map((b, bi) => {
         if (!b) return "";
         if (viewMode === "read" && !["text", "quote", "code", "formula", "word-link"].includes(b.type)) return "";
         if (viewMode === "media" && b.type !== "video" && b.type !== "audio") return "";
         let blkInner = "";
-        if (b.type === "text") blkInner = `<div class="cm-text">${linkifyMediaTimestampsHtml(ENG.renderRichText(b.text))}</div>`;
+        if (b.type === "text") {
+          const hInfo = viewMode !== "images" && viewMode !== "media" ? parseBlockHeading(b) : null;
+          if (hInfo) {
+            const tocId = `cm-toc-h-${tocEntries.length}`;
+            tocEntries.push({ id: tocId, text: hInfo.text, level: hInfo.level });
+            blkInner = `<div class="cm-text is-toc-heading" id="${tocId}">${linkifyMediaTimestampsHtml(ENG.renderRichText(b.text))}</div>`;
+          } else {
+            blkInner = `<div class="cm-text">${linkifyMediaTimestampsHtml(ENG.renderRichText(b.text))}</div>`;
+          }
+        }
         else if (b.type === "word-link") {
           const sc = b.linkScope === "post" || !b.originPassage ? "post" : "passage";
           const tip = sc === "passage" && b.originPassage ? `Springt zur Stelle „${shortLabel(b.originPassage, 70)}“ (${b.originAuthor || ""})` : `Springt zum Post „${b.originTitle || b.originAuthor || ""}“`;
@@ -20723,7 +20971,16 @@
           blkInner = `<div class="cm-formula"><div class="cm-formula-tex">${esc(b.tex)}</div>${b.note ? `<div class="cm-formula-note">${esc(b.note)}</div>` : ""}</div>`;
         } else if (b.type === "audio") {
           const playKey = `modal::${c.id}::${bi}`;
-          const playing = ENG.isAudioPlaying(playKey);
+          const playableAudioList = getPlayableAudioBlocksForCard(c);
+          const playableIdx = playableAudioList.findIndex((p) => p.rawIdx === bi);
+          const playing = !!(
+            ENG.isAudioPlaying(playKey) ||
+            (ENG.isAudioPlaying() &&
+              state.audioNow &&
+              state.audioNow.cardId === (c.baseId || c.id) &&
+              playableIdx >= 0 &&
+              Number(state.audioNow.blockIdx || 0) === playableIdx)
+          );
           const isLive = !!b.isLiveStream || String(b.audioUrl || "").includes("live=1");
           const rawDur = Number(b.durationSec || 0);
           const hasKnownDur = !isLive && rawDur > 0;
@@ -20737,10 +20994,10 @@
               ? `${ENG.fmtTime(sSec)} – ${ENG.fmtTime(eSec)} (${T("Gesamt", "Total")} ${ENG.fmtTime(dur)})`
               : T("Voller Stream · Länge lädt beim Abspielen", "Full stream · duration loads on play");
           blkInner = `
-            <div class="cm-audio-box" data-audio-bi="${bi}">
+            <div class="cm-audio-box${playing ? " is-playing-track" : ""}" data-audio-bi="${bi}">
               <div class="cm-audio-top">
                 <div>
-                  <strong style="font-size:13px;">${esc(b.label || T("Audio-Spur", "Audio track"))}</strong>
+                  <strong style="font-size:13px;">${playing ? "♪ " : ""}${esc(b.label || T("Audio-Spur", "Audio track"))}</strong>
                   <div class="mono sm muted">${durMeta}</div>
                 </div>
                 <div style="display:flex;gap:5px;flex-wrap:wrap;">
@@ -21307,14 +21564,34 @@
     const autoDistillBannerHtml = realCardObj._autoDistilling
       ? `<div class="cm-distill-loading mono sm muted">${T("Artikel wird werbefrei geladen…", "Loading ad-free full article…")}</div>`
       : "";
+    const tocHtml =
+      tocEntries.length >= 3 && viewMode !== "images" && viewMode !== "media" && !hasSheetBody && !hasCompLayout
+        ? `<details class="cm-toc-details">
+            <summary class="cm-toc-summary">
+              <span class="mono">${esc(T(`Inhalt (${tocEntries.length})`, `Contents (${tocEntries.length})`))}</span>
+              <span class="cm-toc-caret" aria-hidden="true">▾</span>
+            </summary>
+            <nav class="cm-toc-list" aria-label="${esc(T("Inhaltsverzeichnis", "Table of contents"))}">
+              ${tocEntries
+                .map(
+                  (h, idx) =>
+                    `<button type="button" class="cm-toc-item is-lvl-${h.level}" data-toc-target="${esc(h.id)}"><span class="cm-toc-num mono">${idx + 1}.</span><span>${esc(shortLabel(h.text, 72))}</span></button>`
+                )
+                .join("")}
+            </nav>
+          </details>`
+        : "";
     const blocksClass = `cm-blocks${viewMode === "read" ? " is-mode-read" : viewMode === "media" ? " is-mode-media" : ""}`;
-    const bodyContent = `
+    const bodyContent = state.readerShowBack
+      ? `<div class="cm-back-stage">${renderCardBackForReader(c, sp)}</div>`
+      : `
       ${hasCompHeading ? "" : `<h2 class="cm-title">${esc(c.title)}</h2>`}
       ${deadLinkBannerHtml}
       ${autoDistillBannerHtml}
       ${viewMode !== "images" ? cmEpistemicHtml : ""}
       ${viewMode === "all" ? cmLensHtml : ""}
       ${viewFilterBarHtml}
+      ${tocHtml}
       ${viewMode !== "images" ? audioLookupBarHtml : ""}
       ${viewMode !== "images" ? catalogBrowserHtml : ""}
       ${
@@ -21365,6 +21642,7 @@
           ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="${T("Direkt als Zelle in deine Fokus-Karte einbinden", "Absorb directly into your focus card")}">${T("↑ Einbinden", "↑ Absorb")}</button>` : ""}
           <button type="button" class="btn ghost sm ${isSavedNow ? "is-on" : ""}" id="btn-cm-save-gal" title="${T("Dauerhaft merken", "Save permanently")}">${isSavedNow ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
           <button type="button" class="btn ghost sm ${isPinnedNow ? "is-on" : ""}" id="btn-cm-pin" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${isPinnedNow ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
+          <button type="button" class="btn ghost sm ${state.readerShowBack ? "is-on" : ""}" id="btn-cm-toggle-back" data-cm-toggle-back="1" title="${T("Rückseite &amp; Rezept dieser Karte öffnen (Taste R)", "Flip to back &amp; card recipe (key R)")}">↻ ${state.readerShowBack ? T("Inhalt", "Front") : T("Rückseite", "Back")}</button>
           ${c.isUserLocal && c.layout ? `<button type="button" class="btn ghost sm" data-cm-inline-edit="${esc(c.id)}" title="${T("Text &amp; Kachel-Zellen direkt bearbeiten", "Edit card text &amp; panes in-place")}">✎ ${T("Text", "Edit")}</button>` : ""}
           ${c.isUserLocal && c.sheetDocId ? `<button type="button" class="btn primary sm" id="btn-cm-open-in-sheet" title="${T("Dieses Blatt im Vollbild weiterbearbeiten", "Continue editing this sheet full-screen")}">${T("Im Blatt öffnen", "Open in Sheet")}</button>` : ""}
           ${!c.isUserLocal ? `<button type="button" class="btn primary sm" id="btn-cm-remix" title="${T("Ganze Karte als eigenen bearbeitbaren Ableger auf den Tisch legen — Original bleibt unberührt", "Branch entire card as an editable tile on your desk — original stays intact")}">⑂ ${T("Ableger", "Branch")}</button>` : ""}
@@ -21372,16 +21650,12 @@
             <summary class="btn ghost sm" title="${T("Weitere Aktionen", "More actions")}">⋯</summary>
             <div class="cm-more-pop">
               ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-to-table">${T("→ Zitat auf Tisch", "→ Quote to Desk")}</button>` : ""}
-              ${readerExtUrl ? `<a class="btn ghost sm" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>` : ""}
               ${readerExtUrl && !c.isWebDistilled ? `<button type="button" class="btn ghost sm" data-distill-open-url="${esc(readerExtUrl)}" data-distill-open-lbl="${esc(c.title || "")}">${T("Neu entschlacken", "Re-distill here")}</button>` : ""}
-              <button type="button" class="btn ghost sm" id="btn-cm-quick-comment">${T("+ Notiz", "+ Note")}${cardReplies.length ? ` (${cardReplies.length})` : ""}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-to-sheet">${T("→ Im Blatt zitieren", "→ Cite in Sheet")}</button>
-              <button type="button" class="btn ghost sm" id="btn-cm-dive">${T("Reinzoomen", "Zoom In")}</button>
-              <button type="button" class="btn ghost sm" id="btn-cm-share-card-recipe">${T("Als Rezept-Karte teilen ↗", "Share as recipe card ↗")}</button>
+              <button type="button" class="btn ghost sm" id="btn-cm-dive">${T("In Tiefe eintauchen", "Dive into Depth")}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-extract-feed">${T("Rezept extrahieren", "Extract Recipe")}</button>
               ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? T("Profil aktiv", "Following") : T("Profil folgen", "Follow")}</button>` : ""}
               ${c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-edit">${T("Bearbeiten", "Edit")}</button>` : ""}
-              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-dismiss">${T("Ausblenden", "Hide")}</button>` : ""}
             </div>
           </details>
           <button type="button" class="btn ghost icon" id="btn-cm-close" title="${isUnfolded ? T("Einklappen (Esc)", "Collapse (Esc)") : T("Schließen (Esc)", "Close (Esc)")}">×</button>
@@ -21944,6 +22218,178 @@
     };
     const rerenderSelf = () => (hostKind === "board" ? renderGrid() : renderCardModal());
     const hostEl = hostKind === "board" ? $("#grid-tiles .tile.is-unfolded") : $("#card-modal");
+
+    // Block C: Reader TOC jump & Unified Card Back ("Rezept dieser Karte") controls inside Reader!
+    const tocBtn = e.target.closest("[data-toc-target]");
+    if (tocBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetId = tocBtn.dataset.tocTarget;
+      const headingEl = targetId && hostEl ? hostEl.querySelector(`#${CSS.escape(targetId)}`) : null;
+      const det = tocBtn.closest("details.cm-toc-details");
+      if (det) det.open = false;
+      if (headingEl) {
+        const sc = headingEl.closest(".uf-scroll, .card-modal");
+        if (sc) {
+          const top = headingEl.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - 12;
+          sc.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+        } else {
+          headingEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        headingEl.classList.add("is-toc-flash");
+        setTimeout(() => headingEl.classList.remove("is-toc-flash"), 1400);
+      }
+      return true;
+    }
+
+    if (e.target.closest("[data-cm-toggle-back]")) {
+      e.stopPropagation();
+      state.readerShowBack = !state.readerShowBack;
+      rerenderSelf();
+      const nextHost = hostKind === "board" ? $("#grid-tiles .tile.is-unfolded") : $("#card-modal");
+      const sc = nextHost && nextHost.querySelector(".uf-scroll");
+      if (sc) sc.scrollTop = 0;
+      return true;
+    }
+
+    if (state.readerShowBack) {
+      const bTag = e.target.closest("[data-back-tag]");
+      if (bTag) {
+        e.stopPropagation();
+        setSpaceTagWeight(activeSpace(), bTag.dataset.backTag, Number(bTag.dataset.backVal || 0));
+        rerenderSelf();
+        return true;
+      }
+      const bSrc = e.target.closest("[data-back-src]");
+      if (bSrc) {
+        e.stopPropagation();
+        setSpaceCuratorWeight(activeSpace(), bSrc.dataset.backSrc, Number(bSrc.dataset.backVal || 0));
+        rerenderSelf();
+        return true;
+      }
+      const bView = e.target.closest("[data-back-card-view]");
+      if (bView) {
+        e.stopPropagation();
+        const mode = bView.dataset.backCardView;
+        const cid = bView.dataset.backCardId;
+        if (cid && ["auto", "image", "audio", "text"].includes(mode)) {
+          setCardViewOverride(cid, mode);
+          renderGrid();
+          if (hostKind === "modal") renderCardModal();
+          const vLbls = { auto: "Auto", image: T("Bild", "Image"), audio: "Audio", text: "Text" };
+          toast(`${T("Karten-Ansicht", "Card view")}: ${vLbls[mode] || mode}`);
+        }
+        return true;
+      }
+      const bPinAlgo = e.target.closest("[data-back-pin-algo]");
+      if (bPinAlgo) {
+        e.stopPropagation();
+        const m = bPinAlgo.dataset.backPinAlgo;
+        if (["anchor", "soft", "strong"].includes(m)) {
+          state.pinAlgoModeBySpace[activeSpace().id] = m;
+          if (state.shelfOpen) renderShelfPopover();
+          renderGrid(null, { animateLabyrinth: true });
+          if (hostKind === "modal") renderCardModal();
+          const lbls = { anchor: T("Anker (0 % Algo)", "Anchor (0% algo)"), soft: T("Leise", "Soft"), strong: T("Stark", "Strong") };
+          toast(`${T("Pin-Wirkung", "Pin steering")}: ${lbls[m] || m}`);
+        }
+        return true;
+      }
+      const bSave = e.target.closest("[data-back-save-id]");
+      if (bSave) {
+        e.stopPropagation();
+        toggleSaveGallery(c);
+        rerenderSelf();
+        return true;
+      }
+      const bPin = e.target.closest("[data-back-pin-id]");
+      if (bPin) {
+        e.stopPropagation();
+        const pinTile = state.currentTiles.find((t) => t.baseId === (c.baseId || c.id)) || c;
+        togglePinTile(pinTile);
+        rerenderSelf();
+        return true;
+      }
+      const bSpace = e.target.closest("[data-back-space-id]");
+      if (bSpace) {
+        e.stopPropagation();
+        const uid = bSpace.dataset.spacePickUid || c.uid || `surf::${c.baseId || c.id}`;
+        if (state.cardSpacePickerUid === uid) closeCardSpacePopover();
+        else openCardSpacePopover(uid, bSpace);
+        return true;
+      }
+      const bShare = e.target.closest("[data-back-share-recipe]");
+      if (bShare) {
+        e.stopPropagation();
+        shareCardAsIsolatedRecipe(bShare.dataset.backShareRecipe);
+        return true;
+      }
+      if (e.target.closest("[data-back-open-recipe]")) {
+        e.stopPropagation();
+        setDrawerOpen(true);
+        return true;
+      }
+      const bRemix = e.target.closest("[data-back-remix]");
+      if (bRemix) {
+        e.stopPropagation();
+        const orig = DATA.cards.find((x) => x.id === bRemix.dataset.backRemix) || c;
+        closeQuiet();
+        remixCardOntoTable(orig);
+        return true;
+      }
+      const bDismiss = e.target.closest("[data-back-dismiss]");
+      if (bDismiss) {
+        e.stopPropagation();
+        const orig = DATA.cards.find((x) => x.id === bDismiss.dataset.backDismiss) || c;
+        closeQuiet();
+        dismissCardAndLearn(orig, activeSpace());
+        return true;
+      }
+      const bCardBg = e.target.closest("[data-back-card-bg]");
+      if (bCardBg) {
+        e.stopPropagation();
+        const card = DATA.cards.find((x) => x.id === bCardBg.dataset.ipCard);
+        if (card) {
+          card.cardStyle = {
+            ...normalizeCardStyle(card.cardStyle),
+            bg: bCardBg.dataset.backCardBg || "",
+            ink: bCardBg.dataset.backCardInk || "",
+          };
+          syncBspCardSummary(card, true);
+          renderGrid();
+          if (hostKind === "modal") renderCardModal();
+        }
+        return true;
+      }
+      const bAddTag = e.target.closest("[data-ip-add-tag-btn]");
+      if (bAddTag) {
+        e.stopPropagation();
+        const cid = bAddTag.dataset.ipAddTagBtn;
+        const wrap = bAddTag.closest(".cb-tag-add");
+        const inp = wrap && wrap.querySelector("[data-ip-add-tag-inp]");
+        if (cid && inp && addTagToLocalCard(cid, inp.value)) {
+          inp.value = "";
+          renderGrid();
+          if (hostKind === "modal") renderCardModal();
+        }
+        return true;
+      }
+      const bDelTag = e.target.closest("[data-ip-del-tag]");
+      if (bDelTag) {
+        e.stopPropagation();
+        const cid = bDelTag.dataset.ipCard;
+        const tg = bDelTag.dataset.ipDelTag;
+        if (cid && tg && removeTagFromLocalCard(cid, tg)) {
+          renderGrid();
+          if (hostKind === "modal") renderCardModal();
+        }
+        return true;
+      }
+      if (handleInPlaceGridClick(e)) {
+        if (hostKind === "modal") renderCardModal();
+        return true;
+      }
+    }
 
     const switchEdBtn = e.target.closest("[data-switch-edition]");
     if (switchEdBtn) {
@@ -22910,11 +23356,14 @@
       const b = c.blocks[bi];
       if (b) {
         const key = `modal::${c.id}::${bi}`;
-        if (ENG.isAudioPlaying(key)) {
+        const playableList = getPlayableAudioBlocksForCard(c);
+        const idx = Math.max(0, playableList.findIndex((p) => p.rawIdx === bi));
+        const isThisPlaying =
+          ENG.isAudioPlaying(key) ||
+          (ENG.isAudioPlaying() && state.audioNow && state.audioNow.cardId === (c.baseId || c.id) && Number(state.audioNow.blockIdx || 0) === idx);
+        if (isThisPlaying) {
           ENG.stopAudio(true, false);
         } else {
-          const playableList = getPlayableAudioBlocksForCard(c);
-          const idx = Math.max(0, playableList.findIndex((p) => p.rawIdx === bi));
           startCardAudioPlayback(c, idx, { keyOverride: key });
         }
       }
@@ -22951,6 +23400,9 @@
           durationSec: Number(b.durationSec || 60),
           peaks: b.peaks || ENG.syntheticPeaks(base.id + sliceTxt, 44),
           blobCid: b.blobCid || null,
+          audioUrl: b.audioUrl || null,
+          adapterId: b.adapterId || null,
+          sourceUrl: b.sourceUrl || null,
           originBaseId: base.id,
           originAuthor: base.author,
           originTitle: base.title,
@@ -23547,13 +23999,20 @@
     const next = findNextAudioTarget(base, safeIdx);
     const savedProg = !fromStart && state.mediaProgressById ? state.mediaProgressById[base.id] : null;
     const resumeSec = savedProg && savedProg.ratio > 0.04 && savedProg.ratio < 0.9 ? savedProg.sec : undefined;
+    const trackLbl = String(entry.label || entry.block?.label || "").trim();
+    const albumTitle = String(base.title || "").trim();
+    const displayTitle =
+      blks.length > 1 && trackLbl && albumTitle && trackLbl.toLowerCase() !== albumTitle.toLowerCase()
+        ? `${trackLbl} · ${albumTitle}`
+        : albumTitle || trackLbl || "Audio";
     state.audioNow = {
       key,
       cardId: base.id,
       blockIdx: safeIdx,
-      title: base.title || entry.label || "Audio",
+      trackLabel: trackLbl,
+      title: displayTitle,
       author: base.author || "",
-      artwork: base.coverImage || "",
+      artwork: extractCardCoverUrl(base) || "",
       provider: detectNativeAudioProvider(base),
       extUrl: getCardPrimaryExternalUrl(base) || "",
       next,
@@ -23898,8 +24357,9 @@
         pushFrame(u, b.caption || base.title || "", b.svgScene);
       }
     }
-    for (const u of base.mediaImages || []) {
-      if (u) pushFrame(u, base.title || "");
+    for (const entry of base.mediaImages || []) {
+      const u = extractMediaImageUrl(entry);
+      if (u) pushFrame(u, extractMediaImageCaption(entry, base.title || ""));
     }
     if (!frames.length && base.coverImage) pushFrame(base.coverImage, base.title || "");
     return frames;
@@ -24210,6 +24670,16 @@
       if (runBtn) runBtn.click();
       return;
     }
+    if (e.key === "Enter" && e.target && e.target.matches && e.target.matches("[data-ip-add-tag-inp]")) {
+      e.preventDefault();
+      const cid = e.target.dataset.ipAddTagInp;
+      if (cid && addTagToLocalCard(cid, e.target.value)) {
+        e.target.value = "";
+        renderGrid();
+        if (state.modal && state.modal.mode === "read") renderCardModal();
+      }
+      return;
+    }
     if (e.key === "Enter" && e.target && e.target.matches && e.target.matches("[data-cat-search-inp]")) {
       e.preventDefault();
       const sRow = e.target.closest(".cm-cat-search-row");
@@ -24375,9 +24845,12 @@
       if (c) openArtifactSheet(c);
       return;
     }
-    if (e.key.toLowerCase() === "r" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.modal && !state.focusEditorOpen && !state.quickSearchOpen && !state.editingTileId) {
+    if (e.key.toLowerCase() === "r" && !e.ctrlKey && !e.metaKey && !e.altKey && !state.focusEditorOpen && !state.quickSearchOpen && !state.editingTileId) {
       e.preventDefault();
-      if (state.flippedCardId) {
+      if (state.unfoldedCard || (state.modal && state.modal.mode === "read")) {
+        state.readerShowBack = !state.readerShowBack;
+        refreshActiveReader();
+      } else if (state.flippedCardId) {
         flipCardOnTable(null, false);
       } else {
         const cur = nearestDiveableTile(state.cam.x, state.cam.y) || nearestTileToWorld(state.cam.x, state.cam.y);
@@ -26854,7 +27327,7 @@
     if (!item) return;
     closeQuickSearch();
     if (item.kind === "open_url" && item.url) {
-      openOutgoingLinkInApp(item.url, item.url);
+      openOutgoingLinkInApp(item.url, item.url, null, { persistToDesk: true });
       return;
     }
     if (item.kind === "dig_web" && item.query) {
@@ -27981,8 +28454,7 @@
           <button type="button" class="ip-mb-btn ${state.inPlaceStyleOpen ? "is-on" : ""}" data-ip-toggle-style="${esc(t.baseId)}" title="Ausrichtung, Fuge &amp; Ton">⋯</button>
           <button type="button" class="ip-mb-btn" data-flip-card="${esc(t.baseId)}" title="Rückseite der Kachel — Schrift, Format, Kreis &amp; Papier (Taste R)">↻</button>
           <button type="button" class="ip-mb-btn" data-ip-to-sheet="${esc(t.baseId)}" title="${T("Diese Kachel im Vollbild-Blatt weiterbauen", "Continue this card in full-screen Sheet")}">${T("Blatt", "Sheet")}</button>
-          <button type="button" class="ip-mb-btn" data-ip-artifact="${esc(t.baseId)}" title="Als Artifact rahmen, als Druck-PNG laden oder teilen (Shift+E)">↗</button>
-          <button type="button" class="ip-mb-btn ${state.inPlaceFocusZoom ? "is-on" : ""}" data-ip-zoom="${esc(t.baseId)}" title="Kamera weich auf diese Kachel ranzoomen (Taste F)">⊡</button>
+          <button type="button" class="ip-mb-btn" data-ip-artifact="${esc(t.baseId)}" title="${T("Als Bild/PNG exportieren oder teilen (Shift+E)", "Export as image/PNG or share (Shift+E)")}">${T("Export", "Export")}</button>
           <button type="button" class="ip-mb-btn is-done" data-ip-done="${esc(t.baseId)}" title="Fertig (Esc)">✓</button>
         </div>`;
 
@@ -28893,8 +29365,8 @@
       imageUrl = vis.blk.imageUrl || null;
       blobCid = vis.blk.blobCid || null;
     }
-    if (!imageUrl && Array.isArray(srcCard.mediaImages) && srcCard.mediaImages[0]) {
-      imageUrl = srcCard.mediaImages[0];
+    if (!imageUrl && Array.isArray(srcCard.mediaImages) && extractMediaImageUrl(srcCard.mediaImages[0])) {
+      imageUrl = extractMediaImageUrl(srcCard.mediaImages[0]);
     }
     if (!audio && Array.isArray(srcCard.blocks)) {
       const ab = srcCard.blocks.find((b) => b && b.type === "audio");

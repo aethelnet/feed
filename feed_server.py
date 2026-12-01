@@ -1707,7 +1707,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "catalogItems": catalog_items if is_catalog_page else [],
             "catalogSearch": catalog_search,
             "catalogNextUrl": catalog_next_url if is_catalog_page else "",
-            "canLookupAudio": bool(is_discogs and not has_audio),
+            "canLookupAudio": bool((is_discogs or is_bandcamp) and not has_audio),
             "coverImage": cover_proxied or None,
             "mediaImages": media_images,
             "aspectRatio": video_ar,
