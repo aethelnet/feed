@@ -71,8 +71,8 @@
         badgeCls: "deep",
         title: T("Dein leerer Tisch — baue deinen Feed selbst", "Your Empty Desk — Build Your Own Feed"),
         body: T(
-          "Klick auf + daneben für eigene Notizen, oder öffne Quellen oben rechts (RSS, YouTube, Audius, Bandcamp, Live Radio, Archive Audio, Museen, lokale Mediathek). Enter klappt auf/zu · Pfeiltasten blättern · F öffnet Faden-Fokus.",
-          "Click + beside this card for your own notes, or open Sources top-right (RSS, YouTube, Audius, Bandcamp, Live Radio, Archive Audio, Museums, local library). Enter toggles · Arrows browse · F opens Thread Focus."
+          "Klick auf + rechts für eigene Kacheln, oder öffne oben „Quellen“ (RSS, Musik, Foto, Video, Archive, lokale Mediathek). Enter öffnet · R dreht um.",
+          "Click + to the right for your own tile, or open Sources top-right (RSS, music, photo, video, archives, local library). Enter opens · R flips."
         ),
         tags: ["start", "notiz", "audio", "musik"],
         aspect: "4:3",
@@ -302,17 +302,21 @@
   }
 
   const FORMAT_DEFS = [
-    { id: "audio", label: "Audio" },
-    { id: "image", label: "Bild" },
-    { id: "text", label: "Text" },
-    { id: "reply", label: "Reaktion" },
-    { id: "paper", label: "Paper" },
-    { id: "forum", label: "Forum" },
-    { id: "archive", label: "Archiv" },
-    { id: "collage", label: "Collage" },
-    { id: "video", label: "Video/Reel" },
+    { id: "audio", label: "Audio", en: "Audio" },
+    { id: "image", label: "Bild", en: "Image" },
+    { id: "text", label: "Text", en: "Text" },
+    { id: "reply", label: "Reaktion", en: "Reply" },
+    { id: "paper", label: "Paper", en: "Paper" },
+    { id: "forum", label: "Forum", en: "Forum" },
+    { id: "archive", label: "Archiv", en: "Archive" },
+    { id: "collage", label: "Collage", en: "Collage" },
+    { id: "video", label: "Video/Reel", en: "Video" },
   ];
   const VALID_FMT_IDS = new Set(FORMAT_DEFS.map((f) => f.id));
+  function formatDefLabel(id) {
+    const def = FORMAT_DEFS.find((f) => f.id === id);
+    return def ? T(def.label, def.en || def.label) : String(id || "");
+  }
 
   // ==================== CONTINUOUS 0–100% SOCIAL ORIGIN SLIDER (0% FREUNDE <-> 100% OFFENE WELT; "ICH/STAPEL" LIVES ON ZOOM-OUT!) ====================
   const SOCIAL_RADIUS_DEFS = [
@@ -632,10 +636,10 @@
 
   function formatFilterSummary(sp) {
     const ff = normalizeFormatFilter(sp && sp.formatFilter);
-    const lbl = (id) => (FORMAT_DEFS.find((f) => f.id === id) || { label: id }).label;
+    const lbl = (id) => formatDefLabel(id);
     const parts = [];
-    if (ff.include.length) parts.push(`Nur ${ff.include.map(lbl).join(" + ")}`);
-    if (ff.exclude.length) parts.push(`Ohne ${ff.exclude.map(lbl).join(", ")}`);
+    if (ff.include.length) parts.push(`${T("Nur", "Only")} ${ff.include.map(lbl).join(" + ")}`);
+    if (ff.exclude.length) parts.push(`${T("Ohne", "Without")} ${ff.exclude.map(lbl).join(", ")}`);
     return parts.join(" · ");
   }
 
@@ -1302,7 +1306,7 @@
     globalTagSignals: loadGlobalTagSignalsLocal(), // Anonymized (cidA, cidB, tags) queue for public cards only!
     undoStack: [],
     redoStack: [],
-    traceTab: "discussions", // "discussions" | "care" | "interacted" | "seen"
+    traceTab: "seen", // "seen" | "interacted" | "discussions"
     tagColors: { ...(DATA.defaultTagColors || {}) },
     activeSpaceId: (initialSpaces[0] && initialSpaces[0].id) || "mein-tisch",
     floorZ: 0, // +1 = Weitwinkel, 0 = Tisch, -1..-N = deep dive
@@ -1350,13 +1354,7 @@
     })(),
     sublayerDuel: null, // { key, entryBaseId, newBaseId } 2-card duel stack on sub-layer return
     lastIslandSwipe: null, // { key, dir, until } micro paper-slide feedback on Carousel-Flick
-    snapEnabled: (() => {
-      try {
-        return localStorage.getItem("feed_snap_enabled_v1") !== "0";
-      } catch {
-        return true;
-      }
-    })(),
+    snapEnabled: false, // v112: calm free desk placement (Snap/Free toggle removed)
     visibleThreadEdges: [], // Exact rendered dashed trail/link edges for directional thread-riding swipes!
     snappySnapUntil: 0, // Fast Tinder-snappy spring lerp window after directional flick-swipe
     sublayerResonance: null, // { cardId, tags, cluster, until } when returning from 2x/4x on a new sub-layer card
@@ -5442,7 +5440,21 @@
 
     const openedGapCoords = [];
     if (!isWeitwinkel) {
-      if (!used.has("0,0")) {
+      // Fresh empty desk: center starter-welcome cleanly at (0,0) with + right beside it at (1,0)!
+      const isSoleStarterDesk =
+        ordered.length === 1 &&
+        ordered[0] &&
+        ordered[0].isStarterGuide &&
+        !assignedCoords.has(ordered[0].id) &&
+        !used.has("0,0");
+      if (isSoleStarterDesk) {
+        markRectUsed(0, 0, 1, 1);
+        assignedCoords.set(ordered[0].id, { gx: 0, gy: 0, spanX: 1, spanY: 1, neighbors: null, manual: false });
+        if (!used.has("1,0")) {
+          used.add("1,0");
+          openedGapCoords.push({ gx: 1, gy: 0, isOpenedGap: true });
+        }
+      } else if (!used.has("0,0")) {
         used.add("0,0");
         openedGapCoords.push({ gx: 0, gy: 0, isOpenedGap: true });
       }
@@ -8053,6 +8065,19 @@
     }
   }
 
+  function syncRightDrawerBodyClass() {
+    const openDrawer = document.querySelector(".recipe-drawer:not(.hidden)");
+    const isOpen = !!openDrawer;
+    document.body.classList.toggle("has-right-drawer", isOpen);
+    if (openDrawer) {
+      const r = openDrawer.getBoundingClientRect();
+      const occ = Math.round(window.innerWidth - r.left) || Math.round(r.width || 400);
+      if (occ >= 260) document.body.style.setProperty("--right-drawer-w", `${occ}px`);
+    } else {
+      document.body.style.removeProperty("--right-drawer-w");
+    }
+  }
+
   function closeAllSideDrawers(except = null) {
     if (except !== "recipe" && state.drawerOpen) { state.drawerOpen = false; $("#recipe-drawer").classList.add("hidden"); }
     if (except !== "archive" && state.archiveDrawerOpen) { state.archiveDrawerOpen = false; $("#archive-drawer").classList.add("hidden"); }
@@ -8069,6 +8094,7 @@
       const tb = $("#btn-trace-drawer");
       if (tb) tb.classList.remove("is-active");
     }
+    syncRightDrawerBodyClass();
   }
 
   // ==================== LOCAL CUSTOM FONT UPLOADS (.woff2 / .ttf / .otf via FontFace + IndexedDB) ====================
@@ -9299,38 +9325,15 @@
     };
   }
 
+  // v112: Optics live 100% in Papier — never let legacy per-space roomStyle paint over Vanilla/Warm!
   function applyRoomStyle(sp) {
     const vp = $("#grid-viewport");
     if (!vp) return;
     vp.classList.remove("has-room-style", "has-custom-room-style", "has-room-bg-img", "roomfit-repeat", "pat-none", "pat-grain", "pat-halftone", "pat-grid", "pat-stripes", "pat-crt");
-    const rs = sp && sp.roomStyle;
-    const roomImg = rs && rs.bgImageBlobCid && state.blobUrls[rs.bgImageBlobCid];
-    if (!rs || (!rs.bg && (!rs.pattern || rs.pattern === "none") && !roomImg)) {
-      vp.style.removeProperty("--room-bg");
-      vp.style.removeProperty("--room-bg-img");
-      vp.style.removeProperty("--cs-ink");
-      vp.style.removeProperty("--cs-accent");
-      return;
-    }
-    vp.classList.add("has-room-style");
-    if (rs.userCustom || roomImg) vp.classList.add("has-custom-room-style");
-    const isDarkTheme = document.body.classList.contains("dark");
-    if (rs.bg && !(isDarkTheme && !isDarkHex(rs.bg))) {
-      vp.style.setProperty("--room-bg", rs.bg);
-      vp.style.setProperty("--cs-ink", isDarkHex(rs.bg) ? "#f2f0eb" : "#1a1f1d");
-    } else {
-      vp.style.removeProperty("--room-bg");
-      vp.style.removeProperty("--cs-ink");
-    }
-    vp.style.setProperty("--cs-accent", sp.color || "#368470");
-    if (roomImg) {
-      vp.classList.add("has-room-bg-img");
-      if (rs.bgImageFit === "repeat") vp.classList.add("roomfit-repeat");
-      vp.style.setProperty("--room-bg-img", `url("${roomImg.replace(/"/g, "%22")}")`);
-    } else {
-      vp.style.removeProperty("--room-bg-img");
-      if (rs.pattern && rs.pattern !== "none") vp.classList.add(`pat-${rs.pattern}`);
-    }
+    vp.style.removeProperty("--room-bg");
+    vp.style.removeProperty("--room-bg-img");
+    vp.style.removeProperty("--cs-ink");
+    vp.style.setProperty("--cs-accent", (sp && sp.color) || "#368470");
   }
 
   function defaultStarterForgeDoc() {
@@ -9514,9 +9517,12 @@
   }
 
   function collectTraceThreads() {
+    const hasDemoSpace = (state.spaces || []).some((s) => !s.isUserSpace && !s.liveOnly && !s.collectionOnly);
+    const hideDemosNow = !!state.hideDemoCards || !hasDemoSpace;
     const byAnchor = new Map();
     for (const c of DATA.cards) {
       if (!c.replyTo || !c.replyTo.baseId) continue;
+      if (hideDemosNow && isBuiltInDemoCard(c) && !c.isUserLocal) continue;
       const aid = c.replyTo.baseId;
       if (!byAnchor.has(aid)) byAnchor.set(aid, []);
       byAnchor.get(aid).push(c);
@@ -9525,6 +9531,7 @@
     for (const [aid, replies] of byAnchor.entries()) {
       const anchor = DATA.cards.find((x) => x.id === aid);
       if (!anchor) continue;
+      if (hideDemosNow && isBuiltInDemoCard(anchor) && !replies.some((r) => r.isUserLocal)) continue;
       const myReplies = replies.filter((r) => r.isUserLocal);
       const sorted = [...replies].sort((a, b) => (a.minutesAgo || 0) - (b.minutesAgo || 0));
       threads.push({
@@ -9544,8 +9551,8 @@
     if (!pill) return;
     const threads = collectTraceThreads();
     const myDiscCount = threads.filter((t) => t.hasUserReply).length;
-    const pendingCare = allCareRepairs().filter((x) => !x.rep.accepted).length;
-    const total = (myDiscCount || threads.length) + pendingCare;
+    const seenCount = Object.keys(state.seenByCid || {}).length;
+    const total = myDiscCount || threads.length || seenCount;
     pill.textContent = String(total);
     pill.classList.toggle("hidden", total === 0);
   }
@@ -9557,12 +9564,14 @@
     if (td) td.classList.toggle("hidden", !open);
     const tb = $("#btn-trace-drawer");
     if (tb) tb.classList.toggle("is-active", open);
+    syncRightDrawerBodyClass();
     if (open) renderTraceDrawer();
   }
 
   function renderTraceDrawer() {
     const listEl = $("#td-list");
     if (!listEl) return;
+    if (state.traceTab === "care") state.traceTab = "seen";
     $$("#td-tabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.tdTab === state.traceTab));
 
     const careList = allCareRepairs();
@@ -11132,6 +11141,7 @@
     if (state.spacesDrawerOpen) closeAllSideDrawers("spaces");
     const el = $("#spaces-drawer");
     if (el) el.classList.toggle("hidden", !state.spacesDrawerOpen);
+    syncRightDrawerBodyClass();
     if (state.spacesDrawerOpen) renderSpacesOverview();
   }
 
@@ -11258,21 +11268,21 @@
     const sp = activeSpace();
     const depth = state.diveStack.length;
     const isSurface = depth === 0 && !(state.floorZ === 0 && state.dilationLevel > 0);
-    const homeTitle =
-      depth > 0
-        ? `Direkt zurück auf 1× (${sp.name}) mit aktuellem Fund (Taste H)`
-        : state.dilationLevel > 0
-        ? `Zurück auf offenen Tisch (1×)`
-        : `Tisch & Filter aufklappen`;
+    const crumbSep = $("#hud-crumb-sep");
+    if (depth === 0) {
+      // Quiet 1x surface: active bay is already in the topbar; show Tiefe/Depth only once dived in!
+      $("#dive-breadcrumbs").innerHTML = "";
+      if (crumbSep) crumbSep.classList.add("hidden");
+      if (state.trailOpen) toggleTrailPopover(false);
+      return;
+    }
+    const homeTitle = `Direkt zurück auf 1× (${sp.name}) mit aktuellem Fund (Taste H)`;
     const parts = [
       `<button type="button" class="crumb-btn ${isSurface ? "current" : ""}" data-crumb-depth="0" title="${esc(homeTitle)}">${esc(sp.name)}</button>`,
+      `<button type="button" class="crumb-depth-btn ${state.trailOpen ? "is-open" : ""}" id="btn-trail-toggle" data-crumb-trail="1" aria-expanded="${state.trailOpen ? "true" : "false"}" title="${T("Tiefen-Pfad (Ariadnefaden) — zu einer früheren Tiefe zurückspringen", "Depth trail (Ariadne thread) — jump back to an earlier depth")}">${esc(`↓${depth} · ${T("Tiefe", "Depth")}`)} <span class="shelf-caret" aria-hidden="true">▴</span></button>`,
     ];
-    const seenCount = Object.keys(state.seenByCid || {}).length;
-    const trailLbl = depth > 0 ? `↓${depth} · ${T("Verlauf", "Trail")}` : T("Verlauf", "Trail");
-    parts.push(
-      `<button type="button" class="crumb-depth-btn ${state.trailOpen ? "is-open" : ""}" id="btn-trail-toggle" data-crumb-trail="1" aria-expanded="${state.trailOpen ? "true" : "false"}" title="${T("Verlauf nach Spaces & Tiefen-Pfad öffnen — überall weitermachen wo du aufgehört hast", "Open Space-grouped Trail & depth breadcrumbs — resume anywhere you left off")}">${esc(trailLbl)}${seenCount > 0 && depth === 0 ? ` <span class="mono" style="opacity:0.65;">${seenCount}</span>` : ""} <span class="shelf-caret" aria-hidden="true">▴</span></button>`
-    );
     $("#dive-breadcrumbs").innerHTML = parts.join("");
+    if (crumbSep) crumbSep.classList.remove("hidden");
     if (state.trailOpen) {
       renderTrailPopover();
     }
@@ -16621,12 +16631,6 @@
     $("#rd-name").value = sp.name;
     $("#rd-color").value = sp.color;
     $("#rd-color-wrap").style.background = sp.color;
-    const rs = sp.roomStyle || { bg: "", pattern: "none" };
-    $("#rd-room-bg").value = /^#[0-9a-f]{6}$/i.test(rs.bg || "") ? rs.bg : "#f1ede2";
-    $("#rd-room-bg-wrap").style.background = rs.bg || "var(--bg)";
-    $$("#rd-room-pat-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.roomPat === (rs.pattern || "none")));
-    $$("#rd-room-imgfit-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.roomFit === (rs.bgImageFit || "cover")));
-    $("#btn-rd-room-img-clear").classList.toggle("hidden", !rs.bgImageBlobCid);
     $$("#rd-mode-switch .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === sp.mode));
     $("#rd-mode-hint").textContent =
       sp.mode === "fixed"
@@ -16830,6 +16834,7 @@
     state.drawerOpen = open;
     if (open) closeAllSideDrawers("recipe");
     $("#recipe-drawer").classList.toggle("hidden", !open);
+    syncRightDrawerBodyClass();
     if (open) renderRecipeDrawer();
   }
 
@@ -18026,60 +18031,7 @@
     }
   });
 
-  $("#rd-room-bg").addEventListener("input", (e) => {
-    const sp = activeSpace();
-    sp.roomStyle = { ...(sp.roomStyle || { pattern: "none" }), bg: e.target.value, userCustom: true };
-    $("#rd-room-bg-wrap").style.background = e.target.value;
-    persistRoomStyles();
-    applyRoomStyle(sp);
-  });
-  $("#rd-room-pat-switch").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-room-pat]");
-    if (!btn) return;
-    const sp = activeSpace();
-    sp.roomStyle = { ...(sp.roomStyle || { bg: "" }), pattern: btn.dataset.roomPat, userCustom: true };
-    persistRoomStyles();
-    renderRecipeDrawer();
-    applyRoomStyle(sp);
-  });
-  $("#rd-room-img-inp").addEventListener("change", async (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (!file) return;
-    const sp = activeSpace();
-    const cid = makeCid("roombg:" + file.name + file.size + Date.now() + Math.random());
-    const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
-    state.blobUrls[cid] = url;
-    sp.roomStyle = { ...(sp.roomStyle || { bg: "#141414", pattern: "none" }), bgImageBlobCid: cid, bgImageFit: (sp.roomStyle && sp.roomStyle.bgImageFit) || "cover", userCustom: true };
-    persistRoomStyles();
-    renderRecipeDrawer();
-    applyRoomStyle(sp);
-    toast(`Fach-Hintergrundbild „${shortLabel(file.name, 22)}“ lokal gespeichert!`);
-  });
-  $("#rd-room-imgfit-switch").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-room-fit]");
-    if (!btn) return;
-    const sp = activeSpace();
-    sp.roomStyle = { ...(sp.roomStyle || { bg: "", pattern: "none" }), bgImageFit: btn.dataset.roomFit };
-    persistRoomStyles();
-    renderRecipeDrawer();
-    applyRoomStyle(sp);
-  });
-  $("#btn-rd-room-img-clear").addEventListener("click", () => {
-    const sp = activeSpace();
-    if (sp.roomStyle) delete sp.roomStyle.bgImageBlobCid;
-    persistRoomStyles();
-    renderRecipeDrawer();
-    applyRoomStyle(sp);
-    toast("Fach-Hintergrundbild entfernt");
-  });
-  $("#btn-rd-room-reset").addEventListener("click", () => {
-    const sp = activeSpace();
-    sp.roomStyle = null;
-    persistRoomStyles();
-    renderRecipeDrawer();
-    applyRoomStyle(sp);
-    toast("Fach-Atmosphäre zurückgesetzt");
-  });
+  // v112: Optics live 100% in Papier; legacy per-space atmosphere controls removed from Recipe.
   $("#rd-mode-switch").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-mode]");
     if (!btn) return;
@@ -18638,8 +18590,7 @@
       } else if (!inc.length && !exc.length) {
         lblEl.textContent = T("Format", "Format");
       } else if (inc.length === 1 && !exc.length) {
-        const def = FORMAT_DEFS.find((f) => f.id === inc[0]);
-        lblEl.textContent = def ? def.label : inc[0];
+        lblEl.textContent = formatDefLabel(inc[0]);
       } else {
         lblEl.textContent = `${T("Format", "Format")} · ${inc.length + exc.length}`;
       }
@@ -18686,7 +18637,7 @@
       ["foto", T("Foto · Stiller Leuchttisch", "Photo · Silent Lightbox"), !!state.fotoMode],
       ...FORMAT_DEFS.filter((f) => ["image", "audio", "video", "text", "paper", "forum"].includes(f.id)).map((f) => [
         f.id,
-        f.label,
+        formatDefLabel(f.id),
         !state.fotoMode && inc.includes(f.id),
       ]),
     ];
@@ -18788,9 +18739,25 @@
     }
   });
 
+  const PAPER_PRESET_PALETTES = {
+    vanilla: { bg: "#ffffff", surface: "#ffffff", text: "#0a0a0a", accent: "#0a0a0a", media: "full", font: "auto", fx: "none" },
+    light: { bg: "#f8f7f4", surface: "#fcfbf9", text: "#121413", accent: "#2e6656", media: "full", font: "auto", fx: "none" },
+    dark: { bg: "#111111", surface: "#151515", text: "#f5f5f5", accent: "#63ad97", media: "full", font: "auto", fx: "none" },
+    zeitung: { ...PAPER_ZEITUNG },
+  };
+  function seedCustomLensFromActivePreset() {
+    const dl = normalizeDisplayLens(state.displayLens);
+    if (dl.active) return dl;
+    const base = PAPER_PRESET_PALETTES[state.paperPreset] || PAPER_PRESET_PALETTES.vanilla;
+    return normalizeDisplayLens({ ...dl, ...base, active: false, activeSavedId: null });
+  }
   if ($("#btn-rd-dlens-edit")) {
     $("#btn-rd-dlens-edit").addEventListener("click", () => {
       state.displayLensWorkbenchOpen = !state.displayLensWorkbenchOpen;
+      if (state.displayLensWorkbenchOpen && !state.displayLens.active) {
+        // Pre-fill custom mix pickers with the active preset's real palette (e.g. Night stays dark!)
+        state.displayLens = seedCustomLensFromActivePreset();
+      }
       renderPaperPopover();
     });
   }
@@ -18834,7 +18801,9 @@
     });
   }
   const updateCustomLensField = (patch) => {
-    state.displayLens = normalizeDisplayLens({ ...state.displayLens, ...patch, active: true, activeSavedId: null });
+    // Inherit active built-in preset colors (e.g. Night + B/W stays dark!) instead of snapping to default beige
+    const base = state.displayLens && state.displayLens.active ? normalizeDisplayLens(state.displayLens) : seedCustomLensFromActivePreset();
+    state.displayLens = normalizeDisplayLens({ ...base, ...patch, active: true, activeSavedId: null });
     state.paperPreset = "custom";
     document.body.classList.remove("mode-light", "dark");
     try { localStorage.setItem("feed_paper_preset_v1", "custom"); } catch {}
@@ -19749,7 +19718,7 @@
       host.style.left = "";
       host.style.top = "";
       host.style.height = "";
-      host.style.width = window.innerWidth > 720 && state.mediaPrefs?.dockWidth ? `${clamp(Number(state.mediaPrefs.dockWidth), 320, 620)}px` : "";
+      host.style.width = window.innerWidth > 720 && state.mediaPrefs?.dockWidth ? `${clamp(Number(state.mediaPrefs.dockWidth), 360, 820)}px` : "";
       host.classList.add("is-native-audio");
       host.innerHTML = `
         <div class="md-audio-shell">
@@ -19792,7 +19761,8 @@
           <div class="md-scrub-track" id="anb-scrub-track" role="slider" aria-label="${T("Wiedergabe-Timeline spulen", "Scrub playback timeline")}" title="${T("Klicken oder ziehen zum Spulen", "Click or drag to scrub")}">
             <div class="md-scrub-rail"><div class="md-scrub-fill" id="anb-scrub-fill" style="width:${pct}%"></div></div>
           </div>
-        </div>`;
+        </div>
+        <div class="md-resize-grip" id="md-resize-grip" title="${T("Ziehen zum Anpassen der Player-Breite", "Drag to resize player width")}" aria-hidden="true"></div>`;
       document.body.classList.add("has-media-dock");
       return;
     }
@@ -23780,11 +23750,6 @@
   }
 
   function renderAudioNowBar() {
-    const legacyBar = $("#audio-now-bar");
-    if (legacyBar) {
-      legacyBar.classList.add("hidden");
-      legacyBar.innerHTML = "";
-    }
     const activeAudioCardId = ENG.isAudioPlaying() && state.audioNow ? state.audioNow.cardId : null;
     document.querySelectorAll("#grid-tiles .tile").forEach((el) => {
       const isAct = !!activeAudioCardId && el.dataset.baseId === activeAudioCardId;
@@ -24716,6 +24681,7 @@
     if (state.sourcesDrawerOpen) closeAllSideDrawers("sources");
     const el = $("#sources-drawer");
     if (el) el.classList.toggle("hidden", !state.sourcesDrawerOpen);
+    syncRightDrawerBodyClass();
     if (state.sourcesDrawerOpen) {
       renderSourcesDrawer();
       probeLocalCompanion();
@@ -24727,6 +24693,7 @@
     if (state.kreisDrawerOpen) closeAllSideDrawers("kreis");
     const el = $("#kreis-drawer");
     if (el) el.classList.toggle("hidden", !state.kreisDrawerOpen);
+    syncRightDrawerBodyClass();
     if (state.kreisDrawerOpen) {
       renderSocialSourcesSection();
       if (window.FEED_SOCIAL) {
@@ -30400,7 +30367,6 @@
     const def = SOCIAL_RADIUS_DEFS[rad];
     const defShort = I18N.isEn() ? (["Friends", "Acquaintances", "Topics", "World"][rad] || def?.short) : def?.short;
     if (def && rad !== 2) hints.push(defShort);
-    if (!state.snapEnabled) hints.push(T("Frei", "Free"));
     lbl.textContent = hints.length ? `${T("Tisch", "Desk")} · ${hints.slice(0, 2).join(" · ")}` : T("Tisch & Filter", "Desk & Filter");
     lbl.classList.toggle("has-active-filter", hints.length > 0);
   }
@@ -30504,13 +30470,6 @@
             <button type="button" class="seg-btn ${curGap === 0 ? "active" : ""}" data-table-gap="0">0</button>
             <button type="button" class="seg-btn ${curGap === 16 ? "active" : ""}" data-table-gap="16">16</button>
             <button type="button" class="seg-btn ${curGap === 28 ? "active" : ""}" data-table-gap="28">28</button>
-          </div>
-        </div>
-        <div class="shelf-dial-row">
-          <span class="mono sm muted">Swipe</span>
-          <div class="seg-switch" role="group" aria-label="Snap / Free">
-            <button type="button" class="seg-btn ${state.snapEnabled ? "active" : ""}" data-table-snap="on">Snap</button>
-            <button type="button" class="seg-btn ${!state.snapEnabled ? "active" : ""}" data-table-snap="off">${T("Frei", "Free")}</button>
           </div>
         </div>
       </div>`;
@@ -31886,9 +31845,18 @@
     return (id && id.name) || T("Du", "You");
   }
 
+  // v112: Co-Watch parked for dev / post-v1.0 release
+  const ENABLE_COWATCH = false;
+
   function renderCoWatchBar() {
     const bar = $("#cowatch-bar");
     if (!bar) return;
+    if (!ENABLE_COWATCH) {
+      bar.classList.add("hidden");
+      document.body.classList.remove("has-cowatch-bar");
+      bar.innerHTML = "";
+      return;
+    }
     const cw = state.cowatch;
     if (!cw || !cw.room) {
       bar.classList.add("hidden");
@@ -31976,6 +31944,7 @@
   }
 
   async function startCoWatchRoom(card, vidBlk = null, vidEl = null) {
+    if (!ENABLE_COWATCH) return null;
     if (state.cowatch && state.cowatch.pollTimer) clearInterval(state.cowatch.pollTimer);
     const peer = currentCoWatchPeerName();
     const payload = {

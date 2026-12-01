@@ -135,7 +135,6 @@
         <div class="delta-pour-row" style="margin-top:2px;">
           <input type="text" id="dl-save-name" class="cm-input" style="font-size:11.5px;padding:3px 2px;" placeholder="Name für dieses Papier…" />
           <button type="button" class="btn primary sm" id="btn-dl-save">+ Merken</button>
-          <button type="button" class="btn ghost sm" id="btn-dl-to-room" title="Als Fach-Atmosphäre in diesen Feed übernehmen">→ Fach</button>
         </div>
       </div>
     </div>
@@ -160,7 +159,7 @@
       <div id="labyrinth-ghost" class="labyrinth-ghost hidden" aria-hidden="true"></div>
       <div id="grid-tiles"></div>
     </div>
-    <div class="compass-edge-labels" aria-hidden="true">
+    <div class="compass-edge-labels hidden" aria-hidden="true">
       <span class="cel-mark is-top">↑ Aktuell</span>
       <span class="cel-mark is-bottom">↓ Archiv</span>
       <span class="cel-mark is-left">← Gegenblick</span>
@@ -215,11 +214,10 @@
     </div>
     <div id="shelf-dynamic"></div>
     <div class="shelf-footer">
-      <button type="button" class="shelf-spur-btn" id="btn-trace-drawer" title="Deine Diskussionen, Interaktionen &amp; gelesene Spur">
-        <span>Deine Spur</span>
+      <button type="button" class="shelf-spur-btn" id="btn-trace-drawer" title="Gelesene Karten, Interaktionen &amp; Diskussionen">
+        <span>Aktivität</span>
         <span class="count-pill hidden" id="trace-count">0</span>
       </button>
-      <button type="button" class="shelf-foot-link" id="btn-shelf-search" title="Auf dem Tisch &amp; in allen Fächern suchen (/)">Suchen <kbd>/</kbd></button>
     </div>
   </aside>
 
@@ -234,13 +232,10 @@
   <!-- Floating Vanilla Stationery Stack Control Bar (visible ONLY at ¼× Stapel zoom-out!) -->
   <div id="stack-control-bar" class="stack-control-bar hidden" role="toolbar" aria-label="Stapel &amp; Karten legen"></div>
 
-  <!-- Quiet 0px Swiss Audio Now-Playing & Connected/Related Autoplay Bar (hidden when silent!) -->
-  <div id="audio-now-bar" class="audio-now-bar hidden" role="region" aria-label="Audio-Wiedergabe"></div>
-
   <!-- Minimal bottom-left orientation & Desk/Feed trigger (clear labels, zero mystery carets!) -->
   <footer class="hud-bottom">
     <div class="hud-pill hud-crumb-pill" id="hud-where">
-      <nav id="dive-breadcrumbs" class="dive-breadcrumbs" aria-label="Pfad"></nav>
+      <nav id="dive-breadcrumbs" class="dive-breadcrumbs" aria-label="Tiefe"></nav>
       <span id="hud-horizon-badge" class="horizon-pill hidden">Weitwinkel</span>
       <span id="hud-focus-sep" class="muted hidden">·</span>
       <span id="hud-focus-sector" class="muted hidden"></span>
@@ -249,8 +244,8 @@
         <button type="button" class="origin-back-btn" id="btn-origin-back" title="Zurück zum ursprünglichen Start-Fach">← Zurück</button>
         <button type="button" class="origin-save-btn" id="btn-origin-save" title="Diese entdeckte Nachbarschaft als neues Fach speichern">+ Als Fach</button>
       </span>
-      <span class="hud-pill-sep" aria-hidden="true"></span>
-      <button type="button" class="shelf-toggle-btn" id="btn-shelf-toggle" aria-expanded="false" title="Tisch-Raster, Nähe, Pins, Rezept &amp; Spur">
+      <span class="hud-pill-sep hidden" id="hud-crumb-sep" aria-hidden="true"></span>
+      <button type="button" class="shelf-toggle-btn" id="btn-shelf-toggle" aria-expanded="false" title="Tisch-Raster, Nähe, Pins, Rezept &amp; Aktivität">
         <span class="tdot" id="hud-space-dot"></span>
         <span class="shelf-toggle-lbl" id="shelf-toggle-lbl">Tisch &amp; Filter</span>
         <span class="shelf-caret" aria-hidden="true">▴</span>
@@ -258,12 +253,10 @@
       <span class="hud-pill-sep" aria-hidden="true"></span>
       <button type="button" class="hud-search-btn hidden" id="hud-unfold-pill" title="Dein Tisch wächst schrittweise mit deinen Pins &amp; Interaktionen — Klick zeigt sofort alle Karten"></button>
       <button type="button" class="hud-search-btn hud-rss-new-btn hidden" id="hud-rss-new-pill" title="Neue Artikel aus deinen RSS-Abos ruhig auf den Tisch legen"></button>
-      <button type="button" class="hud-search-btn" id="btn-hud-focus" title="Faden-Fokus-Modus — eine Karte groß, gestrichelten Linien folgen (Taste F)">Fokus</button>
-      <span class="hud-pill-sep" aria-hidden="true"></span>
       <button type="button" class="hud-search-btn" id="btn-hud-search" title="Karten, Notizen, #Tags &amp; Fächer durchsuchen (Taste / oder Strg+K)"><span class="hud-search-lbl">Suche</span> <kbd>/</kbd></button>
     </div>
     <div class="hud-pill hud-hint">
-      Ziehen · F Fokus · / Suche · N Kachel · R Rückseite · V Ansicht
+      Ziehen · / Suche · N Kachel · R Rückseite · V Papier
     </div>
   </footer>
 
@@ -273,20 +266,19 @@
   <!-- v64 Faden-Fokus-Modus (Single Focused Card + Dashed Thread Signposts with Diff #Hashtags!) -->
   <section id="thread-focus-overlay" class="tf-overlay hidden" role="dialog" aria-label="Faden-Fokus-Modus"></section>
 
-  <!-- Pull-Based Discussion & Interaction Trace Drawer (Zero Red-Dot Notifications!) -->
-  <aside id="trace-drawer" class="recipe-drawer hidden" aria-label="Deine Spur &amp; Diskussionen">
+  <!-- Pull-Based Activity & Discussions Drawer (v112 slim: Read, Interacted, Discussions) -->
+  <aside id="trace-drawer" class="recipe-drawer hidden" aria-label="Aktivität &amp; Diskussionen">
     <div class="rd-head">
       <div class="rd-head-title">
-        <span class="rd-lbl" style="font-size:14px;">Deine Spur</span>
+        <span class="rd-lbl" style="font-size:14px;">Aktivität</span>
       </div>
       <button type="button" class="btn ghost icon" id="btn-td-close">×</button>
     </div>
     <div class="rd-tabs-bar">
       <div class="seg-switch" id="td-tabs" role="tablist" style="flex:1;">
-        <button type="button" class="seg-btn active" data-td-tab="discussions" role="tab">Diskussionen</button>
-        <button type="button" class="seg-btn" data-td-tab="care" role="tab">Pflege <span class="count-pill hidden" id="td-care-count">0</span></button>
+        <button type="button" class="seg-btn active" data-td-tab="seen" role="tab">Gelesen</button>
         <button type="button" class="seg-btn" data-td-tab="interacted" role="tab">Interagiert</button>
-        <button type="button" class="seg-btn" data-td-tab="seen" role="tab">Gelesen</button>
+        <button type="button" class="seg-btn" data-td-tab="discussions" role="tab">Diskussionen</button>
       </div>
     </div>
     <div class="rd-section" style="border-bottom:none;">
@@ -596,7 +588,7 @@
       </div>
 
       <details class="rd-advanced-details" id="rd-advanced-details">
-        <summary class="rd-advanced-sum">Feinjustierung · Substanz, Modus &amp; Optik</summary>
+        <summary class="rd-advanced-sum">Feinjustierung · Substanz &amp; Modus</summary>
 
         <div class="rd-section">
           <div class="rd-row-between">
@@ -620,34 +612,6 @@
             </div>
           </div>
           <div class="muted sm" id="rd-mode-hint"></div>
-        </div>
-
-        <div class="rd-section">
-          <div class="rd-row-between">
-            <span class="rd-lbl">Fach-Atmosphäre</span>
-            <button type="button" class="btn ghost sm" id="btn-rd-room-reset" title="Auf System-Basis zurücksetzen">Reset</button>
-          </div>
-          <div class="room-style-row">
-            <label class="color-dot-picker" id="rd-room-bg-wrap" title="Fach-Hintergrundfarbe (frei wählbar)">
-              <input type="color" id="rd-room-bg" value="#f2eee4" />
-            </label>
-            <div class="seg-switch" id="rd-room-pat-switch" role="group" style="flex:1;overflow-x:auto;">
-              <button type="button" class="seg-btn" data-room-pat="none">Glatt</button>
-              <button type="button" class="seg-btn" data-room-pat="grain">Korn</button>
-              <button type="button" class="seg-btn" data-room-pat="halftone">Halftone</button>
-              <button type="button" class="seg-btn" data-room-pat="grid">Grid</button>
-              <button type="button" class="seg-btn" data-room-pat="stripes">Streifen</button>
-              <button type="button" class="seg-btn" data-room-pat="crt">CRT</button>
-            </div>
-          </div>
-          <div class="room-style-row" style="margin-top:6px;">
-            <label class="cm-file-label" style="padding:3px 8px;font-size:11px;">+ Fach-Hintergrundbild<input type="file" accept="image/*" id="rd-room-img-inp" /></label>
-            <div class="seg-switch" id="rd-room-imgfit-switch" role="group">
-              <button type="button" class="seg-btn active" data-room-fit="cover">Füllen</button>
-              <button type="button" class="seg-btn" data-room-fit="repeat">Kacheln</button>
-            </div>
-            <button type="button" class="ts-del hidden" id="btn-rd-room-img-clear" title="Fach-Hintergrundbild entfernen">×</button>
-          </div>
         </div>
 
         <div class="rd-section">

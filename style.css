@@ -16302,12 +16302,14 @@ body:has(.tile.is-unfolded) .compass-edge-labels {
   display: flex;
   flex-direction: column;
   width: 100%;
+  min-width: 0;
 }
 .md-audio-ctrl {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   padding: 5px 10px 6px;
   border-top: 1px solid var(--border);
   background: var(--surface-2);
@@ -16316,8 +16318,9 @@ body:has(.tile.is-unfolded) .compass-edge-labels {
 .md-audio-right {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
-  flex-shrink: 0;
+  min-width: 0;
 }
 .md-btn {
   appearance: none;
@@ -16849,15 +16852,71 @@ body:has(.tile.is-unfolded) .compass-edge-labels {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -3px;
-  width: 7px;
+  left: 0;
+  width: 11px;
   cursor: ew-resize;
-  z-index: 4;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+.md-resize-grip::before {
+  content: "";
+  width: 3px;
+  height: 22px;
+  border-left: 1px solid var(--border-strong);
+  border-right: 1px solid var(--border-strong);
+  opacity: 0.72;
+  transition: opacity 0.14s ease, border-color 0.14s ease;
+}
+.md-resize-grip:hover {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.md-resize-grip:hover::before {
+  opacity: 1;
+  border-color: var(--text);
+}
+.media-dock:not(.is-in-card):not(.is-theater) .md-bar,
+.media-dock:not(.is-in-card):not(.is-theater) .md-subbar,
+.media-dock:not(.is-in-card):not(.is-theater) .md-audio-ctrl {
+  padding-left: 15px;
+}
+.media-dock.is-corner-bl:not(.is-in-card):not(.is-theater) .md-bar,
+.media-dock.is-corner-bl:not(.is-in-card):not(.is-theater) .md-subbar,
+.media-dock.is-corner-bl:not(.is-in-card):not(.is-theater) .md-audio-ctrl,
+.media-dock.is-corner-tl:not(.is-in-card):not(.is-theater) .md-bar,
+.media-dock.is-corner-tl:not(.is-in-card):not(.is-theater) .md-subbar,
+.media-dock.is-corner-tl:not(.is-in-card):not(.is-theater) .md-audio-ctrl {
+  padding-left: 10px;
+  padding-right: 15px;
 }
 .media-dock.is-corner-bl .md-resize-grip,
 .media-dock.is-corner-tl .md-resize-grip {
   left: auto;
-  right: -3px;
+  right: 0;
+}
+.media-dock {
+  transition: right 0.18s ease, left 0.18s ease;
+}
+@media (min-width: 900px) {
+  body.has-right-drawer .media-dock.is-corner-br:not(.is-in-card):not(.is-theater),
+  body.has-right-drawer .media-dock.is-corner-tr:not(.is-in-card):not(.is-theater) {
+    right: calc(var(--right-drawer-w, 400px) + 18px) !important;
+    max-width: calc(100vw - var(--right-drawer-w, 400px) - 36px) !important;
+  }
+}
+.media-dock .md-bar {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.media-dock .md-left {
+  flex: 1 1 170px;
+}
+.media-dock .md-acts {
+  flex-shrink: 0;
+  flex-wrap: wrap;
 }
 .md-mobile-pos-btn {
   display: none;

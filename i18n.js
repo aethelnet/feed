@@ -34,7 +34,6 @@
     "#kreis-drawer-title": "Circle",
     "#btn-src-open-kreis": "Circle →",
     "#src-kreis-hint": "Friends, requests & identity",
-    "#btn-hud-focus": "Focus",
     "#btn-hud-search .hud-search-lbl": "Search",
     "#btn-src-fresh-start": "Fresh Start",
     "#btn-src-load-demos": "Load Demo Bays",
@@ -58,11 +57,6 @@
     '#rd-override-toggles [data-ro="allowTextures"] + span': "Patterns",
     '#rd-override-toggles [data-ro="allowFonts"] + span': "Fonts",
     "#btn-dl-save": "+ Save",
-    "#btn-dl-to-room": "→ Bay",
-    ".cel-mark.is-top": "↑ Latest",
-    ".cel-mark.is-bottom": "↓ Archive",
-    ".cel-mark.is-left": "← Counterpoint",
-    ".cel-mark.is-right": "Deep Dive →",
     "#btn-pb-auto": "Place now",
     "#btn-pb-cancel": "Cancel",
     ".shelf-feed-sec .bp-head .mono:first-child": "FEED & PROXIMITY",
@@ -70,13 +64,13 @@
     '#social-radius-bar [data-sr="33"]': "Acquaintances",
     '#social-radius-bar [data-sr="67"]': "Topics",
     '#social-radius-bar [data-sr="100"]': "World",
-    "#btn-trace-drawer span:first-child": "Your Trail",
+    "#btn-trace-drawer span:first-child": "Activity",
     "#hud-horizon-badge": "Wide Angle",
     "#btn-origin-back": "← Return",
     "#btn-origin-save": "+ Save Bay",
     "#shelf-toggle-lbl": "Desk & Filter",
-    ".hud-hint": "Drag · / Search · N Tile · R Flip · V View",
-    "#trace-drawer .rd-lbl": "Your Trail",
+    ".hud-hint": "Drag · / Search · N Tile · R Flip · V Paper",
+    "#trace-drawer .rd-lbl": "Activity",
     '#td-tabs [data-td-tab="discussions"]': "Discussions",
     '#td-tabs [data-td-tab="interacted"]': "Interacted",
     '#td-tabs [data-td-tab="seen"]': "Read",
@@ -106,7 +100,7 @@
     "#btn-rd-fmt-all": "All",
     '#rd-mode-switch [data-mode="fixed"]': "Fixed (shared)",
     '#rd-mode-switch [data-mode="adaptive"]': "Adaptive",
-    "#rd-advanced-details > summary": "Fine-tuning · Substance, Pools, Mode & Look",
+    "#rd-advanced-details > summary": "Fine-tuning · Substance & Mode",
     "#btn-fork-space": "Duplicate",
     "#btn-delete-space": "Delete Bay",
     "#archive-drawer .rd-head .rd-lbl": "Harvest Internet Archive",
@@ -225,14 +219,14 @@
     const radarHint = document.querySelector("#rd-radar-hint");
     if (radarHint) radarHint.textContent = en ? "+ boost · − hide" : "+ mehr · − raus";
     const advHeads = document.querySelectorAll("#rd-advanced-details > .rd-section .rd-lbl");
-    const enAdv = ["Substance", "Feed Mode", "Bay Atmosphere", "People & Profiles"];
-    const deAdv = ["Substanz", "Feed-Modus", "Fach-Atmosphäre", "Leute & Profile"];
+    const enAdv = ["Substance", "Feed Mode", "People & Profiles"];
+    const deAdv = ["Substanz", "Feed-Modus", "Leute & Profile"];
     advHeads.forEach((el, i) => {
       if (enAdv[i]) el.textContent = en ? enAdv[i] : deAdv[i];
     });
     const advSum = document.querySelector("#rd-advanced-details > summary");
     if (advSum) {
-      advSum.textContent = en ? "Fine-tuning · Substance, Mode & Look" : "Feinjustierung · Substanz, Modus & Optik";
+      advSum.textContent = en ? "Fine-tuning · Substance & Mode" : "Feinjustierung · Substanz & Modus";
     }
     const freshLabels = document.querySelectorAll("#rd-freshness + .rd-row-between span");
     const enFresh = ["Timeless", "Fresh"];
