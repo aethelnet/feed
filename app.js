@@ -5316,8 +5316,16 @@
     const isCollectionOnly = (!!sp.collectionOnly || isPersonalDesk) && !isWeitwinkel;
     const interMap = computeNodeInteractionMap(sp);
 
+    const isMarginaliaNoteCard = (c) => {
+      if (!c) return false;
+      if (c.isMarginaliaNote) return true;
+      return !!(c.replyTo && !c.sheetDocId && !c.isForgeDoc);
+    };
+
     const rawCandidates = DATA.cards
       .filter((c) => {
+        // Inline marginalia notes live strictly one tier below full cards (anchored inside their source card, never occupying a full 2D desk slot).
+        if (isMarginaliaNoteCard(c)) return false;
         if (dismissedSet.has(c.id) && !pinnedIds.has(c.id)) return false;
         if (c.isDepthChildOf && !curatedSet.has(c.id) && !pinnedIds.has(c.id)) return false;
         // Strict honest media filter: when Foto or a format lens (Audio/Video/Bild/…) is active,
@@ -7532,6 +7540,7 @@
       color: base.color || sp.color,
       originSpaceId: sp.id,
       isUserLocal: true,
+      isMarginaliaNote: true,
       isCollage: true,
       visibility: vis,
       provenance: prov,
@@ -7549,7 +7558,7 @@
         { type: "quote", text: shortLabel(passage, 150), cite: `${base.author} · ${shortLabel(base.title, 36)}` },
         { type: "text", text: replyBody },
       ],
-      artifact: `${cid} · Antwort auf ${shortLabel(base.author, 16)}`,
+      artifact: `${cid} · ${T("Notiz zu", "Note on")} ${shortLabel(base.author, 16)}`,
       tags: [...(base.tags || [])].slice(0, 4),
       calmFriendly: true,
       depthFloors: {},
@@ -7557,22 +7566,7 @@
 
     DATA.cards.unshift(card);
     await ENG.saveLocalCard(card);
-
-    // Pin the new reply post right into the clicked Zahnlücke (or an adjacent free slot next to the parent card)!
-    let slot = targetCoord;
-    if (!slot) {
-      const parentTile = state.currentTiles.find((t) => t.baseId === base.id);
-      const occReal = new Set(state.currentTiles.filter((t) => !t.isToothGap).map((t) => `${t.gx},${t.gy}`));
-      if (parentTile) {
-        const adj = [[1, 0], [0, 1], [-1, 0], [0, -1]]
-          .map(([dx, dy]) => ({ gx: parentTile.gx + dx, gy: parentTile.gy + dy }))
-          .find((p) => !(p.gx === 0 && p.gy === 0) && !occReal.has(`${p.gx},${p.gy}`));
-        if (adj) slot = adj;
-      }
-    }
-    if (slot) {
-      applyLabyrinthMove(sp, card.id, slot.gx, slot.gy, null, null);
-    }
+    // Marginalia notes stay strictly anchored inside their source card (below full card hierarchy) — no auto desk tile!
     return card;
   }
 
@@ -13024,10 +13018,10 @@
         const traceChips = [];
         if (trace.myReplies.length) {
           traceChips.push(
-            `<span class="t-trace-chip is-comment">${T("Dein Kommentar", "Your note")}${trace.totalReplies > 1 ? ` · ${trace.totalReplies} ${T("im Thread", "in thread")}` : ""}</span>`
+            `<span class="t-trace-chip is-comment">${trace.totalReplies === 1 ? T("1 Notiz", "1 Note") : `${trace.totalReplies} ${T("Notizen", "Notes")}`}</span>`
           );
         } else if (trace.totalReplies > 0) {
-          traceChips.push(`<span class="t-trace-chip">${T("Diskussion", "Discussion")} · ${trace.totalReplies}</span>`);
+          traceChips.push(`<span class="t-trace-chip">${trace.totalReplies === 1 ? T("1 Notiz", "1 Note") : `${trace.totalReplies} ${T("Notizen", "Notes")}`}</span>`);
         }
         if (trace.inForgeDraft) {
           traceChips.push(`<span class="t-trace-chip is-forge">In Forge</span>`);
@@ -21731,11 +21725,17 @@
             const visLbl = ENG.visibilityShort(r.visibility);
             const authorClean = String(r.author || "").trim();
             const visSuffix = visLbl && !authorClean.toLowerCase().includes(visLbl.toLowerCase()) ? ` · ${visLbl}` : "";
+            const isFullReplySheet = !!(r.sheetDocId || r.isForgeDoc);
+            const actBtnHtml = isFullReplySheet
+              ? `<button type="button" class="cm-fmt-btn" data-cm-fly-reply="${esc(r.id)}">${T("Blatt öffnen", "Open sheet")}</button>`
+              : r.isUserLocal
+              ? `<button type="button" class="ts-del" data-del-marginalia="${esc(r.id)}" title="${T("Notiz löschen", "Delete note")}">×</button>`
+              : "";
             return `
           <div class="cm-reply-post-card" data-reply-card-id="${esc(r.id)}">
             <div class="cm-reply-post-head">
-              <span><strong>${esc(authorClean)}</strong> · ${T("Notiz", "Note")}${esc(visSuffix)}</span>
-              <button type="button" class="cm-fmt-btn" data-cm-fly-reply="${esc(r.id)}">${T("Im Schreibtisch", "On Desk")}</button>
+              <span><strong>${esc(authorClean)}</strong> · ${isFullReplySheet ? T("Antwort-Blatt", "Reply Sheet") : T("Notiz", "Note")}${esc(visSuffix)}</span>
+              ${actBtnHtml}
             </div>
             ${r.replyTo && r.replyTo.passage ? `<div class="cm-reply-quote">„${esc(shortLabel(r.replyTo.passage, 110))}“</div>` : ""}
             <div class="cm-reply-post-body">${esc(r.body)}</div>
@@ -23902,6 +23902,26 @@
         renderGrid();
         toast(T("Notiz an dieser Stelle gespeichert.", "Note saved on this passage."));
       }
+      return true;
+    }
+    const delMarg = e.target.closest("[data-del-marginalia]");
+    if (delMarg) {
+      const rid = delMarg.dataset.delMarginalia;
+      const idx = DATA.cards.findIndex((x) => x.id === rid);
+      if (idx >= 0) DATA.cards.splice(idx, 1);
+      if (ENG.deleteLocalCard) await ENG.deleteLocalCard(rid);
+      for (const spId of Object.keys(state.pinsBySpace || {})) {
+        state.pinsBySpace[spId] = (state.pinsBySpace[spId] || []).filter((p) => p.baseId !== rid && p.uid !== rid);
+      }
+      persistPinsLocal();
+      const bid = c.baseId || c.id;
+      if (Array.isArray(state.highlightsByCard[bid])) {
+        state.highlightsByCard[bid] = state.highlightsByCard[bid].filter((h) => h.replyId !== rid);
+        persistHighlights();
+      }
+      rerenderSelf();
+      renderGrid();
+      toast(T("Notiz entfernt.", "Note removed."));
       return true;
     }
     const flyRep = e.target.closest("[data-cm-fly-reply]");
