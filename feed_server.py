@@ -3951,6 +3951,8 @@ def _adapter_youtube(query: str, limit: int, keys: dict, *, allow_local_test: bo
         title = clean_ws(html.unescape(str(sn.get("title") or "")))[:140]
         chan = clean_ws(html.unescape(str(sn.get("channelTitle") or "YouTube")))[:48]
         desc = clean_ws(html.unescape(str(sn.get("description") or "")))[:240]
+        if not _query_matches_text(query, f"{title} {chan} {desc}"):
+            continue
         thumbs = sn.get("thumbnails") or {}
         thumb_raw = (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
         cover = proxy_image_url(thumb_raw)

@@ -15134,79 +15134,88 @@ body.dark .audio-now-bar {
   color: var(--surface) !important;
 }
 
-/* Actively playing desk card turns bold obsidian -> immediate clear focal anchor ONLY while playing! */
+/* Actively playing desk card: stays harmonious archival paper with crisp 1px ink border & subtle print-plate lift (zero harsh black/white flash!) */
 .tile.is-audio-active .lens-wave-deck {
-  background: var(--aud-bg) !important;
-  color: var(--aud-ink) !important;
-  border-color: var(--aud-border) !important;
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border-color: var(--text) !important;
+  box-shadow: 2px 2px 0 var(--paper-plate, rgba(14, 14, 13, 0.16));
 }
 .tile.is-audio-active .lens-wave-deck .wf-bar {
-  background: var(--aud-bar-off) !important;
+  background: color-mix(in srgb, var(--text) 20%, transparent) !important;
 }
 .tile.is-audio-active .lens-wave-deck .wf-bar.in-slice {
-  background: var(--aud-bar-on) !important;
+  background: color-mix(in srgb, var(--text) 38%, transparent) !important;
 }
+.tile.is-audio-active .lens-wave-deck .wf-bar.is-played,
 .tile.is-audio-active .lens-wave-deck .wf-bar.is-head {
-  background: #ffffff !important;
+  background: var(--text) !important;
 }
 .tile.is-audio-active .lens-wave-deck .lens-wave-cap-title {
-  color: var(--aud-ink) !important;
+  color: var(--text) !important;
 }
 .tile.is-audio-active .lens-wave-deck .lens-wave-dur,
 .tile.is-audio-active .lens-wave-deck .mono,
 .tile.is-audio-active .lens-wave-deck .muted {
-  color: var(--aud-ink-muted) !important;
+  color: var(--muted) !important;
 }
 .tile.is-audio-active .lens-wave-deck .wf-play-btn {
-  background: var(--aud-ink) !important;
-  color: var(--aud-bg) !important;
-  border-color: var(--aud-ink) !important;
+  background: var(--text) !important;
+  color: var(--surface) !important;
+  border-color: var(--text) !important;
   font-weight: 700;
 }
 .tile.is-audio-active .lens-wave-deck .wf-play-btn.playing {
-  background: transparent !important;
-  color: #ffffff !important;
-  border-color: #ffffff !important;
+  background: var(--text) !important;
+  color: var(--surface) !important;
+  border-color: var(--text) !important;
 }
 
-/* 2. Opened Reader Audio Clip Deck: bold obsidian hardware deck (since user actively opened this track!) */
+/* 2. Opened Reader Audio Clip Deck: unified Archival Swiss Paper hardware deck (harmonizes natively with Vanilla, Warm, Zeitung & Nacht!) */
 .cm-audio-box {
-  background: var(--aud-bg) !important;
-  color: var(--aud-ink) !important;
-  border: 1px solid var(--aud-border) !important;
-  padding: 15px 16px 13px;
-  gap: 11px;
+  background: var(--surface-2) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border-strong) !important;
+  padding: 14px 16px 12px;
+  gap: 10px;
+}
+.cm-audio-box.is-playing-track {
+  background: var(--surface) !important;
+  border-color: var(--text) !important;
+  box-shadow: 2px 2px 0 var(--paper-plate, rgba(14, 14, 13, 0.16));
 }
 .cm-audio-box strong {
-  color: var(--aud-ink) !important;
+  color: var(--text) !important;
 }
 .cm-audio-box .muted {
-  color: var(--aud-ink-muted) !important;
+  color: var(--muted) !important;
 }
 .cm-audio-box .wf-play-btn {
-  background: var(--aud-ink) !important;
-  color: var(--aud-bg) !important;
-  border: 1px solid var(--aud-ink) !important;
-  font-weight: 700;
-  padding: 4px 10px;
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--text) !important;
+  box-shadow: 2px 2px 0 var(--paper-plate, rgba(14, 14, 13, 0.18));
+  font-weight: 600;
+  padding: 4px 11px;
   text-decoration: none !important;
 }
+.cm-audio-box .wf-play-btn:hover,
 .cm-audio-box .wf-play-btn.playing {
-  background: transparent !important;
-  color: #ffffff !important;
-  border: 1px solid #ffffff !important;
+  background: var(--text) !important;
+  color: var(--surface) !important;
+  border: 1px solid var(--text) !important;
 }
 .cm-audio-box .btn.sm {
-  background: transparent !important;
-  color: var(--aud-ink) !important;
-  border: 1px solid rgba(245, 243, 238, 0.34) !important;
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border-strong) !important;
 }
 .cm-audio-box .btn.sm:hover {
-  border-color: #ffffff !important;
-  background: rgba(255, 255, 255, 0.08) !important;
+  border-color: var(--text) !important;
+  background: var(--surface-2) !important;
 }
 .cm-audio-box .cm-audio-bars {
-  height: 56px;
+  height: 58px;
   gap: 2.5px;
   align-items: center;
   width: 100%;
@@ -15215,26 +15224,27 @@ body.dark .audio-now-bar {
   flex: 1 1 0;
   min-width: 0;
   max-width: none;
-  background: var(--aud-bar-off) !important;
+  background: color-mix(in srgb, var(--text) 20%, transparent) !important;
 }
 .cm-audio-box .cm-audio-bars .wf-bar.in-slice {
-  background: var(--aud-bar-on) !important;
+  background: color-mix(in srgb, var(--text) 40%, transparent) !important;
 }
+.cm-audio-box .cm-audio-bars .wf-bar.is-played,
 .cm-audio-box .cm-audio-bars .wf-bar.is-head {
-  background: #ffffff !important;
+  background: var(--text) !important;
 }
 .cm-audio-box .cm-slice-row {
-  border-top-color: var(--aud-line) !important;
-  color: var(--aud-ink-muted) !important;
+  border-top-color: var(--border) !important;
+  color: var(--muted) !important;
 }
 .cm-audio-box .cm-slice-row input[type="range"] {
-  background: rgba(245, 243, 238, 0.26) !important;
+  background: var(--border-strong) !important;
 }
 .cm-audio-box .cm-slice-row input[type="range"]::-webkit-slider-thumb {
-  background: var(--aud-ink) !important;
+  background: var(--text) !important;
 }
 .cm-audio-box .cm-slice-row input[type="range"]::-moz-range-thumb {
-  background: var(--aud-ink) !important;
+  background: var(--text) !important;
 }
 
 /* 3. BSP Audio Panes: quiet crisp paper at rest, full-width black symmetric waveform (zero clipping!) */
@@ -17835,7 +17845,7 @@ summary:focus-visible {
 }
 .tile.is-audio-active .lens-wave-deck .wf-scrub-zone .wf-bar.is-played,
 .tile.is-audio-active .lens-wave-deck .wf-scrub-zone .wf-bar.is-head {
-  background: #ffffff !important;
+  background: var(--text) !important;
 }
 .cm-audio-box .wf-scrub-zone.cm-audio-bars {
   height: 60px;
@@ -17844,20 +17854,20 @@ summary:focus-visible {
 }
 .cm-audio-box .wf-scrub-zone.cm-audio-bars .wf-bar {
   border-radius: 0;
-  background: rgba(255, 255, 255, 0.18) !important;
+  background: color-mix(in srgb, var(--text) 20%, transparent) !important;
 }
 .cm-audio-box .wf-scrub-zone.cm-audio-bars .wf-bar.in-slice {
-  background: rgba(255, 255, 255, 0.40) !important;
+  background: color-mix(in srgb, var(--text) 40%, transparent) !important;
 }
 .cm-audio-box .wf-scrub-zone.cm-audio-bars .wf-bar.is-played,
 .cm-audio-box .wf-scrub-zone.cm-audio-bars .wf-bar.is-head {
-  background: #ffffff !important;
+  background: var(--text) !important;
 }
 .cm-audio-box .wf-playhead {
-  background: #ffffff;
+  background: var(--text);
 }
 .cm-audio-box .wf-hover-line {
-  border-left-color: rgba(255, 255, 255, 0.78);
+  border-left-color: var(--text);
 }
 .lens-wave-foot [data-wf-live-time] {
   white-space: nowrap;
@@ -17879,7 +17889,7 @@ summary:focus-visible {
   opacity: 1;
 }
 .tile.is-audio-active .lens-wave-deck .wf-playhead {
-  background: #ffffff;
+  background: var(--text);
 }
 .wf-hover-line {
   position: absolute;
@@ -17915,7 +17925,7 @@ summary:focus-visible {
   opacity: 1;
 }
 .tile.is-audio-active .lens-wave-deck .wf-hover-line {
-  border-left-color: rgba(255, 255, 255, 0.72);
+  border-left-color: var(--text);
 }
 .tile[data-sub-tier="1"] .wf-hover-time {
   display: none;
