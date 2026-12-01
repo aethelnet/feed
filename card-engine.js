@@ -8,13 +8,14 @@
   "use strict";
 
   const DB_NAME = "feed_local_vault_v1";
-  const DB_VERSION = 4;
+  const DB_VERSION = 5;
   const memCards = new Map();
   const memBlobs = new Map();
   const memTrail = new Map();
   const memSaved = new Map();
   const memDocs = new Map();
   const memPlacements = new Map();
+  const memSheets = new Map();
   const blobUrlCache = new Map();
   const archiveMetaCache = new Map();
 
@@ -75,6 +76,7 @@
           if (!db.objectStoreNames.contains("saved")) db.createObjectStore("saved", { keyPath: "baseId" });
           if (!db.objectStoreNames.contains("articles")) db.createObjectStore("articles", { keyPath: "id" });
           if (!db.objectStoreNames.contains("placements")) db.createObjectStore("placements", { keyPath: "spaceId" });
+          if (!db.objectStoreNames.contains("sheets")) db.createObjectStore("sheets", { keyPath: "id" });
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => resolve(null);
@@ -154,6 +156,17 @@
   const saveSpacePlacements = (rec) => idbPut("placements", memPlacements, "spaceId", rec);
   const loadSpacePlacements = () => idbGetAll("placements", memPlacements, "spaceId");
   const deleteSpacePlacements = (spaceId) => idbDelete("placements", memPlacements, spaceId);
+  const saveSheetVault = (docs, activeId = "") =>
+    idbPut("sheets", memSheets, "id", {
+      id: "vault",
+      docs: Array.isArray(docs) ? docs : [],
+      activeId: String(activeId || ""),
+      savedAt: Date.now(),
+    });
+  const loadSheetVault = async () => {
+    const rows = await idbGetAll("sheets", memSheets, "id");
+    return rows.find((r) => r && r.id === "vault") || null;
+  };
 
   // ==================== CLIENT-SIDE EXIF / GPS / CAMERA METADATA STRIPPER (V126) ====================
   async function stripImageExifToBlob(blob, { maxDim = 3200, quality = 0.92 } = {}) {
@@ -2173,6 +2186,8 @@
     saveSpacePlacements,
     loadSpacePlacements,
     deleteSpacePlacements,
+    saveSheetVault,
+    loadSheetVault,
     putBlob,
     stripImageExifToBlob,
     stripImageExifToDataUrl,

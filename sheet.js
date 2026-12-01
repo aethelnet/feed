@@ -923,10 +923,68 @@
     return doc;
   }
 
+  let _idbVaultHydrated = false;
+  let _lastQuotaWarnAt = 0;
+
   function persistSheets() {
+    let lsOk = false;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(sheetState.docs));
       localStorage.setItem(ACTIVE_KEY, sheetState.activeId || "");
+      lsOk = true;
+    } catch {
+      lsOk = false;
+    }
+    if (window.FEED_ENGINE && typeof window.FEED_ENGINE.saveSheetVault === "function") {
+      window.FEED_ENGINE.saveSheetVault(sheetState.docs, sheetState.activeId).catch(() => {
+        if (!lsOk && Date.now() - _lastQuotaWarnAt > 15000) {
+          _lastQuotaWarnAt = Date.now();
+          sheetState.bridge?.toast?.(
+            T("Speicher voll — bitte Blatt als Markdown/Backup sichern.", "Storage full — please export your sheet as Markdown/Backup.")
+          );
+        }
+      });
+    } else if (!lsOk && Date.now() - _lastQuotaWarnAt > 15000) {
+      _lastQuotaWarnAt = Date.now();
+      sheetState.bridge?.toast?.(
+        T("Browser-Speicher voll — bitte Blatt als Markdown/Backup sichern.", "Browser storage full — please export your sheet as Markdown/Backup.")
+      );
+    }
+  }
+
+  async function hydrateSheetsFromVault() {
+    if (_idbVaultHydrated || !window.FEED_ENGINE?.loadSheetVault) return;
+    _idbVaultHydrated = true;
+    try {
+      const vault = await window.FEED_ENGINE.loadSheetVault();
+      if (!vault || !Array.isArray(vault.docs) || !vault.docs.length) {
+        // Seed IndexedDB vault from existing localStorage docs so crash-safe storage is active immediately
+        if (sheetState.docs.length) {
+          window.FEED_ENGINE.saveSheetVault(sheetState.docs, sheetState.activeId).catch(() => {});
+        }
+        return;
+      }
+      const curMax = Math.max(0, ...sheetState.docs.map((d) => Number(d.updatedAt || 0)));
+      const idbMax = Math.max(0, ...vault.docs.map((d) => Number(d.updatedAt || 0)));
+      const curLooksBlank =
+        sheetState.docs.length === 1 &&
+        !(sheetState.docs[0].title || "").trim() &&
+        sheetState.docs[0].blocks.length === 1 &&
+        isBlockEmpty(sheetState.docs[0].blocks[0]);
+      if (idbMax > curMax || curLooksBlank || vault.docs.length > sheetState.docs.length) {
+        sheetState.docs = vault.docs.map((d) => ({
+          ...createBlankSheet(),
+          ...d,
+          kind: "sheet",
+          blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map(normalizeBlock) : [makeBlockByType("text")],
+        }));
+        if (vault.activeId && sheetState.docs.some((d) => d.id === vault.activeId)) {
+          sheetState.activeId = vault.activeId;
+        } else {
+          sheetState.activeId = sheetState.docs[0].id;
+        }
+        if (document.body.dataset.appMode === "sheet") renderSheet();
+      }
     } catch {}
   }
 
@@ -5007,6 +5065,7 @@
       const curSpId = getActiveFeedSpaceId();
       if (curSpId) sheetState.spaceId = curSpId;
       bindEvents();
+      hydrateSheetsFromVault();
     },
     render() { bindEvents(); renderSheet(); },
     setActiveSpace,

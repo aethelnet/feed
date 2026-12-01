@@ -1337,7 +1337,7 @@
     liveBootLoading: false,
     adapterDigLoading: false,
     coreLoop: (() => {
-      const DEFAULT_ACTIVE = ["audius", "bandcamp", "archive_audio"];
+      const DEFAULT_ACTIVE = ["arxiv", "openlibrary", "wikimedia", "archive_audio"];
       try {
         const raw = JSON.parse(localStorage.getItem("feed_core_loop_v1") || "null");
         if (raw && typeof raw === "object") {
@@ -3530,26 +3530,26 @@
 
   // ==================== FORMAT-AGNOSTIC CORE LOOP (SIGNALS, ADAPTERS & PIN/SKIP LEARNING) ====================
   const CORE_ADAPTER_DEFS = [
-    { id: "local_media", label: "Lokal", kind: "Mediathek", group: "audio", needsKey: false },
-    { id: "audius", label: "Audius", kind: "Full", group: "audio", needsKey: false },
-    { id: "bandcamp", label: "Bandcamp", kind: "Audio", group: "audio", needsKey: false },
-    { id: "archive_audio", label: "Archive Audio", kind: "PD", group: "audio", needsKey: false },
-    { id: "radio_browser", label: "Live Radio", kind: "Live", group: "audio", needsKey: false },
-    { id: "mixcloud", label: "Mixcloud", kind: "Sets", group: "audio", needsKey: false },
-    { id: "musicbrainz", label: "MusicBrainz", kind: "Katalog", group: "audio", needsKey: false },
-    { id: "discogs", label: "Discogs", kind: "Vinyl", group: "audio", needsKey: true, keyName: "discogs" },
-    { id: "freesound", label: "Freesound", kind: "Samples", group: "audio", needsKey: true, keyName: "freesound" },
-    { id: "arena", label: "Are.na", kind: "Galerie", group: "visual", needsKey: false },
-    { id: "wikimedia", label: "Wikimedia", kind: "Foto", group: "visual", needsKey: false },
-    { id: "artic", label: "Art Institute", kind: "CC0", group: "visual", needsKey: false },
-    { id: "cleveland_art", label: "Cleveland Art", kind: "CC0", group: "visual", needsKey: false },
-    { id: "nasa", label: "NASA Archiv", kind: "PD", group: "visual", needsKey: false },
-    { id: "openverse", label: "Openverse", kind: "CC-Foto", group: "visual", needsKey: false },
-    { id: "archive_video", label: "Archive Film", kind: "MP4", group: "video", needsKey: false },
-    { id: "peertube", label: "PeerTube", kind: "Video", group: "video", needsKey: false },
-    { id: "youtube", label: "YouTube", kind: "Video", group: "video", needsKey: true, keyName: "youtube" },
-    { id: "openlibrary", label: "OpenLibrary", kind: "Bücher", group: "read", needsKey: false },
-    { id: "arxiv", label: "arXiv", kind: "Paper", group: "read", needsKey: false },
+    { id: "arxiv", label: "arXiv", kind: "Paper", group: "read", mode: "native", needsKey: false },
+    { id: "openlibrary", label: "OpenLibrary", kind: "Bücher", group: "read", mode: "native", needsKey: false },
+    { id: "wikimedia", label: "Wikimedia", kind: "Foto", group: "visual", mode: "native", needsKey: false },
+    { id: "arena", label: "Are.na", kind: "Galerie", group: "visual", mode: "native", needsKey: false },
+    { id: "artic", label: "Art Institute", kind: "CC0", group: "visual", mode: "native", needsKey: false },
+    { id: "cleveland_art", label: "Cleveland Art", kind: "CC0", group: "visual", mode: "native", needsKey: false },
+    { id: "nasa", label: "NASA Archiv", kind: "PD", group: "visual", mode: "native", needsKey: false },
+    { id: "openverse", label: "Openverse", kind: "CC-Foto", group: "visual", mode: "native", needsKey: false },
+    { id: "archive_audio", label: "Archive Audio", kind: "PD", group: "audio", mode: "native", needsKey: false },
+    { id: "audius", label: "Audius", kind: "Full", group: "audio", mode: "native", needsKey: false },
+    { id: "radio_browser", label: "Live Radio", kind: "Live", group: "audio", mode: "native", needsKey: false },
+    { id: "local_media", label: "Lokal", kind: "Mediathek", group: "audio", mode: "native", needsKey: false },
+    { id: "freesound", label: "Freesound", kind: "Samples", group: "audio", mode: "native", needsKey: true, keyName: "freesound" },
+    { id: "archive_video", label: "Archive Film", kind: "MP4", group: "video", mode: "native", needsKey: false },
+    { id: "peertube", label: "PeerTube", kind: "Video", group: "video", mode: "native", needsKey: false },
+    { id: "bandcamp", label: "Bandcamp", kind: "Audio", group: "video", mode: "embed", needsKey: false },
+    { id: "mixcloud", label: "Mixcloud", kind: "Embed", group: "video", mode: "embed", needsKey: false },
+    { id: "youtube", label: "YouTube", kind: "Embed", group: "video", mode: "embed", needsKey: true, keyName: "youtube" },
+    { id: "musicbrainz", label: "MusicBrainz", kind: "Katalog", group: "video", mode: "catalog", needsKey: false },
+    { id: "discogs", label: "Discogs", kind: "Vinyl", group: "video", mode: "catalog", needsKey: true, keyName: "discogs" },
   ];
 
   // v73: Cross-Source Deduplication helpers (merges identical releases/URLs cleanly instead of duplicating tiles!)
@@ -7441,6 +7441,8 @@
         ct.isForgeDoc ||
         ct.islandKind === "manual" ||
         pinnedIds.has(ct.baseId) ||
+        !!(softMap && softMap[ct.baseId]) ||
+        (state.unfoldedCard && state.unfoldedCard.baseId === ct.baseId) ||
         (ct.spanX || 1) > 1 ||
         (ct.spanY || 1) > 1 ||
         state.flippedCardId === ct.baseId ||
@@ -8293,6 +8295,8 @@
       toast(T(`Gemerkt: „${shortLabel(tile.title, 28)}“`, `Saved: "${shortLabel(tile.title, 28)}"`));
     }
     updateGalleryBadge();
+    // Keep all visible tiles rock-steady in their exact grid cells when bookmarking (zero sudden desk reshuffle!)
+    snapshotCalmDeskPositions(activeSpace());
     renderGrid();
     if (state.drawerOpen) renderRecipeDrawer();
   }
@@ -21282,6 +21286,8 @@
     activePointers.clear();
     panCapturedPointerId = null;
     viewport.classList.remove("is-panning");
+    // Freeze visible desk coordinates before recordVisit() + renderGrid() so opening/bookmarking a card NEVER rotates tiles under your eyes!
+    snapshotCalmDeskPositions(activeSpace());
     const prevOpenId = state.unfoldedCard?.baseId || null;
     const nextBaseId = tile?.baseId || tile?.id || null;
     if (prevOpenId && nextBaseId && prevOpenId !== nextBaseId) {
@@ -26738,10 +26744,10 @@
     const chipsEl = $("#src-adapter-chips");
     if (chipsEl) {
       const groups = [
-        ["audio", T("Audio & Musik", "Audio & Music")],
-        ["visual", T("Foto, Kunst & Galerien", "Photo, Art & Galleries")],
-        ["video", T("Video & Film", "Video & Film")],
-        ["read", T("Bücher & Paper", "Books & Papers")],
+        ["read", T("Wissen, Bücher & Paper", "Knowledge, Books & Papers")],
+        ["visual", T("Foto, Kunst & Archive", "Photo, Art & Archives")],
+        ["audio", T("Audio — eigener Player", "Audio — Native Player")],
+        ["video", T("Video, Embeds & Katalog", "Video, Embeds & Catalog")],
       ];
       chipsEl.innerHTML = groups
         .map(([gKey, gLbl]) => {
@@ -26756,7 +26762,13 @@
                 const kindLbl = ad.id === "local_media" && state.localMediaStatus?.fileCount > 0
                   ? `${state.localMediaStatus.fileCount}`
                   : ad.kind;
-                return `<button type="button" class="src-ad-chip ${on ? "is-active" : ""} ${!hasKey ? "needs-key" : ""}" data-src-adapter="${esc(ad.id)}" title="${esc(ad.label)} (${esc(ad.kind)})${ad.needsKey ? (hasKey ? T(" · Key gesetzt", " · Key set") : T(" · optionaler API-Key nötig", " · optional API key needed")) : T(" · ohne Key", " · no key needed")}">${esc(ad.label)} <span class="mono">${esc(kindLbl)}</span></button>`;
+                const modeNote =
+                  ad.mode === "embed"
+                    ? T(" · gezähmtes Embed (kein Autoplay)", " · tamed embed (no autoplay)")
+                    : ad.mode === "catalog"
+                    ? T(" · Metadaten-Katalog", " · metadata catalog")
+                    : T(" · 100 % nativ in Feed", " · 100% native in Feed");
+                return `<button type="button" class="src-ad-chip ${on ? "is-active" : ""} ${!hasKey ? "needs-key" : ""}" data-src-adapter="${esc(ad.id)}" title="${esc(ad.label)} (${esc(ad.kind)})${modeNote}${ad.needsKey ? (hasKey ? T(" · Key gesetzt", " · Key set") : T(" · optionaler API-Key nötig", " · optional API key needed")) : T(" · ohne Key", " · no key needed")}">${esc(ad.label)} <span class="mono">${esc(kindLbl)}</span></button>`;
               })
               .join("")}</div>
           </div>`;
