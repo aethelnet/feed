@@ -15,6 +15,62 @@
 
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.from(document.querySelectorAll(s));
+
+  // v138: CSP-strict delegated image load/error fallback (zero inline onload/onerror attributes -> enables script-src 'self'!)
+  document.addEventListener(
+    "load",
+    (e) => {
+      const img = e.target;
+      if (!img || img.tagName !== "IMG") return;
+      const mode = img.dataset && img.dataset.imgFb;
+      if (!mode) return;
+      if (mode === "hero" || mode === "hero-duo") {
+        img.closest(".t-hero-media")?.classList.remove("is-img-loading");
+      } else if (mode === "reader-img") {
+        img.closest(".cm-img-box")?.classList.remove("is-img-loading", "is-img-failed");
+      }
+    },
+    true
+  );
+  document.addEventListener(
+    "error",
+    (e) => {
+      const img = e.target;
+      if (!img || img.tagName !== "IMG") return;
+      const mode = img.dataset && img.dataset.imgFb;
+      if (!mode) return;
+      if (mode === "hide") {
+        img.style.display = "none";
+      } else if (mode === "dim") {
+        img.style.opacity = "0.25";
+      } else if (mode === "lens-cover") {
+        if (img.parentElement) img.parentElement.style.display = "none";
+        img.closest(".tile")?.classList.remove("has-lens-cover");
+      } else if (mode === "hero") {
+        const m = img.closest(".t-hero-media");
+        m?.classList.remove("is-img-loading");
+        m?.classList.add("is-broken");
+        img.closest(".tile")?.classList.add("is-hero-broken");
+      } else if (mode === "hero-duo") {
+        img.dataset.imgErr = "1";
+        img.style.display = "none";
+        const m = img.closest(".t-hero-media");
+        if (m && [...m.querySelectorAll("img")].every((i) => i.dataset.imgErr === "1")) {
+          m.classList.remove("is-img-loading");
+          m.classList.add("is-broken");
+          m.closest(".tile")?.classList.add("is-hero-broken");
+        }
+      } else if (mode === "facade") {
+        img.style.display = "none";
+        img.closest(".cm-media-facade")?.classList.add("is-poster-broken");
+      } else if (mode === "reader-img") {
+        const bx = img.closest(".cm-img-box");
+        bx?.classList.remove("is-img-loading");
+        bx?.classList.add("is-img-failed");
+      }
+    },
+    true
+  );
   const DATA = window.FEED_DATA;
   const ENG = window.FEED_ENGINE;
   const I18N = window.FEED_I18N || {
@@ -13143,7 +13199,7 @@
           const lensCover = extractCardCoverUrl(t);
           return `
           <article class="${cls} lens-audio${lensCover ? " has-lens-cover" : ""}" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="audio" data-sub-tier="${sub.tier}">
-            ${lensCover ? `<div class="lens-audio-cover" data-open-uid="${esc(t.uid)}"><img src="${esc(lensCover)}" alt="${esc(capTitle)}" loading="lazy" onerror="this.parentElement.style.display='none';this.closest('.tile')?.classList.remove('has-lens-cover')" /></div>` : ""}
+            ${lensCover ? `<div class="lens-audio-cover" data-open-uid="${esc(t.uid)}"><img src="${esc(lensCover)}" alt="${esc(capTitle)}" loading="lazy" data-img-fb="lens-cover" /></div>` : ""}
             <div class="lens-wave-deck" data-wf-time-host="${esc(t.baseId)}::0">
               ${renderInteractiveWaveformHtml({
                 cardId: t.baseId,
@@ -13181,7 +13237,7 @@
           const renderFrameVis = (im) => {
             const url = im.imageUrl || (im.blobCid ? state.blobUrls[im.blobCid] : null);
             return url
-              ? `<img src="${esc(url)}" alt="${esc(im.caption || t.title)}" loading="lazy" onerror="this.style.display='none'" />`
+              ? `<img src="${esc(url)}" alt="${esc(im.caption || t.title)}" loading="lazy" data-img-fb="hide" />`
               : ENG.renderBuiltInScene(im.svgScene || "sketch");
           };
           let visualHtml = "";
@@ -13374,17 +13430,15 @@
           heroMediaHtml = "";
         } else if (isHeroImage && mediaImgs.length >= 2) {
           const galBadge = mediaBadgeHtml || `<span class="t-media-badge mono">1 / ${mediaImgs.length}</span>`;
-          const duoErr = "this.dataset.imgErr='1';this.style.display='none';const m=this.closest('.t-hero-media');if(m&&[...m.querySelectorAll('img')].every(i=>i.dataset.imgErr==='1')){m.classList.remove('is-img-loading');m.classList.add('is-broken');m.closest('.tile')?.classList.add('is-hero-broken')}";
-          const duoLoad = "this.closest('.t-hero-media')?.classList.remove('is-img-loading')";
           heroMediaHtml = `<div class="t-hero-media is-duo is-img-loading" data-open-uid="${esc(t.uid)}">
-            <img src="${esc(mediaImgs[0])}" alt="${esc(t.title)}" loading="lazy" decoding="async" onload="${duoLoad}" onerror="${duoErr}" />
-            <img src="${esc(mediaImgs[1])}" alt="${esc(t.title)}" loading="lazy" decoding="async" onload="${duoLoad}" onerror="${duoErr}" />
+            <img src="${esc(mediaImgs[0])}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero-duo" />
+            <img src="${esc(mediaImgs[1])}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero-duo" />
             ${galBadge}
           </div>`;
         } else if (isHeroImage) {
           const imgUrl = mediaImgs[0] || null;
           const visEl = imgUrl
-            ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" onload="this.closest('.t-hero-media')?.classList.remove('is-img-loading')" onerror="const m=this.closest('.t-hero-media');m?.classList.remove('is-img-loading');m?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />`
+            ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero" />`
             : ENG.renderBuiltInScene(visMeta.blk.svgScene || "canal");
           heroMediaHtml = `<div class="t-hero-media${imgUrl ? " is-img-loading" : ""}" data-open-uid="${esc(t.uid)}">${visEl}${mediaBadgeHtml}</div>`;
         }
@@ -13554,7 +13608,7 @@
         const audioSleeveHeadHtml = isAudioWithCover
           ? `<div class="t-audio-sleeve-row">
               <div class="t-hero-media is-audio-cover is-img-loading" data-open-uid="${esc(t.uid)}">
-                <img src="${esc(visMeta.coverUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" onload="this.closest('.t-hero-media')?.classList.remove('is-img-loading')" onerror="const m=this.closest('.t-hero-media');m?.classList.remove('is-img-loading');m?.classList.add('is-broken');this.closest('.tile')?.classList.add('is-hero-broken')" />
+                <img src="${esc(visMeta.coverUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero" />
               </div>
               <div class="t-audio-sleeve-meta">
                 ${vHeadHtml}
@@ -22174,7 +22228,7 @@
         } else if (b.type === "linked-photo") {
           const url = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
           const visual = url
-            ? `<img src="${esc(url)}" alt="${esc(b.caption || b.originTitle || c.title)}" onerror="this.style.display='none'" />`
+            ? `<img src="${esc(url)}" alt="${esc(b.caption || b.originTitle || c.title)}" data-img-fb="hide" />`
             : ENG.renderBuiltInScene(b.svgScene || "canvas");
           const hasTarget = !!b.originBaseId;
           const sc = b.linkScope === "post" || !b.originPassage ? "post" : "passage";
@@ -22287,7 +22341,7 @@
                 <div class="vid-stage-wrap">
                   <video class="cm-native-video" playsinline preload="metadata" data-video-card-id="${esc(c.id)}"${posterAttr} src="${esc(nativeVideoSrc)}">${tracksHtml}</video>
                   <div class="cm-media-facade is-native-overlay" data-vid-act="toggle" role="button" tabindex="0" aria-label="${esc(T("Video abspielen", "Play video"))}">
-                    ${nativePoster ? `<img class="cm-facade-poster" src="${esc(nativePoster)}" alt="${esc(b.label || c.title)}" loading="lazy" onerror="this.style.display='none';this.closest('.cm-media-facade')?.classList.add('is-poster-broken')" />` : `<div class="cm-facade-blank"><span class="cm-facade-blank-title">${esc(shortLabel(b.label || c.title || "Video", 64))}</span></div>`}
+                    ${nativePoster ? `<img class="cm-facade-poster" src="${esc(nativePoster)}" alt="${esc(b.label || c.title)}" loading="lazy" data-img-fb="facade" />` : `<div class="cm-facade-blank"><span class="cm-facade-blank-title">${esc(shortLabel(b.label || c.title || "Video", 64))}</span></div>`}
                     <span class="cm-facade-prov mono">${esc(provTag)}</span>
                     ${durLbl ? `<span class="cm-facade-dur mono">${esc(durLbl)}</span>` : ""}
                     <span class="cm-facade-note mono">${esc(T("Direkt · HTML5", "Direct · HTML5"))}</span>
@@ -22373,7 +22427,7 @@
             }
             const stageHtml = immediateIframeHtml || `
                 <div class="cm-video-yt-stage cm-media-facade ${isAudioEmbed ? "is-audio-embed" : ""}" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" role="button" tabindex="0" aria-label="${esc(`${loadActionLbl} (${provName})`)}">
-                  ${poster ? `<img class="cm-facade-poster" src="${esc(poster)}" alt="${esc(b.label || c.title)}" loading="lazy" onerror="this.style.display='none';this.closest('.cm-media-facade')?.classList.add('is-poster-broken')" />` : `<div class="cm-facade-blank"><span class="cm-facade-blank-title">${esc(shortLabel(b.label || c.title || provName, 64))}</span></div>`}
+                  ${poster ? `<img class="cm-facade-poster" src="${esc(poster)}" alt="${esc(b.label || c.title)}" loading="lazy" data-img-fb="facade" />` : `<div class="cm-facade-blank"><span class="cm-facade-blank-title">${esc(shortLabel(b.label || c.title || provName, 64))}</span></div>`}
                   <span class="cm-facade-prov mono">${esc(provTag)}</span>
                   ${durLbl ? `<span class="cm-facade-dur mono">${esc(durLbl)}</span>` : ""}
                   <span class="cm-facade-note mono">${esc(T("Extern · erst auf Klick", "External · click to load"))}</span>
@@ -22403,7 +22457,7 @@
             const curIt = validItems[gIdx];
             const curUrl = curIt.imageUrl || (curIt.blobCid ? state.blobUrls[curIt.blobCid] : null);
             const curVis = curUrl
-              ? `<img src="${esc(curUrl)}" alt="${esc(curIt.caption || c.title)}" data-open-lightbox="${esc(c.id)}" data-lb-idx="${gIdx}" onerror="this.style.opacity='0.25'" />`
+              ? `<img src="${esc(curUrl)}" alt="${esc(curIt.caption || c.title)}" data-open-lightbox="${esc(c.id)}" data-lb-idx="${gIdx}" data-img-fb="dim" />`
               : ENG.renderBuiltInScene(curIt.svgScene || "canal");
             const stripHtml = validItems.length >= 2
               ? `<div class="cm-gal-strip" role="listbox" aria-label="${T("Kontaktbogen", "Contact sheet")}">${validItems
@@ -22432,7 +22486,7 @@
         } else if (b.type === "image") {
           const url = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
           const visual = url
-            ? `<img src="${esc(url)}" alt="${esc(b.caption || c.title)}" data-open-lightbox="${esc(c.id)}" data-lb-idx="0" style="cursor:zoom-in;" onload="this.closest('.cm-img-box')?.classList.remove('is-img-loading','is-img-failed')" onerror="const bx=this.closest('.cm-img-box');bx?.classList.remove('is-img-loading');bx?.classList.add('is-img-failed')" />`
+            ? `<img src="${esc(url)}" alt="${esc(b.caption || c.title)}" data-open-lightbox="${esc(c.id)}" data-lb-idx="0" style="cursor:zoom-in;" data-img-fb="reader-img" />`
             : ENG.renderBuiltInScene(b.svgScene || "canal");
           const retryHtml = url
             ? `<div class="cm-img-fallback mono sm"><span class="muted">${T("Bild lädt langsam oder blockiert Abruf", "Image slow or blocked by remote host")}</span><button type="button" class="btn ghost sm" data-retry-img="${esc(url)}">↻ ${T("Neu laden", "Retry")}</button></div>`
@@ -22742,7 +22796,7 @@
                         return `
                         <div class="cm-cat-item">
                           <button type="button" class="cm-cat-open" data-distill-open-url="${esc(it.url)}" data-distill-open-lbl="${esc(it.title)}" title="${esc(it.title)}">
-                            <div class="cm-cat-thumb">${it.imageUrl ? `<img src="${esc(it.imageUrl)}" alt="${esc(it.title)}" loading="lazy" decoding="async" onerror="this.style.display='none'" />` : ""}</div>
+                            <div class="cm-cat-thumb">${it.imageUrl ? `<img src="${esc(it.imageUrl)}" alt="${esc(it.title)}" loading="lazy" decoding="async" data-img-fb="hide" />` : ""}</div>
                             <div class="cm-cat-meta">
                               <div class="cm-cat-title">${esc(shortLabel(it.title, 44))}</div>
                               ${it.subtitle ? `<div class="cm-cat-sub muted sm">${esc(shortLabel(it.subtitle, 38))}</div>` : ""}
@@ -29838,7 +29892,7 @@
         const durSec = Number(p.durationSec || 0);
         const durLbl = durSec > 0 ? ENG.fmtTime(durSec) : "";
         return `<div class="comp-vid-facade is-audio-embed${isMini ? " is-mini" : ""}" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(opts.cardUid || "")}" data-comp-play="comp::${esc(opts.cardUid || "c")}::${esc(p.id)}" data-comp-pane-id="${esc(p.id)}" role="button" tabindex="0">
-          ${poster ? `<img class="comp-vid-poster" src="${esc(poster)}" alt="${esc(p.audioLabel || provTag)}" loading="lazy" onerror="this.style.display='none'" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.audioLabel || provTag, 48))}</span></div>`}
+          ${poster ? `<img class="comp-vid-poster" src="${esc(poster)}" alt="${esc(p.audioLabel || provTag)}" loading="lazy" data-img-fb="hide" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.audioLabel || provTag, 48))}</span></div>`}
           <span class="cm-facade-prov mono">${esc(provTag)}</span>
           ${durLbl && !isMini ? `<span class="cm-facade-dur mono">${esc(durLbl)}</span>` : ""}
           <button type="button" class="cm-facade-play comp-vid-play mono" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(opts.cardUid || "")}" data-comp-play="comp::${esc(opts.cardUid || "c")}::${esc(p.id)}" data-comp-pane-id="${esc(p.id)}">${isMini ? "♪" : `♪ ${T("Anhören", "Listen")}`}</button>
@@ -29872,7 +29926,7 @@
         return `<div class="muted sm" style="margin:auto;opacity:0.45;">Video</div>`;
       }
       return `<div class="comp-vid-facade${isMini ? " is-mini" : ""}" data-ip-play-video-pane="${esc(p.id)}" data-ip-card="${esc(opts.cardUid || "")}" role="button" tabindex="0" title="${esc(T("Video abspielen (0 % Autoplay)", "Play video (0% autoplay)"))}">
-        ${poster ? `<img class="comp-vid-poster" src="${esc(poster)}" alt="${esc(vidLabel || "Video")}" loading="lazy" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" onerror="this.style.display='none'" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(vidLabel || provTag, 48))}</span></div>`}
+        ${poster ? `<img class="comp-vid-poster" src="${esc(poster)}" alt="${esc(vidLabel || "Video")}" loading="lazy" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" data-img-fb="hide" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(vidLabel || provTag, 48))}</span></div>`}
         <span class="cm-facade-prov mono">${esc(provTag)}</span>
         ${durLbl && !isMini ? `<span class="cm-facade-dur mono">${esc(durLbl)}</span>` : ""}
         <button type="button" class="cm-facade-play comp-vid-play mono" data-ip-play-video-pane="${esc(p.id)}" data-ip-card="${esc(opts.cardUid || "")}">${isMini ? "▶" : `▶ ${T("Abspielen", "Play")}`}</button>
@@ -30360,7 +30414,7 @@
             const embPoster = p.audioPosterUrl || p.originImageUrl || p.imageUrl || "";
             innerHtml = hasAudEmb
               ? `<div class="fe-pane-video-wrap is-audio-embed">
-                   ${embPoster ? `<img class="comp-vid-poster" src="${esc(embPoster)}" alt="${esc(p.audioLabel || embProv)}" onerror="this.style.display='none'" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.audioLabel || embProv, 48))}</span></div>`}
+                   ${embPoster ? `<img class="comp-vid-poster" src="${esc(embPoster)}" alt="${esc(p.audioLabel || embProv)}" data-img-fb="hide" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.audioLabel || embProv, 48))}</span></div>`}
                    <span class="cm-facade-prov mono">${esc(embProv)}</span>
                    <button type="button" class="cm-facade-play comp-vid-play mono" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">♪ ${T("Anhören", "Listen")}</button>
                    <div class="fe-pane-video-edit-bar">
@@ -30388,7 +30442,7 @@
             const provTag = formatMediaProviderTag(p.videoProvider, !!nativeSrc, nativeSrc);
             innerHtml = hasVid
               ? `<div class="fe-pane-video-wrap">
-                   ${poster ? `<img class="comp-vid-poster" src="${esc(poster)}" alt="${esc(p.videoLabel || "Video")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" onerror="this.style.display='none'" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.videoLabel || provTag, 48))}</span></div>`}
+                   ${poster ? `<img class="comp-vid-poster" src="${esc(poster)}" alt="${esc(p.videoLabel || "Video")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" data-img-fb="hide" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.videoLabel || provTag, 48))}</span></div>`}
                    <span class="cm-facade-prov mono">${esc(provTag)}</span>
                    <div class="fe-pane-video-edit-bar">
                      <button type="button" class="fe-pane-img-chip" data-ip-pick-video="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">${T("Datei", "File")}</button>

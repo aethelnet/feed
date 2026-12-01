@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Niklas Herlyn
+"""Security regression suite for v138 Pre-Launch Hardening Pass."""
+from __future__ import annotations
+
+import http.client
+import json
+import sqlite3
+import tempfile
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+
+import feed_server as fs
+
+
+class SecurityV138Tests(unittest.TestCase):
+    def _start_server(self, *, public_relay: bool = False, trust_proxy: bool = False, allow_local_test: bool = False):
+        tmp = tempfile.TemporaryDirectory()
+        store = fs.SocialStore(Path(tmp.name) / "social.sqlite3")
+        handler_cls = type(
+            "SecTestHandler",
+            (fs.FeedRequestHandler,),
+            {
+                "allow_local_test": allow_local_test,
+                "trust_proxy": trust_proxy,
+                "public_relay": public_relay,
+                "no_access_log": True,
+                "social_store": store,
+            },
+        )
+        srv = fs.HardenedFeedHTTPServer(("127.0.0.1", 0), handler_cls)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+
+        def cleanup():
+            srv.shutdown()
+            srv.server_close()
+            tmp.cleanup()
+
+        self.addCleanup(cleanup)
+        return port, store
+
+    def test_ssrf_blocks_metadata_cgnat_ipv6_mapped_and_creds(self):
+        bad_urls = [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://127.0.0.1:8092/api/health",
+            "http://[::1]:8092/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://100.64.0.1/internal",
+            "http://10.0.0.5/",
+            "http://192.168.1.1/",
+            "http://0.0.0.0/",
+            "http://[::]/",
+            "http://localhost/admin",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://printer.local/",
+            "http://db.internal/",
+            "http://user:secret@example.com/",
+            "http://example.com/\r\nX-Injected: 1",
+            "file:///etc/passwd",
+            "gopher://127.0.0.1:6379/_INFO",
+        ]
+        for u in bad_urls:
+            with self.subTest(url=u):
+                with self.assertRaises(ValueError):
+                    fs.validate_public_http_url(u, allow_local_test=False)
+
+    def test_redirect_ssrf_blocked_before_connecting(self):
+        redir = fs._SafePublicRedirectHandler(allow_local_test=False, max_redirects=5)
+        orig_req = urllib.request.Request(
+            "https://public-origin.example/start",
+            headers={"Authorization": "Bearer secret", "Cookie": "a=b"},
+        )
+        for evil_loc in (
+            "http://127.0.0.1:8092/api/local-media/config",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::ffff:127.0.0.1]/",
+            "file:///etc/passwd",
+            "http://100.64.0.42/",
+        ):
+            with self.subTest(location=evil_loc):
+                with self.assertRaises(ValueError):
+                    redir.redirect_request(orig_req, None, 302, "Found", {}, evil_loc)
+
+        # Redirect loop cap (max 5 hops)
+        loop_req = urllib.request.Request("https://example.com/a")
+        loop_req._feed_redirect_hops = 5
+        with self.assertRaises(ValueError):
+            redir.redirect_request(loop_req, None, 302, "Found", {}, "https://example.com/b")
+
+        # Cross-origin redirect strips Authorization & Cookie headers
+        test_redir = fs._SafePublicRedirectHandler(allow_local_test=True, max_redirects=5)
+        hop_req = test_redir.redirect_request(orig_req, None, 302, "Found", {}, "https://other-host.example/next")
+        self.assertIsNotNone(hop_req)
+        self.assertFalse(hop_req.has_header("Authorization"))
+        self.assertFalse(hop_req.has_header("Cookie"))
+
+    def test_cross_site_proxy_hotlink_blocked(self):
+        port, _ = self._start_server()
+        for path in (
+            "/api/proxy/image?url=https://example.com/a.jpg",
+            "/api/proxy/audio?url=https://example.com/a.mp3",
+            "/api/video/subtitles?url=https://example.com/a.vtt",
+        ):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", path, headers={"Sec-Fetch-Site": "cross-site"})
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 403, f"Expected 403 for cross-site {path}, got {resp.status}")
+
+        # Cross-origin Referer hotlink also blocked
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/proxy/image?url=https://example.com/a.jpg", headers={"Referer": "https://evil.example/embed"})
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 403)
+
+    def test_public_relay_hard_disables_local_media_even_on_loopback(self):
+        port, _ = self._start_server(public_relay=True)
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/health")
+        resp = conn.getresponse()
+        health = json.loads(resp.read().decode("utf-8"))
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(health.get("mode"), "public-relay")
+
+        for method, path, body in (
+            ("GET", "/api/local-media/config", None),
+            ("GET", "/api/local-media/stream?id=test123", None),
+            ("POST", "/api/local-media/config", json.dumps({"dirs": ["/tmp"]})),
+        ):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            hdrs = {"Content-Type": "application/json"} if body else {}
+            conn.request(method, path, body=body, headers=hdrs)
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 403, f"Expected 403 in public-relay mode for {method} {path}")
+
+    def test_strict_csp_security_headers_and_static_allowlist(self):
+        port, _ = self._start_server()
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        csp = resp.getheader("Content-Security-Policy") or ""
+        self.assertIn("script-src 'self'", csp)
+        self.assertIn("object-src 'none'", csp)
+        self.assertIn("base-uri 'self'", csp)
+        self.assertIn("frame-ancestors 'self'", csp)
+        # Ensure script-src directive has ZERO 'unsafe-inline' and ZERO 'unsafe-eval'
+        script_part = [p.strip() for p in csp.split(";") if p.strip().startswith("script-src")][0]
+        self.assertNotIn("unsafe-inline", script_part)
+        self.assertNotIn("unsafe-eval", script_part)
+        self.assertEqual(resp.getheader("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(resp.getheader("X-Frame-Options"), "SAMEORIGIN")
+        self.assertIn("camera=()", resp.getheader("Permissions-Policy") or "")
+        self.assertEqual(resp.getheader("Cross-Origin-Opener-Policy"), "same-origin-allow-popups")
+
+        # Static path traversal / sensitive files must 404 on BOTH GET and HEAD
+        for method in ("GET", "HEAD"):
+            for forbidden_path in ("/.git/HEAD", "/.feed_social.sqlite3", "/feed_server.py", "/../etc/passwd", "/tests/test_feed_server.py"):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request(method, forbidden_path)
+                r = conn.getresponse()
+                r.read()
+                conn.close()
+                self.assertEqual(r.status, 404, f"Sensitive path should be 404 on {method}: {forbidden_path}")
+
+        # HEAD / must also return strict CSP & masked Server header (no Python version leak)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("HEAD", "/")
+        hr = conn.getresponse()
+        hr.read()
+        conn.close()
+        self.assertEqual(hr.status, 200)
+        self.assertIn("script-src 'self'", hr.getheader("Content-Security-Policy") or "")
+        self.assertEqual(hr.getheader("Server"), "Feed")
+
+    def test_oversized_json_returns_413(self):
+        port, _ = self._start_server()
+        big_body = json.dumps({"pad": "x" * 140_000}).encode("utf-8")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/api/social/post", body=big_body, headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 413)
+
+    def test_cowatch_blocks_unsafe_urls_and_caps_peers(self):
+        cw = fs.CoWatchStore()
+        room = cw.create_room({
+            "peer": "Host",
+            "mediaUrl": "javascript:alert(1)",
+            "embedUrl": "data:text/html,<script>alert(1)</script>",
+            "posterUrl": "/api/local-media/stream?id=secret",
+        })
+        self.assertEqual(room["mediaUrl"], "")
+        self.assertEqual(room["embedUrl"], "")
+        self.assertEqual(room["posterUrl"], "")
+
+        # Syncing unsafe URLs is also blocked; valid https URL is accepted
+        snap2 = cw.sync_room(room["roomId"], {
+            "peer": "Guest",
+            "mediaUrl": "https://archive.org/download/demo/demo.mp4",
+            "embedUrl": "javascript:evil()",
+        })
+        self.assertEqual(snap2["mediaUrl"], "https://archive.org/download/demo/demo.mp4")
+        self.assertEqual(snap2["embedUrl"], "")
+
+        # Peer cap prevents unbounded memory growth in one room
+        for i in range(90):
+            cw.get_room(room["roomId"], peer=f"p{i}")
+        self.assertLessEqual(len(cw._rooms[room["roomId"]]["peers"]), 64)
+
+    def test_social_admin_moderation_and_atom_host_sanitization(self):
+        port, store = self._start_server()
+        # Seed two rows directly into SQLite to verify admin purge precision
+        with sqlite3.connect(store.db_path) as conn:
+            conn.execute(
+                """INSERT INTO social_posts
+                (id, kind, target_url, author_name, pub_id, pub_key, burner, title, body_text, body_html,
+                 tags_json, created_at, sig, sig_version, name_salt, name_hash, name_visibility, content_visibility,
+                 media_visibility, body_html_text, html_full_hash, html_text_hash)
+                VALUES ('postbad1','post','','Troll','aaaa1111bbbb2222','pk1',0,'Spam','Spam','','[]',1700000000,'s1',3,'','','all','all','all','','',''),
+                       ('postbad2','post','','Troll','aaaa1111bbbb2222','pk1',0,'Spam2','Spam2','','[]',1700000001,'s2',3,'','','all','all','all','','',''),
+                       ('postgood','post','','Alice','cccc3333dddd4444','pk2',0,'Good','Good','','[]',1700000002,'s3',3,'','','all','all','all','','','')"""
+            )
+            conn.commit()
+        self.assertEqual(store.admin_delete_post("postbad1"), 1)
+        res = store.admin_purge_pub("aaaa1111bbbb2222")
+        self.assertEqual(res["posts"], 1)
+        with sqlite3.connect(store.db_path) as conn:
+            remaining = [r[0] for r in conn.execute("SELECT id FROM social_posts").fetchall()]
+        self.assertEqual(remaining, ["postgood"])
+
+        # Host header injection into Atom feed must be rejected/sanitized
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/social/atom/cccc3333dddd4444.xml", headers={"Host": 'evil.com/x"><script>alert(1)</script>'})
+        resp = conn.getresponse()
+        xml_txt = resp.read().decode("utf-8")
+        conn.close()
+        self.assertEqual(resp.status, 200)
+        self.assertNotIn("<script>", xml_txt)
+        self.assertNotIn("evil.com", xml_txt)
+        self.assertIn("http://127.0.0.1:8092/api/social/atom/cccc3333dddd4444.xml", xml_txt)
+
+
+if __name__ == "__main__":
+    unittest.main()

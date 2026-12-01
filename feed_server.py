@@ -108,22 +108,89 @@ class TokenBucketLimiter:
 
 API_RATE_LIMITER = TokenBucketLimiter(rate_per_sec=1.5, capacity=90.0)
 PROXY_RATE_LIMITER = TokenBucketLimiter(rate_per_sec=5.0, capacity=260.0)
+COWATCH_CREATE_LIMITER = TokenBucketLimiter(rate_per_sec=0.1, capacity=10.0)
+AUDIO_PROXY_SEMAPHORE = threading.BoundedSemaphore(24)
+OUTBOUND_PROXY_URL: str = os.environ.get("FEED_PROXY", "").strip()
+
+# Strict app CSP: ZERO 'unsafe-inline' in script-src (engine-level XSS protection for browser ECDSA keys!)
+APP_HTML_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob: https:; "
+    "media-src 'self' blob: data: https:; "
+    "connect-src 'self' https: http://127.0.0.1:* http://localhost:*; "
+    "font-src 'self' data:; "
+    "frame-src 'self' https:; "
+    "worker-src 'self'; "
+    "manifest-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'self'"
+)
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when an HTTP JSON body exceeds the configured byte limit."""
+
+
+def _normalize_host_port(netloc: str, scheme: str = "") -> str:
+    raw = (netloc or "").strip().lower()
+    if not raw:
+        return ""
+    if scheme == "http" and raw.endswith(":80"):
+        return raw[:-3]
+    if scheme == "https" and raw.endswith(":443"):
+        return raw[:-4]
+    return raw
 
 
 def is_same_origin_request(origin_header: str, host_header: str) -> bool:
-    """Allow requests without Origin (same-origin GET/curl/local) or whose Origin host matches Host."""
+    """Allow requests without Origin (same-origin GET/curl/local) or whose Origin host(+port) matches Host."""
     orig = (origin_header or "").strip()
     if not orig:
         return True
+    if orig.lower() == "null":
+        return False
     try:
         parsed_orig = urllib.parse.urlparse(orig)
-        orig_netloc = (parsed_orig.netloc or "").lower()
+        if parsed_orig.scheme not in ("http", "https"):
+            return False
+        orig_netloc = _normalize_host_port(parsed_orig.netloc, parsed_orig.scheme)
     except Exception:
         return False
-    host = (host_header or "").strip().lower()
+    host = _normalize_host_port(host_header, parsed_orig.scheme)
     if not orig_netloc or not host:
         return False
-    return orig_netloc == host or orig_netloc.split(":")[0] == host.split(":")[0]
+    return orig_netloc == host
+
+
+def is_allowed_same_site_proxy_request(headers, host_header: str) -> bool:
+    """Block cross-site hotlinking/open-proxy abuse on /api/proxy/* & /api/video/subtitles."""
+    sec_site = str(headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sec_site == "cross-site":
+        return False
+    origin = str(headers.get("Origin") or "").strip()
+    if origin and not is_same_origin_request(origin, host_header):
+        return False
+    referer = str(headers.get("Referer") or "").strip()
+    if referer:
+        try:
+            rp = urllib.parse.urlparse(referer)
+            ref_origin = f"{rp.scheme}://{rp.netloc}" if rp.scheme and rp.netloc else ""
+            if ref_origin and not is_same_origin_request(ref_origin, host_header):
+                return False
+        except Exception:
+            return False
+    return True
+
+
+def _sanitize_host_header(raw_host: str, fallback: str = "127.0.0.1:8092") -> str:
+    h = (raw_host or "").strip()
+    if h and re.fullmatch(r"[A-Za-z0-9.-]{1,253}(?::\d{1,5})?", h):
+        return h
+    return fallback
 
 
 def resolve_allowed_static_path(url_path: str) -> Path | None:
@@ -202,28 +269,116 @@ def extract_html_links_and_image(raw_html: str, base_url: str, max_links: int = 
     return links, (imgs[0] if imgs else "")
 
 
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".lan", ".home.arpa", ".localhost")
+_BLOCKED_HOST_EXACT = {"localhost", "localhost.localdomain", "metadata.google.internal", "metadata"}
+
+
+def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Block all private, loopback, link-local, metadata, unspecified, CGNAT, and IPv4-mapped internal IPs."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    ):
+        return True
+    if isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _CGNAT_NET:
+        return True
+    return False
+
+
 def validate_public_http_url(raw_url: str, *, allow_local_test: bool = False) -> str:
     url = (raw_url or "").strip()
     if not url:
         raise ValueError("URL fehlt")
+    if any(ch in url for ch in ("\r", "\n", "\x00")):
+        raise ValueError("Ungültige Zeichen in URL")
     if not re.match(r"^https?://", url, re.I):
         url = "https://" + url
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("Nur gültige http:// oder https:// URLs erlaubt")
-    host = parsed.hostname.strip().lower()
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("URL-Zugangsdaten sind aus Sicherheitsgründen blockiert")
+    host = parsed.hostname.strip().lower().rstrip(".")
     if not allow_local_test:
-        if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        if host in _BLOCKED_HOST_EXACT or any(host.endswith(sfx) for sfx in _BLOCKED_HOST_SUFFIXES):
             raise ValueError("Lokale/interne Hosts sind aus Sicherheitsgründen blockiert")
         try:
-            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-        except OSError as exc:
-            raise ValueError(f"Host nicht auflösbar: {host}") from exc
-        for info in infos:
-            ip = ipaddress.ip_address(info[4][0])
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+            literal_ip = ipaddress.ip_address(host)
+        except ValueError:
+            literal_ip = None
+        if literal_ip is not None:
+            if _is_blocked_ip(literal_ip):
                 raise ValueError("Private/lokale IP-Adressen sind aus Sicherheitsgründen blockiert")
+        else:
+            try:
+                infos = socket.getaddrinfo(
+                    host,
+                    parsed.port or (443 if parsed.scheme == "https" else 80),
+                    proto=socket.IPPROTO_TCP,
+                )
+            except OSError as exc:
+                raise ValueError(f"Host nicht auflösbar: {host}") from exc
+            for info in infos:
+                ip = ipaddress.ip_address(info[4][0])
+                if _is_blocked_ip(ip):
+                    raise ValueError("Private/lokale IP-Adressen sind aus Sicherheitsgründen blockiert")
     return url
+
+
+class _SafePublicRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate EVERY HTTP redirect hop BEFORE opening a socket (blocks 302 -> 127.0.0.1 / 169.254.169.254 SSRF!)."""
+
+    def __init__(self, *, allow_local_test: bool = False, max_redirects: int = 5):
+        super().__init__()
+        self.allow_local_test = allow_local_test
+        self.max_redirects = max_redirects
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        hops = int(getattr(req, "_feed_redirect_hops", 0)) + 1
+        if hops > self.max_redirects:
+            raise ValueError("Zu viele Weiterleitungen")
+        resolved = urllib.parse.urljoin(req.full_url, str(newurl or "").strip())
+        safe_next = validate_public_http_url(resolved, allow_local_test=self.allow_local_test)
+        next_req = super().redirect_request(req, fp, code, msg, headers, safe_next)
+        if next_req is not None:
+            next_req._feed_redirect_hops = hops
+            # Strip sensitive headers if crossing origins during a redirect
+            old_host = (urllib.parse.urlparse(req.full_url).hostname or "").lower()
+            new_host = (urllib.parse.urlparse(safe_next).hostname or "").lower()
+            if old_host != new_host:
+                for hdr in ("Authorization", "Cookie", "Proxy-Authorization"):
+                    next_req.remove_header(hdr)
+        return next_req
+
+
+def safe_urlopen(
+    req: urllib.request.Request | str,
+    *,
+    allow_local_test: bool = False,
+    timeout: float = FETCH_TIMEOUT,
+    max_redirects: int = 5,
+):
+    """Hardened urlopen: validates initial URL AND every redirect hop before connecting."""
+    target_url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    validate_public_http_url(target_url, allow_local_test=allow_local_test)
+    handlers: list = [_SafePublicRedirectHandler(allow_local_test=allow_local_test, max_redirects=max_redirects)]
+    if OUTBOUND_PROXY_URL and not allow_local_test:
+        handlers.append(urllib.request.ProxyHandler({"http": OUTBOUND_PROXY_URL, "https": OUTBOUND_PROXY_URL}))
+    opener = urllib.request.build_opener(*handlers)
+    resp = opener.open(req, timeout=timeout)
+    try:
+        validate_public_http_url(resp.geturl(), allow_local_test=allow_local_test)
+    except Exception:
+        resp.close()
+        raise
+    return resp
 
 
 def fetch_url_bytes(
@@ -243,9 +398,8 @@ def fetch_url_bytes(
     if extra_headers:
         headers.update(extra_headers)
     req = urllib.request.Request(safe_url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with safe_urlopen(req, allow_local_test=allow_local_test, timeout=timeout) as resp:
         final_url = resp.geturl()
-        validate_public_http_url(final_url, allow_local_test=allow_local_test)
         ctype = resp.headers.get("Content-Type", "")
         data = resp.read(max_bytes + 1)
         if len(data) > max_bytes:
@@ -3862,8 +4016,8 @@ def _adapter_nina(query: str, limit: int, keys: dict, *, allow_local_test: bool 
             "User-Agent": "Feed-LocalFirst/1.0 (+https://github.com/nhrlyn/substrate-feed)",
         },
     )
-    with urllib.request.urlopen(req, timeout=10) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    with safe_urlopen(req, allow_local_test=allow_local_test, timeout=10) as resp:
+        data = json.loads(resp.read(MAX_FETCH_BYTES).decode("utf-8", errors="replace"))
     releases = (data.get("releases") or []) if isinstance(data, dict) else []
     cards: list[dict] = []
     for rel in releases[:limit]:
@@ -7263,6 +7417,14 @@ class SocialStore:
         post_id = hashlib.sha256(f"{pub_id}:{sig}".encode("utf-8")).hexdigest()[:16]
         with self._lock:
             with self._connect() as conn:
+                exists_row = conn.execute("SELECT 1 FROM social_posts WHERE id = ?", (post_id,)).fetchone()
+                if not exists_row:
+                    pub_cnt = int(conn.execute("SELECT COUNT(*) FROM social_posts WHERE pub_id = ?", (pub_id,)).fetchone()[0])
+                    if pub_cnt >= 500:
+                        raise ValueError("Maximale Beitragsanzahl pro Identität erreicht (500)")
+                    tot_cnt = int(conn.execute("SELECT COUNT(*) FROM social_posts").fetchone()[0])
+                    if tot_cnt >= 50_000:
+                        raise ValueError("Relay-Speicherlimit erreicht — bitte Betreiber kontaktieren")
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO social_posts
@@ -7281,6 +7443,30 @@ class SocialStore:
                 )
                 row = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()
         return self._row_to_dict(row)
+
+    def admin_delete_post(self, post_id: str) -> int:
+        """Operator local CLI moderation helper: delete a reported/illegal post by ID."""
+        pid = str(post_id or "").strip()
+        if not pid:
+            return 0
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute("DELETE FROM social_posts WHERE id = ?", (pid,))
+                return int(cur.rowcount or 0)
+
+    def admin_purge_pub(self, pub_id: str) -> dict:
+        """Operator local CLI moderation helper: purge all posts, vouches & profile for an abusive pubId."""
+        pid = re.sub(r"[^a-f0-9]", "", str(pub_id or "").lower())[:16]
+        if len(pid) < 8:
+            return {"posts": 0, "vouches": 0, "profiles": 0}
+        with self._lock:
+            with self._connect() as conn:
+                c_posts = conn.execute("DELETE FROM social_posts WHERE pub_id = ?", (pid,)).rowcount
+                c_vouches = conn.execute(
+                    "DELETE FROM social_vouches WHERE voucher_pub_id = ? OR target_pub_id = ?", (pid, pid)
+                ).rowcount
+                c_prof = conn.execute("DELETE FROM social_profiles WHERE pub_id = ?", (pid,)).rowcount
+                return {"posts": int(c_posts or 0), "vouches": int(c_vouches or 0), "profiles": int(c_prof or 0)}
 
     def delete_post(self, payload: dict) -> bool:
         post_id = str(payload.get("postId") or "").strip()
@@ -7333,6 +7519,19 @@ class SocialStore:
                         (voucher_pub_id, target_pub_id),
                     )
                 else:
+                    exists_v = conn.execute(
+                        "SELECT 1 FROM social_vouches WHERE voucher_pub_id = ? AND target_pub_id = ?",
+                        (voucher_pub_id, target_pub_id),
+                    ).fetchone()
+                    if not exists_v:
+                        v_cnt = int(
+                            conn.execute(
+                                "SELECT COUNT(*) FROM social_vouches WHERE voucher_pub_id = ?",
+                                (voucher_pub_id,),
+                            ).fetchone()[0]
+                        )
+                        if v_cnt >= 400:
+                            raise ValueError("Maximale Anzahl an Bürgschaften erreicht (400)")
                     conn.execute(
                         """
                         INSERT OR REPLACE INTO social_vouches
@@ -7910,25 +8109,48 @@ class CoWatchStore:
             "updatedAt": room.get("updatedAt") or now,
         }
 
+    @staticmethod
+    def _sanitize_cowatch_url(raw_url: str, max_len: int = 500) -> str:
+        """Allow only clean http(s):// or safe relative paths (blocks javascript:, data:, blob:, local-media)."""
+        u = str(raw_url or "").strip()[:max_len]
+        if not u or "/api/local-media/" in u or any(ch in u for ch in ("\r", "\n", "\x00")):
+            return ""
+        if u.startswith("/") and not u.startswith("//"):
+            return u
+        parsed = urllib.parse.urlparse(u)
+        if parsed.scheme in ("http", "https") and parsed.hostname:
+            return u
+        return ""
+
+    @staticmethod
+    def _touch_peer(room: dict, pname: str, now: float):
+        if not pname:
+            return
+        peers = room["peers"]
+        if pname not in peers and len(peers) >= 64:
+            # Prune expired peers first, then cap total peers per room against memory DoS
+            stale = [k for k, ts in peers.items() if now - float(ts) > 30.0]
+            for k in stale:
+                peers.pop(k, None)
+            if len(peers) >= 64:
+                return
+        peers[pname] = now
+
     def create_room(self, body: dict) -> dict:
         now = time.time()
         with self._lock:
             self._prune(now)
-            rid = "cw-" + secrets.token_hex(3)
+            rid = "cw-" + secrets.token_hex(4)
             host = clean_ws(str(body.get("peer") or body.get("host") or "Du"))[:32] or "Du"
-            # Guard: never allow loopback local-media stream URLs in shared Co-Watch rooms!
-            m_url = str(body.get("mediaUrl") or "").strip()
-            if "/api/local-media/" in m_url:
-                m_url = ""
             room = {
                 "roomId": rid,
                 "host": host,
                 "mode": "browse" if body.get("mode") == "browse" else "video",
                 "cardId": str(body.get("cardId") or "")[:64],
                 "cardTitle": clean_ws(str(body.get("cardTitle") or ""))[:140],
-                "mediaUrl": m_url[:500],
-                "embedUrl": str(body.get("embedUrl") or "").strip()[:500],
-                "posterUrl": str(body.get("posterUrl") or "").strip()[:500],
+                "mediaUrl": self._sanitize_cowatch_url(body.get("mediaUrl") or ""),
+                "embedUrl": self._sanitize_cowatch_url(body.get("embedUrl") or ""),
+                "posterUrl": self._sanitize_cowatch_url(body.get("posterUrl") or ""),
                 "provider": clean_ws(str(body.get("provider") or ""))[:32],
                 "playing": bool(body.get("playing")),
                 "positionSec": max(0.0, float(body.get("positionSec") or 0.0)),
@@ -7950,8 +8172,7 @@ class CoWatchStore:
             if not room:
                 return None
             pname = clean_ws(str(peer or ""))[:32]
-            if pname:
-                room["peers"][pname] = now
+            self._touch_peer(room, pname, now)
             return self._snapshot(room, now)
 
     def sync_room(self, room_id: str, body: dict) -> dict | None:
@@ -7963,8 +8184,7 @@ class CoWatchStore:
             if not room:
                 return None
             pname = clean_ws(str(body.get("peer") or ""))[:32]
-            if pname:
-                room["peers"][pname] = now
+            self._touch_peer(room, pname, now)
             if "playing" in body:
                 room["playing"] = bool(body.get("playing"))
                 room["playbackAt"] = now
@@ -7976,13 +8196,18 @@ class CoWatchStore:
                     pass
             if "audioOnly" in body:
                 room["audioOnly"] = bool(body.get("audioOnly"))
-            for field, limit_len in (("cardId", 64), ("cardTitle", 140), ("embedUrl", 500), ("posterUrl", 500), ("provider", 32)):
+            for field, limit_len in (("cardId", 64), ("cardTitle", 140), ("provider", 32)):
                 if field in body and body.get(field) is not None:
                     room[field] = clean_ws(str(body.get(field) or ""))[:limit_len]
-            if "mediaUrl" in body and body.get("mediaUrl") is not None:
-                mu = str(body.get("mediaUrl") or "").strip()[:500]
-                if "/api/local-media/" not in mu:
-                    room["mediaUrl"] = mu
+            for url_field in ("mediaUrl", "embedUrl", "posterUrl"):
+                if url_field in body and body.get(url_field) is not None:
+                    raw_val = str(body.get(url_field) or "").strip()
+                    if not raw_val:
+                        room[url_field] = ""
+                    else:
+                        clean_u = self._sanitize_cowatch_url(raw_val)
+                        if clean_u:
+                            room[url_field] = clean_u
             note_txt = clean_ws(str(body.get("note") or ""))[:240]
             if note_txt:
                 at_sec = None
@@ -8028,17 +8253,44 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
     allow_local_test = False
     trust_proxy = False
     verbose_logs = False
+    public_relay = False
+    no_access_log = False
     social_store: SocialStore | None = None
     local_media_lib: LocalMediaLibrary | None = None
 
     def __init__(self, *args, **kwargs):
+        self._explicit_csp_sent = False
+        self._apply_app_csp = False
         super().__init__(*args, directory=str(ROOT_DIR), **kwargs)
+
+    def setup(self):
+        # Bound socket read timeout to defeat Slowloris / hung half-open connections
+        self.timeout = 25.0
+        super().setup()
+
+    def version_string(self) -> str:
+        # Never leak exact Python/stdlib patch version in Server header
+        return "Feed"
+
+    def do_HEAD(self):
+        self._explicit_csp_sent = False
+        self._apply_app_csp = False
+        parsed = urllib.parse.urlparse(self.path)
+        static_path = resolve_allowed_static_path(parsed.path)
+        if static_path is None:
+            self.send_error(HTTPStatus.NOT_FOUND, "Not found")
+            return
+        if static_path.suffix.lower() == ".html":
+            self._apply_app_csp = True
+        super().do_HEAD()
 
     def _get_local_media_lib(self) -> LocalMediaLibrary:
         return self.local_media_lib if self.local_media_lib is not None else get_default_local_media_library()
 
     def _is_strict_local_companion(self) -> bool:
-        """Strictly loopback-only check (blocks forwarded proxy requests so local files can NEVER leak publicly)."""
+        """Strictly loopback-only check (blocks forwarded proxy requests and --public-relay deployments)."""
+        if self.public_relay:
+            return False
         if self.headers.get("X-Forwarded-For") or self.headers.get("X-Real-IP"):
             return False
         ip = self.client_address[0] if self.client_address else ""
@@ -8064,14 +8316,25 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._send_json({"ok": False, "error": "Too many requests — please pause briefly"}, status=HTTPStatus.TOO_MANY_REQUESTS)
         return False
 
+    def send_header(self, keyword: str, value: str):
+        if keyword.lower() == "content-security-policy":
+            self._explicit_csp_sent = True
+        super().send_header(keyword, value)
+
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         # Minimal bare origin only for explicitly clicked cross-origin media embeds (e.g. YouTube Error-153 check); all outgoing <a> links stay rel="noopener noreferrer" and proxy fetches stay server-side!
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+        if self._apply_app_csp and not self._explicit_csp_sent:
+            self.send_header("Content-Security-Policy", APP_HTML_CSP)
         super().end_headers()
 
     def log_message(self, format: str, *args):
+        if self.no_access_log:
+            return
         if self.verbose_logs:
             sys.stderr.write(f"[feed-server] {self.address_string()} - {format % args}\n")
             return
@@ -8108,17 +8371,42 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             return
         self.send_error(HTTPStatus.METHOD_NOT_ALLOWED, "OPTIONS not allowed")
 
-    def _read_json_body(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0") or 0)
-        if length <= 0 or length > 500_000:
+    def _read_json_body(self, max_bytes: int = 500_000) -> dict:
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise ValueError("Ungültige Content-Length") from exc
+        if length < 0:
+            raise ValueError("Ungültige Content-Length")
+        if length > max_bytes:
+            raise PayloadTooLargeError(f"Anfrage zu groß (Limit {max_bytes // 1000} KB)")
+        if length == 0:
             return {}
         raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8"))
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            raise ValueError("Ungültiges JSON-Format") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON-Objekt erwartet")
+        return parsed
 
     def do_GET(self):
+        self._explicit_csp_sent = False
+        self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/health":
-            self._send_json({"ok": True, "mode": "local-companion", "version": "0.5", "social": True, "adapters": [a["id"] for a in ADAPTER_CATALOG]}, cors=True)
+            self._send_json(
+                {
+                    "ok": True,
+                    "mode": "public-relay" if self.public_relay else "local-companion",
+                    "version": "0.6",
+                    "social": True,
+                    "adapters": [a["id"] for a in ADAPTER_CATALOG],
+                },
+                cors=True,
+            )
             return
         if parsed.path == "/api/social/thread":
             qs = urllib.parse.parse_qs(parsed.query)
@@ -8162,8 +8450,8 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path.startswith("/api/social/atom/") and parsed.path.endswith(".xml"):
             pub_id = parsed.path[len("/api/social/atom/"):-4]
-            host_hdr = self.headers.get("Host") or "127.0.0.1:8092"
-            scheme = "https" if self.headers.get("X-Forwarded-Proto") == "https" else "http"
+            host_hdr = _sanitize_host_header(self.headers.get("Host") or "", "127.0.0.1:8092")
+            scheme = "https" if (self.trust_proxy and self.headers.get("X-Forwarded-Proto") == "https") else "http"
             xml_bytes = self._get_social_store().build_atom_xml(pub_id, f"{scheme}://{host_hdr}").encode("utf-8")
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "application/atom+xml; charset=utf-8")
@@ -8218,6 +8506,9 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": False, "items": [], "error": str(exc)}, status=HTTPStatus.OK)
             return
         if parsed.path == "/api/video/subtitles":
+            if not is_allowed_same_site_proxy_request(self.headers, self.headers.get("Host", "")):
+                self.send_error(HTTPStatus.FORBIDDEN, "Cross-site proxy blocked")
+                return
             if not self._check_rate(API_RATE_LIMITER):
                 return
             qs = urllib.parse.parse_qs(parsed.query)
@@ -8347,6 +8638,9 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     pass
             return
         if parsed.path == "/api/proxy/image":
+            if not is_allowed_same_site_proxy_request(self.headers, self.headers.get("Host", "")):
+                self.send_error(HTTPStatus.FORBIDDEN, "Cross-site proxy blocked")
+                return
             if not self._check_rate(PROXY_RATE_LIMITER):
                 return
             qs = urllib.parse.parse_qs(parsed.query)
@@ -8368,11 +8662,17 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self.send_error(HTTPStatus.BAD_GATEWAY, "Image fetch failed")
             return
         if parsed.path == "/api/proxy/audio":
+            if not is_allowed_same_site_proxy_request(self.headers, self.headers.get("Host", "")):
+                self.send_error(HTTPStatus.FORBIDDEN, "Cross-site proxy blocked")
+                return
             if not self._check_rate(PROXY_RATE_LIMITER):
                 return
             qs = urllib.parse.parse_qs(parsed.query)
             raw_u = (qs.get("url") or [""])[0].strip()
             is_live = (qs.get("live") or ["0"])[0].strip() == "1"
+            if not AUDIO_PROXY_SEMAPHORE.acquire(blocking=False):
+                self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "Audio proxy busy — please retry shortly")
+                return
             try:
                 safe_u = validate_public_http_url(raw_u, allow_local_test=self.allow_local_test)
                 req_hdrs = {"User-Agent": USER_AGENT, "Accept": "audio/*, */*;q=0.5"}
@@ -8380,8 +8680,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 if rng_in and not is_live:
                     req_hdrs["Range"] = rng_in
                 req = urllib.request.Request(safe_u, headers=req_hdrs)
-                with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
-                    validate_public_http_url(resp.geturl(), allow_local_test=self.allow_local_test)
+                with safe_urlopen(req, allow_local_test=self.allow_local_test, timeout=FETCH_TIMEOUT) as resp:
                     ctype = resp.headers.get("Content-Type", "")
                     mime = (ctype.split(";", 1)[0] or "").strip().lower()
                     if not (mime.startswith("audio/") or mime in ("application/ogg", "application/octet-stream", "video/mp4")):
@@ -8403,9 +8702,10 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                         self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
                     self.end_headers()
-                    max_stream = 80_000_000 if not is_live else 2_000_000_000
+                    max_stream = 64_000_000 if not is_live else 256_000_000
+                    deadline = time.monotonic() + (4 * 3600.0 if is_live else 180.0)
                     sent = 0
-                    while sent < max_stream:
+                    while sent < max_stream and time.monotonic() < deadline:
                         chunk = resp.read(16384)
                         if not chunk:
                             break
@@ -8420,23 +8720,34 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     self.send_error(HTTPStatus.BAD_GATEWAY, "Audio fetch failed")
                 except Exception:
                     pass
+            finally:
+                AUDIO_PROXY_SEMAPHORE.release()
             return
-        if resolve_allowed_static_path(parsed.path) is None:
+        static_path = resolve_allowed_static_path(parsed.path)
+        if static_path is None:
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
             return
+        if static_path.suffix.lower() == ".html":
+            self._apply_app_csp = True
         super().do_GET()
 
     def do_POST(self):
+        self._explicit_csp_sent = False
+        self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
         is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/vouch", "/api/social/profile")
         # Signed social endpoints are cryptographically authenticated by ECDSA P-256 (not cookies), so cross-relay POST is safe!
         if not is_social_post and not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
             self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
             return
-        if not self._check_rate(SOCIAL_POST_LIMITER if is_social_post else API_RATE_LIMITER):
+        if parsed.path == "/api/cowatch/create":
+            if not self._check_rate(COWATCH_CREATE_LIMITER):
+                return
+        elif not self._check_rate(SOCIAL_POST_LIMITER if is_social_post else API_RATE_LIMITER):
             return
         try:
-            body = self._read_json_body()
+            max_body = 128_000 if (is_social_post or parsed.path.startswith("/api/cowatch/")) else 500_000
+            body = self._read_json_body(max_bytes=max_body)
             if parsed.path == "/api/social/post":
                 post = self._get_social_store().create_post(body)
                 self._send_json({"ok": True, "post": post}, status=HTTPStatus.CREATED, cors=True)
@@ -8977,6 +9288,8 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json(res, status=HTTPStatus.OK)
                 return
             self._send_json({"ok": False, "error": "Unbekannter API-Endpunkt"}, status=HTTPStatus.NOT_FOUND)
+        except PayloadTooLargeError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE, cors=is_social_post)
         except PermissionError as exc:
             self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.FORBIDDEN, cors=is_social_post)
         except ValueError as exc:
@@ -8987,20 +9300,72 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             self._send_json({"ok": False, "error": f"Abruf fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
 
 
+class HardenedFeedHTTPServer(ThreadingHTTPServer):
+    """Bounded ThreadingHTTPServer with thread cap & daemon workers to resist connection-flood OOM."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, server_address, RequestHandlerClass, *, max_concurrent: int = 128):
+        self._conn_sem = threading.BoundedSemaphore(max(8, int(max_concurrent)))
+        super().__init__(server_address, RequestHandlerClass)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_sem.release()
+
+    def process_request(self, request, client_address):
+        if not self._conn_sem.acquire(blocking=False):
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nBusy")
+            except Exception:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._conn_sem.release()
+            raise
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Feed Local-First Companion Server")
+    global OUTBOUND_PROXY_URL
+    ap = argparse.ArgumentParser(description="Feed Local-First Companion & Public Relay Server")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8092)
     ap.add_argument("--social-db", default=str(DEFAULT_SOCIAL_DB), help="SQLite file for signed Social Relay posts")
     ap.add_argument("--media-dir", action="append", default=[], help="Optional local-only music/video directory (strictly 127.0.0.1)")
     ap.add_argument("--allow-local-test", action="store_true", help="Allow loopback URLs (for automated tests only)")
     ap.add_argument("--trust-proxy", action="store_true", help="Trust X-Real-IP / X-Forwarded-For for rate limiting behind Caddy/Nginx")
+    ap.add_argument("--public-relay", action="store_true", help="Hard-disable local media endpoints even on loopback (recommended for public VPS)")
+    ap.add_argument("--no-access-log", action="store_true", help="Suppress HTTP request logging completely")
+    ap.add_argument("--outbound-proxy", default="", help="Optional outbound HTTP proxy URL for server-side fetches (or set FEED_PROXY)")
     ap.add_argument("--verbose-logs", action="store_true", help="Include IP/query details in stderr logs (off by default for GDPR)")
+    ap.add_argument("--admin-delete-post", default="", help="Local operator moderation: delete one social post by ID and exit")
+    ap.add_argument("--admin-purge-pub", default="", help="Local operator moderation: purge all posts/vouches/profile for a pubId and exit")
     args = ap.parse_args()
 
     store = SocialStore(Path(args.social_db))
+    if args.admin_delete_post:
+        n = store.admin_delete_post(args.admin_delete_post)
+        print(json.dumps({"ok": True, "action": "admin_delete_post", "postId": args.admin_delete_post, "deleted": n}))
+        return
+    if args.admin_purge_pub:
+        res = store.admin_purge_pub(args.admin_purge_pub)
+        print(json.dumps({"ok": True, "action": "admin_purge_pub", "pubId": args.admin_purge_pub, **res}))
+        return
+
+    public_relay = bool(args.public_relay or os.environ.get("FEED_PUBLIC_RELAY", "").strip() in ("1", "true", "yes"))
+    no_access_log = bool(args.no_access_log or os.environ.get("FEED_NO_ACCESS_LOG", "").strip() in ("1", "true", "yes"))
+    if args.outbound_proxy:
+        OUTBOUND_PROXY_URL = args.outbound_proxy.strip()
+
     media_lib = get_default_local_media_library()
-    if args.media_dir:
+    if args.media_dir and not public_relay:
         try:
             media_lib.set_dirs(args.media_dir, persist=False)
         except Exception as exc:
@@ -9012,12 +9377,15 @@ def main():
             "allow_local_test": args.allow_local_test,
             "trust_proxy": args.trust_proxy,
             "verbose_logs": args.verbose_logs,
+            "public_relay": public_relay,
+            "no_access_log": no_access_log,
             "social_store": store,
             "local_media_lib": media_lib,
         },
     )
-    srv = ThreadingHTTPServer((args.host, args.port), handler_cls)
-    print(f"Feed Local Server listening on http://{args.host}:{args.port}/", flush=True)
+    srv = HardenedFeedHTTPServer((args.host, args.port), handler_cls)
+    mode_lbl = "Public Relay" if public_relay else "Local Companion"
+    print(f"Feed {mode_lbl} Server listening on http://{args.host}:{args.port}/", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
