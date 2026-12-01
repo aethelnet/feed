@@ -21374,8 +21374,10 @@
       await ensureCid(b.blobCid);
       await ensureCid(b.audioBlobCid);
       await ensureCid(b.imageBlobCid);
+      await ensureCid(b.videoBlobCid);
       if (b._audioStash) await ensureCid(b._audioStash.audioBlobCid);
       if (b._imageStash) await ensureCid(b._imageStash.imageBlobCid);
+      if (b._videoStash) await ensureCid(b._videoStash.videoBlobCid);
       for (const im of b.items || []) {
         if (im) await ensureCid(im.blobCid);
       }
@@ -21970,6 +21972,7 @@
           const arVal = clamp(Number(b.aspectRatio || (isAudioEmbed ? 2.6 : 1.7778)), 0.52, 2.8);
           const isVert = !isAudioEmbed && arVal < 0.85;
           const durLbl = Number(b.durationSec || 0) > 0 ? ENG.fmtTime(b.durationSec) : "";
+          const nativeVideoSrc = b.videoUrl || (b.videoBlobCid ? state.blobUrls[b.videoBlobCid] : "") || "";
           const provName =
             b.provider === "youtube" ? "YouTube (NoCookie)"
             : b.provider === "vimeo" ? "Vimeo (DNT)"
@@ -21977,13 +21980,13 @@
             : b.provider === "dailymotion" ? "Dailymotion"
             : b.provider === "mixcloud" ? "Mixcloud"
             : b.provider === "soundcloud" ? "SoundCloud"
-            : b.videoUrl ? (String(b.videoUrl).toLowerCase().includes("archive.org") ? "Internet Archive" : T("HTML5 Video", "HTML5 Video"))
+            : nativeVideoSrc ? (String(nativeVideoSrc).toLowerCase().includes("archive.org") ? "Internet Archive" : T("HTML5 Video", "HTML5 Video"))
             : b.provider || "Embed";
-          const provTag = formatMediaProviderTag(b.provider, !!b.videoUrl, b.videoUrl);
+          const provTag = formatMediaProviderTag(b.provider, !!nativeVideoSrc, nativeVideoSrc);
           const fmtSuppressedVid = !isAudioEmbed && isVideoSuppressedByFormat(sp);
           const manualShowPic = !!(state.videoShowPicOverrideById && state.videoShowPicOverrideById[c.id]);
           const isAudOnly = !isAudioEmbed && ((fmtSuppressedVid && !manualShowPic) || !!(state.videoAudioOnlyById && state.videoAudioOnlyById[c.id]));
-          if (b.videoUrl) {
+          if (nativeVideoSrc) {
             const nativePoster = b.posterUrl || c.coverImage || "";
             const posterAttr = nativePoster ? ` poster="${esc(nativePoster)}"` : "";
             const savedV = state.mediaProgressById && state.mediaProgressById[c.id] ? state.mediaProgressById[c.id] : null;
@@ -21997,7 +22000,7 @@
             blkInner = `
               <div class="cm-video-box is-native ${isVert ? "is-vertical" : ""} ${isAudOnly ? "is-audio-only" : ""}" data-video-box-card="${esc(c.id)}" data-video-box-bi="${bi}" style="--vid-ar:${arVal.toFixed(4)};">
                 <div class="vid-stage-wrap">
-                  <video class="cm-native-video" playsinline preload="metadata" data-video-card-id="${esc(c.id)}"${posterAttr} src="${esc(b.videoUrl)}">${tracksHtml}</video>
+                  <video class="cm-native-video" playsinline preload="metadata" data-video-card-id="${esc(c.id)}"${posterAttr} src="${esc(nativeVideoSrc)}">${tracksHtml}</video>
                   <div class="cm-media-facade is-native-overlay" data-vid-act="toggle" role="button" tabindex="0" aria-label="${esc(T("Video abspielen", "Play video"))}">
                     ${nativePoster ? `<img class="cm-facade-poster" src="${esc(nativePoster)}" alt="${esc(b.label || c.title)}" loading="lazy" onerror="this.style.display='none';this.closest('.cm-media-facade')?.classList.add('is-poster-broken')" />` : `<div class="cm-facade-blank"><span class="cm-facade-blank-title">${esc(shortLabel(b.label || c.title || "Video", 64))}</span></div>`}
                     <span class="cm-facade-prov mono">${esc(provTag)}</span>
@@ -29003,6 +29006,35 @@
     return clean.toFixed(2).replace(/\.?0+$/, "");
   }
 
+  function snapMagneticSplit(rawPos, minPos = 0, maxPos = 1, minCell = 0.12, bypassSnap = false) {
+    const span = Math.max(0.0001, maxPos - minPos);
+    const clamped = Math.max(minPos + minCell, Math.min(maxPos - minCell, rawPos));
+    const norm = (clamped - minPos) / span;
+    if (!bypassSnap) {
+      const detents = [
+        { f: 0.5, radius: 0.036, label: "50 / 50" },
+        { f: 1 / 3, radius: 0.026, label: "1/3 · 2/3" },
+        { f: 2 / 3, radius: 0.026, label: "2/3 · 1/3" },
+        { f: 0.25, radius: 0.022, label: "1/4 · 3/4" },
+        { f: 0.75, radius: 0.022, label: "3/4 · 1/4" },
+      ];
+      let best = null;
+      let bestDist = Infinity;
+      for (const dt of detents) {
+        const p = minPos + dt.f * span;
+        if (p < minPos + minCell - FE_EPS || p > maxPos - minCell + FE_EPS) continue;
+        const dist = Math.abs(norm - dt.f);
+        if (dist <= dt.radius && dist < bestDist) {
+          bestDist = dist;
+          best = { pos: feR6(p), label: dt.label, snapped: true };
+        }
+      }
+      if (best) return best;
+    }
+    const leftPct = Math.round(norm * 100);
+    return { pos: feR6(clamped), label: `${leftPct}% · ${100 - leftPct}%`, snapped: false };
+  }
+
   function snapHarmonicSplit(rawPos, minPos, maxPos, minCell = 0.12) {
     const span = maxPos - minPos;
     if (span <= minCell * 2) return { pos: feR6((minPos + maxPos) / 2), label: "1/2 · 1/2" };
@@ -29428,6 +29460,25 @@
         <div class="fe-pane-audio-meta"><span class="fe-pane-audio-lbl">${esc(p.audioLabel || "Audio")}</span>${rawDur > 0 ? `<span class="fe-pane-audio-dur">${esc(durLbl)}</span>` : ""}</div>
       </div>`;
     }
+    if (p.kind === "video") {
+      const vidCid = p.videoBlobCid || (p.kind === "video" ? p.blobCid : null) || null;
+      const nativeSrc = p.videoUrl || (vidCid ? state.blobUrls[vidCid] : null) || "";
+      const hasEmbed = !!(p.videoEmbedUrl || (p.videoProvider === "youtube" && p.videoId));
+      const poster = p.videoPosterUrl || (p.videoProvider === "youtube" && p.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(p.videoId)}/hqdefault.jpg` : "");
+      const provTag = formatMediaProviderTag(p.videoProvider, !!nativeSrc, nativeSrc);
+      const durSec = Number(p.videoDurationSec || 0);
+      const durLbl = durSec > 0 ? ENG.fmtTime(durSec) : "";
+      const vidLabel = (p.videoLabel || p.text || "").trim();
+      if (!nativeSrc && !hasEmbed) {
+        return `<div class="muted sm" style="margin:auto;opacity:0.45;">Video</div>`;
+      }
+      return `<div class="comp-vid-facade${isMini ? " is-mini" : ""}" data-ip-play-video-pane="${esc(p.id)}" data-ip-card="${esc(opts.cardUid || "")}" role="button" tabindex="0" title="${esc(T("Video abspielen (0 % Autoplay)", "Play video (0% autoplay)"))}">
+        ${poster ? `<img class="comp-vid-poster" src="${esc(poster)}" alt="${esc(vidLabel || "Video")}" loading="lazy" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" onerror="this.style.display='none'" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(vidLabel || provTag, 48))}</span></div>`}
+        <span class="cm-facade-prov mono">${esc(provTag)}</span>
+        ${durLbl && !isMini ? `<span class="cm-facade-dur mono">${esc(durLbl)}</span>` : ""}
+        <button type="button" class="cm-facade-play comp-vid-play mono" data-ip-play-video-pane="${esc(p.id)}" data-ip-card="${esc(opts.cardUid || "")}">${isMini ? "▶" : `▶ ${T("Abspielen", "Play")}`}</button>
+      </div>`;
+    }
     if (p.kind === "link") {
       const thumbUrl = p.originImageUrl || p.imageUrl || (p.originBlobCid ? state.blobUrls[p.originBlobCid] : null);
       let hostLbl = p.originAuthor || "";
@@ -29484,14 +29535,30 @@
     const hLeaf = leaves.find((p) => p.kind === "heading" && (p.text || "").trim());
     const tLeaf = leaves.find((p) => (p.kind === "text" || p.kind === "quote" || p.kind === "caption") && (p.text || "").trim());
     const aLeaf = leaves.find((p) => p.kind === "audio" && (p.audioLabel || p.originTitle));
-    const rawTitle = (hLeaf && hLeaf.text) || (tLeaf && tLeaf.text.split("\n")[0]) || (aLeaf && (aLeaf.audioLabel || aLeaf.originTitle)) || (card.forkedFrom && card.forkedFrom.title) || "Kachel";
+    const vLeaf = leaves.find((p) => p.kind === "video" && (p.videoLabel || p.videoSourceUrl || p.originTitle));
+    const rawTitle = (hLeaf && hLeaf.text) || (tLeaf && tLeaf.text.split("\n")[0]) || (aLeaf && (aLeaf.audioLabel || aLeaf.originTitle)) || (vLeaf && (vLeaf.videoLabel || vLeaf.originTitle)) || (card.forkedFrom && card.forkedFrom.title) || "Kachel";
     card.title = shortLabel(rawTitle.replace(/\s+/g, " ").trim(), 72) || "Kachel";
-    card.body = leaves.map((p) => (p.text || p.audioLabel || "").trim()).filter(Boolean).join("\n").slice(0, 260) || "Kachel-Komposition";
+    card.body = leaves.map((p) => (p.text || p.audioLabel || p.videoLabel || "").trim()).filter(Boolean).join("\n").slice(0, 260) || "Kachel-Komposition";
     card.blocks = leaves
       .map((p) => {
         const imgCid = p.imageBlobCid || (p.kind === "image" ? p.blobCid : null);
         const audCid = p.audioBlobCid || (p.kind === "audio" ? p.blobCid : null);
+        const vidCid = p.videoBlobCid || (p.kind === "video" ? p.blobCid : null);
         if (p.kind === "image" && (imgCid || p.imageUrl)) return { type: "image", blobCid: imgCid || null, imageUrl: p.imageUrl || null, caption: p.text || "" };
+        if (p.kind === "video" && (p.videoUrl || vidCid || p.videoEmbedUrl || p.videoId)) {
+          return {
+            type: "video",
+            provider: p.videoProvider || (p.videoUrl || vidCid ? "native" : "youtube"),
+            videoId: p.videoId || "",
+            embedUrl: p.videoEmbedUrl || "",
+            videoUrl: p.videoUrl || "",
+            videoBlobCid: vidCid || null,
+            posterUrl: p.videoPosterUrl || "",
+            durationSec: Number(p.videoDurationSec || 0),
+            aspectRatio: Number(p.videoAspectRatio || 1.7778),
+            label: p.videoLabel || p.text || "Video",
+          };
+        }
         if (p.kind === "audio" && (p.audioUrl || audCid || p.audioLabel || p.sourceUrl)) {
           return {
             type: "audio",
@@ -29885,6 +29952,28 @@
                    <span style="font-size:18px;line-height:1;">♪</span>
                    <span>Audio laden</span>
                  </button>`;
+          } else if (p.kind === "video") {
+            const vidCid = p.videoBlobCid || (p.kind === "video" ? p.blobCid : null) || null;
+            const nativeSrc = p.videoUrl || (vidCid ? state.blobUrls[vidCid] : null) || "";
+            const hasVid = Boolean(nativeSrc || p.videoEmbedUrl || (p.videoProvider === "youtube" && p.videoId));
+            const poster = p.videoPosterUrl || (p.videoProvider === "youtube" && p.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(p.videoId)}/hqdefault.jpg` : "");
+            const provTag = formatMediaProviderTag(p.videoProvider, !!nativeSrc, nativeSrc);
+            innerHtml = hasVid
+              ? `<div class="fe-pane-video-wrap">
+                   ${poster ? `<img class="comp-vid-poster" src="${esc(poster)}" alt="${esc(p.videoLabel || "Video")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" onerror="this.style.display='none'" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.videoLabel || provTag, 48))}</span></div>`}
+                   <span class="cm-facade-prov mono">${esc(provTag)}</span>
+                   <div class="fe-pane-video-edit-bar">
+                     <button type="button" class="fe-pane-img-chip" data-ip-pick-video="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">${T("Datei", "File")}</button>
+                     <button type="button" class="fe-pane-img-chip" data-ip-video-clear="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" title="${T("Video / URL ändern", "Change video / URL")}">${T("Ändern", "Change")}</button>
+                   </div>
+                 </div>`
+              : `<div class="fe-pane-video-empty">
+                   <div class="fe-pane-video-row">
+                     <input type="url" class="ip-link-url-inp" data-ip-video-url="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" value="${esc(p.videoSourceUrl || "")}" placeholder="${esc(T("YouTube, Vimeo, PeerTube oder MP4-URL…", "YouTube, Vimeo, PeerTube or MP4 URL…"))}" aria-label="Video-URL" />
+                     <button type="button" class="ip-mb-btn" data-ip-video-apply="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">${T("Laden", "Load")}</button>
+                   </div>
+                   <button type="button" class="ip-mb-btn fe-pane-video-file-btn" data-ip-pick-video="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">▶ ${T("Lokale Video-Datei (.mp4 / .webm)", "Local video file (.mp4 / .webm)")}</button>
+                 </div>`;
           } else if (p.kind === "quote") {
             innerHtml = `<div class="fe-pane-quote-bar">
               <textarea class="fe-pane-ta ip-pane-ta" data-ip-ta="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" placeholder="Zitat — oder Feed-Karte hier reinziehen…">${esc(p.text || "")}</textarea>
@@ -29917,9 +30006,9 @@
       ? seams
           .map((sm) => {
             if (sm.axis === "v") {
-              return `<div class="fe-seam-handle is-v ip-seam" data-ip-seam="${esc(sm.splitId)}" data-ip-card="${esc(t.baseId)}" style="left:${(sm.pos * 100).toFixed(4)}%;top:calc(${(sm.spanStart * 100).toFixed(4)}% + 7px);height:calc(${((sm.spanEnd - sm.spanStart) * 100).toFixed(4)}% - 14px);" title="Ziehen — rastet auf 1/2, 1/3, 1/4 … 1/8"></div>`;
+              return `<div class="fe-seam-handle is-v ip-seam" data-ip-seam="${esc(sm.splitId)}" data-ip-card="${esc(t.baseId)}" style="left:${(sm.pos * 100).toFixed(4)}%;top:calc(${(sm.spanStart * 100).toFixed(4)}% + 7px);height:calc(${((sm.spanEnd - sm.spanStart) * 100).toFixed(4)}% - 14px);" title="${esc(T("Ziehen — rastet magnetisch auf 50/50, 1/3 & 2/3 (Alt = frei · Doppelklick = 50/50)", "Drag — magnetically snaps at 50/50, 1/3 & 2/3 (Alt = free · double-click = 50/50)"))}"></div>`;
             }
-            return `<div class="fe-seam-handle is-h ip-seam" data-ip-seam="${esc(sm.splitId)}" data-ip-card="${esc(t.baseId)}" style="top:${(sm.pos * 100).toFixed(4)}%;left:calc(${(sm.spanStart * 100).toFixed(4)}% + 7px);width:calc(${((sm.spanEnd - sm.spanStart) * 100).toFixed(4)}% - 14px);" title="Ziehen — rastet auf 1/2, 1/3, 1/4 … 1/8"></div>`;
+            return `<div class="fe-seam-handle is-h ip-seam" data-ip-seam="${esc(sm.splitId)}" data-ip-card="${esc(t.baseId)}" style="top:${(sm.pos * 100).toFixed(4)}%;left:calc(${(sm.spanStart * 100).toFixed(4)}% + 7px);width:calc(${((sm.spanEnd - sm.spanStart) * 100).toFixed(4)}% - 14px);" title="${esc(T("Ziehen — rastet magnetisch auf 50/50, 1/3 & 2/3 (Alt = frei · Doppelklick = 50/50)", "Drag — magnetically snaps at 50/50, 1/3 & 2/3 (Alt = free · double-click = 50/50)"))}"></div>`;
           })
           .join("")
       : "";
@@ -29928,7 +30017,7 @@
     let outerRailsHtml = "";
     let stylePopHtml = "";
     if (isEditing && activeLeaf) {
-      const kinds = [["heading", T("Titel", "Title")], ["text", "Text"], ["image", T("Bild", "Image")], ["quote", T("Zitat", "Quote")], ["link", "Link"], ["audio", "Audio"]];
+      const kinds = [["heading", T("Titel", "Title")], ["text", "Text"], ["image", T("Bild", "Image")], ["quote", T("Zitat", "Quote")], ["link", "Link"], ["audio", "Audio"], ["video", "Video"]];
       const kindBtns = kinds
         .map(([k, lbl]) => `<button type="button" class="ip-mb-btn ${activeLeaf.kind === k ? "is-on" : ""}" data-ip-kind="${k}" data-ip-card="${esc(t.baseId)}">${lbl}</button>`)
         .join("");
@@ -29964,7 +30053,7 @@
         }).join("");
         const activeStep = clamp(Math.round(Number(activeLeaf.scaleStep || 0)), -2, 3);
         const stepLbl = activeStep === 0 ? "0" : activeStep > 0 ? `+${activeStep}` : String(activeStep);
-        const isMediaPane = activeLeaf.kind === "image" || activeLeaf.kind === "audio";
+        const isMediaPane = activeLeaf.kind === "image" || activeLeaf.kind === "audio" || activeLeaf.kind === "video";
         const cardVis = ["local", "e2ee", "anon", "public"].includes(base.visibility) ? base.visibility : "local";
         const cardChan = String(base.channel || "");
         const dl = $("#ip-channel-list");
@@ -29981,8 +30070,8 @@
                        <button type="button" class="ip-mb-btn mono ${activeStep !== 0 ? "is-on" : ""}" data-ip-scale="0" data-ip-card="${esc(t.baseId)}" title="${T("Auf Standardgröße zurücksetzen", "Reset to default size")}">${stepLbl}</button>
                        <button type="button" class="ip-mb-btn" data-ip-scale="1" data-ip-card="${esc(t.baseId)}" title="${T("Eine harmonische Stufe größer", "One step larger")}">A+</button>
                      </div>`
-                  : activeLeaf.kind === "image"
-                  ? `<span class="ip-sp-lbl">${T("Bild", "Image")}</span>
+                  : activeLeaf.kind === "image" || activeLeaf.kind === "video"
+                  ? `<span class="ip-sp-lbl">${activeLeaf.kind === "video" ? "Video" : T("Bild", "Image")}</span>
                      <button type="button" class="ip-mb-btn" data-ip-fit="${esc(t.baseId)}">${activeLeaf.fit === "contain" ? T("Ganz", "Fit") : T("Füllen", "Fill")}</button>`
                   : `<span class="ip-sp-lbl">${T("Zelle", "Pane")}</span>`
               }
@@ -30526,6 +30615,89 @@
     toast(T("Karte dauerhaft gelöscht", "Card permanently deleted"));
   }
 
+  function applyVideoUrlToBspLeaf(card, leaf, rawUrl) {
+    if (!card || !leaf) return false;
+    const url = String(rawUrl || "").trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      toast(T("Bitte eine gültige Video-URL (https://…) eingeben", "Please enter a valid video URL (https://…)"));
+      return false;
+    }
+    const direct = detectAutoMediaBlockFromUrl(url);
+    const isDirectFile = /\.(mp4|webm|ogv|mov|m4v)(\?|$)/i.test(url);
+    if (!direct && !isDirectFile) {
+      toast(T("Unterstützt: YouTube, Vimeo, PeerTube oder direkte .mp4/.webm-URLs", "Supported: YouTube, Vimeo, PeerTube or direct .mp4/.webm URLs"));
+      return false;
+    }
+    leaf.kind = "video";
+    leaf.videoBlobCid = null;
+    leaf.videoSourceUrl = url;
+    if (isDirectFile && !direct) {
+      let host = "video";
+      try { host = new URL(url).hostname.replace(/^www\./, ""); } catch {}
+      leaf.videoProvider = "native";
+      leaf.videoId = "";
+      leaf.videoEmbedUrl = "";
+      leaf.videoUrl = url;
+      leaf.videoPosterUrl = "";
+      leaf.videoLabel = host;
+      leaf.videoDurationSec = 0;
+      leaf.videoAspectRatio = 1.7778;
+    } else {
+      leaf.videoProvider = direct.provider || "youtube";
+      leaf.videoId = direct.videoId || "";
+      leaf.videoEmbedUrl = direct.embedUrl || "";
+      leaf.videoUrl = direct.videoUrl || "";
+      leaf.videoPosterUrl = direct.posterUrl || "";
+      leaf.videoLabel = direct.label || leaf.videoProvider;
+      leaf.videoDurationSec = Number(direct.durationSec || 0);
+      leaf.videoAspectRatio = Number(direct.aspectRatio || 1.7778);
+    }
+    leaf._videoStash = {
+      videoProvider: leaf.videoProvider,
+      videoId: leaf.videoId,
+      videoEmbedUrl: leaf.videoEmbedUrl,
+      videoUrl: leaf.videoUrl,
+      videoBlobCid: null,
+      videoPosterUrl: leaf.videoPosterUrl,
+      videoLabel: leaf.videoLabel,
+      videoDurationSec: leaf.videoDurationSec,
+      videoAspectRatio: leaf.videoAspectRatio,
+      videoSourceUrl: leaf.videoSourceUrl,
+    };
+    syncBspCardSummary(card, true);
+    renderGrid();
+    // Silently enrich title/poster via /api/web/distill when local companion is online
+    if (state.localCompanionOnline && !isDirectFile) {
+      fetch("/api/web/distill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, useWayback: false }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          const dc = data && data.ok && data.card ? data.card : null;
+          if (!dc) return;
+          const liveLeaf = card.layout?.root ? bspFindLeaf(card.layout.root, leaf.id) : leaf;
+          if (!liveLeaf || liveLeaf.kind !== "video") return;
+          const vBlk = Array.isArray(dc.blocks) ? dc.blocks.find((b) => b && b.type === "video") : null;
+          if (dc.title) liveLeaf.videoLabel = dc.title.slice(0, 80);
+          if (vBlk?.posterUrl || dc.coverImage) liveLeaf.videoPosterUrl = vBlk?.posterUrl || dc.coverImage;
+          if (vBlk?.durationSec) liveLeaf.videoDurationSec = Number(vBlk.durationSec);
+          if (vBlk?.aspectRatio) liveLeaf.videoAspectRatio = Number(vBlk.aspectRatio);
+          if (liveLeaf._videoStash) {
+            liveLeaf._videoStash.videoLabel = liveLeaf.videoLabel;
+            liveLeaf._videoStash.videoPosterUrl = liveLeaf.videoPosterUrl;
+            liveLeaf._videoStash.videoDurationSec = liveLeaf.videoDurationSec;
+          }
+          syncBspCardSummary(card, true);
+          renderGrid();
+        })
+        .catch(() => {});
+    }
+    toast(T("Video-Zelle gesetzt (0 % Autoplay)", "Video pane set (0% autoplay)"));
+    return true;
+  }
+
   async function attachFileToInPlacePane(cardId, paneId, file) {
     if (!file) return;
     const card = DATA.cards.find((c) => c.id === cardId);
@@ -30533,8 +30705,38 @@
     const leaf = bspFindLeaf(card.layout.root, paneId) || bspCollectLeaves(card.layout.root)[0];
     if (!leaf) return;
     const isAudio = String(file.type || "").startsWith("audio/") || /\.(mp3|wav|ogg|flac|m4a|opus)$/i.test(file.name || "");
+    const isVideo = String(file.type || "").startsWith("video/") || /\.(mp4|webm|ogv|mov|m4v)$/i.test(file.name || "");
     const cid = makeCid(file.name + file.size + Date.now());
-    if (isAudio) {
+    if (isVideo) {
+      const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
+      state.blobUrls[cid] = url;
+      leaf.kind = "video";
+      leaf.videoProvider = "native";
+      leaf.videoId = "";
+      leaf.videoEmbedUrl = "";
+      leaf.videoUrl = "";
+      leaf.videoBlobCid = cid;
+      leaf.blobCid = cid;
+      leaf.videoLabel = file.name.replace(/\.[^.]+$/, "");
+      leaf.videoPosterUrl = "";
+      leaf.videoDurationSec = 0;
+      leaf.videoAspectRatio = 1.7778;
+      leaf._videoStash = {
+        videoProvider: "native",
+        videoId: "",
+        videoEmbedUrl: "",
+        videoUrl: "",
+        videoBlobCid: cid,
+        videoPosterUrl: "",
+        videoLabel: leaf.videoLabel,
+        videoDurationSec: 0,
+        videoAspectRatio: 1.7778,
+        videoSourceUrl: "",
+      };
+      syncBspCardSummary(card, true);
+      renderGrid();
+      toast(T(`Video geladen: ${shortLabel(leaf.videoLabel, 24)}`, `Video loaded: ${shortLabel(leaf.videoLabel, 24)}`));
+    } else if (isAudio) {
       const meta = await ENG.decodeAudioFileMeta(file);
       const url = await ENG.putBlob(cid, file, { name: file.name, type: file.type });
       state.blobUrls[cid] = url;
@@ -31032,10 +31234,11 @@
     const localRaw = isV
       ? (norm - d.rect.x) / Math.max(0.01, d.rect.w)
       : (norm - d.rect.y) / Math.max(0.01, d.rect.h);
-    const snapped = snapHarmonicSplit(localRaw, 0, 1, 0.12);
+    const snapped = snapMagneticSplit(localRaw, 0, 1, 0.12, !!e.altKey);
     const splitPx = isV ? sr.width * d.rect.w : sr.height * d.rect.h;
     const minRatio = Math.min(0.42, Math.max(0.125, 44 / Math.max(1, splitPx)));
     const nextRatio = clamp(snapped.pos, minRatio, 1 - minRatio);
+    d.seamEl?.classList.toggle("is-snapped", !!snapped.snapped);
     if (Math.abs(nextRatio - d.splitNode.ratio) > FE_EPS) {
       d.splitNode.ratio = nextRatio;
       // Live DOM update of all leaves + seams inside this card without losing pointer capture
@@ -31075,12 +31278,13 @@
     }
     const badge = d.stageEl.querySelector(`[data-ip-badge="${CSS.escape(d.card.id)}"]`);
     if (badge) {
-      const nextLbl = snapped.label || `${formatSquareFrac(nextRatio)} · ${formatSquareFrac(1 - nextRatio)}`;
-      if (badge.textContent !== nextLbl) {
+      const nextLbl = snapped.label || `${Math.round(nextRatio * 100)}% · ${Math.round((1 - nextRatio) * 100)}%`;
+      if (badge.textContent !== nextLbl && snapped.snapped) {
         badge.classList.remove("is-detent");
         void badge.offsetWidth;
         badge.classList.add("is-detent");
       }
+      badge.classList.toggle("is-detent-lock", !!snapped.snapped);
       badge.textContent = nextLbl;
       badge.classList.remove("hidden");
       const bx = isV ? (d.rect.x + d.rect.w * nextRatio) * 100 : (d.rect.x + d.rect.w * 0.5) * 100;
@@ -31095,8 +31299,12 @@
     state.inPlaceSeamDrag = null;
     try { viewport.releasePointerCapture(e.pointerId); } catch {}
     if (!d) return;
-    d.seamEl?.classList.remove("is-active");
-    d.stageEl?.querySelector(`[data-ip-badge="${CSS.escape(d.card.id)}"]`)?.classList.add("hidden");
+    d.seamEl?.classList.remove("is-active", "is-snapped");
+    const badge = d.stageEl?.querySelector(`[data-ip-badge="${CSS.escape(d.card.id)}"]`);
+    if (badge) {
+      badge.classList.add("hidden");
+      badge.classList.remove("is-detent-lock");
+    }
     syncBspCardSummary(d.card, true);
     renderGrid();
   }
@@ -31370,6 +31578,21 @@
             imageBlobCid: imgCid,
             fit: leaf.fit || "cover",
           };
+        } else if (leaf.kind === "video" && (leaf.videoUrl || leaf.videoBlobCid || leaf.videoEmbedUrl || leaf.videoId)) {
+          const vidCid = leaf.videoBlobCid || (leaf.kind === "video" ? leaf.blobCid : null) || null;
+          if (vidCid) leaf.videoBlobCid = vidCid;
+          leaf._videoStash = {
+            videoProvider: leaf.videoProvider || "youtube",
+            videoId: leaf.videoId || "",
+            videoEmbedUrl: leaf.videoEmbedUrl || "",
+            videoUrl: leaf.videoUrl || "",
+            videoBlobCid: vidCid,
+            videoPosterUrl: leaf.videoPosterUrl || "",
+            videoLabel: leaf.videoLabel || "",
+            videoDurationSec: Number(leaf.videoDurationSec || 0),
+            videoAspectRatio: Number(leaf.videoAspectRatio || 1.7778),
+            videoSourceUrl: leaf.videoSourceUrl || "",
+          };
         }
 
         const nextKind = kindBtn.dataset.ipKind;
@@ -31430,6 +31653,42 @@
                 leaf.endSec = Number(origAudio.endSec || origAudio.durationSec || 0);
                 leaf.peaks = origAudio.peaks || null;
                 leaf.synthPreset = origAudio.synthPreset || "tape";
+              }
+            }
+          }
+        } else if (leaf.kind === "video") {
+          if (leaf._videoStash) {
+            const st = leaf._videoStash;
+            leaf.videoProvider = st.videoProvider || "youtube";
+            leaf.videoId = st.videoId || "";
+            leaf.videoEmbedUrl = st.videoEmbedUrl || "";
+            leaf.videoUrl = st.videoUrl || "";
+            leaf.videoBlobCid = st.videoBlobCid || null;
+            leaf.blobCid = st.videoBlobCid || null;
+            leaf.videoPosterUrl = st.videoPosterUrl || "";
+            leaf.videoLabel = st.videoLabel || "";
+            leaf.videoDurationSec = Number(st.videoDurationSec || 0);
+            leaf.videoAspectRatio = Number(st.videoAspectRatio || 1.7778);
+            leaf.videoSourceUrl = st.videoSourceUrl || "";
+          } else {
+            if (leaf.blobCid && ((leaf.imageBlobCid && leaf.blobCid === leaf.imageBlobCid) || (leaf.audioBlobCid && leaf.blobCid === leaf.audioBlobCid))) {
+              leaf.blobCid = null;
+            }
+            const srcId = leaf.originBaseId || (card.forkedFrom && card.forkedFrom.baseId) || null;
+            if (!leaf.videoUrl && !leaf.videoBlobCid && !leaf.videoEmbedUrl && !leaf.videoId && srcId) {
+              const origCard = DATA.cards.find((x) => x.id === srcId);
+              const origVid = origCard ? buildBlocksFallback(origCard).find((b) => b && b.type === "video" && !isAudioEmbedBlock(b)) : null;
+              if (origVid) {
+                leaf.videoProvider = origVid.provider || "youtube";
+                leaf.videoId = origVid.videoId || "";
+                leaf.videoEmbedUrl = origVid.embedUrl || "";
+                leaf.videoUrl = origVid.videoUrl || "";
+                leaf.videoBlobCid = origVid.videoBlobCid || null;
+                leaf.videoPosterUrl = origVid.posterUrl || origCard.coverImage || "";
+                leaf.videoLabel = origVid.label || origCard.title || "Video";
+                leaf.videoDurationSec = Number(origVid.durationSec || 0);
+                leaf.videoAspectRatio = Number(origVid.aspectRatio || 1.7778);
+                leaf.videoSourceUrl = getCardPrimaryExternalUrl(origCard) || "";
               }
             }
           }
@@ -31577,6 +31836,68 @@
     if (pickAud) {
       state._ipPendingMedia = { cardId: pickAud.dataset.ipCard, paneId: pickAud.dataset.ipPickAudio };
       $("#ip-pane-audio-inp")?.click();
+      return true;
+    }
+
+    const pickVid = e.target.closest("[data-ip-pick-video]");
+    if (pickVid) {
+      state._ipPendingMedia = { cardId: pickVid.dataset.ipCard, paneId: pickVid.dataset.ipPickVideo };
+      $("#ip-pane-video-inp")?.click();
+      return true;
+    }
+
+    const applyVidBtn = e.target.closest("[data-ip-video-apply]");
+    if (applyVidBtn) {
+      const card = DATA.cards.find((c) => c.id === applyVidBtn.dataset.ipCard);
+      const paneId = applyVidBtn.dataset.ipVideoApply;
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, paneId);
+      const paneEl = applyVidBtn.closest(".ip-pane");
+      const inp = paneEl ? paneEl.querySelector("[data-ip-video-url]") : null;
+      if (card && leaf && inp) applyVideoUrlToBspLeaf(card, leaf, inp.value);
+      return true;
+    }
+
+    const clearVidBtn = e.target.closest("[data-ip-video-clear]");
+    if (clearVidBtn) {
+      const card = DATA.cards.find((c) => c.id === clearVidBtn.dataset.ipCard);
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, clearVidBtn.dataset.ipVideoClear);
+      if (card && leaf) {
+        leaf.videoUrl = "";
+        leaf.videoEmbedUrl = "";
+        leaf.videoId = "";
+        leaf.videoBlobCid = null;
+        leaf.videoPosterUrl = "";
+        syncBspCardSummary(card, true);
+        renderGrid();
+      }
+      return true;
+    }
+
+    const playVidPane = e.target.closest("[data-ip-play-video-pane]");
+    if (playVidPane) {
+      e.preventDefault();
+      e.stopPropagation();
+      const card = DATA.cards.find((c) => c.id === playVidPane.dataset.ipCard);
+      const tile = (state.currentTiles || []).find((x) => x.baseId === playVidPane.dataset.ipCard) || card;
+      const leaf = card && card.layout && card.layout.root && bspFindLeaf(card.layout.root, playVidPane.dataset.ipPlayVideoPane);
+      if (card && leaf) {
+        const vidCid = leaf.videoBlobCid || (leaf.kind === "video" ? leaf.blobCid : null) || null;
+        const nativeSrc = leaf.videoUrl || (vidCid ? state.blobUrls[vidCid] : null) || "";
+        if (!nativeSrc && (leaf.videoEmbedUrl || (leaf.videoProvider === "youtube" && leaf.videoId))) {
+          const rawEmb = leaf.videoEmbedUrl || `https://www.youtube-nocookie.com/embed/${encodeURIComponent(leaf.videoId)}?rel=0`;
+          if (isSafeVideoEmbedUrl(rawEmb)) {
+            mountEmbedInOmniPlayer(card, rawEmb, {
+              provider: formatMediaProviderTag(leaf.videoProvider, false, ""),
+              isAudioEmbed: false,
+              pinnedToCorner: true,
+              blockIdx: 0,
+              videoId: leaf.videoId || "",
+            });
+            return true;
+          }
+        }
+        if (tile) openCardReader(tile);
+      }
       return true;
     }
 
@@ -32195,6 +32516,12 @@
       renderGrid();
       toast("Bild direkt in Zelle gelegt");
     } else if (uriStr) {
+      const autoVid = detectAutoMediaBlockFromUrl(uriStr);
+      const isVidFile = /\.(mp4|webm|ogv|mov|m4v)(\?|$)/i.test(uriStr);
+      if ((autoVid && !autoVid.isAudioEmbed) || isVidFile) {
+        applyVideoUrlToBspLeaf(card, leaf, uriStr);
+        return;
+      }
       let host = uriStr;
       try { host = new URL(uriStr).hostname.replace(/^www\./, ""); } catch {}
       leaf.kind = "link";
@@ -32215,6 +32542,34 @@
     const file = e.target.files && e.target.files[0];
     e.target.value = "";
     if (file && state._ipPendingMedia) await attachFileToInPlacePane(state._ipPendingMedia.cardId, state._ipPendingMedia.paneId, file);
+  });
+  $("#ip-pane-video-inp")?.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (file && state._ipPendingMedia) await attachFileToInPlacePane(state._ipPendingMedia.cardId, state._ipPendingMedia.paneId, file);
+  });
+  $("#grid-tiles")?.addEventListener("dblclick", (e) => {
+    const seamEl = e.target.closest("[data-ip-seam]");
+    if (!seamEl) return;
+    const card = DATA.cards.find((c) => c.id === seamEl.dataset.ipCard);
+    const splitNode = card?.layout?.root ? bspFindSplit(card.layout.root, seamEl.dataset.ipSeam) : null;
+    if (!splitNode) return;
+    e.preventDefault();
+    e.stopPropagation();
+    splitNode.ratio = 0.5;
+    syncBspCardSummary(card, true);
+    renderGrid();
+    toast("50 / 50");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    const inp = e.target && e.target.matches && e.target.matches("[data-ip-video-url]") ? e.target : null;
+    if (!inp) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const card = DATA.cards.find((c) => c.id === inp.dataset.ipCard);
+    const leaf = card?.layout?.root ? bspFindLeaf(card.layout.root, inp.dataset.ipVideoUrl) : null;
+    if (card && leaf) applyVideoUrlToBspLeaf(card, leaf, inp.value);
   });
 
   // ---- Collapsible Bottom-Left Desk & Feed Popover (v39 decluttered: 2 clear blocks — Feed & Nähe + Tisch) ----
