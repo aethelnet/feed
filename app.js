@@ -1381,6 +1381,7 @@
     })(),
     audioHistory: [],
     readerHistory: [],
+    editingMarginaliaId: null,
     focusHistory: [],
     rssSubs: loadRssSubsLocal(),
     pendingRssNewCards: [], // v101: Silent background RSS staging queue (merged only on '+N neu' click)
@@ -1843,6 +1844,39 @@
     state.spaces.push(sp);
     persistSpacesLocal();
     return sp;
+  }
+
+  // ==================== MARGINALIA & INLINE TAG HELPERS (V124) ====================
+  function isMarginaliaNoteCard(c) {
+    if (!c) return false;
+    if (c.isMarginaliaNote) return true;
+    return !!(c.replyTo && !c.sheetDocId && !c.isForgeDoc);
+  }
+
+  function extractInlineHashtags(text) {
+    const out = [];
+    const seen = new Set();
+    const re = /(?:^|[\s(,.;:!?])#([a-zA-ZäöüÄÖÜß0-9_-]{2,28})/g;
+    let m;
+    while ((m = re.exec(String(text || ""))) !== null) {
+      const tg = m[1].toLowerCase();
+      if (!seen.has(tg)) {
+        seen.add(tg);
+        out.push(tg);
+      }
+      if (out.length >= 6) break;
+    }
+    return out;
+  }
+
+  function renderNoteBodyWithTagsHtml(text) {
+    const raw = esc(String(text || ""));
+    return raw
+      .replace(/(^|[\s(,.;:!?])#([a-zA-ZäöüÄÖÜß0-9_-]{2,28})/g, (_, pre, tg) => {
+        const clean = tg.toLowerCase();
+        return `${pre}<button type="button" class="t-tag cm-note-tag" data-explore-tag="${esc(clean)}" title="${esc(T(`In #${clean} eintauchen`, `Explore #${clean}`))}">#${esc(tg)}</button>`;
+      })
+      .replace(/\n/g, "<br/>");
   }
 
   // ==================== SCORING & ORDERED 2D SURFACE GRID (WITH LIVE PIN ALGO-GRAVITY!) ====================
@@ -5316,12 +5350,6 @@
     const isCollectionOnly = (!!sp.collectionOnly || isPersonalDesk) && !isWeitwinkel;
     const interMap = computeNodeInteractionMap(sp);
 
-    const isMarginaliaNoteCard = (c) => {
-      if (!c) return false;
-      if (c.isMarginaliaNote) return true;
-      return !!(c.replyTo && !c.sheetDocId && !c.isForgeDoc);
-    };
-
     const rawCandidates = DATA.cards
       .filter((c) => {
         // Inline marginalia notes live strictly one tier below full cards (anchored inside their source card, never occupying a full 2D desk slot).
@@ -7559,7 +7587,7 @@
         { type: "text", text: replyBody },
       ],
       artifact: `${cid} · ${T("Notiz zu", "Note on")} ${shortLabel(base.author, 16)}`,
-      tags: [...(base.tags || [])].slice(0, 4),
+      tags: Array.from(new Set([...extractInlineHashtags(replyBody), ...(base.tags || [])])).slice(0, 6),
       calmFriendly: true,
       depthFloors: {},
     };
@@ -10029,10 +10057,22 @@
     if (open) setSourcesDrawerOpen(true);
   }
 
-  function flyToSavedOrTrailItem(baseId, spaceId) {
+  function flyToSavedOrTrailItem(baseId, spaceId, { open = true } = {}) {
     closeAllSideDrawers();
     const card = DATA.cards.find((c) => c.id === baseId);
     if (card) {
+      const onCurrentDesk = (state.currentTiles || []).find((t) => !t.isClearing && !t.isToothGap && t.baseId === card.id);
+      if (open) {
+        if (!onCurrentDesk && spaceId && state.spaces.some((s) => s.id === spaceId) && state.activeSpaceId !== spaceId) {
+          state.activeSpaceId = spaceId;
+          state.diveStack = [];
+          state.floorZ = 0;
+          renderGrid("up");
+        }
+        const landedNow = (state.currentTiles || []).find((t) => !t.isClearing && !t.isToothGap && t.baseId === card.id);
+        openCardReader(landedNow || card);
+        return;
+      }
       const targetSp = state.spaces.find((s) => s.id === spaceId && (s.sources || []).includes(card.pool)) || findNativeSpaceForCard(card, activeSpace());
       state.activeSpaceId = targetSp.id;
     } else if (spaceId && state.spaces.some((s) => s.id === spaceId)) {
@@ -10186,41 +10226,32 @@
     if (!baseId) return;
     const card = DATA.cards.find((c) => c.id === baseId);
     if (!card) {
-      toast("Verlinkte Ziel-Karte nicht gefunden");
+      toast(T("Verlinkte Ziel-Karte nicht gefunden", "Linked card not found"));
       return;
     }
     state.inlineForgeOpen = false;
     state.inlineForgeCadOpen = false;
     closeAllSideDrawers();
     if (state.modal) closeCardModal();
-    const targetSp = findNativeSpaceForCard(card, activeSpace());
-    state.activeSpaceId = targetSp.id;
-    state.floorZ = 0;
-    state.diveStack = [];
-    state.unfoldedCard = null;
     const cleanP = String(passage || "").replace(/\s+/g, " ").trim();
     state.pulseTargetPassage = scope === "passage" && cleanP.length >= 2 ? { baseId: card.id, passage: cleanP } : null;
-    renderGrid();
-    const landed = state.currentTiles.find((t) => t.baseId === card.id);
-    if (landed) {
-      openCardReader(landed);
-      setTimeout(() => {
-        const mark = $("#grid-tiles .tile.is-unfolded mark.is-target-pulse");
-        if (mark) mark.scrollIntoView({ behavior: "smooth", block: "center" });
-      }, 120);
-      setTimeout(() => {
-        if (state.pulseTargetPassage && state.pulseTargetPassage.baseId === card.id) {
-          state.pulseTargetPassage = null;
-        }
-      }, 3200);
-      toast(
-        scope === "passage" && cleanP
-          ? `Gesprungen zur Stelle „${shortLabel(cleanP, 32)}“ in ${shortLabel(card.author, 18)}`
-          : `Gesprungen zu „${shortLabel(card.title, 34)}“`
-      );
-    } else {
-      flyToSavedOrTrailItem(card.id, targetSp.id);
-    }
+    // Stay calmly in the active Space and always open the linked card directly large in Reader (preserving readerHistory for 1-click ← Back)!
+    const onDesk = (state.currentTiles || []).find((t) => !t.isClearing && !t.isToothGap && t.baseId === card.id);
+    openCardReader(onDesk || card);
+    setTimeout(() => {
+      const mark = $("#grid-tiles .tile.is-unfolded mark.is-target-pulse");
+      if (mark) mark.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 120);
+    setTimeout(() => {
+      if (state.pulseTargetPassage && state.pulseTargetPassage.baseId === card.id) {
+        state.pulseTargetPassage = null;
+      }
+    }, 3200);
+    toast(
+      scope === "passage" && cleanP
+        ? T(`Stelle „${shortLabel(cleanP, 32)}“ in ${shortLabel(card.author, 18)}`, `Passage "${shortLabel(cleanP, 32)}" in ${shortLabel(card.author, 18)}`)
+        : T(`Geöffnet: „${shortLabel(card.title, 34)}“`, `Opened: "${shortLabel(card.title, 34)}"`)
+    );
   }
 
   function effectiveCardStyle(c) {
@@ -20647,6 +20678,7 @@
     hideSelectionPopover();
     state.modalReplyBlockIdx = null;
     state.modalReplyCustomPassage = null;
+    state.editingMarginaliaId = null;
     state.addSourceFormCardId = null;
     state.readerShowBack = false;
     state.unfoldedCard = null;
@@ -20677,6 +20709,7 @@
     hideSelectionPopover();
     state.modalReplyBlockIdx = null;
     state.modalReplyCustomPassage = null;
+    state.editingMarginaliaId = null;
     state.addSourceFormCardId = null;
     state.readerShowBack = false;
     state.modal = null;
@@ -21165,6 +21198,7 @@
     }
     state.modalReplyBlockIdx = null;
     state.modalReplyCustomPassage = null;
+    state.editingMarginaliaId = null;
     state.readerShowBack = false;
     if (state.modal) {
       state.modal = null;
@@ -21242,6 +21276,7 @@
     hideSelectionPopover();
     state.modalReplyBlockIdx = null;
     state.modalReplyCustomPassage = null;
+    state.editingMarginaliaId = null;
     const sp = activeSpace();
     const isNew = !existingCard;
     const isFork = !!(existingCard && !existingCard.isUserLocal);
@@ -21330,6 +21365,8 @@
     const seen = new Set();
     for (const x of DATA.cards || []) {
       if (!x || x.id === targetId || seen.has(x.id)) continue;
+      // Only full-weight cards (citing Sheets, Reply Sheets, Branches) belong under "Referenced by" — inline marginalia live directly on the paragraphs above!
+      if (isMarginaliaNoteCard(x)) continue;
       const isOwn = !!x.isUserLocal;
       const isPublic = x.visibility === "public" || (!x.visibility && !isOwn && x.pool !== "freunde");
       if (!isOwn && !isPublic) continue;
@@ -21337,7 +21374,7 @@
       let reason = "";
       let excerpt = "";
       if (x.replyTo && x.replyTo.baseId === targetId) {
-        reason = T("Antwort-Notiz", "Reply note");
+        reason = T("Antwort-Blatt", "Reply Sheet");
         excerpt = x.replyTo.passage || x.body || "";
       } else if (x.forkedFrom && x.forkedFrom.baseId === targetId) {
         reason = T("Ableger", "Branch");
@@ -21726,11 +21763,24 @@
             const authorClean = String(r.author || "").trim();
             const visSuffix = visLbl && !authorClean.toLowerCase().includes(visLbl.toLowerCase()) ? ` · ${visLbl}` : "";
             const isFullReplySheet = !!(r.sheetDocId || r.isForgeDoc);
+            const isEditingThis = !isFullReplySheet && state.editingMarginaliaId === r.id;
             const actBtnHtml = isFullReplySheet
               ? `<button type="button" class="cm-fmt-btn" data-cm-fly-reply="${esc(r.id)}">${T("Blatt öffnen", "Open sheet")}</button>`
               : r.isUserLocal
-              ? `<button type="button" class="ts-del" data-del-marginalia="${esc(r.id)}" title="${T("Notiz löschen", "Delete note")}">×</button>`
+              ? `<span class="cm-marg-acts">${!isEditingThis ? `<button type="button" class="cm-fmt-btn" data-edit-marginalia="${esc(r.id)}" title="${T("Notiz bearbeiten", "Edit note")}">✎</button>` : ""}<button type="button" class="ts-del" data-del-marginalia="${esc(r.id)}" title="${T("Notiz löschen", "Delete note")}">×</button></span>`
               : "";
+            const bodyOrEditHtml = isEditingThis
+              ? `<div class="cm-marg-edit-box">
+                   <textarea id="cm-edit-marginalia-ta" class="cm-textarea" rows="2">${esc(r.body || "")}</textarea>
+                   <div class="cm-marg-edit-bar">
+                     <span class="mono sm muted">${T("#Tags im Text werden klickbar", "#Tags in text become clickable")}</span>
+                     <div style="display:flex;gap:5px;">
+                       <button type="button" class="btn ghost sm" data-cancel-marginalia="1">${T("Abbrechen", "Cancel")}</button>
+                       <button type="button" class="btn primary sm" data-save-marginalia="${esc(r.id)}">${T("Speichern", "Save")}</button>
+                     </div>
+                   </div>
+                 </div>`
+              : `<div class="cm-reply-post-body">${renderNoteBodyWithTagsHtml(r.body)}</div>`;
             return `
           <div class="cm-reply-post-card" data-reply-card-id="${esc(r.id)}">
             <div class="cm-reply-post-head">
@@ -21738,7 +21788,7 @@
               ${actBtnHtml}
             </div>
             ${r.replyTo && r.replyTo.passage ? `<div class="cm-reply-quote">„${esc(shortLabel(r.replyTo.passage, 110))}“</div>` : ""}
-            <div class="cm-reply-post-body">${esc(r.body)}</div>
+            ${bodyOrEditHtml}
           </div>`;
           })
           .join("");
@@ -22178,12 +22228,15 @@
       const canGoBackReader = Array.isArray(state.readerHistory) && state.readerHistory.length > 0;
       const prevHistId = canGoBackReader ? state.readerHistory[state.readerHistory.length - 1] : null;
       const prevHistCard = prevHistId ? DATA.cards.find((x) => x.id === prevHistId) : null;
-      const backLabel = prevHistCard && prevHistCard.title ? shortLabel(prevHistCard.title, 22) : T("Zurück", "Back");
+      const backLabel = prevHistCard && prevHistCard.title ? shortLabel(prevHistCard.title, 48) : T("Zurück", "Back");
+      const backStripHtml = canGoBackReader
+        ? `<div class="cm-back-strip"><button type="button" class="cm-back-link" id="btn-cm-back" title="${esc(T(`Zurück zu „${prevHistCard?.title || "vorheriger Karte"}“ (Backspace)`, `Back to "${prevHistCard?.title || "previous card"}" (Backspace)`))}">← ${T("Zurück zu", "Back to")} „${esc(backLabel)}“</button></div>`
+        : "";
 
       return `
+      ${backStripHtml}
       <div class="cm-head">
         <div class="cm-who">
-          ${canGoBackReader ? `<button type="button" class="btn sm cm-back-btn" id="btn-cm-back" title="${esc(T(`Zurück zu „${prevHistCard?.title || "vorheriger Karte"}“ (Backspace)`, `Back to "${prevHistCard?.title || "previous card"}" (Backspace)`))}">← ${esc(backLabel)}</button>` : ""}
           <div>
             <div class="t-author">${esc(cleanCardSourceName(c.author || c.cluster || ""))}</div>
             <div class="t-meta">${esc(c.cluster)} · ${esc(shortCid)} · ${esc(ENG.visibilityShort(effVis, c.channel))}</div>
@@ -23902,6 +23955,49 @@
         renderGrid();
         toast(T("Notiz an dieser Stelle gespeichert.", "Note saved on this passage."));
       }
+      return true;
+    }
+    const editMarg = e.target.closest("[data-edit-marginalia]");
+    if (editMarg) {
+      state.editingMarginaliaId = editMarg.dataset.editMarginalia || null;
+      rerenderSelf();
+      setTimeout(() => {
+        const ta = hostEl ? hostEl.querySelector("#cm-edit-marginalia-ta") : $("#cm-edit-marginalia-ta");
+        if (ta) {
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }
+      }, 30);
+      return true;
+    }
+    if (e.target.closest("[data-cancel-marginalia]")) {
+      state.editingMarginaliaId = null;
+      rerenderSelf();
+      return true;
+    }
+    const saveMarg = e.target.closest("[data-save-marginalia]");
+    if (saveMarg) {
+      const rid = saveMarg.dataset.saveMarginalia;
+      const ta = hostEl ? hostEl.querySelector("#cm-edit-marginalia-ta") : $("#cm-edit-marginalia-ta");
+      const nextBody = String((ta && ta.value) || "").trim();
+      if (!nextBody) {
+        toast(T("Notiz darf nicht leer sein.", "Note cannot be empty."));
+        return true;
+      }
+      const targetNote = DATA.cards.find((x) => x.id === rid);
+      if (targetNote) {
+        targetNote.body = nextBody;
+        const hashTags = extractInlineHashtags(nextBody);
+        targetNote.tags = Array.from(new Set([...hashTags, ...(targetNote.tags || [])])).slice(0, 6);
+        if (Array.isArray(targetNote.blocks)) {
+          const tb = targetNote.blocks.find((b) => b && b.type === "text");
+          if (tb) tb.text = nextBody;
+        }
+        if (ENG.saveLocalCard) await ENG.saveLocalCard(targetNote);
+      }
+      state.editingMarginaliaId = null;
+      rerenderSelf();
+      toast(T("Notiz aktualisiert.", "Note updated."));
       return true;
     }
     const delMarg = e.target.closest("[data-del-marginalia]");
