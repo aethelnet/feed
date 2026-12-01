@@ -680,6 +680,74 @@
     return data.post;
   }
 
+  async function updatePostVisibility(rawPost, { contentVisibility, mediaVisibility = null, nameVisibility = null } = {}) {
+    if (!prefs.enabled) throw new Error(T("Social ist auf „Nur lokal“ gestellt", "Social is set to local-only"));
+    const base = getRelayBase();
+    if (!base) throw new Error(T("Kein Social-Relay konfiguriert", "No social relay configured"));
+    const postId = String(rawPost?.id || rawPost?.socialPostId || "").trim();
+    if (!postId) throw new Error("Beitrags-ID fehlt");
+    const id = await ensureIdentity();
+    const privKey = await importPrivateJwk(id.jwkPrivate);
+
+    const kind = String(rawPost.kind || "sheet");
+    const canonTarget = canonicalizeTargetUrl(rawPost.targetUrl || "");
+    const cleanTitle = String(rawPost.title || "").trim().slice(0, 180);
+    const cleanText = String(rawPost.bodyText || "").trim().slice(0, 8000);
+    const cleanHtml = String(rawPost.bodyHtml || "");
+    const cleanHtmlText = cleanHtml ? stripMediaFromSocialHtml(cleanHtml) : "";
+    const contentVis = normalizeVis(contentVisibility || rawPost.contentVisibility || "all");
+    const mediaVis = normalizeVis(mediaVisibility || contentVis);
+    const nameVis = normalizeVis(nameVisibility || rawPost.nameVisibility || prefs.defaultNameVis || "all");
+    const createdAt = Math.floor(Date.now() / 1000);
+    const nameSalt = randomSaltHex();
+    const nameHash = await computeNameHash(id.name, nameSalt);
+    const htmlFullHash = await sha256Hex(cleanHtml);
+    const htmlTextHash = await sha256Hex(cleanHtmlText);
+
+    const msg = buildSignMessageV3({
+      kind,
+      targetUrl: canonTarget,
+      nameHash,
+      burner: false,
+      nameVisibility: nameVis,
+      contentVisibility: contentVis,
+      mediaVisibility: mediaVis,
+      title: cleanTitle,
+      bodyText: cleanText,
+      htmlFullHash,
+      htmlTextHash,
+      createdAt,
+      pubKey: id.pubKey,
+    });
+    const sig = await signMessage(privKey, msg);
+
+    const resp = await fetch(`${base}/api/social/visibility`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        postId,
+        authorName: id.name,
+        nameSalt,
+        nameHash,
+        nameVisibility: nameVis,
+        contentVisibility: contentVis,
+        mediaVisibility: mediaVis,
+        bodyHtmlText: cleanHtmlText,
+        htmlFullHash,
+        htmlTextHash,
+        createdAt,
+        pubKey: id.pubKey,
+        sig,
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    threadCache.clear();
+    return data.post;
+  }
+
   async function deleteFromRelay(postId) {
     const base = getRelayBase();
     if (!base) throw new Error("No relay");
@@ -1374,6 +1442,7 @@
     stripMediaFromSocialHtml,
     verifyPostSignature,
     postToRelay,
+    updatePostVisibility,
     deleteFromRelay,
     vouchPerson,
     dismissIncomingRequest,

@@ -13632,6 +13632,27 @@
             ${forkHtml}
             ${labyrinthHtml}
             ${mainBodyHtml}
+            ${(() => {
+              const myPub = window.FEED_SOCIAL?.getIdentitySync()?.pubId || "";
+              if (!sp?.isUserSpace || !t.socialPostId || !myPub || t.socialPubId !== myPub) return "";
+              const curV = t.socialContentVis || t.rawSocialPost?.contentVisibility || "all";
+              const levels = [
+                ["all", T("Alle", "All"), T("Für alle Besucher offen", "Visible to all visitors")],
+                ["deg3", "≤3°", T("Bis 3. Freundesgrad sichtbar", "Visible up to 3rd degree")],
+                ["deg2", "≤2°", T("Bis 2. Freundesgrad sichtbar", "Visible up to 2nd degree")],
+                ["deg1", "1°", T("Nur 1. Grad (direkt gebürgt)", "1st degree only")],
+                ["mutual", "↔", T("Nur gegenseitige Freunde (↔)", "Mutual friends only (↔)")],
+              ];
+              return `<div class="t-port-vis-bar" role="group" aria-label="${esc(T("Trust-Level für diese Portfolio-Karte", "Trust level for this portfolio card"))}">
+                <span class="t-port-vis-lbl mono">${T("Kreis", "Trust")}</span>
+                <div class="t-port-vis-seg">${levels
+                  .map(
+                    ([k, lbl, tip]) =>
+                      `<button type="button" class="t-pv-btn mono${curV === k ? " is-on" : ""}" data-port-vis="${k}" data-port-post-id="${esc(t.socialPostId)}" title="${esc(tip)}">${esc(lbl)}</button>`
+                  )
+                  .join("")}</div>
+              </div>`;
+            })()}
             <div class="t-foot">
               <div class="t-vtags">${quietTagsHtml}</div>
               <div class="t-actions">
@@ -15805,7 +15826,10 @@
   let pinchPrevMid = null;
   let wheelPanSnapTimer = null;
 
+  let subDeckTabDragCandidate = null;
+
   function cancelHoldLift() {
+    subDeckTabDragCandidate = null;
     if (holdLiftTimer) {
       clearTimeout(holdLiftTimer);
       holdLiftTimer = null;
@@ -15816,7 +15840,7 @@
     holdLiftCandidate = null;
   }
 
-  function startCardSlideDrag(pointerId, tileEl, tileObj, clientX, clientY) {
+  function startCardSlideDrag(pointerId, tileEl, tileObj, clientX, clientY, opts = {}) {
     const curSp = activeSpace();
     const myPubId = window.FEED_SOCIAL?.getIdentitySync()?.pubId || "";
     if (curSp && curSp.isUserSpace && curSp.gridLock && curSp.ownerPubId !== myPubId) {
@@ -15846,6 +15870,7 @@
       el: tileEl,
       tileObj,
       isQuarterDrag: state.dilationLevel === -2,
+      moveWholeDeck: !!(opts && opts.moveWholeDeck && tileObj && tileObj.isFinishedDeck),
       startedAt: performance.now(),
       quarterDrop: null,
       fromIslandKey: tileObj.islandKey || null,
@@ -16161,6 +16186,21 @@
       ghost.classList.remove("hidden", "is-blocked", "is-push", "is-empty-claim");
       ghost.classList.add("is-spatial-drop-label");
 
+      // v140: Dragging a sub-stack by its top tab pill (1/3 · Deck) or Shift+Drag moves the ENTIRE bundled sub-stack!
+      if (ld.moveWholeDeck && ld.tileObj && ld.tileObj.isFinishedDeck) {
+        const dropWx = Math.round((Number(ld.tileObj.wx) || 0) + rawDx);
+        const dropWy = Math.round((Number(ld.tileObj.wy) || 0) + rawDy);
+        const posKey =
+          ld.tileObj.stackPosKey ||
+          (String(ld.fromFinishedDeckId || "").startsWith("ustack::")
+            ? ld.fromFinishedDeckId
+            : `fdeck::${ld.fromFinishedDeckId}`);
+        ld.quarterDrop = { type: "move-whole-deck", posKey, wx: dropWx, wy: dropWy };
+        const dName = ld.tileObj.finishedDeckName || T("Stapel", "Stack");
+        ghost.textContent = T(`⧉ Ganzen Stapel „${dName}“ hier ablegen`, `⧉ Place whole stack "${dName}" here`);
+        return;
+      }
+
       let hitTarget = null;
       if (typeof ld.clientX === "number" && typeof ld.clientY === "number" && dist >= 28) {
         const tiles = $$("#grid-tiles .tile");
@@ -16419,6 +16459,21 @@
       }
     }
 
+    const deckTabPill =
+      state.dilationLevel === -2 && e.button === 0 && !state.placingCard && !state.unfoldedCard && !state.inlineForgeOpen
+        ? e.target.closest("#grid-tiles .tile.is-finished-deck .island-pill")
+        : null;
+    if (deckTabPill) {
+      const tileEl = deckTabPill.closest(".tile.is-finished-deck");
+      const tileObj = tileEl && tileEl.dataset.baseId
+        ? state.currentTiles.find((t) => t.isFinishedDeck && t.baseId === tileEl.dataset.baseId)
+        : null;
+      if (tileEl && tileObj) {
+        subDeckTabDragCandidate = { pointerId: e.pointerId, tileEl, tileObj, x: e.clientX, y: e.clientY };
+        return;
+      }
+    }
+
     if (e.target.closest("button, input, textarea, select, label, a, .inline-forge-body, .tg-composer, .tile.is-unfolded, .tile.is-inline-forging, .tile.is-in-place-edit")) {
       // Never allow stale pan/drag/pointer state to hijack text selection inside an open Reader or Editor!
       cancelHoldLift();
@@ -16477,7 +16532,9 @@
                 holdLiftTimer = null;
                 holdLiftCandidate = null;
                 moved = true;
-                startCardSlideDrag(c.pointerId, c.tileEl, c.tileObj, c.x, c.y);
+                startCardSlideDrag(c.pointerId, c.tileEl, c.tileObj, c.x, c.y, {
+          moveWholeDeck: !!(e.shiftKey && c.tileObj && c.tileObj.isFinishedDeck),
+        });
               }
             }, holdDelay);
           }
@@ -16506,6 +16563,20 @@
     }
     if (state.inPlaceSwapDrag && e.pointerId === state.inPlaceSwapDrag.pointerId) {
       moveInPlacePaneSwap(e);
+      return;
+    }
+    if (subDeckTabDragCandidate && e.pointerId === subDeckTabDragCandidate.pointerId) {
+      const c = subDeckTabDragCandidate;
+      if (Math.hypot(e.clientX - c.x, e.clientY - c.y) > 8) {
+        subDeckTabDragCandidate = null;
+        startCardSlideDrag(c.pointerId, c.tileEl, c.tileObj, c.x, c.y, { moveWholeDeck: true });
+        if (state.labyrinthDrag) {
+          state.labyrinthDrag.clientX = e.clientX;
+          state.labyrinthDrag.clientY = e.clientY;
+          const wNow = screenToWorld(e.clientX, e.clientY);
+          updateLabyrinthGhost(wNow.wx, wNow.wy);
+        }
+      }
       return;
     }
     if (state.labyrinthDrag && e.pointerId === state.labyrinthDrag.pointerId) {
@@ -16559,7 +16630,9 @@
         const c = holdLiftCandidate;
         cancelHoldLift();
         moved = true;
-        startCardSlideDrag(c.pointerId, c.tileEl, c.tileObj, c.x, c.y);
+        startCardSlideDrag(c.pointerId, c.tileEl, c.tileObj, c.x, c.y, {
+          moveWholeDeck: !!(e.shiftKey && c.tileObj && c.tileObj.isFinishedDeck),
+        });
         if (state.labyrinthDrag) {
           state.labyrinthDrag.clientX = e.clientX;
           state.labyrinthDrag.clientY = e.clientY;
@@ -16657,6 +16730,14 @@
                 renderGrid(null, { animateLabyrinth: true });
               }
             }
+          } else if (ld.quarterDrop.type === "move-whole-deck" && ld.quarterDrop.posKey) {
+            const spNow = activeSpace();
+            pushBoardUndo("Stapel verschoben");
+            const posMap = ((state.stackPositionsBySpace ||= {})[spNow.id] ||= {});
+            posMap[ld.quarterDrop.posKey] = { wx: ld.quarterDrop.wx, wy: ld.quarterDrop.wy };
+            persistStackPositionsLocal();
+            renderGrid(null, { animateLabyrinth: true });
+            toast(T("Ganzen Stapel verschoben (Strg+Z legt zurück)", "Moved whole stack (Ctrl+Z undoes)"));
           } else if (ld.quarterDrop.type === "place-at") {
             placeCardAtQuarterPos(ld.baseId, ld.quarterDrop.wx, ld.quarterDrop.wy);
           } else if (ld.quarterDrop.type === "peel-out") {
@@ -18504,6 +18585,47 @@
     }
     if (e.target.closest("[data-wf-scrub='1']")) {
       e.stopPropagation();
+      return;
+    }
+    const portVisBtn = e.target.closest("[data-port-vis]");
+    if (portVisBtn && window.FEED_SOCIAL) {
+      e.preventDefault();
+      e.stopPropagation();
+      const postId = String(portVisBtn.dataset.portPostId || "").trim();
+      const nextVis = String(portVisBtn.dataset.portVis || "all").trim();
+      const S = window.FEED_SOCIAL;
+      const myId = S.getIdentitySync();
+      const us = myId && state.userSpaceData[myId.pubId];
+      const rawPost = (us && Array.isArray(us.posts) && us.posts.find((p) => p && p.id === postId)) ||
+        (DATA.cards.find((c) => c && c.socialPostId === postId)?.rawSocialPost);
+      if (!rawPost) return;
+      portVisBtn.disabled = true;
+      S.updatePostVisibility(rawPost, { contentVisibility: nextVis, mediaVisibility: nextVis })
+        .then((updated) => {
+          if (us && Array.isArray(us.posts)) {
+            const pi = us.posts.findIndex((p) => p && p.id === postId);
+            if (pi >= 0) us.posts[pi] = { ...us.posts[pi], ...updated };
+          }
+          const targets = [
+            DATA.cards.find((c) => c && c.socialPostId === postId),
+            us && Array.isArray(us.cards) ? us.cards.find((c) => c && c.socialPostId === postId) : null,
+          ].filter(Boolean);
+          const visTag = updated.contentVisibility && updated.contentVisibility !== "all" ? ` · ${S.formatVisLabel(updated.contentVisibility, true)}` : "";
+          const nextMeta = `${formatSocialAge(updated.createdAt)}${visTag}`;
+          for (const cardRef of targets) {
+            cardRef.socialContentVis = updated.contentVisibility;
+            cardRef.socialMediaVis = updated.mediaVisibility;
+            cardRef.rawSocialPost = { ...(cardRef.rawSocialPost || {}), ...updated };
+            cardRef.visibility = updated.contentVisibility && updated.contentVisibility !== "all" ? "friends" : "public";
+            cardRef.meta = nextMeta;
+          }
+          renderGrid();
+          toast(T(`Sichtbarkeit signiert: ${S.formatVisLabel(updated.contentVisibility, false)}`, `Visibility signed: ${S.formatVisLabel(updated.contentVisibility, false)}`));
+        })
+        .catch((err) => {
+          portVisBtn.disabled = false;
+          toast(T(`Sichtbarkeit fehlgeschlagen: ${err.message || err}`, `Visibility update failed: ${err.message || err}`));
+        });
       return;
     }
     const playBtn = e.target.closest("[data-play-tile]");
@@ -27441,7 +27563,8 @@
         ${groupsBarHtml}
         <div class="soc-inline-form">
           <input type="text" id="inp-soc-follow" class="soc-inp mono" placeholder="${T("Profil-Link (#u=…) oder ID…", "Profile link (#u=…) or ID…")}" />
-          <button type="button" class="btn sm" id="btn-soc-add-follow">${T("Hinzufügen", "Add")}</button>
+          <button type="button" class="btn primary sm" id="btn-soc-request-follow" title="${T("Freundschaftsanfrage signiert ans Relay senden", "Send signed friend request via relay")}">${T("Anfragen", "Request")}</button>
+          <button type="button" class="btn ghost sm" id="btn-soc-add-follow" title="${T("Nur still lokal folgen (keine Anfrage)", "Silent local follow only (no request)")}">${T("Still", "Follow")}</button>
         </div>
         <div class="soc-peer-list">${peerHtml}</div>
       </div>
@@ -27454,38 +27577,12 @@
         <div class="muted sm">${esc(filterHint)}</div>
       </div>
 
-      <div class="soc-sub-blk soc-cb-studio">
+      <div class="soc-sub-blk">
         <div class="soc-row-between">
-          <span class="mono sm">${T("KARTENRÜCKEN & PORTFOLIO-GRID", "CARD-BACK & PORTFOLIO GRID")}</span>
-          <span class="mono sm muted">${prof.gridLock ? T("Grid-Lock aktiv", "Grid-Lock on") : T("Freies Grid", "Free grid")}</span>
+          <span class="mono sm">${T("KARTENRÜCKEN & PORTFOLIO", "CARD-BACK & PORTFOLIO")}</span>
+          <button type="button" class="btn ghost sm" id="btn-soc-open-cb-studio">${T("Im Portfolio öffnen ↗", "Open in Portfolio ↗")}</button>
         </div>
-        <div class="soc-cb-layout">
-          <div id="soc-cb-preview" class="soc-cb-preview" aria-label="${T("Kartenrücken-Vorschau", "Card-back preview")}">${cbPreviewHtml}</div>
-          <div class="soc-cb-controls">
-            <div class="soc-seg is-full" role="group" aria-label="${T("Rücken-Muster", "Card-back pattern")}">${patBtnsHtml}</div>
-            <div class="soc-cb-swatches" role="group" aria-label="${T("Farbton", "Tone")}">${toneBtnsHtml}
-              <label class="ip-tone-picker-wrap" title="${T("Eigenen Farbton für deinen Kartenrücken wählen", "Pick custom color for your card-back")}">
-                <input type="color" id="inp-soc-cb-custom-tone" value="${esc(customCbHex)}" aria-label="${T("Eigener Rücken-Ton", "Custom card-back tone")}" />
-                <span>${T("Frei", "Pick")}</span>
-              </label>
-            </div>
-            <div class="soc-inline-form">
-              <input type="text" id="inp-soc-cb-mono" class="soc-inp mono" value="${esc(cb.monogram || "")}" placeholder="${T("Monogramm (z. B. NH)", "Monogram (e.g. NH)")}" maxlength="6" />
-            </div>
-          </div>
-        </div>
-        <input type="text" id="inp-soc-bio" class="soc-inp" value="${esc(prof.bio || "")}" placeholder="${T("Kurze Zeile für dein Portfolio (optional)…", "Short portfolio tagline (optional)…")}" maxlength="240" />
-        <label class="soc-chk-row">
-          <input type="checkbox" id="chk-soc-gridlock" ${prof.gridLock ? "checked" : ""} />
-          <span>${T("Grid-Lock: feste Karten-Positionen im Portfolio für Besucher", "Grid-Lock: keep fixed card coordinates for portfolio visitors")}</span>
-        </label>
-        <label class="soc-chk-row">
-          <input type="checkbox" id="chk-soc-show-locked" ${prof.showLockedBacks ? "checked" : ""} />
-          <span>${T("Engere Karten als Kartenrücken zeigen (null Inhalts-Leak, lokal privat bleibt lokal)", "Show restricted cards as card-backs (zero content leak; local private never leaves device)")}</span>
-        </label>
-        <div class="soc-btn-row">
-          <button type="button" class="btn primary sm" id="btn-soc-save-profile">${T("Profil & Rücken signieren", "Sign & save profile")}</button>
-        </div>
+        <div class="muted sm">${T("Kartenrücken, Bio, Grid-Lock & Trust-Level pro Karte konfigurierst du direkt live auf deinem Portfolio.", "Configure card-back, bio, Grid-Lock & per-card trust levels live on your portfolio.")}</div>
       </div>
 
       ${muteHtml}
@@ -35435,6 +35532,27 @@
       }
       return;
     }
+    if (e.target.closest("#btn-soc-request-follow")) {
+      const raw = ($("#inp-soc-follow")?.value || "").trim();
+      const parsed = S.parseFollowInput(raw);
+      if (!parsed || !parsed.pubId) {
+        toast(T("Bitte gültigen Profil-Link (#u=…), Folge-Link oder ID einfügen", "Please paste a valid profile link (#u=…), follow link or ID"));
+        return;
+      }
+      try {
+        S.followPerson(parsed);
+        await S.vouchPerson({ pubId: parsed.pubId, name: parsed.name || "", weight: 2 });
+        await S.fetchWotGraph({ force: true });
+        if ($("#inp-soc-follow")) $("#inp-soc-follow").value = "";
+        renderSocialSourcesSection();
+        syncSocialFeedCards();
+        const isMut = S.getWotSummarySync().mutualSet?.has(parsed.pubId);
+        toast(isMut ? T(`Jetzt gegenseitig Freunde ↔: ${parsed.name || parsed.pubId}`, `Now mutual friends ↔: ${parsed.name || parsed.pubId}`) : T(`Freundschaftsanfrage gesendet an: ${parsed.name || parsed.pubId}`, `Friend request sent to: ${parsed.name || parsed.pubId}`));
+      } catch (err) {
+        toast(T(`Anfrage fehlgeschlagen: ${err.message || err}`, `Request failed: ${err.message || err}`));
+      }
+      return;
+    }
     if (e.target.closest("#btn-soc-add-follow")) {
       const raw = ($("#inp-soc-follow")?.value || "").trim();
       const parsed = S.parseFollowInput(raw);
@@ -35524,6 +35642,17 @@
       const pid = openUsBtn.dataset.socOpenSpace;
       setKreisDrawerOpen(false);
       openUserSpace(pid);
+      return;
+    }
+    if (e.target.closest("#btn-soc-open-cb-studio")) {
+      try {
+        const id = await S.ensureIdentity();
+        setKreisDrawerOpen(false);
+        await openUserSpace(id.pubId);
+        toggleCardBackPopover(true);
+      } catch (err) {
+        toast(err.message || String(err));
+      }
       return;
     }
     if (e.target.closest("#btn-soc-open-my-space")) {
@@ -35687,6 +35816,154 @@
     } catch {}
   }
 
+  function renderCardBackPopover() {
+    const pop = $("#us-cb-popover");
+    if (!pop || !window.FEED_SOCIAL) return;
+    if (!state.cardBackPopoverOpen) {
+      pop.classList.add("hidden");
+      return;
+    }
+    const S = window.FEED_SOCIAL;
+    const prof = S.getLocalProfile();
+    const cb = prof.cardBack || {};
+    const patBtnsHtml = (S.CARD_BACK_PATTERNS || [])
+      .map(
+        (p) =>
+          `<button type="button" class="soc-seg-btn ${cb.pattern === p.id ? "active" : ""}" data-soc-cb-pat="${esc(p.id)}">${esc(T(p.de, p.en))}</button>`
+      )
+      .join("");
+    const toneBtnsHtml = (S.CARD_BACK_TONES || [])
+      .map(
+        (tn) =>
+          `<button type="button" class="soc-cb-swatch ${cb.bg === tn.bg && cb.ink === tn.ink ? "active" : ""}" data-soc-cb-tone="${esc(tn.id)}" style="background:${esc(tn.bg)};color:${esc(tn.ink)};" title="${esc(tn.label)}">${esc(tn.label.slice(0, 2))}</button>`
+      )
+      .join("");
+    const customCbHex = /^#[0-9a-f]{6}$/i.test(cb.bg || "") ? cb.bg : "#181818";
+    const cbPreviewHtml = S.renderCardBackHtml(cb, {
+      badgeText: T("≤ 2. Grad", "≤ 2nd deg"),
+      subtitle: T("Verdeckte Karte", "Locked card"),
+    });
+    pop.innerHTML = `
+      <div class="us-cb-pop-head">
+        <span class="mono sm">${T("KARTENRÜCKEN & PORTFOLIO-GRID", "CARD-BACK & PORTFOLIO GRID")}</span>
+        <button type="button" class="btn ghost icon sm" id="btn-us-cb-close" title="${T("Schließen", "Close")}">×</button>
+      </div>
+      <div class="soc-cb-layout">
+        <div id="soc-cb-preview" class="soc-cb-preview" aria-label="${T("Kartenrücken-Vorschau", "Card-back preview")}">${cbPreviewHtml}</div>
+        <div class="soc-cb-controls">
+          <div class="soc-seg is-full" role="group" aria-label="${T("Rücken-Muster", "Card-back pattern")}">${patBtnsHtml}</div>
+          <div class="soc-cb-swatches" role="group" aria-label="${T("Farbton", "Tone")}">${toneBtnsHtml}
+            <label class="ip-tone-picker-wrap" title="${T("Eigenen Farbton für deinen Kartenrücken wählen", "Pick custom color for your card-back")}">
+              <input type="color" id="inp-soc-cb-custom-tone" value="${esc(customCbHex)}" aria-label="${T("Eigener Rücken-Ton", "Custom card-back tone")}" />
+              <span>${T("Frei", "Pick")}</span>
+            </label>
+          </div>
+          <div class="soc-inline-form">
+            <input type="text" id="inp-soc-cb-mono" class="soc-inp mono" value="${esc(cb.monogram || "")}" placeholder="${T("Monogramm (z. B. NH)", "Monogram (e.g. NH)")}" maxlength="6" />
+          </div>
+        </div>
+      </div>
+      <input type="text" id="inp-soc-bio" class="soc-inp" value="${esc(prof.bio || "")}" placeholder="${T("Kurze Zeile für dein Portfolio (optional)…", "Short portfolio tagline (optional)…")}" maxlength="240" />
+      <label class="soc-chk-row">
+        <input type="checkbox" id="chk-soc-gridlock" ${prof.gridLock ? "checked" : ""} />
+        <span>${T("Grid-Lock: feste Karten-Positionen im Portfolio für Besucher", "Grid-Lock: keep fixed card coordinates for portfolio visitors")}</span>
+      </label>
+      <label class="soc-chk-row">
+        <input type="checkbox" id="chk-soc-show-locked" ${prof.showLockedBacks ? "checked" : ""} />
+        <span>${T("Engere Karten als Kartenrücken zeigen (null Inhalts-Leak)", "Show restricted cards as card-backs (zero content leak)")}</span>
+      </label>
+      <div class="soc-btn-row">
+        <button type="button" class="btn primary sm" id="btn-soc-save-profile">${T("Profil & Rücken signieren", "Sign & save profile")}</button>
+      </div>`;
+    pop.classList.remove("hidden");
+  }
+
+  function toggleCardBackPopover(open) {
+    state.cardBackPopoverOpen = !!open;
+    renderCardBackPopover();
+  }
+
+  $("#us-cb-popover")?.addEventListener("click", async (e) => {
+    if (!window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    if (e.target.closest("#btn-us-cb-close")) {
+      toggleCardBackPopover(false);
+      return;
+    }
+    const cbPatBtn = e.target.closest("[data-soc-cb-pat]");
+    if (cbPatBtn) {
+      S.saveLocalProfile({ cardBack: { pattern: cbPatBtn.dataset.socCbPat } });
+      renderCardBackPopover();
+      if (state.appMode === "feed") renderGrid();
+      return;
+    }
+    const cbToneBtn = e.target.closest("[data-soc-cb-tone]");
+    if (cbToneBtn) {
+      const tn = (S.CARD_BACK_TONES || []).find((x) => x.id === cbToneBtn.dataset.socCbTone);
+      if (tn) {
+        S.saveLocalProfile({ cardBack: { bg: tn.bg, ink: tn.ink } });
+        renderCardBackPopover();
+        if (state.appMode === "feed") renderGrid();
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-save-profile")) {
+      try {
+        const pop = $("#us-cb-popover");
+        const mono = (pop?.querySelector("#inp-soc-cb-mono")?.value || "").trim().slice(0, 6);
+        const bio = (pop?.querySelector("#inp-soc-bio")?.value || "").trim().slice(0, 240);
+        const gridLock = pop?.querySelector("#chk-soc-gridlock") ? !!pop.querySelector("#chk-soc-gridlock").checked : true;
+        const showLockedBacks = pop?.querySelector("#chk-soc-show-locked") ? !!pop.querySelector("#chk-soc-show-locked").checked : true;
+        await S.publishProfile({ bio, gridLock, showLockedBacks, cardBack: { monogram: mono } });
+        toggleCardBackPopover(false);
+        const myId = S.getIdentitySync();
+        if (myId && activeSpace()?.isUserSpace && activeSpace()?.ownerPubId === myId.pubId) {
+          await openUserSpace(myId.pubId, { silent: true });
+        } else if (state.appMode === "feed") {
+          renderGrid();
+        }
+        toast(T("Profil & Kartenrücken signiert gespeichert", "Profile & card-back signed & saved"));
+      } catch (err) {
+        toast(T(`Speichern fehlgeschlagen: ${err.message || err}`, `Save failed: ${err.message || err}`));
+      }
+    }
+  });
+  $("#us-cb-popover")?.addEventListener("input", (e) => {
+    if (!window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    const pop = $("#us-cb-popover");
+    if (e.target.id === "inp-soc-cb-mono") {
+      const prof = S.saveLocalProfile({ cardBack: { monogram: e.target.value } });
+      const prev = pop?.querySelector("#soc-cb-preview");
+      if (prev) prev.innerHTML = S.renderCardBackHtml(prof.cardBack, { badgeText: T("≤ 2. Grad", "≤ 2nd deg"), subtitle: T("Verdeckte Karte", "Locked card") });
+    } else if (e.target.id === "inp-soc-cb-custom-tone") {
+      const hex = String(e.target.value || "").trim();
+      if (/^#[0-9a-f]{6}$/i.test(hex)) {
+        const prof = S.saveLocalProfile({ cardBack: { bg: hex, ink: autoContrastInk(hex) } });
+        const prev = pop?.querySelector("#soc-cb-preview");
+        if (prev) prev.innerHTML = S.renderCardBackHtml(prof.cardBack, { badgeText: T("≤ 2. Grad", "≤ 2nd deg"), subtitle: T("Verdeckte Karte", "Locked card") });
+        if (state.appMode === "feed") renderGrid();
+      }
+    } else if (e.target.id === "inp-soc-bio") {
+      S.saveLocalProfile({ bio: e.target.value });
+    }
+  });
+  $("#us-cb-popover")?.addEventListener("change", (e) => {
+    if (!window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    if (e.target.id === "chk-soc-gridlock") {
+      S.saveLocalProfile({ gridLock: !!e.target.checked });
+      renderUserSpaceBar();
+    } else if (e.target.id === "chk-soc-show-locked") {
+      S.saveLocalProfile({ showLockedBacks: !!e.target.checked });
+    }
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (state.cardBackPopoverOpen && !e.target.closest("#us-cb-popover") && !e.target.closest("#btn-us-edit-back")) {
+      toggleCardBackPopover(false);
+    }
+  });
+
   function renderUserSpaceBar() {
     const bar = $("#user-space-bar");
     if (!bar) return;
@@ -35694,6 +35971,7 @@
     if (!sp || !sp.isUserSpace || !sp.ownerPubId || state.appMode === "sheet") {
       bar.classList.add("hidden");
       document.body.classList.remove("has-user-space-bar");
+      toggleCardBackPopover(false);
       return;
     }
     const S = window.FEED_SOCIAL;
@@ -35836,6 +36114,10 @@
             cid: `blake3:${p.id}`,
             socialPostId: p.id,
             socialPubId: p.pubId || cleanId,
+            socialContentVis: p.contentVisibility || "all",
+            socialMediaVis: p.mediaVisibility || p.contentVisibility || "all",
+            socialNameVis: p.nameVisibility || "all",
+            rawSocialPost: p,
             isSocialRelayPost: true,
             pool: "freunde",
             visibility: p.contentVisibility && p.contentVisibility !== "all" ? "friends" : "public",
@@ -35953,7 +36235,7 @@
       return;
     }
     if (e.target.closest("#btn-us-edit-back")) {
-      setKreisDrawerOpen(true);
+      toggleCardBackPopover(!state.cardBackPopoverOpen);
       return;
     }
     if (e.target.closest("#btn-us-vouch")) {
@@ -36028,7 +36310,8 @@
     (e) => {
       if (e.button !== 0 || state.unfoldedCard || state.threadFocus) return;
       const edgeEl = e.target.closest("[data-island-scrub]");
-      const pillEl = e.target.closest("[data-island-step]");
+      // v140: In Stack mode (-2), dragging the top 1/N tab pill moves the WHOLE bundled sub-stack (right edge still riffle-scrubs!)
+      const pillEl = state.dilationLevel === -2 ? null : e.target.closest("[data-island-step]");
       const trigger = edgeEl || pillEl;
       if (!trigger) return;
       const islandKey = trigger.dataset.islandScrub || trigger.dataset.islandStep || "";

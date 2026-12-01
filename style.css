@@ -15095,6 +15095,86 @@ body.dark .cp-guard-banner {
   color: var(--muted);
 }
 
+/* ==================== v140: PORTFOLIO PER-CARD TRUST-LEVEL BAR & CARD-BACK POPOVER ==================== */
+.t-port-vis-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.t-port-vis-lbl {
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.t-port-vis-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.t-pv-btn {
+  appearance: none;
+  border: none;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1;
+  padding: 4px 6px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.t-pv-btn:last-child {
+  border-right: none;
+}
+.t-pv-btn:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+.t-pv-btn.is-on {
+  background: var(--text);
+  color: var(--surface);
+  font-weight: 600;
+}
+.us-cb-popover {
+  position: fixed;
+  top: 90px;
+  right: 16px;
+  z-index: 62;
+  width: min(360px, calc(100vw - 24px));
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--text);
+  border-radius: 0;
+  padding: 12px 14px;
+  box-shadow: 4px 4px 0 0 var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.us-cb-popover.hidden {
+  display: none !important;
+}
+.us-cb-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.tile.is-finished-deck .island-pill {
+  cursor: grab;
+}
+.tile.is-finished-deck .island-pill:active {
+  cursor: grabbing;
+}
+
 /* ==================== v80b: SMOOTH 60FPS CANVAS CONTAINMENT + CALM IDLE AUDIO / BOLD ACTIVE OBSIDIAN ==================== */
 /* Offscreen tile paint-skipping without breaking getBoundingClientRect() or overflowing active editors/popovers */
 .tile:not(.is-in-place-edit):not(.is-unfolded):not(.is-flipped):not(.is-labyrinth-dragging):not(.is-box-moving):not(.is-stack-card):not(.is-island-stack):not(.is-finished-deck) {

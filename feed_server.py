@@ -7486,6 +7486,82 @@ class SocialStore:
                 cur = conn.execute("DELETE FROM social_posts WHERE id = ? AND pub_id = ?", (post_id, pub_id))
                 return cur.rowcount > 0
 
+    def update_post_visibility(self, payload: dict) -> dict:
+        """Re-sign & update a post's visibility gates in place (keeps post ID & Portfolio Grid-Lock intact)."""
+        post_id = str(payload.get("postId") or "").strip()
+        pub_key = str(payload.get("pubKey") or "").strip()
+        sig = str(payload.get("sig") or "").strip()
+        created_at = int(payload.get("createdAt") or 0)
+        if not post_id or not pub_key or not sig:
+            raise ValueError("Unvollständige Sichtbarkeits-Änderung")
+        if abs(int(time.time()) - created_at) > 600:
+            raise ValueError("Zeitstempel abgelaufen")
+        pub_id = p256_pub_id(pub_key)
+        content_vis = normalize_social_vis(payload.get("contentVisibility"))
+        media_vis = normalize_social_vis(payload.get("mediaVisibility") or content_vis)
+        name_vis = normalize_social_vis(payload.get("nameVisibility") or "all")
+        author_name = str(payload.get("authorName") or "").strip()[:48]
+        name_salt = str(payload.get("nameSalt") or "").strip()[:64]
+        name_hash = str(payload.get("nameHash") or "").strip().lower()[:64]
+        if not author_name or not name_salt or not name_hash:
+            raise ValueError("Namens-Commitment fehlt")
+        expected_nh = hashlib.sha256(f"{author_name}\n{name_salt}".encode("utf-8")).hexdigest()
+        if name_hash != expected_nh:
+            raise ValueError("Ungültiges Namens-Commitment")
+
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()
+                if not row:
+                    raise ValueError("Beitrag nicht gefunden")
+                if row["pub_id"] != pub_id:
+                    raise PermissionError("Nur der Autor kann die Sichtbarkeit ändern")
+                if int(row["burner"] or 0):
+                    raise ValueError("Wegwerf-Beiträge können nicht umgestellt werden")
+                body_html = str(row["body_html"] or "")
+                body_html_text = str(payload.get("bodyHtmlText") or row["body_html_text"] or "")[:24000]
+                html_full_hash = str(payload.get("htmlFullHash") or "").strip().lower()[:64]
+                html_text_hash = str(payload.get("htmlTextHash") or "").strip().lower()[:64]
+                if html_full_hash != hashlib.sha256(body_html.encode("utf-8")).hexdigest():
+                    raise ValueError("HTML-Commitment stimmt nicht überein")
+                if html_text_hash != hashlib.sha256(body_html_text.encode("utf-8")).hexdigest():
+                    raise ValueError("Text-HTML-Commitment stimmt nicht überein")
+                msg = build_social_sign_payload_v3(
+                    kind=str(row["kind"] or "sheet"),
+                    target_url=str(row["target_url"] or ""),
+                    name_hash=name_hash,
+                    burner=False,
+                    name_visibility=name_vis,
+                    content_visibility=content_vis,
+                    media_visibility=media_vis,
+                    title=str(row["title"] or ""),
+                    body_text=str(row["body_text"] or ""),
+                    html_full_hash=html_full_hash,
+                    html_text_hash=html_text_hash,
+                    created_at=created_at,
+                    pub_key=pub_key,
+                )
+                if not verify_p256_signature(pub_key, sig, msg):
+                    raise PermissionError("Ungültige Signatur beim Ändern der Sichtbarkeit")
+                conn.execute(
+                    """
+                    UPDATE social_posts
+                    SET author_name = ?, name_salt = ?, name_hash = ?,
+                        name_visibility = ?, content_visibility = ?, media_visibility = ?,
+                        body_html_text = ?, html_full_hash = ?, html_text_hash = ?,
+                        created_at = ?, sig = ?, sig_version = 3
+                    WHERE id = ? AND pub_id = ?
+                    """,
+                    (
+                        author_name, name_salt, name_hash,
+                        name_vis, content_vis, media_vis,
+                        body_html_text, html_full_hash, html_text_hash,
+                        created_at, sig, post_id, pub_id,
+                    ),
+                )
+                updated = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()
+        return self._row_to_dict(updated)
+
     def upsert_vouch(self, payload: dict) -> dict:
         target_pub_id = re.sub(r"[^a-f0-9]", "", str(payload.get("targetPubId") or "").lower())[:16]
         if len(target_pub_id) < 8:
@@ -8740,7 +8816,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._explicit_csp_sent = False
         self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
-        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/vouch", "/api/social/profile")
+        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/visibility", "/api/social/vouch", "/api/social/profile")
         # Signed social endpoints are cryptographically authenticated by ECDSA P-256 (not cookies), so cross-relay POST is safe!
         if not is_social_post and not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
             self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
@@ -8760,6 +8836,10 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/social/delete":
                 deleted = self._get_social_store().delete_post(body)
                 self._send_json({"ok": True, "deleted": deleted}, cors=True)
+                return
+            if parsed.path == "/api/social/visibility":
+                post = self._get_social_store().update_post_visibility(body)
+                self._send_json({"ok": True, "post": post}, cors=True)
                 return
             if parsed.path == "/api/social/vouch":
                 vouch = self._get_social_store().upsert_vouch(body)
