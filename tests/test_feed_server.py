@@ -888,7 +888,7 @@ class TestFeedServer(unittest.TestCase):
             extract_dailymotion_video_id,
         )
 
-        # 1. All 7 new zero-key visual & video adapters are registered cleanly
+        # 1. Zero-key visual & video adapters are registered cleanly (dead/blocked nina & dailymotion removed from catalog)
         cat_ids = {a["id"]: a for a in ADAPTER_CATALOG}
         for aid, mod in (
             ("arena", "image"),
@@ -897,12 +897,13 @@ class TestFeedServer(unittest.TestCase):
             ("openverse", "image"),
             ("archive_video", "video"),
             ("peertube", "video"),
-            ("dailymotion", "video"),
         ):
             self.assertIn(aid, cat_ids)
             self.assertIn(aid, ADAPTER_HANDLERS)
             self.assertEqual(cat_ids[aid]["modality"], mod)
             self.assertFalse(cat_ids[aid]["requiresKey"])
+        self.assertNotIn("dailymotion", cat_ids)
+        self.assertNotIn("nina", cat_ids)
 
         # 2. Vimeo & Dailymotion & YouTube Shorts video distillation + honest aspect ratios
         self.assertEqual(extract_vimeo_video_id("https://vimeo.com/76979871"), "76979871")
@@ -2041,6 +2042,55 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         self.assertEqual(card["catalogSearch"]["hiddenParams"], {"cat": "music"})
         # Tiny 32x32 icon must NOT pollute mediaImages!
         self.assertFalse(any("tiny-icon" in (m.get("imageUrl") or "") for m in card["mediaImages"]))
+
+    def test_v115_block_d_waveform_cover_filter_lossless_and_readable_book_chapters(self):
+        import feed_server as fs
+        from unittest import mock
+
+        # 1. Archive Audio: skip spectrogram/waveform-only PNG thumbnails, keep real JPEG covers, tag FLAC lossless
+        fake_ia_payload = json.dumps({
+            "response": {
+                "docs": [
+                    {
+                        "identifier": "waveform-only-item",
+                        "title": "Tape Drone",
+                        "creator": "Mono",
+                        "format": ["VBR MP3", "PNG", "Spectrogram"],
+                    },
+                    {
+                        "identifier": "lossless-cover-item",
+                        "title": "Live Studio Session",
+                        "creator": "Ensemble",
+                        "format": ["24bit Flac", "JPEG", "JPEG Thumb", "Spectrogram"],
+                    },
+                ]
+            }
+        }).encode("utf-8")
+        with mock.patch.object(fs, "fetch_url_bytes", return_value=(fake_ia_payload, "application/json", "https://archive.org/advancedsearch.php")):
+            cards = fs._adapter_archive_audio("ambient", 4, {})
+        self.assertEqual(len(cards), 2)
+        c_wave, c_flac = cards[0], cards[1]
+        self.assertEqual(c_wave["format"], "audio")
+        self.assertNotIn("coverImage", c_wave)
+        self.assertFalse(any(b.get("type") == "image" for b in c_wave["blocks"]))
+        self.assertEqual(c_flac["format"], "audio")
+        self.assertEqual(c_flac.get("audioQuality"), "lossless")
+        self.assertIn("lossless", c_flac["tags"])
+        self.assertIn("/api/proxy/image?url=", c_flac.get("coverImage", ""))
+
+        # 2. Readable book chapter chunker detects chapters as **Heading** blocks for Reader-TOC
+        sample_book = (
+            "CHAPTER I\n\n"
+            "Als Gregor Samsa eines Morgens aus unruhigen Träumen erwachte, fand er sich verwandelt.\n\n"
+            "CHAPTER II\n\n"
+            "Erst in der Abenddämmerung erwachte Gregor aus seinem schweren schlafähnlichen Ohnmachtszustand.\n\n"
+            "CHAPTER III\n\n"
+            "Die schwere Verwundung Gregors, an der er über einen Monat litt, schien selbst den Vater zu erinnern.\n"
+        )
+        blocks, next_off, total = fs._parse_book_chunk_to_blocks(sample_book, offset=0)
+        headings = [b["text"] for b in blocks if b["text"].startswith("**") and b["text"].endswith("**")]
+        self.assertEqual(headings, ["**CHAPTER I**", "**CHAPTER II**", "**CHAPTER III**"])
+        self.assertEqual(next_off, total)
 
 
 if __name__ == "__main__":

@@ -1592,37 +1592,56 @@
     return buildConicRing(segs, sp.color);
   }
 
-  // ==================== SHAREABLE RECIPE ENCODE / DECODE ====================
+  // ==================== SHAREABLE RECIPE ENCODE / DECODE (v3 COMPACT) ====================
   function encodeRecipe(sp) {
     const usedTags = Array.from(new Set((sp.tagGroups || []).flatMap((g) => Object.keys(g.tags || {}))));
+    const defCols = DATA.defaultTagColors || {};
     const tagColors = {};
     for (const tg of usedTags) {
-      if (state.tagColors[tg]) tagColors[tg] = state.tagColors[tg];
+      if (state.tagColors[tg] && state.tagColors[tg] !== defCols[tg]) tagColors[tg] = state.tagColors[tg];
     }
     const activeRssUrls = (state.rssSubs || [])
       .filter((s) => s && !s.muted && /^https?:\/\//i.test(String(s.url || "")))
       .map((s) => s.url)
       .slice(0, 6);
-    const json = JSON.stringify({
-      v: 2,
-      name: sp.name,
-      color: sp.color,
-      roomStyle: sp.roomStyle || null,
-      mode: sp.mode,
-      socialRadius: activeSocialRadiusPct(sp),
-      freshness: sp.freshness,
-      substancePref: Number(sp.substancePref ?? 0),
-      formatFilter: normalizeFormatFilter(sp.formatFilter),
-      curators: sp.curators || {},
-      sources: sp.sources,
-      liveOnly: !!sp.liveOnly,
-      activeAdapters: (state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) ? state.coreLoop.activeAdapters : []).slice(0, 6),
-      rssUrls: sp.liveOnly ? activeRssUrls : [],
-      tagGroups: sp.tagGroups,
-      curatedCardIds: Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds.slice(0, 80) : [],
-      collectionOnly: !!sp.collectionOnly,
-      tagColors,
-    });
+    const ff = normalizeFormatFilter(sp.formatFilter);
+    const rad = activeSocialRadiusPct(sp);
+    const fresh = round2(Number(sp.freshness ?? 0.5));
+    const sub = round2(Number(sp.substancePref ?? 0));
+    const tgClean = (sp.tagGroups || [])
+      .map((g) => {
+        const cleanTags = Object.fromEntries(
+          Object.entries(g.tags || {}).filter(([, v]) => Math.abs(Number(v || 0)) >= 0.01).map(([k, v]) => [k, round2(v)])
+        );
+        return { n: g.name || "Fokus", t: cleanTags };
+      })
+      .filter((g) => Object.keys(g.t).length > 0);
+    const digsClean = (Array.isArray(sp.digs) ? sp.digs : [])
+      .map((d) => String(d?.query || "").trim())
+      .filter(Boolean)
+      .slice(0, 12);
+    const adapters = (state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) ? state.coreLoop.activeAdapters : []).slice(0, 6);
+    const curClean = Object.fromEntries(
+      Object.entries(sp.curators || {}).filter(([, v]) => Math.abs(Number(v || 0)) >= 0.01).map(([k, v]) => [k, round2(v)])
+    );
+    const compact = { v: 3, n: sp.name };
+    if (sp.color && sp.color !== "#3d6b7d") compact.c = sp.color;
+    if (sp.mode === "fixed") compact.m = "f";
+    if (rad !== 75) compact.r = rad;
+    if (fresh !== 0.5) compact.f = fresh;
+    if (sub !== 0) compact.s = sub;
+    if (ff.include.length || ff.exclude.length) compact.ff = [ff.include, ff.exclude];
+    if (Object.keys(curClean).length) compact.cu = curClean;
+    if (Array.isArray(sp.sources) && sp.sources.length) compact.so = sp.sources;
+    if (sp.liveOnly) compact.lo = 1;
+    if (adapters.length) compact.ad = adapters;
+    if (sp.liveOnly && activeRssUrls.length) compact.ru = activeRssUrls;
+    if (tgClean.length) compact.tg = tgClean;
+    if (digsClean.length) compact.dg = digsClean;
+    if (Array.isArray(sp.curatedCardIds) && sp.curatedCardIds.length) compact.ci = sp.curatedCardIds.slice(0, 80);
+    if (sp.collectionOnly) compact.co = 1;
+    if (Object.keys(tagColors).length) compact.tc = tagColors;
+    const json = JSON.stringify(compact);
     const bytes = new TextEncoder().encode(json);
     let bin = "";
     bytes.forEach((b) => (bin += String.fromCharCode(b)));
@@ -1631,13 +1650,85 @@
 
   function decodeRecipe(raw) {
     let tok = String(raw || "").trim();
-    const m = tok.match(/#recipe=([A-Za-z0-9_-]+)/);
+    const m = tok.match(/#recipe=([A-Za-z0-9_.-]+)/);
     if (m) tok = m[1];
-    if (tok.startsWith("{")) return JSON.parse(tok);
-    const pad = tok.length % 4 ? "=".repeat(4 - (tok.length % 4)) : "";
-    const bin = atob(tok.replace(/-/g, "+").replace(/_/g, "/") + pad);
-    const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
-    return JSON.parse(new TextDecoder().decode(bytes));
+    let obj;
+    if (tok.startsWith("{")) {
+      obj = JSON.parse(tok);
+    } else {
+      const pad = tok.length % 4 ? "=".repeat(4 - (tok.length % 4)) : "";
+      const bin = atob(tok.replace(/-/g, "+").replace(/_/g, "/") + pad);
+      const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+      obj = JSON.parse(new TextDecoder().decode(bytes));
+    }
+    return expandCompactRecipeObj(obj);
+  }
+
+  function expandCompactRecipeObj(obj) {
+    if (obj && obj.v === 3 && obj.n) {
+      return {
+        v: 3,
+        name: obj.n,
+        color: obj.c || "#3d6b7d",
+        roomStyle: null,
+        mode: obj.m === "f" ? "fixed" : "adaptive",
+        socialRadius: typeof obj.r === "number" ? obj.r : 75,
+        freshness: typeof obj.f === "number" ? obj.f : 0.5,
+        substancePref: typeof obj.s === "number" ? obj.s : 0,
+        formatFilter: Array.isArray(obj.ff) ? { include: obj.ff[0] || [], exclude: obj.ff[1] || [] } : { include: [], exclude: [] },
+        curators: obj.cu || {},
+        sources: Array.isArray(obj.so) ? obj.so : ["offen"],
+        liveOnly: !!obj.lo,
+        activeAdapters: Array.isArray(obj.ad) ? obj.ad : [],
+        rssUrls: Array.isArray(obj.ru) ? obj.ru : [],
+        tagGroups: Array.isArray(obj.tg) ? obj.tg.map((g) => ({ name: g.n || "Fokus", tags: g.t || {} })) : [{ name: "Fokus", tags: {} }],
+        digs: Array.isArray(obj.dg) ? obj.dg.map((q) => ({ query: String(q), count: 0, at: Date.now() })) : [],
+        curatedCardIds: Array.isArray(obj.ci) ? obj.ci : [],
+        collectionOnly: !!obj.co,
+        tagColors: obj.tc || {},
+      };
+    }
+    return obj;
+  }
+
+  async function encodeRecipeCompactAsync(sp) {
+    const plain = encodeRecipe(sp);
+    if (typeof CompressionStream === "undefined") return plain;
+    try {
+      const pad = plain.length % 4 ? "=".repeat(4 - (plain.length % 4)) : "";
+      const bin = atob(plain.replace(/-/g, "+").replace(/_/g, "/") + pad);
+      const rawBytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+      const cs = new CompressionStream("deflate-raw");
+      const w = cs.writable.getWriter();
+      w.write(rawBytes);
+      w.close();
+      const compBuf = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+      let cbin = "";
+      compBuf.forEach((b) => (cbin += String.fromCharCode(b)));
+      const zTok = "z." + btoa(cbin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      return zTok.length < plain.length ? zTok : plain;
+    } catch {
+      return plain;
+    }
+  }
+
+  async function decodeRecipeAsync(raw) {
+    let tok = String(raw || "").trim();
+    const m = tok.match(/#recipe=([A-Za-z0-9_.-]+)/);
+    if (m) tok = m[1];
+    if (tok.startsWith("z.") && typeof DecompressionStream !== "undefined") {
+      const b64 = tok.slice(2);
+      const pad = b64.length % 4 ? "=".repeat(4 - (b64.length % 4)) : "";
+      const bin = atob(b64.replace(/-/g, "+").replace(/_/g, "/") + pad);
+      const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+      const ds = new DecompressionStream("deflate-raw");
+      const w = ds.writable.getWriter();
+      w.write(bytes);
+      w.close();
+      const outText = await new Response(ds.readable).text();
+      return expandCompactRecipeObj(JSON.parse(outText));
+    }
+    return decodeRecipe(tok);
   }
 
   function importRecipeObject(obj, suffix = "") {
@@ -1680,6 +1771,9 @@
             ),
           }))
         : [{ name: "Fokus", tags: {} }],
+      digs: Array.isArray(obj.digs)
+        ? obj.digs.filter((d) => d && d.query).slice(0, 16)
+        : [],
     };
     if (Array.isArray(obj.activeAdapters) && obj.activeAdapters.length) {
       const validIds = new Set(CORE_ADAPTER_DEFS.map((d) => d.id));
@@ -3316,6 +3410,10 @@
       if (contentMeta.contentClass === "discourse" && densityInfo.relevance >= 0.45) {
         score += 0.24;
       }
+      // Block D: Gentle lossless audio quality preference (FLAC / WAV / AIFF) without burying strong MP3/Bandcamp finds
+      if (card.audioQuality === "lossless") {
+        score += 0.35;
+      }
     }
 
     const isCatalogStub = !directPin && contentMeta.isCatalogStub;
@@ -3353,7 +3451,6 @@
     { id: "local_media", label: "Lokal", kind: "Mediathek", group: "audio", needsKey: false },
     { id: "audius", label: "Audius", kind: "Full", group: "audio", needsKey: false },
     { id: "bandcamp", label: "Bandcamp", kind: "Audio", group: "audio", needsKey: false },
-    { id: "nina", label: "Nina Protocol", kind: "Audio", group: "audio", needsKey: false },
     { id: "archive_audio", label: "Archive Audio", kind: "PD", group: "audio", needsKey: false },
     { id: "radio_browser", label: "Live Radio", kind: "Live", group: "audio", needsKey: false },
     { id: "mixcloud", label: "Mixcloud", kind: "Sets", group: "audio", needsKey: false },
@@ -3368,7 +3465,6 @@
     { id: "openverse", label: "Openverse", kind: "CC-Foto", group: "visual", needsKey: false },
     { id: "archive_video", label: "Archive Film", kind: "MP4", group: "video", needsKey: false },
     { id: "peertube", label: "PeerTube", kind: "Video", group: "video", needsKey: false },
-    { id: "dailymotion", label: "Dailymotion", kind: "Video", group: "video", needsKey: false },
     { id: "youtube", label: "YouTube", kind: "Video", group: "video", needsKey: true, keyName: "youtube" },
     { id: "openlibrary", label: "OpenLibrary", kind: "Bücher", group: "read", needsKey: false },
     { id: "arxiv", label: "arXiv", kind: "Paper", group: "read", needsKey: false },
@@ -4140,9 +4236,18 @@
       // Quietly extract visual signals from returned covers to refine multimodal moodboard ranking
       newCards.slice(0, 12).forEach((c) => ensureCardVisualSignal(c, true));
 
-      const okReps = (payload.reports || []).filter((r) => r.ok && r.count > 0).map((r) => `${r.adapter}: ${r.count}`);
+    const okReps = (payload.reports || []).filter((r) => r.ok && r.count > 0).map((r) => `${r.adapter}: ${r.count}`);
       const errReps = (payload.reports || []).filter((r) => !r.ok).map((r) => `${r.adapter} (${r.error})`);
+      // Block D: Record explicit multi-word Dig phrase cleanly inside this Space's Recipe (sp.digs)!
+      if (finalQuery) {
+        const cleanDig = String(finalQuery).trim().slice(0, 80);
+        const prevDigs = Array.isArray(sp.digs) ? sp.digs : [];
+        const restDigs = prevDigs.filter((d) => d && String(d.query || "").trim().toLowerCase() !== cleanDig.toLowerCase());
+        sp.digs = [{ query: cleanDig, count: added, at: Date.now() }, ...restDigs].slice(0, 16);
+        persistSpacesLocal();
+      }
       renderGrid();
+      if (state.drawerOpen) renderRecipeDrawer();
       if (state.sourcesDrawerOpen) renderSourcesDrawer();
       if (added > 0 || merged > 0) {
         if (added > 0) {
@@ -8130,7 +8235,7 @@
 
   function closeAllSideDrawers(except = null) {
     if (except !== "recipe" && state.drawerOpen) { state.drawerOpen = false; $("#recipe-drawer").classList.add("hidden"); }
-    if (except !== "archive" && state.archiveDrawerOpen) { state.archiveDrawerOpen = false; $("#archive-drawer").classList.add("hidden"); }
+    if (except !== "archive" && state.archiveDrawerOpen) { state.archiveDrawerOpen = false; $("#archive-drawer")?.classList.add("hidden"); }
     if (except !== "sources" && state.sourcesDrawerOpen) { state.sourcesDrawerOpen = false; $("#sources-drawer")?.classList.add("hidden"); }
     if (except !== "kreis" && state.kreisDrawerOpen) { state.kreisDrawerOpen = false; $("#kreis-drawer")?.classList.add("hidden"); }
     if (except !== "spaces" && state.spacesDrawerOpen) { state.spacesDrawerOpen = false; $("#spaces-drawer")?.classList.add("hidden"); }
@@ -8413,6 +8518,7 @@
           <button type="button" class="cb-flip-back" ${flipAttr} title="${T("Vorderseite (R / Esc)", "Front (R / Esc)")}">↻</button>
         </div>
         <div class="cb-title-mini">${esc(shortLabel(t.title || "", 64))}</div>
+        <div class="cb-feed-hint mono">${esc(T(`Für deinen Feed in „${sp.name}“`, `For your feed in "${sp.name}"`))}</div>
         <div class="cb-dials">
           ${
             srcKey
@@ -9847,10 +9953,9 @@
   }
 
   function setArchiveDrawerOpen(open) {
-    state.archiveDrawerOpen = open;
-    if (open) closeAllSideDrawers("archive");
-    $("#archive-drawer").classList.toggle("hidden", !open);
-    if (open) renderArchiveDrawer();
+    state.archiveDrawerOpen = false;
+    $("#archive-drawer")?.classList.add("hidden");
+    if (open) setSourcesDrawerOpen(true);
   }
 
   function flyToSavedOrTrailItem(baseId, spaceId) {
@@ -16392,6 +16497,26 @@
           <span>${T("Rezept", "Recipe")} <strong>${audit.weightScale} %</strong> · ${esc(radLabel)} (${audit.radPct} %) · ${T("Aktualität", "Fresh")} ${Math.round(Number(sp.freshness ?? 0.5) * 100)} % · ${esc(fmtSubstancePref(Number(sp.substancePref ?? 0)))}</span>
         </div>`);
 
+      // Line 1b (Block D): Active Recipe Tags & Phrases — 1-click scrolls straight to & focuses the slider below!
+      const activeTagEntries = Object.entries(tw)
+        .filter(([, w]) => Math.abs(Number(w || 0)) >= 0.05)
+        .sort((a, b) => Math.abs(Number(b[1])) - Math.abs(Number(a[1])))
+        .slice(0, 10);
+      if (activeTagEntries.length) {
+        const tChips = activeTagEntries
+          .map(([tg, w]) => {
+            const lbl = /^["']/.test(tg) ? tg : `#${tg}`;
+            const cls = Number(w) >= 0 ? "is-pos" : "is-neg";
+            return `<button type="button" class="rd-audit-chip is-btn ${cls}" data-audit-focus-tag="${esc(tg)}" title="${esc(T(`Klick springt direkt zum Regler für ${lbl}`, `Click to jump straight to the slider for ${lbl}`))}">${esc(shortLabel(lbl, 24))} ${fmtW(w)}</button>`;
+          })
+          .join("");
+        rows.push(`
+          <div class="rd-audit-line">
+            <span class="rd-audit-k">${T("Regler", "Tags")}</span>
+            <div class="rd-audit-chips">${tChips}</div>
+          </div>`);
+      }
+
       // Line 2: Hard-excluded count (tags + muted sources, transparent & 1-click reversible)
       if (supCount > 0) {
         const byTagParts = Object.entries(audit.suppressedByTag || {})
@@ -16676,10 +16801,11 @@
       rdFmtEl.innerHTML = FORMAT_DEFS.map((f) => {
         const isInc = ff.include.includes(f.id);
         const isExc = ff.exclude.includes(f.id);
+        const flbl = formatDefLabel(f.id);
         return `
         <span class="rd-fmt-pill ${isInc ? "is-inc" : isExc ? "is-exc" : ""}">
-          <button type="button" class="rd-fmt-main" data-rd-fmt-inc="${esc(f.id)}" title="Format ein-/abwählen (kombiniert mehrere)">${esc(f.label)}</button>
-          <button type="button" class="rd-fmt-ban" data-rd-fmt-exc="${esc(f.id)}" title="${esc(f.label)} gezielt ausblenden">−</button>
+          <button type="button" class="rd-fmt-main" data-rd-fmt-inc="${esc(f.id)}" title="${esc(T("Format ein-/abwählen (kombiniert mehrere)", "Toggle format (multi-select)"))}">${esc(flbl)}</button>
+          <button type="button" class="rd-fmt-ban" data-rd-fmt-exc="${esc(f.id)}" title="${esc(T(`${flbl} gezielt ausblenden`, `Hide ${flbl}`))}">−</button>
         </span>`;
       }).join("");
     }
@@ -16709,6 +16835,25 @@
         .join("");
     }
 
+    // Block D: Render explicit Digs section (keeps multi-word queries like "Slavoj Žižek" intact!)
+    const digsListEl = $("#rd-digs-list");
+    if (digsListEl) {
+      const spDigs = Array.isArray(sp.digs) ? sp.digs.filter((d) => d && d.query) : [];
+      if (spDigs.length) {
+        digsListEl.innerHTML = spDigs
+          .map(
+            (d) => `
+          <span class="rd-audit-chip is-dig-chip">
+            <button type="button" class="rd-dig-redig" data-rd-redig="${esc(d.query)}" title="${esc(T(`Erneut nach „${d.query}“ graben`, `Dig again for "${d.query}"`))}">„${esc(shortLabel(d.query, 32))}“${d.count ? ` <span class="muted">(${d.count})</span>` : ""} ↻</button>
+            <button type="button" class="rd-audit-chip-x" data-rd-del-dig="${esc(d.query)}" title="${esc(T("Dig aus Rezept entfernen", "Remove dig from recipe"))}" aria-label="${esc(T("Entfernen", "Remove"))}">×</button>
+          </span>`
+          )
+          .join("");
+      } else {
+        digsListEl.innerHTML = `<span class="muted sm" style="font-size:11px;">${T("Noch keine Digs in diesem Fach — gib unten einen Begriff oder Namen ein.", "No digs in this bay yet — enter a term or full name below.")}</span>`;
+      }
+    }
+
     $("#rd-tag-groups").innerHTML = (sp.tagGroups || [])
       .map((g, gi) => {
         const rows = Object.entries(g.tags || {})
@@ -16716,7 +16861,7 @@
             ([tg, w]) => {
               const tc = tagColor(tg);
               return `
-          <div class="tag-slider-row">
+          <div class="tag-slider-row" data-tag-row="${esc(String(tg).toLowerCase())}">
             <label class="tag-color-dot" style="background:${esc(tc)}" title="Farbe für #${esc(tg)} im Farbzirkel">
               <input type="color" value="${esc(tc)}" data-tag-color="${esc(tg)}" />
             </label>
@@ -16868,7 +17013,8 @@
 
   async function shareActiveRecipe() {
     const sp = activeSpace();
-    const hash = `#recipe=${encodeRecipe(sp)}`;
+    const tok = await encodeRecipeCompactAsync(sp);
+    const hash = `#recipe=${tok}`;
     const url = `${location.origin}${location.pathname}${hash}`;
     history.replaceState(null, "", hash);
     let copied = false;
@@ -18234,10 +18380,36 @@
     activeSpace().tagGroups.push({ name: name.trim().slice(0, 28), tags: {} });
     renderRecipeDrawer();
   });
+  $("#rd-add-dig-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = $("#rd-new-dig");
+    const q = String(inp?.value || "").trim();
+    if (!q) return;
+    if (inp) inp.value = "";
+    digWithAdapters({ customQuery: q });
+  });
+  $("#rd-digs-list")?.addEventListener("click", (e) => {
+    const sp = activeSpace();
+    if (!sp) return;
+    const redigBtn = e.target.closest("[data-rd-redig]");
+    if (redigBtn) {
+      const q = redigBtn.dataset.rdRedig || "";
+      if (q) digWithAdapters({ customQuery: q });
+      return;
+    }
+    const delBtn = e.target.closest("[data-rd-del-dig]");
+    if (delBtn) {
+      const q = String(delBtn.dataset.rdDelDig || "").trim().toLowerCase();
+      sp.digs = (Array.isArray(sp.digs) ? sp.digs : []).filter((d) => d && String(d.query || "").trim().toLowerCase() !== q);
+      persistSpacesLocal();
+      renderRecipeDrawer();
+      toast(T(`Dig „${delBtn.dataset.rdDelDig}“ aus Rezept entfernt`, `Removed dig "${delBtn.dataset.rdDelDig}" from recipe`));
+    }
+  });
   $("#rd-add-tag-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const sp = activeSpace();
-    // v99: Support exact quoted phrases ("Alva Noto" / 'Alva Noto') & leading -exclude cleanly!
+    // Block D: Keep multi-word names/phrases ("Slavoj Žižek" or Slavoj Žižek without #) intact instead of splitting!
     let inpVal = $("#rd-new-tag").value.trim();
     if (!inpVal) return;
     let forceNeg = false;
@@ -18245,14 +18417,19 @@
       forceNeg = true;
       inpVal = inpVal.replace(/^(?:-#|!|-)\s*/, "").trim();
     }
-    const isQuoted = /^"[^"]{2,48}"$/.test(inpVal) || /^'[^']{2,48}'$/.test(inpVal);
+    const isQuoted = /^"[^"]{2,56}"$/.test(inpVal) || /^'[^']{2,56}'$/.test(inpVal);
+    const hasLeadingHash = inpVal.startsWith("#");
+    const isMultiWordPhrase = !hasLeadingHash && !isQuoted && /\s+/.test(inpVal) && inpVal.length >= 3;
     const raw = isQuoted
-      ? inpVal.slice(0, 50)
+      ? inpVal.slice(0, 58)
+      : isMultiWordPhrase
+      ? `"${inpVal.replace(/["']/g, "").replace(/\s+/g, " ").trim().slice(0, 52)}"`
       : inpVal.replace(/^#/, "").replace(/\s+/g, "-").slice(0, 28);
     if (!raw) return;
     const gi = Number($("#rd-new-tag-group").value || 0);
     if (!sp.tagGroups[gi]) sp.tagGroups.push({ name: "Fokus", tags: {} });
     sp.tagGroups[gi].tags[raw] = (forceNeg || /raus|0%|kein|drama/i.test(sp.tagGroups[gi].name)) ? -1.2 : 0.85;
+    persistSpacesLocal();
     $("#rd-new-tag").value = "";
     renderRecipeDrawer();
     renderSourcesDrawer();
@@ -18343,6 +18520,19 @@
   $("#rd-audit-body")?.addEventListener("click", (e) => {
     const sp = activeSpace();
     if (!sp) return;
+    const focusTagBtn = e.target.closest("[data-audit-focus-tag]");
+    if (focusTagBtn) {
+      const keyLow = String(focusTagBtn.dataset.auditFocusTag || "").toLowerCase();
+      const row = keyLow ? document.querySelector(`#rd-tag-groups .tag-slider-row[data-tag-row="${CSS.escape(keyLow)}"]`) : null;
+      if (row) {
+        row.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        row.classList.add("is-focus-flash");
+        const rng = row.querySelector('input[type="range"]');
+        if (rng) rng.focus({ preventScroll: true });
+        setTimeout(() => row.classList.remove("is-focus-flash"), 1400);
+      }
+      return;
+    }
     if (e.target.closest("[data-audit-clear-excludes]")) {
       let cleared = 0;
       for (const g of sp.tagGroups || []) {
@@ -18623,7 +18813,7 @@
     renderPaperPopover();
     if (!silent) {
       const names = { vanilla: "Vanilla", light: "Warm", dark: "Nacht", zeitung: "Zeitung", custom: "Eigene Mischung" };
-      toast(`Papier: ${names[next] || next}`);
+      toast(`${T("Papier", "Paper")}: ${names[next] || next}`);
     }
   }
 
@@ -20568,11 +20758,65 @@
     return changed;
   }
 
+  async function loadReadableBookIntoCard(card, offset = 0) {
+    if (!card || !state.localCompanionOnline) return false;
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const iaId = String(base.archiveBookId || "").trim();
+    if (!iaId || base._bookLoading) return false;
+    base._bookLoading = true;
+    base._autoDistilling = true;
+    refreshActiveReader();
+    try {
+      const r = await fetch(
+        `/api/book/read?ia=${encodeURIComponent(iaId)}&offset=${encodeURIComponent(String(Math.max(0, Number(offset || 0))))}&title=${encodeURIComponent(String(base.title || ""))}`,
+        { cache: "no-store" }
+      );
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok || !data.ok || !Array.isArray(data.blocks) || !data.blocks.length) {
+        if (offset > 0) toast(T("Kein weiterer Abschnitt verfügbar", "No further book section available"));
+        return false;
+      }
+      const coverBlk = (base.blocks || []).find((b) => b && b.type === "image");
+      if (offset === 0) {
+        base.blocks = coverBlk ? [coverBlk, ...data.blocks] : [...data.blocks];
+      } else {
+        base.blocks = [...(base.blocks || []), ...data.blocks];
+      }
+      base._bookLoaded = true;
+      base._bookNextOffset = Number(data.nextOffset || 0);
+      base._bookTotalChars = Number(data.totalChars || 0);
+      base._bookHasMore = !!data.hasMore;
+      base.isWebDistilled = true;
+      if (state.unfoldedCard && state.unfoldedCard.baseId === base.id) {
+        state.unfoldedCard.card.blocks = base.blocks;
+        state.unfoldedCard.card._bookLoaded = true;
+        state.unfoldedCard.card._bookNextOffset = base._bookNextOffset;
+        state.unfoldedCard.card._bookTotalChars = base._bookTotalChars;
+        state.unfoldedCard.card._bookHasMore = base._bookHasMore;
+        state.unfoldedCard.card.isWebDistilled = true;
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      base._bookLoading = false;
+      base._autoDistilling = false;
+      refreshActiveReader();
+    }
+  }
+
   // v82e: "Read here" is default — automatically distills external article/web cards once in-place into typed blocks (text/images/video/audio) so ALL format lenses work from one single parse!
   async function autoDistillTeaserCardIfNeeded(card) {
     if (!card || !state.localCompanionOnline) return;
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
-    if (!base || base.isWebDistilled || base._autoDistillTried || base._autoDistilling || base.isUserLocal || base.layout) return;
+    if (!base) return;
+    // Block D: Public-domain OpenLibrary / Archive books auto-load clean readable text + chapter TOC!
+    if (base.archiveBookId && !base._bookLoaded && !base._bookLoading && !base._autoDistillTried) {
+      base._autoDistillTried = true;
+      await loadReadableBookIntoCard(base, 0);
+      return;
+    }
+    if (base.isWebDistilled || base._autoDistillTried || base._autoDistilling || base.isUserLocal || base.layout) return;
     const extUrl = getCardPrimaryExternalUrl(base);
     if (!extUrl || !/^https?:\/\//i.test(extUrl)) return;
     if (detectAutoMediaBlockFromUrl(extUrl)) return;
@@ -21581,6 +21825,18 @@
             </nav>
           </details>`
         : "";
+    const bookMoreHtml =
+      realCardObj.archiveBookId && realCardObj._bookHasMore && viewMode !== "images" && viewMode !== "media"
+        ? `<div class="cm-book-more-row">
+            <span class="mono sm muted">${Math.min(100, Math.round((Number(realCardObj._bookNextOffset || 0) / Math.max(1, Number(realCardObj._bookTotalChars || 1))) * 100))} % ${T("geladen", "loaded")}</span>
+            <button type="button" class="btn sm" data-book-load-more="${esc(realCardObj.id)}" ${realCardObj._bookLoading ? "disabled" : ""}>${realCardObj._bookLoading ? T("Lade Abschnitt…", "Loading section…") : T("Nächsten Buch-Abschnitt laden →", "Load next book section →")}</button>
+          </div>`
+        : realCardObj.archiveBookId && !realCardObj._bookLoaded && !realCardObj._bookLoading && viewMode !== "images"
+        ? `<div class="cm-book-more-row">
+            <span class="mono sm muted">${T("Gemeinfreier Volltext verfügbar", "Public-domain full text available")}</span>
+            <button type="button" class="btn primary sm" data-book-load-more="${esc(realCardObj.id)}">${T("Buch hier lesen", "Read book here")}</button>
+          </div>`
+        : "";
     const blocksClass = `cm-blocks${viewMode === "read" ? " is-mode-read" : viewMode === "media" ? " is-mode-media" : ""}`;
     const bodyContent = state.readerShowBack
       ? `<div class="cm-back-stage">${renderCardBackForReader(c, sp)}</div>`
@@ -21601,6 +21857,7 @@
             ? imagesGridHtml
             : `${compStageHtml}${hasCompLayout ? "" : `<div class="${blocksClass}">${blocksHtml}</div>`}`
       }
+      ${bookMoreHtml}
       ${viewMode === "all" ? outLinksHtml : ""}
       ${viewMode === "all" ? provHtml : ""}
       ${viewMode === "all" ? backlinksHtml : ""}
@@ -21936,21 +22193,6 @@
     toast(`Karte lokal gespeichert (${ENG.visibilityLabel(vis)})`);
   }
 
-  $("#btn-ad-close").addEventListener("click", () => setArchiveDrawerOpen(false));
-  $("#ad-presets").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-ad-preset]");
-    if (!btn) return;
-    const pr = ENG.ARCHIVE_PRESETS.find((x) => x.id === btn.dataset.adPreset);
-    if (!pr) return;
-    $("#ad-query").value = pr.query;
-    $("#ad-mediatype").value = pr.mediatype;
-    $("#ad-year-from").value = pr.yearFrom;
-    $("#ad-year-to").value = pr.yearTo;
-    $("#ad-cluster").value = pr.cluster;
-    runArchiveHarvest();
-  });
-  $("#ad-form").addEventListener("submit", runArchiveHarvest);
-
   $("#card-modal-backdrop").addEventListener("click", (e) => {
     if (e.target === $("#card-modal-backdrop")) closeCardModal();
   });
@@ -22239,6 +22481,16 @@
         headingEl.classList.add("is-toc-flash");
         setTimeout(() => headingEl.classList.remove("is-toc-flash"), 1400);
       }
+      return true;
+    }
+
+    const bookMoreBtn = e.target.closest("[data-book-load-more]");
+    if (bookMoreBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const base = DATA.cards.find((x) => x.id === (c.baseId || c.id)) || c;
+      const nextOff = base._bookLoaded ? Number(base._bookNextOffset || 0) : 0;
+      await loadReadableBookIntoCard(base, nextOff);
       return true;
     }
 
@@ -26885,10 +27137,10 @@
     const qSub = e.target.closest("[data-src-quick-sub]");
     if (qSub) {
       try {
-        const targetSpace = (qSub.dataset.srcQuickSpace || "").trim();
-        const opts = targetSpace ? { spaceIds: [targetSpace] } : {};
+        const curSp = activeSpace();
+        const opts = curSp ? { spaceIds: [curSp.id] } : {};
         const n = await fetchAndStoreRssFeed(qSub.dataset.srcQuickSub, true, 8, opts);
-        toast(T(`Feed abonniert (${n} Karten)!`, `Subscribed (${n} cards)!`));
+        toast(T(`In „${curSp?.name || "Fach"}“ abonniert (${n} Karten)!`, `Subscribed in "${curSp?.name || "Bay"}" (${n} cards)!`));
       } catch (err) {
         toast(`${T("Feed-Abruf fehlgeschlagen", "Feed fetch failed")}: ${err.message || err}`);
       }
@@ -27421,11 +27673,12 @@
   $("#btn-qs-copy-link")?.addEventListener("click", async () => {
     const sp = activeSpace();
     if (!sp) return;
-    const url = `${location.origin}${location.pathname}#recipe=${encodeRecipe(sp)}`;
+    const tok = await encodeRecipeCompactAsync(sp);
+    const url = `${location.origin}${location.pathname}#recipe=${tok}`;
     let ok = false;
     try { await navigator.clipboard.writeText(url); ok = true; } catch {}
     toast(ok ? T(`#recipe=-Link für „${sp.name}“ kopiert`, `Copied #recipe= link for "${sp.name}"`) : T("Link in Adresszeile gesetzt", "Link set in address bar"));
-    if (!ok) location.hash = `#recipe=${encodeRecipe(sp)}`;
+    if (!ok) location.hash = `#recipe=${tok}`;
   });
   $("#btn-qs-copy-md")?.addEventListener("click", async () => {
     const sp = activeSpace();
@@ -27748,11 +28001,24 @@
 
   // Boot: load shared #recipe=... or #composite=... + hydrate persistent local IndexedDB cards, trail & Galerie!
   if (location.hash && location.hash.startsWith("#recipe=")) {
-    try {
-      const sp = importRecipeObject(decodeRecipe(location.hash), " (Geteilt)");
-      state.activeSpaceId = sp.id;
-      toast(`Geteiltes Rezept „${sp.name}“ geladen!`);
-    } catch {}
+    const bootHash = location.hash;
+    if (bootHash.startsWith("#recipe=z.")) {
+      decodeRecipeAsync(bootHash)
+        .then((rec) => {
+          const sp = importRecipeObject(rec, " (Geteilt)");
+          state.activeSpaceId = sp.id;
+          renderSpacePills();
+          renderGrid();
+          toast(`Geteiltes Rezept „${sp.name}“ geladen!`);
+        })
+        .catch(() => {});
+    } else {
+      try {
+        const sp = importRecipeObject(decodeRecipe(bootHash), " (Geteilt)");
+        state.activeSpaceId = sp.id;
+        toast(`Geteiltes Rezept „${sp.name}“ geladen!`);
+      } catch {}
+    }
   } else if (location.hash && location.hash.startsWith("#composite=")) {
     try {
       const parsed = decodeCompositeOrRecipeToken(location.hash);

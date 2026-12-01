@@ -95,6 +95,12 @@
     "#btn-rd-tab-recipe": "Recipe",
     "#btn-export-space-bundle": "Bundle ↓",
     "#btn-share-recipe": "Share",
+    "#rd-digs-lbl": "Digs · Searched Terms",
+    "#rd-digs-hint": "multi-word stays intact",
+    "#btn-rd-add-dig": "Dig",
+    '#rd-pin-steer-sec [data-rd-pin-algo="anchor"]': "Off",
+    '#rd-pin-steer-sec [data-rd-pin-algo="soft"]': "Soft",
+    '#rd-pin-steer-sec [data-rd-pin-algo="strong"]': "Strong",
     "#btn-add-group": "+ Group",
     "#btn-rd-fmt-all": "All",
     '#rd-mode-switch [data-mode="fixed"]': "Fixed (shared)",
@@ -102,8 +108,6 @@
     "#rd-advanced-details > summary": "Fine-tuning · Substance & Mode",
     "#btn-fork-space": "Duplicate",
     "#btn-delete-space": "Delete Bay",
-    "#archive-drawer .rd-head .rd-lbl": "Harvest Internet Archive",
-    "#btn-ad-run": "Harvest now",
     '#sel-popover [data-sel-act="table"]': "→ To Desk",
     '#sel-popover [data-sel-act="note"]': "Note",
     '#art-frame-switch [data-art-frame="matte"]': "Matte",
@@ -129,7 +133,8 @@
     "#sp-search-inp": "Filter bays…",
     "#sp-new-name-inp": "New bay or collection…",
     "#rd-name": "Bay name…",
-    "#rd-new-tag": "#topic (e.g. #dub-techno, #bauhaus)…",
+    "#rd-new-dig": "Dig a topic or full name (e.g. Slavoj Žižek)…",
+    "#rd-new-tag": "#topic or full phrase (e.g. #dub-techno, Slavoj Žižek)…",
     "#qs-input": "Search articles, authors, #tags, or bays…",
   };
 
@@ -206,10 +211,10 @@
     const xmlSum = document.querySelector("#src-backup-details details > summary");
     if (xmlSum) xmlSum.textContent = en ? "Paste offline XML directly" : "Offline-XML direkt einfügen";
 
-    // v102 Recipe Tab static headings (360° Audit -> Pins -> Topics -> Freshness; rest inside Fine-tuning)
+    // v115 Recipe Tab static headings (360° Audit -> Pins -> Digs -> Topics -> Freshness; rest inside Fine-tuning)
     const rdHeads = document.querySelectorAll("#rd-pane-tuning > .rd-section .rd-lbl");
-    const enRd = ["360° Algo Audit", "Pins steer feed", "Topics (#Tags)", "Freshness"];
-    const deRd = ["360° Algo-Bilanz", "Pins beeinflussen Feed", "Themen (#Tags)", "Aktualität"];
+    const enRd = ["360° Algo Audit", "Pins steer feed", "Digs · Searched Terms", "Topics (#Tags)", "Freshness"];
+    const deRd = ["360° Algo-Bilanz", "Pins beeinflussen Feed", "Digs · Gesuchte Begriffe", "Themen (#Tags)", "Aktualität"];
     rdHeads.forEach((el, i) => {
       if (enRd[i]) el.textContent = en ? enRd[i] : deRd[i];
     });

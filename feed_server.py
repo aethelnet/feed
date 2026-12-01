@@ -2091,7 +2091,6 @@ ADAPTER_CATALOG: list[dict] = [
     {"id": "local_media", "label": "Lokale Mediathek", "modality": "audio", "requiresKey": False, "desc": "Eigene lokale FLAC/MP3/WAV/MP4-Ordner (100 % privat, rein lokal)"},
     {"id": "audius", "label": "Audius", "modality": "audio", "requiresKey": False, "desc": "Volle freie Indie-Tracks & Streams (ohne Key, keine 30s-Previews)"},
     {"id": "bandcamp", "label": "Bandcamp", "modality": "audio", "requiresKey": False, "desc": "Alben, Tracks & echte Bandcamp-Tags (ohne Key)"},
-    {"id": "nina", "label": "Nina Protocol", "modality": "audio", "requiresKey": False, "desc": "Unabhängige Releases & Streams (ohne Key)"},
     {"id": "archive_audio", "label": "Internet Archive Audio", "modality": "audio", "requiresKey": False, "desc": "Volle freie Audio-Aufnahmen, Konzerte & Sessions (Public Domain)"},
     {"id": "radio_browser", "label": "Live Radio", "modality": "audio", "requiresKey": False, "desc": "Weltweite freie Radio-Livestreams (NTS, FIP, ByteFM, KEXP · ohne Key)"},
     {"id": "mixcloud", "label": "Mixcloud Sets", "modality": "audio", "requiresKey": False, "desc": "Volle DJ-Sets & Radio-Archive (NTS, Rinse, Dublab · ohne Key)"},
@@ -2106,9 +2105,8 @@ ADAPTER_CATALOG: list[dict] = [
     {"id": "openverse", "label": "Openverse Fotos", "modality": "image", "requiresKey": False, "desc": "Freie CC-Fotografie (Flickr, Museen, Archive — ohne Key)"},
     {"id": "archive_video", "label": "Internet Archive Film", "modality": "video", "requiresKey": False, "desc": "Freie Filme, Dokus & 16mm-Archive als natives MP4 (ohne Key)"},
     {"id": "peertube", "label": "PeerTube", "modality": "video", "requiresKey": False, "desc": "Unabhängiges Fediverse-Video & Langform-Vorträge (ohne Key)"},
-    {"id": "dailymotion", "label": "Dailymotion", "modality": "video", "requiresKey": False, "desc": "Freie Video- & Doku-Suche (ohne Key)"},
     {"id": "youtube", "label": "YouTube", "modality": "video", "requiresKey": True, "keyName": "youtube", "desc": "Video-Suche als Privacy-Embed (eigener API-Key)"},
-    {"id": "openlibrary", "label": "OpenLibrary", "modality": "book", "requiresKey": False, "desc": "Bücher, Cover & Themen (ohne Key)"},
+    {"id": "openlibrary", "label": "OpenLibrary", "modality": "book", "requiresKey": False, "desc": "Bücher, Cover & gemeinfreier Volltext (ohne Key)"},
     {"id": "arxiv", "label": "arXiv", "modality": "paper", "requiresKey": False, "desc": "Forschungspapiere & Abstracts (ohne Key)"},
 ]
 
@@ -2555,7 +2553,8 @@ class LocalMediaLibrary:
             body = f"{artist}{f' · {album}' if album and album.lower() != title.lower() else ''} ({ext_lbl} · {size_mb} MB · nur lokal)"
             blocks.append({"type": "text", "text": body})
             cid = make_cid(f"local:{it['token']}")
-            tags = [t for t in ["lokal", it["kind"], it["genre"], _slug_tag(artist.split(" ")[0])] if t]
+            is_lossless = ext_lbl in ("FLAC", "WAV", "AIFF", "ALAC")
+            tags = [t for t in ["lokal", it["kind"], ("lossless" if is_lossless else ""), it["genre"], _slug_tag(artist.split(" ")[0])] if t]
             cards.append({
                 "id": f"ad-loc-{it['token'][:10]}",
                 "cid": cid,
@@ -2566,6 +2565,7 @@ class LocalMediaLibrary:
                 "isUserLocal": True,
                 "localFileName": it["filename"],
                 "format": it["kind"],
+                **({"audioQuality": "lossless"} if is_lossless else {}),
                 "cluster": "Lokale Mediathek",
                 "author": artist,
                 "initials": (artist[:2] or "LO").upper(),
@@ -2955,7 +2955,7 @@ def _adapter_archive_audio(query: str, limit: int, keys: dict, *, allow_local_te
     full_q = f"({query}) AND mediatype:(audio)"
     qs = urllib.parse.urlencode({
         "q": full_q,
-        "fl[]": ["identifier", "title", "creator", "year", "description", "subject"],
+        "fl[]": ["identifier", "title", "creator", "year", "description", "subject", "format"],
         "sort[]": "downloads desc",
         "rows": str(limit),
         "page": "1",
@@ -2979,8 +2979,13 @@ def _adapter_archive_audio(query: str, limit: int, keys: dict, *, allow_local_te
         desc = clean_ws(strip_html_tags(desc_raw[0] if isinstance(desc_raw, list) and desc_raw else str(desc_raw or "")))[:220]
         subj = d.get("subject")
         subj_list = subj if isinstance(subj, list) else ([subj] if isinstance(subj, str) else [])
-        tags = ["audio"] + [t for t in (_slug_tag(s) for s in subj_list[:4]) if t and t != "audio"]
-        cover = proxy_image_url(f"https://archive.org/services/img/{urllib.parse.quote(ident, safe='')}")
+        raw_fmts = d.get("format")
+        fmt_list = [str(f).strip().lower() for f in (raw_fmts if isinstance(raw_fmts, list) else ([raw_fmts] if raw_fmts else []))]
+        # Block D: Skip Archive.org's ugly auto-generated spectrogram/waveform thumbnails unless real JPEG/Item Image cover art exists!
+        has_real_cover = any(f in ("jpeg", "jpeg thumb", "item image") for f in fmt_list)
+        is_lossless = any(f in ("flac", "24bit flac", "wave", "apple lossless", "aiff") for f in fmt_list)
+        tags = ["audio"] + (["lossless"] if is_lossless else []) + [t for t in (_slug_tag(s) for s in subj_list[:4]) if t and t not in ("audio", "lossless")]
+        cover = proxy_image_url(f"https://archive.org/services/img/{urllib.parse.quote(ident, safe='')}") if has_real_cover else ""
         item_url = f"https://archive.org/details/{urllib.parse.quote(ident, safe='')}"
         cid = make_cid(f"ia-audio:{ident}")
         blocks = [
@@ -2992,8 +2997,9 @@ def _adapter_archive_audio(query: str, limit: int, keys: dict, *, allow_local_te
                 "startSec": 0,
                 "endSec": 0,
             },
-            {"type": "image", "imageUrl": cover, "caption": f"archive.org · {ident}"},
         ]
+        if cover:
+            blocks.append({"type": "image", "imageUrl": cover, "caption": f"archive.org · {ident}"})
         if desc:
             blocks.append({"type": "text", "text": desc})
         cards.append({
@@ -3004,13 +3010,16 @@ def _adapter_archive_audio(query: str, limit: int, keys: dict, *, allow_local_te
             "isLiveAdapter": True,
             "isArchiveHarvest": True,
             "archiveIdentifier": ident,
+            "format": "audio",
+            **({"audioQuality": "lossless"} if is_lossless else {}),
+            **({"coverImage": cover} if cover else {}),
             "cluster": "Internet Archive",
             "author": author[:48],
             "initials": "IA",
             "color": "#3d6b7d",
             "title": title[:140],
             "body": desc or f"{author}{f' ({era})' if era else ''} · Freier Audio-Stream auf archive.org",
-            "meta": f"Archive Audio{f' · {era}' if era else ''}",
+            "meta": f"Archive Audio{' · Lossless' if is_lossless else ''}{f' · {era}' if era else ''}",
             "tags": tags[:5],
             "minutesAgo": 25,
             "visibility": "public",
@@ -3206,8 +3215,148 @@ def _adapter_freesound(query: str, limit: int, keys: dict, *, allow_local_test: 
     return cards
 
 
+_BOOK_TEXT_CACHE: dict[str, tuple[float, str, str]] = {}
+
+
+def _parse_book_chunk_to_blocks(raw_text: str, offset: int = 0, chunk_chars: int = 32000) -> tuple[list[dict], int, int]:
+    """Reflow plain-text / DjVu OCR book into clean paragraphs + **Heading** chapter blocks for Reader-TOC."""
+    txt = str(raw_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    total = len(txt)
+    if total == 0:
+        return [], 0, 0
+    start = max(0, min(int(offset or 0), total))
+    end = min(total, start + max(4000, min(int(chunk_chars or 32000), 60000)))
+    if end < total:
+        # Advance cleanly to next paragraph break so we never cut mid-sentence
+        nxt_break = txt.find("\n\n", end)
+        if nxt_break != -1 and nxt_break - end <= 1800:
+            end = nxt_break + 2
+    seg = txt[start:end]
+    raw_paras = re.split(r"\n{2,}", seg)
+    blocks: list[dict] = []
+    chap_re = re.compile(
+        r"^(?:(?:CHAPTER|KAPITEL|PART|TEIL|BOOK|BUCH|ACT|AKT|SECTION|ABSCHNITT)\s+[IVXLCDM0-9A-Za-z.\-: ]{1,48}|[IVXLCDM]{1,6}\.?)$",
+        re.I,
+    )
+    for rp in raw_paras:
+        lines = [ln.strip() for ln in rp.split("\n") if ln.strip()]
+        if not lines:
+            continue
+        joined = re.sub(r"-\s+", "", " ".join(lines))
+        joined = clean_ws(joined)
+        if len(joined) < 2:
+            continue
+        # Skip pure page numbers or OCR artifacts
+        if re.fullmatch(r"[\d\s.\-–—|]+", joined):
+            continue
+        is_heading = (
+            len(joined) <= 96
+            and (
+                bool(chap_re.match(joined))
+                or (len(lines) == 1 and len(joined) >= 4 and joined.isupper() and any(ch.isalpha() for ch in joined))
+            )
+        )
+        if is_heading:
+            blocks.append({"type": "text", "text": f"**{joined[:120]}**"})
+        elif len(joined) >= 18:
+            blocks.append({"type": "text", "text": joined[:2400]})
+    return blocks, end, total
+
+
+def _download_ia_book_text(ident: str, *, allow_local_test: bool = False) -> tuple[str, str]:
+    meta_raw, meta_ct, _ = fetch_url_bytes(
+        f"https://archive.org/metadata/{urllib.parse.quote(ident, safe='')}/files",
+        allow_local_test=allow_local_test,
+    )
+    meta_json = json.loads(decode_bytes(meta_raw, meta_ct))
+    files = meta_json.get("result") if isinstance(meta_json, dict) else []
+    cand_files = [
+        str(f.get("name") or "")
+        for f in (files or [])
+        if isinstance(f, dict)
+        and str(f.get("name") or "").lower().endswith(("_djvu.txt", ".txt"))
+        and not str(f.get("name") or "").lower().endswith(("_meta.txt", "_files.txt", "_scandata.txt"))
+    ]
+    cand_files.sort(key=lambda n: (0 if n.lower().endswith("_djvu.txt") else 1, len(n)))
+    if not cand_files:
+        raise ValueError("Kein freier Volltext für dieses Buch auf archive.org verfügbar")
+    fname = cand_files[0]
+    dl_url = f"https://archive.org/download/{urllib.parse.quote(ident, safe='')}/{urllib.parse.quote(fname, safe='/')}"
+    txt_raw, txt_ct, _ = fetch_url_bytes(dl_url, allow_local_test=allow_local_test, max_bytes=4_000_000)
+    return fname, decode_bytes(txt_raw, txt_ct)
+
+
+def fetch_readable_book_chunk(ia_id: str, offset: int = 0, *, title_hint: str = "", allow_local_test: bool = False) -> dict:
+    """Fetch public-domain book full-text from Internet Archive into clean Reader blocks (with TOC headings)."""
+    ident = str(ia_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{2,120}", ident):
+        raise ValueError("Ungültige Buch-ID")
+    now = time.time()
+    cached = _BOOK_TEXT_CACHE.get(ident)
+    resolved_ia = ident
+    if cached and now - cached[0] < 3600:
+        _, fname, full_txt, resolved_ia = cached
+    else:
+        fname = ""
+        full_txt = ""
+        last_err: Exception | None = None
+        try:
+            fname, full_txt = _download_ia_book_text(ident, allow_local_test=allow_local_test)
+        except Exception as exc:
+            last_err = exc
+        # Fallback: if OpenLibrary's primary IA scan is lend-only (401/403), look up an open public-domain text copy on archive.org!
+        if not full_txt and title_hint:
+            clean_t = re.sub(r'["()]+', " ", clean_ws(title_hint))[:90]
+            if clean_t:
+                qs = urllib.parse.urlencode({
+                    "q": f'title:({clean_t}) AND mediatype:(texts) AND NOT collection:(inlibrary OR printdisabled)',
+                    "fl[]": ["identifier", "format"],
+                    "sort[]": "downloads desc",
+                    "rows": "5",
+                    "output": "json",
+                }, doseq=True)
+                try:
+                    sr_raw, sr_ct, _ = fetch_url_bytes(f"https://archive.org/advancedsearch.php?{qs}", allow_local_test=allow_local_test)
+                    sr_docs = ((json.loads(decode_bytes(sr_raw, sr_ct)).get("response") or {}).get("docs") or [])
+                    for d in sr_docs:
+                        cand_id = str(d.get("identifier") or "").strip()
+                        fmts = [str(f).lower() for f in (d.get("format") or [])]
+                        if not cand_id or not any("txt" in f for f in fmts):
+                            continue
+                        try:
+                            fname, full_txt = _download_ia_book_text(cand_id, allow_local_test=allow_local_test)
+                            resolved_ia = cand_id
+                            break
+                        except Exception as exc2:
+                            last_err = exc2
+                except Exception as exc3:
+                    last_err = exc3
+        if not full_txt:
+            raise last_err or ValueError("Kein freier Volltext verfügbar")
+        if len(_BOOK_TEXT_CACHE) >= 8:
+            oldest_k = min(_BOOK_TEXT_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _BOOK_TEXT_CACHE.pop(oldest_k, None)
+        _BOOK_TEXT_CACHE[ident] = (now, fname, full_txt, resolved_ia)
+    blocks, next_off, total = _parse_book_chunk_to_blocks(full_txt, offset=offset)
+    return {
+        "ok": True,
+        "ia": resolved_ia,
+        "file": fname,
+        "blocks": blocks,
+        "offset": max(0, int(offset or 0)),
+        "nextOffset": next_off,
+        "totalChars": total,
+        "hasMore": next_off < total,
+        "sourceUrl": f"https://archive.org/details/{urllib.parse.quote(resolved_ia, safe='')}",
+    }
+
+
 def _adapter_openlibrary(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
-    qs = urllib.parse.urlencode({"q": query, "limit": str(limit), "fields": "key,title,author_name,first_publish_year,cover_i,subject"})
+    qs = urllib.parse.urlencode({
+        "q": query,
+        "limit": str(limit),
+        "fields": "key,title,author_name,first_publish_year,cover_i,subject,ia,public_scan_b,ebook_access",
+    })
     raw, ctype, _ = fetch_url_bytes(f"https://openlibrary.org/search.json?{qs}", allow_local_test=allow_local_test)
     payload = json.loads(decode_bytes(raw, ctype))
     cards: list[dict] = []
@@ -3222,13 +3371,27 @@ def _adapter_openlibrary(query: str, limit: int, keys: dict, *, allow_local_test
         cover_id = doc.get("cover_i")
         cover = proxy_image_url(f"https://covers.openlibrary.org/b/id/{cover_id}-M.jpg") if cover_id else ""
         subjs = [clean_ws(str(s)) for s in (doc.get("subject") or [])[:4]]
-        tags = ["buch"] + [t for t in (_slug_tag(s) for s in subjs) if t][:3]
+        ia_list = [str(x).strip() for x in (doc.get("ia") or []) if str(x).strip()]
+        # Prefer non-lend-only open Archive scans (avoid *0000* lend-only scans when an open scan exists!)
+        ia_list.sort(key=lambda x: (1 if "0000" in x else 0, len(x)))
+        ebook_access = str(doc.get("ebook_access") or "").strip().lower()
+        is_readable = bool((doc.get("public_scan_b") or ebook_access == "public") and ia_list)
+        ia_id = ia_list[0] if is_readable else ""
+        tags = ["buch"] + (["volltext"] if is_readable else []) + [t for t in (_slug_tag(s) for s in subjs) if t and t not in ("buch", "volltext")][:3]
         body = f"{author}{f' · {era}' if era else ''}{f' · ' + ', '.join(subjs[:3]) if subjs else ''}"
         blocks: list[dict] = []
         if cover:
             blocks.append({"type": "image", "imageUrl": cover, "caption": f"Buchcover · {title}"})
         blocks.append({"type": "text", "text": body})
         url = f"https://openlibrary.org{key}" if key.startswith("/") else ""
+        links = _adapter_link(url, f"OpenLibrary · {title}")
+        if ia_id:
+            links.append({
+                "id": f"lnk-ia-{make_cid(ia_id).split(':')[1]}",
+                "label": f"Volltext · archive.org/{ia_id}",
+                "url": f"https://archive.org/details/{urllib.parse.quote(ia_id, safe='')}",
+                "status": "ok",
+            })
         cid = make_cid(f"ol:{key}:{title}")
         cards.append({
             "id": f"ad-ol-{cid.split(':')[1]}",
@@ -3236,18 +3399,21 @@ def _adapter_openlibrary(query: str, limit: int, keys: dict, *, allow_local_test
             "pool": "adapter",
             "adapterId": "openlibrary",
             "isLiveAdapter": True,
+            "format": "text",
+            **({"archiveBookId": ia_id, "isReadableBook": True} if is_readable else {}),
+            **({"coverImage": cover} if cover else {}),
             "cluster": "OpenLibrary",
             "author": author[:48],
             "initials": "OL",
             "color": "#7b5e3b",
             "title": title[:140],
             "body": body,
-            "meta": f"Buch{f' · {era}' if era else ''}",
+            "meta": f"Buch · {'Volltext' if is_readable else 'Katalog'}{f' · {era}' if era else ''}",
             "tags": tags,
             "minutesAgo": 40,
             "visibility": "public",
             "blocks": blocks,
-            "outgoingLinks": _adapter_link(url, f"OpenLibrary · {title}"),
+            "outgoingLinks": links,
             "signals": {"text": {"terms": tags, "era": era}},
         })
     return cards
@@ -7818,6 +7984,24 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "Co-Watch-Raum nicht gefunden"}, status=HTTPStatus.NOT_FOUND)
                 return
             self._send_json({"ok": True, "room": snap})
+            return
+        if parsed.path == "/api/book/read":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            ia_id = (qs.get("ia") or [""])[0].strip()
+            title_hint = (qs.get("title") or [""])[0].strip()
+            try:
+                offset = max(0, int((qs.get("offset") or ["0"])[0]))
+            except Exception:
+                offset = 0
+            try:
+                res = fetch_readable_book_chunk(ia_id, offset=offset, title_hint=title_hint, allow_local_test=self.allow_local_test)
+                self._send_json(res)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_GATEWAY)
             return
         if parsed.path == "/api/copyright/check":
             if not self._check_rate(API_RATE_LIMITER):

@@ -364,10 +364,10 @@
         <div class="src-starter-row" id="src-starter-feeds" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
           <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.dw.com/xml/rss-en-top" title="DW News — public international news in English">+ DW News</button>
           <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.tagesschau.de/infoservices/alle-meldungen-100~rss2.xml" title="Tagesschau — offener Nachrichten-RSS (DE)">+ Tagesschau</button>
-          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.dazeddigital.com/rss" data-src-quick-space="fashion-editorial" title="Dazed — Fashion &amp; Visual Culture (→ Fashion · 032c)">+ Dazed</button>
-          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.anothermag.com/rss" data-src-quick-space="fashion-editorial" title="AnOther Magazine — High Fashion &amp; Photography (→ Fashion · 032c)">+ AnOther</button>
-          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w" data-src-quick-space="anime-cyber" title="Anime News Network — Manga &amp; Anime (→ Anime · 90s Cyber)">+ Anime News</button>
-          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.soompi.com/feed" data-src-quick-space="kpop-live" title="Soompi — K-Pop Live (→ K-Pop Live · 0% Drama)">+ Soompi</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.dazeddigital.com/rss" title="Dazed — Fashion &amp; Visual Culture (ins aktive Fach)">+ Dazed</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.anothermag.com/rss" title="AnOther Magazine — High Fashion &amp; Photography (ins aktive Fach)">+ AnOther</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.animenewsnetwork.com/all/rss.xml?ann-edition=w" title="Anime News Network — Manga &amp; Anime (ins aktive Fach)">+ Anime News</button>
+          <button type="button" class="sp-mini-btn" data-src-quick-sub="https://www.soompi.com/feed" title="Soompi — K-Pop Live (ins aktive Fach)">+ Soompi</button>
           <button type="button" class="sp-mini-btn" data-src-quick-sub="https://lobste.rs/rss" title="Lobste.rs — calm computing &amp; tech links">+ Lobste.rs</button>
           <button type="button" class="sp-mini-btn" data-src-quick-sub="https://hnrss.org/best?count=10" title="Hacker News Best — curated top links">+ HN Best</button>
           <button type="button" class="sp-mini-btn" data-src-quick-sub="https://rss.arxiv.org/rss/cs.SD" title="arXiv Sound &amp; Audio-DSP papers">+ arXiv Audio</button>
@@ -393,8 +393,6 @@
           <button type="button" class="btn ghost sm" id="btn-src-load-demos" title="Beispiel-Fächer (Live-Netz, Fashion, Anime, K-Pop, Werkstatt) zum Ausprobieren laden">Demo-Fächer laden</button>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">
-          <label class="btn sm" style="cursor:pointer;" title="OPML-Abo-Liste (.opml / .xml) importieren">OPML ↑<input type="file" accept=".opml,.xml,text/xml,application/xml" id="src-opml-file" style="display:none;" /></label>
-          <button type="button" class="btn sm" id="btn-src-opml-export" title="Alle abonnierten RSS/Atom-Feeds als Standard-OPML (.opml) exportieren">OPML ↓</button>
           <button type="button" class="btn sm" id="btn-src-backup" title="Komplettes Tisch-Backup als JSON (Karten, Fächer, Stapel, fertige Decks, Papiere, Feeds &amp; Medien — ohne API-Keys)">Backup ↓</button>
           <label class="btn sm" style="cursor:pointer;" title="Komplettes Tisch-Backup (.json) wiederherstellen">Backup ↑<input type="file" accept="application/json,.json" id="src-restore-file" style="display:none;" /></label>
           <button type="button" class="btn ghost sm danger-txt" id="btn-src-wipe-local" title="Alle lokal gespeicherten Karten, Fächer, Feeds &amp; Einstellungen in diesem Browser löschen (DSGVO Art. 17)">Daten löschen</button>
@@ -552,6 +550,18 @@
         </div>
       </div>
 
+      <div class="rd-section" id="rd-digs-sec">
+        <div class="rd-row-between" style="margin-bottom:5px;">
+          <span class="rd-lbl" id="rd-digs-lbl">Digs · Gesuchte Begriffe</span>
+          <span class="mono sm muted" id="rd-digs-hint">Mehrwort bleibt ganz</span>
+        </div>
+        <div id="rd-digs-list" class="rd-audit-chips" style="margin-bottom:6px;"></div>
+        <form id="rd-add-dig-form" class="add-tag-form">
+          <input type="text" id="rd-new-dig" placeholder="Begriff oder Name graben (z. B. Slavoj Žižek)…" />
+          <button type="submit" class="btn sm" id="btn-rd-add-dig">Graben</button>
+        </form>
+      </div>
+
       <div class="rd-section">
         <div class="rd-row-between" style="margin-bottom:5px;">
           <span class="rd-lbl">Themen (#Tags)</span>
@@ -649,74 +659,6 @@
       <button type="button" class="btn ghost sm" id="btn-fork-space">Duplizieren</button>
       <button type="button" class="btn ghost sm danger-txt" id="btn-delete-space">Fach löschen</button>
     </div>
-  </aside>
-
-  <!-- Live Internet Archive (archive.org) Harvester Drawer -->
-  <aside id="archive-drawer" class="recipe-drawer hidden" aria-label="Internet Archive ernten">
-    <div class="rd-head">
-      <div class="rd-head-title">
-        <span class="rd-lbl" style="font-size:14px;">Internet Archive ernten</span>
-        <span class="mono sm muted">archive.org</span>
-      </div>
-      <button type="button" class="btn ghost icon" id="btn-ad-close">×</button>
-    </div>
-    <div class="rd-section">
-      <span class="rd-lbl">Kuratierte Ernte-Spezialisierungen</span>
-      <div id="ad-presets" class="ad-presets"></div>
-    </div>
-    <form id="ad-form" class="rd-section">
-      <div class="cm-field">
-        <label for="ad-query">Gezielte Suche (Thema, Autor, Magazin)</label>
-        <input type="text" id="ad-query" class="cm-input" value="(synthesizer OR moog OR modular)" placeholder="z. B. cybernetics, bauhaus, synth manual…" />
-      </div>
-      <div class="cm-grid-2">
-        <div class="cm-field">
-          <label for="ad-mediatype">Format</label>
-          <select id="ad-mediatype" class="cm-select">
-            <option value="texts" selected>Bücher &amp; Texte</option>
-            <option value="audio">Audio &amp; Aufnahmen</option>
-            <option value="all">Alle Formate</option>
-          </select>
-        </div>
-        <div class="cm-field">
-          <label for="ad-sort">Sortierung</label>
-          <select id="ad-sort" class="cm-select">
-            <option value="downloads desc" selected>Meistgenutzt</option>
-            <option value="">Relevanz</option>
-            <option value="year asc">Älteste zuerst</option>
-            <option value="year desc">Neueste zuerst</option>
-          </select>
-        </div>
-      </div>
-      <div class="cm-grid-2">
-        <div class="cm-field">
-          <label for="ad-year-from">Von Jahr</label>
-          <input type="text" id="ad-year-from" class="cm-input mono" value="1965" placeholder="1965" />
-        </div>
-        <div class="cm-field">
-          <label for="ad-year-to">Bis Jahr</label>
-          <input type="text" id="ad-year-to" class="cm-input mono" value="2005" placeholder="2005" />
-        </div>
-      </div>
-      <div class="cm-grid-2">
-        <div class="cm-field">
-          <label for="ad-cluster">Regal-Cluster</label>
-          <input type="text" id="ad-cluster" class="cm-input" value="Synth &amp; Handbücher" />
-        </div>
-        <div class="cm-field">
-          <label for="ad-rows">Anzahl Karten</label>
-          <select id="ad-rows" class="cm-select">
-            <option value="6" selected>6 Karten</option>
-            <option value="10">10 Karten</option>
-            <option value="15">15 Karten</option>
-          </select>
-        </div>
-      </div>
-      <div class="rd-row-between" style="margin-top:4px;">
-        <span class="muted sm" id="ad-status">Bereit — speichert dauerhaft lokal im Archiv-Regal.</span>
-        <button type="submit" class="btn primary sm" id="btn-ad-run">Jetzt ernten</button>
-      </div>
-    </form>
   </aside>
 
   <!-- Calm Card Reader & Composable Block Editor Modal -->

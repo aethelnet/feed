@@ -17755,3 +17755,44 @@ summary:focus-visible {
 .cm-text.is-toc-heading.is-toc-flash {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
+
+/* ==================== V115 BLOCK D: CARD-BACK FEED HINT, RECIPE DIGS, TAG FOCUS & BOOK READER ==================== */
+.cb-feed-hint {
+  font-size: 10px;
+  color: var(--muted);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  margin: -2px 0 2px;
+}
+.rd-audit-chip.is-dig-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+}
+.rd-dig-redig {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.rd-dig-redig:hover {
+  color: var(--accent);
+}
+.tag-slider-row.is-focus-flash {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  outline: 1px solid var(--accent);
+  transition: background-color 0.25s ease;
+}
+.cm-book-more-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
