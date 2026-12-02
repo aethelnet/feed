@@ -20155,8 +20155,15 @@ html[dir="rtl"] .map-preview-drawer {
 }
 .mp-item-acts {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 3px;
+}
+.mp-ext-link {
+  text-decoration: none;
+}
+.map-bottom-bar.hidden {
+  display: none !important;
 }
 .map-place-panel {
   position: absolute;

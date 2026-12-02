@@ -229,6 +229,32 @@
     return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
   }
 
+  function parseGeoBoundsFromFilename(name) {
+    const s = String(name || "");
+    const m = s.match(/(?:bbox|bounds|geo)?[^0-9.-]*(-?\d+(?:\.\d+)?)[_,; ]+(-?\d+(?:\.\d+)?)[_,; ]+(-?\d+(?:\.\d+)?)[_,; ]+(-?\d+(?:\.\d+)?)/i);
+    if (!m) return null;
+    const nums = m.slice(1, 5).map(Number);
+    if (!nums.every(Number.isFinite)) return null;
+    const [west, south, east, north] = nums;
+    if (west >= -180 && east <= 180 && south >= -85 && north <= 85 && east > west + 0.0001 && north > south + 0.0001) {
+      return [west, south, east, north];
+    }
+    return null;
+  }
+
+  function scaleFpBounds(bounds, factor) {
+    const [w0, s0, e0, n0] = bounds;
+    const [mx1, my1] = lonLatToMerc(w0, n0);
+    const [mx2, my2] = lonLatToMerc(e0, s0);
+    const cx = (mx1 + mx2) / 2;
+    const cy = (my1 + my2) / 2;
+    const hw = Math.max(0.00001, ((mx2 - mx1) / 2) * factor);
+    const hh = Math.max(0.00001, ((my2 - my1) / 2) * factor);
+    const [nw, nn] = mercToLonLat(clamp(cx - hw, 0.01, 0.99), clamp(cy - hh, EE_Y_MIN_NORM + 0.001, EE_Y_MAX_NORM - 0.001));
+    const [ne, ns] = mercToLonLat(clamp(cx + hw, 0.01, 0.99), clamp(cy + hh, EE_Y_MIN_NORM + 0.001, EE_Y_MAX_NORM - 0.001));
+    return [nw, ns, ne, nn];
+  }
+
   // Optional local-only per-bay site map ("Lageplan") for festival / campus scale
   const FLOORPLAN_KEY = "feed_map_floorplans_v1";
   function loadFloorplans() {
@@ -275,6 +301,7 @@
   let scrubRatio = 1.0;   // 0..1 within chosen window
   let placeMode = false;  // True when user clicked "+ Notiz an Ort"
   let pendingPin = null;  // { lat, lon, precision, label }
+  let fpEdit = null;      // Temporary 10s adjust state { dataUrl, bounds: [w,s,e,n], alpha } — 0 permanent chrome!
   let selectedCluster = null; // Array of items or null
   let hoverClusterIdx = -1;
   let lastClusters = [];
@@ -619,7 +646,7 @@
 
     // 4. Optional local Bay Site-Map ("Lageplan") image overlay (strictly local, EXIF-stripped!)
     if (currentSpace) {
-      const fp = loadFloorplans()[currentSpace.id];
+      const fp = fpEdit || loadFloorplans()[currentSpace.id];
       if (fp && fp.dataUrl && Array.isArray(fp.bounds) && fp.bounds.length === 4) {
         const img = getOrLoadImg(fp.dataUrl, floorImgCache);
         if (img) {
@@ -630,14 +657,16 @@
           const [sx2, sy2] = mercToScreen(mx2, my2, w, h);
           const bw = sx2 - sx1;
           const bh = sy2 - sy1;
-          if (bw > 24 && bh > 24 && sx2 > 0 && sx1 < w && sy2 > 0 && sy1 < h) {
+          if (bw > 18 && bh > 18 && sx2 > 0 && sx1 < w && sy2 > 0 && sy1 < h) {
             ctx.save();
-            ctx.globalAlpha = colors.isDark ? 0.45 : 0.65;
+            ctx.globalAlpha = fpEdit ? (fpEdit.alpha || 0.58) : (colors.isDark ? 0.45 : 0.65);
             ctx.drawImage(img, sx1, sy1, bw, bh);
-            ctx.strokeStyle = colors.ink;
-            ctx.lineWidth = 1;
-            ctx.globalAlpha = 0.4;
+            ctx.strokeStyle = fpEdit ? colors.accent : colors.ink;
+            ctx.lineWidth = fpEdit ? 1.5 : 1;
+            if (fpEdit) ctx.setLineDash([4, 4]);
+            ctx.globalAlpha = fpEdit ? 0.9 : 0.4;
             ctx.strokeRect(Math.round(sx1) + 0.5, Math.round(sy1) + 0.5, Math.round(bw), Math.round(bh));
+            ctx.setLineDash([]);
             ctx.restore();
           }
         }
@@ -909,6 +938,11 @@
         const thumbHtml = it.thumb
           ? `<img class="mp-thumb" src="${esc(it.thumb)}" alt="" loading="lazy" />`
           : "";
+        const latS = Number(it.geo.lat).toFixed(it.geo.precision === "point" ? 5 : it.geo.precision === "area" ? 3 : 2);
+        const lonS = Number(it.geo.lon).toFixed(it.geo.precision === "point" ? 5 : it.geo.precision === "area" ? 3 : 2);
+        const osmZ = it.geo.precision === "point" ? 16 : it.geo.precision === "area" ? 14 : 11;
+        const geoHref = `geo:${latS},${lonS}?q=${latS},${lonS}`;
+        const osmHref = `https://www.openstreetmap.org/?mlat=${latS}&mlon=${lonS}#map=${osmZ}/${latS}/${lonS}`;
         return `
           <div class="mp-item" data-mp-card-id="${esc(cid)}">
             ${thumbHtml}
@@ -919,6 +953,8 @@
               <div class="mp-item-acts">
                 <button type="button" class="btn ghost sm" data-mp-open="${esc(cid)}">${T("Öffnen", "Open")}</button>
                 <button type="button" class="btn ghost sm" data-mp-desk="${esc(cid)}">${T("Auf Tisch", "On desk")}</button>
+                <a class="btn ghost sm mp-ext-link" href="${esc(geoHref)}" title="${esc(T("In lokaler Karten-App öffnen (z. B. Organic Maps / OsmAnd — offline)", "Open in local map app (e.g. Organic Maps / OsmAnd — offline)"))}">${T("Karten-App ↗", "Map app ↗")}</a>
+                <a class="btn ghost sm mp-ext-link" href="${esc(osmHref)}" target="_blank" rel="noopener noreferrer" title="${esc(T("Auf OpenStreetMap im neuen Tab ansehen", "View on OpenStreetMap in a new tab"))}">OSM ↗</a>
               </div>
             </div>
           </div>`;
@@ -999,16 +1035,22 @@
     }
     if (canvas) canvas.classList.toggle("is-placing", !!placeMode);
 
-    // Floorplan button label
+    // Floorplan button label + temporary adjust bar visibility
     const fpBtn = hostEl.querySelector("#btn-map-floorplan");
     if (fpBtn && currentSpace) {
-      const hasFp = !!loadFloorplans()[currentSpace.id];
-      fpBtn.textContent = hasFp ? T("Lageplan ×", "Site map ×") : T("+ Lageplan", "+ Site map");
+      const hasFp = !!(fpEdit || loadFloorplans()[currentSpace.id]);
+      fpBtn.textContent = hasFp ? T("Lageplan", "Site map") : T("+ Lageplan", "+ Site map");
     }
+    const barMain = hostEl.querySelector("#map-bottom-main");
+    const barFp = hostEl.querySelector("#map-bottom-fpedit");
+    if (barMain) barMain.classList.toggle("hidden", !!fpEdit);
+    if (barFp) barFp.classList.toggle("hidden", !fpEdit);
   }
 
   function bindCanvasEvents() {
     let dragging = false;
+    let draggingFp = false;
+    let fpStartMerc = null;
     let moved = false;
     let startX = 0;
     let startY = 0;
@@ -1025,15 +1067,31 @@
         const [a, b] = [...activePtrs.values()];
         pinchDist0 = Math.hypot(b.x - a.x, b.y - a.y) || 1;
         dragging = false;
+        draggingFp = false;
         return;
       }
       targetCam = null;
       dragging = true;
+      draggingFp = false;
+      fpStartMerc = null;
       moved = false;
       startX = e.clientX;
       startY = e.clientY;
       startCx = cam.cx;
       startCy = cam.cy;
+      if (fpEdit && Array.isArray(fpEdit.bounds)) {
+        const rect = canvas.getBoundingClientRect();
+        const [mx1, my1] = lonLatToMerc(fpEdit.bounds[0], fpEdit.bounds[3]);
+        const [mx2, my2] = lonLatToMerc(fpEdit.bounds[2], fpEdit.bounds[1]);
+        const [sx1, sy1] = mercToScreen(mx1, my1, rect.width, rect.height);
+        const [sx2, sy2] = mercToScreen(mx2, my2, rect.width, rect.height);
+        const lx = e.clientX - rect.left;
+        const ly = e.clientY - rect.top;
+        if (lx >= sx1 && lx <= sx2 && ly >= sy1 && ly <= sy2) {
+          draggingFp = true;
+          fpStartMerc = [mx1, my1, mx2, my2];
+        }
+      }
     });
 
     canvas.addEventListener("pointermove", (e) => {
@@ -1060,6 +1118,15 @@
         const dy = e.clientY - startY;
         if (Math.hypot(dx, dy) > 4) moved = true;
         const s = worldScalePx(rect.width, rect.height);
+        if (draggingFp && fpEdit && fpStartMerc) {
+          const dmx = dx / s;
+          const dmy = dy / s;
+          const [nw, nn] = mercToLonLat(clamp(fpStartMerc[0] + dmx, 0.01, 0.99), clamp(fpStartMerc[1] + dmy, EE_Y_MIN_NORM + 0.001, EE_Y_MAX_NORM - 0.001));
+          const [ne, ns] = mercToLonLat(clamp(fpStartMerc[2] + dmx, 0.01, 0.99), clamp(fpStartMerc[3] + dmy, EE_Y_MIN_NORM + 0.001, EE_Y_MAX_NORM - 0.001));
+          fpEdit.bounds = [nw, ns, ne, nn];
+          requestDraw();
+          return;
+        }
         cam.cx = startCx - dx / s;
         cam.cy = startCy - dy / s;
         clampCamera();
@@ -1169,7 +1236,7 @@
         <button type="button" class="btn ghost icon sm" id="btn-map-zout" title="${esc(T("Herauszoomen", "Zoom out"))}">−</button>
         <button type="button" class="btn ghost icon sm" id="btn-map-fit" title="${esc(T("Auf verortete Karten zentrieren", "Center on located cards"))}">◎</button>
       </div>
-      <div class="map-bottom-bar" role="region" aria-label="${esc(T("Zeit & Ort", "Time & place"))}">
+      <div class="map-bottom-bar" id="map-bottom-main" role="region" aria-label="${esc(T("Zeit & Ort", "Time & place"))}">
         <div class="map-bar-left">
           <div class="seg-switch" role="group" aria-label="${esc(T("Kreis-Filter", "Circle filter"))}">
             <button type="button" class="seg-btn active" data-map-scope="all" title="${esc(T("Alle verorteten Karten dieses Fachs", "All located cards in this bay"))}">${T("Alle", "All")}</button>
@@ -1194,6 +1261,20 @@
             <input type="file" id="inp-map-floorplan" accept="image/*" class="hidden" />
           </label>
           <button type="button" class="btn sm" id="btn-map-place-note" title="${esc(T("Auf Karte tippen, um eine neue verortete Notiz anzulegen", "Tap the map to place a new geo-tagged note"))}">+ ${T("Notiz an Ort", "Note at place")}</button>
+        </div>
+      </div>
+      <div class="map-bottom-bar hidden" id="map-bottom-fpedit" role="region" aria-label="${esc(T("Lageplan ausrichten", "Align site map"))}">
+        <div class="map-bar-left">
+          <span class="mono sm">${T("Lageplan ziehen zum Ausrichten", "Drag site map to align")}</span>
+          <div class="seg-switch" role="group" aria-label="${esc(T("Größe", "Size"))}">
+            <button type="button" class="seg-btn" id="btn-fp-smaller" title="${esc(T("Kleiner", "Smaller"))}">−</button>
+            <button type="button" class="seg-btn" id="btn-fp-larger" title="${esc(T("Größer", "Larger"))}">+</button>
+          </div>
+        </div>
+        <div class="map-bar-right">
+          <button type="button" class="btn ghost sm" id="btn-fp-replace">${T("Neu wählen", "Replace")}</button>
+          <button type="button" class="btn ghost sm" id="btn-fp-remove">${T("Entfernen", "Remove")}</button>
+          <button type="button" class="btn primary sm" id="btn-fp-done">${T("Fertig", "Done")}</button>
         </div>
       </div>`;
 
@@ -1255,14 +1336,46 @@
         if (!currentSpace) return;
         const existing = loadFloorplans()[currentSpace.id];
         if (existing) {
-          saveFloorplan(currentSpace.id, null);
+          fpEdit = { ...existing, bounds: [...existing.bounds], alpha: 0.58 };
           updateScrubUi();
           requestDraw();
-          if (bridge && bridge.toast) bridge.toast(T("Lageplan entfernt", "Site map removed"));
         } else {
           const inp = hostEl.querySelector("#inp-map-floorplan");
           if (inp) inp.click();
         }
+        return;
+      }
+      if (e.target.closest("#btn-fp-smaller") && fpEdit) {
+        fpEdit.bounds = scaleFpBounds(fpEdit.bounds, 0.88);
+        requestDraw();
+        return;
+      }
+      if (e.target.closest("#btn-fp-larger") && fpEdit) {
+        fpEdit.bounds = scaleFpBounds(fpEdit.bounds, 1.14);
+        requestDraw();
+        return;
+      }
+      if (e.target.closest("#btn-fp-replace")) {
+        const inp = hostEl.querySelector("#inp-map-floorplan");
+        if (inp) inp.click();
+        return;
+      }
+      if (e.target.closest("#btn-fp-remove")) {
+        fpEdit = null;
+        if (currentSpace) saveFloorplan(currentSpace.id, null);
+        updateScrubUi();
+        requestDraw();
+        if (bridge && bridge.toast) bridge.toast(T("Lageplan entfernt", "Site map removed"));
+        return;
+      }
+      if (e.target.closest("#btn-fp-done") && fpEdit) {
+        if (currentSpace) {
+          saveFloorplan(currentSpace.id, { dataUrl: fpEdit.dataUrl, bounds: fpEdit.bounds, addedAt: fpEdit.addedAt || Date.now() });
+        }
+        fpEdit = null;
+        updateScrubUi();
+        requestDraw();
+        if (bridge && bridge.toast) bridge.toast(T("Lageplan eingerastet", "Site map locked"));
         return;
       }
       if (e.target.closest("#btn-mp-close")) {
@@ -1345,20 +1458,43 @@
             ? await window.FEED_ENGINE.stripImageExifToDataUrl(file, { maxDim: 1600, quality: 0.84 })
             : "";
         if (!cleanDataUrl) return;
+        const autoBounds = parseGeoBoundsFromFilename(file.name);
+        if (autoBounds) {
+          const ok = saveFloorplan(currentSpace.id, {
+            dataUrl: cleanDataUrl,
+            bounds: autoBounds,
+            addedAt: Date.now(),
+          });
+          fpEdit = null;
+          const [mx1, my1] = lonLatToMerc(autoBounds[0], autoBounds[3]);
+          const [mx2, my2] = lonLatToMerc(autoBounds[2], autoBounds[1]);
+          targetCam = {
+            cx: (mx1 + mx2) / 2,
+            cy: (my1 + my2) / 2,
+            z: clamp(0.62 / Math.max(Math.abs(mx2 - mx1), Math.abs(my2 - my1), 0.0002), 1.5, 4000),
+          };
+          updateScrubUi();
+          requestDraw();
+          if (bridge && bridge.toast) {
+            bridge.toast(ok ? T("Lageplan automatisch anhand Koordinaten platziert (EXIF entfernt)", "Site map auto-placed from coordinates (EXIF stripped)") : T("Bild zu groß für lokalen Speicher", "Image too large for local storage"));
+          }
+          return;
+        }
         const rect = canvas.getBoundingClientRect();
-        const padX = rect.width * 0.14;
-        const padY = rect.height * 0.14;
+        const padX = rect.width * 0.18;
+        const padY = rect.height * 0.18;
         const [west, north] = mercToLonLat(...screenToMerc(padX, padY, rect.width, rect.height));
         const [east, south] = mercToLonLat(...screenToMerc(rect.width - padX, rect.height - padY, rect.width, rect.height));
-        const ok = saveFloorplan(currentSpace.id, {
+        fpEdit = {
           dataUrl: cleanDataUrl,
           bounds: [west, south, east, north],
+          alpha: 0.58,
           addedAt: Date.now(),
-        });
+        };
         updateScrubUi();
         requestDraw();
         if (bridge && bridge.toast) {
-          bridge.toast(ok ? T("Lageplan lokal auf Ausschnitt gelegt (EXIF entfernt)", "Site map overlaid locally (EXIF stripped)") : T("Bild zu groß für lokalen Speicher", "Image too large for local storage"));
+          bridge.toast(T("Lageplan kurz verschieben/skalieren, dann „Fertig“ (EXIF entfernt)", "Drag/scale site map into place, then click Done (EXIF stripped)"));
         }
       } catch {}
     });
@@ -1391,6 +1527,7 @@
     active = false;
     placeMode = false;
     pendingPin = null;
+    fpEdit = null;
     selectedCluster = null;
     targetCam = null;
     if (hostEl) hostEl.classList.add("hidden");
