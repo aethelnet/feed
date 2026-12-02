@@ -36,6 +36,7 @@ Feed replaces algorithmic scroll feeds with a quiet, finite **2D desk** that liv
 ### Print Craft & Privacy Defaults
 
 - **Paper & Grid Controls (`Paper ▾`):** Switch live between `Vanilla`, `Warm`, `Night`, `Newsprint`, or a custom mix, choose your desk module (`True | 1:1 | 4:3 | 3:4`), gap (`0 | 16 | 28`), audio cover fit (`1:1 | Fill`), and UI language (`DE / EN / ES / FR / فارسی / 中文 / RU`).
+- **Offline Equal Earth Map Lens (`Format ▾ → Map · Place & Time`):** Optional zero-clutter Swiss vector atlas (area-true *Equal Earth* coastlines + major lakes, ~27 KB embedded, zero external tile servers or IP leaks) with `All | Friends` circle filter, `24h / 7d / 30d / All` time scrubber, archival photo frames, opt-in fuzzed coordinates (`City ~10 km` default, E2EE for mutual friends), local site-map overlays, and 1-click `geo:` / OpenStreetMap handoff.
 - **Automatic EXIF/GPS Stripping:** Every uploaded photo is re-encoded through an in-browser canvas before storage or sharing so camera/location metadata is stripped automatically.
 - **Hardened by Default:** Strict `script-src 'self'` Content-Security-Policy (zero inline scripts, zero external CDNs or web fonts), SSRF/redirect guards, and zero client-IP logging in production (`--no-access-log`).
 
@@ -140,6 +141,7 @@ Feed is deliberately **zero-build** — every file runs directly as checked in, 
 | `app.js` | 2D spatial desk engine, BSP in-place tiling, stacks & decks, card recipes & reader |
 | `card-engine.js` | IndexedDB card/blob vault, automatic Canvas EXIF/GPS stripping & audio/export helpers |
 | `sheet.js` | Full-screen *Sheet* (*Blatt*) Markdown/LaTeX block editor, citations & HTML5/PNG export |
+| `map-lens.js` | Offline *Equal Earth* Swiss vector world atlas, photo pinboard, time scrubber & Location Picker |
 | `social.js` | Client-side `ECDSA P-256` signing, `ECDH P-256 + AES-256-GCM` E2EE, Web-of-Trust & `.feed.json` offline bundles |
 | `p2p.js` & `qr.js` | Local Wi-Fi WebRTC DataChannel sync (zero external STUN) & offline QR handshake |
 | `i18n.js` | 7-language UI dictionary (`DE / EN / ES / FR / فارسی / 中文 / RU`) + RTL switching |

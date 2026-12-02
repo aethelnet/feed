@@ -50,6 +50,7 @@ Switch to **`Sheet`** in the top-left bar for focused long-form writing:
 - **Format Lenses (`Format ▾`):** Filter the current bay cleanly without altering your recipe:
   - **`All formats`** — default mixed editorial desk.
   - **`Photo · Silent Lightbox`** — pure, distraction-free image gallery with adaptive aspect ratios.
+  - **`Map · Place & Time`** — offline area-true *Equal Earth* atlas (zero external tile servers). Filter by `All | Friends` and `24h / 7d / 30d / All`, drag & drop EXIF-stripped photos directly onto the globe (or click `+ Note at place`), tag existing cards via `◎ Place` on the flipped card back or in *Sheet* (`City ~10 km` default fuzzing; separate `Off | ↔ Mutual (E2E) | All` visibility when sharing), overlay a local `+ Site map`, or hand off any pin in 1 click to Organic Maps / OsmAnd (`geo:`) or OpenStreetMap.
   - **`Image` / `Audio` / `Video` / `Text` / `Paper` / `Forum`** — single-format focus.
   - Click **`× Show all`** in the top filter pill anytime to return to all cards.
 
