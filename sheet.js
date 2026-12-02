@@ -3418,6 +3418,8 @@
                 const cVis = sheetState.relayContentVis || sprefs.defaultContentVis || "all";
                 const mVis = sheetState.relayMediaVis || sprefs.defaultMediaVis || "same";
                 const nVis = sheetState.relayNameVis || sprefs.defaultNameVis || "all";
+                const hasGeo = !!(doc.geo && window.FeedMapLens?.normalizeGeo?.(doc.geo));
+                const gVis = sheetState.relayGeoVis || "mutual"; // Safe default: E2EE mutual friends only!
                 const isPrivate = !sheetState.relayBurner && cVis === "private";
                 const seg = (attr, cur, items) =>
                   items
@@ -3449,6 +3451,13 @@
                   ["deg3", T("≤ 3.", "≤ 3rd"), T("Name bis 3. Grad", "Name up to 3rd deg")],
                   ["all", T("Alle", "All"), T("Name öffentlich", "Name public")],
                 ];
+                const geoItems = [
+                  ["off", T("Aus", "Off"), T("Ort beim Teilen komplett weglassen", "Omit location completely when sharing")],
+                  ["mutual", T("↔ Freunde", "↔ Mutual"), T("Ort Ende-zu-Ende verschlüsselt nur für gegenseitige Freunde", "Location E2E encrypted for mutual friends only")],
+                  ...(cVis === "mutual" ? [] : [["all", T("Alle", "All"), T("Gerundeten Ort öffentlich mitgeben", "Share quantized location publicly")]]),
+                ];
+                const effGeoVis = hasGeo ? (cVis === "mutual" && gVis === "all" ? "mutual" : gVis) : "off";
+                const effGeoLbl = effGeoVis === "off" ? T("Aus", "Off") : effGeoVis === "mutual" ? T("↔ Freunde (E2E)", "↔ Mutual (E2E)") : T("Alle", "All");
                 const effMedia = mVis === "same" ? cVis : mVis;
                 const cpRisk = !isPrivate && window.FEED_ENGINE?.detectCopyrightPublishRisk ? window.FEED_ENGINE.detectCopyrightPublishRisk(doc) : { risky: false };
                 const cpWarnHtml = cpRisk.risky
@@ -3468,8 +3477,8 @@
                   : isPrivate
                     ? T("Bleibt rein privat auf deinem Gerät — nichts geht ans Relay.", "Stays strictly private on your device — nothing sent to relay.")
                     : T(
-                        `Text für ${S.formatVisLabel(cVis, true)} · Fotos für ${S.formatVisLabel(effMedia, true)} · Name für ${S.formatVisLabel(nVis, true)}.`,
-                        `Text for ${S.formatVisLabel(cVis, true)} · Photos for ${S.formatVisLabel(effMedia, true)} · Name for ${S.formatVisLabel(nVis, true)}.`
+                        `Text für ${S.formatVisLabel(cVis, true)} · Fotos für ${S.formatVisLabel(effMedia, true)} · Name für ${S.formatVisLabel(nVis, true)}${hasGeo ? ` · Ort: ${effGeoLbl}` : ""}.`,
+                        `Text for ${S.formatVisLabel(cVis, true)} · Photos for ${S.formatVisLabel(effMedia, true)} · Name for ${S.formatVisLabel(nVis, true)}${hasGeo ? ` · Place: ${effGeoLbl}` : ""}.`
                       );
                 return `<div class="sh-relay-bar is-share-pop">
                   <div class="sh-share-head">
@@ -3492,7 +3501,13 @@
                                : `<span class="mono sm muted">${T("Fotos", "Photos")}</span>
                                   <div class="soc-seg" role="group">${seg("data-sh-mvis", mVis, mediaItems)}</div>
                                   <span class="mono sm muted">${T("Name", "Name")}</span>
-                                  <div class="soc-seg" role="group">${seg("data-sh-nvis", nVis, nameItems)}</div>`
+                                  <div class="soc-seg" role="group">${seg("data-sh-nvis", nVis, nameItems)}</div>
+                                  ${
+                                    hasGeo
+                                      ? `<span class="mono sm muted">${T("Ort", "Place")}</span>
+                                         <div class="soc-seg" role="group">${seg("data-sh-gvis", effGeoVis, geoItems)}</div>`
+                                      : ""
+                                  }`
                            }
                          </div>`
                   }
@@ -4459,6 +4474,12 @@
         renderSheet();
         return;
       }
+      const shGVis = e.target.closest("[data-sh-gvis]");
+      if (shGVis) {
+        sheetState.relayGeoVis = shGVis.dataset.shGvis;
+        renderSheet();
+        return;
+      }
       if (e.target.closest("#btn-sh-open-kreis")) {
         sheetState.bridge?.openKreisDrawer?.();
         return;
@@ -4507,6 +4528,7 @@
         const rawMVis = sheetState.relayMediaVis || S.getPrefs().defaultMediaVis || "same";
         const mVis = rawMVis === "same" ? cVis : rawMVis;
         const nVis = sheetState.relayNameVis || S.getPrefs().defaultNameVis || "all";
+        const gVis = sheetState.relayGeoVis || "mutual";
         const autoTags = deriveQuietSheetTags(doc);
         S.postToRelay({
           kind: "sheet",
@@ -4519,7 +4541,8 @@
           nameVisibility: nVis,
           contentVisibility: cVis,
           mediaVisibility: mVis,
-          geo: doc.geo || null,
+          geo: gVis === "off" ? null : doc.geo || null,
+          geoVisibility: sheetState.relayBurner ? (gVis === "off" ? "off" : "all") : gVis,
         })
           .then((posted) => {
             sheetState.relayBarOpen = false;

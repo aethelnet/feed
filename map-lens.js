@@ -269,8 +269,9 @@
   let targetCam = null;
   let animRaf = 0;
 
-  // Time filter state
+  // Time & circle filter state
   let timeWindow = "all"; // "24h" | "7d" | "30d" | "all"
+  let scopeFilter = "all"; // "all" | "friends"
   let scrubRatio = 1.0;   // 0..1 within chosen window
   let placeMode = false;  // True when user clicked "+ Notiz an Ort"
   let pendingPin = null;  // { lat, lon, precision, label }
@@ -346,6 +347,19 @@
     return Date.now();
   }
 
+  function cardInFriendsScope(card) {
+    if (!card) return false;
+    if (card.isUserLocal || card.isForgeDoc || card.sheetDocId) return true;
+    if (card.socialE2ee || card.socialContentVis === "mutual") return true;
+    if (card.socialPubId && window.FEED_SOCIAL && typeof window.FEED_SOCIAL.getMutualEncKeys === "function") {
+      try {
+        const mut = window.FEED_SOCIAL.getMutualEncKeys() || {};
+        if (mut[card.socialPubId]) return true;
+      } catch {}
+    }
+    return false;
+  }
+
   function getFilteredGeoItems() {
     const now = Date.now();
     const winMs = getWindowMs();
@@ -354,6 +368,7 @@
     const out = [];
     for (const c of allCards) {
       if (!c) continue;
+      if (scopeFilter === "friends" && !cardInFriendsScope(c)) continue;
       const g = normalizeGeo(c.geo);
       if (!g) continue;
       const ts = getCardTimestamp(c, g);
@@ -787,9 +802,10 @@
     if (countEl) {
       const totalGeo = allCards.filter((c) => c && normalizeGeo(c.geo)).length;
       const winLbl = timeWindow === "all" ? T("Alle", "All") : timeWindow === "24h" ? "24h" : timeWindow === "7d" ? T("7T", "7d") : T("30T", "30d");
+      const scopeTag = scopeFilter === "friends" ? ` · ${T("Freunde", "Friends")}` : "";
       const scaleTag = isMetricScale ? ` · ${T("Nahmaßstab", "Local scale")}` : "";
       countEl.textContent = totalGeo
-        ? `${items.length}/${totalGeo} ${T("verortet", "located")} · ${winLbl}${scaleTag}`
+        ? `${items.length}/${totalGeo} ${T("verortet", "located")} · ${winLbl}${scopeTag}${scaleTag}`
         : T("0 Karten mit Ort in diesem Fach", "0 located cards in this bay");
     }
   }
@@ -958,6 +974,12 @@
       if (b.dataset.mapWin === "7d") b.textContent = T("7T", "7d");
       else if (b.dataset.mapWin === "30d") b.textContent = T("30T", "30d");
       else if (b.dataset.mapWin === "all") b.textContent = T("Alle", "All");
+    });
+    const scopeBtns = hostEl.querySelectorAll("[data-map-scope]");
+    scopeBtns.forEach((b) => {
+      b.classList.toggle("active", b.dataset.mapScope === scopeFilter);
+      if (b.dataset.mapScope === "all") b.textContent = T("Alle", "All");
+      else if (b.dataset.mapScope === "friends") b.textContent = T("Freunde", "Friends");
     });
     if (scrubWrap) scrubWrap.classList.toggle("hidden", timeWindow === "all");
     if (scrubInp) scrubInp.value = String(Math.round(scrubRatio * 100));
@@ -1149,6 +1171,11 @@
       </div>
       <div class="map-bottom-bar" role="region" aria-label="${esc(T("Zeit & Ort", "Time & place"))}">
         <div class="map-bar-left">
+          <div class="seg-switch" role="group" aria-label="${esc(T("Kreis-Filter", "Circle filter"))}">
+            <button type="button" class="seg-btn active" data-map-scope="all" title="${esc(T("Alle verorteten Karten dieses Fachs", "All located cards in this bay"))}">${T("Alle", "All")}</button>
+            <button type="button" class="seg-btn" data-map-scope="friends" title="${esc(T("Nur eigene & gegenseitige Freunde (E2E)", "Only your own & mutual friends (E2E)"))}">${T("Freunde", "Friends")}</button>
+          </div>
+          <span class="map-bar-sep" aria-hidden="true">|</span>
           <div class="seg-switch" role="group" aria-label="${esc(T("Zeitfenster", "Time window"))}">
             <button type="button" class="seg-btn" data-map-win="24h">24h</button>
             <button type="button" class="seg-btn" data-map-win="7d">${T("7T", "7d")}</button>
@@ -1179,6 +1206,15 @@
     });
 
     hostEl.addEventListener("click", (e) => {
+      const scopeBtn = e.target.closest("button[data-map-scope]");
+      if (scopeBtn) {
+        scopeFilter = scopeBtn.dataset.mapScope === "friends" ? "friends" : "all";
+        selectedCluster = null;
+        renderPreviewDrawer();
+        updateScrubUi();
+        requestDraw();
+        return;
+      }
       const winBtn = e.target.closest("button[data-map-win]");
       if (winBtn) {
         timeWindow = winBtn.dataset.mapWin || "all";

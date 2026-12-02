@@ -7358,6 +7358,7 @@ class SocialStore:
                     ("body_html_text", "TEXT NOT NULL DEFAULT ''"),
                     ("html_full_hash", "TEXT NOT NULL DEFAULT ''"),
                     ("html_text_hash", "TEXT NOT NULL DEFAULT ''"),
+                    ("geo_json", "TEXT NOT NULL DEFAULT ''"),
                 ]
                 for col, ddl in migrations:
                     if col not in existing_cols:
@@ -7409,6 +7410,15 @@ class SocialStore:
             tags = json.loads(row["tags_json"] or "[]")
         except Exception:
             tags = []
+        geo_val = None
+        try:
+            raw_geo = row["geo_json"] if "geo_json" in row.keys() else ""
+            if raw_geo:
+                parsed_geo = json.loads(raw_geo)
+                if isinstance(parsed_geo, dict):
+                    geo_val = parsed_geo
+        except Exception:
+            geo_val = None
         return {
             "id": row["id"],
             "kind": row["kind"],
@@ -7421,6 +7431,7 @@ class SocialStore:
             "bodyText": row["body_text"],
             "bodyHtml": row["body_html"],
             "tags": tags if isinstance(tags, list) else [],
+            **({"geo": geo_val} if geo_val else {}),
             "createdAt": int(row["created_at"]),
             "sig": row["sig"],
             "sigVersion": int(row["sig_version"] or 1),
@@ -7557,6 +7568,31 @@ class SocialStore:
                 c = re.sub(r"[^a-z0-9äöüß_-]", "", str(tg or "").lower().lstrip("#"))[:28]
                 if c and c not in clean_tags:
                     clean_tags.append(c)
+        geo_json = ""
+        raw_geo = payload.get("geo")
+        if isinstance(raw_geo, dict):
+            enc_s = raw_geo.get("enc")
+            if isinstance(enc_s, str) and enc_s.startswith("FEED-E2EE1:") and len(enc_s) <= 8192:
+                geo_json = json.dumps({"enc": enc_s}, separators=(",", ":"))
+            else:
+                try:
+                    glat = float(raw_geo.get("lat"))
+                    glon = float(raw_geo.get("lon"))
+                    if -90.0 <= glat <= 90.0 and -180.0 <= glon <= 180.0:
+                        gprec = raw_geo.get("precision")
+                        if gprec not in ("city", "area", "point"):
+                            gprec = "city"
+                        gclean = {
+                            "lat": round(glat, 4),
+                            "lon": round(glon, 4),
+                            "precision": gprec,
+                            "label": str(raw_geo.get("label") or "").strip()[:64],
+                        }
+                        if isinstance(raw_geo.get("ts"), (int, float)) and raw_geo["ts"] > 1_000_000_000:
+                            gclean["ts"] = int(raw_geo["ts"])
+                        geo_json = json.dumps(gclean, ensure_ascii=False, separators=(",", ":"))
+                except Exception:
+                    geo_json = ""
         post_id = hashlib.sha256(f"{pub_id}:{sig}".encode("utf-8")).hexdigest()[:16]
         with self._lock:
             with self._connect() as conn:
@@ -7573,15 +7609,15 @@ class SocialStore:
                     INSERT OR REPLACE INTO social_posts
                     (id, kind, target_url, author_name, pub_id, pub_key, burner, title, body_text, body_html,
                      tags_json, created_at, sig, sig_version, name_salt, name_hash, name_visibility, content_visibility,
-                     media_visibility, body_html_text, html_full_hash, html_text_hash)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     media_visibility, body_html_text, html_full_hash, html_text_hash, geo_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         post_id, kind, target_url, author_name, pub_id, pub_key,
                         1 if burner else 0, title, body_text, body_html,
                         json.dumps(clean_tags, ensure_ascii=False), created_at, sig,
                         sig_version, name_salt, name_hash, name_vis, content_vis,
-                        media_vis, body_html_text, html_full_hash, html_text_hash,
+                        media_vis, body_html_text, html_full_hash, html_text_hash, geo_json,
                     ),
                 )
                 row = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()

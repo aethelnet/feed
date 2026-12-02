@@ -446,7 +446,19 @@
   async function maybeDecryptPost(post) {
     if (!post) return post;
     const rawBody = String(post.rawBodyText || post.bodyText || "");
-    if (!rawBody.startsWith(E2EE_PREFIX)) return post;
+    if (!rawBody.startsWith(E2EE_PREFIX)) {
+      // Support E2EE-only location (`geo.enc`) attached to an otherwise public post!
+      if (post.geo && typeof post.geo === "object" && typeof post.geo.enc === "string" && post.geo.enc.startsWith(E2EE_PREFIX)) {
+        const gdec = await decryptEnvelopeV1(post.geo.enc);
+        if (gdec.ok && gdec.payload && gdec.payload.geo && window.FeedMapLens?.normalizeGeo) {
+          return { ...post, geo: window.FeedMapLens.normalizeGeo(gdec.payload.geo), geoE2ee: true };
+        }
+        const stripped = { ...post };
+        delete stripped.geo;
+        return stripped;
+      }
+      return post;
+    }
     const dec = await decryptEnvelopeV1(rawBody);
     if (dec.ok && dec.payload && typeof dec.payload === "object") {
       const p = dec.payload;
@@ -1169,6 +1181,7 @@
     contentVisibility = null,
     mediaVisibility = null,
     geo = null,
+    geoVisibility = "mutual",
   }) {
     if (!prefs.enabled) throw new Error(T("Social ist auf „Nur lokal“ gestellt", "Social is set to local-only"));
     const base = getRelayBase();
@@ -1192,7 +1205,8 @@
     const origText = stripLocalMediaUrls(String(bodyText || "").trim().slice(0, 8000));
     const origTitle = String(title || "").trim().slice(0, 180);
     const origTags = Array.isArray(tags) ? tags.slice(0, 8) : [];
-    const origGeo = geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(geo) : null;
+    const normGeoVis = geoVisibility === "off" ? "off" : geoVisibility === "all" ? "all" : "mutual";
+    const origGeo = normGeoVis !== "off" && geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(geo) : null;
     const createdAt = Math.floor(Date.now() / 1000);
     const nameVis = signer.burner ? "all" : normalizeVis(nameVisibility || prefs.defaultNameVis);
     const contentVis = signer.burner ? "all" : normalizeVis(contentVisibility || prefs.defaultContentVis);
@@ -1204,7 +1218,7 @@
     let cleanHtml = origHtml;
     let cleanHtmlText = cleanHtml ? stripMediaFromSocialHtml(cleanHtml) : "";
     let cleanTags = origTags;
-    let cleanGeo = origGeo;
+    let cleanGeo = normGeoVis === "all" ? origGeo : null;
     let e2eeUsed = false;
     if (!signer.burner && contentVis === "mutual") {
       try {
@@ -1228,6 +1242,19 @@
           e2eeUsed = true;
         }
       } catch {}
+    } else if (!signer.burner && origGeo && normGeoVis === "mutual") {
+      // Public/non-mutual content with E2EE-only location for mutual friends!
+      try {
+        const recipients = getMutualEncKeys();
+        if (Object.keys(recipients).length >= 1) {
+          const encGeo = await encryptEnvelopeV1({ geo: origGeo }, recipients);
+          cleanGeo = { enc: encGeo };
+        } else {
+          cleanGeo = null;
+        }
+      } catch {
+        cleanGeo = null;
+      }
     }
 
     const nameSalt = randomSaltHex();

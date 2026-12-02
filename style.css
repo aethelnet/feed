@@ -20057,6 +20057,11 @@ html[dir="rtl"] .map-zoom-col {
   gap: 10px;
   flex-wrap: wrap;
 }
+.map-bar-sep {
+  color: var(--border-strong);
+  font-size: 11px;
+  user-select: none;
+}
 .map-scrub-wrap {
   display: flex;
   align-items: center;
