@@ -1484,6 +1484,14 @@
         return {};
       }
     })(),
+    faceDownCardsBySpace: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_facedown_cards_v1") || "{}");
+        return raw && typeof raw === "object" ? raw : {};
+      } catch {
+        return {};
+      }
+    })(),
     hideDemoCards: loadHideDemosLocal(),
     spatialTagsByCard: loadSpatialTagsLocal(), // Local tag-sharpening learned from spatial card neighbors!
     shareSpatialTagsGlobal: loadShareSpatialGlobalLocal(), // Strict opt-in for anonymous public co-location tag signals!
@@ -8799,6 +8807,11 @@
           <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(uid)}" data-back-space-id="${esc(baseId)}">${spacesContainingCount ? `${T("Fach", "Bay")} (${spacesContainingCount})` : T("+ Fach", "+ Bay")}</button>
           <button type="button" class="cb-act" data-back-remix="${esc(baseId)}" title="${T("Als eigenen bearbeitbaren Ableger (inkl. Audio/Bild) auf den Tisch legen — Original bleibt unberührt", "Branch as an editable tile (incl. audio/image) on your desk — original stays intact")}">⑂ ${T("Ableger", "Branch")}</button>
           ${
+            !inReader && !sp?.isUserSpace
+              ? `<button type="button" class="cb-act" data-card-facedown="${esc(baseId)}" title="${T("Karte mit deinem Kartenrücken ruhig verdeckt ablegen (1 Klick deckt sie wieder auf)", "Lay card calmly face-down with your card-back (1 click reveals it again)")}">${T("Verdeckt", "Face-down")}</button>`
+              : ""
+          }
+          ${
             t.isUserLocal || t.isForgeDoc || t.sheetDocId
               ? `<button type="button" class="cb-act is-del" data-ip-del-card="${esc(baseId)}" title="${T("Eigene Karte / Notiz dauerhaft löschen", "Permanently delete your card / note")}">× ${T("Löschen", "Delete")}</button>`
               : `<button type="button" class="cb-act" data-back-dismiss="${esc(baseId)}" title="${T("Ausblenden & im lokalen Fach-Profil dämpfen", "Hide & downweight in local bay profile")}">× ${T("Weg", "Hide")}</button>`
@@ -8936,7 +8949,14 @@
           </div>
         </div>
         <div class="cb-foot">
-          <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(uid)}" data-back-pin-id="${esc(baseId)}" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${pinned ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(uid)}" data-back-pin-id="${esc(baseId)}" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${pinned ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
+            ${
+              !inReader && !sp?.isUserSpace
+                ? `<button type="button" class="cb-act" data-card-facedown="${esc(baseId)}" title="${T("Kachel mit deinem Kartenrücken ruhig verdeckt ablegen (1 Klick deckt wieder auf)", "Lay tile calmly face-down with your card-back (1 click reveals it again)")}">${T("Verdeckt", "Face-down")}</button>`
+                : ""
+            }
+          </div>
           <div style="display:flex;gap:8px;align-items:center;">
             <button type="button" class="cb-link" data-back-share-recipe="${esc(baseId)}" title="${T("Als isoliertes Mini-Rezept an Freunde teilen", "Share as isolated mini-recipe to friends")}">${T("Rezept teilen", "Share recipe")}</button>
             <button type="button" class="cb-link is-del" data-ip-del-card="${esc(baseId)}">${T("Löschen", "Delete")}</button>
@@ -11728,13 +11748,28 @@
     if (!pop) return;
     const titleEl = $("#csp-title");
     if (titleEl) titleEl.textContent = `${T("In Fach", "In Bay")}: ${shortLabel(base.title || tile.title, 22)}`;
-    const sortedSpaces = [...state.spaces].sort((a, b) => (b.pinnedHome ? 1 : 0) - (a.pinnedHome ? 1 : 0) || (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
+    const sortedSpaces = [...state.spaces]
+      .filter((sp) => sp && !sp.isUserSpace)
+      .sort((a, b) => (b.pinnedHome ? 1 : 0) - (a.pinnedHome ? 1 : 0) || (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
     const listEl = $("#csp-list");
     if (listEl) {
-      listEl.innerHTML = sortedSpaces
+      const S = window.FEED_SOCIAL;
+      const sprefs = S ? S.getPrefs() : null;
+      const myId = S ? S.getIdentitySync() : null;
+      const canSharePort = !!(S && sprefs && sprefs.enabled && !(base.socialPubId && myId && base.socialPubId === myId.pubId));
+      const portVis = sprefs && sprefs.defaultContentVis && sprefs.defaultContentVis !== "private" ? sprefs.defaultContentVis : "all";
+      const portVisLbl = S ? S.formatVisLabel(portVis, true) : "Alle";
+      const alreadyOnPort = !!(
+        myId &&
+        (base.portfolioPostId ||
+          (state.userSpaceData[myId.pubId]?.cards || []).some(
+            (pc) => pc && !pc.isLockedCardBack && (pc.socialPostId === base.socialPostId || (base.title && pc.title === base.title))
+          ))
+      );
+      const bayRowsHtml = sortedSpaces
         .map((sp) => {
           const isIn = Array.isArray(sp.curatedCardIds) && sp.curatedCardIds.includes(base.id);
-          const tag = sp.collectionOnly ? "Sammlung" : "Feed";
+          const tag = sp.collectionOnly ? T("Sammlung", "Collection") : T("Fach", "Bay");
           return `
             <button type="button" class="csp-row ${isIn ? "is-in" : ""}" data-csp-toggle="${esc(sp.id)}">
               <span class="mono" style="width:14px;">${isIn ? "✓" : "+"}</span>
@@ -11744,6 +11779,15 @@
             </button>`;
         })
         .join("");
+      const portRowHtml = canSharePort
+        ? `<div class="csp-sep" aria-hidden="true"></div>
+           <button type="button" class="csp-row is-portfolio-share ${alreadyOnPort ? "is-in" : ""}" data-csp-portfolio="${alreadyOnPort ? "open" : "share"}" title="${alreadyOnPort ? T("Dein Portfolio öffnen", "Open your portfolio") : T("Diese Karte signiert in dein Portfolio teilen (Trust-Level dort jederzeit per 1 Klick anpassbar)", "Publish this card signed to your portfolio (adjust trust level there anytime in 1 click)")}">
+             <span class="mono" style="width:14px;">${alreadyOnPort ? "✓" : "↗"}</span>
+             <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${alreadyOnPort ? T("Im Portfolio öffnen", "Open in Portfolio") : T("Ins Portfolio teilen", "Share to Portfolio")}</span>
+             <span class="mono sm muted">${esc(portVisLbl)}</span>
+           </button>`
+        : "";
+      listEl.innerHTML = bayRowsHtml + portRowHtml;
     }
     pop.classList.remove("hidden");
     const r = anchorEl ? anchorEl.getBoundingClientRect() : { left: window.innerWidth / 2 - 134, bottom: window.innerHeight / 2 };
@@ -13603,6 +13647,22 @@
           return `
           <article class="${cls} is-flipped${arCls}${deckStackCls}${islandCls}${t.isParted ? " is-parted" : ""}" style="${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
             ${renderFeedCardBackHtml(t, sp)}
+          </article>`;
+        }
+        if (isCardFaceDown(t.baseId, sp)) {
+          const S = window.FEED_SOCIAL;
+          const myProf = S ? S.getLocalProfile() : null;
+          const backHtml = S
+            ? S.renderCardBackHtml(myProf ? myProf.cardBack : null, {
+                badgeText: T("Verdeckt", "Face-down"),
+                subtitle: shortLabel(t.title || "", 28),
+                countText: T("Klick deckt auf", "Click to reveal"),
+              })
+            : "";
+          return `
+          <article class="${cls} is-facedown-card${arCls}${deckStackCls}${islandCls}${t.isParted ? " is-parted" : ""}" style="${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}" title="${esc(T("Klicken zum Wiederaufdecken", "Click to reveal card"))}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
+            ${islandPillHtml}
+            ${backHtml}
           </article>`;
         }
         const audioSleeveHeadHtml = isAudioWithCover
@@ -17896,7 +17956,82 @@
   });
 
   $("#btn-csp-close")?.addEventListener("click", closeCardSpacePopover);
-  $("#csp-list")?.addEventListener("click", (e) => {
+  $("#csp-list")?.addEventListener("click", async (e) => {
+    const portBtn = e.target.closest("[data-csp-portfolio]");
+    if (portBtn && state.cardSpacePickerUid && window.FEED_SOCIAL) {
+      const S = window.FEED_SOCIAL;
+      const mode = portBtn.dataset.cspPortfolio;
+      const tile = state.currentTiles.find((t) => t.uid === state.cardSpacePickerUid);
+      const base = tile ? DATA.cards.find((c) => c.id === tile.baseId) || tile : null;
+      if (mode === "open") {
+        closeCardSpacePopover();
+        const myId = await S.ensureIdentity();
+        await openUserSpace(myId.pubId);
+        return;
+      }
+      if (!base) return;
+      portBtn.disabled = true;
+      try {
+        const sprefs = S.getPrefs();
+        const cVis = sprefs.defaultContentVis && sprefs.defaultContentVis !== "private" ? sprefs.defaultContentVis : "all";
+        const mVis = sprefs.defaultMediaVis === "same" || !sprefs.defaultMediaVis ? cVis : sprefs.defaultMediaVis;
+        const nVis = sprefs.defaultNameVis || "all";
+        const title = String(base.title || "").trim().slice(0, 140) || T("Geteilte Karte", "Shared card");
+        const rawTextParts = [];
+        if (base.body) rawTextParts.push(String(base.body));
+        else if (base.summary) rawTextParts.push(String(base.summary));
+        else if (base.excerpt) rawTextParts.push(String(base.excerpt));
+        if (Array.isArray(base.blocks) && !rawTextParts.length) {
+          for (const b of base.blocks) {
+            if (b && b.text) rawTextParts.push(String(b.text));
+          }
+        }
+        const safeUrl = base.url && /^https?:\/\//i.test(String(base.url)) ? String(base.url) : "";
+        if (safeUrl && !rawTextParts.join("\n").includes(safeUrl)) {
+          rawTextParts.push(safeUrl);
+        }
+        const bodyText = (rawTextParts.join("\n\n").trim() || title).slice(0, 7500);
+        let bodyHtml = base.sheetBodyHtml ? String(base.sheetBodyHtml) : "";
+        if (!bodyHtml) {
+          const htmlParts = [];
+          const imgUrl = String(base.image || base.heroImage || "").trim();
+          if (/^https?:\/\//i.test(imgUrl)) {
+            htmlParts.push(`<figure><img src="${esc(imgUrl)}" alt="${esc(title)}" /></figure>`);
+          }
+          const paraTxt = String(base.body || base.summary || base.excerpt || "").trim();
+          if (paraTxt) {
+            htmlParts.push(`<p>${esc(paraTxt).replace(/\n+/g, "</p><p>")}</p>`);
+          }
+          if (safeUrl) {
+            htmlParts.push(`<p><a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(safeUrl)}</a></p>`);
+          }
+          bodyHtml = htmlParts.join("");
+        }
+        const posted = await S.postToRelay({
+          kind: "sheet",
+          targetUrl: safeUrl ? S.canonicalTargetForCard(base) : "",
+          title,
+          bodyText,
+          bodyHtml,
+          tags: Array.isArray(base.tags) ? base.tags.slice(0, 8) : [],
+          burner: false,
+          nameVisibility: nVis,
+          contentVisibility: cVis,
+          mediaVisibility: mVis,
+        });
+        base.portfolioPostId = posted.id;
+        if (base.isUserLocal) upsertPersistedCard(base, false).catch(() => {});
+        closeCardSpacePopover();
+        if (posted.pubId) {
+          await openUserSpace(posted.pubId, { silent: true, keepActiveSpace: true }).catch(() => {});
+        }
+        toast(T(`„${shortLabel(title, 36)}“ ins Portfolio geteilt (${S.formatVisLabel(cVis, true)}) — Kreis dort per 1 Klick anpassbar`, `"${shortLabel(title, 36)}" shared to Portfolio (${S.formatVisLabel(cVis, true)}) — adjust trust level there in 1 click`));
+      } catch (err) {
+        portBtn.disabled = false;
+        toast(T(`Portfolio-Teilen fehlgeschlagen: ${err.message || err}`, `Portfolio share failed: ${err.message || err}`));
+      }
+      return;
+    }
     const row = e.target.closest("[data-csp-toggle]");
     if (!row || !state.cardSpacePickerUid) return;
     const tile = state.currentTiles.find((t) => t.uid === state.cardSpacePickerUid);
@@ -18400,6 +18535,18 @@
       flipCardOnTable(flipBtn.dataset.flipCard);
       return;
     }
+    const faceDownCardBtn = e.target.closest("[data-card-facedown]");
+    if (faceDownCardBtn) {
+      e.stopPropagation();
+      const bid = faceDownCardBtn.dataset.cardFacedown;
+      if (bid) {
+        if (state.flippedCardId === bid) state.flippedCardId = null;
+        setCardFaceDown(bid, activeSpace(), true);
+        renderGrid();
+        toast(T("Karte verdeckt abgelegt — 1 Klick deckt sie wieder auf", "Card laid face-down — 1 click reveals it again"));
+      }
+      return;
+    }
     const backTagBtn = e.target.closest("[data-back-tag]");
     if (backTagBtn) {
       e.stopPropagation();
@@ -18731,6 +18878,17 @@
         const reqVis = lockedEl.dataset.lockedVis || "deg1";
         const visLbl = window.FEED_SOCIAL ? window.FEED_SOCIAL.formatVisLabel(reqVis, false) : reqVis;
         toast(T(`Verdeckte Karte — Inhalt erst sichtbar ab: ${visLbl}`, `Locked card — content visible from: ${visLbl}`));
+        return;
+      }
+      const faceDownCardEl = e.target.closest(".tile.is-facedown-card[data-base-id]");
+      if (faceDownCardEl) {
+        const bid = faceDownCardEl.dataset.baseId;
+        if (bid && isCardFaceDown(bid, activeSpace())) {
+          setCardFaceDown(bid, activeSpace(), false);
+          renderGrid();
+          const card = DATA.cards.find((c) => c.id === bid);
+          toast(T(`Aufgedeckt: „${shortLabel(card?.title || "", 38)}“`, `Revealed: "${shortLabel(card?.title || "", 38)}"`));
+        }
         return;
       }
       const faceDownEl = e.target.closest(".tile.is-facedown-stack[data-island-key]");
@@ -28408,6 +28566,10 @@
       finishedDecksBySpace: state.finishedDecksBySpace,
       stackPeeledBySpace: state.stackPeeledBySpace,
       stackCustomOrderBySpace: state.stackCustomOrderBySpace,
+      stackPositionsBySpace: state.stackPositionsBySpace || {},
+      readProgressById: state.readProgressById || {},
+      faceDownStacks: state.faceDownStacks || {},
+      faceDownCardsBySpace: state.faceDownCardsBySpace || {},
       stackView: {
         layerSet: normalizeStackLayerSet(state.stackLayerSet),
         order: state.stackOrder || "layers",
@@ -28541,6 +28703,22 @@
     if (obj.stackCustomOrderBySpace && typeof obj.stackCustomOrderBySpace === "object") {
       state.stackCustomOrderBySpace = { ...state.stackCustomOrderBySpace, ...obj.stackCustomOrderBySpace };
       persistStackOrderLocal();
+    }
+    if (obj.stackPositionsBySpace && typeof obj.stackPositionsBySpace === "object") {
+      state.stackPositionsBySpace = { ...(state.stackPositionsBySpace || {}), ...obj.stackPositionsBySpace };
+      persistStackPositionsLocal();
+    }
+    if (obj.readProgressById && typeof obj.readProgressById === "object") {
+      state.readProgressById = { ...(state.readProgressById || {}), ...obj.readProgressById };
+      try { localStorage.setItem("feed_read_progress_v1", JSON.stringify(state.readProgressById || {})); } catch {}
+    }
+    if (obj.faceDownStacks && typeof obj.faceDownStacks === "object") {
+      state.faceDownStacks = { ...(state.faceDownStacks || {}), ...obj.faceDownStacks };
+      persistFaceDownStacksLocal();
+    }
+    if (obj.faceDownCardsBySpace && typeof obj.faceDownCardsBySpace === "object") {
+      state.faceDownCardsBySpace = { ...(state.faceDownCardsBySpace || {}), ...obj.faceDownCardsBySpace };
+      persistFaceDownCardsLocal();
     }
     if (obj.stackView && typeof obj.stackView === "object") {
       if (Array.isArray(obj.stackView.layerSet)) state.stackLayerSet = normalizeStackLayerSet(obj.stackView.layerSet);
@@ -30829,6 +31007,22 @@
       return `
         <article class="tile is-bsp-tile is-user-card is-flipped${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${stackCls}${islandCls}${fontCls}" style="${bgVar}${inkVar}${accVar}${stackZ}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
           ${renderBspCardBackHtml(t, sp, base, layout, st, sx, sy, cardAr, pinned)}
+        </article>`;
+    }
+    if (isCardFaceDown(t.baseId, sp)) {
+      const S = window.FEED_SOCIAL;
+      const myProf = S ? S.getLocalProfile() : null;
+      const backHtml = S
+        ? S.renderCardBackHtml(myProf ? myProf.cardBack : null, {
+            badgeText: T("Verdeckt", "Face-down"),
+            subtitle: shortLabel(base.title || t.title || "", 28),
+            countText: T("Klick deckt auf", "Click to reveal"),
+          })
+        : "";
+      return `
+        <article class="tile is-bsp-tile is-user-card is-facedown-card${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${stackCls}${islandCls}" style="${stackZ}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}" title="${esc(T("Klicken zum Wiederaufdecken", "Click to reveal tile"))}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
+          ${islandPillHtml}
+          ${backHtml}
         </article>`;
     }
     const ctxStripInner = renderCardContextStripInnerHtml(base, isEditing);
@@ -35816,6 +36010,28 @@
     } catch {}
   }
 
+  function persistFaceDownCardsLocal() {
+    try {
+      localStorage.setItem("feed_facedown_cards_v1", JSON.stringify(state.faceDownCardsBySpace || {}));
+    } catch {}
+  }
+
+  function isCardFaceDown(baseId, sp = activeSpace()) {
+    if (!baseId || !sp || sp.isUserSpace) return false;
+    const map = state.faceDownCardsBySpace && state.faceDownCardsBySpace[sp.id];
+    return !!(map && map[baseId]);
+  }
+
+  function setCardFaceDown(baseId, sp = activeSpace(), nextVal = true) {
+    if (!baseId || !sp || sp.isUserSpace) return false;
+    state.faceDownCardsBySpace ||= {};
+    const map = (state.faceDownCardsBySpace[sp.id] ||= {});
+    if (nextVal) map[baseId] = true;
+    else delete map[baseId];
+    persistFaceDownCardsLocal();
+    return !!nextVal;
+  }
+
   function renderCardBackPopover() {
     const pop = $("#us-cb-popover");
     if (!pop || !window.FEED_SOCIAL) return;
@@ -35830,6 +36046,12 @@
       .map(
         (p) =>
           `<button type="button" class="soc-seg-btn ${cb.pattern === p.id ? "active" : ""}" data-soc-cb-pat="${esc(p.id)}">${esc(T(p.de, p.en))}</button>`
+      )
+      .join("");
+    const fontBtnsHtml = (S.CARD_BACK_FONTS || [])
+      .map(
+        (f) =>
+          `<button type="button" class="soc-seg-btn ${(cb.font || "mono") === f.id ? "active" : ""}" data-soc-cb-font="${esc(f.id)}">${esc(T(f.de, f.en))}</button>`
       )
       .join("");
     const toneBtnsHtml = (S.CARD_BACK_TONES || [])
@@ -35852,6 +36074,7 @@
         <div id="soc-cb-preview" class="soc-cb-preview" aria-label="${T("Kartenrücken-Vorschau", "Card-back preview")}">${cbPreviewHtml}</div>
         <div class="soc-cb-controls">
           <div class="soc-seg is-full" role="group" aria-label="${T("Rücken-Muster", "Card-back pattern")}">${patBtnsHtml}</div>
+          <div class="soc-seg is-full" role="group" aria-label="${T("Rücken-Schrift", "Card-back typeface")}">${fontBtnsHtml}</div>
           <div class="soc-cb-swatches" role="group" aria-label="${T("Farbton", "Tone")}">${toneBtnsHtml}
             <label class="ip-tone-picker-wrap" title="${T("Eigenen Farbton für deinen Kartenrücken wählen", "Pick custom color for your card-back")}">
               <input type="color" id="inp-soc-cb-custom-tone" value="${esc(customCbHex)}" aria-label="${T("Eigener Rücken-Ton", "Custom card-back tone")}" />
@@ -35893,6 +36116,13 @@
     const cbPatBtn = e.target.closest("[data-soc-cb-pat]");
     if (cbPatBtn) {
       S.saveLocalProfile({ cardBack: { pattern: cbPatBtn.dataset.socCbPat } });
+      renderCardBackPopover();
+      if (state.appMode === "feed") renderGrid();
+      return;
+    }
+    const cbFontBtn = e.target.closest("[data-soc-cb-font]");
+    if (cbFontBtn) {
+      S.saveLocalProfile({ cardBack: { font: cbFontBtn.dataset.socCbFont } });
       renderCardBackPopover();
       if (state.appMode === "feed") renderGrid();
       return;
@@ -36026,7 +36256,7 @@
           isSelf
             ? `
               ${reqCnt ? `<button type="button" class="btn primary sm" id="btn-us-requests" title="${T("Eingehende Freundschaftsanfragen im Kreis öffnen", "Open incoming friend requests in Circle")}">${T("Anfragen", "Requests")} (${reqCnt})</button>` : ""}
-              <button type="button" class="btn ${reqCnt ? "ghost" : "primary"} sm" id="btn-us-save-layout" title="${T("Aktuelle Karten-Positionen signieren & als Grid-Lock im Portfolio speichern", "Sign & save current card positions as portfolio Grid-Lock")}">${T("Grid & Rücken sichern", "Save Grid-Lock")}</button>
+              <button type="button" class="btn ${reqCnt ? "ghost" : "primary"} sm" id="btn-us-save-layout" title="${T("Aktuelle Karten-Positionen signieren & als Grid-Lock im Portfolio speichern", "Sign & save current card positions as portfolio Grid-Lock")}">${T("Anordnung sichern", "Save Layout")}</button>
               <button type="button" class="btn ghost sm" id="btn-us-new-sheet" title="${T("Neues Blatt schreiben und übers Relay in dein Portfolio stellen", "Write a new Sheet and share it to your portfolio via relay")}">${T("+ Blatt", "+ Sheet")}</button>
               <button type="button" class="btn ghost sm" id="btn-us-copy-link">${T("Link (#u=…)", "Link (#u=…)")}</button>
               <button type="button" class="btn ghost sm" id="btn-us-edit-back">${T("Kartenrücken", "Card-Back")}</button>

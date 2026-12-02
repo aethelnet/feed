@@ -13441,11 +13441,57 @@ body.has-user-space-bar .compass-edge-labels {
   color: var(--cb-ink);
 }
 .card-back-mono {
+  font-family: var(--mono);
   font-size: 24px;
   font-weight: 600;
   letter-spacing: 0.16em;
   line-height: 1.1;
   color: var(--cb-ink);
+}
+.card-back-face.is-font-serif .card-back-mono {
+  font-family: var(--serif);
+  font-style: italic;
+  font-weight: 500;
+  font-size: 28px;
+  letter-spacing: 0.05em;
+}
+.card-back-face.is-font-serif .card-back-sub {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.card-back-face.is-font-sans .card-back-mono {
+  font-family: var(--sans);
+  font-weight: 700;
+  font-size: 25px;
+  letter-spacing: 0.09em;
+}
+.card-back-face.is-font-sans .card-back-sub {
+  font-family: var(--sans);
+  font-weight: 500;
+  letter-spacing: 0.03em;
+}
+.card-back-face.is-font-mono .card-back-sub {
+  font-family: var(--mono);
+}
+.tile.is-facedown-card {
+  padding: 0 !important;
+  cursor: pointer;
+}
+.tile.is-facedown-card .card-back-face {
+  transition: opacity 0.14s ease;
+}
+.tile.is-facedown-card:hover .card-back-face {
+  opacity: 0.94;
+}
+.csp-sep {
+  height: 1px;
+  margin: 5px 0;
+  background: var(--line, rgba(26, 26, 26, 0.14));
+}
+.csp-row.is-portfolio-share {
+  font-weight: 500;
 }
 .card-back-mark {
   width: 24px;

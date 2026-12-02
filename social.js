@@ -1160,6 +1160,11 @@
     { id: "frame", de: "Rahmen", en: "Frame" },
     { id: "solid", de: "Plan", en: "Solid" },
   ];
+  const CARD_BACK_FONTS = [
+    { id: "mono", de: "Mono", en: "Mono" },
+    { id: "serif", de: "Serif", en: "Serif" },
+    { id: "sans", de: "Grotesk", en: "Sans" },
+  ];
   const CARD_BACK_TONES = [
     { id: "paper", label: "Papier", bg: "#f5f4f0", ink: "#1a1a1a" },
     { id: "chalk", label: "Weiß", bg: "#ffffff", ink: "#111111" },
@@ -1180,13 +1185,15 @@
     const d = raw && typeof raw === "object" ? raw : {};
     const validPats = new Set(["grid", "dots", "hatch", "frame", "solid", "image"]);
     const pat = validPats.has(String(d.pattern || "").toLowerCase()) ? String(d.pattern).toLowerCase() : "grid";
+    const validFonts = new Set(["mono", "serif", "sans"]);
+    const font = validFonts.has(String(d.font || "").toLowerCase()) ? String(d.font).toLowerCase() : "mono";
     const hexRe = /^#[0-9a-fA-F]{6}$/;
     const bg = hexRe.test(String(d.bg || "")) ? String(d.bg).toLowerCase() : "#f5f4f0";
     const ink = hexRe.test(String(d.ink || "")) ? String(d.ink).toLowerCase() : "#1a1a1a";
     const monogram = String(d.monogram || "").replace(/[\r\n\t]+/g, " ").trim().slice(0, 6);
     const imageUrl = String(d.imageUrl || "").trim();
     const safeImg = /^(https?:\/\/|data:image\/(png|jpeg|webp|gif);base64,)/i.test(imageUrl) && imageUrl.length <= 160000 ? imageUrl : "";
-    return { pattern: pat, bg, ink, monogram, imageUrl: safeImg };
+    return { pattern: pat, font, bg, ink, monogram, imageUrl: safeImg };
   }
 
   function sanitizeLayoutLocal(raw) {
@@ -1330,11 +1337,11 @@
     const styleVars = `--cb-bg:${cb.bg};--cb-ink:${cb.ink};`;
     const imgStyle = cb.pattern === "image" && cb.imageUrl ? `background-image:url('${cb.imageUrl.replace(/'/g, "%27")}');background-size:cover;background-position:center;` : "";
     return `
-      <div class="card-back-face is-pat-${escLocal(cb.pattern)}" style="${styleVars}${imgStyle}">
+      <div class="card-back-face is-pat-${escLocal(cb.pattern)} is-font-${escLocal(cb.font || "mono")}" style="${styleVars}${imgStyle}">
         <div class="card-back-inner">
           ${badgeText ? `<span class="card-back-badge mono">${escLocal(badgeText)}</span>` : ""}
-          ${cb.monogram ? `<div class="card-back-mono mono">${escLocal(cb.monogram)}</div>` : `<div class="card-back-mark" aria-hidden="true"></div>`}
-          ${subtitle ? `<div class="card-back-sub mono">${escLocal(subtitle)}</div>` : ""}
+          ${cb.monogram ? `<div class="card-back-mono">${escLocal(cb.monogram)}</div>` : `<div class="card-back-mark" aria-hidden="true"></div>`}
+          ${subtitle ? `<div class="card-back-sub">${escLocal(subtitle)}</div>` : ""}
           ${countText ? `<div class="card-back-cnt mono">${escLocal(countText)}</div>` : ""}
         </div>
       </div>`;
@@ -1429,6 +1436,7 @@
 
   window.FEED_SOCIAL = {
     CARD_BACK_PATTERNS,
+    CARD_BACK_FONTS,
     CARD_BACK_TONES,
     ensureIdentity,
     getIdentitySync,

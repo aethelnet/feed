@@ -741,7 +741,9 @@ class TestFeedServer(unittest.TestCase):
             p_pub = post_sheet(store, niklas, "Public Portfolio", "Open dub techno archive.", "all", 0xE003, 1)
             p_mut = post_sheet(store, niklas, "Mutual Only Secret", "Private studio stems only for close friends.", "mutual", 0xE004, 2)
 
-            cb = sanitize_card_back({"pattern": "hatch", "bg": "#1a1a1a", "ink": "#f5f4f0", "monogram": "NH"})
+            cb = sanitize_card_back({"pattern": "hatch", "font": "serif", "bg": "#1a1a1a", "ink": "#f5f4f0", "monogram": "NH"})
+            self.assertEqual(cb["font"], "serif")
+            self.assertEqual(sanitize_card_back({"font": "bogus"})["font"], "mono")
             lay = sanitize_space_layout({p_pub["id"]: {"gx": 1, "gy": 0}, p_mut["id"]: {"gx": -1, "gy": 1}})
             pmsg = build_social_profile_payload(
                 display_name="Niklas", bio="Raster-Noton & calm tools", card_back=cb,

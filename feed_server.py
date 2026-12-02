@@ -7047,6 +7047,7 @@ def build_social_vouch_payload(
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _VALID_CARD_BACK_PATTERNS = {"grid", "dots", "hatch", "frame", "solid", "image"}
+_VALID_CARD_BACK_FONTS = {"mono", "serif", "sans"}
 
 
 def sanitize_card_back(raw: object) -> dict:
@@ -7054,6 +7055,9 @@ def sanitize_card_back(raw: object) -> dict:
     pat = str(d.get("pattern") or "grid").strip().lower()
     if pat not in _VALID_CARD_BACK_PATTERNS:
         pat = "grid"
+    font = str(d.get("font") or "mono").strip().lower()
+    if font not in _VALID_CARD_BACK_FONTS:
+        font = "mono"
     bg = str(d.get("bg") or "#f5f4f0").strip()
     if not _HEX_COLOR_RE.fullmatch(bg):
         bg = "#f5f4f0"
@@ -7066,7 +7070,7 @@ def sanitize_card_back(raw: object) -> dict:
         img = ""
     if len(img) > 160_000:
         img = ""
-    return {"pattern": pat, "bg": bg.lower(), "ink": ink.lower(), "monogram": monogram, "imageUrl": img}
+    return {"pattern": pat, "font": font, "bg": bg.lower(), "ink": ink.lower(), "monogram": monogram, "imageUrl": img}
 
 
 def sanitize_space_layout(raw: object) -> dict[str, dict[str, int]]:

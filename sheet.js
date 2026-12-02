@@ -3366,7 +3366,7 @@
             <span class="sh-tb-stats mono">${wc} ${T("Wörter", "words")} · ${cites.length} ${T("Quellen", "sources")}</span>
           </div>
           <div class="sh-tb-right">
-            <button type="button" class="sh-tb-btn is-primary" id="btn-sh-to-feed" title="${doc.replyTo ? T("Als belegte Antwort-Karte lokal an den Ausgangs-Post im Feed hängen", "Save locally as illustrated reply card on Feed desk") : T("Fertiges Blatt lokal auf den Feed-Tisch legen", "Place sheet locally onto Feed desk")}">${doc.replyTo ? T("→ Antwort lokal", "→ Local Reply") : T("→ Auf Feed", "→ To Feed")}</button>
+            <button type="button" class="sh-tb-btn is-primary" id="btn-sh-to-feed" title="${doc.replyTo ? T("Als belegte Antwort-Karte rein lokal in dein aktives Fach legen", "Save locally as illustrated reply card in your active bay") : T("Blatt rein lokal in dein aktives Fach auf den 2D-Tisch legen (nicht öffentlich)", "Save sheet strictly locally into your active bay on the 2D desk (private)")}">${doc.replyTo ? T("→ Lokal antworten", "→ Save Reply") : T("→ Lokal aufs Fach", "→ Save to Bay")}</button>
             ${
               circleActive && window.FEED_SOCIAL
                 ? (() => {
@@ -3378,7 +3378,7 @@
                       : cMode === "private"
                         ? T("Privat", "Private")
                         : S.formatVisLabel(cMode, true);
-                    return `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Ziel-Kreis, Foto- & Namens-Schutz für dieses Blatt wählen", "Choose audience, photo & name visibility for this sheet")}">${T("Teilen", "Share")}: ${esc(shortTarget)} ▾</button>`;
+                    return `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Signiert in dein Portfolio / deinen Freundeskreis teilen (Trust-Level, Foto- & Namens-Schutz wählen)", "Publish signed to your Portfolio / Circle (choose trust level, photo & name visibility)")}">${T("↗ Ins Portfolio", "↗ Portfolio")}: ${esc(shortTarget)} ▾</button>`;
                   })()
                 : ""
             }
@@ -3479,7 +3479,7 @@
                     <span class="sh-share-summary sm muted">${esc(summaryTxt)}</span>
                     <div class="sh-share-acts">
                       <button type="button" class="sh-tb-btn" id="btn-sh-open-kreis" title="${T("Freunde, Anfragen & Bürgschaften im Kreis-Drawer verwalten", "Manage friends, requests & vouches in Circle drawer")}">${T("Kreis verwalten ↗", "Manage Circle ↗")}</button>
-                      <button type="button" class="sh-tb-btn is-primary" id="btn-sh-relay-send">${isPrivate ? T("Lokal ablegen", "Save locally") : T("Senden", "Post")}</button>
+                      <button type="button" class="sh-tb-btn is-primary" id="btn-sh-relay-send">${isPrivate ? T("Lokal aufs Fach", "Save locally") : T("Ins Portfolio teilen", "Publish to Portfolio")}</button>
                     </div>
                   </div>
                 </div>`;
