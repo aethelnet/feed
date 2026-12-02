@@ -4482,11 +4482,27 @@
             if (!posted.burner) {
               sheetState.bridge?.refreshUserSpace?.(posted.pubId);
             }
-            sheetState.bridge?.toast?.(
-              posted.burner
-                ? T(`Blatt mit Wegwerf-ID (${posted.authorName}) öffentlich am Relay geteilt`, `Sheet published with disposable ID (${posted.authorName})`)
-                : T(`Blatt signiert als ${posted.authorName} am Relay veröffentlicht — erscheint im Portfolio`, `Sheet published signed as ${posted.authorName} — now live in your portfolio`)
-            );
+            const e2eeNote = posted.e2ee ? ` · ${T("E2E ✓", "E2E ✓")}` : "";
+            let shareMsg;
+            if (posted.burner) {
+              shareMsg = T(`Blatt mit Wegwerf-ID (${posted.authorName}) öffentlich am Relay geteilt`, `Sheet published with disposable ID (${posted.authorName})`);
+            } else if (posted.offlineQueued && posted.deliveredPeers > 0) {
+              shareMsg = T(
+                `Ohne Internet direkt lokal zugestellt (${posted.deliveredPeers} Gerät${posted.deliveredPeers === 1 ? "" : "e"})${e2eeNote}`,
+                `Delivered directly over local Wi-Fi without internet (${posted.deliveredPeers} device${posted.deliveredPeers === 1 ? "" : "s"})${e2eeNote}`
+              );
+            } else if (posted.offlineQueued) {
+              shareMsg = T(
+                `Offline signiert gespeichert${e2eeNote} — wird bei WLAN-/QR-Sync oder Netz automatisch übertragen`,
+                `Signed & queued offline${e2eeNote} — will sync via local Wi-Fi/QR or when online`
+              );
+            } else {
+              shareMsg = T(
+                `Blatt signiert als ${posted.authorName} am Relay veröffentlicht${e2eeNote} — erscheint im Portfolio`,
+                `Sheet published signed as ${posted.authorName}${e2eeNote} — now live in your portfolio`
+              );
+            }
+            sheetState.bridge?.toast?.(shareMsg);
           })
           .catch((err) => {
             if (sendBtn) sendBtn.disabled = false;

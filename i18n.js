@@ -1,31 +1,309 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Niklas Herlyn
-/* Feed Bilingual Engine (DE / EN) — zero dependencies, auto-detects ?lang=en|de or browser locale. */
+/* Feed Multilingual Engine (DE / EN / FA / ZH / RU) — zero dependencies, safe RTL for Persian,
+ * auto-detects ?lang=de|en|fa|zh|ru or browser locale. */
 (function () {
   "use strict";
 
   const STORAGE_KEY = "feed_lang_v1";
+  const SUPPORTED_LANGS = ["de", "en", "fa", "zh", "ru"];
+  const LANG_META = {
+    de: { code: "de", short: "DE", label: "Deutsch", dir: "ltr", toast: "Sprache: Deutsch" },
+    en: { code: "en", short: "EN", label: "English", dir: "ltr", toast: "Language: English" },
+    fa: { code: "fa", short: "FA", label: "فارسی", dir: "rtl", toast: "زبان: فارسی" },
+    zh: { code: "zh", short: "中文", label: "中文", dir: "ltr", toast: "语言：中文" },
+    ru: { code: "ru", short: "RU", label: "Русский", dir: "ltr", toast: "Язык: Русский" },
+  };
+
+  function normalizeLang(raw) {
+    const s = String(raw || "").trim().toLowerCase().split("-")[0];
+    return SUPPORTED_LANGS.includes(s) ? s : "";
+  }
 
   function detectInitialLang() {
     try {
       const qs = new URLSearchParams(location.search || "");
-      const q = (qs.get("lang") || "").trim().toLowerCase();
-      if (q === "en" || q === "de") {
+      const q = normalizeLang(qs.get("lang"));
+      if (q) {
         localStorage.setItem(STORAGE_KEY, q);
         return q;
       }
-      const saved = (localStorage.getItem(STORAGE_KEY) || "").trim().toLowerCase();
-      if (saved === "en" || saved === "de") return saved;
+      const saved = normalizeLang(localStorage.getItem(STORAGE_KEY));
+      if (saved) return saved;
     } catch {}
-    const nav = String(navigator.language || navigator.userLanguage || "de").toLowerCase();
-    return nav.startsWith("de") ? "de" : "en";
+    const nav = normalizeLang(navigator.language || navigator.userLanguage || "de");
+    return nav || "en";
   }
 
   let currentLang = detectInitialLang();
-  const isEn = () => currentLang === "en";
+  const isEn = () => currentLang !== "de";
+  const isRtl = () => currentLang === "fa";
+
+  // Idiomatic dynamic UI phrase translations keyed by English source string
+  const PHRASES = {
+    fa: {
+      "My Desk": "میز من",
+      "Archive": "بایگانی",
+      "Collection": "مجموعه",
+      "Circle": "حلقه دوستان",
+      "Portfolio": "نمایه",
+      "My Portfolio ↗": "نمایه من ↗",
+      "Your Portfolio": "نمایه شما",
+      "Public view": "نمای عمومی",
+      "Sheet": "برگه",
+      "+ Sheet": "+ برگه",
+      "Bays": "بخش‌ها",
+      "Sources": "منابع",
+      "Recipe": "دستور فید",
+      "Paper": "کاغذ",
+      "Format": "قالب",
+      "Search": "جستجو",
+      "Activity": "فعالیت‌ها",
+      "Imprint": "مشخصات و حریم خصوصی",
+      "Save": "ذخیره",
+      "Cancel": "لغو",
+      "Close": "بستن",
+      "Delete": "حذف",
+      "Local-only": "فقط محلی",
+      "Local active": "سرور محلی فعال",
+      "NETWORK & YOUR KEY": "شبکه و کلید شما",
+      "FRIENDS & GROUPS": "دوستان و گروه‌ها",
+      "DIRECT & OFFLINE (WI-FI / QR)": "همگام‌سازی مستقیم و آفلاین (وای‌فای / QR)",
+      "RECEIVER DEGREE (MAX 3 DEGREES)": "درجه دریافت (حداکثر ۳ درجه)",
+      "CARD-BACK & PORTFOLIO": "پشت کارت و نمایه",
+      "Share profile link": "کپی لینک نمایه",
+      "Display name…": "نام نمایشی…",
+      "Profile link (#u=…) or ID…": "لینک نمایه (#u=…) یا شناسه…",
+      "Request": "درخواست",
+      "Follow": "دنبال کردن",
+      "Add friend": "درخواست دوستی",
+      "Accept request ↔": "پذیرش درخواست ↔",
+      "Request sent ✓": "درخواست ارسال شد ✓",
+      "Friends ↔ ✓": "دوستان متقابل ↔ ✓",
+      "↔ Mutual": "↔ دوستی متقابل",
+      "1st deg": "درجه ۱",
+      "2nd deg": "درجه ۲",
+      "3rd deg": "درجه ۳",
+      "Save Layout": "ذخیره چیدمان",
+      "Card-Back": "پشت کارت",
+      "Open in Portfolio ↗": "باز کردن در نمایه ↗",
+      "Keep as Bay": "نگهداری در نوار",
+      "Pinned ✓": "سنجاق شد ✓",
+      "Link (#u=…)": "لینک (#u=…)",
+      "Requests": "درخواست‌ها",
+      "All": "همه",
+      "Mutual ↔": "دوستان ↔",
+      "Friends": "دوستان",
+      "Acquaintances": "آشنایان",
+      "Topics": "موضوعات",
+      "World": "جهان",
+      "Grid-Lock": "قفل شبکه",
+      "Free grid": "شبکه آزاد",
+      "open": "باز",
+      "locked": "قفل‌شده",
+      "Direct · Local": "مستقیم · محلی",
+      "Direct · Wi-Fi": "مستقیم · وای‌فای",
+      "Offline view": "نمای آفلاین",
+      "Offline Pairing (QR / Code)": "اتصال آفلاین بدون اینترنت (QR / کد)",
+      "1. Invite (Create QR)": "۱. دعوت (ساخت QR)",
+      "2. Paste Answer → Connect": "۲. کد پاسخ را بزنید ← اتصال",
+      "Paste Invite → Create Answer": "کد دعوت را بزنید ← ساخت پاسخ",
+      "Copy Code": "کپی کد",
+      "Connect": "اتصال",
+      "Offline Bundle ↓": "بسته آفلاین ↓",
+      "Offline Bundle ↑": "ورود بسته ↑",
+      "Ready · auto-links mutual friends on Wi-Fi": "آماده · اتصال خودکار دوستان در وای‌فای محلی",
+      "Key on 1st post": "کلید با اولین پست",
+      "→ Local to Bay": "→ ذخیره در بخش محلی",
+      "↗ Share to Portfolio": "↗ اشتراک در نمایه",
+      "E2E ✓": "رمزگذاری سرتاسری ✓",
+      "E2E 🔒": "رمزگذاری‌شده 🔒",
+      "Language": "زبان",
+      "Desk & Filter": "میز و فیلتر",
+      "Start": "شروع",
+      "Feed · Guide": "Feed · راهنما",
+      "Your Empty Desk — Build Your Own Feed": "میز خالی شما — فید خود را بسازید",
+      "Three calm spaces: \"My Desk\" is your live feed (RSS, open web & tiles) · \"Archive\" privately holds only your own sheets & picks (0% feed noise) · \"Circle\" is your shared portfolio for friends.": "سه فضای آرام: «میز من» فید زنده شماست (RSS، وب باز و کارت‌ها) · «بایگانی» فقط برگه‌ها و یادداشت‌های شخصی شماست · «حلقه دوستان» نمایه مشترک شما با رمزگذاری سرتاسری و همگام‌سازی محلی است.",
+      "Welcome to Feed": "به Feed خوش آمدید",
+    },
+    zh: {
+      "My Desk": "我的桌面",
+      "Archive": "归档",
+      "Collection": "收藏",
+      "Circle": "圈子",
+      "Portfolio": "个人主页",
+      "My Portfolio ↗": "我的主页 ↗",
+      "Your Portfolio": "你的主页",
+      "Public view": "公开视图",
+      "Sheet": "文档页",
+      "+ Sheet": "+ 新文档",
+      "Bays": "分区",
+      "Sources": "信息源",
+      "Recipe": "排序配方",
+      "Paper": "纸张",
+      "Format": "格式",
+      "Search": "搜索",
+      "Activity": "动态",
+      "Imprint": "法律与隐私",
+      "Save": "保存",
+      "Cancel": "取消",
+      "Close": "关闭",
+      "Delete": "删除",
+      "Local-only": "仅本地",
+      "Local active": "本地服务已连接",
+      "NETWORK & YOUR KEY": "网络与本地密钥",
+      "FRIENDS & GROUPS": "好友与分组",
+      "DIRECT & OFFLINE (WI-FI / QR)": "局域网直连与离线同步 (Wi-Fi / 二维码)",
+      "RECEIVER DEGREE (MAX 3 DEGREES)": "接收层级（最多 3 度关系）",
+      "CARD-BACK & PORTFOLIO": "卡背样式与主页",
+      "Share profile link": "复制主页链接",
+      "Display name…": "显示名称…",
+      "Profile link (#u=…) or ID…": "主页链接 (#u=…) 或 ID…",
+      "Request": "加好友",
+      "Follow": "静默关注",
+      "Add friend": "添加好友",
+      "Accept request ↔": "接受好友请求 ↔",
+      "Request sent ✓": "已发送请求 ✓",
+      "Friends ↔ ✓": "互为好友 ↔ ✓",
+      "↔ Mutual": "↔ 互为好友",
+      "1st deg": "一度好友",
+      "2nd deg": "二度人脉",
+      "3rd deg": "三度人脉",
+      "Save Layout": "保存布局",
+      "Card-Back": "卡背样式",
+      "Open in Portfolio ↗": "在主页中打开 ↗",
+      "Keep as Bay": "固定到顶栏",
+      "Pinned ✓": "已固定 ✓",
+      "Link (#u=…)": "链接 (#u=…)",
+      "Requests": "好友请求",
+      "All": "全部",
+      "Mutual ↔": "互关好友 ↔",
+      "Friends": "好友",
+      "Acquaintances": "熟人",
+      "Topics": "主题",
+      "World": "全部",
+      "Grid-Lock": "锁定网格",
+      "Free grid": "自由网格",
+      "open": "公开",
+      "locked": "已锁定",
+      "Direct · Local": "局域网直连",
+      "Direct · Wi-Fi": "局域网直连",
+      "Offline view": "离线视图",
+      "Offline Pairing (QR / Code)": "纯离线配对（二维码 / 同步码）",
+      "1. Invite (Create QR)": "1. 生成邀请二维码",
+      "2. Paste Answer → Connect": "2. 粘贴回应码 → 建立直连",
+      "Paste Invite → Create Answer": "粘贴邀请码 → 生成回应码",
+      "Copy Code": "复制同步码",
+      "Connect": "连接",
+      "Offline Bundle ↓": "导出离线包 ↓",
+      "Offline Bundle ↑": "导入离线包 ↑",
+      "Ready · auto-links mutual friends on Wi-Fi": "就绪 · 同局域网内自动直连互关好友",
+      "Key on 1st post": "首次发布时生成密钥",
+      "→ Local to Bay": "→ 存至本地分区",
+      "↗ Share to Portfolio": "↗ 发布到个人主页",
+      "E2E ✓": "端到端加密 ✓",
+      "E2E 🔒": "端到端加密 🔒",
+      "Language": "语言",
+      "Desk & Filter": "桌面与筛选",
+      "Start": "起步",
+      "Feed · Guide": "Feed · 指南",
+      "Your Empty Desk — Build Your Own Feed": "空白桌面 — 亲手搭建你的信息流",
+      "Three calm spaces: \"My Desk\" is your live feed (RSS, open web & tiles) · \"Archive\" privately holds only your own sheets & picks (0% feed noise) · \"Circle\" is your shared portfolio for friends.": "三个安静空间：「我的桌面」是你的实时信息流（RSS、开放网页与卡片）·「归档」仅私密保存你的文档与收藏（零干扰）·「圈子」是支持端到端加密与局域网直连的好友主页。",
+      "Welcome to Feed": "欢迎使用 Feed",
+    },
+    ru: {
+      "My Desk": "Мой стол",
+      "Archive": "Архив",
+      "Collection": "Коллекция",
+      "Circle": "Круг",
+      "Portfolio": "Портфолио",
+      "My Portfolio ↗": "Моё портфолио ↗",
+      "Your Portfolio": "Ваше портфолио",
+      "Public view": "Публичный вид",
+      "Sheet": "Лист",
+      "+ Sheet": "+ Лист",
+      "Bays": "Разделы",
+      "Sources": "Источники",
+      "Recipe": "Рецепт",
+      "Paper": "Бумага",
+      "Format": "Формат",
+      "Search": "Поиск",
+      "Activity": "Активность",
+      "Imprint": "О сервисе",
+      "Save": "Сохранить",
+      "Cancel": "Отмена",
+      "Close": "Закрыть",
+      "Delete": "Удалить",
+      "Local-only": "Только локально",
+      "Local active": "Локально активно",
+      "NETWORK & YOUR KEY": "СЕТЬ И ВАШ КЛЮЧ",
+      "FRIENDS & GROUPS": "ДРУЗЬЯ И ГРУППЫ",
+      "DIRECT & OFFLINE (WI-FI / QR)": "ПРЯМАЯ СВЯЗЬ И ОФЛАЙН (WI-FI / QR)",
+      "RECEIVER DEGREE (MAX 3 DEGREES)": "КРУГ ПРИЁМА (ДО 3 СТУПЕНЕЙ)",
+      "CARD-BACK & PORTFOLIO": "РУБАШКА КАРТ И ПОРТФОЛИО",
+      "Share profile link": "Ссылка на профиль",
+      "Display name…": "Имя…",
+      "Profile link (#u=…) or ID…": "Ссылка (#u=…) или ID…",
+      "Request": "Запрос",
+      "Follow": "Тихо читать",
+      "Add friend": "В друзья",
+      "Accept request ↔": "Принять запрос ↔",
+      "Request sent ✓": "Запрос отправлен ✓",
+      "Friends ↔ ✓": "Друзья ↔ ✓",
+      "↔ Mutual": "↔ Взаимно",
+      "1st deg": "1-й круг",
+      "2nd deg": "2-й круг",
+      "3rd deg": "3-й круг",
+      "Save Layout": "Сохранить раскладку",
+      "Card-Back": "Рубашка",
+      "Open in Portfolio ↗": "Открыть в портфолио ↗",
+      "Keep as Bay": "Закрепить",
+      "Pinned ✓": "Закреплено ✓",
+      "Link (#u=…)": "Ссылка (#u=…)",
+      "Requests": "Запросы",
+      "All": "Все",
+      "Mutual ↔": "Друзья ↔",
+      "Friends": "Друзья",
+      "Acquaintances": "Знакомые",
+      "Topics": "Темы",
+      "World": "Мир",
+      "Grid-Lock": "Фиксация сетки",
+      "Free grid": "Свободная сетка",
+      "open": "откр.",
+      "locked": "скрыто",
+      "Direct · Local": "Прямо · Локально",
+      "Direct · Wi-Fi": "Прямо · Wi-Fi",
+      "Offline view": "Офлайн-режим",
+      "Offline Pairing (QR / Code)": "Офлайн-связь без интернета (QR / код)",
+      "1. Invite (Create QR)": "1. Пригласить (QR)",
+      "2. Paste Answer → Connect": "2. Вставить ответ → Связать",
+      "Paste Invite → Create Answer": "Вставить приглашение → Ответ",
+      "Copy Code": "Копировать код",
+      "Connect": "Подключить",
+      "Offline Bundle ↓": "Офлайн-пакет ↓",
+      "Offline Bundle ↑": "Импорт пакета ↑",
+      "Ready · auto-links mutual friends on Wi-Fi": "Готово · авто-связь с друзьями по Wi-Fi",
+      "Key on 1st post": "Ключ при 1-м посте",
+      "→ Local to Bay": "→ Локально в раздел",
+      "↗ Share to Portfolio": "↗ В портфолио",
+      "E2E ✓": "E2E ✓",
+      "E2E 🔒": "E2E 🔒",
+      "Language": "Язык",
+      "Desk & Filter": "Стол и фильтр",
+      "Start": "Старт",
+      "Feed · Guide": "Feed · Гид",
+      "Your Empty Desk — Build Your Own Feed": "Ваш чистый стол — соберите ленту сами",
+      "Three calm spaces: \"My Desk\" is your live feed (RSS, open web & tiles) · \"Archive\" privately holds only your own sheets & picks (0% feed noise) · \"Circle\" is your shared portfolio for friends.": "Три спокойных пространства: «Мой стол» — ваша живая лента (RSS, веб и карточки) · «Архив» — только ваши листы и находки (0 % шума) · «Круг» — общее портфолио с E2E-шифрованием и локальной синхронизацией.",
+      "Welcome to Feed": "Добро пожаловать в Feed",
+    },
+  };
 
   function t(de, en) {
-    return currentLang === "en" ? en : de;
+    if (currentLang === "de") return de;
+    if (currentLang === "en") return en;
+    const dict = PHRASES[currentLang];
+    if (dict && Object.prototype.hasOwnProperty.call(dict, en)) return dict[en];
+    return en;
   }
 
   // Exact static HTML element translations (DE originals are preserved on first run for instant DE <-> EN toggle!)
@@ -157,7 +435,10 @@
   const savedDeTitle = new Map();
 
   function applyStaticDom() {
+    const rtl = isRtl();
     document.documentElement.lang = currentLang;
+    document.documentElement.dir = rtl ? "rtl" : "ltr";
+    if (document.body) document.body.classList.toggle("is-rtl", rtl);
     document.title = t(
       "Feed — Geordnetes 2D-Grid × Unendliche Stockwerke",
       "Feed — Ordered 2D Grid × Infinite Layers"
@@ -168,30 +449,30 @@
       const el = document.querySelector(sel);
       if (!el) continue;
       if (!savedDeText.has(sel)) savedDeText.set(sel, el.textContent);
-      el.textContent = en ? enVal : savedDeText.get(sel);
+      el.textContent = en ? t(savedDeText.get(sel), enVal) : savedDeText.get(sel);
     }
     for (const [sel, enVal] of Object.entries(STATIC_PLACEHOLDERS)) {
       const el = document.querySelector(sel);
       if (!el) continue;
       if (!savedDePh.has(sel)) savedDePh.set(sel, el.getAttribute("placeholder") || "");
-      el.setAttribute("placeholder", en ? enVal : savedDePh.get(sel));
+      el.setAttribute("placeholder", en ? t(savedDePh.get(sel), enVal) : savedDePh.get(sel));
     }
     for (const [sel, enVal] of Object.entries(STATIC_TITLES)) {
       const el = document.querySelector(sel);
       if (!el) continue;
       if (!savedDeTitle.has(sel)) savedDeTitle.set(sel, el.getAttribute("title") || "");
-      el.setAttribute("title", en ? enVal : savedDeTitle.get(sel));
+      el.setAttribute("title", en ? t(savedDeTitle.get(sel), enVal) : savedDeTitle.get(sel));
     }
 
     // Topbar Fächer / Bays button label prefix while keeping live count span intact
     const spBtn = document.getElementById("btn-spaces-overview");
     if (spBtn && spBtn.firstChild && spBtn.firstChild.nodeType === 3) {
-      spBtn.firstChild.textContent = en ? "Bays (" : "Fächer (";
+      spBtn.firstChild.textContent = `${t("Fächer", "Bays")} (`;
     }
     // Shelf search link preserving <kbd>/</kbd>
     const shSearch = document.getElementById("btn-shelf-search");
     if (shSearch && shSearch.firstChild && shSearch.firstChild.nodeType === 3) {
-      shSearch.firstChild.textContent = en ? "Search " : "Suchen ";
+      shSearch.firstChild.textContent = `${t("Suchen", "Search")} `;
     }
     // Quick-Search footer hint
     const qsFootSpan = document.querySelector(".qs-foot span:first-child");
@@ -280,7 +561,7 @@
     if (legBadge) legBadge.textContent = en ? "AGPL-3.0 · Local" : "AGPL-3.0 · Lokal";
     const sheetBtn = document.getElementById("btn-mode-sheet");
     if (sheetBtn) {
-      sheetBtn.textContent = en ? "Sheet" : "Blatt";
+      sheetBtn.textContent = t("Blatt", "Sheet");
       sheetBtn.title = en
         ? "Full-screen Sheet (Markdown & LaTeX block editor + card database)"
         : "Vollbild-Blatt (Block-Editor mit Markdown, LaTeX & Karten-Datenbank)";
@@ -465,11 +746,39 @@
   const deSpaceSnap = new Map();
   const deCardSnap = new Map();
 
+  const BUILTIN_SPACE_LABELS = {
+    "mein-tisch": {
+      de: "Mein Tisch",
+      en: "My Desk",
+      fa: "میز من",
+      zh: "我的桌面",
+      ru: "Мой стол",
+    },
+    schreibtisch: {
+      de: "Archiv",
+      en: "Archive",
+      fa: "بایگانی",
+      zh: "归档",
+      ru: "Архив",
+    },
+  };
+
   function localizeData(DATA, spaces) {
     const en = isEn();
     if (DATA && Array.isArray(DATA.cards)) {
       for (const c of DATA.cards) {
-        if (!c || !c.id || !EN_CARDS[c.id]) continue;
+        if (!c || !c.id) continue;
+        if (c.id === "starter-welcome") {
+          c.cluster = t("Start", "Start");
+          c.author = t("Feed · Leitfaden", "Feed · Guide");
+          c.title = t("Dein leerer Tisch — baue deinen Feed selbst", "Your Empty Desk — Build Your Own Feed");
+          c.body = t(
+            "Drei ruhige Räume: „Mein Tisch“ ist dein offener Feed (RSS, Web & eigene Kacheln) · „Archiv“ sammelt privat nur deine eigenen Blätter & Funde (0 % Zulauf) · „Kreis“ ist dein geteiltes Portfolio für Freunde.",
+            'Three calm spaces: "My Desk" is your live feed (RSS, open web & tiles) · "Archive" privately holds only your own sheets & picks (0% feed noise) · "Circle" is your shared portfolio for friends.'
+          );
+          continue;
+        }
+        if (!EN_CARDS[c.id]) continue;
         if (!deCardSnap.has(c.id)) {
           deCardSnap.set(c.id, {
             title: c.title,
@@ -487,7 +796,16 @@
     const lists = [DATA && DATA.defaultSpaces, spaces].filter(Array.isArray);
     for (const arr of lists) {
       for (const sp of arr) {
-        if (!sp || !sp.id || !EN_SPACES[sp.id]) continue;
+        if (!sp || !sp.id) continue;
+        const bi = BUILTIN_SPACE_LABELS[sp.id];
+        if (bi) {
+          const allKnown = Object.values(bi);
+          if (allKnown.includes(sp.name) || sp.name === "Schreibtisch" || sp.name === "Personal Desk") {
+            sp.name = bi[currentLang] || bi.en;
+          }
+          continue;
+        }
+        if (!EN_SPACES[sp.id]) continue;
         if (!deSpaceSnap.has(sp.id)) {
           deSpaceSnap.set(sp.id, {
             name: sp.name,
@@ -514,7 +832,7 @@
   }
 
   function setLang(next, onChanged) {
-    const clean = next === "en" ? "en" : "de";
+    const clean = normalizeLang(next) || "en";
     currentLang = clean;
     try { localStorage.setItem(STORAGE_KEY, clean); } catch {}
     applyStaticDom();
@@ -522,8 +840,12 @@
   }
 
   window.FEED_I18N = {
+    LANGS: SUPPORTED_LANGS.slice(),
+    LANG_META,
     getLang: () => currentLang,
+    getLangToast: () => (LANG_META[currentLang] && LANG_META[currentLang].toast) || "Language: English",
     isEn,
+    isRtl,
     t,
     setLang,
     applyStaticDom,

@@ -62,6 +62,8 @@ ALLOWED_STATIC_FILES = {
     "/i18n.js": "i18n.js",
     "/sheet.js": "sheet.js",
     "/social.js": "social.js",
+    "/qr.js": "qr.js",
+    "/p2p.js": "p2p.js",
     "/sw.js": "sw.js",
     "/icon.svg": "icon.svg",
     "/icon-180.png": "icon-180.png",
@@ -7104,20 +7106,22 @@ def build_social_profile_payload(
     layout: dict,
     updated_at: int,
     pub_key: str,
+    enc_pub_key: str = "",
 ) -> bytes:
-    return "\n".join(
-        [
-            "feed-social-profile-v1",
-            display_name,
-            bio,
-            canonical_json_str(card_back),
-            "1" if grid_lock else "0",
-            "1" if show_locked_backs else "0",
-            canonical_json_str(layout),
-            str(int(updated_at)),
-            pub_key,
-        ]
-    ).encode("utf-8")
+    parts = [
+        "feed-social-profile-v2" if enc_pub_key else "feed-social-profile-v1",
+        display_name,
+        bio,
+        canonical_json_str(card_back),
+        "1" if grid_lock else "0",
+        "1" if show_locked_backs else "0",
+        canonical_json_str(layout),
+        str(int(updated_at)),
+        pub_key,
+    ]
+    if enc_pub_key:
+        parts.append(enc_pub_key)
+    return "\n".join(parts).encode("utf-8")
 
 
 def build_social_auth_payload(*, window_ts: int, pub_key: str) -> bytes:
@@ -7260,10 +7264,16 @@ class SocialStore:
                         show_locked_backs INTEGER NOT NULL DEFAULT 1,
                         layout_json TEXT NOT NULL DEFAULT '{}',
                         updated_at INTEGER NOT NULL,
-                        sig TEXT NOT NULL
+                        sig TEXT NOT NULL,
+                        enc_pub_key TEXT NOT NULL DEFAULT ''
                     )
                     """
                 )
+                prof_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(social_profiles)").fetchall()
+                }
+                if "enc_pub_key" not in prof_cols:
+                    conn.execute("ALTER TABLE social_profiles ADD COLUMN enc_pub_key TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict:
@@ -7308,7 +7318,8 @@ class SocialStore:
             raise ValueError("Anzeigename fehlt")
         burner = bool(payload.get("burner"))
         title = str(payload.get("title") or "").strip()[:180]
-        body_text = str(payload.get("bodyText") or "").strip()[:8000]
+        raw_bt = str(payload.get("bodyText") or "").strip()
+        body_text = raw_bt[:64000] if raw_bt.startswith("FEED_E2EE_V1:") else raw_bt[:8000]
         body_html = str(payload.get("bodyHtml") or "")
         if not body_text and not body_html.strip():
             raise ValueError("Inhalt darf nicht leer sein")
@@ -7774,7 +7785,40 @@ class SocialStore:
         with self._lock:
             with self._connect() as conn:
                 adj, names = self._load_vouch_graph_unlocked(conn)
-        return self._compute_wot_from_adj(root_pub_id, adj, names, max_hops=max_hops)
+                wot = self._compute_wot_from_adj(root_pub_id, adj, names, max_hops=max_hops)
+                key_ids = list({wot["root"], *wot["nodes"].keys(), *wot["mutualIds"]})[:200]
+                enc_keys: dict[str, str] = {}
+                if key_ids:
+                    placeholders = ",".join("?" for _ in key_ids)
+                    rows = conn.execute(
+                        f"SELECT pub_id, enc_pub_key FROM social_profiles WHERE pub_id IN ({placeholders}) AND enc_pub_key != ''",
+                        key_ids,
+                    ).fetchall()
+                    for r in rows:
+                        enc_keys[str(r["pub_id"])] = str(r["enc_pub_key"])
+        wot["encKeys"] = enc_keys
+        return wot
+
+    def is_mutual_pair(self, pub_a: str, pub_b: str) -> bool:
+        a = re.sub(r"[^a-fA-F0-9]", "", str(pub_a or "")).lower()[:16]
+        b = re.sub(r"[^a-fA-F0-9]", "", str(pub_b or "")).lower()[:16]
+        if not a or not b:
+            return False
+        if a == b:
+            return True
+        with self._lock:
+            with self._connect() as conn:
+                r1 = conn.execute(
+                    "SELECT 1 FROM social_vouches WHERE voucher_pub_id = ? AND target_pub_id = ? AND weight > 0",
+                    (a, b),
+                ).fetchone()
+                if not r1:
+                    return False
+                r2 = conn.execute(
+                    "SELECT 1 FROM social_vouches WHERE voucher_pub_id = ? AND target_pub_id = ? AND weight > 0",
+                    (b, a),
+                ).fetchone()
+                return bool(r2)
 
     def _apply_gates_and_wot(self, raw_posts: list[dict], viewer_pub_id: str | None, conn: sqlite3.Connection) -> list[dict]:
         if not raw_posts:
@@ -7857,6 +7901,18 @@ class SocialStore:
         grid_lock = bool(payload.get("gridLock", True))
         show_locked_backs = bool(payload.get("showLockedBacks", True))
         layout = sanitize_space_layout(payload.get("layout"))
+        enc_pub_key = str(payload.get("encPubKey") or "").strip()[:240]
+        if enc_pub_key:
+            try:
+                enc_raw = _b64u_decode(enc_pub_key)
+                if len(enc_raw) != 65 or enc_raw[0] != 0x04:
+                    raise ValueError("Expected 65-byte uncompressed P-256 point")
+                ex = int.from_bytes(enc_raw[1:33], "big")
+                ey = int.from_bytes(enc_raw[33:65], "big")
+                if not (0 <= ex < P256_P and 0 <= ey < P256_P) or (ey * ey - (ex * ex * ex + P256_A * ex + P256_B)) % P256_P != 0:
+                    raise ValueError("Point not on P-256 curve")
+            except Exception as exc:
+                raise ValueError(f"Invalid ECDH P-256 encPubKey: {exc}") from exc
         try:
             updated_at = int(payload.get("updatedAt") or int(time.time()))
         except (TypeError, ValueError) as exc:
@@ -7873,6 +7929,7 @@ class SocialStore:
             layout=layout,
             updated_at=updated_at,
             pub_key=pub_key,
+            enc_pub_key=enc_pub_key,
         )
         if not verify_p256_signature(pub_key, sig, msg):
             raise ValueError("Invalid ECDSA P-256 profile signature")
@@ -7884,8 +7941,8 @@ class SocialStore:
                     """
                     INSERT INTO social_profiles (
                         pub_id, pub_key, display_name, bio, card_back_json,
-                        grid_lock, show_locked_backs, layout_json, updated_at, sig
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        grid_lock, show_locked_backs, layout_json, updated_at, sig, enc_pub_key
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(pub_id) DO UPDATE SET
                         pub_key=excluded.pub_key,
                         display_name=excluded.display_name,
@@ -7895,7 +7952,8 @@ class SocialStore:
                         show_locked_backs=excluded.show_locked_backs,
                         layout_json=excluded.layout_json,
                         updated_at=excluded.updated_at,
-                        sig=excluded.sig
+                        sig=excluded.sig,
+                        enc_pub_key=CASE WHEN excluded.enc_pub_key != '' THEN excluded.enc_pub_key ELSE social_profiles.enc_pub_key END
                     """,
                     (
                         pub_id,
@@ -7908,11 +7966,13 @@ class SocialStore:
                         lay_json,
                         updated_at,
                         sig,
+                        enc_pub_key,
                     ),
                 )
         return {
             "pubId": pub_id,
             "pubKey": pub_key,
+            "encPubKey": enc_pub_key,
             "displayName": display_name,
             "bio": bio,
             "cardBack": card_back,
@@ -7949,6 +8009,7 @@ class SocialStore:
             profile = {
                 "pubId": clean_id,
                 "pubKey": prow["pub_key"],
+                "encPubKey": str(prow["enc_pub_key"] or ""),
                 "displayName": prow["display_name"] or names.get(clean_id, f"{clean_id[:4]}·{clean_id[4:8]}"),
                 "bio": prow["bio"] or "",
                 "cardBack": cb,
@@ -7967,6 +8028,7 @@ class SocialStore:
             profile = {
                 "pubId": clean_id,
                 "pubKey": raw_posts[0]["pubKey"] if raw_posts else "",
+                "encPubKey": "",
                 "displayName": fallback_name or f"{clean_id[:4]}·{clean_id[4:8]}",
                 "bio": "",
                 "cardBack": sanitize_card_back({"monogram": (fallback_name[:2] or clean_id[:2]).upper()}),
@@ -8334,6 +8396,112 @@ def get_default_cowatch_store() -> CoWatchStore:
     return _DEFAULT_COWATCH_STORE
 
 
+class P2PSignalHub:
+    """Ephemeral RAM-only WebRTC signaling mailbox for mutual friends & own multi-device sync (zero disk storage)."""
+
+    TTL_SECONDS = 90.0
+    PRESENCE_TTL = 40.0
+    MAX_MAILBOXES = 256
+    MAX_PER_BOX = 24
+    MAX_PAYLOAD_BYTES = 24_000
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        # key: (pub_id, client_id) -> {"ts": float, "queue": list[dict]}
+        self._clients: dict[tuple[str, str], dict] = {}
+
+    def _prune_unlocked(self, now: float) -> None:
+        stale = [
+            k
+            for k, v in self._clients.items()
+            if now - max(float(v.get("ts") or 0), float(v.get("box_ts") or 0)) > self.TTL_SECONDS
+        ]
+        for k in stale:
+            self._clients.pop(k, None)
+        if len(self._clients) > self.MAX_MAILBOXES:
+            ordered = sorted(self._clients.items(), key=lambda kv: float(kv[1].get("ts") or 0))
+            for k, _ in ordered[: len(self._clients) - self.MAX_MAILBOXES]:
+                self._clients.pop(k, None)
+        for v in self._clients.values():
+            q = v.get("queue") or []
+            v["queue"] = [m for m in q if now - float(m.get("ts") or 0) <= self.TTL_SECONDS][-self.MAX_PER_BOX :]
+
+    def poll(self, pub_id: str, client_id: str, allowed_peers: set[str]) -> dict:
+        pid = re.sub(r"[^a-f0-9]", "", str(pub_id or "").lower())[:16]
+        cid = re.sub(r"[^A-Za-z0-9_-]", "", str(client_id or ""))[:32]
+        if len(pid) < 8 or len(cid) < 4:
+            raise ValueError("Invalid pubId or clientId")
+        now = time.time()
+        with self._lock:
+            self._prune_unlocked(now)
+            me = self._clients.setdefault((pid, cid), {"ts": now, "queue": []})
+            me["ts"] = now
+            msgs = list(me["queue"])
+            me["queue"] = []
+            online: list[dict] = []
+            for (opid, ocid), entry in self._clients.items():
+                if opid == pid and ocid == cid:
+                    continue
+                if now - float(entry.get("ts") or 0) > self.PRESENCE_TTL:
+                    continue
+                if opid == pid or opid in allowed_peers:
+                    online.append({"pubId": opid, "clientId": ocid, "sameAccount": opid == pid})
+        return {"signals": msgs, "onlinePeers": online[:32]}
+
+    def enqueue(self, *, from_pub_id: str, from_client_id: str, to_pub_id: str, to_client_id: str, kind: str, payload: object) -> int:
+        fpid = re.sub(r"[^a-f0-9]", "", str(from_pub_id or "").lower())[:16]
+        fcid = re.sub(r"[^A-Za-z0-9_-]", "", str(from_client_id or ""))[:32]
+        tpid = re.sub(r"[^a-f0-9]", "", str(to_pub_id or "").lower())[:16]
+        tcid = re.sub(r"[^A-Za-z0-9_-]", "", str(to_client_id or ""))[:32]
+        k = str(kind or "").strip().lower()
+        if k not in ("offer", "answer", "ice", "bye"):
+            raise ValueError("Invalid signal kind")
+        if len(fpid) < 8 or len(fcid) < 4 or len(tpid) < 8:
+            raise ValueError("Invalid signaling identifiers")
+        raw_sz = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        if raw_sz > self.MAX_PAYLOAD_BYTES:
+            raise ValueError("Signal payload too large")
+        now = time.time()
+        msg = {
+            "fromPubId": fpid,
+            "fromClientId": fcid,
+            "kind": k,
+            "payload": payload,
+            "ts": now,
+        }
+        delivered = 0
+        with self._lock:
+            self._prune_unlocked(now)
+            self._clients.setdefault((fpid, fcid), {"ts": now, "queue": []})["ts"] = now
+            for (opid, ocid), entry in self._clients.items():
+                if opid != tpid:
+                    continue
+                if opid == fpid and ocid == fcid:
+                    continue
+                if tcid and ocid != tcid:
+                    continue
+                entry["queue"].append(msg)
+                entry["queue"] = entry["queue"][-self.MAX_PER_BOX :]
+                delivered += 1
+            if delivered == 0 and tcid and not (tpid == fpid and tcid == fcid):
+                box = self._clients.setdefault((tpid, tcid), {"ts": 0.0, "box_ts": now, "queue": []})
+                box["box_ts"] = now
+                box["queue"].append(msg)
+                box["queue"] = box["queue"][-self.MAX_PER_BOX :]
+                delivered = 1
+        return delivered
+
+
+_DEFAULT_P2P_HUB: P2PSignalHub | None = None
+
+
+def get_default_p2p_hub() -> P2PSignalHub:
+    global _DEFAULT_P2P_HUB
+    if _DEFAULT_P2P_HUB is None:
+        _DEFAULT_P2P_HUB = P2PSignalHub()
+    return _DEFAULT_P2P_HUB
+
+
 class FeedRequestHandler(SimpleHTTPRequestHandler):
     allow_local_test = False
     trust_proxy = False
@@ -8514,6 +8682,24 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             viewer_id = verify_viewer_auth_header(self.headers.get("X-Feed-Auth"))
             posts = self._get_social_store().list_feed(authors=authors, include_burners=inc_b, limit=lim, viewer_pub_id=viewer_id)
             self._send_json({"ok": True, "viewerPubId": viewer_id, "posts": posts}, cors=True)
+            return
+        if parsed.path == "/api/social/signal":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            viewer_id = verify_viewer_auth_header(self.headers.get("X-Feed-Auth"))
+            if not viewer_id:
+                self._send_json({"ok": False, "error": "Signierter X-Feed-Auth Header erforderlich"}, status=HTTPStatus.UNAUTHORIZED, cors=True)
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            cid = (qs.get("clientId") or [""])[0].strip()
+            try:
+                wot = self._get_social_store().compute_wot(viewer_id, max_hops=1)
+                allowed = set(wot.get("mutualIds") or [])
+                hub = getattr(self, "p2p_signal_hub", None) or get_default_p2p_hub()
+                res = hub.poll(viewer_id, cid, allowed)
+                self._send_json({"ok": True, **res}, cors=True)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST, cors=True)
             return
         if parsed.path == "/api/social/wot":
             qs = urllib.parse.parse_qs(parsed.query)
@@ -8820,13 +9006,16 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._explicit_csp_sent = False
         self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
-        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/visibility", "/api/social/vouch", "/api/social/profile")
+        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/visibility", "/api/social/vouch", "/api/social/profile", "/api/social/signal")
         # Signed social endpoints are cryptographically authenticated by ECDSA P-256 (not cookies), so cross-relay POST is safe!
         if not is_social_post and not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
             self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
             return
         if parsed.path == "/api/cowatch/create":
             if not self._check_rate(COWATCH_CREATE_LIMITER):
+                return
+        elif parsed.path == "/api/social/signal":
+            if not self._check_rate(API_RATE_LIMITER):
                 return
         elif not self._check_rate(SOCIAL_POST_LIMITER if is_social_post else API_RATE_LIMITER):
             return
@@ -8852,6 +9041,26 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/social/profile":
                 prof = self._get_social_store().upsert_profile(body)
                 self._send_json({"ok": True, "profile": prof}, status=HTTPStatus.CREATED, cors=True)
+                return
+            if parsed.path == "/api/social/signal":
+                sender_id = verify_viewer_auth_header(self.headers.get("X-Feed-Auth"))
+                if not sender_id:
+                    self._send_json({"ok": False, "error": "Signierter X-Feed-Auth Header erforderlich"}, status=HTTPStatus.UNAUTHORIZED, cors=True)
+                    return
+                to_pub = str(body.get("toPubId") or "").strip().lower()
+                if not self._get_social_store().is_mutual_pair(sender_id, to_pub):
+                    self._send_json({"ok": False, "error": "Direktes Signaling nur zwischen gegenseitigen Freunden (↔) oder eigenen Geräten"}, status=HTTPStatus.FORBIDDEN, cors=True)
+                    return
+                hub = getattr(self, "p2p_signal_hub", None) or get_default_p2p_hub()
+                delivered = hub.enqueue(
+                    from_pub_id=sender_id,
+                    from_client_id=str(body.get("clientId") or ""),
+                    to_pub_id=to_pub,
+                    to_client_id=str(body.get("toClientId") or ""),
+                    kind=str(body.get("kind") or ""),
+                    payload=body.get("payload"),
+                )
+                self._send_json({"ok": True, "delivered": delivered}, cors=True)
                 return
             if parsed.path == "/api/local-media/config":
                 if not self._is_strict_local_companion():

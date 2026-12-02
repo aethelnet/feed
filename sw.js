@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Niklas Herlyn
 /* Feed Offline-First Service Worker (caches app shell; API calls bypass cache) */
-const CACHE_NAME = "feed-shell-v144";
+const CACHE_NAME = "feed-shell-v145";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -10,6 +10,8 @@ const SHELL_ASSETS = [
   "./card-engine.js",
   "./i18n.js",
   "./social.js",
+  "./qr.js",
+  "./p2p.js",
   "./sheet.js",
   "./app.js",
   "./manifest.webmanifest",

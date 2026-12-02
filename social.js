@@ -166,12 +166,32 @@
     } catch {}
   }
 
+  async function ensureEcdhKeys(idObj) {
+    if (idObj && idObj.encPubKey && idObj.encJwkPrivate) return idObj;
+    if (!window.crypto?.subtle) return idObj;
+    const encKp = await crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      ["deriveBits"]
+    );
+    const encPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", encKp.publicKey));
+    const encJwkPrivate = await crypto.subtle.exportKey("jwk", encKp.privateKey);
+    const next = {
+      ...idObj,
+      encPubKey: b64uEncode(encPubRaw),
+      encJwkPrivate,
+    };
+    saveStoredIdentity(next);
+    return next;
+  }
+
   async function ensureIdentity() {
-    if (cachedIdentity) return cachedIdentity;
+    if (cachedIdentity && cachedIdentity.encPubKey && cachedIdentity.encJwkPrivate) return cachedIdentity;
     const stored = loadStoredIdentity();
     if (stored) {
-      cachedIdentity = stored;
-      return stored;
+      const upgraded = await ensureEcdhKeys(stored);
+      cachedIdentity = upgraded;
+      return upgraded;
     }
     if (!window.crypto?.subtle) {
       throw new Error(T("WebCrypto nicht verfügbar (HTTPS oder localhost erforderlich)", "WebCrypto unavailable (requires HTTPS or localhost)"));
@@ -185,15 +205,495 @@
     const jwkPrivate = await crypto.subtle.exportKey("jwk", kp.privateKey);
     const pubKey = b64uEncode(pubRaw);
     const pubId = (await sha256Hex(pubRaw)).slice(0, 12);
-    const idObj = {
+    const idObj = await ensureEcdhKeys({
       name: `Feed-${pubId.slice(0, 4)}`,
       pubKey,
       pubId,
       jwkPrivate,
       createdAt: Date.now(),
-    };
-    saveStoredIdentity(idObj);
+    });
     return idObj;
+  }
+
+  /* ==================== 2b. CLIENT-SIDE E2E ENCRYPTION (ECDH P-256 + HKDF-SHA256 + AES-256-GCM) ==================== */
+  const E2EE_PREFIX = "FEED_E2EE_V1:";
+  const PEER_ENC_KEYS_KEY = "feed_e2ee_peer_keys_v1";
+  const P2P_POSTS_KEY = "feed_p2p_posts_v1";
+  const P2P_PROFILES_KEY = "feed_p2p_profiles_v1";
+  const P2P_OUTBOX_KEY = "feed_p2p_outbox_v1";
+
+  let peerEncKeysCache = (() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(PEER_ENC_KEYS_KEY) || "{}");
+      return raw && typeof raw === "object" ? raw : {};
+    } catch {
+      return {};
+    }
+  })();
+
+  function registerPeerEncKey(pubId, encPubKey) {
+    const pid = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    const ek = String(encPubKey || "").trim();
+    if (pid.length < 8 || ek.length < 60) return false;
+    if (peerEncKeysCache[pid] === ek) return true;
+    peerEncKeysCache[pid] = ek;
+    try { localStorage.setItem(PEER_ENC_KEYS_KEY, JSON.stringify(peerEncKeysCache)); } catch {}
+    return true;
+  }
+
+  function getPeerEncKey(pubId) {
+    const pid = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    return peerEncKeysCache[pid] || "";
+  }
+
+  function markLocalPeerPaired(pubId, name = "", pubKey = "", encPubKey = "") {
+    const cleanId = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    if (cleanId.length < 8) return false;
+    if (encPubKey) registerPeerEncKey(cleanId, encPubKey);
+    const prev = prefs.vouches[cleanId] || {};
+    prefs.vouches[cleanId] = {
+      pubId: cleanId,
+      name: String(name || prev.name || prefs.following[cleanId]?.name || formatShortId(cleanId)).trim().slice(0, 48),
+      weight: Math.max(1, Number(prev.weight || 2)),
+      mutual: true,
+      localPaired: true,
+      updatedAt: Date.now(),
+    };
+    if (!prefs.following[cleanId]) {
+      prefs.following[cleanId] = {
+        pubId: cleanId,
+        name: prefs.vouches[cleanId].name,
+        pubKey: String(pubKey || ""),
+        addedAt: Date.now(),
+      };
+    } else if (pubKey && !prefs.following[cleanId].pubKey) {
+      prefs.following[cleanId].pubKey = String(pubKey);
+    }
+    savePrefs();
+    return true;
+  }
+
+  function getMutualEncKeys() {
+    const out = {};
+    const myId = getIdentitySync();
+    if (myId && myId.pubId && myId.encPubKey) out[myId.pubId] = myId.encPubKey;
+    const sum = getWotSummarySync();
+    for (const pid of sum.mutualSet || []) {
+      const ek = getPeerEncKey(pid);
+      if (ek) out[pid] = ek;
+    }
+    for (const [pid, v] of Object.entries(prefs.vouches || {})) {
+      if (v && (v.mutual || v.localPaired)) {
+        const ek = getPeerEncKey(pid);
+        if (ek) out[pid] = ek;
+      }
+    }
+    if (window.FEED_P2P && typeof window.FEED_P2P.getStatus === "function") {
+      try {
+        for (const p of window.FEED_P2P.getStatus().peers || []) {
+          if (p && p.pubId) {
+            const ek = getPeerEncKey(p.pubId);
+            if (ek) out[p.pubId] = ek;
+          }
+        }
+      } catch {}
+    }
+    return out;
+  }
+
+  async function deriveWrapAesKey(privateEcdhKey, publicEcdhRawBytes, saltBytes, infoStr) {
+    const peerPub = await crypto.subtle.importKey(
+      "raw",
+      publicEcdhRawBytes,
+      { name: "ECDH", namedCurve: "P-256" },
+      false,
+      []
+    );
+    const sharedBits = await crypto.subtle.deriveBits(
+      { name: "ECDH", public: peerPub },
+      privateEcdhKey,
+      256
+    );
+    const hkdfBase = await crypto.subtle.importKey("raw", sharedBits, "HKDF", false, ["deriveKey"]);
+    return await crypto.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: saltBytes,
+        info: new TextEncoder().encode(infoStr),
+      },
+      hkdfBase,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  async function encryptEnvelopeV1(plainObj, recipientsMap) {
+    if (!window.crypto?.subtle) throw new Error("WebCrypto unavailable");
+    const recEntries = Object.entries(recipientsMap || {}).filter(([pid, ek]) => pid && ek && ek.length >= 60);
+    if (!recEntries.length) throw new Error("No E2EE recipients with encPubKey");
+    const cekRaw = crypto.getRandomValues(new Uint8Array(32));
+    const cekKey = await crypto.subtle.importKey("raw", cekRaw, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ptBytes = new TextEncoder().encode(JSON.stringify(plainObj));
+    const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, cekKey, ptBytes);
+
+    const ephemKp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    const ephemPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", ephemKp.publicKey));
+    const keys = {};
+    for (const [pid, peerEncB64u] of recEntries) {
+      try {
+        const peerPubRaw = b64uDecode(peerEncB64u);
+        if (peerPubRaw.length !== 65 || peerPubRaw[0] !== 0x04) continue;
+        const wrapKey = await deriveWrapAesKey(ephemKp.privateKey, peerPubRaw, iv, `feed-e2ee-v1:${pid}`);
+        const wiv = crypto.getRandomValues(new Uint8Array(12));
+        const wrappedBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv: wiv }, wrapKey, cekRaw);
+        keys[pid] = { wiv: b64uEncode(wiv), w: b64uEncode(wrappedBuf) };
+      } catch {}
+    }
+    if (!Object.keys(keys).length) throw new Error("E2EE key wrap failed for all recipients");
+    return (
+      E2EE_PREFIX +
+      JSON.stringify({
+        v: 1,
+        ephem: b64uEncode(ephemPubRaw),
+        iv: b64uEncode(iv),
+        ct: b64uEncode(ctBuf),
+        keys,
+      })
+    );
+  }
+
+  async function decryptEnvelopeV1(bodyText) {
+    const raw = String(bodyText || "").trim();
+    if (!raw.startsWith(E2EE_PREFIX)) return { ok: false, isEnvelope: false };
+    try {
+      const id = await ensureIdentity();
+      if (!id || !id.encJwkPrivate) return { ok: false, isEnvelope: true, locked: true };
+      const env = JSON.parse(raw.slice(E2EE_PREFIX.length));
+      if (!env || env.v !== 1 || !env.ephem || !env.iv || !env.ct || !env.keys) {
+        return { ok: false, isEnvelope: true, locked: true };
+      }
+      const entry = env.keys[id.pubId];
+      if (!entry || !entry.wiv || !entry.w) {
+        return { ok: false, isEnvelope: true, locked: true };
+      }
+      const myPriv = await crypto.subtle.importKey(
+        "jwk",
+        id.encJwkPrivate,
+        { name: "ECDH", namedCurve: "P-256" },
+        false,
+        ["deriveBits"]
+      );
+      const iv = b64uDecode(env.iv);
+      const ephemPubRaw = b64uDecode(env.ephem);
+      const wrapKey = await deriveWrapAesKey(myPriv, ephemPubRaw, iv, `feed-e2ee-v1:${id.pubId}`);
+      const cekBuf = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: b64uDecode(entry.wiv) },
+        wrapKey,
+        b64uDecode(entry.w)
+      );
+      const cekKey = await crypto.subtle.importKey("raw", cekBuf, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+      const ptBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, cekKey, b64uDecode(env.ct));
+      const payload = JSON.parse(new TextDecoder().decode(ptBuf));
+      return { ok: true, isEnvelope: true, payload };
+    } catch {
+      return { ok: false, isEnvelope: true, locked: true };
+    }
+  }
+
+  async function maybeDecryptPost(post) {
+    if (!post) return post;
+    const rawBody = String(post.rawBodyText || post.bodyText || "");
+    if (!rawBody.startsWith(E2EE_PREFIX)) return post;
+    const dec = await decryptEnvelopeV1(rawBody);
+    if (dec.ok && dec.payload && typeof dec.payload === "object") {
+      const p = dec.payload;
+      const safeHtml = p.bodyHtml ? sanitizeSocialHtml(String(p.bodyHtml)) : "";
+      return {
+        ...post,
+        rawTitle: post.rawTitle || post.title || "[E2E]",
+        rawBodyText: rawBody,
+        title: String(p.title || "").trim().slice(0, 180) || post.title || "",
+        bodyText: String(p.bodyText || "").slice(0, 12000),
+        bodyHtml: safeHtml,
+        safeHtml,
+        tags: Array.isArray(p.tags) && p.tags.length ? p.tags.slice(0, 8) : post.tags || [],
+        e2ee: true,
+        e2eeDecrypted: true,
+      };
+    }
+    return {
+      ...post,
+      rawTitle: post.rawTitle || post.title || "[E2E]",
+      rawBodyText: rawBody,
+      title: T("Verschlüsselte Karte (E2E)", "Encrypted Card (E2E)"),
+      bodyText: T(
+        "Ende-zu-Ende verschlüsselt (ECDH + AES-256-GCM) für gegenseitige Freunde.",
+        "End-to-end encrypted (ECDH + AES-256-GCM) for mutual friends."
+      ),
+      bodyHtml: "",
+      safeHtml: "",
+      e2ee: true,
+      e2eeDecrypted: false,
+    };
+  }
+
+  function loadLocalWirePosts() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(P2P_POSTS_KEY) || "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function persistLocalWirePosts(list) {
+    try {
+      localStorage.setItem(P2P_POSTS_KEY, JSON.stringify((list || []).slice(0, 300)));
+    } catch {}
+  }
+
+  function upsertLocalWirePost(wirePost, { replaceSig = null } = {}) {
+    if (!wirePost || !wirePost.sig) return;
+    const cur = loadLocalWirePosts();
+    const filtered = cur.filter(
+      (x) => x && x.sig !== wirePost.sig && x.id !== wirePost.id && (!replaceSig || x.sig !== replaceSig)
+    );
+    filtered.unshift(wirePost);
+    filtered.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+    persistLocalWirePosts(filtered);
+  }
+
+  function loadLocalP2PProfiles() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(P2P_PROFILES_KEY) || "{}");
+      return raw && typeof raw === "object" ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function ingestP2PProfile(prof) {
+    if (!prof || typeof prof !== "object") return null;
+    const cleanId = String(prof.pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    if (cleanId.length < 8) return null;
+    if (prof.encPubKey) registerPeerEncKey(cleanId, prof.encPubKey);
+    const map = loadLocalP2PProfiles();
+    const prev = map[cleanId] || {};
+    const next = {
+      pubId: cleanId,
+      pubKey: String(prof.pubKey || prev.pubKey || ""),
+      encPubKey: String(prof.encPubKey || prev.encPubKey || ""),
+      displayName: String(prof.displayName || prev.displayName || formatShortId(cleanId)).slice(0, 48),
+      bio: String(prof.bio ?? prev.bio ?? "").slice(0, 240),
+      cardBack: sanitizeCardBackLocal(prof.cardBack || prev.cardBack),
+      gridLock: prof.gridLock !== undefined ? !!prof.gridLock : prev.gridLock !== false,
+      showLockedBacks: prof.showLockedBacks !== undefined ? !!prof.showLockedBacks : prev.showLockedBacks !== false,
+      layout: sanitizeLayoutLocal(prof.layout || prev.layout),
+      updatedAt: Number(prof.updatedAt || prev.updatedAt || Math.floor(Date.now() / 1000)),
+    };
+    map[cleanId] = next;
+    try { localStorage.setItem(P2P_PROFILES_KEY, JSON.stringify(map)); } catch {}
+    return next;
+  }
+
+  function getLocalP2PProfile(pubId) {
+    const cleanId = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    return loadLocalP2PProfiles()[cleanId] || null;
+  }
+
+  async function ingestP2PPost(wirePost, { transport = "p2p-local" } = {}) {
+    if (!wirePost || !wirePost.pubKey || !wirePost.sig) return null;
+    const cleanWire = {
+      id: String(wirePost.id || `p2p-${String(wirePost.sig).slice(0, 14)}`),
+      kind: wirePost.kind === "comment" ? "comment" : "sheet",
+      targetUrl: String(wirePost.targetUrl || ""),
+      authorName: String(wirePost.authorName || ""),
+      pubId: String(wirePost.pubId || ""),
+      pubKey: String(wirePost.pubKey || ""),
+      burner: !!wirePost.burner,
+      title: String(wirePost.rawTitle || wirePost.title || ""),
+      bodyText: String(wirePost.rawBodyText || wirePost.bodyText || ""),
+      bodyHtml: String(wirePost.bodyHtml || ""),
+      bodyHtmlText: String(wirePost.bodyHtmlText || ""),
+      tags: Array.isArray(wirePost.tags) ? wirePost.tags.slice(0, 8) : [],
+      createdAt: Number(wirePost.createdAt || 0),
+      sig: String(wirePost.sig || ""),
+      sigVersion: Number(wirePost.sigVersion || 3),
+      nameSalt: String(wirePost.nameSalt || ""),
+      nameHash: String(wirePost.nameHash || ""),
+      nameVisibility: normalizeVis(wirePost.nameVisibility),
+      contentVisibility: normalizeVis(wirePost.contentVisibility),
+      mediaVisibility: normalizeVis(wirePost.mediaVisibility),
+      htmlFullHash: String(wirePost.htmlFullHash || ""),
+      htmlTextHash: String(wirePost.htmlTextHash || ""),
+      transport,
+    };
+    const ok = await verifyPostSignature(cleanWire);
+    if (!ok) return null;
+    if (!cleanWire.pubId) {
+      cleanWire.pubId = (await sha256Hex(b64uDecode(cleanWire.pubKey))).slice(0, 12);
+    }
+    upsertLocalWirePost(cleanWire);
+    const dec = await maybeDecryptPost({
+      ...cleanWire,
+      verified: true,
+      bodyHtml: cleanWire.bodyHtml ? sanitizeSocialHtml(cleanWire.bodyHtml) : "",
+    });
+    return dec;
+  }
+
+  function loadOfflineOutbox() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(P2P_OUTBOX_KEY) || "[]");
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function persistOfflineOutbox(list) {
+    try {
+      localStorage.setItem(P2P_OUTBOX_KEY, JSON.stringify((list || []).slice(0, 60)));
+    } catch {}
+  }
+
+  function getOutboxCount() {
+    return loadOfflineOutbox().length;
+  }
+
+  async function flushOfflineOutbox() {
+    const base = getRelayBase();
+    if (!prefs.enabled || !base) return { flushed: 0, remaining: getOutboxCount() };
+    const queue = loadOfflineOutbox();
+    if (!queue.length) return { flushed: 0, remaining: 0 };
+    const id = await ensureIdentity();
+    const privKey = await importPrivateJwk(id.jwkPrivate);
+    let flushed = 0;
+    const remaining = [];
+    for (const item of queue) {
+      try {
+        const body = { ...item.payload };
+        const nowS = Math.floor(Date.now() / 1000);
+        // Re-sign if queued offline longer than 7 minutes so server ±10m skew check accepts it!
+        if (!body.burner && Math.abs(nowS - Number(body.createdAt || 0)) > 420) {
+          body.createdAt = nowS;
+          const msg = buildSignMessageV3({
+            kind: body.kind,
+            targetUrl: body.targetUrl,
+            nameHash: body.nameHash,
+            burner: false,
+            nameVisibility: body.nameVisibility,
+            contentVisibility: body.contentVisibility,
+            mediaVisibility: body.mediaVisibility,
+            title: body.title,
+            bodyText: body.bodyText,
+            htmlFullHash: body.htmlFullHash,
+            htmlTextHash: body.htmlTextHash,
+            createdAt: body.createdAt,
+            pubKey: body.pubKey,
+          });
+          body.sig = await signMessage(privKey, msg);
+        }
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 5500) : null;
+        const resp = await fetch(`${base}/api/social/post`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (timer) clearTimeout(timer);
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok && data.post) {
+          upsertLocalWirePost({ ...data.post, transport: "relay" }, { replaceSig: item.origSig });
+          flushed++;
+        } else if (resp.status >= 400 && resp.status < 500) {
+          // Permanent validation rejection — drop so it doesn't stall outbox forever
+        } else {
+          remaining.push(item);
+        }
+      } catch {
+        remaining.push(item);
+      }
+    }
+    persistOfflineOutbox(remaining);
+    return { flushed, remaining: remaining.length };
+  }
+
+  async function buildSignedLocalProfile(override = {}) {
+    const id = await ensureIdentity();
+    const prof = saveLocalProfile(override);
+    const displayName = String(override.displayName || id.name || "").trim().slice(0, 48);
+    const updatedAt = Math.floor(Date.now() / 1000);
+    const cb = sanitizeCardBackLocal(prof.cardBack);
+    const lay = sanitizeLayoutLocal(prof.layout);
+    const encPubKey = String(id.encPubKey || "");
+    const parts = [
+      encPubKey ? "feed-social-profile-v2" : "feed-social-profile-v1",
+      displayName,
+      prof.bio,
+      canonicalJson(cb),
+      prof.gridLock ? "1" : "0",
+      prof.showLockedBacks ? "1" : "0",
+      canonicalJson(lay),
+      String(updatedAt),
+      id.pubKey,
+    ];
+    if (encPubKey) parts.push(encPubKey);
+    const privKey = await importPrivateJwk(id.jwkPrivate);
+    const sig = await signMessage(privKey, parts.join("\n"));
+    return {
+      pubId: id.pubId,
+      pubKey: id.pubKey,
+      encPubKey,
+      displayName,
+      bio: prof.bio,
+      cardBack: cb,
+      gridLock: prof.gridLock,
+      showLockedBacks: prof.showLockedBacks,
+      layout: lay,
+      updatedAt,
+      sig,
+    };
+  }
+
+  async function exportOfflineBundle({ includePeers = false } = {}) {
+    const myProf = await buildSignedLocalProfile();
+    const allWire = loadLocalWirePosts();
+    const posts = includePeers ? allWire : allWire.filter((p) => p && p.pubId === myProf.pubId);
+    const profiles = [myProf];
+    if (includePeers) {
+      for (const p of Object.values(loadLocalP2PProfiles())) {
+        if (p && p.pubId && p.pubId !== myProf.pubId) profiles.push(p);
+      }
+    }
+    return {
+      schema: "feed-offline-bundle-v1",
+      exportedAt: new Date().toISOString(),
+      profiles,
+      posts,
+    };
+  }
+
+  async function importOfflineBundle(bundle) {
+    if (!bundle || bundle.schema !== "feed-offline-bundle-v1") {
+      throw new Error(T("Ungültiges Offline-Paket (erwartet feed-offline-bundle-v1)", "Invalid offline bundle (expected feed-offline-bundle-v1)"));
+    }
+    let importedProfiles = 0;
+    let importedPosts = 0;
+    let rejectedSigs = 0;
+    for (const pr of Array.isArray(bundle.profiles) ? bundle.profiles : []) {
+      if (ingestP2PProfile(pr)) importedProfiles++;
+    }
+    for (const wp of Array.isArray(bundle.posts) ? bundle.posts : []) {
+      const ok = await ingestP2PPost(wp, { transport: "offline-bundle" });
+      if (ok) importedPosts++;
+      else rejectedSigs++;
+    }
+    return { importedProfiles, importedPosts, rejectedSigs };
   }
 
   function getIdentitySync() {
@@ -615,14 +1115,44 @@
     const canonTarget = canonicalizeTargetUrl(targetUrl);
     const stripLocalMediaUrls = (s) =>
       String(s || "").replace(/\/api\/local-media\/stream\?id=[a-f0-9]+/gi, "#local-media-omitted");
-    const cleanHtml = bodyHtml ? stripLocalMediaUrls(sanitizeSocialHtml(bodyHtml)) : "";
-    const cleanHtmlText = cleanHtml ? stripMediaFromSocialHtml(cleanHtml) : "";
-    const cleanText = stripLocalMediaUrls(String(bodyText || "").trim().slice(0, 8000));
-    const cleanTitle = String(title || "").trim().slice(0, 180);
+    const origHtml = bodyHtml ? stripLocalMediaUrls(sanitizeSocialHtml(bodyHtml)) : "";
+    const origText = stripLocalMediaUrls(String(bodyText || "").trim().slice(0, 8000));
+    const origTitle = String(title || "").trim().slice(0, 180);
+    const origTags = Array.isArray(tags) ? tags.slice(0, 8) : [];
     const createdAt = Math.floor(Date.now() / 1000);
     const nameVis = signer.burner ? "all" : normalizeVis(nameVisibility || prefs.defaultNameVis);
     const contentVis = signer.burner ? "all" : normalizeVis(contentVisibility || prefs.defaultContentVis);
     const mediaVis = signer.burner ? "all" : normalizeVis(mediaVisibility || prefs.defaultMediaVis);
+
+    // Client-side E2E Encryption (ECDH P-256 + HKDF-SHA256 + AES-256-GCM) for Mutual Friends (`mutual`)!
+    let cleanTitle = origTitle;
+    let cleanText = origText;
+    let cleanHtml = origHtml;
+    let cleanHtmlText = cleanHtml ? stripMediaFromSocialHtml(cleanHtml) : "";
+    let cleanTags = origTags;
+    let e2eeUsed = false;
+    if (!signer.burner && contentVis === "mutual") {
+      try {
+        const recipients = getMutualEncKeys();
+        if (Object.keys(recipients).length >= 1) {
+          cleanText = await encryptEnvelopeV1(
+            {
+              title: origTitle,
+              bodyText: origText,
+              bodyHtml: origHtml,
+              tags: origTags,
+            },
+            recipients
+          );
+          cleanTitle = "[E2E]";
+          cleanHtml = "";
+          cleanHtmlText = "";
+          cleanTags = [];
+          e2eeUsed = true;
+        }
+      } catch {}
+    }
+
     const nameSalt = randomSaltHex();
     const nameHash = await computeNameHash(signer.name, nameSalt);
     const htmlFullHash = await sha256Hex(cleanHtml);
@@ -646,38 +1176,94 @@
     const sig = await signMessage(privKey, msg);
     privKey = null;
 
-    const resp = await fetch(`${base}/api/social/post`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        sigVersion: 3,
-        kind,
-        targetUrl: canonTarget,
-        authorName: signer.name,
-        nameSalt,
-        nameHash,
-        nameVisibility: nameVis,
-        contentVisibility: contentVis,
-        mediaVisibility: mediaVis,
-        burner: !!signer.burner,
-        title: cleanTitle,
-        bodyText: cleanText,
-        bodyHtml: cleanHtml,
-        bodyHtmlText: cleanHtmlText,
-        htmlFullHash,
-        htmlTextHash,
-        tags: Array.isArray(tags) ? tags.slice(0, 8) : [],
-        createdAt,
-        pubKey: signer.pubKey,
-        sig,
-      }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.ok) {
-      throw new Error(data.error || `HTTP ${resp.status}`);
+    const payloadBody = {
+      sigVersion: 3,
+      kind,
+      targetUrl: canonTarget,
+      authorName: signer.name,
+      nameSalt,
+      nameHash,
+      nameVisibility: nameVis,
+      contentVisibility: contentVis,
+      mediaVisibility: mediaVis,
+      burner: !!signer.burner,
+      title: cleanTitle,
+      bodyText: cleanText,
+      bodyHtml: cleanHtml,
+      bodyHtmlText: cleanHtmlText,
+      htmlFullHash,
+      htmlTextHash,
+      tags: cleanTags,
+      createdAt,
+      pubKey: signer.pubKey,
+      sig,
+    };
+
+    const tempId = `p2p-${(await sha256Hex(sig)).slice(0, 14)}`;
+    const localWirePost = {
+      ...payloadBody,
+      id: tempId,
+      pubId: signer.pubId,
+      transport: "p2p-local",
+    };
+
+    // 1. Immediately store locally & broadcast over active local WebRTC P2P channels (works even with router cable unplugged!)
+    upsertLocalWirePost(localWirePost);
+    let deliveredPeers = 0;
+    if (window.FEED_P2P && typeof window.FEED_P2P.broadcastPost === "function") {
+      try {
+        deliveredPeers = Number(window.FEED_P2P.broadcastPost(localWirePost) || 0);
+      } catch {}
     }
+
+    // 2. Attempt relay publish (short timeout); gracefully queue in offline outbox if unreachable!
+    let relayPost = null;
+    let offlineQueued = false;
+    try {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 5500) : null;
+      const resp = await fetch(`${base}/api/social/post`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloadBody),
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.ok && data.post) {
+        relayPost = data.post;
+        upsertLocalWirePost({ ...relayPost, transport: "relay" }, { replaceSig: sig });
+      } else if (resp.status >= 400 && resp.status < 500) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      } else {
+        offlineQueued = true;
+      }
+    } catch (err) {
+      // Only re-throw explicit 4xx validation rejections (not network/offline errors)
+      if (err && /HTTP 4\d\d|darf nicht|Lokale Mediendateien|Ungültig/i.test(String(err.message || ""))) {
+        throw err;
+      }
+      offlineQueued = true;
+    }
+
+    if (offlineQueued) {
+      const q = loadOfflineOutbox();
+      q.push({ origSig: sig, queuedAt: Date.now(), payload: payloadBody });
+      persistOfflineOutbox(q);
+    }
+
     threadCache.delete(canonTarget);
-    return data.post;
+    const outRaw = relayPost
+      ? { ...relayPost, verified: true, deliveredPeers, offlineQueued: false, e2ee: e2eeUsed }
+      : {
+          ...localWirePost,
+          verified: true,
+          deliveredPeers,
+          offlineQueued: true,
+          transport: deliveredPeers > 0 ? "p2p-local" : "offline-outbox",
+          e2ee: e2eeUsed,
+        };
+    return await maybeDecryptPost(outRaw);
   }
 
   async function updatePostVisibility(rawPost, { contentVisibility, mediaVisibility = null, nameVisibility = null } = {}) {
@@ -812,7 +1398,13 @@
     savePrefs();
     threadCache.clear();
     wotCache.fetchedAt = 0;
+    if (w > 0) {
+      publishProfile().catch(() => {});
+    }
     await fetchWotGraph({ force: true });
+    if (w > 0 && window.FEED_P2P?.pollOnce) {
+      window.FEED_P2P.pollOnce();
+    }
     return data.vouch;
   }
 
@@ -843,8 +1435,12 @@
           myVouches: Array.isArray(data.myVouches) ? data.myVouches : [],
           mutualIds: Array.isArray(data.mutualIds) ? data.mutualIds : [],
           incomingRequests: Array.isArray(data.incomingRequests) ? data.incomingRequests : [],
+          encKeys: data.encKeys && typeof data.encKeys === "object" ? data.encKeys : {},
           fetchedAt: Date.now(),
         };
+        for (const [kPid, kEnc] of Object.entries(wotCache.encKeys)) {
+          registerPeerEncKey(kPid, kEnc);
+        }
         const nextVouches = {};
         for (const v of wotCache.myVouches) {
           nextVouches[v.pubId] = {
@@ -968,7 +1564,7 @@
         ? formatShortId(p.pubId)
         : p.authorName || formatShortId(p.pubId);
 
-      visible.push({
+      const decryptedP = await maybeDecryptPost({
         ...p,
         displayAuthor,
         verified: true,
@@ -983,6 +1579,7 @@
         wotViaCount,
         safeHtml: p.bodyHtml ? sanitizeSocialHtml(p.bodyHtml) : "",
       });
+      visible.push(decryptedP);
     }
 
     const tierOf = (x) => {
@@ -1034,16 +1631,32 @@
   async function fetchSocialFeed() {
     if (!prefs.enabled) return [];
     const base = getRelayBase();
-    if (!base) return [];
-    await fetchWotGraph({ force: false });
-    const params = new URLSearchParams({ limit: "50" });
-    const rf = normalizeReadFilter(prefs.readFilter);
-    if (rf !== "all") params.set("include_burners", "0");
-    const headers = await getAuthHeaders();
-    const resp = await fetch(`${base}/api/social/feed?${params.toString()}`, { headers });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.ok) return [];
-    const res = await filterAndVerifyPosts(data.posts || []);
+    let relayPosts = [];
+    if (base) {
+      try {
+        await fetchWotGraph({ force: false });
+        const params = new URLSearchParams({ limit: "50" });
+        const rf = normalizeReadFilter(prefs.readFilter);
+        if (rf !== "all") params.set("include_burners", "0");
+        const headers = await getAuthHeaders();
+        const resp = await fetch(`${base}/api/social/feed?${params.toString()}`, { headers });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok && Array.isArray(data.posts)) {
+          relayPosts = data.posts;
+        }
+      } catch {}
+    }
+    // Merge locally synced P2P / offline posts (deduped by sig/id) so feed works even offline!
+    const seen = new Set(relayPosts.map((p) => p?.sig || p?.id).filter(Boolean));
+    const merged = [...relayPosts];
+    for (const lp of loadLocalWirePosts()) {
+      if (!lp || lp.kind !== "sheet") continue;
+      const k = lp.sig || lp.id;
+      if (k && seen.has(k)) continue;
+      if (k) seen.add(k);
+      merged.push(lp);
+    }
+    const res = await filterAndVerifyPosts(merged);
     return res.posts;
   }
 
@@ -1251,71 +1864,168 @@
   }
 
   async function publishProfile(override = {}) {
+    const signedProf = await buildSignedLocalProfile(override);
+    ingestP2PProfile(signedProf);
+    if (window.FEED_P2P && typeof window.FEED_P2P.broadcastProfile === "function") {
+      try { window.FEED_P2P.broadcastProfile(signedProf); } catch {}
+    }
     const base = getRelayBase();
-    if (!base) throw new Error(T("Kein Social-Relay konfiguriert", "No social relay configured"));
-    const id = await ensureIdentity();
-    const prof = saveLocalProfile(override);
-    const displayName = String(override.displayName || id.name || "").trim().slice(0, 48);
-    const updatedAt = Math.floor(Date.now() / 1000);
-    const cb = sanitizeCardBackLocal(prof.cardBack);
-    const lay = sanitizeLayoutLocal(prof.layout);
-    const msg = [
-      "feed-social-profile-v1",
-      displayName,
-      prof.bio,
-      canonicalJson(cb),
-      prof.gridLock ? "1" : "0",
-      prof.showLockedBacks ? "1" : "0",
-      canonicalJson(lay),
-      String(updatedAt),
-      id.pubKey,
-    ].join("\n");
-    const privKey = await importPrivateJwk(id.jwkPrivate);
-    const sig = await signMessage(privKey, msg);
-    const resp = await fetch(`${base}/api/social/profile`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        displayName,
-        bio: prof.bio,
-        cardBack: cb,
-        gridLock: prof.gridLock,
-        showLockedBacks: prof.showLockedBacks,
-        layout: lay,
-        updatedAt,
-        pubKey: id.pubKey,
-        sig,
-      }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    return data.profile;
+    if (!base) return signedProf;
+    try {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 5500) : null;
+      const resp = await fetch(`${base}/api/social/profile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          displayName: signedProf.displayName,
+          bio: signedProf.bio,
+          cardBack: signedProf.cardBack,
+          gridLock: signedProf.gridLock,
+          showLockedBacks: signedProf.showLockedBacks,
+          layout: signedProf.layout,
+          updatedAt: signedProf.updatedAt,
+          pubKey: signedProf.pubKey,
+          encPubKey: signedProf.encPubKey,
+          sig: signedProf.sig,
+        }),
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.ok && data.profile) {
+        ingestP2PProfile(data.profile);
+        return data.profile;
+      }
+      if (resp.status >= 400 && resp.status < 500) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+    } catch (err) {
+      if (err && /HTTP 4\d\d|Invalid/i.test(String(err.message || ""))) throw err;
+    }
+    return signedProf;
   }
 
   async function fetchUserSpace(pubId, { limit = 80 } = {}) {
-    const base = getRelayBase();
-    if (!base) throw new Error(T("Kein Social-Relay konfiguriert", "No social relay configured"));
     const cleanId = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
     if (cleanId.length < 8) throw new Error("Invalid pubId");
-    const headers = await getAuthHeaders();
-    const resp = await fetch(`${base}/api/social/space?pubId=${encodeURIComponent(cleanId)}&limit=${limit}`, { headers });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    const myId = getIdentitySync();
+    const isSelf = !!(myId && myId.pubId === cleanId);
+    const base = getRelayBase();
+
+    let relayProfile = null;
+    let viewerPubId = myId?.pubId || null;
+    let viewerWot = null;
+    let relayPosts = [];
+    let lockedCount = 0;
+    let relayReachable = false;
+
+    if (base) {
+      try {
+        const headers = await getAuthHeaders();
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 5500) : null;
+        const resp = await fetch(`${base}/api/social/space?pubId=${encodeURIComponent(cleanId)}&limit=${limit}`, {
+          headers,
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (timer) clearTimeout(timer);
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.ok) {
+          relayReachable = true;
+          relayProfile = data.profile || null;
+          if (relayProfile) ingestP2PProfile(relayProfile);
+          viewerPubId = data.viewerPubId || viewerPubId;
+          viewerWot = data.viewerWot || null;
+          relayPosts = Array.isArray(data.posts) ? data.posts : [];
+          lockedCount = Number(data.lockedCount || 0);
+        }
+      } catch {}
+    }
+
+    const cachedProf = getLocalP2PProfile(cleanId);
+    let profile = relayProfile || cachedProf;
+    if (!profile && isSelf) {
+      const lp = getLocalProfile();
+      profile = {
+        pubId: cleanId,
+        pubKey: myId.pubKey,
+        encPubKey: myId.encPubKey || "",
+        displayName: myId.name || formatShortId(cleanId),
+        bio: lp.bio || "",
+        cardBack: sanitizeCardBackLocal(lp.cardBack),
+        gridLock: lp.gridLock !== false,
+        showLockedBacks: lp.showLockedBacks !== false,
+        layout: sanitizeLayoutLocal(lp.layout),
+        updatedAt: Math.floor(Date.now() / 1000),
+      };
+    }
+    if (!profile) {
+      const v = prefs.vouches[cleanId] || prefs.following[cleanId] || null;
+      profile = {
+        pubId: cleanId,
+        pubKey: v?.pubKey || "",
+        encPubKey: getPeerEncKey(cleanId) || "",
+        displayName: v?.name || formatShortId(cleanId),
+        bio: "",
+        cardBack: sanitizeCardBackLocal({ monogram: cleanId.slice(0, 2).toUpperCase() }),
+        gridLock: true,
+        showLockedBacks: true,
+        layout: {},
+        updatedAt: 0,
+      };
+    }
+
+    // Merge relay posts + locally synced P2P posts for this author (deduped by sig/id!)
+    const seenSigs = new Set();
+    const seenIds = new Set();
     const posts = [];
-    for (const p of data.posts || []) {
+    for (const p of relayPosts) {
       if (p.locked) {
         posts.push(p);
+        if (p.id) seenIds.add(p.id);
       } else {
         const verified = await verifyPostSignature(p);
-        posts.push({ ...p, verified, bodyHtml: p.bodyHtml ? sanitizeSocialHtml(p.bodyHtml) : "" });
+        if (p.sig) seenSigs.add(p.sig);
+        if (p.id) seenIds.add(p.id);
+        const dec = await maybeDecryptPost({
+          ...p,
+          verified,
+          bodyHtml: p.bodyHtml ? sanitizeSocialHtml(p.bodyHtml) : "",
+        });
+        posts.push(dec);
       }
     }
+    const localAuthorPosts = loadLocalWirePosts().filter((lp) => lp && lp.pubId === cleanId && !lp.burner);
+    for (const lp of localAuthorPosts) {
+      if ((lp.sig && seenSigs.has(lp.sig)) || (lp.id && seenIds.has(lp.id))) continue;
+      const verified = await verifyPostSignature(lp);
+      if (!verified) continue;
+      if (lp.sig) seenSigs.add(lp.sig);
+      if (lp.id) seenIds.add(lp.id);
+      const dec = await maybeDecryptPost({
+        ...lp,
+        verified: true,
+        bodyHtml: lp.bodyHtml ? sanitizeSocialHtml(lp.bodyHtml) : "",
+      });
+      posts.push(dec);
+    }
+    posts.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+
+    if (!viewerWot && !isSelf && (prefs.vouches[cleanId]?.mutual || (wotCache.mutualIds || []).includes(cleanId))) {
+      viewerWot = { degree: 1, score: 1, mutual: true, isMutual: true };
+    }
+    if (viewerWot && viewerWot.mutual && viewerWot.isMutual === undefined) {
+      viewerWot.isMutual = true;
+    }
+
     return {
-      profile: data.profile,
-      viewerPubId: data.viewerPubId || null,
-      viewerWot: data.viewerWot || null,
-      posts,
-      lockedCount: Number(data.lockedCount || 0),
+      profile,
+      viewerPubId,
+      viewerWot,
+      posts: posts.slice(0, limit),
+      lockedCount,
+      offlineMode: !relayReachable,
     };
   }
 
@@ -1491,6 +2201,23 @@
     atomFeedUrl,
     exportBackupState,
     importBackupState,
+    getAuthHeaders,
+    registerPeerEncKey,
+    markLocalPeerPaired,
+    getPeerEncKey,
+    getMutualEncKeys,
+    encryptEnvelopeV1,
+    decryptEnvelopeV1,
+    maybeDecryptPost,
+    ingestP2PPost,
+    ingestP2PProfile,
+    getLocalWirePosts: loadLocalWirePosts,
+    getLocalP2PProfile,
+    getOutboxCount,
+    flushOfflineOutbox,
+    buildSignedLocalProfile,
+    exportOfflineBundle,
+    importOfflineBundle,
     clearCache: () => {
       threadCache.clear();
       wotCache.fetchedAt = 0;

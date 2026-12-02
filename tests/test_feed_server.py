@@ -2267,6 +2267,241 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
             )
         self.assertEqual(mp4, "https://video.example.org/static/webseed/v-720.mp4")
 
+    def test_v145_e2ee_profile_v2_and_p2p_signal_hub(self):
+        """v1.1: P-256 encPubKey profile v2, 64KB E2EE envelope cap, and RAM-only mutual-gated WebRTC signaling hub."""
+        import tempfile
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+
+        fs = self.fs
+
+        def b64u(raw: bytes) -> str:
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        def make_kp(priv: int) -> tuple[int, str, str]:
+            pt = _p256_mul(priv, (P256_GX, P256_GY))
+            assert pt is not None
+            raw = b"\x04" + pt[0].to_bytes(32, "big") + pt[1].to_bytes(32, "big")
+            pub = b64u(raw)
+            return priv, pub, p256_pub_id(pub)
+
+        def sign_msg(priv: int, msg: bytes, nonce: int) -> str:
+            z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+            pt = _p256_mul(nonce, (P256_GX, P256_GY))
+            assert pt is not None
+            r = pt[0] % P256_N
+            s = (pow(nonce, -1, P256_N) * (z + r * priv)) % P256_N
+            return b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+        def make_auth_header(kp, nonce: int) -> str:
+            ts = int(time.time())
+            msg = fs.build_social_auth_payload(window_ts=ts, pub_key=kp[1])
+            sig = sign_msg(kp[0], msg, nonce)
+            return f"v1.{ts}.{kp[1]}.{sig}"
+
+        alice = make_kp(0x1111AAAA2222BBBB3333CCCC4444DDDD)
+        alice_enc = make_kp(0x2222AAAA3333BBBB4444CCCC5555DDDD)
+        bob = make_kp(0x5555AAAA6666BBBB7777CCCC8888DDDD)
+        bob_enc = make_kp(0x6666AAAA7777BBBB8888CCCC9999DDDD)
+        eve = make_kp(0x9999AAAA1111BBBB2222CCCC3333DDDD)
+        now = int(time.time())
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "social_v145.sqlite3"
+            store = fs.SocialStore(db_path)
+
+            # 1. Valid profile v2 with on-curve P-256 encPubKey succeeds
+            cb = fs.sanitize_card_back({"pattern": "linen", "bg": "#ece6d8", "ink": "#181816", "monogram": "AL"})
+            msg_p = fs.build_social_profile_payload(
+                display_name="Alice",
+                bio="Studio",
+                card_back=cb,
+                grid_lock=True,
+                show_locked_backs=True,
+                layout={},
+                updated_at=now,
+                pub_key=alice[1],
+                enc_pub_key=alice_enc[1],
+            )
+            prof_a = store.upsert_profile({
+                "displayName": "Alice",
+                "bio": "Studio",
+                "cardBack": cb,
+                "gridLock": True,
+                "showLockedBacks": True,
+                "layout": {},
+                "updatedAt": now,
+                "pubKey": alice[1],
+                "encPubKey": alice_enc[1],
+                "sig": sign_msg(alice[0], msg_p, 0x10101),
+            })
+            self.assertEqual(prof_a["encPubKey"], alice_enc[1])
+
+            # 2. Malformed / off-curve encPubKey must be rejected
+            bad_enc = b64u(b"\x04" + (b"\x00" * 31 + b"\x01") + (b"\x00" * 31 + b"\x02"))
+            msg_bad = fs.build_social_profile_payload(
+                display_name="Bob",
+                bio="",
+                card_back=cb,
+                grid_lock=True,
+                show_locked_backs=True,
+                layout={},
+                updated_at=now,
+                pub_key=bob[1],
+                enc_pub_key=bad_enc,
+            )
+            with self.assertRaises(ValueError):
+                store.upsert_profile({
+                    "displayName": "Bob",
+                    "bio": "",
+                    "cardBack": cb,
+                    "gridLock": True,
+                    "showLockedBacks": True,
+                    "layout": {},
+                    "updatedAt": now,
+                    "pubKey": bob[1],
+                    "encPubKey": bad_enc,
+                    "sig": sign_msg(bob[0], msg_bad, 0x10102),
+                })
+
+            # Save valid Bob profile with encPubKey
+            msg_pb = fs.build_social_profile_payload(
+                display_name="Bob",
+                bio="",
+                card_back=cb,
+                grid_lock=True,
+                show_locked_backs=True,
+                layout={},
+                updated_at=now,
+                pub_key=bob[1],
+                enc_pub_key=bob_enc[1],
+            )
+            store.upsert_profile({
+                "displayName": "Bob",
+                "bio": "",
+                "cardBack": cb,
+                "gridLock": True,
+                "showLockedBacks": True,
+                "layout": {},
+                "updatedAt": now,
+                "pubKey": bob[1],
+                "encPubKey": bob_enc[1],
+                "sig": sign_msg(bob[0], msg_pb, 0x10103),
+            })
+
+            # 3. Mutual vouch between Alice and Bob populates encKeys in compute_wot & is_mutual_pair
+            for src, dst_id, dst_name, nonce in [
+                (alice, bob[2], "Bob", 0x10104),
+                (bob, alice[2], "Alice", 0x10105),
+            ]:
+                vm = build_social_vouch_payload(
+                    target_pub_id=dst_id, weight=2, target_name=dst_name, created_at=now, pub_key=src[1]
+                )
+                store.upsert_vouch({
+                    "targetPubId": dst_id, "weight": 2, "targetName": dst_name,
+                    "createdAt": now, "pubKey": src[1], "sig": sign_msg(src[0], vm, nonce),
+                })
+            self.assertTrue(store.is_mutual_pair(alice[2], bob[2]))
+            self.assertFalse(store.is_mutual_pair(alice[2], eve[2]))
+            wot_a = store.compute_wot(alice[2])
+            self.assertEqual(wot_a["encKeys"].get(bob[2]), bob_enc[1])
+
+            # 4. E2EE envelope bodyText (> 8KB, < 64KB) accepted cleanly when prefixed with FEED_E2EE_V1:
+            big_e2ee = "FEED_E2EE_V1:" + ("A" * 14000)
+            salt = "abcdef0123456789abcdef0123456789"
+            nh = compute_social_name_hash("Alice", salt)
+            hh = compute_social_html_hash("")
+            pm = build_social_sign_payload_v3(
+                kind="sheet", target_url="", name_hash=nh, burner=False,
+                name_visibility="all", content_visibility="mutual", media_visibility="mutual",
+                title="[E2E]", body_text=big_e2ee, html_full_hash=hh, html_text_hash=hh,
+                created_at=now, pub_key=alice[1],
+            )
+            e2e_post = store.create_post({
+                "sigVersion": 3, "kind": "sheet", "targetUrl": "", "authorName": "Alice",
+                "nameSalt": salt, "nameHash": nh, "nameVisibility": "all",
+                "contentVisibility": "mutual", "mediaVisibility": "mutual",
+                "burner": False, "title": "[E2E]", "bodyText": big_e2ee,
+                "bodyHtml": "", "bodyHtmlText": "", "htmlFullHash": hh, "htmlTextHash": hh,
+                "createdAt": now, "pubKey": alice[1], "sig": sign_msg(alice[0], pm, 0x10106),
+            })
+            self.assertEqual(len(e2e_post["bodyText"]), len(big_e2ee))
+
+            # 5. Live HTTP test for /api/social/signal (401 unauth, 403 stranger, 200 mutual & same-account)
+            class _H(fs.FeedRequestHandler):
+                social_store = store
+                p2p_signal_hub = fs.P2PSignalHub()
+                public_relay = True
+                no_access_log = True
+
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), _H)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                # Unauthenticated GET -> 401
+                with self.assertRaises(urllib.error.HTTPError) as ctx401:
+                    urllib.request.urlopen(f"{base}/api/social/signal?clientId=c_test1", timeout=5)
+                self.assertEqual(ctx401.exception.code, 401)
+
+                # Eve (stranger) POST to Alice -> 403
+                req_eve = urllib.request.Request(
+                    f"{base}/api/social/signal",
+                    data=json.dumps({
+                        "clientId": "c_eve01", "toPubId": alice[2], "toClientId": "c_alice1",
+                        "kind": "offer", "payload": {"type": "offer", "sdp": "v=0"},
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Feed-Auth": make_auth_header(eve, 0x10107)},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx403:
+                    urllib.request.urlopen(req_eve, timeout=5)
+                self.assertEqual(ctx403.exception.code, 403)
+
+                # Alice & Bob poll presence -> Bob sees Alice online; Alice sends offer -> Bob receives it!
+                req_ga = urllib.request.Request(
+                    f"{base}/api/social/signal?clientId=c_alice1",
+                    headers={"X-Feed-Auth": make_auth_header(alice, 0x10108)},
+                )
+                with urllib.request.urlopen(req_ga, timeout=5) as r:
+                    self.assertTrue(json.loads(r.read().decode("utf-8"))["ok"])
+
+                req_send = urllib.request.Request(
+                    f"{base}/api/social/signal",
+                    data=json.dumps({
+                        "clientId": "c_alice1", "toPubId": bob[2], "toClientId": "c_bob1",
+                        "kind": "offer", "payload": {"type": "offer", "sdp": "v=0\r\n"},
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-Feed-Auth": make_auth_header(alice, 0x10109)},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_send, timeout=5) as r:
+                    self.assertTrue(json.loads(r.read().decode("utf-8"))["ok"])
+
+                req_gb = urllib.request.Request(
+                    f"{base}/api/social/signal?clientId=c_bob1",
+                    headers={"X-Feed-Auth": make_auth_header(bob, 0x1010A)},
+                )
+                with urllib.request.urlopen(req_gb, timeout=5) as r:
+                    db = json.loads(r.read().decode("utf-8"))
+                self.assertTrue(db["ok"])
+                self.assertEqual(len(db["signals"]), 1)
+                self.assertEqual(db["signals"][0]["fromPubId"], alice[2])
+                self.assertEqual(db["signals"][0]["kind"], "offer")
+                self.assertTrue(any(p["pubId"] == alice[2] for p in db["onlinePeers"]))
+
+                # Static serving allowlist includes qr.js and p2p.js
+                for asset in ("/qr.js", "/p2p.js"):
+                    with urllib.request.urlopen(f"{base}{asset}", timeout=5) as r:
+                        self.assertEqual(r.status, 200)
+                        self.assertGreater(len(r.read()), 500)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,9 +58,15 @@
       <span class="mono sm muted" style="letter-spacing:0.08em;">PAPIER</span>
       <div style="display:flex;align-items:center;gap:6px;">
         <div class="lang-switch" role="group" aria-label="Language / Sprache">
-          <button type="button" class="lang-btn" data-set-lang="de">DE</button>
+          <button type="button" class="lang-btn" data-set-lang="de" title="Deutsch">DE</button>
           <span class="muted" aria-hidden="true">/</span>
-          <button type="button" class="lang-btn" data-set-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-set-lang="en" title="English">EN</button>
+          <span class="muted" aria-hidden="true">/</span>
+          <button type="button" class="lang-btn" data-set-lang="fa" title="فارسی (Persian)">FA</button>
+          <span class="muted" aria-hidden="true">/</span>
+          <button type="button" class="lang-btn" data-set-lang="zh" title="中文 (Chinese)">中文</button>
+          <span class="muted" aria-hidden="true">/</span>
+          <button type="button" class="lang-btn" data-set-lang="ru" title="Русский (Russian)">RU</button>
         </div>
         <button type="button" class="btn ghost icon sm" id="btn-paper-close" title="Schließen (Esc)">×</button>
       </div>
@@ -423,9 +429,15 @@
       <button type="button" class="btn ghost sm" id="btn-src-privacy" title="Datenschutz (DSGVO) &amp; Impressum">Datenschutz &amp; Impressum</button>
       <div style="display:flex;align-items:center;gap:8px;">
         <div class="lang-switch" role="group" aria-label="Language / Sprache">
-          <button type="button" class="lang-btn" data-set-lang="de">DE</button>
+          <button type="button" class="lang-btn" data-set-lang="de" title="Deutsch">DE</button>
           <span class="muted" aria-hidden="true">/</span>
-          <button type="button" class="lang-btn" data-set-lang="en">EN</button>
+          <button type="button" class="lang-btn" data-set-lang="en" title="English">EN</button>
+          <span class="muted" aria-hidden="true">/</span>
+          <button type="button" class="lang-btn" data-set-lang="fa" title="فارسی (Persian)">FA</button>
+          <span class="muted" aria-hidden="true">/</span>
+          <button type="button" class="lang-btn" data-set-lang="zh" title="中文 (Chinese)">中文</button>
+          <span class="muted" aria-hidden="true">/</span>
+          <button type="button" class="lang-btn" data-set-lang="ru" title="Русский (Russian)">RU</button>
         </div>
         <span class="mono sm muted">AGPL-3.0</span>
       </div>
@@ -773,12 +785,12 @@
           <h4>Datenschutz (DSGVO / GDPR)</h4>
           <p><strong>1. Privater Tisch (100 % lokal):</strong> <strong>0 Cookies · 0 Tracking · 0 Accounts · 0 externe Fonts.</strong> Alle privaten Fächer, RSS-Abos, Karten, Notizen, Rezepte, Stapel, Lesestände und dein privater ECDSA-P-256-Schlüssel bleiben ausschließlich lokal in deinem Browser (<code>localStorage</code> &amp; <code>IndexedDB</code> — technisch erforderlich nach § 25 Abs. 2 TDDDG).</p>
           <p><strong>2. Zustandsloser Fetch-Proxy &amp; Zero Access-Logs:</strong> Beim Laden öffentlicher RSS/Atom-Feeds, Web-Artikel, Adapter oder Medienbilder ruft der Server die angefragte öffentliche Quelle serverseitig ab, damit deine IP-Adresse nicht an Drittseiten fließt. Im Produktivbetrieb (<code>--no-access-log</code>) speichert der Server keine Client-IP-Adressen und keine Proxy-URLs auf Festplatte; das Missbrauchs-Rate-Limiting erfolgt ausschließlich flüchtig im Arbeitsspeicher (Art. 6 Abs. 1 lit. f DSGVO). Ausgehende Links (<code>Original ↗</code>) öffnen mit <code>no-referrer</code>; externe Medien-Embeds (z. B. YouTube-nocookie, Mixcloud, SoundCloud) laden erst nach aktivem Klick.</p>
-          <p><strong>3. Optionales Social-Relay (Kreis, Portfolio &amp; Co-Watch):</strong> Erst wenn du aktiv ein Blatt/eine Karte ins Portfolio teilst, dein Profil (Anzeigename, Bio, Kartenrücken, Grid-Lock) speicherst, Freundschafts-Vouches vergibst oder einen Co-Watch-Raum startest, werden diese kryptografisch signierten Daten (ohne Account, E-Mail oder Passwort) auf dem Relay-Server in SQLite gespeichert, damit deine Kontakte dein Portfolio abrufen können (Art. 6 Abs. 1 lit. b/f DSGVO). Sichtbarkeitsstufen (<code>Alle</code> bis <code>Freunde ↔</code>) werden in <code>v1.0</code> serverseitig anhand signierter Anfragen geprüft (noch keine Ende-zu-Ende-Verschlüsselung). Du kannst eigene Beiträge jederzeit signiert in der App löschen oder die vollständige Entfernung deiner <code>pubId</code> per E-Mail anfordern.</p>
+          <p><strong>3. Optionales Social-Relay, E2E-Verschlüsselung &amp; Lokales WLAN-P2P:</strong> Erst wenn du aktiv ein Blatt/eine Karte ins Portfolio teilst, dein Profil (Anzeigename, Bio, Kartenrücken, Grid-Lock, öffentlicher ECDH-Schlüssel) speicherst, Freundschafts-Vouches vergibst oder einen Co-Watch-Raum startest, werden diese kryptografisch signierten Daten (ohne Account, E-Mail oder Passwort) auf dem Relay-Server in SQLite gespeichert, damit deine Kontakte dein Portfolio abrufen können (Art. 6 Abs. 1 lit. b/f DSGVO). Beiträge mit Sichtbarkeit <strong><code>Freunde ↔</code></strong> werden ab <code>v1.1</code> direkt im Browser <strong>Ende-zu-Ende verschlüsselt (ECDH P-256 + HKDF-SHA256 + AES-256-GCM)</strong> — der Relay-Server sieht davon nur Chiffretext. Ergänzend verbindet Feed gegenseitige Freunde im selben WLAN optional direkt per WebRTC DataChannel (ohne externe STUN-Server; flüchtiges Signaling nur im RAM, 0 Bytes auf Festplatte) oder 100 % offline via QR-Code / signiertes <code>.feed.json</code>-Paket. Du kannst eigene Beiträge jederzeit signiert in der App löschen oder die vollständige Entfernung deiner <code>pubId</code> per E-Mail anfordern.</p>
           <p><strong>4. Deine Rechte (Art. 15–20 DSGVO):</strong> Auskunft, Berichtigung, Löschung und Datenübertragbarkeit — jederzeit lokal über <em>Quellen → Backup ↓</em> bzw. <em>Quellen → Daten löschen</em> sowie für Relay-Daten per E-Mail an <a href="mailto:nika.hrlyn@gmail.com">nika.hrlyn@gmail.com</a>.</p>
         </section>
         <section>
           <h4>Privacy &amp; Legal Summary (English)</h4>
-          <p><strong>Local-first by design:</strong> Zero cookies, zero analytics, zero accounts, zero external font CDNs. Your private bays, cards, notes, subscriptions, and private signing key stay strictly in your browser. The stateless companion proxy fetches public RSS feeds and media server-side without logging client IPs or URLs to disk. Only content you explicitly publish to the optional Social Relay (signed Portfolio posts, display name, card-back, friend vouches, or Co-Watch rooms) is stored in the relay SQLite database so peers can fetch it; visibility tiers are enforced server-side in <code>v1.0</code>. Delete posts anytime in-app, wipe local data under <em>Sources</em>, or email <a href="mailto:nika.hrlyn@gmail.com">nika.hrlyn@gmail.com</a> for relay deletion or content takedown notices.</p>
+          <p><strong>Local-first by design:</strong> Zero cookies, zero analytics, zero accounts, zero external font CDNs. Your private bays, cards, notes, subscriptions, and private keys stay strictly in your browser. The stateless companion proxy fetches public RSS feeds and media server-side without logging client IPs or URLs to disk. Only content you explicitly publish to the optional Social Relay (signed Portfolio posts, display name, card-back, friend vouches, or Co-Watch rooms) is stored in the relay SQLite database so peers can fetch it. Starting with <code>v1.1</code>, <strong><code>Friends ↔</code> posts are end-to-end encrypted client-side (ECDH P-256 + HKDF-SHA256 + AES-256-GCM)</strong> so the relay only stores ciphertext; mutual peers on the same Wi-Fi can also sync directly via local WebRTC DataChannels (zero external STUN servers, RAM-only ephemeral signaling) or 100% offline via QR handshake and signed <code>.feed.json</code> bundles. Delete posts anytime in-app, wipe local data under <em>Sources</em>, or email <a href="mailto:nika.hrlyn@gmail.com">nika.hrlyn@gmail.com</a> for relay deletion or content takedown notices.</p>
         </section>
       </div>
     </div>
@@ -793,6 +805,8 @@
   <script src="card-engine.js"></script>
   <script src="i18n.js"></script>
   <script src="social.js"></script>
+  <script src="qr.js"></script>
+  <script src="p2p.js"></script>
   <script src="sheet.js"></script>
   <script src="app.js"></script>
 </body>

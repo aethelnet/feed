@@ -18998,3 +18998,104 @@ mark.cm-hl-mark.is-clip[data-hl-sheet-doc]:hover {
   outline-offset: 4px;
   transition: outline-color 0.3s ease;
 }
+
+/* ==================== v145 (v1.1): LOCAL WLAN P2P, QR HANDSHAKE, E2EE & SAFE RTL (FA) ==================== */
+.soc-p2p-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.soc-p2p-status.is-online {
+  color: var(--text);
+  font-weight: 550;
+}
+.soc-p2p-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+}
+.soc-p2p-dot.is-online {
+  border-color: #1f6f54;
+  background: #1f6f54;
+}
+.soc-p2p-peers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.soc-p2p-outbox {
+  padding: 5px 8px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-2);
+}
+.soc-p2p-qr-details {
+  padding-top: 2px;
+}
+.soc-p2p-qr-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 8px;
+}
+.soc-p2p-qr-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.soc-p2p-qr-box {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 10px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+}
+.soc-p2p-qr-box svg {
+  display: block;
+  width: min(210px, 100%);
+  height: auto;
+}
+.us-bar-pill.is-p2p-live,
+.t-vpill.is-local-p2p {
+  border-color: #1f6f54;
+  color: #1f6f54;
+  font-weight: 600;
+}
+
+/* Safe RTL for Persian (fa): keep 2D spatial grid coordinates LTR while flipping reading flow! */
+html[dir="rtl"] #grid-viewport,
+html[dir="rtl"] #grid-stage,
+html[dir="rtl"] #grid-tiles,
+html[dir="rtl"] #grid-groups,
+html[dir="rtl"] #grid-svg {
+  direction: ltr;
+}
+html[dir="rtl"] .tile,
+html[dir="rtl"] .recipe-drawer,
+html[dir="rtl"] .privacy-card,
+html[dir="rtl"] .qs-card,
+html[dir="rtl"] .sh-page,
+html[dir="rtl"] .card-modal,
+html[dir="rtl"] #user-space-bar,
+html[dir="rtl"] #paper-popover,
+html[dir="rtl"] #shelf-popover {
+  direction: rtl;
+  text-align: right;
+}
+html[dir="rtl"] code,
+html[dir="rtl"] input[type="url"],
+html[dir="rtl"] #inp-soc-follow,
+html[dir="rtl"] #inp-soc-p2p-answer,
+html[dir="rtl"] #inp-soc-p2p-offer-in,
+html[dir="rtl"] .soc-p2p-qr-panel input[readonly] {
+  direction: ltr;
+  unicode-bidi: isolate;
+}

@@ -5426,6 +5426,9 @@
           cardBack: c.cardBack || (us && us.profile && us.profile.cardBack) || null,
           socialPostId: c.socialPostId || null,
           socialPubId: c.socialPubId || sp.ownerPubId,
+          socialE2ee: !!c.socialE2ee,
+          socialE2eeDecrypted: !!c.socialE2eeDecrypted,
+          socialTransport: c.socialTransport || "relay",
           isSocialRelayPost: !c.isLockedCardBack,
           baseId: c.id,
           cluster: c.cluster || sp.name,
@@ -13536,7 +13539,8 @@
               ${pinned ? `<span class="t-vpill is-pin">${T("Gepinnt", "Pinned")}</span>` : ""}
               ${saved ? `<span class="t-vpill is-saved" title="${T("Dauerhaft gemerkt", "Saved")}">${T("Gemerkt ✓", "Saved ✓")}</span>` : ""}
               ${!isAudioPlayingThis && mediaHeardBadge ? mediaHeardBadge : !pinned && !saved && seen ? `<span class="t-vpill">${T("Gesehen", "Seen")}</span>` : ""}
-              ${t.visibility === "e2ee" || t.visibility === "friends" ? `<span class="t-vpill is-e2ee">${esc(t.channel ? `${T("Freunde", "Friends")} · ${t.channel}` : T("Freunde", "Friends"))}</span>` : ""}
+              ${t.socialE2ee ? `<span class="t-vpill is-e2ee" title="${T("Im Browser Ende-zu-Ende verschlüsselt (ECDH P-256 + AES-256-GCM)", "End-to-end encrypted in browser (ECDH P-256 + AES-256-GCM)")}">${t.socialE2eeDecrypted ? T("E2E ✓", "E2E ✓") : T("E2E 🔒", "E2E 🔒")}</span>` : t.visibility === "e2ee" || t.visibility === "friends" ? `<span class="t-vpill is-e2ee">${esc(t.channel ? `${T("Freunde", "Friends")} · ${t.channel}` : T("Freunde", "Friends"))}</span>` : ""}
+              ${t.socialTransport === "p2p-local" || t.socialTransport === "offline-bundle" ? `<span class="t-vpill is-local-p2p" title="${T("Ohne Server direkt lokal empfangen", "Received locally without server")}">${T("Direkt · Lokal", "Direct · Local")}</span>` : ""}
             </span>
           </div>
           ${t.bridgeReason ? `<div class="t-bridge-reason mono" title="${T("Kontext-Brücke (warum diese Karte hier auftaucht)", "Context bridge (why this card surfaced here)")}">${esc(t.bridgeReason)}</div>` : ""}`;
@@ -18028,7 +18032,29 @@
         if (posted.pubId) {
           await openUserSpace(posted.pubId, { silent: true, keepActiveSpace: true }).catch(() => {});
         }
-        toast(T(`„${shortLabel(title, 36)}“ ins Portfolio geteilt (${S.formatVisLabel(cVis, true)}) — Kreis dort per 1 Klick anpassbar`, `"${shortLabel(title, 36)}" shared to Portfolio (${S.formatVisLabel(cVis, true)}) — adjust trust level there in 1 click`));
+        const e2eeNote = posted.e2ee ? ` · ${T("E2E ✓", "E2E ✓")}` : "";
+        if (posted.offlineQueued && posted.deliveredPeers > 0) {
+          toast(
+            T(
+              `Ohne Internet direkt lokal zugestellt (${posted.deliveredPeers} Gerät${posted.deliveredPeers === 1 ? "" : "e"})${e2eeNote}`,
+              `Delivered directly over local Wi-Fi without internet (${posted.deliveredPeers} device${posted.deliveredPeers === 1 ? "" : "s"})${e2eeNote}`
+            )
+          );
+        } else if (posted.offlineQueued) {
+          toast(
+            T(
+              `Offline signiert gespeichert${e2eeNote} — wird bei WLAN-/QR-Sync oder Netz übertragen`,
+              `Signed & queued offline${e2eeNote} — will sync via local Wi-Fi/QR or when online`
+            )
+          );
+        } else {
+          toast(
+            T(
+              `„${shortLabel(title, 36)}“ ins Portfolio geteilt (${S.formatVisLabel(cVis, true)}${e2eeNote}) — Kreis dort per 1 Klick anpassbar`,
+              `"${shortLabel(title, 36)}" shared to Portfolio (${S.formatVisLabel(cVis, true)}${e2eeNote}) — adjust trust level there in 1 click`
+            )
+          );
+        }
       } catch (err) {
         portBtn.disabled = false;
         toast(T(`Portfolio-Teilen fehlgeschlagen: ${err.message || err}`, `Portfolio share failed: ${err.message || err}`));
@@ -27469,6 +27495,8 @@
     }
   }
 
+  const p2pUiState = { offer: null, answer: null, qrOpen: false };
+
   function renderSocialSourcesSection() {
     const body = $("#kreis-drawer-body");
     const sumMeta = $("#kreis-drawer-meta");
@@ -27478,6 +27506,7 @@
     const prefs = S.getPrefs();
     const id = S.getIdentitySync();
     const wotSum = S.getWotSummarySync();
+    const p2pStat = window.FEED_P2P ? window.FEED_P2P.getStatus() : { connectedCount: 0, peers: [], outboxCount: 0 };
     const reqList = wotSum.incomingRequests || [];
     if (reqBadge) {
       reqBadge.textContent = reqList.length ? ` (${reqList.length})` : "";
@@ -27523,7 +27552,8 @@
                   : prefs.readFilter === "named"
                     ? T("Ohne Anonyme", "No Burners")
                     : T("Alle aktiv", "All active");
-      sumMeta.textContent = `${fLbl}${peerList.length ? ` · ${peerList.length}` : ""}`;
+      const p2pMeta = p2pStat.connectedCount > 0 ? ` · ${p2pStat.connectedCount} WLAN` : "";
+      sumMeta.textContent = `${fLbl}${peerList.length ? ` · ${peerList.length}` : ""}${p2pMeta}`;
     }
 
     const reqHtml = reqList.length
@@ -27691,6 +27721,67 @@
            )}</p>
          </div>`
       : "";
+    const p2pPeersHtml = (p2pStat.peers || []).length
+      ? `<div class="soc-p2p-peers">${p2pStat.peers
+          .map(
+            (pr) =>
+              `<div class="soc-peer-row"><span class="soc-peer-lbl"><span class="soc-p2p-dot is-online" aria-hidden="true"></span><strong>${esc(pr.name || S.formatShortId(pr.pubId || ""))}</strong> <span class="soc-badge is-fol mono">${pr.manual ? "QR" : T("Direkt · WLAN", "Direct · Wi-Fi")}</span></span>${pr.pubId ? `<button type="button" class="soc-micro-btn" data-soc-open-space="${esc(pr.pubId)}">${T("Tisch ↗", "Desk ↗")}</button>` : ""}</div>`
+          )
+          .join("")}</div>`
+      : "";
+    const p2pStatusTxt =
+      p2pStat.connectedCount > 0
+        ? T(
+            `${p2pStat.connectedCount} Gerät${p2pStat.connectedCount === 1 ? "" : "e"} direkt verbunden (lokales WLAN)`,
+            `${p2pStat.connectedCount} device${p2pStat.connectedCount === 1 ? "" : "s"} directly connected (local Wi-Fi)`
+          )
+        : T(
+            "Bereit · auto-verbindet Freunde ↔ im WLAN",
+            "Ready · auto-links mutual friends on Wi-Fi"
+          );
+    const p2pOutboxHtml =
+      p2pStat.outboxCount > 0
+        ? `<div class="soc-row-between soc-p2p-outbox">
+             <span class="mono sm">${T(`${p2pStat.outboxCount} Offline-Post(s) warten auf Relay`, `${p2pStat.outboxCount} offline post(s) queued for relay`)}</span>
+             <button type="button" class="btn ghost sm" id="btn-soc-p2p-flush">${T("Senden ↻", "Sync ↻")}</button>
+           </div>`
+        : "";
+    const p2pOfferHtml = p2pUiState.offer
+      ? `<div class="soc-p2p-qr-panel">
+           ${p2pUiState.offer.svg ? `<div class="soc-p2p-qr-box" id="soc-p2p-offer-qr">${p2pUiState.offer.svg}</div>` : ""}
+           <div class="soc-inline-form">
+             <input type="text" class="soc-inp mono" readonly value="${esc(p2pUiState.offer.code)}" aria-label="Offer Code" />
+             <button type="button" class="btn ghost sm" id="btn-soc-p2p-copy-offer">${T("Code kopieren", "Copy Code")}</button>
+           </div>
+           <div class="soc-inline-form">
+             <input type="text" id="inp-soc-p2p-answer" class="soc-inp mono" placeholder="${T("2. Antwort-Code (FEED1:…) einfügen…", "2. Paste Answer code (FEED1:…)…")}" />
+             <button type="button" class="btn primary sm" id="btn-soc-p2p-complete">${T("Verbinden", "Connect")}</button>
+           </div>
+         </div>`
+      : "";
+    const p2pAnswerHtml = p2pUiState.answer
+      ? `<div class="soc-p2p-qr-panel">
+           ${p2pUiState.answer.svg ? `<div class="soc-p2p-qr-box" id="soc-p2p-answer-qr">${p2pUiState.answer.svg}</div>` : ""}
+           <div class="soc-inline-form">
+             <input type="text" class="soc-inp mono" readonly value="${esc(p2pUiState.answer.code)}" aria-label="Answer Code" />
+             <button type="button" class="btn ghost sm" id="btn-soc-p2p-copy-answer">${T("Code kopieren", "Copy Code")}</button>
+           </div>
+         </div>`
+      : "";
+    const curLangCode = I18N.getLang ? I18N.getLang() : "de";
+    const langBtnsHtml = [
+      ["de", "DE"],
+      ["en", "EN"],
+      ["fa", "فارسی"],
+      ["zh", "中文"],
+      ["ru", "RU"],
+    ]
+      .map(
+        ([code, lbl]) =>
+          `<button type="button" class="soc-seg-btn ${curLangCode === code ? "active" : ""}" data-set-lang="${code}">${lbl}</button>`
+      )
+      .join("");
+
     body.innerHTML = `
       ${emptyIntroHtml}
       ${reqHtml}
@@ -27703,7 +27794,7 @@
         ${
           showEmptyKreisIntro
             ? ""
-            : `<div class="muted sm">${T("Kein Server-Konto: dein Schlüssel liegt lokal auf diesem Gerät. Relays sind austauschbare Briefkästen — Freunde & Karten bleiben beim Wechsel erhalten.", "No server lock-in: your key lives on this device. Relays are swappable mailboxes — your friends and cards stay with you.")}</div>`
+            : `<div class="muted sm">${T("Kein Server-Konto: dein Schlüssel liegt lokal auf diesem Gerät. Beiträge an Freunde ↔ werden im Browser Ende-zu-Ende verschlüsselt (ECDH + AES-256-GCM).", "No server lock-in: your key lives on this device. Posts to Friends ↔ are end-to-end encrypted in your browser (ECDH + AES-256-GCM).")}</div>`
         }
         <div class="soc-inline-form">
           <input type="text" id="inp-soc-name" class="soc-inp" value="${esc(id?.name || "")}" placeholder="${T("Anzeigename (z. B. Niklas)…", "Display name…")}" maxlength="48" />
@@ -27730,6 +27821,38 @@
         <div class="soc-peer-list">${peerHtml}</div>
       </div>
 
+      <div class="soc-sub-blk soc-p2p-blk" id="soc-p2p-section">
+        <div class="soc-row-between">
+          <span class="mono sm">${T("DIREKT & OFFLINE (WLAN / QR)", "DIRECT & OFFLINE (WI-FI / QR)")}</span>
+          <span class="soc-badge mono ${p2pStat.connectedCount > 0 ? "is-fol" : ""}" id="soc-p2p-count-badge">${p2pStat.connectedCount > 0 ? `● ${p2pStat.connectedCount}` : "E2E · P2P"}</span>
+        </div>
+        <div class="soc-p2p-status sm ${p2pStat.connectedCount > 0 ? "is-online" : "muted"}">
+          <span class="soc-p2p-dot ${p2pStat.connectedCount > 0 ? "is-online" : ""}" aria-hidden="true"></span>
+          <span>${esc(p2pStatusTxt)}</span>
+        </div>
+        ${p2pPeersHtml}
+        ${p2pOutboxHtml}
+        <details class="soc-adv-details soc-p2p-qr-details" id="soc-p2p-qr-details" ${p2pUiState.qrOpen ? "open" : ""}>
+          <summary class="mono sm" style="cursor:pointer;">${T("Offline-Verbindung ohne Netz (QR / Code)", "Offline Pairing (QR / Code)")}</summary>
+          <div class="soc-p2p-qr-wrap">
+            <div class="muted sm">${T("Funktioniert im selben WLAN oder Handy-Hotspot ganz ohne Internet-Kabel.", "Works over the same Wi-Fi or phone hotspot with zero internet connection.")}</div>
+            <div class="soc-btn-row">
+              <button type="button" class="btn primary sm" id="btn-soc-p2p-offer">${T("1. Einladen (QR erzeugen)", "1. Invite (Create QR)")}</button>
+            </div>
+            ${p2pOfferHtml}
+            <div class="soc-inline-form" style="margin-top:4px;">
+              <input type="text" id="inp-soc-p2p-offer-in" class="soc-inp mono" placeholder="${T("Einladungs-Code (FEED1:…) einfügen…", "Paste Invite code (FEED1:…)…")}" />
+              <button type="button" class="btn sm" id="btn-soc-p2p-accept">${T("Antwort-QR", "Answer QR")}</button>
+            </div>
+            ${p2pAnswerHtml}
+          </div>
+        </details>
+        <div class="soc-btn-row" style="margin-top:4px;">
+          <button type="button" class="btn ghost sm" id="btn-soc-offline-export" title="${T("Signiertes Offline-Paket (.feed.json) für USB, AirDrop oder Bluetooth exportieren", "Export signed offline bundle (.feed.json) for USB, AirDrop or Bluetooth")}">${T("Offline-Paket ↓", "Offline Bundle ↓")}</button>
+          <label class="btn ghost sm" style="cursor:pointer;" title="${T("Signiertes Offline-Paket (.feed.json) prüfen und importieren", "Verify and import signed offline bundle (.feed.json)")}">${T("Offline-Paket ↑", "Offline Bundle ↑")}<input type="file" id="inp-soc-offline-import" accept=".json,.feed.json,application/json" class="hidden" /></label>
+        </div>
+      </div>
+
       <div class="soc-sub-blk">
         <div class="soc-row-between">
           <span class="mono sm">${T("EMPFANGS-GRAD (MAX. 3 GRADE)", "RECEIVER DEGREE (MAX 3 DEGREES)")}</span>
@@ -27748,6 +27871,13 @@
 
       ${muteHtml}
 
+      <div class="soc-sub-blk">
+        <div class="soc-row-between">
+          <span class="mono sm">${T("SPRACHE", "Language")}</span>
+        </div>
+        <div class="soc-seg is-full" role="group" aria-label="Language / Sprache">${langBtnsHtml}</div>
+      </div>
+
       <details class="soc-sub-blk soc-adv-details" id="soc-privacy-details">
         <summary class="mono sm muted" style="cursor:pointer;">${T("Erweitert · Standard-Schutz, Relay & RSS/Atom", "Advanced · Default privacy, relay & RSS/Atom")}</summary>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
@@ -27760,7 +27890,7 @@
             <span class="mono sm muted">${T("Name", "Name")}</span>
             <div class="soc-seg" role="group">${visSegHtml("data-soc-def-nvis", prefs.defaultNameVis)}</div>
           </div>
-          <div class="muted sm">${T("Serverseitig erzwungen: z. B. 3. Grad liest Text, Fotos & Name erst ab 2. Grad oder ↔ Freunde.", "Enforced by relay: e.g. 3rd deg reads text, photos & name only for ≤ 2nd deg or ↔ Mutual.")}</div>
+          <div class="muted sm">${T("Für „↔ Freunde“ wird direkt im Browser Ende-zu-Ende verschlüsselt (ECDH + AES-256-GCM); 1.–3. Grad prüft das Relay anhand signierter Anfragen.", "For '↔ Mutual', content is end-to-end encrypted in your browser (ECDH + AES-256-GCM); 1st–3rd degree tiers are enforced by the relay.")}</div>
           <div class="mono sm muted" style="margin-top:4px;">${T("RELAY-ADRESSE (AUSTAUSCHBARER BRIEFKASTEN)", "RELAY ADDRESS (SWAPPABLE MAILBOX)")}</div>
           <div class="soc-inline-form">
             <input type="url" id="inp-soc-relay" class="soc-inp mono" value="${esc(prefs.relayUrl || "")}" placeholder="${T("Standard (dieser Server)", "Default (this server)")}" />
@@ -27795,18 +27925,26 @@
             : p.degree === 2 || p.degree === 3
               ? `${p.degree}. ${T("Grad", "deg")}${viaStr ? ` · ${T("über", "via")} ${viaStr}` : ""}`
               : T("Relay · signiert", "Relay · signed");
+        const e2eeTag = p.e2ee ? (p.e2eeDecrypted ? T("E2E ✓", "E2E ✓") : T("E2E 🔒", "E2E 🔒")) : "";
+        const localTag = p.transport === "p2p-local" || p.transport === "offline-bundle" ? T("Direkt · Lokal", "Direct · Local") : "";
+        const extraMeta = [e2eeTag, localTag].filter(Boolean).join(" · ");
         const card = {
           id: cid,
           cid: `blake3:${p.id}`,
           isSocialRelayPost: true,
           socialPubId: p.pubId,
           socialBurner: !!p.burner,
+          socialE2ee: !!p.e2ee,
+          socialE2eeDecrypted: !!p.e2eeDecrypted,
+          socialTransport: p.transport || "relay",
           pool: p.degree !== null && p.degree <= 1 ? "freunde" : "bekannte",
           socialDegree: p.degree === 0 || p.degree === 1 ? 0 : p.degree === 2 ? 1 : 2,
           visibility: p.contentVisibility && p.contentVisibility !== "all" ? "friends" : "public",
           author: p.burner ? `${p.displayAuthor}` : `${p.displayAuthor} · ✓`,
-          meta: metaLbl,
-          cluster: p.degree === 1 ? T("1. Grad", "1st deg") : p.degree === 2 ? T("2. Grad", "2nd deg") : p.degree === 3 ? T("3. Grad", "3rd deg") : T("Relay", "Relay"),
+          meta: extraMeta ? `${metaLbl} · ${extraMeta}` : metaLbl,
+          badge: extraMeta,
+          badgeCls: p.e2ee ? "e2ee" : localTag ? "deep" : "",
+          cluster: p.degree === 1 ? T("1. Grad", "1st deg") : p.degree === 2 ? T("2. Grad", "2nd deg") : p.degree === 3 ? T("3. Grad", "3rd deg") : localTag ? T("Direkt · Lokal", "Direct · Local") : T("Relay", "Relay"),
           color: "#368470",
           title: p.title || (p.bodyText || "").slice(0, 72) || T("Öffentliches Blatt", "Public Sheet"),
           body: (p.bodyText || "").slice(0, 240),
@@ -35397,6 +35535,8 @@
         renderPaperPopover();
         renderSocialRadiusBar();
         renderShelfPopover();
+        renderSocialSourcesSection();
+        renderUserSpaceBar();
         if (state.sourcesDrawerOpen) renderSourcesDrawer();
         if (state.spacesDrawerOpen) renderSpacesOverview();
         if (state.drawerOpen) renderRecipeDrawer();
@@ -35404,7 +35544,7 @@
         if (state.quickSearchOpen) renderQuickSearch();
         if (state.appMode === "sheet" && window.FEED_SHEET) window.FEED_SHEET.render();
         renderGrid();
-        toast(T("Sprache: Deutsch", "Language: English"));
+        toast(I18N.getLangToast ? I18N.getLangToast() : T("Sprache: Deutsch", "Language: English"));
       });
     }
   }, true);
@@ -35683,10 +35823,105 @@
     if (e.target.closest("#btn-soc-toggle-enabled")) {
       const next = !S.getPrefs().enabled;
       S.setEnabled(next);
+      if (window.FEED_P2P) {
+        if (next) window.FEED_P2P.start();
+        else window.FEED_P2P.stop();
+      }
       renderSocialSourcesSection();
       if (state.appMode === "sheet" && window.FEED_SHEET?.render) window.FEED_SHEET.render();
-      toast(next ? T("Social-Relay aktiviert", "Social relay enabled") : T("Social auf „Nur lokal“ gestellt", "Social set to local-only"));
+      toast(next ? T("Social-Relay & WLAN-P2P aktiviert", "Social relay & local Wi-Fi P2P enabled") : T("Social auf „Nur lokal“ gestellt", "Social set to local-only"));
       if (next) syncSocialFeedCards();
+      return;
+    }
+    if (e.target.closest("#btn-soc-p2p-flush")) {
+      try {
+        const res = await S.flushOfflineOutbox();
+        renderSocialSourcesSection();
+        toast(
+          res.flushed > 0
+            ? T(`${res.flushed} Offline-Post(s) ans Relay gesendet`, `Synced ${res.flushed} offline post(s) to relay`)
+            : T("Relay noch nicht erreichbar — bleibt sicher in der Warteschlange", "Relay still unreachable — kept safely queued")
+        );
+      } catch (err) {
+        toast(err.message || String(err));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-p2p-offer")) {
+      if (!window.FEED_P2P) return;
+      try {
+        const res = await window.FEED_P2P.createManualOffer();
+        p2pUiState.offer = res;
+        p2pUiState.qrOpen = true;
+        renderSocialSourcesSection();
+        toast(T("Einladungs-QR erzeugt — auf Gerät B scannen oder Code einfügen", "Invite QR created — scan on Device B or paste code"));
+      } catch (err) {
+        toast(err.message || String(err));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-p2p-copy-offer")) {
+      if (p2pUiState.offer?.code) {
+        await navigator.clipboard?.writeText(p2pUiState.offer.code).catch(() => {});
+        toast(T("Einladungs-Code (FEED1:…) kopiert", "Invite code (FEED1:…) copied"));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-p2p-complete")) {
+      if (!window.FEED_P2P) return;
+      const ans = ($("#inp-soc-p2p-answer")?.value || "").trim();
+      if (!ans) {
+        toast(T("Bitte Antwort-Code (FEED1:…) von Gerät B einfügen", "Please paste Answer code (FEED1:…) from Device B"));
+        return;
+      }
+      try {
+        await window.FEED_P2P.completeManualAnswer(ans);
+        p2pUiState.offer = null;
+        renderSocialSourcesSection();
+        toast(T("Direkte WLAN-Verbindung wird aufgebaut…", "Opening direct local Wi-Fi connection…"));
+      } catch (err) {
+        toast(T(`Verbindung fehlgeschlagen: ${err.message || err}`, `Connection failed: ${err.message || err}`));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-p2p-accept")) {
+      if (!window.FEED_P2P) return;
+      const raw = ($("#inp-soc-p2p-offer-in")?.value || "").trim();
+      if (!raw) {
+        toast(T("Bitte Einladungs-Code (FEED1:…) von Gerät A einfügen", "Please paste Invite code (FEED1:…) from Device A"));
+        return;
+      }
+      try {
+        const res = await window.FEED_P2P.acceptManualOffer(raw);
+        p2pUiState.answer = res;
+        p2pUiState.qrOpen = true;
+        renderSocialSourcesSection();
+        toast(T("Antwort-QR erzeugt — jetzt auf Gerät A in Schritt 2 einfügen", "Answer QR created — now paste into Step 2 on Device A"));
+      } catch (err) {
+        toast(T(`Code ungültig: ${err.message || err}`, `Invalid code: ${err.message || err}`));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-p2p-copy-answer")) {
+      if (p2pUiState.answer?.code) {
+        await navigator.clipboard?.writeText(p2pUiState.answer.code).catch(() => {});
+        toast(T("Antwort-Code (FEED1:…) kopiert", "Answer code (FEED1:…) copied"));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-offline-export")) {
+      try {
+        const bundle = await S.exportOfflineBundle();
+        const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `feed-offline-${new Date().toISOString().slice(0, 10)}.feed.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        toast(T(`Signiertes Offline-Paket geladen (${(bundle.posts || []).length} Beiträge)`, `Downloaded signed offline bundle (${(bundle.posts || []).length} posts)`));
+      } catch (err) {
+        toast(err.message || String(err));
+      }
       return;
     }
     const fBtn = e.target.closest("[data-soc-src-filter]");
@@ -36000,7 +36235,7 @@
     toast(card.channel ? T(`Freundesgruppe: ${card.channel}`, `Friend group: ${card.channel}`) : T("Alle Freunde (1. Grad)", "All friends (1st deg)"));
   });
 
-  $("#kreis-drawer-body")?.addEventListener("change", (e) => {
+  $("#kreis-drawer-body")?.addEventListener("change", async (e) => {
     if (!window.FEED_SOCIAL) return;
     const S = window.FEED_SOCIAL;
     if (e.target.id === "chk-soc-gridlock") {
@@ -36008,6 +36243,29 @@
       renderSocialSourcesSection();
     } else if (e.target.id === "chk-soc-show-locked") {
       S.saveLocalProfile({ showLockedBacks: !!e.target.checked });
+    } else if (e.target.id === "inp-soc-offline-import") {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!file) return;
+      try {
+        const txt = await file.text();
+        const parsed = JSON.parse(txt);
+        const res = await S.importOfflineBundle(parsed);
+        renderSocialSourcesSection();
+        syncSocialFeedCards();
+        const curSp = activeSpace();
+        if (curSp && curSp.isUserSpace && curSp.ownerPubId) {
+          await openUserSpace(curSp.ownerPubId, { silent: true, keepActiveSpace: true, stayInMode: true });
+        }
+        toast(
+          T(
+            `Offline-Paket importiert: ${res.imported} signierte Beiträge (${res.profiles} Profil${res.profiles === 1 ? "" : "e"})`,
+            `Imported offline bundle: ${res.imported} signed posts (${res.profiles} profile${res.profiles === 1 ? "" : "s"})`
+          )
+        );
+      } catch (err) {
+        toast(T(`Offline-Paket ungültig: ${err.message || err}`, `Invalid offline bundle: ${err.message || err}`));
+      }
     }
   });
 
@@ -36252,11 +36510,22 @@
           ? T("Anfrage gesendet ✓", "Request sent ✓")
           : T("Als Freund anfragen", "Add friend");
 
+    const p2pPeersNow = window.FEED_P2P ? window.FEED_P2P.getStatus().peers || [] : [];
+    const peerDirectOnline = isSelf
+      ? p2pPeersNow.length > 0
+      : p2pPeersNow.some((pr) => pr && pr.pubId === sp.ownerPubId);
+    const p2pBarPill = peerDirectOnline
+      ? `<span class="us-bar-pill mono is-p2p-live" id="us-bar-p2p-pill">● ${T("Direkt · WLAN", "Direct · Wi-Fi")}</span>`
+      : us?.offlineMode
+        ? `<span class="us-bar-pill mono is-soft" id="us-bar-offline-pill">${T("Offline-Ansicht", "Offline view")}</span>`
+        : "";
+
     bar.innerHTML = `
       <div class="us-bar-main">
         <span class="us-bar-name"><strong>${esc(name)}</strong> <span class="mono sm muted">${esc(shortId)}</span></span>
         <span class="us-bar-pill mono">${esc(relBadge)}</span>
         <span class="us-bar-pill mono is-soft">${esc(gridLockLbl)} · ${esc(countsTxt)}</span>
+        ${p2pBarPill}
         ${bio ? `<span class="us-bar-bio">${esc(shortLabel(bio, 96))}</span>` : ""}
       </div>
       <div class="us-bar-acts">
@@ -36347,6 +36616,9 @@
         } else {
           const cid = `soc-${p.id}`;
           const visTag = p.contentVisibility && p.contentVisibility !== "all" ? ` · ${S.formatVisLabel(p.contentVisibility, true)}` : "";
+          const e2eeTag = p.e2ee ? (p.e2eeDecrypted ? T("E2E ✓", "E2E ✓") : T("E2E 🔒", "E2E 🔒")) : "";
+          const localTag = p.transport === "p2p-local" || p.transport === "offline-bundle" ? T("Direkt · Lokal", "Direct · Local") : "";
+          const badgeTxt = [e2eeTag, localTag].filter(Boolean).join(" · ");
           const cardObj = {
             id: cid,
             cid: `blake3:${p.id}`,
@@ -36355,6 +36627,9 @@
             socialContentVis: p.contentVisibility || "all",
             socialMediaVis: p.mediaVisibility || p.contentVisibility || "all",
             socialNameVis: p.nameVisibility || "all",
+            socialE2ee: !!p.e2ee,
+            socialE2eeDecrypted: !!p.e2eeDecrypted,
+            socialTransport: p.transport || "relay",
             rawSocialPost: p,
             isSocialRelayPost: true,
             pool: "freunde",
@@ -36363,7 +36638,9 @@
             initials: String(p.displayAuthor || displayName).slice(0, 2).toUpperCase(),
             color: "#2b7a68",
             cluster: displayName,
-            meta: `${formatSocialAge(p.createdAt)}${visTag}`,
+            meta: `${formatSocialAge(p.createdAt)}${visTag}${badgeTxt ? ` · ${badgeTxt}` : ""}`,
+            badge: badgeTxt,
+            badgeCls: p.e2ee ? "e2ee" : localTag ? "deep" : "",
             title: p.title || (p.bodyText || "").slice(0, 72) || T("Blatt", "Sheet"),
             body: (p.bodyText || "").slice(0, 260),
             sheetBodyHtml: p.bodyHtml || "",
@@ -37130,6 +37407,60 @@
   requestAnimationFrame(tick);
   checkArtifactHashOpen();
   syncSocialFeedCards();
+
+  if (window.FEED_SOCIAL && window.FEED_SOCIAL.getPrefs().enabled) {
+    const existingId = window.FEED_SOCIAL.getIdentitySync();
+    if (existingId && !existingId.encPubKey) {
+      window.FEED_SOCIAL
+        .ensureIdentity()
+        .then(() => window.FEED_SOCIAL.publishProfile().catch(() => {}))
+        .catch(() => {});
+    }
+    window.FEED_SOCIAL.flushOfflineOutbox?.().catch(() => {});
+    if (window.FEED_P2P) window.FEED_P2P.start();
+  }
+
+  window.addEventListener("feed-p2p-update", async (ev) => {
+    const d = ev?.detail || {};
+    renderSocialSourcesSection();
+    renderUserSpaceBar();
+    if (d.type === "peer-open") {
+      toast(
+        T(
+          `Direkt im WLAN verbunden: ${d.peerName || "Gerät"}`,
+          `Directly connected on Wi-Fi: ${d.peerName || "Device"}`
+        )
+      );
+      return;
+    }
+    if (d.type === "outbox-flushed" && d.flushed > 0) {
+      toast(
+        T(
+          `${d.flushed} Offline-Beitrag${d.flushed === 1 ? "" : "e"} ans Relay synchronisiert`,
+          `Synced ${d.flushed} offline post${d.flushed === 1 ? "" : "s"} to relay`
+        )
+      );
+      return;
+    }
+    if (d.type === "post" || d.type === "sync" || d.type === "profile") {
+      const curSp = activeSpace();
+      const targetPeer = d.peerId || d.post?.pubId || "";
+      if (targetPeer && (state.userSpaceData[targetPeer] || (curSp && curSp.isUserSpace && curSp.ownerPubId === targetPeer))) {
+        await openUserSpace(targetPeer, { silent: true, keepActiveSpace: true, stayInMode: true }).catch(() => {});
+      }
+      await syncSocialFeedCards().catch(() => {});
+      if (d.type === "post" && d.post) {
+        const ttl = shortLabel(d.post.title || d.post.bodyText || T("Blatt", "Sheet"), 34);
+        const e2e = d.post.e2ee && d.post.e2eeDecrypted ? ` · ${T("E2E ✓", "E2E ✓")}` : "";
+        toast(
+          T(
+            `Direkt lokal empfangen (${d.peerName || T("Kreis", "Circle")}): „${ttl}“${e2e}`,
+            `Received locally (${d.peerName || "Circle"}): "${ttl}"${e2e}`
+          )
+        );
+      }
+    }
+  });
 
   Promise.all([ENG.loadLocalCards(), ENG.loadTrailEntries(), ENG.loadGalleryItems(), ENG.loadForgeDocs(), ENG.loadSpacePlacements()]).then(
     async ([savedCards, trailList, savedList, docsList, placementsList]) => {
