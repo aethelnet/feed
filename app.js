@@ -127,8 +127,8 @@
         badgeCls: "deep",
         title: T("Dein leerer Tisch — baue deinen Feed selbst", "Your Empty Desk — Build Your Own Feed"),
         body: T(
-          "Klick auf + rechts für eigene Kacheln, oder öffne oben „Quellen“ (RSS, Musik, Foto, Video, Archive, lokale Mediathek). Enter öffnet · R dreht um.",
-          "Click + to the right for your own tile, or open Sources top-right (RSS, music, photo, video, archives, local library). Enter opens · R flips."
+          "Drei ruhige Räume: „Mein Tisch“ ist dein offener Feed (RSS, Web & eigene Kacheln) · „Archiv“ sammelt privat nur deine eigenen Blätter & Funde (0 % Zulauf) · „Kreis“ ist dein geteiltes Portfolio für Freunde.",
+          "Three calm spaces: \"My Desk\" is your live feed (RSS, open web & tiles) · \"Archive\" privately holds only your own sheets & picks (0% feed noise) · \"Circle\" is your shared portfolio for friends."
         ),
         tags: ["start", "notiz", "audio", "musik"],
         aspect: "4:3",
@@ -136,31 +136,31 @@
           {
             type: "text",
             text: T(
-              "1. Selbst befüllen statt Einheitsplörre: Klick auf das + in der Mitte für eine eigene Kachel, oder öffne oben rechts „Quellen“ — dort kannst du RSS/Atom-Feeds, YouTube/Twitch/SoundCloud-Links, deine lokale Mediathek oder offene Kataloge (Audius, Bandcamp, Live Radio, Mixcloud, Archive, Museen) anzapfen.",
-              "1. Build instead of scrolling slop: click + at center for your own tile, or open Sources top-right to add RSS/Atom feeds, YouTube/Twitch/SoundCloud links, your local library, or open catalogs (Audius, Bandcamp, Live Radio, Mixcloud, Archive, Museums)."
+              "1. Drei Räume statt Einheitsfeed: „Mein Tisch“ füllst du selbst über „Quellen“ oben rechts (RSS/Atom-Feeds, Artikel, Musik, Foto, Video, Archive) oder mit + direkt daneben für eigene Kacheln. „Archiv“ bleibt dein rein privates Sammel-Fach mit 0 % fremdem Zulauf — alle deine eigenen Kacheln, Blätter und per „+ Fach“ abgelegten Funde landen dort geordnet auf einen Blick.",
+              "1. Three spaces instead of one algorithmic feed: fill \"My Desk\" yourself via Sources top-right (RSS/Atom feeds, articles, music, photo, video, archives) or click + next to this card for your own tile. \"Archive\" stays strictly private with 0% incoming feed — holding all your own tiles, sheets, and picks saved via \"+ Bay\"."
             ),
           },
           {
             type: "text",
             text: T(
-              "2. Merken vs. Pin vs. Tiefe: „Merken (✓)“ legt still ins Archiv fürs Blatt (verändert deinen Feed nicht). „Pin“ wirkt als Magnet genau für dieses Fach und schärft die Gewichte. Reinzoomen (+ / Scroll) taucht in Quellen & Unter-Ebenen ab.",
-              "2. Save vs. Pin vs. Depth: Save (✓) archives quietly for Sheet without steering your feed. Pin acts as a live magnet for this bay. Zoom in (+ / Scroll) dives into sources and sub-clusters."
+              "2. Blatt, + Fach & Kreis-Portfolio: Unter „Blatt“ oben links schreibst du ruhige Notizen & Essays und legst sie lokal ins Fach oder teilst sie signiert in dein „Kreis“-Portfolio — jede Portfolio-Karte hat ihr eigenes Trust-Level (Alle · ≤3° · ≤2° · 1° · Freunde ↔) plus frei gestaltbaren Kartenrücken. Über „+ Fach“ auf jeder Karte kannst du Funde auch zwischen Fächern verteilen oder direkt ins Portfolio teilen.",
+              "2. Sheet, + Bay & Circle Portfolio: open Sheet top-left to write calm notes and essays, save them locally to any bay, or publish signed to your Circle Portfolio — each portfolio card carries its own trust level (All · ≤3° · ≤2° · 1° · Mutual ↔) and custom card-back. Use \"+ Bay\" on any card to place picks across bays or share directly to your portfolio."
             ),
           },
           {
             type: "text",
             text: T(
-              "3. Tastatur, Reißbrett & Nutzer-Tisch: Pfeiltasten navigieren · Enter klappt Karten im Lesefluss auf und zu · F folgt gestrichelten Linien im Fokus-Modus · „Kreis“ oben rechts öffnet dein eigenes #u=-Portfolio mit Grid-Lock & Kartenrücken · ↻ auf jedem Stapel dreht ihn verdeckt zum blinden Daumenkino-Ziehen.",
-              "3. Keyboard, Drafting Board & User-Space: Arrow keys navigate · Enter toggles cards · F follows dashed lines in Focus mode · Circle top-right opens your own #u= portfolio with Grid-Lock & Card-Back · ↻ on any stack flips it face-down for blind riffle drawing."
+              "3. Ruhige Werkzeuge & Tastatur: Enter öffnet den Reader · R (oder ↻) dreht Karten auf die Rückseite zum Tunen oder ruhig „Verdeckt“ ablegen · Pinnen verankert Karten fest auf dem Tisch · Herauszoomen (−) wechselt in „Stapel & Decks“ · Alles bleibt standardmäßig 100 % lokal im Browser (Backup ↓ / Import ↑ unter Quellen).",
+              "3. Calm tools & keyboard: Enter opens the Reader · R (or ↻) flips any card to tune its recipe or lay it calmly Face-down · Pin anchors cards in place · Zoom out (−) enters Stacks & Decks · Everything stays 100% local in your browser by default (Backup ↓ / Import ↑ under Sources)."
             ),
           },
           {
             type: "quote",
             text: T(
-              "Dein Tisch klappt sich schrittweise weiter aus, je mehr Karten du öffnest, pinnst oder gewichtest. Diese Startkarte kannst du jederzeit über × wegräumen.",
-              "Your desk gradually unfolds as you open, pin, and weight cards. Dismiss this guide card anytime via ×."
+              "Kein Account, kein Tracking, kein Algorithmus-Zwang. Diese Startkarte kannst du jederzeit über R → Weg (oder ×) vom Tisch räumen.",
+              "No account, no tracking, no algorithmic trap. Dismiss this guide card anytime via R → Hide (or ×)."
             ),
-            cite: "Feed v67",
+            cite: "Feed v1.0",
           },
         ],
       },
@@ -178,7 +178,7 @@
   function buildPersonalDeskSpace(now = Date.now()) {
     return {
       id: "schreibtisch",
-      name: T("Schreibtisch", "Personal Desk"),
+      name: T("Archiv", "Archive"),
       color: "#222222",
       roomStyle: { bg: "#ffffff", pattern: "none" },
       mode: "fixed",
@@ -1278,6 +1278,9 @@
         cl.lastUsedAt = Number(sp.lastUsedAt || Date.now() - idx * 60000);
         cl.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
         cl.isPersonalDesk = !!(sp.isPersonalDesk || sp.id === "schreibtisch");
+        if (cl.isPersonalDesk && ["Schreibtisch", "Personal Desk"].includes(String(cl.name || "").trim())) {
+          cl.name = T("Archiv", "Archive");
+        }
         cl.collectionOnly = cl.isPersonalDesk ? true : !!sp.collectionOnly;
         cl.liveOnly = IS_DEMO_BOOT ? !!sp.liveOnly : true;
         cl.gradualUnfold = !!sp.gradualUnfold;
@@ -11599,7 +11602,7 @@
         const badge = sp.isUserSpace
           ? `<span class="tbadge">${sp.gridLock ? T("Portfolio · Fix", "Portfolio · Lock") : T("Portfolio", "Portfolio")}</span>`
           : sp.collectionOnly
-          ? `<span class="tbadge">Sammlung${curCnt ? ` · ${curCnt}` : ""}</span>`
+          ? `<span class="tbadge">${T("Sammlung", "Collection")}${curCnt ? ` · ${curCnt}` : ""}</span>`
           : sp.mode === "fixed"
           ? `<span class="tbadge">Fix</span>`
           : "";
@@ -33594,7 +33597,7 @@
 
     const quietBannerHtml = sp.isPersonalDesk
       ? `<div class="shelf-quiet-banner">
-           <span>${T("Schreibtisch — nur deine eigenen Karten & Blätter", "Personal Desk — strictly your own cards & sheets")}</span>
+           <span>${T("Archiv — privat &amp; 0 % Fremd-Zulauf (nur deine eigenen Karten, Blätter &amp; Funde)", "Archive — private &amp; 0% incoming feed (strictly your own cards, sheets &amp; picks)")}</span>
          </div>`
       : sp.collectionOnly
         ? `<div class="shelf-quiet-banner">
