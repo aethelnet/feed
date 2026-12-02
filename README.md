@@ -6,8 +6,20 @@ Zero accounts. Zero cookies. Zero tracking. Zero build step.
 [![License: AGPL-3.0-only](https://img.shields.io/badge/License-AGPL--3.0--only-334155?style=flat-square)](LICENSE)
 
 - **Live Instance:** [feed.aethelburg.network](https://feed.aethelburg.network/) (offline-capable PWA)
+- **User Guide:** [`docs/GUIDE.md`](docs/GUIDE.md) (desk navigation, card recipes, *Sheet*, E2EE Circle & shortcuts)
 - **Languages:** Deutsch · English · Español · Français · فارسی (RTL) · 中文 · Русский
 - **Runtime:** Python 3.10+ standard library only (zero third-party runtime dependencies; optional `PyMuPDF` for Open-Access PDF parsing)
+
+![Feed 2D Desk — Vanilla 1:1 grid with OpenLibrary books and Internet Archive audio](docs/screenshots/desk-vanilla.png)
+
+<details>
+<summary>More screenshots — Newsprint Paper &amp; 7 Languages · Full-Screen Sheet Editor</summary>
+
+![Newsprint Paper preset with Paper menu (Grid, Gap, Audio cover & 7 languages)](docs/screenshots/desk-newsprint-paper.png)
+
+![Full-screen Sheet block editor with cited card rail and HTML5/Markdown export](docs/screenshots/sheet-editor.png)
+
+</details>
 
 ---
 
