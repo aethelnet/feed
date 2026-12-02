@@ -993,8 +993,8 @@ body.has-pins .zoom-portal-hud { top: 104px; }
 .tile.is-horizon-tile {
   border-style: dashed;
 }
-.tile.is-muted { opacity: 0.42; }
-.tile.is-muted:hover { opacity: 0.92; }
+.tile.is-muted { opacity: 0.68; }
+.tile.is-muted:hover { opacity: 0.96; }
 
 .t-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .t-top-right { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
@@ -6934,53 +6934,13 @@ body.mode-light .tile:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
   gap: 7px;
 }
 
-/* Cards with informative Subheading/Lead (.has-lead):
-   Headline steps softly back to 1 quiet line -> Subheading stands clear & crisp! */
-body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
-  height: 112px;
-}
+/* Subtle warm-paper image restraint; unified book typography lives in v154 below */
 body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media img {
-  filter: saturate(0.84) contrast(0.98);
+  filter: saturate(0.88) contrast(0.99);
   transition: filter 0.18s ease;
 }
 body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded):hover .t-hero-media img {
   filter: none;
-}
-body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded) .t-title {
-  font-size: 11.5px;
-  font-weight: 450;
-  letter-spacing: 0;
-  line-height: 1.3;
-  color: var(--muted);
-  opacity: 1;
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  transition: color 0.14s ease;
-}
-body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded):hover .t-title {
-  color: var(--text);
-  opacity: 1;
-}
-body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead,
-body.mode-light .tile.has-lead:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-editorial-body {
-  font-size: 14px;
-  font-weight: 420;
-  line-height: 1.5;
-  color: var(--text);
-  opacity: 1;
-  -webkit-line-clamp: 3;
-}
-
-/* Headline-only / URL-noise cards: calm headline + deliberate empty hole below */
-body.mode-light .tile:not(.has-lead):not(.is-bsp-tile):not(.is-unfolded) .t-title {
-  font-size: 15px;
-  font-weight: 500;
-  letter-spacing: -0.012em;
-  line-height: 1.36;
-  color: var(--text);
-  margin-top: 6px;
 }
 body.mode-light .tile.has-url-noise:not(.is-bsp-tile):not(.is-unfolded) .t-body {
   visibility: hidden;
@@ -8841,14 +8801,10 @@ body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-hero-me
   border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
 }
 
-/* 5. Pure-Text Book-Page Breathing Variation (.ed-text-book): generous quiet space at top! */
-body:not(.mode-foto) .tile.ed-text-book:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
-  padding-top: 26px;
-  justify-content: space-between;
-}
-body:not(.mode-foto) .tile.ed-text-book:not(.is-bsp-tile):not(.is-unfolded) .t-title {
-  margin-top: auto;
-  margin-bottom: 4px;
+/* 5. Pure-Text Book-Page Proportion: clean top optical baseline, never pushed to the middle! */
+body:not(.mode-foto) .tile.ed-text-book:not(.is-bsp-tile):not(.is-unfolded) .t-vinner,
+body:not(.mode-foto) .tile.ed-text-top:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  padding-top: 14px;
 }
 
 /* ==================== v33: 2D KOMPASS-TORUS EDGE MARKERS & INTERACTIVE CARD BACK-FACE ==================== */
@@ -19272,47 +19228,283 @@ body:not(.ro-no-fonts) .tile.has-custom-style.f-mono .t-title {
   font-family: var(--mono);
 }
 
-/* ==================== v152: CRISP CARD HIERARCHY & COVER-BESIDE-TITLE BALANCE ==================== */
+/* ==================== v154: BOOK-GRADE CARD READABILITY & COVER-HEAD GRAMMAR ==================== */
+/* Unified Swiss book-page typography across Vanilla, Warm, Nacht & Zeitung — zero squeezed side columns! */
+body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile):not(.is-tooth-gap) {
+  text-rendering: optimizeLegibility;
+  font-kerning: normal;
+}
+body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-vinner {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 13px 16px 11px 16px;
+}
+body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-vhead {
+  gap: 5px;
+  min-height: 15px;
+  opacity: 0.86;
+}
+body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-vsrc {
+  gap: 5px;
+  font-size: 10.5px;
+  letter-spacing: 0.01em;
+}
+body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-vpill {
+  font-size: 9px;
+  padding: 1px 5px;
+  letter-spacing: 0.03em;
+}
+
+/* Book-measure headlines: balanced lines, clean hyphenation, calm hierarchy */
+body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 660;
+  line-height: 1.26;
+  letter-spacing: -0.013em;
+  color: var(--text);
+  text-wrap: balance;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+  overflow-wrap: break-word;
+  -webkit-line-clamp: 3;
+}
+body:not(.mode-foto) .tile.is-v-link-only:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  font-size: 17.5px;
+  line-height: 1.24;
+  -webkit-line-clamp: 4;
+}
+
+/* Book-measure body copy: ALWAYS full 100% card width (~42-48 chars/line), generous leading */
+body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.52;
+  color: var(--text-2);
+  text-wrap: pretty;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+  overflow-wrap: break-word;
+}
+body:not(.mode-foto) .tile.is-v-text:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
+  -webkit-line-clamp: 6;
+}
+body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-card-quiet-tags {
+  margin-top: auto;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 48%, transparent);
+}
+
+/* Cover-Head Layout (.ed-cover-head): mirrors the clean Audio Sleeve pattern!
+   Compact cover upper-left beside Source + Title ONLY -> Body text runs full 100% width below! */
+body:not(.mode-foto) .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) {
+  display: flex;
+  flex-direction: column;
+}
+body:not(.mode-foto) .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  gap: 8px;
+}
+.t-cover-head-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+.tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-book-thumb {
+  flex: 0 0 68px;
+  width: 68px;
+  height: 96px;
+  min-height: 96px;
+  max-height: 96px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border) 86%, transparent);
+  background: var(--surface-2);
+  overflow: hidden;
+  cursor: pointer;
+}
+.tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-book-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-editorial-thumb {
+  flex: 0 0 84px;
+  width: 84px;
+  height: 84px;
+  min-height: 84px;
+  max-height: 84px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border) 86%, transparent);
+  background: var(--surface-2);
+  overflow: hidden;
+  cursor: pointer;
+}
+.tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-editorial-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.tile.ed-cover-head.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  display: none;
+}
+.t-cover-head-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+/* Give Source/Publisher/Artist names breathing room inside compact side-by-side headers */
+.t-cover-head-meta .t-vtime,
+.t-audio-sleeve-meta .t-vtime {
+  display: none;
+}
+body:not(.mode-foto) .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  font-size: 14.5px;
+  line-height: 1.24;
+  -webkit-line-clamp: 4;
+}
+body:not(.mode-foto) .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {
+  font-size: 12.8px;
+  line-height: 1.5;
+  -webkit-line-clamp: 5;
+}
+
+/* Visual-First Gallery Plates (.ed-framed & .ed-duo): framed top plate + full-width readable title & caption below */
 body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded),
 body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) {
   display: flex;
   flex-direction: column;
 }
-body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-vinner,
-body:not(.mode-foto) .tile.ed-head-top:not(.is-bsp-tile):not(.is-unfolded) .t-vinner,
-body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-vinner,
-body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
 body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
-  height: 132px;
+  height: 116px;
+  padding: 11px 12px 0;
   flex-shrink: 0;
 }
+body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-duo {
+  height: 112px;
+  padding: 11px 12px 0;
+  flex-shrink: 0;
+}
+body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-vinner,
+body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  padding: 9px 14px 10px 14px;
+  gap: 5px;
+}
 body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-title,
-body:not(.mode-foto) .tile.ed-head-top:not(.is-bsp-tile):not(.is-unfolded) .t-title {
-  -webkit-line-clamp: 3;
-  line-height: 1.25;
+body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  font-size: 14.5px;
+  line-height: 1.24;
+  -webkit-line-clamp: 2;
 }
 body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead,
-body:not(.mode-foto) .tile.ed-head-top:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {
+body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {
+  font-size: 12.5px;
+  line-height: 1.46;
   -webkit-line-clamp: 3;
-  line-height: 1.42;
 }
-body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
-  width: 43%;
-  padding: 12px 0 12px 12px;
+
+/* Harmonize Audio Sleeve typography with the same book craft */
+body:not(.mode-foto) .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  font-size: 14.5px;
+  line-height: 1.24;
+  -webkit-line-clamp: 3;
 }
-body:not(.mode-foto) .tile.ed-split.is-book-cover:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media img {
-  object-fit: contain;
-  background: var(--surface-2);
+body:not(.mode-foto) .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded) .t-audio-liner {
+  font-size: 12.6px;
+  line-height: 1.48;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+  text-wrap: pretty;
 }
-body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {
-  -webkit-line-clamp: 5;
-  line-height: 1.44;
+
+/* Preserve full-frame Foto Mode cleanly for .ed-cover-head cards */
+body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-vinner {
+  flex: 1 1 0 !important;
+  padding: 0;
+  opacity: 1;
+}
+body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-cover-head-row {
+  flex: 1 1 0;
+  min-height: 0;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+}
+body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media {
+  flex: 1 1 0 !important;
+  width: 100% !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  border: none !important;
+  background: var(--surface) !important;
+  padding: 12px 12px 4px !important;
+}
+body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-cover-head-meta {
+  flex: 0 0 auto;
+  width: 100%;
+  padding: 2px 12px 9px;
+}
+body.mode-foto .tile .t-card-quiet-tags {
+  display: none !important;
+}
+
+/* Mobile (272x272px tile) crisp book proportions — zero half-clipped lines! */
+@media (max-width: 780px) {
+  body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-vinner {
+    padding: 11px 13px 9px 13px;
+    gap: 5px;
+  }
+  body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-title {
+    font-size: 14.5px;
+    line-height: 1.24;
+  }
+  body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
+    font-size: 12.5px;
+    line-height: 1.48;
+  }
+  body:not(.mode-foto) .tile.is-v-text:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
+    -webkit-line-clamp: 5;
+  }
+  .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-book-thumb {
+    flex: 0 0 58px;
+    width: 58px;
+    height: 82px;
+    min-height: 82px;
+    max-height: 82px;
+  }
+  .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-editorial-thumb {
+    flex: 0 0 72px;
+    width: 72px;
+    height: 72px;
+    min-height: 72px;
+    max-height: 72px;
+  }
+  body:not(.mode-foto) .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+    font-size: 13.8px;
+    -webkit-line-clamp: 3;
+  }
+  body:not(.mode-foto) .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {
+    font-size: 12.3px;
+    line-height: 1.46;
+    -webkit-line-clamp: 4;
+  }
+  body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media,
+  body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-duo {
+    height: 98px;
+    padding: 9px 10px 0;
+  }
+  body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead,
+  body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {
+    -webkit-line-clamp: 2;
+  }
 }
 .lang-switch {
   flex-wrap: wrap;

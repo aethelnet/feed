@@ -4961,14 +4961,14 @@
   }
 
   const QUIET_TAG_STOPS = new Set([
-    "aber", "alle", "also", "auch", "beim", "dann", "dass", "dein", "deine", "dem", "den", "der", "des", "dich", "die", "dies", "diese",
-    "doch", "dort", "durch", "eine", "einem", "einen", "einer", "eines", "euch", "euer", "für", "ganz", "geht", "gibt", "haben", "halt",
-    "hier", "ihre", "immer", "kann", "kein", "keine", "komme", "mehr", "mein", "meine", "mich", "mit", "nach", "nicht", "noch", "nur",
-    "oder", "ohne", "schon", "sehr", "sein", "seine", "sich", "sind", "über", "unter", "viel", "vom", "von", "vor", "wann", "warum",
-    "weil", "wenn", "wird", "wieder", "wir", "zum", "zur", "blatt", "notiz", "entwurf",
-    "about", "after", "also", "been", "being", "from", "have", "here", "into", "just", "like", "more", "most", "note", "only", "other",
-    "over", "some", "such", "than", "that", "their", "them", "then", "there", "these", "they", "this", "very", "what", "when", "where",
-    "which", "while", "with", "would", "your", "sheet", "draft",
+    "aber", "alle", "als", "also", "auch", "auf", "aus", "bei", "beim", "bis", "dann", "das", "dass", "dein", "deine", "dem", "den", "der", "des", "dich", "die", "dies", "diese",
+    "doch", "dort", "durch", "ein", "eine", "einem", "einen", "einer", "eines", "euch", "euer", "für", "ganz", "geht", "gibt", "haben", "halt",
+    "hier", "ihre", "immer", "ist", "kann", "kein", "keine", "komme", "mehr", "mein", "meine", "mich", "mit", "nach", "nicht", "noch", "nur",
+    "oder", "ohne", "schon", "sehr", "sein", "seine", "sich", "sind", "über", "und", "unter", "viel", "vom", "von", "vor", "wann", "warum", "was",
+    "weil", "wenn", "wie", "wird", "wieder", "wir", "zum", "zur", "blatt", "notiz", "entwurf",
+    "about", "after", "all", "also", "and", "are", "been", "being", "but", "can", "for", "from", "have", "here", "into", "just", "like", "more", "most", "not", "note", "only", "other",
+    "over", "some", "such", "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "very", "what", "when", "where",
+    "which", "while", "with", "would", "you", "your", "sheet", "draft",
   ]);
 
   function deriveQuietSheetTags(doc) {

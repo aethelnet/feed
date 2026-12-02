@@ -13641,6 +13641,8 @@
           : (visMeta?.galleryCount || 0) >= 2
             ? `<span class="t-media-badge mono">1 / ${visMeta.galleryCount}</span>`
             : "";
+        let singleHeroImgUrl = null;
+        let singleHeroVisEl = "";
         if (compLayout) {
           heroMediaHtml = `<div class="t-comp-stage-wrap" data-open-uid="${esc(t.uid)}">${renderCompositionStageHtml(compLayout, cs || t.cardStyle, { mode: "mini", cardUid: t.uid })}</div>`;
         } else if (visMeta.kind === "video-facade") {
@@ -13656,11 +13658,11 @@
             ${galBadge}
           </div>`;
         } else if (isHeroImage) {
-          const imgUrl = mediaImgs[0] || null;
-          const visEl = imgUrl
-            ? `<img src="${esc(imgUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero" />`
+          singleHeroImgUrl = mediaImgs[0] || null;
+          singleHeroVisEl = singleHeroImgUrl
+            ? `<img src="${esc(singleHeroImgUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero" />`
             : ENG.renderBuiltInScene(visMeta.blk.svgScene || "canal");
-          heroMediaHtml = `<div class="t-hero-media${imgUrl ? " is-img-loading" : ""}" data-open-uid="${esc(t.uid)}">${visEl}${mediaBadgeHtml}</div>`;
+          heroMediaHtml = `<div class="t-hero-media${singleHeroImgUrl ? " is-img-loading" : ""}" data-open-uid="${esc(t.uid)}">${singleHeroVisEl}${mediaBadgeHtml}</div>`;
         }
         const srcNormForTags = String(`${hMeta.label} ${t.cluster || ""} ${t.author || ""}`).toLowerCase().replace(/[^a-z0-9äöüß]+/g, "");
         const quietTagsHtml = (t.tags || [])
@@ -13752,29 +13754,40 @@
             arCls = ` ar-${arKeyResolved.replace(":", "x")}`;
           }
         }
-        // Deterministic 1x1 Swiss Editorial Layout Variation (portrait/book covers always side-by-side in .ed-split!)
+        // v154: Book-readability layout grammar — NEVER squeeze body text beside a tall image!
+        // Books & text-rich single-image articles use the compact Cover-Head row (like Audio sleeves) with full 100%-width body text below;
+        // pure visual photography / galleries / video posters use a framed gallery plate above full-width title + caption.
         let edCls = "";
+        let useCoverHead = false;
+        let isBookCoverHead = false;
         if (!compLayout && !t.isUnfolded) {
-          const hInt = parseInt(String(t.cid || makeCid(t.baseId || t.title || "")).slice(-3), 16) || 0;
           if (isHeroImage) {
-            const isBookOrPortrait =
+            isBookCoverHead =
               t.adapterId === "openlibrary" ||
               arKeyResolved === "4:5" ||
               arKeyResolved === "3:4" ||
               arKeyResolved === "2:3";
+            const isPureVisualPlate =
+              t.adapterId === "wikimedia" ||
+              t.adapterId === "arena" ||
+              !!(visMeta && visMeta.isVideoPoster);
             if (mediaImgs.length >= 2) {
               edCls = " ed-duo";
-            } else if (isBookOrPortrait) {
-              edCls = " ed-split is-book-cover";
+            } else if (isBookCoverHead) {
+              useCoverHead = true;
+              edCls = " ed-cover-head is-book-cover";
+            } else if (hasLeadText && rawBodyClean.length >= 44 && !isPureVisualPlate) {
+              useCoverHead = true;
+              edCls = " ed-cover-head is-editorial-lead";
             } else {
-              const bucket = hInt % 4;
-              if (bucket === 0 || (bucket === 1 && arKeyResolved !== "16:9")) edCls = " ed-split";
-              else if (bucket === 2) edCls = " ed-framed";
-              else edCls = " ed-head-top";
+              edCls = " ed-framed";
             }
           } else if (visMeta.kind === "text" && !t.isInterstitial) {
-            edCls = hInt % 2 === 0 ? " ed-text-book" : " ed-text-top";
+            edCls = " ed-text-top";
           }
+        }
+        if (useCoverHead) {
+          heroMediaHtml = "";
         }
         const deckStackCls = t.isStackCard
           ? ` is-stack-card is-spread-${t.stackSpread || "deck"}${t.stackSpread === "deck" && t.stackDepth === 0 ? " is-stack-top" : ""}${t.stackSpread === "deck" && t.stackDepth > 0 ? " is-stack-behind" : ""}`
@@ -13864,6 +13877,17 @@
               </div>
             </div>`
           : "";
+        const coverHeadHtml = useCoverHead
+          ? `<div class="t-cover-head-row">
+              <div class="t-hero-media ${isBookCoverHead ? "is-book-thumb" : "is-editorial-thumb"}${singleHeroImgUrl ? " is-img-loading" : ""}" data-open-uid="${esc(t.uid)}">
+                ${singleHeroVisEl}${mediaBadgeHtml}
+              </div>
+              <div class="t-cover-head-meta">
+                ${vHeadHtml}
+                <h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>
+              </div>
+            </div>`
+          : "";
         return `
         <article class="${cls}${mediaCls}${arCls}${edCls}${deckStackCls}${islandCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
           ${stackIdxBadge}
@@ -13872,7 +13896,7 @@
           ${stampHtml}
           ${heroMediaHtml}
           <div class="t-vinner">
-            ${isAudioWithCover ? audioSleeveHeadHtml : `${vHeadHtml}<h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>`}
+            ${isAudioWithCover ? audioSleeveHeadHtml : useCoverHead ? coverHeadHtml : `${vHeadHtml}<h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>`}
             ${traceHtml}
             ${repostHtml}
             ${replyHtml}
