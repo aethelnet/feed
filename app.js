@@ -20240,11 +20240,12 @@
           triggerFlyPulse(tile.baseId);
         }
       },
-      createNoteAtGeo: ({ geo, title }) => {
+      createNoteAtGeo: ({ geo, title, imageUrl = "" }) => {
         const sp = activeSpace();
         const targetSp = sp && !sp.isUserSpace ? sp : state.spaces.find((s) => s.id === "mein-tisch") || state.spaces[0];
         const id = `geo-note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-        const cleanTitle = (title || "").trim() || (geo.label ? geo.label : T("Verortete Notiz", "Located Note"));
+        const hasImg = !!(imageUrl && String(imageUrl).startsWith("data:image/"));
+        const cleanTitle = (title || "").trim() || (geo.label ? geo.label : hasImg ? T("Reisefoto", "Photo") : T("Verortete Notiz", "Located Note"));
         const card = {
           id,
           cid: makeCid(id + cleanTitle),
@@ -20253,14 +20254,15 @@
           isUserLocal: true,
           pool: "freunde",
           visibility: "local",
-          author: T("Du · Notiz", "You · Note"),
+          ...(hasImg ? { format: "image", coverImage: imageUrl } : {}),
+          author: hasImg ? T("Du · Foto", "You · Photo") : T("Du · Notiz", "You · Note"),
           meta: window.FeedMapLens.formatGeoSummary(geo),
           cluster: targetSp.name,
           color: targetSp.color || "#27584a",
           title: cleanTitle,
           body: geo.label ? `${geo.label} · ${window.FeedMapLens.formatCoordShort(geo.lat, geo.lon, geo.precision)}` : window.FeedMapLens.formatCoordShort(geo.lat, geo.lon, geo.precision),
-          tags: geo.label ? [geo.label.toLowerCase().replace(/[^a-z0-9äöüß\u0600-\u06ff]+/gi, "-").replace(/^-|-$/g, "").slice(0, 22)].filter(Boolean) : ["ort"],
-          blocks: [{ type: "text", text: "" }],
+          tags: geo.label ? [geo.label.toLowerCase().replace(/[^a-z0-9äöüß\u0600-\u06ff]+/gi, "-").replace(/^-|-$/g, "").slice(0, 22)].filter(Boolean) : [hasImg ? "foto" : "ort"],
+          blocks: hasImg ? [{ type: "image", imageUrl, caption: cleanTitle }] : [{ type: "text", text: "" }],
           geo,
           calmFriendly: true,
           createdAt: Date.now(),
@@ -20273,7 +20275,7 @@
         ENG.saveLocalCard(card).catch(() => {});
         renderGrid();
         refreshMapLensIfOpen(false);
-        toast(`${T("Notiz verortet", "Note placed")}: ${window.FeedMapLens.formatGeoSummary(geo)}`);
+        toast(`${hasImg ? T("Foto verortet", "Photo pinned") : T("Notiz verortet", "Note placed")}: ${window.FeedMapLens.formatGeoSummary(geo)}`);
       },
       toast,
     });

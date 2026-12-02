@@ -734,44 +734,97 @@
       }
 
       if (count > 1) {
-        const box = clamp(24 + Math.min(count, 16) * 0.6, 24, 34);
-        const half = Math.round(box / 2);
-        ctx.fillStyle = isSelected || isHover ? colors.accent : colors.ink;
-        ctx.fillRect(rx - half, ry - half, box, box);
-        ctx.strokeStyle = colors.bg;
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(rx - half + 0.5, ry - half + 0.5, box - 1, box - 1);
-
-        ctx.fillStyle = colors.bg;
-        ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(String(count), rx, ry + 0.5);
-
-        // Dominant stage/place label underneath if available
-        const lbl = cl.items.find((it) => it.geo.label)?.geo.label || "";
-        if (lbl) {
-          ctx.font = '10px system-ui, -apple-system, sans-serif';
-          const tw = ctx.measureText(lbl).width + 10;
-          ctx.fillStyle = colors.bg;
-          ctx.globalAlpha = 0.92;
-          ctx.fillRect(rx - tw / 2, ry + half + 3, tw, 15);
-          ctx.globalAlpha = 1;
-          ctx.strokeStyle = colors.line;
+        const photoIt = cl.items.find((it) => it.thumb);
+        const clImg = photoIt ? getOrLoadImg(photoIt.thumb, thumbCache) : null;
+        if (clImg) {
+          // Archival stacked photo print cluster (vacation album / festival photo stack!)
+          const sz = isSelected || isHover ? 44 : 36;
+          const half = Math.round(sz / 2);
+          // Offset second card edge behind top print
+          ctx.fillStyle = colors.surface;
+          ctx.fillRect(rx - half + 2, ry - half - 4, sz + 4, sz + 4);
+          ctx.strokeStyle = colors.ink;
           ctx.lineWidth = 1;
-          ctx.strokeRect(Math.round(rx - tw / 2) + 0.5, ry + half + 3.5, Math.round(tw), 15);
-          ctx.fillStyle = colors.ink;
-          ctx.fillText(lbl, rx, ry + half + 11);
+          ctx.globalAlpha = 0.55;
+          ctx.strokeRect(rx - half + 2.5, ry - half - 3.5, sz + 3, sz + 3);
+          ctx.globalAlpha = 1;
+          // Top print with 2px white matte border
+          ctx.fillStyle = colors.bg;
+          ctx.fillRect(rx - half - 2, ry - half - 2, sz + 4, sz + 4);
+          const sw = clImg.naturalWidth || clImg.width;
+          const sh = clImg.naturalHeight || clImg.height;
+          const side = Math.min(sw, sh);
+          ctx.drawImage(clImg, (sw - side) / 2, (sh - side) / 2, side, side, rx - half, ry - half, sz, sz);
+          ctx.strokeStyle = isSelected || isHover ? colors.accent : colors.ink;
+          ctx.lineWidth = isSelected ? 2 : 1;
+          ctx.strokeRect(rx - half - 1.5, ry - half - 1.5, sz + 3, sz + 3);
+          // Crisp corner count badge
+          const cTxt = String(count);
+          const bw = Math.max(16, cTxt.length * 7 + 8);
+          const bx = rx + half + 2 - bw;
+          const by = ry - half - 2;
+          ctx.fillStyle = isSelected || isHover ? colors.accent : colors.ink;
+          ctx.fillRect(bx, by, bw, 15);
+          ctx.fillStyle = colors.bg;
+          ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(cTxt, bx + bw / 2, by + 8);
+          // Place label underneath
+          const lbl = cl.items.find((it) => it.geo.label)?.geo.label || "";
+          if (lbl) {
+            ctx.font = '10px system-ui, -apple-system, sans-serif';
+            const tw = ctx.measureText(lbl).width + 10;
+            ctx.fillStyle = colors.bg;
+            ctx.globalAlpha = 0.92;
+            ctx.fillRect(rx - tw / 2, ry + half + 5, tw, 15);
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = colors.line;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(Math.round(rx - tw / 2) + 0.5, ry + half + 5.5, Math.round(tw), 15);
+            ctx.fillStyle = colors.ink;
+            ctx.fillText(lbl, rx, ry + half + 13);
+          }
+        } else {
+          const box = clamp(24 + Math.min(count, 16) * 0.6, 24, 34);
+          const half = Math.round(box / 2);
+          ctx.fillStyle = isSelected || isHover ? colors.accent : colors.ink;
+          ctx.fillRect(rx - half, ry - half, box, box);
+          ctx.strokeStyle = colors.bg;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(rx - half + 0.5, ry - half + 0.5, box - 1, box - 1);
+
+          ctx.fillStyle = colors.bg;
+          ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(String(count), rx, ry + 0.5);
+
+          // Dominant stage/place label underneath if available
+          const lbl = cl.items.find((it) => it.geo.label)?.geo.label || "";
+          if (lbl) {
+            ctx.font = '10px system-ui, -apple-system, sans-serif';
+            const tw = ctx.measureText(lbl).width + 10;
+            ctx.fillStyle = colors.bg;
+            ctx.globalAlpha = 0.92;
+            ctx.fillRect(rx - tw / 2, ry + half + 3, tw, 15);
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = colors.line;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(Math.round(rx - tw / 2) + 0.5, ry + half + 3.5, Math.round(tw), 15);
+            ctx.fillStyle = colors.ink;
+            ctx.fillText(lbl, rx, ry + half + 11);
+          }
         }
       } else {
         const it = cl.items[0];
         const thumbImg = it.thumb ? getOrLoadImg(it.thumb, thumbCache) : null;
-        if (thumbImg && (cam.z >= 5 || isHover || isSelected)) {
-          const sz = isSelected || isHover ? 38 : 28;
+        if (thumbImg) {
+          // Always show archival white-bordered photo print directly on the Equal Earth atlas!
+          const sz = isSelected || isHover ? 44 : 34;
           const half = Math.round(sz / 2);
           ctx.fillStyle = colors.bg;
           ctx.fillRect(rx - half - 2, ry - half - 2, sz + 4, sz + 4);
-          // Center-crop square archival print frame
           const sw = thumbImg.naturalWidth || thumbImg.width;
           const sh = thumbImg.naturalHeight || thumbImg.height;
           const side = Math.min(sw, sh);
@@ -779,6 +832,22 @@
           ctx.strokeStyle = isSelected || isHover ? colors.accent : colors.ink;
           ctx.lineWidth = isSelected ? 2 : 1;
           ctx.strokeRect(rx - half - 1.5, ry - half - 1.5, sz + 3, sz + 3);
+          const tag = it.geo.label || (it.card.title ? it.card.title.slice(0, 22) : "");
+          if (tag && (cam.z >= 1.6 || isHover || isSelected || clusters.length <= 14)) {
+            ctx.font = '10px system-ui, -apple-system, sans-serif';
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            const tw = ctx.measureText(tag).width + 8;
+            ctx.fillStyle = colors.bg;
+            ctx.globalAlpha = 0.92;
+            ctx.fillRect(rx - tw / 2, ry + half + 4, tw, 14);
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = colors.line;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(Math.round(rx - tw / 2) + 0.5, ry + half + 4.5, Math.round(tw), 14);
+            ctx.fillStyle = isSelected ? colors.accent : colors.ink;
+            ctx.fillText(tag, rx, ry + half + 11);
+          }
         } else {
           const sz = isSelected || isHover ? 12 : 9;
           const half = Math.round(sz / 2);
@@ -787,20 +856,20 @@
           ctx.strokeStyle = colors.bg;
           ctx.lineWidth = 1.5;
           ctx.strokeRect(rx - half - 0.5, ry - half - 0.5, sz + 1, sz + 1);
-        }
-        const tag = it.geo.label || (it.card.title ? it.card.title.slice(0, 22) : "");
-        if (tag && (cam.z >= 4 || isHover || isSelected || clusters.length <= 12)) {
-          ctx.font = '10px system-ui, -apple-system, sans-serif';
-          ctx.textAlign = "left";
-          ctx.textBaseline = "middle";
-          const padX = isSelected || isHover ? 23 : 10;
-          const tw = ctx.measureText(tag).width + 8;
-          ctx.fillStyle = colors.bg;
-          ctx.globalAlpha = 0.9;
-          ctx.fillRect(rx + padX - 3, ry - 7, tw, 14);
-          ctx.globalAlpha = 1;
-          ctx.fillStyle = isSelected ? colors.accent : colors.ink;
-          ctx.fillText(tag, rx + padX + 1, ry);
+          const tag = it.geo.label || (it.card.title ? it.card.title.slice(0, 22) : "");
+          if (tag && (cam.z >= 4 || isHover || isSelected || clusters.length <= 12)) {
+            ctx.font = '10px system-ui, -apple-system, sans-serif';
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            const padX = isSelected || isHover ? 13 : 10;
+            const tw = ctx.measureText(tag).width + 8;
+            ctx.fillStyle = colors.bg;
+            ctx.globalAlpha = 0.9;
+            ctx.fillRect(rx + padX - 3, ry - 7, tw, 14);
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = isSelected ? colors.accent : colors.ink;
+            ctx.fillText(tag, rx + padX + 1, ry);
+          }
         }
       }
       ctx.restore();
@@ -865,7 +934,12 @@
   }
 
   function clampCamera() {
-    cam.z = clamp(cam.z, 0.85, 65536);
+    cam.z = clamp(cam.z, 0.92, 65536);
+    if (cam.z <= 1.02) {
+      cam.cx = 0.5;
+      cam.cy = 0.5;
+      return;
+    }
     cam.cx = clamp(cam.cx, 0.02, 0.98);
     cam.cy = clamp(cam.cy, EE_Y_MIN_NORM, EE_Y_MAX_NORM);
   }
@@ -979,14 +1053,17 @@
       return;
     }
     const q = quantizeGeo(pendingPin.lat, pendingPin.lon, pendingPin.precision);
+    const photoPreviewHtml = pendingPin.imageUrl
+      ? `<span class="mpp-photo-chip"><img src="${esc(pendingPin.imageUrl)}" alt="" /><button type="button" class="btn ghost icon sm" id="btn-mpp-rm-photo" title="${esc(T("Foto entfernen", "Remove photo"))}">×</button></span>`
+      : `<button type="button" class="btn ghost sm" id="btn-mpp-pick-photo" title="${esc(T("Foto anhängen (EXIF/GPS wird automatisch entfernt)", "Attach photo (EXIF/GPS stripped automatically)"))}">+ ${T("Foto", "Photo")}</button>`;
     bar.innerHTML = `
       <div class="mpp-head">
-        <span class="mono sm">${T("NOTIZ AN ORT", "NOTE AT PLACE")} · ${esc(formatCoordShort(q.lat, q.lon, q.precision))}</span>
+        <span class="mono sm">${pendingPin.imageUrl ? T("FOTO AN ORT", "PHOTO AT PLACE") : T("NOTIZ AN ORT", "NOTE AT PLACE")} · ${esc(formatCoordShort(q.lat, q.lon, q.precision))}</span>
         <button type="button" class="btn ghost icon sm" id="btn-mpp-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
       </div>
       <div class="mpp-row">
-        <input type="text" class="mpp-inp" id="inp-mpp-label" maxlength="64" placeholder="${esc(T("Ort / Stage (optional), z. B. Turmbühne, Berlin…", "Place / stage (optional), e.g. Main Stage, Berlin…"))}" value="${esc(pendingPin.label || "")}" />
-        <input type="text" class="mpp-inp" id="inp-mpp-title" maxlength="120" placeholder="${esc(T("Kurzer Titel oder Notiz…", "Short title or note…"))}" value="${esc(pendingPin.noteTitle || "")}" />
+        <input type="text" class="mpp-inp" id="inp-mpp-label" maxlength="64" placeholder="${esc(T("Ort / Stadt / Stage (optional), z. B. Lissabon…", "Place / city / stage (optional), e.g. Lisbon…"))}" value="${esc(pendingPin.label || "")}" />
+        <input type="text" class="mpp-inp" id="inp-mpp-title" maxlength="120" placeholder="${esc(T("Kurzer Titel oder Bildunterschrift…", "Short title or caption…"))}" value="${esc(pendingPin.noteTitle || "")}" />
       </div>
       <div class="mpp-foot">
         <div class="seg-switch" role="group" aria-label="${esc(T("Orts-Genauigkeit", "Location precision"))}">
@@ -994,7 +1071,11 @@
           <button type="button" class="seg-btn ${pendingPin.precision === "area" ? "active" : ""}" data-mpp-prec="area">${T("Viertel (~1 km)", "Area (~1 km)")}</button>
           <button type="button" class="seg-btn ${pendingPin.precision === "point" ? "active" : ""}" data-mpp-prec="point">${T("Punkt", "Point")}</button>
         </div>
-        <button type="button" class="btn primary sm" id="btn-mpp-create">${T("Notiz hier anlegen", "Create note here")}</button>
+        <div class="mpp-foot-acts">
+          ${photoPreviewHtml}
+          <input type="file" id="inp-mpp-photo" accept="image/*" class="hidden" />
+          <button type="button" class="btn primary sm" id="btn-mpp-create">${pendingPin.imageUrl ? T("Foto hier pinnen", "Pin photo here") : T("Hier ablegen", "Place here")}</button>
+        </div>
       </div>`;
     bar.classList.remove("hidden");
   }
@@ -1221,6 +1302,37 @@
       const rect = canvas.getBoundingClientRect();
       zoomAt(2.1, e.clientX - rect.left, e.clientY - rect.top);
     });
+
+    // Direct Drag & Drop of vacation photos straight onto any spot on the Equal Earth globe (100% EXIF-stripped!)
+    canvas.addEventListener("dragover", (e) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files")) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }
+    });
+    canvas.addEventListener("drop", async (e) => {
+      const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files).filter((f) => /^image\//i.test(f.type || "")) : [];
+      if (!files.length) return;
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const [mx, my] = screenToMerc(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+      const [lon, lat] = mercToLonLat(mx, my);
+      const mpp = metersPerPixel(rect.width, rect.height);
+      const defPrec = mpp < 12 ? "point" : mpp < 180 ? "area" : "city";
+      try {
+        const cleanDataUrl =
+          window.FEED_ENGINE && typeof window.FEED_ENGINE.stripImageExifToDataUrl === "function"
+            ? await window.FEED_ENGINE.stripImageExifToDataUrl(files[0], { maxDim: 1200, quality: 0.82 })
+            : "";
+        if (!cleanDataUrl) return;
+        const baseName = String(files[0].name || "").replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ").trim().slice(0, 64);
+        pendingPin = { lat, lon, precision: defPrec, label: "", noteTitle: baseName, imageUrl: cleanDataUrl };
+        selectedCluster = null;
+        renderPreviewDrawer();
+        renderPlaceComposer();
+        requestDraw();
+      } catch {}
+    });
   }
 
   function mount(el, br) {
@@ -1415,11 +1527,30 @@
         requestDraw();
         return;
       }
+      if (e.target.closest("#btn-mpp-pick-photo") && pendingPin) {
+        const lblInp = hostEl.querySelector("#inp-mpp-label");
+        const ttlInp = hostEl.querySelector("#inp-mpp-title");
+        if (lblInp) pendingPin.label = lblInp.value;
+        if (ttlInp) pendingPin.noteTitle = ttlInp.value;
+        const inp = hostEl.querySelector("#inp-mpp-photo");
+        if (inp) inp.click();
+        return;
+      }
+      if (e.target.closest("#btn-mpp-rm-photo") && pendingPin) {
+        const lblInp = hostEl.querySelector("#inp-mpp-label");
+        const ttlInp = hostEl.querySelector("#inp-mpp-title");
+        if (lblInp) pendingPin.label = lblInp.value;
+        if (ttlInp) pendingPin.noteTitle = ttlInp.value;
+        pendingPin.imageUrl = "";
+        renderPlaceComposer();
+        return;
+      }
       if (e.target.closest("#btn-mpp-create") && pendingPin) {
         const lblInp = hostEl.querySelector("#inp-mpp-label");
         const ttlInp = hostEl.querySelector("#inp-mpp-title");
         const label = (lblInp ? lblInp.value : pendingPin.label || "").trim().slice(0, 64);
         const noteTitle = (ttlInp ? ttlInp.value : pendingPin.noteTitle || "").trim().slice(0, 120);
+        const imageUrl = pendingPin.imageUrl || "";
         const geo = normalizeGeo({
           lat: pendingPin.lat,
           lon: pendingPin.lon,
@@ -1432,7 +1563,7 @@
         renderPlaceComposer();
         updateScrubUi();
         if (bridge && bridge.createNoteAtGeo && geo) {
-          bridge.createNoteAtGeo({ geo, title: noteTitle });
+          bridge.createNoteAtGeo({ geo, title: noteTitle, imageUrl });
         }
         requestDraw();
         return;
@@ -1448,6 +1579,24 @@
     });
 
     hostEl.addEventListener("change", async (e) => {
+      if (e.target && e.target.id === "inp-mpp-photo" && pendingPin) {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = "";
+        if (!file) return;
+        try {
+          const cleanDataUrl =
+            window.FEED_ENGINE && typeof window.FEED_ENGINE.stripImageExifToDataUrl === "function"
+              ? await window.FEED_ENGINE.stripImageExifToDataUrl(file, { maxDim: 1200, quality: 0.82 })
+              : "";
+          if (!cleanDataUrl) return;
+          pendingPin.imageUrl = cleanDataUrl;
+          if (!pendingPin.noteTitle) {
+            pendingPin.noteTitle = String(file.name || "").replace(/\.[a-z0-9]+$/i, "").replace(/[_-]+/g, " ").trim().slice(0, 64);
+          }
+          renderPlaceComposer();
+        } catch {}
+        return;
+      }
       if (!e.target || e.target.id !== "inp-map-floorplan") return;
       const file = e.target.files && e.target.files[0];
       e.target.value = "";

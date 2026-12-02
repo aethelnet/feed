@@ -20206,6 +20206,25 @@ html[dir="rtl"] .map-preview-drawer {
   flex-wrap: wrap;
   padding: 0 10px;
 }
+.mpp-foot-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mpp-photo-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.mpp-photo-chip img {
+  width: 24px;
+  height: 24px;
+  object-fit: cover;
+  display: block;
+}
 
 /* Compact Swiss Location Picker Modal (Card Back & Blatt) */
 .geo-picker-card {
