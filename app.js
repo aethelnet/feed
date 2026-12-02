@@ -3725,7 +3725,7 @@
     { id: "freesound", label: "Freesound", kind: "Samples", group: "audio", mode: "native", needsKey: true, keyName: "freesound" },
     { id: "archive_video", label: "Archive Film", kind: "MP4", group: "video", mode: "native", needsKey: false },
     { id: "peertube", label: "PeerTube", kind: "Video", group: "video", mode: "native", needsKey: false },
-    { id: "bandcamp", label: "Bandcamp", kind: "Audio", group: "video", mode: "embed", needsKey: false },
+    { id: "bandcamp", label: "Bandcamp", kind: "Full", group: "audio", mode: "native", needsKey: false },
     { id: "mixcloud", label: "Mixcloud", kind: "Embed", group: "video", mode: "embed", needsKey: false },
     { id: "youtube", label: "YouTube", kind: "Embed", group: "video", mode: "embed", needsKey: true, keyName: "youtube" },
     { id: "musicbrainz", label: "MusicBrainz", kind: "Katalog", group: "video", mode: "catalog", needsKey: false },
@@ -26179,7 +26179,6 @@
     }
     const safeIdx = Math.max(0, Math.min(blks.length - 1, Number(blockIdx || 0)));
     const entry = blks[safeIdx];
-    const isLoopbackHost = window.location && ["127.0.0.1", "localhost", "::1"].includes(String(window.location.hostname || "").toLowerCase());
     const preferDirectEmbedNow = Boolean(
       entry &&
       entry.block &&
@@ -26187,7 +26186,7 @@
       !entry.block.audioUrl &&
       !entry.block.blobCid &&
       isSafeVideoEmbedUrl(entry.block.audioEmbedUrl) &&
-      (entry.block.adapterId !== "bandcamp" || !isLoopbackHost || bypassProxyOverride === true)
+      entry.block.adapterId !== "bandcamp"
     );
     if (preferDirectEmbedNow) {
       const provLbl = formatMediaProviderTag(entry.block.audioProvider || entry.block.adapterId || "", false, "");
@@ -26231,12 +26230,18 @@
       adapterId: entry.block?.adapterId || null,
       trackId: entry.block?.trackId || null,
       sourceUrl: entry.block?.sourceUrl || null,
+      bandcampBandId: entry.block?.bandcampBandId || null,
+      bandcampTralbumId: entry.block?.bandcampTralbumId || null,
+      bandcampTralbumType: entry.block?.bandcampTralbumType || null,
+      audioEmbedUrl: entry.block?.audioEmbedUrl || null,
+      audioProvider: entry.block?.audioProvider || null,
       archiveIdentifier: entry.block?.archiveIdentifier || null,
       label: trackLbl,
       durationSec: Number(entry.block?.durationSec || 0),
       startSec: Number(entry.block?.startSec || 0),
       endSec: Number(entry.block?.endSec || 0),
       isLiveStream: !!entry.block?.isLiveStream,
+      ...(entry.block?.bypassProxy !== undefined ? { bypassProxy: !!entry.block.bypassProxy } : {}),
     };
     state.audioNow = {
       key,
@@ -26282,6 +26287,50 @@
         return;
       }
       if (state.audioNow && state.audioNow.key === key) {
+        if (blkToPlay.audioUrl && entry.block) {
+          entry.block.audioUrl = blkToPlay.audioUrl;
+          state.audioNow.fallbackBlock.audioUrl = blkToPlay.audioUrl;
+        }
+        if (blkToPlay.durationSec && entry.block) {
+          entry.block.durationSec = blkToPlay.durationSec;
+          state.audioNow.fallbackBlock.durationSec = blkToPlay.durationSec;
+        }
+        if (blkToPlay.bypassProxy !== undefined && entry.block) {
+          entry.block.bypassProxy = !!blkToPlay.bypassProxy;
+          state.audioNow.fallbackBlock.bypassProxy = !!blkToPlay.bypassProxy;
+        }
+        if (blkToPlay.resolvedTrackLabel && entry.block?.adapterId === "bandcamp") {
+          entry.block.label = blkToPlay.resolvedTrackLabel;
+          state.audioNow.trackLabel = blkToPlay.resolvedTrackLabel;
+          if (albumTitle && blkToPlay.resolvedTrackLabel.toLowerCase() !== albumTitle.toLowerCase()) {
+            state.audioNow.title = `${blkToPlay.resolvedTrackLabel} · ${albumTitle}`;
+          }
+        }
+        // Hydrate full Bandcamp album tracklist into card blocks so ⏮/⏭ and Reader play every track natively!
+        if (
+          Array.isArray(blkToPlay.albumTracks) &&
+          blkToPlay.albumTracks.length > 1 &&
+          Array.isArray(base.blocks) &&
+          base.blocks.filter((b) => b && b.type === "audio").length === 1 &&
+          entry.rawIdx >= 0
+        ) {
+          const extraTracks = blkToPlay.albumTracks.slice(1).map((tr) => ({
+            type: "audio",
+            label: tr.title || "Track",
+            audioUrl: tr.audioUrl || tr.directAudioUrl || null,
+            bypassProxy: true,
+            adapterId: "bandcamp",
+            sourceUrl: entry.block?.sourceUrl || null,
+            bandcampBandId: entry.block?.bandcampBandId || null,
+            bandcampTralbumId: entry.block?.bandcampTralbumId || null,
+            bandcampTralbumType: entry.block?.bandcampTralbumType || null,
+            durationSec: Number(tr.durationSec || 0),
+            startSec: 0,
+            endSec: Number(tr.durationSec || 0),
+          }));
+          base.blocks.splice(entry.rawIdx + 1, 0, ...extraTracks);
+          state.audioNow.next = findNextAudioTarget(base, safeIdx);
+        }
         state.audioResume = null;
         persistLastAudioSnapshot(state.audioNow, resumeSec || 0, Number(entry.block?.durationSec || 0), true);
         renderAudioNowBar();
@@ -27558,6 +27607,7 @@
   function setKreisDrawerOpen(open) {
     state.kreisDrawerOpen = !!open;
     if (state.kreisDrawerOpen) closeAllSideDrawers("kreis");
+    else if (typeof stopP2PScanner === "function") stopP2PScanner(false);
     const el = $("#kreis-drawer");
     if (el) el.classList.toggle("hidden", !state.kreisDrawerOpen);
     syncRightDrawerBodyClass();
@@ -27780,7 +27830,93 @@
     }
   }
 
-  const p2pUiState = { mode: "friend", offer: null, answer: null, pendingOffer: null, qrOpen: false };
+  const p2pUiState = {
+    mode: "friend",
+    offer: null,
+    answer: null,
+    pendingOffer: null,
+    qrOpen: false,
+    scannerActive: false,
+  };
+  let p2pScannerStream = null;
+  let p2pScannerTimer = null;
+
+  function stopP2PScanner(rerender = true) {
+    if (p2pScannerTimer) {
+      clearInterval(p2pScannerTimer);
+      p2pScannerTimer = null;
+    }
+    if (p2pScannerStream) {
+      try {
+        for (const tr of p2pScannerStream.getTracks()) tr.stop();
+      } catch {}
+      p2pScannerStream = null;
+    }
+    const wasActive = p2pUiState.scannerActive;
+    p2pUiState.scannerActive = false;
+    if (rerender && wasActive) renderSocialSourcesSection();
+  }
+
+  async function startP2PScanner() {
+    if (p2pUiState.scannerActive) {
+      stopP2PScanner(true);
+      return;
+    }
+    if (typeof window.BarcodeDetector !== "function") {
+      toast(
+        T(
+          "Direkter Kamera-Scanner wird in diesem Browser nicht unterstützt — nutze die System-Kamera (öffnet Feed sofort aus dem Offline-Cache) oder füge den Code unten ein.",
+          "Direct in-app camera scanner is unsupported in this browser — use the system camera (opens Feed straight from offline cache) or paste the code below."
+        )
+      );
+      return;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      toast(T("Kamera-Zugriff in diesem Kontext nicht verfügbar (HTTPS erforderlich)", "Camera access unavailable in this context (HTTPS required)"));
+      return;
+    }
+    let detector;
+    try {
+      detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+    } catch {
+      toast(T("QR-Erkennung in diesem Browser nicht verfügbar — bitte System-Kamera nutzen", "QR detection unavailable in this browser — please use system camera"));
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false,
+      });
+      p2pScannerStream = stream;
+      p2pUiState.scannerActive = true;
+      p2pUiState.qrOpen = true;
+      renderSocialSourcesSection();
+      let busy = false;
+      p2pScannerTimer = setInterval(async () => {
+        if (busy || !p2pUiState.scannerActive) return;
+        const vid = $("#soc-p2p-scan-video");
+        if (!vid || vid.readyState < 2) return;
+        busy = true;
+        try {
+          const codes = await detector.detect(vid);
+          for (const c of Array.isArray(codes) ? codes : []) {
+            const val = String(c?.rawValue || "").trim();
+            if (val && val.includes("FEED1:")) {
+              stopP2PScanner(true);
+              await handleP2PCodePayload(val);
+              return;
+            }
+          }
+        } catch {}
+        finally {
+          busy = false;
+        }
+      }, 220);
+    } catch (err) {
+      stopP2PScanner(false);
+      toast(T(`Kamera konnte nicht gestartet werden: ${err?.message || err}`, `Could not open camera: ${err?.message || err}`));
+    }
+  }
 
   function renderSocialSourcesSection() {
     const body = $("#kreis-drawer-body");
@@ -28148,6 +28284,29 @@
       )
       .join("");
 
+    const swOfflineReady = Boolean("serviceWorker" in navigator && navigator.serviceWorker.controller);
+    const swStatusPillHtml =
+      "serviceWorker" in navigator
+        ? `<span class="soc-badge mono ${swOfflineReady ? "is-fol" : ""}" id="soc-sw-ready-badge" title="${
+            swOfflineReady
+              ? T("Feed liegt im Offline-Cache dieses Geräts — funktioniert auch ohne Internet", "Feed is stored in this device's offline cache — works without internet")
+              : T("Einmal kurz im WLAN neu laden, damit die Offline-App auf diesem Gerät liegt", "Reload once while online so the offline app is cached on this device")
+          }">${swOfflineReady ? T("Offline-App ✓", "Offline App ✓") : T("Cache lädt…", "Caching…")}</span>`
+        : "";
+    const p2pScannerHtml = p2pUiState.scannerActive
+      ? `<div class="soc-p2p-scanner-box" id="soc-p2p-scanner-box">
+           <div class="soc-row-between">
+             <span class="mono sm">${T("KAMERA-SCANNER (OFFLINE)", "CAMERA SCANNER (OFFLINE)")}</span>
+             <button type="button" class="soc-micro-btn" id="btn-soc-p2p-scan-stop" title="${T("Scanner schließen", "Close scanner")}">×</button>
+           </div>
+           <div class="soc-p2p-video-wrap">
+             <video id="soc-p2p-scan-video" autoplay playsinline muted></video>
+             <div class="soc-p2p-scan-reticle" aria-hidden="true"></div>
+           </div>
+           <div class="muted sm">${T("Halte den Einladungs- oder Antwort-QR vom anderen Gerät vor die Kamera.", "Point camera at the Invite or Answer QR on the other device.")}</div>
+         </div>`
+      : "";
+
     body.innerHTML = `
       ${emptyIntroHtml}
       ${reqHtml}
@@ -28190,7 +28349,10 @@
       <div class="soc-sub-blk soc-p2p-blk" id="soc-p2p-section">
         <div class="soc-row-between">
           <span class="mono sm">${T("DIREKT & OFFLINE (WLAN / QR)", "DIRECT & OFFLINE (WI-FI / QR)")}</span>
-          <span class="soc-badge mono ${p2pStat.connectedCount > 0 ? "is-fol" : ""}" id="soc-p2p-count-badge">${p2pStat.connectedCount > 0 ? `● ${p2pStat.connectedCount}` : "E2E · P2P"}</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;">
+            ${swStatusPillHtml}
+            <span class="soc-badge mono ${p2pStat.connectedCount > 0 ? "is-fol" : ""}" id="soc-p2p-count-badge">${p2pStat.connectedCount > 0 ? `● ${p2pStat.connectedCount}` : "E2E · P2P"}</span>
+          </span>
         </div>
         <div class="soc-p2p-status sm ${p2pStat.connectedCount > 0 ? "is-online" : "muted"}">
           <span class="soc-p2p-dot ${p2pStat.connectedCount > 0 ? "is-online" : ""}" aria-hidden="true"></span>
@@ -28206,8 +28368,10 @@
             <div class="soc-seg is-full" role="group" aria-label="${T("Verbindungs-Modus", "Pairing mode")}">${pairModeSegHtml}</div>
             <div class="muted sm">${esc(pairModeHint)}</div>
             <div class="soc-btn-row">
-              <button type="button" class="btn primary sm" id="btn-soc-p2p-offer">${T("Gerät A: 1. Einladen (QR erzeugen)", "Device A: 1. Invite (Create QR)")}</button>
+              <button type="button" class="btn primary sm" id="btn-soc-p2p-offer">${T("Gerät A: 1. Einladen (QR)", "Device A: 1. Invite (QR)")}</button>
+              <button type="button" class="btn sm" id="btn-soc-p2p-scan">${p2pUiState.scannerActive ? T("Scanner stoppen", "Stop Scanner") : T("QR scannen (Kamera)", "Scan QR (Camera)")}</button>
             </div>
+            ${p2pScannerHtml}
             ${p2pOfferHtml}
             <div class="soc-inline-form" style="margin-top:4px;">
               <input type="text" id="inp-soc-p2p-offer-in" class="soc-inp mono" placeholder="${T("Gerät B: Einladungs-Code einfügen (oder QR scannen)…", "Device B: Paste Invite code (or scan QR)…")}" />
@@ -28267,6 +28431,13 @@
           </div>
         </div>
       </details>`;
+    if (p2pUiState.scannerActive && p2pScannerStream) {
+      const vid = $("#soc-p2p-scan-video");
+      if (vid && vid.srcObject !== p2pScannerStream) {
+        vid.srcObject = p2pScannerStream;
+        vid.play().catch(() => {});
+      }
+    }
   }
 
   async function syncSocialFeedCards() {
@@ -30461,9 +30632,17 @@
     }
   });
 
-  // Register Offline-First Service Worker (PWA) & probe local companion server
+  // Register Offline-First Service Worker (PWA) with zero-HTTP-cache update checks & probe local companion server
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    navigator.serviceWorker
+      .register("./sw.js", { updateViaCache: "none" })
+      .then((reg) => {
+        try { reg.update(); } catch {}
+      })
+      .catch(() => {});
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (state.kreisDrawerOpen) renderSocialSourcesSection();
+    });
   }
   probeLocalCompanion();
 
@@ -36288,6 +36467,14 @@
       }
       return;
     }
+    if (e.target.closest("#btn-soc-p2p-scan")) {
+      await startP2PScanner();
+      return;
+    }
+    if (e.target.closest("#btn-soc-p2p-scan-stop")) {
+      stopP2PScanner(true);
+      return;
+    }
     if (e.target.closest("#btn-soc-p2p-offer")) {
       if (!window.FEED_P2P) return;
       try {
@@ -37862,15 +38049,8 @@
   checkArtifactHashOpen();
   syncSocialFeedCards();
 
-  async function checkP2PHashOpen() {
-    if (!window.FEED_P2P || !window.location?.hash) return;
-    const h = String(window.location.hash || "");
-    if (!h.startsWith("#p2p=")) return;
-    const raw = decodeURIComponent(h.slice(5)).trim();
-    try {
-      history.replaceState(null, "", window.location.pathname + window.location.search);
-    } catch {}
-    if (!raw) return;
+  async function handleP2PCodePayload(raw) {
+    if (!window.FEED_P2P || !raw) return false;
     try {
       const info = window.FEED_P2P.inspectCompactCode(raw);
       if (info.kind === "offer") {
@@ -37889,6 +38069,7 @@
               "One-Time Sync recognized (no friend saved) — Answer QR is ready"
             )
           );
+          return true;
         } else {
           // Friend or Courier invite -> 1-click receiver consent so nobody can silently add themselves as a friend!
           p2pUiState.pendingOffer = info;
@@ -37902,6 +38083,7 @@
               `Invite from ${info.peerName || "device"} recognized — please choose pairing mode`
             )
           );
+          return true;
         }
       } else if (info.kind === "answer") {
         if (window.FEED_P2P.hasPendingOffer()) {
@@ -37910,6 +38092,7 @@
           setKreisDrawerOpen(true);
           renderSocialSourcesSection();
           toast(T("Antwort-QR erkannt — direkte WLAN-Verbindung startet…", "Answer QR recognized — opening direct Wi-Fi connection…"));
+          return true;
         } else {
           const relayed = await window.FEED_P2P.relayAnswerToWaitingTab(info.code);
           if (relayed) {
@@ -37919,6 +38102,7 @@
                 "Answer QR handed off to your open Feed tab — connected! You can close this tab."
               )
             );
+            return true;
           } else {
             await navigator.clipboard?.writeText(info.code).catch(() => {});
             setKreisDrawerOpen(true);
@@ -37930,12 +38114,26 @@
                 "Answer code copied — paste into Step 2 in your original Feed tab"
               )
             );
+            return true;
           }
         }
       }
     } catch (err) {
       toast(T(`QR-Link ungültig: ${err.message || err}`, `Invalid QR link: ${err.message || err}`));
     }
+    return false;
+  }
+
+  async function checkP2PHashOpen() {
+    if (!window.FEED_P2P || !window.location?.hash) return;
+    const h = String(window.location.hash || "");
+    if (!h.startsWith("#p2p=")) return;
+    const raw = decodeURIComponent(h.slice(5)).trim();
+    try {
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    } catch {}
+    if (!raw) return;
+    await handleP2PCodePayload(raw);
   }
   window.addEventListener("hashchange", checkP2PHashOpen);
   checkP2PHashOpen();

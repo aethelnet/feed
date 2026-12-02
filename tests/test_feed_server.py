@@ -2502,6 +2502,63 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_v150_bandcamp_tralbum_json_and_archive_and_query(self):
+        fs = self.fs
+        seen_urls = []
+        fake_tralbum = json.dumps({
+            "title": "Backyard Boogie",
+            "tags": [{"norm_name": "hip-hop"}, {"norm_name": "beats"}],
+            "tracks": [
+                {"title": "Intrance", "duration": 64.7, "streaming_url": {"mp3-128": "https://bandcamp.com/stream_redirect?enc=mp3-128&track_id=1"}},
+                {"title": "The Prototype", "duration": 142.2, "streaming_url": {"mp3-128": "https://bandcamp.com/stream_redirect?enc=mp3-128&track_id=2"}},
+            ],
+        }).encode("utf-8")
+        fake_ia = json.dumps({
+            "response": {
+                "docs": [{
+                    "identifier": "flysiifus-deluxe",
+                    "title": "FlySiifu's (Deluxe Edition)",
+                    "creator": "Fly Anakin & Pink Siifu",
+                    "year": "2021",
+                    "format": ["VBR MP3", "JPEG"],
+                }]
+            }
+        }).encode("utf-8")
+        orig_fetch = fs.fetch_url_bytes
+        try:
+            def _mock_fetch(url, *args, **kwargs):
+                seen_urls.append(url)
+                if "bandcamp.com/api/mobile/24/tralbum_details" in url:
+                    return fake_tralbum, "application/json", url
+                if "archive.org/advancedsearch.php" in url:
+                    return fake_ia, "application/json", url
+                return orig_fetch(url, *args, **kwargs)
+            fs.fetch_url_bytes = _mock_fetch
+
+            res = fs.refresh_adapter_audio_url(
+                "bandcamp",
+                source_url="https://flyanakin.bandcamp.com/album/backyard-boogie",
+                band_id="853129642",
+                tralbum_id="3430539136",
+                tralbum_type="a",
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["preferDirect"])
+            self.assertEqual(res["label"], "Intrance")
+            self.assertEqual(res["durationSec"], 65)
+            self.assertEqual(len(res["tracks"]), 2)
+            self.assertTrue(res["directAudioUrl"].startswith("https://bandcamp.com/stream_redirect"))
+
+            cards = fs._adapter_archive_audio("fly anakin", 3, {})
+            self.assertEqual(len(cards), 1)
+            self.assertEqual(cards[0]["title"], "FlySiifu's (Deluxe Edition)")
+            ia_urls = [u for u in seen_urls if "archive.org/advancedsearch.php" in u]
+            self.assertTrue(ia_urls)
+            self.assertIn("fly+AND+anakin", ia_urls[0])
+            self.assertNotIn("downloads+desc", ia_urls[0])
+        finally:
+            fs.fetch_url_bytes = orig_fetch
+
 
 if __name__ == "__main__":
     unittest.main()

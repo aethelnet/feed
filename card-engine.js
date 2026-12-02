@@ -1725,6 +1725,15 @@
     }
   }
 
+  function buildBandcampRefreshUrl(blk) {
+    const qs = new URLSearchParams({ adapter: "bandcamp" });
+    if (blk && blk.sourceUrl) qs.set("url", String(blk.sourceUrl));
+    if (blk && blk.bandcampBandId) qs.set("bandId", String(blk.bandcampBandId));
+    if (blk && blk.bandcampTralbumId) qs.set("tralbumId", String(blk.bandcampTralbumId));
+    if (blk && blk.bandcampTralbumType) qs.set("tralbumType", String(blk.bandcampTralbumType));
+    return `/api/adapters/audio-refresh?${qs.toString()}`;
+  }
+
   async function togglePlayAudio(key, block, onStateChange = null) {
     if (activeAudio && activeAudio.key === key) {
       stopAudio(true, false, false);
@@ -1735,16 +1744,12 @@
 
     const blk = block || {};
     const startSec = Math.max(0, Number(blk.startSec || 0));
-    const rawDur = Number(blk.durationSec || 0);
-    const hasKnownDur = rawDur > 0;
-    const dur = hasKnownDur ? rawDur : 60;
+    let rawDur = Number(blk.durationSec || 0);
+    let hasKnownDur = rawDur > 0;
+    let dur = hasKnownDur ? rawDur : 60;
     const rawEnd = Number(blk.endSec || 0);
-    const endSec = hasKnownDur ? Math.min(dur, Math.max(startSec + 1, rawEnd > 0 ? rawEnd : dur)) : Number.POSITIVE_INFINITY;
+    let endSec = hasKnownDur ? Math.min(dur, Math.max(startSec + 1, rawEnd > 0 ? rawEnd : dur)) : Number.POSITIVE_INFINITY;
     const resumeSecRaw = Number(blk.resumeSec);
-    const initialSec =
-      Number.isFinite(resumeSecRaw) && resumeSecRaw > startSec + 1 && (!Number.isFinite(endSec) || resumeSecRaw < endSec - 1.5)
-        ? resumeSecRaw
-        : startSec;
 
     // 1. Direct Audio Stream URL (Bandcamp, Nina, Deezer, Internet Archive, Podcast, local IndexedDB Blob!)
     let streamUrl = blk.audioUrl || null;
@@ -1752,16 +1757,25 @@
       streamUrl = await getBlobUrl(blk.blobCid);
       if (myGen !== playGeneration) return false;
     }
-    if (!streamUrl && blk.adapterId === "bandcamp" && blk.sourceUrl) {
+    if (!streamUrl && blk.adapterId === "bandcamp" && (blk.sourceUrl || (blk.bandcampBandId && blk.bandcampTralbumId))) {
       try {
-        const r = await fetch(`/api/adapters/audio-refresh?adapter=bandcamp&url=${encodeURIComponent(blk.sourceUrl)}`);
+        const r = await fetch(buildBandcampRefreshUrl(blk));
         if (myGen !== playGeneration) return false;
         const j = await r.json();
         if (myGen !== playGeneration) return false;
-        if (r.ok && j && j.ok && j.audioUrl) {
-          streamUrl = j.audioUrl;
+        if (r.ok && j && j.ok && (j.audioUrl || j.directAudioUrl)) {
+          streamUrl = j.audioUrl || j.directAudioUrl;
           blk.audioUrl = streamUrl;
-          if (j.durationSec) blk.durationSec = j.durationSec;
+          if (j.preferDirect && blk.bypassProxy !== false) blk.bypassProxy = true;
+          if (j.durationSec) {
+            blk.durationSec = Number(j.durationSec);
+            rawDur = blk.durationSec;
+            hasKnownDur = rawDur > 0;
+            dur = hasKnownDur ? rawDur : 60;
+            endSec = hasKnownDur ? Math.min(dur, Math.max(startSec + 1, rawEnd > 0 ? rawEnd : dur)) : Number.POSITIVE_INFINITY;
+          }
+          if (j.label) blk.resolvedTrackLabel = String(j.label);
+          if (Array.isArray(j.tracks) && j.tracks.length) blk.albumTracks = j.tracks;
         }
       } catch {}
       if (myGen !== playGeneration) return false;
@@ -1774,10 +1788,19 @@
           streamUrl = meta.audioTracks[0].audioUrl;
           blk.audioUrl = streamUrl;
           blk.durationSec = meta.audioTracks[0].durationSec;
+          rawDur = Number(blk.durationSec || 0);
+          hasKnownDur = rawDur > 0;
+          dur = hasKnownDur ? rawDur : 60;
+          endSec = hasKnownDur ? Math.min(dur, Math.max(startSec + 1, rawEnd > 0 ? rawEnd : dur)) : Number.POSITIVE_INFINITY;
         }
       } catch {}
       if (myGen !== playGeneration) return false;
     }
+
+    const initialSec =
+      Number.isFinite(resumeSecRaw) && resumeSecRaw > startSec + 1 && (!Number.isFinite(endSec) || resumeSecRaw < endSec - 1.5)
+        ? resumeSecRaw
+        : startSec;
 
     if (myGen !== playGeneration) return false;
 
@@ -1845,15 +1868,19 @@
           } catch {}
           if (isStale()) return;
         }
-        if (blk.adapterId === "bandcamp" && blk.sourceUrl) {
+        if (blk.adapterId === "bandcamp" && (blk.sourceUrl || (blk.bandcampBandId && blk.bandcampTralbumId))) {
           try {
-            const r = await fetch(`/api/adapters/audio-refresh?adapter=bandcamp&url=${encodeURIComponent(blk.sourceUrl)}`);
+            const r = await fetch(buildBandcampRefreshUrl(blk));
             if (isStale()) return;
             const j = await r.json();
             if (isStale()) return;
-            if (r.ok && j && j.ok && j.audioUrl) {
-              blk.audioUrl = j.audioUrl;
-              el.src = j.audioUrl;
+            if (r.ok && j && j.ok && (j.audioUrl || j.directAudioUrl)) {
+              blk.audioUrl = j.audioUrl || j.directAudioUrl;
+              const useDirect = Boolean((blk.bypassProxy === true || (j.preferDirect && blk.bypassProxy !== false)) && j.directAudioUrl);
+              const nextSrc = useDirect ? j.directAudioUrl : (j.audioUrl || j.directAudioUrl);
+              usingProxy = !useDirect && nextSrc.startsWith("/api/proxy/audio?");
+              if (activeAudio && activeAudio.key === key) activeAudio.usingProxy = usingProxy;
+              el.src = nextSrc;
               el.currentTime = initialSec;
               el.play().catch(() => { if (!isStale()) stopAudio(true, false); });
               return;

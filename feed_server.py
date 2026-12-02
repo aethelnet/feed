@@ -3288,18 +3288,32 @@ def _adapter_nasa(query: str, limit: int, keys: dict, *, allow_local_test: bool 
 
 
 def _adapter_archive_audio(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
-    full_q = f"({query}) AND mediatype:(audio)"
-    qs = urllib.parse.urlencode({
-        "q": full_q,
-        "fl[]": ["identifier", "title", "creator", "year", "description", "subject", "format"],
-        "sort[]": "downloads desc",
-        "rows": str(limit),
-        "page": "1",
-        "output": "json",
-    }, doseq=True)
-    raw, ctype, _ = fetch_url_bytes(f"https://archive.org/advancedsearch.php?{qs}", allow_local_test=allow_local_test)
-    payload = json.loads(decode_bytes(raw, ctype))
-    docs = ((payload.get("response") or {}).get("docs") or [])[:limit]
+    clean_q = clean_ws(query)
+    has_bool = bool(re.search(r'\b(AND|OR|NOT)\b|[:"]', clean_q))
+    terms = [re.sub(r"[^a-zA-Z0-9äöüßÄÖÜ_-]+", "", w) for w in clean_q.split()]
+    terms = [t for t in terms if len(t) >= 2]
+
+    def _run_ia_query(q_expr: str, sort_downloads: bool) -> list[dict]:
+        params = {
+            "q": q_expr,
+            "fl[]": ["identifier", "title", "creator", "year", "description", "subject", "format"],
+            "rows": str(limit),
+            "page": "1",
+            "output": "json",
+        }
+        if sort_downloads:
+            params["sort[]"] = "downloads desc"
+        qs = urllib.parse.urlencode(params, doseq=True)
+        raw, ctype, _ = fetch_url_bytes(f"https://archive.org/advancedsearch.php?{qs}", allow_local_test=allow_local_test)
+        payload = json.loads(decode_bytes(raw, ctype))
+        return ((payload.get("response") or {}).get("docs") or [])[:limit]
+
+    docs: list[dict] = []
+    if not has_bool and len(terms) >= 2:
+        # Strict AND + relevance sort prevents multi-word music queries (e.g. "fly anakin") from pulling unrelated high-download SEO uploads!
+        docs = _run_ia_query(f"({' AND '.join(terms)}) AND mediatype:(audio)", sort_downloads=False)
+    if not docs:
+        docs = _run_ia_query(f"({clean_q}) AND mediatype:(audio)", sort_downloads=True)
     cards: list[dict] = []
     for d in docs:
         ident = str(d.get("identifier") or "").strip()
@@ -3898,8 +3912,9 @@ def _adapter_bandcamp(query: str, limit: int, keys: dict, *, allow_local_test: b
             loc = clean_ws(str(it.get("location") or ""))[:40]
             bc_type = str(it.get("type") or "").strip().lower()
             bc_id = str(it.get("id") or "").strip()
+            bc_band_id = str(it.get("band_id") or "").strip()
             bc_embed = (
-                f"https://bandcamp.com/EmbeddedPlayer/{'album' if bc_type == 'a' else 'track'}={bc_id}/size=small/bgcol=ffffff/linkcol=181816/transparent=true/"
+                f"https://bandcamp.com/EmbeddedPlayer/{'album' if bc_type == 'a' else 'track'}={bc_id}/size=large/bgcol=ffffff/linkcol=181816/tracklist=false/artwork=small/transparent=true/"
                 if bc_type in ("a", "t") and bc_id.isdigit()
                 else ""
             )
@@ -3910,6 +3925,8 @@ def _adapter_bandcamp(query: str, limit: int, keys: dict, *, allow_local_test: b
                     "label": f"{artist} — {title}"[:64],
                     "audioUrl": None,
                     **({"audioEmbedUrl": bc_embed, "audioProvider": "bandcamp"} if bc_embed else {}),
+                    **({"bandcampBandId": bc_band_id} if bc_band_id.isdigit() else {}),
+                    **({"bandcampTralbumId": bc_id, "bandcampTralbumType": bc_type} if bc_type in ("a", "t") and bc_id.isdigit() else {}),
                     "adapterId": "bandcamp",
                     "sourceUrl": item_url,
                     "durationSec": 0,
@@ -4783,7 +4800,91 @@ def _adapter_dailymotion(query: str, limit: int, keys: dict, *, allow_local_test
     return cards
 
 
-def refresh_adapter_audio_url(adapter: str, track_id: str = "", source_url: str = "", *, allow_local_test: bool = False) -> dict:
+def _fetch_bandcamp_tralbum_json(band_id: str, tralbum_id: str, tralbum_type: str = "a", *, allow_local_test: bool = False) -> dict | None:
+    """Resolve playable Bandcamp MP3 streams & tracklist via Bandcamp's public JSON API (works cleanly on VPS without HTML bot challenges)."""
+    bid = re.sub(r"[^0-9]+", "", str(band_id or ""))
+    tid = re.sub(r"[^0-9]+", "", str(tralbum_id or ""))
+    ttype = "t" if str(tralbum_type or "").strip().lower().startswith("t") else "a"
+    if not bid or not tid:
+        return None
+    u = f"https://bandcamp.com/api/mobile/24/tralbum_details?band_id={bid}&tralbum_type={ttype}&tralbum_id={tid}"
+    raw, ctype, _ = fetch_url_bytes(u, allow_local_test=allow_local_test)
+    body = json.loads(decode_bytes(raw, ctype))
+    if not isinstance(body, dict):
+        return None
+    tracks_out: list[dict] = []
+    for idx, tr in enumerate(body.get("tracks") or []):
+        if not isinstance(tr, dict):
+            continue
+        smap = tr.get("streaming_url") if isinstance(tr.get("streaming_url"), dict) else {}
+        mp3_u = str(smap.get("mp3-128") or smap.get("mp3-v0") or "").strip()
+        if not re.match(r"^https?://", mp3_u, re.I):
+            continue
+        dur = max(10, int(round(float(tr.get("duration") or 180))))
+        ttl = clean_ws(str(tr.get("title") or body.get("title") or f"Track {idx + 1}"))[:80]
+        tracks_out.append({
+            "title": ttl,
+            "durationSec": dur,
+            "audioUrl": proxy_audio_url(mp3_u),
+            "directAudioUrl": mp3_u,
+        })
+    if not tracks_out:
+        return None
+    tags_out: list[str] = []
+    for tg in body.get("tags") or []:
+        if isinstance(tg, dict):
+            tn = _slug_tag(str(tg.get("norm_name") or tg.get("name") or ""))
+            if tn and tn not in tags_out:
+                tags_out.append(tn)
+    t0 = tracks_out[0]
+    return {
+        "ok": True,
+        "adapter": "bandcamp",
+        "audioUrl": t0["audioUrl"],
+        "directAudioUrl": t0["directAudioUrl"],
+        "preferDirect": True,
+        "durationSec": t0["durationSec"],
+        "label": t0["title"],
+        "trackCount": len(tracks_out),
+        "tracks": tracks_out[:24],
+        "tags": tags_out[:6],
+    }
+
+
+def _lookup_bandcamp_ids_from_url(source_url: str, *, allow_local_test: bool = False) -> tuple[str, str, str]:
+    """Resolve (band_id, tralbum_id, tralbum_type) for a Bandcamp album/track URL via public JSON autocomplete."""
+    try:
+        pu = urllib.parse.urlparse(source_url)
+        slug_parts = [p for p in (pu.path or "").split("/") if p]
+        host_sub = (pu.hostname or "").split(".")[0]
+        q_hint = clean_ws(f"{host_sub.replace('-', ' ')} {(slug_parts[-1] if slug_parts else '').replace('-', ' ')}")[:80]
+        if not q_hint:
+            return ("", "", "")
+        qs = urllib.parse.urlencode({"q": q_hint, "param_with_locations": "true"})
+        raw, ctype, _ = fetch_url_bytes(f"https://bandcamp.com/api/fuzzysearch/2/app_autocomplete?{qs}", allow_local_test=allow_local_test)
+        rows = (json.loads(decode_bytes(raw, ctype)) or {}).get("results") or []
+        norm_target = source_url.rstrip("/").lower()
+        for r in rows:
+            if not isinstance(r, dict) or r.get("type") not in ("a", "t"):
+                continue
+            ru = re.sub(r"^https?://[^/]+(?=https?://)", "", str(r.get("url") or "")).split("?", 1)[0].rstrip("/").lower()
+            if ru == norm_target or (slug_parts and slug_parts[-1].lower() in ru):
+                return (str(r.get("band_id") or ""), str(r.get("id") or ""), str(r.get("type") or "a"))
+    except Exception:
+        pass
+    return ("", "", "")
+
+
+def refresh_adapter_audio_url(
+    adapter: str,
+    track_id: str = "",
+    source_url: str = "",
+    *,
+    band_id: str = "",
+    tralbum_id: str = "",
+    tralbum_type: str = "",
+    allow_local_test: bool = False,
+) -> dict:
     """Self-healing audio URL resolver for full-length track streams (Audius, Bandcamp)."""
     aid = (adapter or "").strip().lower()
     if aid == "audius":
@@ -4797,22 +4898,40 @@ def refresh_adapter_audio_url(adapter: str, track_id: str = "", source_url: str 
         stream_raw = f"https://api.audius.co/v1/tracks/{urllib.parse.quote(tid, safe='')}/stream"
         return {"ok": True, "adapter": "audius", "trackId": tid, "audioUrl": proxy_audio_url(stream_raw), "durationSec": dur}
     if aid == "bandcamp":
+        # 1. Preferred path: Bandcamp public JSON tralbum_details (works on both VPS & localhost!)
+        if band_id and tralbum_id:
+            try:
+                jres = _fetch_bandcamp_tralbum_json(band_id, tralbum_id, tralbum_type or "a", allow_local_test=allow_local_test)
+                if jres:
+                    return jres
+            except Exception:
+                pass
         u = (source_url or "").strip()
         if not re.match(r"^https?://", u, re.I):
             raise ValueError("Bandcamp-URL fehlt")
-        raw, ctype, final_u = fetch_url_bytes(u, allow_local_test=allow_local_test)
-        meta = extract_bandcamp_metadata(decode_bytes(raw, ctype), final_u)
-        if not meta.get("tracks"):
-            raise ValueError("Kein direkter Bandcamp-Stream auf dieser Seite gefunden")
-        t0 = meta["tracks"][0]
-        return {
-            "ok": True,
-            "adapter": "bandcamp",
-            "audioUrl": t0["audioUrl"],
-            "durationSec": t0["durationSec"],
-            "label": t0["title"],
-            "tags": meta.get("tags", []),
-        }
+        # 2. Try HTML metadata extraction (fast on residential localhost & offline fixture tests)
+        try:
+            raw, ctype, final_u = fetch_url_bytes(u, allow_local_test=allow_local_test)
+            meta = extract_bandcamp_metadata(decode_bytes(raw, ctype), final_u)
+            if meta.get("tracks"):
+                t0 = meta["tracks"][0]
+                return {
+                    "ok": True,
+                    "adapter": "bandcamp",
+                    "audioUrl": t0["audioUrl"],
+                    "durationSec": t0["durationSec"],
+                    "label": t0["title"],
+                    "tags": meta.get("tags", []),
+                }
+        except Exception:
+            pass
+        # 3. Fallback via public JSON autocomplete -> tralbum_details (handles pasted Bandcamp URLs on VPS!)
+        bid2, tid2, ttype2 = _lookup_bandcamp_ids_from_url(u, allow_local_test=allow_local_test)
+        if bid2 and tid2:
+            jres2 = _fetch_bandcamp_tralbum_json(bid2, tid2, ttype2, allow_local_test=allow_local_test)
+            if jres2:
+                return jres2
+        raise ValueError("Kein direkter Bandcamp-Stream auf dieser Seite gefunden")
     raise ValueError(f"Audio-Refresh für Adapter '{aid}' nicht unterstützt")
 
 
@@ -8750,8 +8869,19 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             aid = (qs.get("adapter") or [""])[0].strip()
             tid = (qs.get("id") or [""])[0].strip()
             surl = (qs.get("url") or [""])[0].strip()
+            bc_bid = (qs.get("bandId") or [""])[0].strip()
+            bc_tid = (qs.get("tralbumId") or [""])[0].strip()
+            bc_ttype = (qs.get("tralbumType") or [""])[0].strip()
             try:
-                res = refresh_adapter_audio_url(aid, tid, surl, allow_local_test=self.allow_local_test)
+                res = refresh_adapter_audio_url(
+                    aid,
+                    tid,
+                    surl,
+                    band_id=bc_bid,
+                    tralbum_id=bc_tid,
+                    tralbum_type=bc_ttype,
+                    allow_local_test=self.allow_local_test,
+                )
                 self._send_json(res)
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
