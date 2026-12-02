@@ -19182,3 +19182,92 @@ html[dir="rtl"] .soc-p2p-qr-panel input[readonly] {
   border: 1px dashed rgba(255, 255, 255, 0.85);
   pointer-events: none;
 }
+
+/* ==================== v151: BLATT STATUS BADGES, FULL-CARD BALANCE & MOBILE TOUCH HYGIENE ==================== */
+.sh-doc-status {
+  display: inline-block;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1.5;
+  vertical-align: baseline;
+}
+.sh-doc-status.is-local {
+  border-color: var(--border-strong);
+  color: var(--text-2);
+}
+.sh-doc-status.is-pub {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--surface);
+}
+
+/* Fill the calm lower half of square 2D text & audio cards cleanly */
+.tile.is-v-text:not(.is-unfolded):not(.has-hero-media) .t-vinner,
+.tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+.tile.is-v-text:not(.is-unfolded):not(.has-hero-media) .t-body {
+  -webkit-line-clamp: 7;
+  line-height: 1.48;
+}
+.t-card-quiet-tags {
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px dashed color-mix(in srgb, var(--border) 62%, transparent);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.t-audio-notes {
+  -webkit-line-clamp: 3;
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.t-audio-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded) .t-audio-strip {
+  margin-top: auto;
+}
+
+/* Mobile ergonomics: crisp + Notiz button & touch hold-to-lift without browser text-selection conflict */
+.hud-new-note-btn {
+  font-weight: 600;
+  color: var(--text);
+}
+.tile:not(.is-unfolded):not(.is-in-place-edit):not(.is-inline-forging) {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.soc-lang-seg {
+  flex-wrap: wrap;
+}
+.soc-p2p-blk .soc-badge {
+  white-space: nowrap;
+}
+/* Ensure Sheet-transferred custom cardStyle (paper tone, font, heading accent) wins over base .tile grotesk defaults while respecting reader overrides */
+body:not(.ro-no-colors) .tile.has-custom-style {
+  background-color: var(--cs-bg, var(--surface));
+  color: var(--cs-ink, var(--text));
+}
+body:not(.ro-no-colors) .tile.has-custom-style .t-title {
+  color: var(--cs-accent, var(--cs-ink, var(--text)));
+}
+body:not(.ro-no-fonts) .tile.has-custom-style.f-editorial,
+body:not(.ro-no-fonts) .tile.has-custom-style.f-editorial .t-title {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+}
+body:not(.ro-no-fonts) .tile.has-custom-style.f-mono,
+body:not(.ro-no-fonts) .tile.has-custom-style.f-mono .t-title {
+  font-family: var(--mono);
+}

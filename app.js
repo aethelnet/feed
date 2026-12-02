@@ -8893,6 +8893,7 @@
           <button type="button" class="cb-act ${saved ? "is-on" : ""}" data-save-uid="${esc(uid)}" data-back-save-id="${esc(baseId)}">${saved ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
           <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(uid)}" data-back-pin-id="${esc(baseId)}">${pinned ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
           <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(uid)}" data-back-space-id="${esc(baseId)}">${spacesContainingCount ? `${T("Fach", "Bay")} (${spacesContainingCount})` : T("+ Fach", "+ Bay")}</button>
+          <button type="button" class="cb-act" data-cite-to-sheet="${esc(baseId)}" title="${T("Neues Blatt mit dieser Karte als Zitat & Quelle öffnen (zum Gestalten & Teilen)", "Open a new Sheet citing this card (to write, style & share)")}">✎ ${T("In Blatt", "To Sheet")}</button>
           <button type="button" class="cb-act" data-back-remix="${esc(baseId)}" title="${T("Als eigenen bearbeitbaren Ableger (inkl. Audio/Bild) auf den Tisch legen — Original bleibt unberührt", "Branch as an editable tile (incl. audio/image) on your desk — original stays intact")}">⑂ ${T("Ableger", "Branch")}</button>
           ${
             !inReader && !sp?.isUserSpace
@@ -12343,7 +12344,29 @@
           compact: false,
           extraCls: "lens-wave-bars",
         });
+        const rawAudioBody = String(t.body || "").trim();
+        const isRedundantAudioBody =
+          !rawAudioBody ||
+          /^(article url|https?:\/\/)/i.test(rawAudioBody) ||
+          rawAudioBody.toLowerCase() === String(t.title || "").trim().toLowerCase();
+        const audioNotesHtml = !isRedundantAudioBody
+          ? `<p class="t-body t-audio-notes" data-open-uid="${esc(t.uid)}">${esc(shortLabel(rawAudioBody, 175))}</p>`
+          : "";
+        const audioTagChips = (t.tags || [])
+          .filter((tg) => {
+            const k = String(tg || "").toLowerCase().trim();
+            return k && !["audio", "bandcamp", "rss", "web", "feed"].includes(k);
+          })
+          .slice(0, 3)
+          .map((tg) => {
+            const tInk = getCustomTagColor(tg);
+            return `<button type="button" class="t-vtag" data-explore-tag="${esc(tg)}">${tInk ? `<i class="t-vtag-dot" style="background:${esc(tInk)}" aria-hidden="true"></i>` : ""}#${esc(tg)}</button>`;
+          })
+          .join("");
+        const audioTagsHtml = audioTagChips ? `<div class="t-audio-tags">${audioTagChips}</div>` : "";
         return `
+          ${audioNotesHtml}
+          ${audioTagsHtml}
           <div class="t-audio-strip${isPlayingThisCard ? " is-playing" : ""}" data-wf-time-host="${esc(t.baseId)}::0">
             <button type="button" class="wf-play-btn ${isPlayingThisCard ? "playing" : ""}" data-play-tile="${esc(t.uid)}" title="${T("Audio abspielen / stoppen", "Play / stop audio")}">${isPlayingThisCard ? "■" : "▶"}</button>
             ${compactWfHtml}
@@ -13849,6 +13872,7 @@
             ${forkHtml}
             ${labyrinthHtml}
             ${mainBodyHtml}
+            ${!isAudioWithCover && !compLayout && quietTagsHtml && !t.isAnchorTile ? `<div class="t-card-quiet-tags">${quietTagsHtml}</div>` : ""}
             ${(() => {
               const myPub = window.FEED_SOCIAL?.getIdentitySync()?.pubId || "";
               if (!sp?.isUserSpace || !t.socialPostId || !myPub || t.socialPubId !== myPub) return "";
@@ -16749,6 +16773,9 @@
                 holdLiftTimer = null;
                 holdLiftCandidate = null;
                 moved = true;
+                if (downPointerType === "touch") {
+                  try { navigator.vibrate?.(16); } catch {}
+                }
                 startCardSlideDrag(c.pointerId, c.tileEl, c.tileObj, c.x, c.y, {
           moveWholeDeck: !!(e.shiftKey && c.tileObj && c.tileObj.isFinishedDeck),
         });
@@ -18799,6 +18826,18 @@
     if (backRecipeBtn) {
       e.stopPropagation();
       setDrawerOpen(true);
+      return;
+    }
+    const citeSheetBtn = e.target.closest("[data-cite-to-sheet]");
+    if (citeSheetBtn) {
+      e.stopPropagation();
+      const orig = DATA.cards.find((c) => c.id === citeSheetBtn.dataset.citeToSheet);
+      if (orig && window.FEED_SHEET?.citeCardInNewSheet) {
+        flipCardOnTable(null, false);
+        setAppMode("sheet");
+        window.FEED_SHEET.citeCardInNewSheet(orig);
+        toast(T(`Neues Blatt mit „${shortLabel(orig.title || "Karte", 26)}“ gestartet`, `Started new Sheet with "${shortLabel(orig.title || "Card", 26)}"`));
+      }
       return;
     }
     const backRemixBtn = e.target.closest("[data-back-remix]");
@@ -24326,6 +24365,18 @@
         setDrawerOpen(true);
         return true;
       }
+      const bCiteSheet = e.target.closest("[data-cite-to-sheet]");
+      if (bCiteSheet) {
+        e.stopPropagation();
+        const orig = DATA.cards.find((x) => x.id === bCiteSheet.dataset.citeToSheet) || c;
+        if (orig && window.FEED_SHEET?.citeCardInNewSheet) {
+          closeQuiet();
+          setAppMode("sheet");
+          window.FEED_SHEET.citeCardInNewSheet(orig);
+          toast(T(`Neues Blatt mit „${shortLabel(orig.title || "Karte", 26)}“ gestartet`, `Started new Sheet with "${shortLabel(orig.title || "Card", 26)}"`));
+        }
+        return true;
+      }
       const bRemix = e.target.closest("[data-back-remix]");
       if (bRemix) {
         e.stopPropagation();
@@ -28056,12 +28107,14 @@
                     )
                     .join("")}</div>`
                 : "";
+              const shortPeerId = S.formatShortId(p.pubId);
+              const showPeerShortId = String(p.name || "").trim().toLowerCase() !== String(shortPeerId || "").trim().toLowerCase();
               return `<div class="soc-peer-row is-col ${p.mutual ? "is-mutual" : ""}">
                  <div class="soc-peer-top">
                    <span class="soc-peer-lbl">
                      <strong>${esc(p.name)}</strong>
                      ${p.mutual ? `<span class="soc-badge is-fol mono">${T("↔ Freunde", "↔ Mutual")}</span>` : ""}
-                     <span class="mono sm muted">${esc(S.formatShortId(p.pubId))}</span>
+                     ${showPeerShortId ? `<span class="mono sm muted">${esc(shortPeerId)}</span>` : ""}
                    </span>
                    <div class="soc-peer-ctrls">
                      <button type="button" class="soc-micro-btn" data-soc-open-space="${esc(p.pubId)}" title="${T("Nutzer-Tisch & Portfolio öffnen", "Open user desk & portfolio")}">${T("Tisch ↗", "Desk ↗")}</button>
@@ -28274,6 +28327,8 @@
     const langBtnsHtml = [
       ["de", "DE"],
       ["en", "EN"],
+      ["es", "ES"],
+      ["fr", "FR"],
       ["fa", "فارسی"],
       ["zh", "中文"],
       ["ru", "RU"],
@@ -28408,7 +28463,7 @@
         <div class="soc-row-between">
           <span class="mono sm">${T("SPRACHE", "Language")}</span>
         </div>
-        <div class="soc-seg is-full" role="group" aria-label="Language / Sprache">${langBtnsHtml}</div>
+        <div class="soc-seg is-full soc-lang-seg" role="group" aria-label="Language / Sprache">${langBtnsHtml}</div>
       </div>
 
       <details class="soc-sub-blk soc-adv-details" id="soc-privacy-details">
@@ -34394,6 +34449,14 @@
     toggleShelfPopover(false);
     openQuickSearch();
   });
+  $("#btn-hud-new-note")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleShelfPopover(false);
+    setAppMode("sheet");
+    if (window.FEED_SHEET?.openNewBlankSheet) {
+      window.FEED_SHEET.openNewBlankSheet();
+    }
+  });
   $("#btn-shelf-search")?.addEventListener("click", (e) => {
     e.stopPropagation();
     toggleShelfPopover(false);
@@ -36236,6 +36299,14 @@
         jumpToCardInContext(cardId);
       },
       openKreisDrawer: () => setKreisDrawerOpen(true),
+      openMyPortfolio: async () => {
+        if (!window.FEED_SOCIAL) return;
+        const id = await window.FEED_SOCIAL.ensureIdentity();
+        if (id && id.pubId) {
+          setAppMode("feed");
+          openUserSpace(id.pubId);
+        }
+      },
       refreshUserSpace: (pubId) => {
         const pid = pubId || (window.FEED_SOCIAL && window.FEED_SOCIAL.getIdentitySync()?.pubId);
         if (!pid) return;
@@ -36244,15 +36315,20 @@
           openUserSpace(pid, { silent: true, stayInMode: true, keepActiveSpace: activeSpace()?.ownerPubId !== pid });
         }
       },
-      publishSheetCard: ({ existingCardId, sheetDocId, spaceId, title, body, tags, blocks, provenance, sheetBodyHtml, replyTo, silent = false, stayInSheet = false }) => {
+      publishSheetCard: ({ existingCardId, sheetDocId, spaceId, title, body, tags, blocks, provenance, sheetBodyHtml, cardStyle = null, replyTo, silent = false, stayInSheet = false }) => {
         let card = existingCardId ? DATA.cards.find((c) => c.id === existingCardId) : null;
         if (!card && sheetDocId) {
           card = DATA.cards.find((c) => c.sheetDocId === sheetDocId) || null;
         }
         const targetSpId = spaceId || card?.originSpaceId || card?.spaceId || activeSpace().id;
-        const sp = state.spaces.find((s) => s.id === targetSpId) || activeSpace();
+        let sp = state.spaces.find((s) => s.id === targetSpId) || activeSpace();
+        // Local unpublished sheets must land on a local bay (never silently disappear into a read-only UserSpace!)
+        if (sp && sp.isUserSpace) {
+          sp = state.spaces.find((s) => s.id === "mein-tisch") || state.spaces.find((s) => !s.isUserSpace) || sp;
+        }
         const isNew = !card;
         const firstImgBlk = Array.isArray(blocks) ? blocks.find((b) => b && b.type === "image" && b.imageUrl) : null;
+        const normCs = cardStyle ? normalizeCardStyle(cardStyle) : null;
         if (!card) {
           const id = `sheet-card-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
           card = {
@@ -36270,7 +36346,9 @@
             author: replyTo ? T("Du · Antwort-Blatt", "You · Reply Sheet") : T("Du · Blatt", "You · Sheet"),
             meta: replyTo ? T(`Antwort-Blatt · lokal`, `Reply sheet · local`) : T("Blatt · lokal", "Sheet · local"),
             cluster: sp.name,
-            color: sp.color || "#368470",
+            color: (normCs && normCs.accent) || sp.color || "#368470",
+            cardStyle: normCs,
+            publicCardStyle: normCs,
             title,
             body,
             coverImage: firstImgBlk ? firstImgBlk.imageUrl : null,
@@ -36296,6 +36374,11 @@
           card.replyTo = replyTo || null;
           card.title = title;
           card.body = body;
+          if (normCs) {
+            card.cardStyle = normCs;
+            card.publicCardStyle = card.stripStyleForPublic ? null : normCs;
+            if (normCs.accent) card.color = normCs.accent;
+          }
           if (firstImgBlk) card.coverImage = firstImgBlk.imageUrl;
           card.tags = tags.length ? tags : card.tags || ["blatt"];
           card.blocks = blocks;
@@ -36310,6 +36393,17 @@
         if (stayInSheet) {
           if (state.appMode === "feed") renderGrid();
           return card.id;
+        }
+        // Always switch to the actual target bay & clear restrictive format filter so the newly placed sheet is immediately visible!
+        if (sp && sp.id && state.activeSpaceId !== sp.id) {
+          state.activeSpaceId = sp.id;
+          state.diveStack = [];
+          state.floorZ = 0;
+          renderSpacesBar();
+        }
+        if (state.formatFilter && state.formatFilter !== "all") {
+          state.formatFilter = "all";
+          renderFormatFilterBar?.();
         }
         setAppMode("feed");
         if (isNew) {
@@ -36328,14 +36422,14 @@
         renderGrid(null, { animateLabyrinth: true });
         const landed = state.currentTiles.find((x) => x.baseId === card.id);
         if (landed) {
-          state.target.x = landed.wx;
-          state.target.y = landed.wy;
+          state.cam.x = state.target.x = landed.wx;
+          state.cam.y = state.target.y = landed.wy;
         }
         if (!silent) {
           toast(
             isNew
-              ? T(`Blatt „${shortLabel(title, 26)}“ auf dem Feed-Tisch abgelegt`, `Sheet "${shortLabel(title, 26)}" placed on Feed desk`)
-              : T(`Blatt „${shortLabel(title, 26)}“ auf dem Tisch aktualisiert`, `Sheet "${shortLabel(title, 26)}" updated on desk`)
+              ? T(`Blatt „${shortLabel(title, 26)}“ auf „${sp.name}“ abgelegt`, `Sheet "${shortLabel(title, 26)}" placed on "${sp.name}"`)
+              : T(`Blatt „${shortLabel(title, 26)}“ auf „${sp.name}“ aktualisiert`, `Sheet "${shortLabel(title, 26)}" updated on "${sp.name}"`)
           );
         }
         return card.id;

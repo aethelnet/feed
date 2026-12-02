@@ -779,10 +779,8 @@
     const S = window.FEED_SOCIAL;
     if (!S) return false;
     const prefs = S.getPrefs ? S.getPrefs() : null;
-    if (!prefs || !prefs.enabled) return false;
-    const id = S.getIdentitySync ? S.getIdentitySync() : null;
-    const hasPeers = Object.keys(prefs.following || {}).length > 0 || Object.keys(prefs.vouches || {}).length > 0;
-    return !!(id && id.pubId) || hasPeers;
+    // Allow sharing to Portfolio directly even before the 1st key is generated (postToRelay calls ensureIdentity automatically!)
+    return !!(prefs && prefs.enabled);
   }
 
   function buildSheetPageStyleVars(docStyle) {
@@ -2699,11 +2697,17 @@
               const cc = collectCitations(d).length;
               const fn = String(d.folder || "").trim();
               const dTags = (d.tags || []).slice(0, 2);
+              const pubInfo = d.portfolioPub && typeof d.portfolioPub === "object" ? d.portfolioPub : null;
+              const statusBadgeHtml = pubInfo
+                ? `<span class="sh-doc-status is-pub mono">${pubInfo.e2ee ? T("Portfolio · ↔ E2E", "Portfolio · ↔ E2E") : pubInfo.contentVis === "all" ? T("Portfolio · Alle", "Portfolio · All") : `${T("Portfolio", "Portfolio")} · ${esc(pubInfo.contentVis || "")}`}</span>`
+                : d.publishedCardId
+                  ? `<span class="sh-doc-status is-local mono">${T("Auf Fach (lokal)", "On bay (local)")}</span>`
+                  : `<span class="sh-doc-status mono">${T("Entwurf", "Draft")}</span>`;
               return `
           <div class="sh-doc-row ${isAct ? "active" : ""}" data-sh-open-doc="${esc(d.id)}" ${!isAct ? `data-sh-doc-drop="${esc(d.id)}"` : ""} title="${!isAct ? T("Öffnen — oder einen Block vom aktiven Blatt hierher ziehen", "Open — or drag a block from the active sheet onto here") : ""}">
             <div class="sh-doc-row-main">
               <div class="sh-doc-row-title">${d.replyTo ? "↳ " : ""}${esc((d.title || "").trim() || (d.replyTo ? `${T("Antwort auf", "Reply to")} ${d.replyTo.author}` : T("Unbenanntes Blatt", "Untitled sheet")))}</div>
-              <div class="sh-doc-row-meta mono">${fn ? `<span class="sh-doc-folder-pill">${esc(fn)}</span> ` : ""}${wc} ${T("Wörter", "words")}${cc ? ` · ${cc} ${T("Quellen", "sources")}` : ""}${dTags.length ? ` · ${dTags.map((t) => `#${esc(t)}`).join(" ")}` : ""}</div>
+              <div class="sh-doc-row-meta mono">${statusBadgeHtml} ${fn ? `<span class="sh-doc-folder-pill">${esc(fn)}</span> ` : ""}${wc} ${T("Wörter", "words")}${cc ? ` · ${cc} ${T("Quellen", "sources")}` : ""}${dTags.length ? ` · ${dTags.map((t) => `#${esc(t)}`).join(" ")}` : ""}</div>
             </div>
             ${
               scopedDocs.length > 1 || sheetState.docs.length > 1
@@ -3378,7 +3382,7 @@
                       : cMode === "private"
                         ? T("Privat", "Private")
                         : S.formatVisLabel(cMode, true);
-                    return `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Signiert in dein Portfolio / deinen Freundeskreis teilen (Trust-Level, Foto- & Namens-Schutz wählen)", "Publish signed to your Portfolio / Circle (choose trust level, photo & name visibility)")}">${T("↗ Ins Portfolio", "↗ Portfolio")}: ${esc(shortTarget)} ▾</button>`;
+                    return `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Signiert in dein Portfolio / deinen Freundeskreis teilen (Trust-Level, Foto- & Namens-Schutz wählen)", "Publish signed to your Portfolio / Circle (choose trust level, photo & name visibility)")}">${T("↗ Ins Portfolio", "↗ Portfolio")}: ${esc(shortTarget)} ▾</button>${doc.portfolioPub ? `<button type="button" class="sh-tb-btn" id="btn-sh-open-portfolio" title="${T("Dein Portfolio auf dem 2D-Tisch öffnen & anordnen", "Open & arrange your Portfolio on the 2D desk")}">${T("Portfolio ↗", "Portfolio ↗")}</button>` : ""}`;
                   })()
                 : ""
             }
@@ -4424,6 +4428,10 @@
         sheetState.bridge?.openKreisDrawer?.();
         return;
       }
+      if (e.target.closest("#btn-sh-open-portfolio")) {
+        sheetState.bridge?.openMyPortfolio?.();
+        return;
+      }
       if (e.target.closest("#btn-sh-cp-ref-only")) {
         walkLeafBlocks(doc.blocks, (b) => {
           const isLoc = String(b.audioUrl || "").includes("/api/local-media/stream") || b.adapterId === "local_media" || b.blobCid;
@@ -4478,10 +4486,18 @@
         })
           .then((posted) => {
             sheetState.relayBarOpen = false;
-            renderSheet();
             if (!posted.burner) {
+              doc.portfolioPub = {
+                postId: posted.id || "",
+                pubId: posted.pubId || "",
+                contentVis: cVis,
+                e2ee: !!posted.e2ee,
+                publishedAt: Date.now(),
+              };
+              touchDoc(doc, { skipFeedSync: true });
               sheetState.bridge?.refreshUserSpace?.(posted.pubId);
             }
+            renderSheet();
             const e2eeNote = posted.e2ee ? ` · ${T("E2E ✓", "E2E ✓")}` : "";
             let shareMsg;
             if (posted.burner) {
@@ -5008,6 +5024,17 @@
     }));
 
     const sheetBodyHtml = renderSheetBodyHtml(doc, true);
+    const normSt = normalizeSheetStyle(doc.sheetStyle);
+    const cardStyle =
+      normSt.bg || normSt.ink || normSt.accent || normSt.bgImage || normSt.font !== "modern"
+        ? {
+            font: normSt.font || "modern",
+            bg: normSt.bg || "",
+            ink: normSt.ink || "",
+            accent: normSt.accent || "",
+            bgImageUrl: normSt.bgImage || "",
+          }
+        : null;
     const cardId = sheetState.bridge.publishSheetCard({
       existingCardId: doc.publishedCardId || null,
       sheetDocId: doc.id,
@@ -5018,6 +5045,7 @@
       blocks: cardBlocks,
       provenance,
       sheetBodyHtml,
+      cardStyle,
       silent,
       stayInSheet,
       replyTo: doc.replyTo
@@ -5094,6 +5122,31 @@
       renderSheet();
     },
     citeCard(card) { citeCardIntoActiveSheet(card); },
+    citeCardInNewSheet(card) {
+      if (!card) return;
+      const curSpId = getActiveFeedSpaceId();
+      const fresh = createBlankSheet(card.title || "", "", curSpId);
+      if (Array.isArray(card.tags) && card.tags.length) {
+        fresh.tags = card.tags.slice(0, 4).map((t) => String(t).replace(/^#/, ""));
+      }
+      sheetState.docs.unshift(fresh);
+      sheetState.activeId = fresh.id;
+      sheetState.viewMode = "write";
+      sheetState.relayBarOpen = false;
+      citeCardIntoActiveSheet(card);
+      persistSheets();
+      renderSheet();
+    },
+    openNewBlankSheet() {
+      const curSpId = getActiveFeedSpaceId();
+      const fresh = createBlankSheet("", "", curSpId);
+      sheetState.docs.unshift(fresh);
+      sheetState.activeId = fresh.id;
+      sheetState.viewMode = "write";
+      sheetState.relayBarOpen = false;
+      persistSheets();
+      renderSheet();
+    },
     citePassage(card, opts) { return citePassageIntoActiveSheet(card, opts); },
     findQuoteLocation,
     openSheetAtBlock,
