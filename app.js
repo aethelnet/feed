@@ -20226,7 +20226,21 @@
       openCard: (baseId) => {
         const card = DATA.cards.find((c) => c && c.id === baseId);
         if (!card) return;
+        const frames = typeof getCardGalleryFrames === "function" ? getCardGalleryFrames(card) : [];
+        const textLen = String(card.body || "").trim().length;
+        // Pure photo cards open directly in the Swiss Lightbox OVER the map (Esc returns cleanly to the map!)
+        if (frames.length && (card.format === "image" || textLen < 160) && !card.sheetBodyHtml && !cardHasRealAudio(card)) {
+          if (openGalleryLightbox(card, 0)) return;
+        }
+        // Notes, sheets, articles & audio cards exit the map overlay so the unfolded Reader is immediately visible!
+        setMapMode(false, true);
+        renderGrid();
         const tile = state.currentTiles.find((t) => t && t.baseId === baseId) || { ...card, baseId: card.id };
+        if (tile && Number.isFinite(tile.wx) && Number.isFinite(tile.wy)) {
+          state.target.x = tile.wx;
+          state.target.y = tile.wy;
+          state.vel.x = state.vel.y = 0;
+        }
         openCardReader(tile);
       },
       showOnDesk: (baseId) => {
@@ -27875,7 +27889,8 @@
       if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen || state.sourcesDrawerOpen) closeAllSideDrawers();
       else animateZoomOut();
     } else if (e.key === "Escape") {
-      if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen || state.sourcesDrawerOpen) closeAllSideDrawers();
+      if (state.lightbox) closeGalleryLightbox();
+      else if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen || state.sourcesDrawerOpen) closeAllSideDrawers();
       else if (state.mapMode) setMapMode(false, false);
       else if (state.floorZ < 0) animateZoomOut();
       else if (state.floorZ === 0 && state.dilationLevel < 0) stepDilationZoom(2);
