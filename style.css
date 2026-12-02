@@ -19057,6 +19057,13 @@ html[dir="rtl"] #shelf-popover {
   direction: rtl;
   text-align: right;
 }
+html[dir="rtl"] .paper-popover .mono,
+html[dir="rtl"] .shelf-popover .mono,
+html[dir="rtl"] .hud-bar,
+html[dir="rtl"] .topbar {
+  letter-spacing: 0 !important;
+  font-family: var(--sans);
+}
 html[dir="rtl"] code,
 html[dir="rtl"] input[type="url"],
 html[dir="rtl"] #inp-soc-follow,
@@ -19564,6 +19571,13 @@ body.mode-foto .tile .t-card-quiet-tags {
 }
 
 /* ==================== v153: Single Papier Language Row & Mobile +-Expanded Tile Ergonomics ==================== */
+.paper-layout-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
 .paper-lang-row {
   display: flex;
   flex-direction: column;

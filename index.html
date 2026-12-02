@@ -83,6 +83,33 @@
       <div id="rd-lens-chips" class="preset-bar"></div>
     </div>
 
+    <div class="paper-layout-sec">
+      <div class="shelf-dial-row">
+        <span class="mono sm muted" id="paper-grid-lbl">Raster</span>
+        <div class="seg-switch" role="group" aria-label="Tisch-Raster">
+          <button type="button" class="seg-btn" data-table-mod="auto" title="Museums-Hängung — jede Karte in ihrer echten Ratio">Echt</button>
+          <button type="button" class="seg-btn active" data-table-mod="1:1">1:1</button>
+          <button type="button" class="seg-btn" data-table-mod="4:3">4:3</button>
+          <button type="button" class="seg-btn" data-table-mod="3:4">3:4</button>
+        </div>
+      </div>
+      <div class="shelf-dial-row">
+        <span class="mono sm muted" id="paper-gap-lbl">Fuge</span>
+        <div class="seg-switch" role="group" aria-label="Tisch-Fuge">
+          <button type="button" class="seg-btn active" data-table-gap="0">0</button>
+          <button type="button" class="seg-btn" data-table-gap="16">16</button>
+          <button type="button" class="seg-btn" data-table-gap="28">28</button>
+        </div>
+      </div>
+      <div class="shelf-dial-row">
+        <span class="mono sm muted" id="paper-audio-cov-lbl">Audio-Cover</span>
+        <div class="seg-switch" role="group" aria-label="Audio-Cover Darstellung">
+          <button type="button" class="seg-btn active" data-audio-cover-mode="sleeve" title="Unbeschnittenes 1:1-Plattencover neben dem Titel">1:1</button>
+          <button type="button" class="seg-btn" data-audio-cover-mode="fill" title="Flächig oben gefüllt (ohne leeren Rand)">Gefüllt</button>
+        </div>
+      </div>
+    </div>
+
     <div class="paper-builder-sec">
       <div class="rd-row-between">
         <span class="mono sm muted" style="letter-spacing:0.06em;">EIGENE MISCHUNG</span>
@@ -136,7 +163,7 @@
     <div class="paper-lang-row">
       <div class="rd-row-between">
         <span class="mono sm muted" id="paper-lang-lbl" style="letter-spacing:0.06em;">SPRACHE</span>
-        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v160</span>
+        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v161</span>
       </div>
       <div class="lang-switch" role="group" aria-label="Language / Sprache">
         <button type="button" class="lang-btn" data-set-lang="de" title="Deutsch">DE</button>

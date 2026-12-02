@@ -283,10 +283,12 @@
   })();
   let _tableGap = (() => {
     try {
-      const v = Number(localStorage.getItem("feed_table_gap_v1"));
-      return [0, 16, 28].includes(v) ? v : 16;
+      const raw = localStorage.getItem("feed_table_gap_v1");
+      if (raw === null || raw === "") return 0;
+      const v = Number(raw);
+      return [0, 16, 28].includes(v) ? v : 0;
     } catch {
-      return 16;
+      return 0;
     }
   })();
   let _audioCoverMode = (() => {
@@ -20162,6 +20164,12 @@
     $$("#rd-override-toggles [data-ro]").forEach((cb) => {
       cb.checked = dl[cb.dataset.ro] !== false;
     });
+    const curMod = getTableModule();
+    const curGap = getTableGap();
+    const curCov = getAudioCoverMode();
+    $$("#paper-popover button[data-table-mod]").forEach((b) => b.classList.toggle("active", b.dataset.tableMod === curMod));
+    $$("#paper-popover button[data-table-gap]").forEach((b) => b.classList.toggle("active", Number(b.dataset.tableGap) === curGap));
+    $$("#paper-popover button[data-audio-cover-mode]").forEach((b) => b.classList.toggle("active", b.dataset.audioCoverMode === curCov));
   }
 
   function togglePaperPopover(force = null) {
@@ -20351,7 +20359,34 @@
     togglePaperPopover();
   });
   $("#btn-paper-close")?.addEventListener("click", () => togglePaperPopover(false));
-  $("#paper-popover")?.addEventListener("click", (e) => e.stopPropagation());
+  $("#paper-popover")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const modBtn = e.target.closest("button[data-table-mod]");
+    if (modBtn) {
+      setTableModule(modBtn.dataset.tableMod);
+      renderPaperPopover();
+      renderGrid(null, { animateLabyrinth: true });
+      return;
+    }
+    const gapBtn = e.target.closest("button[data-table-gap]");
+    if (gapBtn) {
+      setTableGap(Number(gapBtn.dataset.tableGap));
+      renderPaperPopover();
+      renderGrid(null, { animateLabyrinth: true });
+      return;
+    }
+    const covModeBtn = e.target.closest("button[data-audio-cover-mode]");
+    if (covModeBtn) {
+      setAudioCoverMode(covModeBtn.dataset.audioCoverMode);
+      renderPaperPopover();
+      toast(
+        getAudioCoverMode() === "fill"
+          ? T("Audio-Cover: Gefüllt", "Audio cover: Fill")
+          : T("Audio-Cover: 1:1 Plattencover", "Audio cover: 1:1 Sleeve")
+      );
+      return;
+    }
+  });
   $("#paper-builtin-grid")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-paper-preset]");
     if (!btn) return;
@@ -34489,37 +34524,11 @@
          </div>`
       : "";
 
-    const curMod = getTableModule();
-    const curGap = getTableGap();
     const tableCfgHtml = `
       <div class="shelf-section shelf-table-cfg">
         <div class="bp-head">
           <span class="mono">${T("TISCH", "DESK")}</span>
           ${hasCustomBoard ? `<button type="button" class="cf-link" data-shelf-act="reset-board" title="${T("Verschobene Karten wieder kompakt um die Mitte verdichten", "Re-compact moved cards cleanly around center")}">${T("Verdichten", "Compact")}</button>` : ""}
-        </div>
-        <div class="shelf-dial-row">
-          <span class="mono sm muted">${T("Raster", "Grid")}</span>
-          <div class="seg-switch" role="group" aria-label="${T("Tisch-Raster", "Desk grid")}">
-            <button type="button" class="seg-btn ${curMod === "auto" ? "active" : ""}" data-table-mod="auto" title="${T("Museums-Hängung — jede Karte in ihrer echten Ratio", "Museum hanging — native aspect ratios")}">${T("Echt", "True")}</button>
-            <button type="button" class="seg-btn ${curMod === "1:1" ? "active" : ""}" data-table-mod="1:1">1:1</button>
-            <button type="button" class="seg-btn ${curMod === "4:3" ? "active" : ""}" data-table-mod="4:3">4:3</button>
-            <button type="button" class="seg-btn ${curMod === "3:4" ? "active" : ""}" data-table-mod="3:4">3:4</button>
-          </div>
-        </div>
-        <div class="shelf-dial-row">
-          <span class="mono sm muted">${T("Fuge", "Gap")}</span>
-          <div class="seg-switch" role="group" aria-label="${T("Tisch-Fuge", "Desk gap")}">
-            <button type="button" class="seg-btn ${curGap === 0 ? "active" : ""}" data-table-gap="0">0</button>
-            <button type="button" class="seg-btn ${curGap === 16 ? "active" : ""}" data-table-gap="16">16</button>
-            <button type="button" class="seg-btn ${curGap === 28 ? "active" : ""}" data-table-gap="28">28</button>
-          </div>
-        </div>
-        <div class="shelf-dial-row">
-          <span class="mono sm muted">${T("Audio-Cover", "Audio cover")}</span>
-          <div class="seg-switch" role="group" aria-label="${T("Audio-Cover Darstellung", "Audio cover display")}">
-            <button type="button" class="seg-btn ${getAudioCoverMode() === "sleeve" ? "active" : ""}" data-audio-cover-mode="sleeve" title="${T("Unbeschnittenes 1:1-Plattencover neben dem Titel", "Uncropped 1:1 album sleeve beside title")}">1:1</button>
-            <button type="button" class="seg-btn ${getAudioCoverMode() === "fill" ? "active" : ""}" data-audio-cover-mode="fill" title="${T("Flächig oben gefüllt (ohne leeren Rand)", "Full-bleed top cover banner")}">${T("Gefüllt", "Fill")}</button>
-          </div>
         </div>
         <div class="shelf-dial-row">
           <span class="mono sm muted">${T("Einrasten", "Snap")}</span>
@@ -34568,31 +34577,6 @@
   });
   $("#shelf-popover")?.addEventListener("click", (e) => {
     e.stopPropagation();
-    const modBtn = e.target.closest("[data-table-mod]");
-    if (modBtn) {
-      setTableModule(modBtn.dataset.tableMod);
-      renderShelfPopover();
-      renderGrid(null, { animateLabyrinth: true });
-      return;
-    }
-    const gapBtn = e.target.closest("[data-table-gap]");
-    if (gapBtn) {
-      setTableGap(Number(gapBtn.dataset.tableGap));
-      renderShelfPopover();
-      renderGrid(null, { animateLabyrinth: true });
-      return;
-    }
-    const covModeBtn = e.target.closest("[data-audio-cover-mode]");
-    if (covModeBtn) {
-      setAudioCoverMode(covModeBtn.dataset.audioCoverMode);
-      renderShelfPopover();
-      toast(
-        getAudioCoverMode() === "fill"
-          ? T("Audio-Cover: Gefüllt", "Audio cover: Fill")
-          : T("Audio-Cover: 1:1 Plattencover", "Audio cover: 1:1 Sleeve")
-      );
-      return;
-    }
     const snapBtn = e.target.closest("[data-table-snap]");
     if (snapBtn) {
       state.snapEnabled = snapBtn.dataset.tableSnap !== "off";
