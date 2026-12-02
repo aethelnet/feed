@@ -27780,7 +27780,7 @@
     }
   }
 
-  const p2pUiState = { offer: null, answer: null, qrOpen: false };
+  const p2pUiState = { mode: "friend", offer: null, answer: null, pendingOffer: null, qrOpen: false };
 
   function renderSocialSourcesSection() {
     const body = $("#kreis-drawer-body");
@@ -28006,13 +28006,52 @@
            )}</p>
          </div>`
       : "";
+    const p2pModeLabel = (m) =>
+      m === "once"
+        ? T("Einmal-Sync · blind", "One-Time Sync · blind")
+        : m === "courier"
+          ? T("Kurier · blind", "Courier · blind")
+          : T("Freunde ↔", "Friends ↔");
     const p2pPeersHtml = (p2pStat.peers || []).length
       ? `<div class="soc-p2p-peers">${p2pStat.peers
           .map(
-            (pr) =>
-              `<div class="soc-peer-row"><span class="soc-peer-lbl"><span class="soc-p2p-dot is-online" aria-hidden="true"></span><strong>${esc(pr.name || S.formatShortId(pr.pubId || ""))}</strong> <span class="soc-badge is-fol mono">${pr.manual ? "QR" : T("Direkt · WLAN", "Direct · Wi-Fi")}</span></span>${pr.pubId ? `<button type="button" class="soc-micro-btn" data-soc-open-space="${esc(pr.pubId)}">${T("Tisch ↗", "Desk ↗")}</button>` : ""}</div>`
+            (pr) => {
+              const tagLbl =
+                pr.mode === "once"
+                  ? T("Einmal-Sync", "One-Time")
+                  : pr.mode === "courier"
+                    ? T("Kurier · blind", "Courier · blind")
+                    : pr.manual
+                      ? "QR · ↔"
+                      : T("Direkt · WLAN", "Direct · Wi-Fi");
+              return `<div class="soc-peer-row"><span class="soc-peer-lbl"><span class="soc-p2p-dot is-online" aria-hidden="true"></span><strong>${esc(pr.name || S.formatShortId(pr.pubId || ""))}</strong> <span class="soc-badge ${pr.mode === "friend" ? "is-fol" : ""} mono">${esc(tagLbl)}</span></span>${pr.pubId && pr.mode === "friend" ? `<button type="button" class="soc-micro-btn" data-soc-open-space="${esc(pr.pubId)}">${T("Tisch ↗", "Desk ↗")}</button>` : ""}</div>`;
+            }
           )
           .join("")}</div>`
+      : "";
+    const syncPartnersList = S.getSyncPartners ? S.getSyncPartners() : [];
+    const syncPartnersHtml = syncPartnersList.length
+      ? `<div class="soc-sync-partners" id="soc-sync-partners">
+           <div class="soc-row-between" style="margin-top:4px;">
+             <span class="mono sm muted">${T("SYNC-KONTAKTE (BLIND)", "SYNC CONTACTS (BLIND)")} (${syncPartnersList.length})</span>
+           </div>
+           ${syncPartnersList
+             .map(
+               (spItem) =>
+                 `<div class="soc-peer-row">
+                    <span class="soc-peer-lbl">
+                      <strong>${esc(spItem.name || S.formatShortId(spItem.pubId))}</strong>
+                      <span class="soc-badge mono">${T("Kurier", "Courier")}</span>
+                      <span class="mono sm muted">${esc(S.formatShortId(spItem.pubId))}</span>
+                    </span>
+                    <div class="soc-peer-ctrls">
+                      <button type="button" class="soc-micro-btn" data-soc-sync-promote="${esc(spItem.pubId)}" data-soc-sync-name="${esc(spItem.name || "")}" data-soc-sync-pk="${esc(spItem.pubKey || "")}" title="${T("Diesen Kurier als echten Freund ↔ aufnehmen", "Promote this courier to mutual friend ↔")}">${T("Als Freund ↔", "Add Friend ↔")}</button>
+                      <button type="button" class="soc-micro-btn is-del" data-soc-sync-del="${esc(spItem.pubId)}" title="${T("Sync-Kontakt entfernen", "Remove sync contact")}">×</button>
+                    </div>
+                  </div>`
+             )
+             .join("")}
+         </div>`
       : "";
     const p2pStatusTxt =
       p2pStat.connectedCount > 0
@@ -28031,8 +28070,49 @@
              <button type="button" class="btn ghost sm" id="btn-soc-p2p-flush">${T("Senden ↻", "Sync ↻")}</button>
            </div>`
         : "";
+    const curPairMode = p2pUiState.mode || "friend";
+    const pairModeHint =
+      curPairMode === "once"
+        ? T(
+            "Einmal-Sync: tauscht nur Öffentliches & E2E-Briefe, speichert 0 Kontakte und teilt keine privaten Freunde-Karten.",
+            "One-Time Sync: exchanges public posts & E2EE envelopes only, stores 0 contacts, never shares private friends cards."
+          )
+        : curPairMode === "courier"
+          ? T(
+              "Kurier (Sync): merkt sich das Gerät als blinden Sync-Kontakt — kein Freund, kein Zugriff auf deine privaten Freunde-Karten.",
+              "Courier (Sync): saves device as a blind sync contact — not a friend, zero access to your private friends cards."
+            )
+          : T(
+              "Freunde ↔: nimmt das Gerät lokal als Freund inkl. E2E-Schlüssel auf und gleicht alle Beiträge ab.",
+              "Friends ↔: pairs device locally as mutual friend incl. E2EE key and syncs all posts."
+            );
+    const pairModeSegHtml = [
+      ["friend", T("Freunde ↔", "Friends ↔")],
+      ["courier", T("Kurier (Sync)", "Courier (Sync)")],
+      ["once", T("Einmal-Sync", "One-Time")],
+    ]
+      .map(
+        ([mk, lbl]) =>
+          `<button type="button" class="soc-seg-btn ${curPairMode === mk ? "active" : ""}" data-soc-p2p-mode="${mk}">${esc(lbl)}</button>`
+      )
+      .join("");
+    const pendingConsentHtml = p2pUiState.pendingOffer
+      ? `<div class="soc-p2p-consent-box" id="soc-p2p-consent-box">
+           <div class="soc-row-between">
+             <span class="mono sm"><strong>${esc(p2pUiState.pendingOffer.peerName || S.formatShortId(p2pUiState.pendingOffer.pubId || ""))}</strong> · ${esc(p2pModeLabel(p2pUiState.pendingOffer.mode))}</span>
+             <button type="button" class="soc-micro-btn" data-soc-p2p-consent-cancel="1" title="${T("Abbrechen", "Cancel")}">×</button>
+           </div>
+           <div class="muted sm">${T("Wie möchtest du dieses Gerät koppeln?", "How would you like to connect this device?")}</div>
+           <div class="soc-btn-row">
+             ${p2pUiState.pendingOffer.mode === "friend" ? `<button type="button" class="btn primary sm" data-soc-p2p-consent="friend">${T("Als Freunde ↔", "As Friends ↔")}</button>` : ""}
+             <button type="button" class="btn ${p2pUiState.pendingOffer.mode === "courier" ? "primary" : ""} sm" data-soc-p2p-consent="courier">${T("Kurier (Sync)", "Courier (Sync)")}</button>
+             <button type="button" class="btn sm" data-soc-p2p-consent="once">${T("Einmal-Sync", "One-Time")}</button>
+           </div>
+         </div>`
+      : "";
     const p2pOfferHtml = p2pUiState.offer
       ? `<div class="soc-p2p-qr-panel">
+           <div class="soc-row-between"><span class="mono sm muted">${T("EINLADUNGS-QR", "INVITE QR")}</span><span class="soc-badge mono">${esc(p2pModeLabel(p2pUiState.offer.mode))}</span></div>
            ${p2pUiState.offer.svg ? `<div class="soc-p2p-qr-box" id="soc-p2p-offer-qr">${p2pUiState.offer.svg}</div>` : ""}
            <div class="soc-inline-form">
              <input type="text" class="soc-inp mono" readonly value="${esc(p2pUiState.offer.code)}" aria-label="Offer Code" />
@@ -28046,6 +28126,7 @@
       : "";
     const p2pAnswerHtml = p2pUiState.answer
       ? `<div class="soc-p2p-qr-panel">
+           <div class="soc-row-between"><span class="mono sm muted">${T("ANTWORT-QR FÜR GERÄT A", "ANSWER QR FOR DEVICE A")}</span><span class="soc-badge mono">${esc(p2pModeLabel(p2pUiState.answer.mode))}</span></div>
            ${p2pUiState.answer.svg ? `<div class="soc-p2p-qr-box" id="soc-p2p-answer-qr">${p2pUiState.answer.svg}</div>` : ""}
            <div class="soc-inline-form">
              <input type="text" class="soc-inp mono" readonly value="${esc(p2pUiState.answer.code)}" aria-label="Answer Code" />
@@ -28116,11 +28197,14 @@
           <span>${esc(p2pStatusTxt)}</span>
         </div>
         ${p2pPeersHtml}
+        ${syncPartnersHtml}
         ${p2pOutboxHtml}
+        ${pendingConsentHtml}
         <details class="soc-adv-details soc-p2p-qr-details" id="soc-p2p-qr-details" ${p2pUiState.qrOpen ? "open" : ""}>
           <summary class="mono sm" style="cursor:pointer;">${T("Offline-Verbindung ohne Netz (QR / Code)", "Offline Pairing (QR / Code)")}</summary>
           <div class="soc-p2p-qr-wrap">
-            <div class="muted sm">${T("Für 2 Geräte im selben WLAN/Hotspot ohne Internet: Gerät A erzeugt Einladungs-QR → Gerät B scannt ihn → Antwort-Code zurück zu Gerät A.", "For 2 devices on the same Wi-Fi/hotspot without internet: Device A creates Invite QR → Device B scans it → paste Answer back into Device A.")}</div>
+            <div class="soc-seg is-full" role="group" aria-label="${T("Verbindungs-Modus", "Pairing mode")}">${pairModeSegHtml}</div>
+            <div class="muted sm">${esc(pairModeHint)}</div>
             <div class="soc-btn-row">
               <button type="button" class="btn primary sm" id="btn-soc-p2p-offer">${T("Gerät A: 1. Einladen (QR erzeugen)", "Device A: 1. Invite (Create QR)")}</button>
             </div>
@@ -36143,14 +36227,81 @@
       }
       return;
     }
+    const modeBtn = e.target.closest("[data-soc-p2p-mode]");
+    if (modeBtn) {
+      p2pUiState.mode = modeBtn.dataset.socP2pMode || "friend";
+      p2pUiState.qrOpen = true;
+      renderSocialSourcesSection();
+      return;
+    }
+    const consentBtn = e.target.closest("[data-soc-p2p-consent]");
+    if (consentBtn && p2pUiState.pendingOffer && window.FEED_P2P) {
+      const chosenMode = consentBtn.dataset.socP2pConsent || "once";
+      const offerCode = p2pUiState.pendingOffer.code;
+      try {
+        const res = await window.FEED_P2P.acceptManualOffer(offerCode, { mode: chosenMode });
+        p2pUiState.pendingOffer = null;
+        p2pUiState.answer = res;
+        p2pUiState.qrOpen = true;
+        renderSocialSourcesSection();
+        setTimeout(() => document.getElementById("soc-p2p-answer-qr")?.scrollIntoView({ block: "center" }), 100);
+        toast(
+          res.mode === "once"
+            ? T("Antwort-QR bereit (Einmal-Sync · 0 Kontakte gespeichert)", "Answer QR ready (One-Time Sync · 0 contacts saved)")
+            : res.mode === "courier"
+              ? T("Antwort-QR bereit (Kurier · blinder Sync-Kontakt)", "Answer QR ready (Courier · blind sync contact)")
+              : T("Antwort-QR bereit (Freunde ↔) — auf Gerät A einfügen oder scannen", "Answer QR ready (Friends ↔) — paste or scan on Device A")
+        );
+      } catch (err) {
+        toast(T(`Antwort fehlgeschlagen: ${err.message || err}`, `Answer failed: ${err.message || err}`));
+      }
+      return;
+    }
+    if (e.target.closest("[data-soc-p2p-consent-cancel]")) {
+      p2pUiState.pendingOffer = null;
+      renderSocialSourcesSection();
+      return;
+    }
+    const delSyncBtn = e.target.closest("[data-soc-sync-del]");
+    if (delSyncBtn) {
+      S.removeSyncPartner?.(delSyncBtn.dataset.socSyncDel);
+      renderSocialSourcesSection();
+      toast(T("Sync-Kontakt entfernt", "Sync contact removed"));
+      return;
+    }
+    const promoteSyncBtn = e.target.closest("[data-soc-sync-promote]");
+    if (promoteSyncBtn) {
+      const pid = promoteSyncBtn.dataset.socSyncPromote;
+      const pname = promoteSyncBtn.dataset.socSyncName || "";
+      const pk = promoteSyncBtn.dataset.socSyncPk || "";
+      try {
+        await S.vouchPerson({ pubId: pid, name: pname, weight: 2 });
+        S.removeSyncPartner?.(pid);
+        renderSocialSourcesSection();
+        syncSocialFeedCards();
+        toast(T(`Freundschaftsanfrage gesendet an: ${pname || S.formatShortId(pid)}`, `Friend request sent to: ${pname || S.formatShortId(pid)}`));
+      } catch {
+        // Offline fallback: promote locally as paired friend!
+        S.markLocalPeerPaired?.(pid, pname, pk, "");
+        renderSocialSourcesSection();
+        toast(T(`Lokal als Freund ↔ übernommen: ${pname || S.formatShortId(pid)}`, `Promoted locally to Friend ↔: ${pname || S.formatShortId(pid)}`));
+      }
+      return;
+    }
     if (e.target.closest("#btn-soc-p2p-offer")) {
       if (!window.FEED_P2P) return;
       try {
-        const res = await window.FEED_P2P.createManualOffer();
+        const res = await window.FEED_P2P.createManualOffer({ mode: p2pUiState.mode || "friend" });
         p2pUiState.offer = res;
         p2pUiState.qrOpen = true;
         renderSocialSourcesSection();
-        toast(T("Einladungs-QR erzeugt — auf Gerät B scannen oder Code einfügen", "Invite QR created — scan on Device B or paste code"));
+        toast(
+          res.mode === "once"
+            ? T("Einmal-Sync-QR erzeugt — 0 Kontakte gespeichert", "One-Time Sync QR created — 0 contacts saved")
+            : res.mode === "courier"
+              ? T("Kurier-QR erzeugt — blinder Sync-Kontakt", "Courier QR created — blind sync contact")
+              : T("Einladungs-QR (Freunde ↔) erzeugt — auf Gerät B scannen oder einfügen", "Invite QR (Friends ↔) created — scan or paste on Device B")
+        );
       } catch (err) {
         toast(err.message || String(err));
       }
@@ -36188,11 +36339,18 @@
         return;
       }
       try {
-        const res = await window.FEED_P2P.acceptManualOffer(raw);
+        const res = await window.FEED_P2P.acceptManualOffer(raw, { mode: p2pUiState.mode || "friend" });
+        p2pUiState.pendingOffer = null;
         p2pUiState.answer = res;
         p2pUiState.qrOpen = true;
         renderSocialSourcesSection();
-        toast(T("Antwort-QR erzeugt — jetzt auf Gerät A in Schritt 2 einfügen", "Answer QR created — now paste into Step 2 on Device A"));
+        toast(
+          res.mode === "once"
+            ? T("Antwort-QR (Einmal-Sync · blind) erzeugt — auf Gerät A in Schritt 2 einfügen", "Answer QR (One-Time · blind) created — paste into Step 2 on Device A")
+            : res.mode === "courier"
+              ? T("Antwort-QR (Kurier · blind) erzeugt — auf Gerät A in Schritt 2 einfügen", "Answer QR (Courier · blind) created — paste into Step 2 on Device A")
+              : T("Antwort-QR (Freunde ↔) erzeugt — jetzt auf Gerät A in Schritt 2 einfügen", "Answer QR (Friends ↔) created — now paste into Step 2 on Device A")
+        );
       } catch (err) {
         toast(T(`Code ungültig: ${err.message || err}`, `Invalid code: ${err.message || err}`));
       }
@@ -37716,18 +37874,35 @@
     try {
       const info = window.FEED_P2P.inspectCompactCode(raw);
       if (info.kind === "offer") {
-        const res = await window.FEED_P2P.acceptManualOffer(info.code);
-        p2pUiState.answer = res;
-        p2pUiState.qrOpen = true;
-        setKreisDrawerOpen(true);
-        renderSocialSourcesSection();
-        setTimeout(() => document.getElementById("soc-p2p-answer-qr")?.scrollIntoView({ block: "center" }), 120);
-        toast(
-          T(
-            "Einladung per QR erkannt — Antwort-QR für Gerät A ist bereit",
-            "QR invite recognized — Answer QR is ready for Device A"
-          )
-        );
+        if (info.mode === "once") {
+          // Strictest mode already chosen by sender -> 0 extra clicks on receiver!
+          const res = await window.FEED_P2P.acceptManualOffer(info.code, { mode: "once" });
+          p2pUiState.pendingOffer = null;
+          p2pUiState.answer = res;
+          p2pUiState.qrOpen = true;
+          setKreisDrawerOpen(true);
+          renderSocialSourcesSection();
+          setTimeout(() => document.getElementById("soc-p2p-answer-qr")?.scrollIntoView({ block: "center" }), 120);
+          toast(
+            T(
+              "Einmal-Sync erkannt (keine Freundschaft) — Antwort-QR ist bereit",
+              "One-Time Sync recognized (no friend saved) — Answer QR is ready"
+            )
+          );
+        } else {
+          // Friend or Courier invite -> 1-click receiver consent so nobody can silently add themselves as a friend!
+          p2pUiState.pendingOffer = info;
+          p2pUiState.qrOpen = true;
+          setKreisDrawerOpen(true);
+          renderSocialSourcesSection();
+          setTimeout(() => document.getElementById("soc-p2p-consent-box")?.scrollIntoView({ block: "center" }), 120);
+          toast(
+            T(
+              `Einladung von ${info.peerName || "Gerät"} erkannt — bitte Modus bestätigen`,
+              `Invite from ${info.peerName || "device"} recognized — please choose pairing mode`
+            )
+          );
+        }
       } else if (info.kind === "answer") {
         if (window.FEED_P2P.hasPendingOffer()) {
           await window.FEED_P2P.completeManualAnswer(info.code);

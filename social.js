@@ -98,6 +98,7 @@
       defaultMediaVis: "all",
       following: {}, // Silent local follows: { [pubId]: { pubId, name, pubKey, addedAt } }
       vouches: {}, // Public signed vouches: { [pubId]: { pubId, name, weight: 1|2, updatedAt } }
+      syncPartners: {}, // Blind persistent courier sync partners (NEVER friends, NEVER E2EE recipients!)
       groups: normalizeFriendGroups(null), // Named friend groups / circles: { [groupName]: pubId[] }
       muted: {},
       dismissedRequests: {}, // { [pubId]: dismissedAt }
@@ -250,6 +251,9 @@
     const cleanId = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
     if (cleanId.length < 8) return false;
     if (encPubKey) registerPeerEncKey(cleanId, encPubKey);
+    if (prefs.syncPartners && prefs.syncPartners[cleanId]) {
+      delete prefs.syncPartners[cleanId];
+    }
     const prev = prefs.vouches[cleanId] || {};
     prefs.vouches[cleanId] = {
       pubId: cleanId,
@@ -273,6 +277,41 @@
     return true;
   }
 
+  function addSyncPartner({ pubId, name = "", pubKey = "" } = {}) {
+    const cleanId = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    if (cleanId.length < 8) return false;
+    const myId = getIdentitySync();
+    if (myId && myId.pubId === cleanId) return false;
+    // If already a mutual friend, keep them in Friends rather than duplicating in Sync-Only
+    if (prefs.vouches && prefs.vouches[cleanId]) return false;
+    if (!prefs.syncPartners || typeof prefs.syncPartners !== "object") prefs.syncPartners = {};
+    const prev = prefs.syncPartners[cleanId] || {};
+    prefs.syncPartners[cleanId] = {
+      pubId: cleanId,
+      name: String(name || prev.name || formatShortId(cleanId)).trim().slice(0, 48),
+      pubKey: String(pubKey || prev.pubKey || ""),
+      addedAt: prev.addedAt || Date.now(),
+      lastSyncedAt: Date.now(),
+    };
+    savePrefs();
+    return true;
+  }
+
+  function removeSyncPartner(pubId) {
+    const cleanId = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    if (!cleanId || !prefs.syncPartners || !prefs.syncPartners[cleanId]) return false;
+    delete prefs.syncPartners[cleanId];
+    savePrefs();
+    return true;
+  }
+
+  function getSyncPartners() {
+    const raw = prefs.syncPartners && typeof prefs.syncPartners === "object" ? prefs.syncPartners : {};
+    return Object.values(raw)
+      .filter((p) => p && p.pubId && !(prefs.vouches && prefs.vouches[p.pubId]))
+      .sort((a, b) => Number(b.lastSyncedAt || 0) - Number(a.lastSyncedAt || 0));
+  }
+
   function getMutualEncKeys() {
     const out = {};
     const myId = getIdentitySync();
@@ -291,7 +330,8 @@
     if (window.FEED_P2P && typeof window.FEED_P2P.getStatus === "function") {
       try {
         for (const p of window.FEED_P2P.getStatus().peers || []) {
-          if (p && p.pubId) {
+          // STRICT SECURITY: NEVER include blind courier or one-time sync peers as E2EE recipients!
+          if (p && p.pubId && p.mode === "friend") {
             const ek = getPeerEncKey(p.pubId);
             if (ek) out[p.pubId] = ek;
           }
@@ -1421,6 +1461,7 @@
     } else {
       delete prefs.muted[cleanId];
       delete prefs.dismissedRequests[cleanId];
+      if (prefs.syncPartners) delete prefs.syncPartners[cleanId];
       prefs.vouches[cleanId] = { pubId: cleanId, name: cleanName, weight: w, updatedAt: Date.now() };
       if (!prefs.following[cleanId]) {
         prefs.following[cleanId] = { pubId: cleanId, name: cleanName, pubKey: "", addedAt: Date.now() };
@@ -2171,6 +2212,7 @@
         defaultMediaVis: normalizeVis(data.prefs.defaultMediaVis),
         following: data.prefs.following && typeof data.prefs.following === "object" ? data.prefs.following : {},
         vouches: data.prefs.vouches && typeof data.prefs.vouches === "object" ? data.prefs.vouches : {},
+        syncPartners: data.prefs.syncPartners && typeof data.prefs.syncPartners === "object" ? data.prefs.syncPartners : {},
         groups: normalizeFriendGroups(data.prefs.groups),
         muted: data.prefs.muted && typeof data.prefs.muted === "object" ? data.prefs.muted : {},
         dismissedRequests: data.prefs.dismissedRequests && typeof data.prefs.dismissedRequests === "object" ? data.prefs.dismissedRequests : {},
@@ -2220,6 +2262,7 @@
       ...prefs,
       following: { ...prefs.following },
       vouches: { ...prefs.vouches },
+      syncPartners: { ...(prefs.syncPartners || {}) },
       groups: getFriendGroups(),
       muted: { ...prefs.muted },
       dismissedRequests: { ...prefs.dismissedRequests },
@@ -2241,6 +2284,9 @@
     getAuthHeaders,
     registerPeerEncKey,
     markLocalPeerPaired,
+    addSyncPartner,
+    removeSyncPartner,
+    getSyncPartners,
     getPeerEncKey,
     getMutualEncKeys,
     encryptEnvelopeV1,

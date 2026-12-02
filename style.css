@@ -19028,6 +19028,10 @@ mark.cm-hl-mark.is-clip[data-hl-sheet-doc]:hover {
   flex-direction: column;
   gap: 4px;
 }
+.soc-p2p-peers .soc-p2p-dot {
+  margin-right: 5px;
+  vertical-align: 1px;
+}
 .soc-p2p-outbox {
   padding: 5px 8px;
   border: 1px dashed var(--border-strong);
@@ -19127,4 +19131,19 @@ html[dir="rtl"] .soc-p2p-qr-panel input[readonly] {
 }
 .tile.is-portfolio-empty {
   min-height: 220px;
+}
+.soc-sync-partners {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+.soc-p2p-consent-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border: 1px solid var(--text);
+  background: var(--surface-2);
 }

@@ -156,10 +156,42 @@
     return `https://feed.aethelburg.network/#p2p=${code}`;
   }
 
+  function normalizePairMode(raw) {
+    const s = String(raw || "").trim().toLowerCase();
+    if (s === "o" || s === "once") return "once";
+    if (s === "c" || s === "courier" || s === "sync") return "courier";
+    return "friend";
+  }
+
+  function modeToWire(mode) {
+    const m = normalizePairMode(mode);
+    return m === "once" ? "o" : m === "courier" ? "c" : "f";
+  }
+
+  function stricterPairMode(a, b) {
+    const rank = { friend: 0, courier: 1, once: 2 };
+    const ma = normalizePairMode(a);
+    const mb = normalizePairMode(b);
+    return rank[mb] > rank[ma] ? mb : ma;
+  }
+
+  function isAllowedForBlindSync(wp) {
+    // Blind courier / one-time sync ONLY carries public posts ("all") OR already client-side E2EE envelopes!
+    if (!wp || typeof wp !== "object") return false;
+    if (String(wp.bodyText || "").trim().startsWith("FEED_E2EE_V1:")) return true;
+    return String(wp.contentVisibility || "all").toLowerCase() === "all";
+  }
+
   function inspectCompactCode(rawStr) {
     const code = extractCompactCode(rawStr);
     const data = decodeCompactCode(code);
-    return { kind: data.t === "a" ? "answer" : "offer", code, peerName: data.n || "", pubId: data.pid || "" };
+    return {
+      kind: data.t === "a" ? "answer" : "offer",
+      mode: normalizePairMode(data.m),
+      code,
+      peerName: data.n || "",
+      pubId: data.pid || "",
+    };
   }
 
   const HANDSHAKE_CHANNEL_NAME = "feed-p2p-handshake-v1";
@@ -249,19 +281,28 @@
     const S = window.FEED_SOCIAL;
     if (!S || !entry || !entry.dc || entry.dc.readyState !== "open") return;
     try {
-      const profile = await S.buildSignedLocalProfile();
-      const peerProfs = S.getLocalP2PProfiles ? Object.values(S.getLocalP2PProfiles()).slice(0, 40) : [];
-      const wirePosts = (S.getLocalWirePosts() || []).slice(0, 80);
+      const mode = normalizePairMode(entry.mode || "friend");
+      const isBlind = mode !== "friend";
+      const rawProf = await S.buildSignedLocalProfile();
+      // In blind courier / one-time sync mode, omit our private ECDH key exchange & filter wire posts strictly!
+      const profile = isBlind ? { ...rawProf, encPubKey: "" } : rawProf;
+      const peerProfs = S.getLocalP2PProfiles
+        ? Object.values(S.getLocalP2PProfiles())
+            .slice(0, 40)
+            .map((p) => (isBlind ? { ...p, encPubKey: "" } : p))
+        : [];
+      const allWire = (S.getLocalWirePosts() || []).slice(0, 80);
+      const wirePosts = isBlind ? allWire.filter(isAllowedForBlindSync) : allWire;
       const firstBatch = wirePosts.slice(0, 20);
       const ok = safeSend(entry.dc, {
         t: "hello",
+        mode,
         profile,
         profiles: peerProfs,
         posts: firstBatch,
       });
       if (!ok) {
-        // Fallback if first batch exceeded frame limit: send profile first, then stream each post individually!
-        safeSend(entry.dc, { t: "hello", profile, profiles: peerProfs.slice(0, 16), posts: [] });
+        safeSend(entry.dc, { t: "hello", mode, profile, profiles: peerProfs.slice(0, 16), posts: [] });
         for (const wp of wirePosts) {
           safeSend(entry.dc, { t: "post", post: wp });
         }
@@ -293,25 +334,32 @@
     }
     if (msg.t === "hello") {
       entry.lastSeenAt = Date.now();
+      if (msg.mode) {
+        entry.mode = stricterPairMode(entry.mode || "friend", msg.mode);
+      }
+      const mode = normalizePairMode(entry.mode || "friend");
       if (msg.profile && msg.profile.pubId) {
-        const prof = S.ingestP2PProfile(msg.profile);
+        // Only register ECDH encryption keys when truly pairing as Friends!
+        const safeProf = mode === "friend" ? msg.profile : { ...msg.profile, encPubKey: "" };
+        const prof = S.ingestP2PProfile(safeProf);
         if (prof) {
           entry.pubId = prof.pubId;
           entry.name = prof.displayName || S.formatShortId(prof.pubId);
-          // For direct offline-paired peers, ensure we locally trust each other's E2EE key!
-          if (entry.manual && typeof S.markLocalPeerPaired === "function") {
-            S.markLocalPeerPaired(prof.pubId, prof.displayName, prof.pubKey || "", prof.encPubKey || "");
-          } else if (entry.manual) {
-            const curPrefs = S.getPrefs();
-            if (!curPrefs.vouches[prof.pubId]) {
-              S.followPerson({ pubId: prof.pubId, name: prof.displayName, pubKey: prof.pubKey || "" });
+          if (entry.manual) {
+            if (mode === "friend" && typeof S.markLocalPeerPaired === "function") {
+              S.markLocalPeerPaired(prof.pubId, prof.displayName, prof.pubKey || "", prof.encPubKey || "");
+            } else if (mode === "courier" && typeof S.addSyncPartner === "function") {
+              S.addSyncPartner({ pubId: prof.pubId, name: prof.displayName, pubKey: prof.pubKey || "" });
             }
+            // mode === "once": intentionally persist ZERO contact record!
           }
         }
       }
       if (Array.isArray(msg.profiles)) {
         for (const p of msg.profiles.slice(0, 40)) {
-          if (p && p.pubId) S.ingestP2PProfile(p);
+          if (p && p.pubId) {
+            S.ingestP2PProfile(mode === "friend" ? p : { ...p, encPubKey: "" });
+          }
         }
       }
       let newPosts = 0;
@@ -328,6 +376,7 @@
       }
       emitUpdate({
         type: "sync",
+        mode,
         peerId: entry.pubId,
         peerName: entry.name,
         newPosts,
@@ -336,7 +385,8 @@
       return;
     }
     if (msg.t === "profile" && msg.profile) {
-      const prof = S.ingestP2PProfile(msg.profile);
+      const mode = normalizePairMode(entry.mode || "friend");
+      const prof = S.ingestP2PProfile(mode === "friend" ? msg.profile : { ...msg.profile, encPubKey: "" });
       if (prof) {
         entry.pubId = prof.pubId;
         entry.name = prof.displayName || S.formatShortId(prof.pubId);
@@ -350,10 +400,12 @@
       const post = await S.ingestP2PPost(msg.post, { transport: "p2p-local" });
       if (!post) return;
       if (sig) seenSigs.add(sig);
-      // 1-hop store-and-forward gossip to other open peers (excluding sender)
+      // 1-hop store-and-forward gossip to other open peers (blind peers ONLY receive public or E2EE posts!)
       for (const [k, other] of peers.entries()) {
         if (k === entry.key) continue;
         if (other.dc && other.dc.readyState === "open") {
+          const otherMode = normalizePairMode(other.mode || "friend");
+          if (otherMode !== "friend" && !isAllowedForBlindSync(msg.post)) continue;
           safeSend(other.dc, { t: "post", post: msg.post });
         }
       }
@@ -366,7 +418,7 @@
     dc.onopen = () => {
       entry.state = "open";
       entry.lastSeenAt = Date.now();
-      emitUpdate({ type: "peer-open", peerId: entry.pubId, peerName: entry.name });
+      emitUpdate({ type: "peer-open", peerId: entry.pubId, peerName: entry.name, mode: entry.mode || "friend" });
       sendHelloSync(entry);
     };
     dc.onclose = () => {
@@ -429,6 +481,7 @@
       name: window.FEED_SOCIAL ? window.FEED_SOCIAL.formatShortId(peerPubId) : peerPubId,
       sameAccount: !!sameAccount,
       manual: false,
+      mode: "friend",
       pc,
       dc: null,
       state: "connecting",
@@ -547,12 +600,13 @@
     manualKey = null;
   }
 
-  async function createManualOffer() {
+  async function createManualOffer({ mode = "friend" } = {}) {
     if (typeof RTCPeerConnection === "undefined") {
       throw new Error(T("WebRTC in diesem Browser nicht verfügbar", "WebRTC unavailable in this browser"));
     }
     const S = window.FEED_SOCIAL;
     const id = await S.ensureIdentity();
+    const cleanMode = normalizePairMode(mode);
     resetManualSession();
     const pc = new RTCPeerConnection(LOCAL_RTC_CONFIG);
     const key = `manual::${Date.now().toString(36)}`;
@@ -563,6 +617,7 @@
       name: T("Lokales Gerät", "Local device"),
       sameAccount: false,
       manual: true,
+      mode: cleanMode,
       pc,
       dc: null,
       state: "connecting",
@@ -581,18 +636,19 @@
 
     const payload = {
       ...minifySdp(pc.localDescription.sdp, "offer"),
+      m: modeToWire(cleanMode),
       pid: id.pubId,
       n: String(id.name || "").slice(0, 24),
-      ek: id.encPubKey || "",
+      ...(cleanMode === "friend" ? { ek: id.encPubKey || "" } : {}),
     };
     const code = encodeCompactCode(payload);
     const qrUrl = buildQrLink(code);
     const svg = window.FEED_QR ? window.FEED_QR.toSvg(qrUrl, 2) : "";
     ensureHandshakeChannel();
-    return { code, qrUrl, svg, bytes: qrUrl.length };
+    return { code, qrUrl, svg, mode: cleanMode, bytes: qrUrl.length };
   }
 
-  async function acceptManualOffer(offerCode) {
+  async function acceptManualOffer(offerCode, { mode = null } = {}) {
     if (typeof RTCPeerConnection === "undefined") {
       throw new Error(T("WebRTC in diesem Browser nicht verfügbar", "WebRTC unavailable in this browser"));
     }
@@ -600,7 +656,11 @@
     const id = await S.ensureIdentity();
     const data = decodeCompactCode(offerCode);
     if (data.t !== "o") throw new Error(T("Erwartet einen Einladungs-Code (Offer)", "Expected an invite code (Offer)"));
-    if (data.pid && data.ek) S.registerPeerEncKey(data.pid, data.ek);
+    const offerMode = normalizePairMode(data.m);
+    const effectiveMode = mode ? stricterPairMode(offerMode, mode) : offerMode;
+    if (effectiveMode === "friend" && data.pid && data.ek) {
+      S.registerPeerEncKey(data.pid, data.ek);
+    }
 
     const pc = new RTCPeerConnection(LOCAL_RTC_CONFIG);
     const key = `manual::${data.pid || Date.now().toString(36)}`;
@@ -612,6 +672,7 @@
       name: data.n || (data.pid ? S.formatShortId(data.pid) : T("Lokales Gerät", "Local device")),
       sameAccount: !!(data.pid && data.pid === id.pubId),
       manual: true,
+      mode: effectiveMode,
       pc,
       dc: null,
       state: "connecting",
@@ -631,14 +692,15 @@
 
     const payload = {
       ...minifySdp(pc.localDescription.sdp, "answer"),
+      m: modeToWire(effectiveMode),
       pid: id.pubId,
       n: String(id.name || "").slice(0, 24),
-      ek: id.encPubKey || "",
+      ...(effectiveMode === "friend" ? { ek: id.encPubKey || "" } : {}),
     };
     const code = encodeCompactCode(payload);
     const qrUrl = buildQrLink(code);
     const svg = window.FEED_QR ? window.FEED_QR.toSvg(qrUrl, 2) : "";
-    return { code, qrUrl, svg, peer: { pubId: data.pid || "", name: entry.name } };
+    return { code, qrUrl, svg, mode: effectiveMode, peer: { pubId: data.pid || "", name: entry.name } };
   }
 
   async function completeManualAnswer(answerCode) {
@@ -648,17 +710,24 @@
     const S = window.FEED_SOCIAL;
     const data = decodeCompactCode(answerCode);
     if (data.t !== "a") throw new Error(T("Erwartet einen Antwort-Code (Answer)", "Expected an Answer code"));
-    if (data.pid && data.ek) S.registerPeerEncKey(data.pid, data.ek);
     const entry = peers.get(manualKey);
-    if (entry && data.pid) {
-      entry.pubId = data.pid;
-      entry.name = data.n || S.formatShortId(data.pid);
+    const ansMode = normalizePairMode(data.m);
+    const effectiveMode = entry ? stricterPairMode(entry.mode || "friend", ansMode) : ansMode;
+    if (entry) {
+      entry.mode = effectiveMode;
+      if (data.pid) {
+        entry.pubId = data.pid;
+        entry.name = data.n || S.formatShortId(data.pid);
+      }
+    }
+    if (effectiveMode === "friend" && data.pid && data.ek) {
+      S.registerPeerEncKey(data.pid, data.ek);
     }
     const remoteDesc = expandSdp(data);
     await manualPc.setRemoteDescription(new RTCSessionDescription(remoteDesc));
     manualPc = null;
     manualKey = null;
-    return { ok: true, peer: { pubId: data.pid || "", name: data.n || "" } };
+    return { ok: true, mode: effectiveMode, peer: { pubId: data.pid || "", name: data.n || "" } };
   }
 
   /* ---- Public Broadcast & Lifecycle ---- */
@@ -668,6 +737,8 @@
     let sent = 0;
     for (const ent of peers.values()) {
       if (ent.dc && ent.dc.readyState === "open") {
+        const m = normalizePairMode(ent.mode || "friend");
+        if (m !== "friend" && !isAllowedForBlindSync(wirePost)) continue;
         if (safeSend(ent.dc, { t: "post", post: wirePost })) sent++;
       }
     }
@@ -679,7 +750,9 @@
     let sent = 0;
     for (const ent of peers.values()) {
       if (ent.dc && ent.dc.readyState === "open") {
-        if (safeSend(ent.dc, { t: "profile", profile: signedProf })) sent++;
+        const m = normalizePairMode(ent.mode || "friend");
+        const outProf = m === "friend" ? signedProf : { ...signedProf, encPubKey: "" };
+        if (safeSend(ent.dc, { t: "profile", profile: outProf })) sent++;
       }
     }
     return sent;
@@ -695,6 +768,7 @@
           name: ent.name,
           sameAccount: ent.sameAccount,
           manual: ent.manual,
+          mode: normalizePairMode(ent.mode || "friend"),
           state: "open",
         });
       }
