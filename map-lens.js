@@ -298,7 +298,7 @@
   }
 
   function worldScalePx(w, h) {
-    const availH = Math.max(180, h - 96);
+    const availH = Math.max(180, h - 140);
     const baseW = Math.min(w * 0.94, availH * EE_ASPECT);
     return baseW * cam.z;
   }
@@ -445,7 +445,7 @@
     const lbl = chosen >= 1000 ? `${chosen / 1000} km` : `${chosen} m`;
     const isRtl = document.documentElement.dir === "rtl";
     const x0 = isRtl ? w - 18 - barPx : 18;
-    const y0 = 64;
+    const y0 = 76;
     ctx2.save();
     ctx2.direction = "ltr";
     ctx2.strokeStyle = colors.muted;

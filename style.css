@@ -19985,7 +19985,7 @@ body.mode-map .zoom-dock {
 }
 .map-lens-stage {
   position: fixed;
-  inset: 41px 0 0 0;
+  inset: 0;
   z-index: 34;
   background: var(--bg);
   overflow: hidden;
