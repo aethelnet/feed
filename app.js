@@ -802,6 +802,8 @@
   }
 
   function cardMatchesFormatFilter(card, sp) {
+    // Never hide a canvas tile currently being created or edited in-place!
+    if (card && state && state.editingTileId && card.id === state.editingTileId) return true;
     if (state && state.fotoMode) {
       if (!cardHasRealImage(card)) return false;
     }
@@ -31985,6 +31987,14 @@
     state.unfoldedCard = null;
     state.shelfOpen = false;
     toggleShelfPopover(false);
+    // Exit Foto lightbox or restrictive media format filters so the new canvas tile & its toolbar are ALWAYS visible!
+    if (state.fotoMode) setFotoMode(false, true);
+    const curFf = normalizeFormatFilter(sp.formatFilter);
+    if (curFf.include.length || curFf.exclude.length) {
+      sp.formatFilter = { include: [], exclude: [] };
+      persistSpacesLocal();
+      syncTopFormatButton(sp);
+    }
     const cardId = `tile-${Date.now().toString(36)}-${(_bspSeq++).toString(36)}`;
     const leaf1 = bspCreateLeaf({ id: "p1", kind: opts.kind || "text", text: opts.text || "" });
     const isFriendsSpace = (sp.sources || []).includes("freunde") || sp.id === "wohnzimmer";
@@ -32036,6 +32046,7 @@
       state.target.x = landed.wx;
       state.target.y = landed.wy;
       state.vel.x = state.vel.y = 0;
+      if (shouldEdit && inPlaceTileNeedsViewportFit(landed)) toggleInPlaceFocusZoom(true);
     }
     if (shouldEdit) {
       setTimeout(() => {
@@ -34530,10 +34541,7 @@
   $("#btn-hud-new-note")?.addEventListener("click", (e) => {
     e.stopPropagation();
     toggleShelfPopover(false);
-    setAppMode("sheet");
-    if (window.FEED_SHEET?.openNewBlankSheet) {
-      window.FEED_SHEET.openNewBlankSheet();
-    }
+    spawnInPlaceTiledCardNearCamera();
   });
   $("#btn-shelf-search")?.addEventListener("click", (e) => {
     e.stopPropagation();
