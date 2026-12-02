@@ -16169,6 +16169,17 @@
     try { window.getSelection()?.removeAllRanges(); } catch {}
     tileEl.classList.remove("is-lift-arming");
     moved = true;
+    // v157: Unified Hold-to-Lift for multi-span BSP boxes (2x1..4x4) — no extra ⋮⋮ grip button needed!
+    if (
+      tileEl.classList.contains("is-bsp-tile") &&
+      ((tileObj.spanX || 1) > 1 || (tileObj.spanY || 1) > 1) &&
+      state.dilationLevel === 0
+    ) {
+      isPanning = false;
+      activePointers.clear();
+      startInPlaceBoxMove({ pointerId, clientX, clientY }, tileObj.baseId);
+      return;
+    }
     const w = screenToWorld(clientX, clientY);
     state.labyrinthDrag = {
       pointerId,
@@ -30731,12 +30742,16 @@
     const nw = window.innerWidth || 1280;
     const nh = window.innerHeight || 800;
     const significant = Math.abs(nw - _lastGeoW) >= 40 || Math.abs(nh - _lastGeoH) >= 40;
-    if (nowMob !== _lastGeoMobile || (state.unfoldedCard && significant)) {
+    if (nowMob !== _lastGeoMobile || ((state.unfoldedCard || state.editingTileId) && significant)) {
       _lastGeoMobile = nowMob;
       _lastGeoW = nw;
       _lastGeoH = nh;
       applyTableGeometry();
       renderGrid();
+      if (state.editingTileId) {
+        const edTile = state.currentTiles.find((t) => t.baseId === state.editingTileId);
+        if (state.inPlaceFocusZoom || inPlaceTileNeedsViewportFit(edTile)) toggleInPlaceFocusZoom(true);
+      }
     }
   });
 
@@ -31589,7 +31604,7 @@
           innerHtml = renderBspLeafReadHtml(p, { cardUid: t.baseId }, false);
         }
         const swapGrip = isEditing && leaves.length > 1
-          ? `<button type="button" class="ip-swap-grip" data-ip-swap-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" title="Zelle greifen &amp; mit anderer Zelle tauschen">⋮⋮</button>`
+          ? `<button type="button" class="ip-swap-grip" data-ip-swap-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" title="Zelle greifen &amp; mit anderer Zelle tauschen">⇄</button>`
           : "";
         const edgeCls = `${rect.x < 0.001 ? " is-edge-l" : ""}${rect.x + rect.w > 0.999 ? " is-edge-r" : ""}${p.bg ? " has-pane-bg" : ""}`;
         return `<div class="ip-pane fe-pane kind-${esc(p.kind || "text")} align-${esc(p.align || "left")} valign-${esc(p.valign || "top")}${isSel ? " is-selected" : ""}${gapPx === 0 ? " is-gapless" : ""}${edgeCls}" data-ip-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}" style="${posStyle}${colStyle}">
@@ -31623,8 +31638,6 @@
       const showIpOmni = (activeLeaf.kind === "text" || activeLeaf.kind === "heading" || activeLeaf.kind === "link") && omniRaw.length >= 2;
       microBarHtml = `
         <div class="ip-micro-bar" role="toolbar" aria-label="Kachel-Steuerung">
-          <button type="button" class="ip-mb-btn ip-move-grip" data-ip-move-card="${esc(t.baseId)}" title="Ganzen Kasten frei auf dem Tisch verschieben">⋮⋮</button>
-          <span class="ip-mb-sep"></span>
           <div class="ip-mb-group">${kindBtns}</div>
           <span class="ip-mb-sep"></span>
           <div class="ip-mb-group">
@@ -31766,7 +31779,6 @@
       ? `<div class="ip-idle-actions">
            <button type="button" class="ip-idle-flip" data-ip-unfold-card="${esc(t.baseId)}" title="Groß aufklappen — geparsten Kontext &amp; Anker anpassen">⤢</button>
            <button type="button" class="ip-idle-flip" data-flip-card="${esc(t.baseId)}" title="Kachel wenden — Rückseite (Schrift, Format, Kreis)">↻</button>
-           ${inStackView ? "" : `<button type="button" class="ip-idle-move" data-ip-move-card="${esc(t.baseId)}" title="Kasten frei verschieben">⋮⋮</button>`}
          </div>`
       : "";
 
@@ -33053,7 +33065,9 @@
   function endInPlaceBoxDrag(e) {
     const d = state.inPlaceBoxDrag;
     state.inPlaceBoxDrag = null;
-    state.suppressClickUntil = Date.now() + 160;
+    state.suppressClickUntil = Date.now() + 340;
+    state.suppressAllClicksUntil = Date.now() + 340;
+    setTimeout(() => { moved = false; }, 0);
     try { viewport.releasePointerCapture(e.pointerId); } catch {}
     const ghost = $("#labyrinth-ghost");
     if (ghost) {
