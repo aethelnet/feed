@@ -19879,3 +19879,50 @@ body:not(.mode-foto) .tile.is-v-text.is-dense-read:not(.is-bsp-tile):not(.is-unf
     -webkit-line-clamp: 6;
   }
 }
+
+/* ==================== v159: Clean 4:3 Landscape Desk Proportions (336x252 Desktop / 288x216 Mobile) ==================== */
+body[data-table-mod="4:3"]:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 118px;
+  padding: 8px 10px 0;
+}
+body[data-table-mod="4:3"]:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-video-facade-tile {
+  height: 108px;
+  margin: 8px 10px 0;
+  padding: 0;
+}
+body[data-table-mod="4:3"]:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  padding: 7px 12px 8px;
+  gap: 3px;
+}
+body[data-table-mod="4:3"]:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-body {
+  -webkit-line-clamp: 2;
+}
+body[data-table-mod="4:3"]:not(.mode-foto) .tile.ed-framed:not(.is-video-card):not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 112px;
+  padding: 8px 10px 0;
+}
+body[data-table-mod="4:3"]:not(.mode-foto) .tile.ed-cover-head.is-feature-cover:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-book-thumb {
+  flex: 0 0 76px;
+  width: 76px;
+  height: 108px;
+  min-height: 108px;
+  max-height: 108px;
+}
+body[data-table-mod="4:3"]:not(.mode-foto) .tile.is-v-text.is-short-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
+  -webkit-line-clamp: 3;
+}
+body[data-table-mod="4:3"]:not(.mode-foto) .tile.is-v-text.is-dense-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
+  -webkit-line-clamp: 5;
+}
+@media (max-width: 780px) {
+  body[data-table-mod="4:3"]:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+    height: 98px;
+    padding: 7px 9px 0;
+  }
+  body[data-table-mod="4:3"]:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-body {
+    -webkit-line-clamp: 1;
+  }
+  body[data-table-mod="4:3"]:not(.mode-foto) .tile.ed-framed:not(.is-video-card):not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+    height: 94px;
+  }
+}

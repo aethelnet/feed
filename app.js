@@ -360,6 +360,7 @@
   function applyTableGeometry() {
     document.documentElement.style.setProperty("--tile-w", `${tileW()}px`);
     document.documentElement.style.setProperty("--tile-h", `${tileH()}px`);
+    document.body.dataset.tableMod = _tableMod;
     document.body.classList.toggle("table-contact-sheet", _tableGap === 0);
     document.body.classList.toggle("table-mod-auto", _tableMod === "auto");
     document.body.classList.toggle("audio-cover-fill", _audioCoverMode === "fill");
@@ -12173,7 +12174,10 @@
     }
     const vidBlk = blocks.find((b) => b && b.type === "video");
     if (vidBlk) {
-      const poster = vidBlk.posterUrl || extractCardCoverUrl(t) || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg` : "");
+      let poster = vidBlk.posterUrl || extractCardCoverUrl(t) || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/mqdefault.jpg` : "");
+      if (poster && /ytimg\.com\/vi\/[^/]+\/hqdefault\.jpg/i.test(poster)) {
+        poster = poster.replace(/\/hqdefault\.jpg(\?|$)/i, "/mqdefault.jpg$1");
+      }
       const isAudioEmbed = !!(vidBlk.isAudioEmbed || vidBlk.provider === "mixcloud" || vidBlk.provider === "soundcloud");
       const providerTag = formatMediaProviderTag(vidBlk.provider, !!vidBlk.videoUrl, vidBlk.videoUrl);
       if (isAudioEmbed) {
@@ -30757,8 +30761,10 @@
     }
   });
 
-  // Register Offline-First Service Worker (PWA) with zero-HTTP-cache update checks & probe local companion server
+  // Register Offline-First Service Worker (PWA) with zero-HTTP-cache update checks & automatic one-shot reload on new SW version
   if ("serviceWorker" in navigator) {
+    const hadSwController = !!navigator.serviceWorker.controller;
+    let swAutoReloaded = false;
     navigator.serviceWorker
       .register("./sw.js", { updateViaCache: "none" })
       .then((reg) => {
@@ -30767,6 +30773,13 @@
       .catch(() => {});
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (state.kreisDrawerOpen) renderSocialSourcesSection();
+      if (!hadSwController || swAutoReloaded) return;
+      if (state.editingTileId || state.appMode === "sheet") {
+        toast(T("Neue Version bereit — kurz neu laden", "New version ready — reload when done"));
+        return;
+      }
+      swAutoReloaded = true;
+      window.location.reload();
     });
   }
   probeLocalCompanion();
