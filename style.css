@@ -19271,3 +19271,50 @@ body:not(.ro-no-fonts) .tile.has-custom-style.f-mono,
 body:not(.ro-no-fonts) .tile.has-custom-style.f-mono .t-title {
   font-family: var(--mono);
 }
+
+/* ==================== v152: CRISP CARD HIERARCHY & COVER-BESIDE-TITLE BALANCE ==================== */
+body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded),
+body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) {
+  display: flex;
+  flex-direction: column;
+}
+body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-vinner,
+body:not(.mode-foto) .tile.ed-head-top:not(.is-bsp-tile):not(.is-unfolded) .t-vinner,
+body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-vinner,
+body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 132px;
+  flex-shrink: 0;
+}
+body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-title,
+body:not(.mode-foto) .tile.ed-head-top:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  -webkit-line-clamp: 3;
+  line-height: 1.25;
+}
+body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead,
+body:not(.mode-foto) .tile.ed-head-top:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {
+  -webkit-line-clamp: 3;
+  line-height: 1.42;
+}
+body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  width: 43%;
+  padding: 12px 0 12px 12px;
+}
+body:not(.mode-foto) .tile.ed-split.is-book-cover:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media img {
+  object-fit: contain;
+  background: var(--surface-2);
+}
+body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {
+  -webkit-line-clamp: 5;
+  line-height: 1.44;
+}
+.src-legal-foot,
+.lang-switch {
+  flex-wrap: wrap;
+}

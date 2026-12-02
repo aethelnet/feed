@@ -8418,7 +8418,7 @@
         depthLevel,
         cluster: anchorCardTile.cluster || sp.name,
         color: anchorCardTile.color || sp.color,
-        title: `Weitergraben: ${digQuery}`,
+        title: `${T("Weitergraben", "Dig deeper")}: ${digQuery}`,
         tags: [...(anchorCardTile.tags || [])],
       });
     }
@@ -13143,13 +13143,13 @@
                 <p class="clearing-calm-note">Pinne Karten zum Mischen oder starte direkt</p>
               </div>
               <div class="clearing-foot-links">
-                <button type="button" class="cf-link" data-clearing-act="inline-forge" title="Ruhige Blank-Page-Karte schreiben (Taste N)">+ Neue Karte</button>
+                <button type="button" class="cf-link" data-clearing-act="inline-forge" title="${T("Ruhige Blank-Page-Karte schreiben (Taste N)", "Write a calm blank-page card (key N)")}">${T("+ Neue Karte", "+ New Card")}</button>
                 <span aria-hidden="true">·</span>
-                <button type="button" class="cf-link" data-clearing-act="search" title="Artikel, Autoren, Tags &amp; Fächer durchsuchen (Taste / oder Strg+K)">Suchen</button>
+                <button type="button" class="cf-link" data-clearing-act="search" title="${T("Artikel, Autoren, Tags & Fächer durchsuchen (Taste / oder Strg+K)", "Search cards, authors, tags & bays (key / or Ctrl+K)")}">${T("Suchen", "Search")}</button>
                 <span aria-hidden="true">·</span>
-                <button type="button" class="cf-link" data-clearing-act="sources" title="Echte RSS/Atom-Feeds, OPML &amp; archive.org">Quellen</button>
-                ${formatFilterSummary(sp) ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="clear-fmt">Alle Formate</button>` : ""}
-                ${hasCustomBoard ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="reset-board" title="Verschiebungen zurücksetzen">Reset</button>` : ""}
+                <button type="button" class="cf-link" data-clearing-act="sources" title="${T("Echte RSS/Atom-Feeds, OPML & archive.org", "Real RSS/Atom feeds, OPML & archive.org")}">${T("Quellen", "Sources")}</button>
+                ${formatFilterSummary(sp) ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="clear-fmt">${T("Alle Formate", "All formats")}</button>` : ""}
+                ${hasCustomBoard ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="reset-board" title="${T("Verschiebungen zurücksetzen", "Reset card positions")}">${T("Reset", "Reset")}</button>` : ""}
               </div>
             </article>`;
           }
@@ -13161,18 +13161,18 @@
               </div>
               <div class="clearing-head-txt">
                 <h3 class="clearing-title">${esc(sp.name)}</h3>
-                <div class="clearing-stats">${seenCount}/${realTiles.length} gesehen · ${savedTotal} gemerkt${formatFilterSummary(sp) ? ` · <strong>${esc(formatFilterSummary(sp))}</strong>` : ""}</div>
+                <div class="clearing-stats">${seenCount}/${realTiles.length} ${T("gesehen", "seen")} · ${savedTotal} ${T("gemerkt", "saved")}${formatFilterSummary(sp) ? ` · <strong>${esc(formatFilterSummary(sp))}</strong>` : ""}</div>
               </div>
             </div>
             ${blueprintHtml}
             <div class="clearing-foot-links">
-              <button type="button" class="cf-link" data-clearing-act="inline-forge" title="Ruhige Blank-Page-Karte schreiben (Taste N)">+ Neue Karte</button>
+              <button type="button" class="cf-link" data-clearing-act="inline-forge" title="${T("Ruhige Blank-Page-Karte schreiben (Taste N)", "Write a calm blank-page card (key N)")}">${T("+ Neue Karte", "+ New Card")}</button>
               <span aria-hidden="true">·</span>
-              <button type="button" class="cf-link" data-clearing-act="search" title="Artikel, Autoren, Tags &amp; Fächer durchsuchen (Taste / oder Strg+K)">Suchen</button>
+              <button type="button" class="cf-link" data-clearing-act="search" title="${T("Artikel, Autoren, Tags & Fächer durchsuchen (Taste / oder Strg+K)", "Search cards, authors, tags & bays (key / or Ctrl+K)")}">${T("Suchen", "Search")}</button>
               <span aria-hidden="true">·</span>
-              <button type="button" class="cf-link" data-clearing-act="sources" title="Echte RSS/Atom-Feeds, OPML &amp; archive.org">Quellen</button>
-              ${formatFilterSummary(sp) ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="clear-fmt">Alle Formate</button>` : ""}
-              ${hasCustomBoard ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="reset-board" title="Verschiebungen zurücksetzen">Reset</button>` : ""}
+              <button type="button" class="cf-link" data-clearing-act="sources" title="${T("Echte RSS/Atom-Feeds, OPML & archive.org", "Real RSS/Atom feeds, OPML & archive.org")}">${T("Quellen", "Sources")}</button>
+              ${formatFilterSummary(sp) ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="clear-fmt">${T("Alle Formate", "All formats")}</button>` : ""}
+              ${hasCustomBoard ? `<span aria-hidden="true">·</span><button type="button" class="cf-link" data-clearing-act="reset-board" title="${T("Verschiebungen zurücksetzen", "Reset card positions")}">${T("Reset", "Reset")}</button>` : ""}
             </div>
           </article>`;
         }
@@ -13180,12 +13180,12 @@
         if (t.isDigTile) {
           return `
           <article class="tile is-dig-tile ${t.isParted ? "is-parted" : ""}" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-base-id="${esc(t.baseId)}">
-            <div class="dig-kicker mono">TIEFE ${t.depthLevel} · OFFENES NETZ</div>
-            <div class="dig-body">Lokale Spuren zu <strong>${esc(shortLabel(t.cluster || "", 24))}</strong> dünnen hier aus.</div>
+            <div class="dig-kicker mono">${T("TIEFE", "DEPTH")} ${t.depthLevel} · ${T("OFFENES NETZ", "OPEN WEB")}</div>
+            <div class="dig-body">${T("Lokale Spuren zu", "Local traces for")} <strong>${esc(shortLabel(t.cluster || "", 24))}</strong> ${T("dünnen hier aus.", "thin out here.")}</div>
             <div class="dig-query mono">„${esc(shortLabel(t.digQuery || "", 44))}“</div>
             <div class="dig-actions">
-              <button type="button" class="btn primary sm" data-deep-dig-query="${esc(t.digQuery || "")}" title="Echte Primärquellen über offene Adapter (Wikipedia, arXiv, Archiv) in diese Tiefe nachladen">Weitergraben ↘</button>
-              <button type="button" class="btn ghost sm" data-open-uid="${esc(t.anchorUid || "")}" title="Originaldokument dieser Ebene direkt lesen">Dokument</button>
+              <button type="button" class="btn primary sm" data-deep-dig-query="${esc(t.digQuery || "")}" title="${T("Echte Primärquellen über offene Adapter (Wikipedia, arXiv, Archiv) in diese Tiefe nachladen", "Fetch real primary sources via open adapters (Wikipedia, arXiv, Archive) into this depth")}">${T("Weitergraben ↘", "Dig deeper ↘")}</button>
+              <button type="button" class="btn ghost sm" data-open-uid="${esc(t.anchorUid || "")}" title="${T("Originaldokument dieser Ebene direkt lesen", "Read the original document of this layer")}">${T("Dokument", "Document")}</button>
             </div>
           </article>`;
         }
@@ -13752,18 +13752,25 @@
             arCls = ` ar-${arKeyResolved.replace(":", "x")}`;
           }
         }
-        // Deterministic 1x1 Swiss Editorial Layout Variation (fixed per card CID — zero edge-glued monotony!)
+        // Deterministic 1x1 Swiss Editorial Layout Variation (portrait/book covers always side-by-side in .ed-split!)
         let edCls = "";
         if (!compLayout && !t.isUnfolded) {
           const hInt = parseInt(String(t.cid || makeCid(t.baseId || t.title || "")).slice(-3), 16) || 0;
           if (isHeroImage) {
+            const isBookOrPortrait =
+              t.adapterId === "openlibrary" ||
+              arKeyResolved === "4:5" ||
+              arKeyResolved === "3:4" ||
+              arKeyResolved === "2:3";
             if (mediaImgs.length >= 2) {
               edCls = " ed-duo";
+            } else if (isBookOrPortrait) {
+              edCls = " ed-split is-book-cover";
             } else {
-              const bucket = hInt % 5;
-              if (bucket === 0 || bucket === 1) edCls = " ed-framed";
-              else if (bucket === 2 || bucket === 3) edCls = " ed-head-top";
-              else edCls = arKeyResolved === "16:9" ? " ed-framed" : " ed-split";
+              const bucket = hInt % 4;
+              if (bucket === 0 || (bucket === 1 && arKeyResolved !== "16:9")) edCls = " ed-split";
+              else if (bucket === 2) edCls = " ed-framed";
+              else edCls = " ed-head-top";
             }
           } else if (visMeta.kind === "text" && !t.isInterstitial) {
             edCls = hInt % 2 === 0 ? " ed-text-book" : " ed-text-top";

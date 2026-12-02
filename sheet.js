@@ -3370,7 +3370,20 @@
             <span class="sh-tb-stats mono">${wc} ${T("Wörter", "words")} · ${cites.length} ${T("Quellen", "sources")}</span>
           </div>
           <div class="sh-tb-right">
-            <button type="button" class="sh-tb-btn is-primary" id="btn-sh-to-feed" title="${doc.replyTo ? T("Als belegte Antwort-Karte rein lokal in dein aktives Fach legen", "Save locally as illustrated reply card in your active bay") : T("Blatt rein lokal in dein aktives Fach auf den 2D-Tisch legen (nicht öffentlich)", "Save sheet strictly locally into your active bay on the 2D desk (private)")}">${doc.replyTo ? T("→ Lokal antworten", "→ Save Reply") : T("→ Lokal aufs Fach", "→ Save to Bay")}</button>
+            ${(() => {
+              const spList = sheetState.bridge?.getContext?.()?.spaces || [];
+              const rawSpId = doc.spaceId || getActiveFeedSpaceId();
+              let tgtSp = spList.find((s) => s && s.id === rawSpId);
+              if (!tgtSp || tgtSp.isUserSpace) {
+                tgtSp = spList.find((s) => s && s.id === "mein-tisch") || spList.find((s) => s && !s.isUserSpace) || null;
+              }
+              const rawName = String(tgtSp && tgtSp.name ? tgtSp.name : T("Fach", "Bay")).trim();
+              const bayName = rawName.length > 16 ? `${rawName.slice(0, 15)}…` : rawName;
+              const toBayLabel = doc.replyTo
+                ? T("→ Lokal antworten", "→ Save Reply")
+                : `${T("→ Auf", "→ To")} „${bayName}“`;
+              return `<button type="button" class="sh-tb-btn is-primary" id="btn-sh-to-feed" title="${doc.replyTo ? T("Als belegte Antwort-Karte rein lokal in dein aktives Fach legen", "Save locally as illustrated reply card in your active bay") : T(`Blatt rein lokal auf „${bayName}“ ablegen (nicht öffentlich)`, `Save sheet strictly locally onto "${bayName}" (private)`)}">${esc(toBayLabel)}</button>`;
+            })()}
             ${
               circleActive && window.FEED_SOCIAL
                 ? (() => {
@@ -4472,13 +4485,14 @@
         const rawMVis = sheetState.relayMediaVis || S.getPrefs().defaultMediaVis || "same";
         const mVis = rawMVis === "same" ? cVis : rawMVis;
         const nVis = sheetState.relayNameVis || S.getPrefs().defaultNameVis || "all";
+        const autoTags = deriveQuietSheetTags(doc);
         S.postToRelay({
           kind: "sheet",
           targetUrl,
           title,
           bodyText,
           bodyHtml,
-          tags: (doc.tags || []).slice(0, 8),
+          tags: autoTags.slice(0, 8),
           burner: !!sheetState.relayBurner,
           nameVisibility: nVis,
           contentVisibility: cVis,
@@ -4946,6 +4960,48 @@
     });
   }
 
+  const QUIET_TAG_STOPS = new Set([
+    "aber", "alle", "also", "auch", "beim", "dann", "dass", "dein", "deine", "dem", "den", "der", "des", "dich", "die", "dies", "diese",
+    "doch", "dort", "durch", "eine", "einem", "einen", "einer", "eines", "euch", "euer", "für", "ganz", "geht", "gibt", "haben", "halt",
+    "hier", "ihre", "immer", "kann", "kein", "keine", "komme", "mehr", "mein", "meine", "mich", "mit", "nach", "nicht", "noch", "nur",
+    "oder", "ohne", "schon", "sehr", "sein", "seine", "sich", "sind", "über", "unter", "viel", "vom", "von", "vor", "wann", "warum",
+    "weil", "wenn", "wird", "wieder", "wir", "zum", "zur", "blatt", "notiz", "entwurf",
+    "about", "after", "also", "been", "being", "from", "have", "here", "into", "just", "like", "more", "most", "note", "only", "other",
+    "over", "some", "such", "than", "that", "their", "them", "then", "there", "these", "they", "this", "very", "what", "when", "where",
+    "which", "while", "with", "would", "your", "sheet", "draft",
+  ]);
+
+  function deriveQuietSheetTags(doc) {
+    const manual = Array.isArray(doc?.tags) ? doc.tags.map((t) => String(t || "").replace(/^#/, "").trim()).filter(Boolean) : [];
+    if (manual.length) return manual.slice(0, 6);
+    const out = [];
+    const add = (raw) => {
+      const k = String(raw || "").toLowerCase().replace(/^#/, "").replace(/[^\p{L}\p{N}_-]+/gu, "").slice(0, 24);
+      const minLen = /[\u4e00-\u9fff\u3040-\u30ff]/.test(k) ? 2 : 3;
+      if (k.length >= minLen && !QUIET_TAG_STOPS.has(k) && !out.includes(k)) out.push(k);
+    };
+    const ctxCards = sheetState.bridge?.getContext?.()?.cards || [];
+    const cites = collectCitations(doc);
+    for (const { block } of cites) {
+      const src = ctxCards.find((c) => c && c.id === block.cardId);
+      if (src && Array.isArray(src.tags)) {
+        for (const tg of src.tags) {
+          add(tg);
+          if (out.length >= 3) break;
+        }
+      }
+      if (out.length >= 3) break;
+    }
+    if (out.length < 3) {
+      const words = String(doc?.title || "").split(/[\s/·:—–,.;!?()\[\]"'„“]+/);
+      for (const w of words) {
+        add(w);
+        if (out.length >= 3) break;
+      }
+    }
+    return out.length ? out : ["blatt"];
+  }
+
   function publishSheetToFeed(doc, { silent = false, stayInSheet = false } = {}) {
     if (!sheetState.bridge?.publishSheetCard) return;
     const cites = collectCitations(doc);
@@ -5041,7 +5097,7 @@
       spaceId: doc.spaceId || getActiveFeedSpaceId(),
       title,
       body: firstTxt,
-      tags: [...(doc.tags || [])],
+      tags: deriveQuietSheetTags(doc),
       blocks: cardBlocks,
       provenance,
       sheetBodyHtml,
