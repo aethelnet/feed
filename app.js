@@ -24,8 +24,28 @@
       if (!img || img.tagName !== "IMG") return;
       const mode = img.dataset && img.dataset.imgFb;
       if (!mode) return;
-      if (mode === "hero" || mode === "hero-duo") {
+      if (mode === "hero" || mode === "hero-duo" || mode === "lens-img") {
         img.closest(".t-hero-media")?.classList.remove("is-img-loading");
+        if (img.naturalWidth > 20 && img.naturalHeight > 20) {
+          const tileEl = img.closest(".tile[data-base-id]");
+          const bid = tileEl && tileEl.dataset && tileEl.dataset.baseId;
+          if (bid && typeof DATA !== "undefined" && Array.isArray(DATA.cards)) {
+            const cardObj = DATA.cards.find((c) => c && c.id === bid);
+            if (cardObj) {
+              const nat = img.naturalWidth / img.naturalHeight;
+              cardObj._natRatio = nat;
+              if (document.body.classList.contains("mode-foto") && tileEl && !tileEl.classList.contains("is-stack-card") && !tileEl.classList.contains("is-unfolded")) {
+                const ak = typeof numericRatioToAspectKey === "function" ? numericRatioToAspectKey(nat) : null;
+                const ad = ak && typeof CARD_ASPECTS !== "undefined" ? CARD_ASPECTS[ak] : null;
+                if (ad) {
+                  const mob = window.innerWidth <= 780;
+                  tileEl.style.width = `${mob ? ad.mw : ad.dw}px`;
+                  tileEl.style.height = `${mob ? ad.mh : ad.dh}px`;
+                }
+              }
+            }
+          }
+        }
       } else if (mode === "reader-img") {
         img.closest(".cm-img-box")?.classList.remove("is-img-loading", "is-img-failed");
       }
@@ -46,6 +66,9 @@
       } else if (mode === "lens-cover") {
         if (img.parentElement) img.parentElement.style.display = "none";
         img.closest(".tile")?.classList.remove("has-lens-cover");
+      } else if (mode === "lens-img") {
+        img.style.display = "none";
+        img.closest(".tile")?.classList.add("is-hero-broken");
       } else if (mode === "hero") {
         const m = img.closest(".t-hero-media");
         m?.classList.remove("is-img-loading");
@@ -312,6 +335,10 @@
   }
   function cardNativeAspect(card) {
     if (!card) return "1:1";
+    if (card._natRatio) {
+      const fromNat = numericRatioToAspectKey(card._natRatio);
+      if (fromNat) return fromNat;
+    }
     if (card.aspectRatio && CARD_ASPECTS[card.aspectRatio]) return card.aspectRatio;
     const fromNum = numericRatioToAspectKey(card.aspectRatio);
     if (fromNum) return fromNum;
@@ -710,7 +737,7 @@
       const leaves = bspCollectLeaves(card.layout.root);
       if (leaves.some((lf) => lf && lf.kind === "image" && (lf.imageUrl || lf.imageBlobCid || lf.blobCid))) return true;
     }
-    return card.format === "image";
+    return false;
   }
 
   function isAudioEmbedBlock(b) {
@@ -13451,45 +13478,54 @@
 
         if (tileLens === "image" && cardHasRealImage(t)) {
           const blocks = Array.isArray(t.blocks) ? t.blocks : [];
+          const galBlk = blocks.find((b) => b && b.type === "gallery" && Array.isArray(b.items) && b.items.length);
           const galFrames = Array.isArray(t.galleryPreviewItems) && t.galleryPreviewItems.length >= 2
             ? t.galleryPreviewItems.slice(0, 4)
+            : galBlk && galBlk.items.length >= 2
+            ? galBlk.items.slice(0, 4)
             : blocks.filter((b) => (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid || b.svgScene)).slice(0, 4);
           const renderFrameVis = (im) => {
-            const url = im.imageUrl || (im.blobCid ? state.blobUrls[im.blobCid] : null);
+            const url = extractMediaImageUrl(im) || (im && im.blobCid ? state.blobUrls[im.blobCid] : null);
             return url
-              ? `<img src="${esc(url)}" alt="${esc(im.caption || t.title)}" loading="lazy" data-img-fb="hide" />`
-              : ENG.renderBuiltInScene(im.svgScene || "sketch");
+              ? `<img src="${esc(url)}" alt="${esc((im && im.caption) || t.title)}" loading="lazy" data-img-fb="lens-img" />`
+              : im && im.svgScene
+              ? ENG.renderBuiltInScene(im.svgScene)
+              : "";
           };
           let visualHtml = "";
           if (galFrames.length >= 2) {
             visualHtml = `<div class="lens-contact-grid">${galFrames.map((im) => `<div class="lens-contact-cell">${renderFrameVis(im)}</div>`).join("")}</div>`;
           } else if (galFrames.length === 1) {
-            visualHtml = `<div class="lens-full-visual">${renderFrameVis(galFrames[0])}</div>`;
-          } else if (Array.isArray(t.mediaImages) && extractMediaImageUrl(t.mediaImages[0])) {
-            visualHtml = `<div class="lens-full-visual"><img src="${esc(extractMediaImageUrl(t.mediaImages[0]))}" alt="${esc(t.title)}" loading="lazy" /></div>`;
-          } else {
-            const bgU = cs ? resolveBgImageUrl(cs) : "";
-            visualHtml = `<div class="lens-full-visual">${bgU ? `<img src="${esc(bgU)}" alt="${esc(t.title)}" />` : ""}</div>`;
+            const inner = renderFrameVis(galFrames[0]);
+            if (inner) visualHtml = `<div class="lens-full-visual">${inner}</div>`;
           }
-          const cntLbl = t.galleryFrameCount > 1 ? `${t.galleryFrameCount} Bilder` : t.isArchiveHarvest ? "Archiv-Cover" : "Bild";
-          return `
-          <article class="${cls} lens-image" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="image" data-sub-tier="${sub.tier}">
-            ${visualHtml}
-            <div class="lens-img-top">
-              <span class="lens-img-pill">${esc(cntLbl)} · ${esc(shortLabel(t.author, 18))}</span>
-              ${gripHtml}
-            </div>
-            <div class="lens-img-overlay">
-              <h3 class="t-title">${esc(shortLabel(t.title, 54))}</h3>
-              <div class="t-foot" style="border-top:none;padding-top:0;">
-                <span class="mono sm" style="opacity:0.85;">${esc(t.cluster)}</span>
-                <div class="t-actions">
-                  <button type="button" class="t-open-btn" data-open-uid="${esc(t.uid)}" title="Ganzes gestaltetes Dokument öffnen">Dokument</button>
-                  <button type="button" class="t-act dive" data-dive-uid="${esc(t.uid)}">Rein</button>
-                </div>
+          if (!visualHtml) {
+            const fallbackUrl =
+              (Array.isArray(t.mediaImages) && extractMediaImageUrl(t.mediaImages[0])) ||
+              extractCardCoverUrl(t) ||
+              (cs ? resolveBgImageUrl(cs) : "");
+            if (fallbackUrl) {
+              visualHtml = `<div class="lens-full-visual"><img src="${esc(fallbackUrl)}" alt="${esc(t.title)}" loading="lazy" data-img-fb="lens-img" /></div>`;
+            }
+          }
+          if (visualHtml) {
+            const srcShort = cleanCardSourceName(t.author || t.cluster || "");
+            const cntBadge = galFrames.length >= 2 || Number(t.galleryFrameCount || 0) >= 2
+              ? `<span class="lens-img-count mono">${Math.max(galFrames.length, Number(t.galleryFrameCount || 0))}</span>`
+              : "";
+            return `
+            <article class="${cls} lens-image" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="image" data-sub-tier="${sub.tier}">
+              <div class="lens-img-stage" data-open-uid="${esc(t.uid)}">
+                ${visualHtml}
+                ${cntBadge}
+                ${gripHtml}
               </div>
-            </div>
-          </article>`;
+              <div class="lens-img-cap" data-open-uid="${esc(t.uid)}">
+                <h3 class="t-title">${esc(t.title)}</h3>
+                ${srcShort ? `<span class="lens-img-src mono">${esc(shortLabel(srcShort, 30))}</span>` : ""}
+              </div>
+            </article>`;
+          }
         }
 
         if (tileLens === "reply") {
@@ -13755,7 +13791,7 @@
         let arCls = "";
         let arKeyResolved = "1:1";
         const inStackTileView = !!(t.isStackCard || t.isPeeledSide || t.isFinishedDeck || state.dilationLevel === -2);
-        if (!inStackTileView && (getTableModule() === "auto" || (t.aspectRatio && CARD_ASPECTS[t.aspectRatio]))) {
+        if (!inStackTileView && (state.fotoMode || getTableModule() === "auto" || (t.aspectRatio && CARD_ASPECTS[t.aspectRatio]))) {
           arKeyResolved = cardNativeAspect(t);
           const ad = CARD_ASPECTS[arKeyResolved];
           if (ad) {
@@ -13763,7 +13799,7 @@
             arCls = ` ar-${arKeyResolved.replace(":", "x")}`;
           }
         }
-        // v154/v155: Book-readability & Video-frame layout grammar — NEVER squeeze body text beside a tall image, and NEVER split a video into a 2-photo duo!
+        // v154/v155/v156: Content-aware book, photo & video layout rhythm — zero squeezed text & zero dead whitespace!
         let edCls = "";
         let useCoverHead = false;
         let isBookCoverHead = false;
@@ -13781,7 +13817,8 @@
               edCls = " ed-duo";
             } else if (isBookCoverHead) {
               useCoverHead = true;
-              edCls = " ed-cover-head is-book-cover";
+              const isFeatureCover = rawBodyClean.length < 130;
+              edCls = ` ed-cover-head is-book-cover${isFeatureCover ? " is-feature-cover" : ""}`;
             } else if (hasLeadText && rawBodyClean.length >= 44 && !isPureVisualPlate) {
               useCoverHead = true;
               edCls = " ed-cover-head is-editorial-lead";
@@ -13789,7 +13826,10 @@
               edCls = " ed-framed";
             }
           } else if (visMeta.kind === "text" && !t.isInterstitial) {
-            edCls = " ed-text-top";
+            const hasProvStack = !!((t.isCollage || t.sheetDocId) && t.provenance && t.provenance.length);
+            const isShortRead = !isLinkOnly && !hasProvStack && rawBodyClean.length > 0 && rawBodyClean.length < 170;
+            const isDenseRead = !isLinkOnly && !hasProvStack && rawBodyClean.length >= 170;
+            edCls = ` ed-text-top${isShortRead ? " is-short-read" : isDenseRead ? " is-dense-read" : ""}`;
           }
         }
         if (useCoverHead) {

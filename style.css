@@ -19634,3 +19634,248 @@ body.mode-foto .tile .t-card-quiet-tags {
     white-space: normal;
   }
 }
+
+/* ==================== v156: ARCHIVAL GALLERY LENS-IMAGE (ZERO DARK GRADIENT!), TRUE 16:9 VIDEO & CONTENT-DRIVEN RHYTHM ==================== */
+.tile.lens-image {
+  padding: 0 !important;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  background: var(--surface);
+}
+.tile.lens-image .lens-img-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  padding: 10px 10px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface);
+  cursor: pointer;
+}
+.tile.lens-image .lens-full-visual {
+  position: static;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-2);
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  overflow: hidden;
+}
+.tile.lens-image .lens-full-visual img,
+.tile.lens-image .lens-full-visual svg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.tile.lens-image .lens-contact-grid {
+  position: static;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-auto-rows: 1fr;
+  gap: 5px;
+}
+.tile.lens-image .lens-contact-cell {
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  background: var(--surface-2);
+}
+.tile.lens-image .lens-contact-cell img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.tile.lens-image .lens-img-count {
+  position: absolute;
+  top: 15px;
+  right: 15px;
+  z-index: 4;
+  padding: 1px 6px;
+  font-size: 9.5px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+}
+.tile.lens-image .lens-img-cap {
+  flex: 0 0 auto;
+  padding: 6px 12px 9px;
+  background: var(--surface);
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+}
+.tile.lens-image .lens-img-cap .t-title {
+  font-size: 12.8px;
+  font-weight: 600;
+  line-height: 1.24;
+  color: var(--text);
+  -webkit-line-clamp: 2;
+}
+.tile.lens-image .lens-img-src {
+  font-size: 9.8px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* True uncropped 16:9 Video framing + clean top-right player cue (never collides with headline below!) */
+body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 156px;
+  padding: 10px 10px 0;
+  flex-shrink: 0;
+}
+body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border: 1px solid color-mix(in srgb, var(--border) 86%, transparent);
+}
+body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media .t-media-badge.is-video {
+  top: 16px;
+  right: 16px;
+  bottom: auto;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border-color: color-mix(in srgb, var(--text) 68%, var(--border));
+}
+body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-video-facade-tile {
+  aspect-ratio: auto;
+  height: 138px;
+  margin: 10px 10px 0;
+  padding: 0;
+  width: calc(100% - 20px);
+  border: 1px solid color-mix(in srgb, var(--border) 86%, transparent);
+  background: var(--surface-2);
+}
+body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-video-facade-tile .t-media-badge.is-video {
+  top: 6px;
+  right: 6px;
+  bottom: auto;
+}
+body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
+  padding: 9px 13px 9px 13px;
+  gap: 4px;
+}
+body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-body {
+  -webkit-line-clamp: 2;
+  line-height: 1.44;
+}
+body:not(.mode-foto) .tile.ar-16x9.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 104px;
+  padding: 8px 10px 0;
+}
+body:not(.mode-foto) .tile.ar-16x9.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-video-facade-tile {
+  height: 94px;
+  margin: 8px 10px 0;
+  padding: 0;
+  width: calc(100% - 20px);
+}
+
+/* Generous gallery plate for pure visual photography (Wikimedia, Are.na — not squeezed into thin ribbons!) */
+body:not(.mode-foto) .tile.ed-framed:not(.is-video-card):not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 148px;
+  padding: 10px 11px 0;
+}
+body:not(.mode-foto) .tile.ed-framed:not(.is-video-card):not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {
+  -webkit-line-clamp: 2;
+}
+
+/* Sculptural Feature Book Cover when catalog metadata is concise (eliminates lower-half blank void!) */
+body:not(.mode-foto) .tile.ed-cover-head.is-feature-cover:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-book-thumb {
+  flex: 0 0 96px;
+  width: 96px;
+  height: 136px;
+  min-height: 136px;
+  max-height: 136px;
+}
+body:not(.mode-foto) .tile.ed-cover-head.is-feature-cover:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  font-size: 15.5px;
+  line-height: 1.24;
+  -webkit-line-clamp: 4;
+}
+body:not(.mode-foto) .tile.ed-cover-head.is-feature-cover:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-line-clamp: 3;
+}
+
+/* Content-driven Pure-Text variety: Broadside scale for concise Sheets/Notes vs. Journal scale for dense Papers! */
+body:not(.mode-foto) .tile.is-v-text.is-short-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-vinner {
+  padding: 16px 18px 12px 18px;
+  gap: 8px;
+}
+body:not(.mode-foto) .tile.is-v-text.is-short-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-title {
+  font-size: 17.5px;
+  line-height: 1.22;
+  letter-spacing: -0.018em;
+  -webkit-line-clamp: 3;
+}
+body:not(.mode-foto) .tile.is-v-text.is-short-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-vhead {
+  padding-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+}
+body:not(.mode-foto) .tile.is-v-text.is-short-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
+  font-size: 14px;
+  line-height: 1.56;
+  color: var(--text);
+  opacity: 0.88;
+  -webkit-line-clamp: 5;
+}
+body:not(.mode-foto) .tile.is-v-text.is-dense-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-title {
+  font-size: 15px;
+  line-height: 1.25;
+  -webkit-line-clamp: 3;
+}
+body:not(.mode-foto) .tile.is-v-text.is-dense-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
+  font-size: 12.8px;
+  line-height: 1.48;
+  -webkit-line-clamp: 7;
+}
+
+@media (max-width: 780px) {
+  body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+    height: 134px;
+    padding: 8px 9px 0;
+  }
+  body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media .t-media-badge.is-video {
+    top: 13px;
+    right: 14px;
+  }
+  body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-video-facade-tile {
+    height: 118px;
+    margin: 8px 9px 0;
+    width: calc(100% - 18px);
+  }
+  body:not(.mode-foto) .tile.ed-framed:not(.is-video-card):not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+    height: 124px;
+  }
+  body:not(.mode-foto) .tile.ed-cover-head.is-feature-cover:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-book-thumb {
+    flex: 0 0 80px;
+    width: 80px;
+    height: 114px;
+    min-height: 114px;
+    max-height: 114px;
+  }
+  body:not(.mode-foto) .tile.is-v-text.is-short-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-title {
+    font-size: 16px;
+  }
+  body:not(.mode-foto) .tile.is-v-text.is-short-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
+    font-size: 13.2px;
+    line-height: 1.52;
+    -webkit-line-clamp: 4;
+  }
+  body:not(.mode-foto) .tile.is-v-text.is-dense-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
+    -webkit-line-clamp: 6;
+  }
+}
