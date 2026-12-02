@@ -1713,6 +1713,18 @@
     }
   }
 
+  function unwrapProxyAudioUrl(rawUrl) {
+    const s = String(rawUrl || "").trim();
+    if (!s.startsWith("/api/proxy/audio?")) return "";
+    try {
+      const u = new URL(s, window.location?.origin || "https://feed.aethelburg.network");
+      const inner = String(u.searchParams.get("url") || "").trim();
+      return /^https:\/\//i.test(inner) ? inner : "";
+    } catch {
+      return "";
+    }
+  }
+
   async function togglePlayAudio(key, block, onStateChange = null) {
     if (activeAudio && activeAudio.key === key) {
       stopAudio(true, false, false);
@@ -1770,9 +1782,17 @@
     if (myGen !== playGeneration) return false;
 
     if (streamUrl) {
-      const el = new Audio(streamUrl);
+      const rawDirectFromProxy = unwrapProxyAudioUrl(streamUrl);
+      const canBypassProxy = Boolean(rawDirectFromProxy || (/^https:\/\//i.test(streamUrl) && blk.bypassProxy));
+      let usingProxy = Boolean(rawDirectFromProxy);
+      let effectiveUrl = streamUrl;
+      if (blk.bypassProxy && rawDirectFromProxy) {
+        effectiveUrl = rawDirectFromProxy;
+        usingProxy = false;
+      }
+      const el = new Audio(effectiveUrl);
       liveAudioElements.add(el);
-      if (streamUrl.startsWith("/") || streamUrl.startsWith("blob:")) el.crossOrigin = "anonymous";
+      if (effectiveUrl.startsWith("/") || effectiveUrl.startsWith("blob:")) el.crossOrigin = "anonymous";
       const isLive = !!blk.isLiveStream || streamUrl.includes("live=1");
       el.preload = isLive ? "none" : "metadata";
       el.volume = audioVolume;
@@ -1841,12 +1861,17 @@
           } catch {}
           if (isStale()) return;
         }
-        if (/^https?:\/\//i.test(streamUrl) && !streamUrl.includes("/api/proxy/audio")) {
+        if (!blk.bypassProxy && /^https?:\/\//i.test(effectiveUrl) && !effectiveUrl.includes("/api/proxy/audio")) {
           if (isStale()) return;
-          el.src = `/api/proxy/audio?url=${encodeURIComponent(streamUrl)}${isLive ? "&live=1" : ""}`;
+          el.src = `/api/proxy/audio?url=${encodeURIComponent(effectiveUrl)}${isLive ? "&live=1" : ""}`;
+          usingProxy = true;
+          if (activeAudio && activeAudio.key === key) activeAudio.usingProxy = true;
           if (!isLive) el.currentTime = initialSec;
           el.play().catch(() => { if (!isStale()) stopAudio(true, false); });
           return;
+        }
+        if (usingProxy && rawDirectFromProxy) {
+          window.dispatchEvent(new CustomEvent("feed-audio-proxy-failed", { detail: { key, directUrl: rawDirectFromProxy } }));
         }
         if (!isStale()) stopAudio(true, false);
       };
@@ -1885,7 +1910,15 @@
       if (!isLive && initialSec > 0) {
         try { el.currentTime = initialSec; } catch {}
       }
-      el.play().catch(() => { if (!isStale()) trySelfHealAudio(); });
+      el.play().catch((err) => {
+        if (isStale()) return;
+        if (err && err.name === "NotAllowedError") {
+          paused = true;
+          emitAudioProgress();
+          return;
+        }
+        trySelfHealAudio();
+      });
 
       const progTimer = setInterval(() => {
         if (isStale()) { clearInterval(progTimer); return; }
@@ -1896,6 +1929,9 @@
         key,
         isSynth: false,
         isLive,
+        usingProxy,
+        canBypassProxy,
+        directUrl: rawDirectFromProxy || (effectiveUrl.startsWith("https://") ? effectiveUrl : ""),
         onStateChange,
         isPaused: () => paused,
         applyMix(vol, muted, rate) {
@@ -1995,7 +2031,7 @@
 
   function getAudioState() {
     if (!activeAudio) {
-      return { playing: false, paused: false, key: null, currentTime: 0, duration: 0, startSec: 0, endSec: 0, progress: 0, loop: audioLoopEnabled, volume: audioVolume, muted: audioMuted, playbackRate: audioPlaybackRate, isSynth: false, isLive: false };
+      return { playing: false, paused: false, key: null, currentTime: 0, duration: 0, startSec: 0, endSec: 0, progress: 0, loop: audioLoopEnabled, volume: audioVolume, muted: audioMuted, playbackRate: audioPlaybackRate, isSynth: false, isLive: false, usingProxy: false, canBypassProxy: false, directUrl: "" };
     }
     const b = activeAudio.getBounds ? activeAudio.getBounds() : { startSec: 0, endSec: 60, duration: 60 };
     return {
@@ -2013,6 +2049,9 @@
       playbackRate: audioPlaybackRate,
       isSynth: !!activeAudio.isSynth,
       isLive: !!activeAudio.isLive,
+      usingProxy: !!activeAudio.usingProxy,
+      canBypassProxy: !!activeAudio.canBypassProxy,
+      directUrl: activeAudio.directUrl || "",
     };
   }
 

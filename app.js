@@ -1502,6 +1502,21 @@
     undoStack: [],
     redoStack: [],
     traceTab: "seen", // "seen" | "interacted" | "discussions"
+    customTagColors: (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("feed_custom_tag_colors_v1") || "{}");
+        const out = {};
+        if (raw && typeof raw === "object") {
+          for (const [k, v] of Object.entries(raw)) {
+            const cleanK = String(k || "").trim().toLowerCase().replace(/^#/, "");
+            if (cleanK && /^#[0-9a-f]{6}$/i.test(String(v || ""))) out[cleanK] = String(v);
+          }
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    })(),
     tagColors: { ...(DATA.defaultTagColors || {}) },
     _activeSpaceId: (() => {
       try {
@@ -1697,8 +1712,50 @@
 
   // ==================== TAG-COMPOSITION FARBZIRKEL ENGINE ====================
   const FALLBACK_TAG_PALETTE = ["#368470", "#3d6b7d", "#7c5cbf", "#c88b3a", "#c25982", "#4d86a8", "#b45f3c", "#5e56a6", "#6c8c58", "#a66353"];
+  Object.assign(state.tagColors, state.customTagColors || {});
+  function persistCustomTagColorsLocal() {
+    try {
+      localStorage.setItem("feed_custom_tag_colors_v1", JSON.stringify(state.customTagColors || {}));
+    } catch {}
+  }
+  function getCustomTagColor(tag) {
+    const key = String(tag || "").trim().toLowerCase().replace(/^#/, "");
+    const hex = key && state.customTagColors ? state.customTagColors[key] : "";
+    return /^#[0-9a-f]{6}$/i.test(hex || "") ? hex : "";
+  }
+  function resolveTileTagInk(tileA, tileB = null) {
+    const tagsOf = (t) =>
+      Array.isArray(t?.tags)
+        ? t.tags.map((x) => String(x || "").trim().toLowerCase().replace(/^#/, "")).filter(Boolean)
+        : [];
+    const aTags = tagsOf(tileA);
+    if (tileB) {
+      const bSet = new Set(tagsOf(tileB));
+      for (const tg of aTags) {
+        if (bSet.has(tg)) {
+          const c = getCustomTagColor(tg);
+          if (c) return c;
+        }
+      }
+      for (const tg of aTags) {
+        const c = getCustomTagColor(tg);
+        if (c) return c;
+      }
+      for (const tg of bSet) {
+        const c = getCustomTagColor(tg);
+        if (c) return c;
+      }
+      return "";
+    }
+    for (const tg of aTags) {
+      const c = getCustomTagColor(tg);
+      if (c) return c;
+    }
+    return "";
+  }
   function tagColor(tag) {
     const key = String(tag || "").toLowerCase().replace(/^#/, "");
+    if (state.customTagColors && state.customTagColors[key]) return state.customTagColors[key];
     if (state.tagColors[key]) return state.tagColors[key];
     let h = 0;
     for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0;
@@ -5450,6 +5507,31 @@
           socialDistance: 0,
           matchedTags: [],
           isDeep: false,
+        });
+      }
+      if (!tiles.length) {
+        const myId = window.FEED_SOCIAL?.getIdentitySync?.();
+        const isSelfEmpty = !!(myId && myId.pubId === sp.ownerPubId);
+        tiles.push({
+          uid: `us-empty::${sp.ownerPubId}`,
+          cid: `us-empty::${sp.ownerPubId}`,
+          gx: 0,
+          gy: 0,
+          spanX: 1,
+          spanY: 1,
+          isPortfolioEmptyTile: true,
+          isPortfolioSelf: isSelfEmpty,
+          ownerPubId: sp.ownerPubId,
+          baseId: `us-empty::${sp.ownerPubId}`,
+          cluster: sp.name || T("Portfolio", "Portfolio"),
+          color: "#222222",
+          title: isSelfEmpty
+            ? T("Dein Portfolio ist noch leer", "Your portfolio is empty")
+            : T("Noch keine sichtbaren Karten", "No visible cards yet"),
+          body: "",
+          tags: [],
+          score: 1,
+          substance: 0,
         });
       }
       return tiles;
@@ -10813,7 +10895,8 @@
         if (t.isAnchorTile || t.isClearing || t.isToothGap) continue;
         if (Math.abs(t.gx) <= 1 && Math.abs(t.gy) <= 1) {
           expandBox(t.wx, t.wy, 10);
-          depthSpokes += `<line class="depth-spoke" x1="0" y1="0" x2="${t.wx}" y2="${t.wy}"></line>`;
+          const spokeInk = resolveTileTagInk(t, anchorTile);
+          depthSpokes += `<line class="depth-spoke" ${spokeInk ? `style="stroke:${esc(spokeInk)}" ` : ""}x1="0" y1="0" x2="${t.wx}" y2="${t.wy}"></line>`;
           if (anchorTile) addEdge(anchorTile, t, "spoke");
         }
       }
@@ -10840,7 +10923,8 @@
       if (edges.length > prevLen) {
         expandBox(fromTile.wx, fromTile.wy, 10);
         expandBox(toTile.wx, toTile.wy, 10);
-        linkLines += `<line class="trail-link-path" data-edge-a="${esc(fromTile.uid)}" data-edge-b="${esc(toTile.uid)}" x1="${fromTile.wx}" y1="${fromTile.wy}" x2="${toTile.wx}" y2="${toTile.wy}"></line>`;
+        const linkInk = resolveTileTagInk(fromTile, toTile);
+        linkLines += `<line class="trail-link-path" ${linkInk ? `style="stroke:${esc(linkInk)}" ` : ""}data-edge-a="${esc(fromTile.uid)}" data-edge-b="${esc(toTile.uid)}" x1="${fromTile.wx}" y1="${fromTile.wy}" x2="${toTile.wx}" y2="${toTile.wy}"></line>`;
       }
     };
     for (const t of state.currentTiles) {
@@ -10864,9 +10948,45 @@
       addEdge(walked[i].tile, walked[i + 1].tile, "trail");
       expandBox(walked[i].wx, walked[i].wy, 10);
       expandBox(walked[i + 1].wx, walked[i + 1].wy, 10);
-      trailSegs += `<line class="trail-path" data-edge-a="${esc(walked[i].tile.uid)}" data-edge-b="${esc(walked[i + 1].tile.uid)}" x1="${walked[i].wx}" y1="${walked[i].wy}" x2="${walked[i + 1].wx}" y2="${walked[i + 1].wy}"></line>`;
+      const segInk = resolveTileTagInk(walked[i].tile, walked[i + 1].tile);
+      trailSegs += `<line class="trail-path" ${segInk ? `style="stroke:${esc(segInk)}" ` : ""}data-edge-a="${esc(walked[i].tile.uid)}" data-edge-b="${esc(walked[i + 1].tile.uid)}" x1="${walked[i].wx}" y1="${walked[i].wy}" x2="${walked[i + 1].wx}" y2="${walked[i + 1].wy}"></line>`;
     }
     if (walked.length === 1) expandBox(walked[0].wx, walked[0].wy, 10);
+
+    // v147: Archival dashed background tag-threads for user-colored #tags (nearest-neighbor chain per tag)
+    let tagThreadLines = "";
+    const customTagEntries = Object.entries(state.customTagColors || {}).filter(([, hex]) => /^#[0-9a-f]{6}$/i.test(hex || ""));
+    if (customTagEntries.length) {
+      const realTiles = state.currentTiles.filter((t) => !t.isClearing && !t.isToothGap && !t.isPortfolioEmptyTile && Array.isArray(t.tags) && t.tags.length);
+      for (const [tgKey, hex] of customTagEntries) {
+        const group = realTiles.filter((t) =>
+          t.tags.some((x) => String(x || "").trim().toLowerCase().replace(/^#/, "") === tgKey)
+        );
+        if (group.length < 2) continue;
+        // Greedy nearest-neighbor spanning chain keeps threads calm and non-tangled!
+        const rem = group.slice(1);
+        const ordered = [group[0]];
+        while (rem.length) {
+          const last = ordered[ordered.length - 1];
+          let bestIdx = 0;
+          let bestD = Infinity;
+          for (let i = 0; i < rem.length; i++) {
+            const dx = rem[i].wx - last.wx;
+            const dy = rem[i].wy - last.wy;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestD) { bestD = d2; bestIdx = i; }
+          }
+          ordered.push(rem.splice(bestIdx, 1)[0]);
+        }
+        for (let i = 0; i + 1 < ordered.length; i++) {
+          const a = ordered[i];
+          const b = ordered[i + 1];
+          expandBox(a.wx, a.wy, 10);
+          expandBox(b.wx, b.wy, 10);
+          tagThreadLines += `<line class="tag-thread-path" style="stroke:${esc(hex)}" data-tag-thread="${esc(tgKey)}" data-edge-a="${esc(a.uid)}" data-edge-b="${esc(b.uid)}" x1="${a.wx}" y1="${a.wy}" x2="${b.wx}" y2="${b.wy}"></line>`;
+        }
+      }
+    }
     state.visibleThreadEdges = edges;
 
     let markup = "";
@@ -10874,10 +10994,10 @@
       const singleDot = walked.length === 1
         ? `<circle class="trail-pebble" cx="${walked[0].wx}" cy="${walked[0].wy}" r="5"></circle>`
         : "";
-      markup = depthSpokes + linkLines + singleDot;
+      markup = tagThreadLines + depthSpokes + linkLines + singleDot;
     } else {
       const dots = walked.map((p) => `<circle class="trail-pebble" cx="${p.wx}" cy="${p.wy}" r="4.5"></circle>`).join("");
-      markup = `${depthSpokes}${linkLines}${trailSegs}${dots}`;
+      markup = `${tagThreadLines}${depthSpokes}${linkLines}${trailSegs}${dots}`;
     }
 
     if (!markup || !Number.isFinite(minX)) {
@@ -13047,6 +13167,33 @@
           </article>`;
         }
 
+        if (t.isPortfolioEmptyTile) {
+          return `
+          <article class="tile is-clearing-tile is-portfolio-empty" style="left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="0" data-gy="0">
+            <div class="mono sm muted">${t.isPortfolioSelf ? T("PORTFOLIO · START", "PORTFOLIO · START") : T("PORTFOLIO · KREIS", "PORTFOLIO · CIRCLE")}</div>
+            <h3 class="clearing-title">${esc(t.title)}</h3>
+            <p class="muted sm" style="max-width:250px;margin:0;line-height:1.45;">${
+              t.isPortfolioSelf
+                ? T(
+                    "Schreibe dein erstes Blatt und teile es mit „↗ Ins Portfolio“ — für Freunde ↔ automatisch Ende-zu-Ende verschlüsselt.",
+                    "Write your first Sheet and share it via '↗ To Portfolio' — automatically end-to-end encrypted for Mutual ↔ friends."
+                  )
+                : T(
+                    "Sobald diese Person ein Blatt teilt oder ihr lokal im WLAN verbunden seid, erscheinen neue Karten hier live.",
+                    "As soon as this person shares a Sheet or syncs locally over Wi-Fi, new cards appear here live."
+                  )
+            }</p>
+            <div class="clearing-actions">
+              ${
+                t.isPortfolioSelf
+                  ? `<button type="button" class="btn primary sm" data-empty-us-act="write">${T("+ Erste Karte schreiben", "+ Write first card")}</button>
+                     <button type="button" class="btn ghost sm" data-empty-us-act="copy">${T("Profil-Link (#u=…)", "Profile link (#u=…)")}</button>`
+                  : `<button type="button" class="btn ghost sm" data-empty-us-act="kreis">${T("Kreis & WLAN-Sync öffnen", "Open Circle & Wi-Fi Sync")}</button>`
+              }
+            </div>
+          </article>`;
+        }
+
         if (t.isToothGap) {
           if (state.placingCard) return "";
           const isOpen = state.activeToothGapKey === t.gapKey;
@@ -13501,7 +13648,10 @@
             return true;
           })
           .slice(0, 2)
-          .map((tg) => `<button type="button" class="t-vtag" data-explore-tag="${esc(tg)}" title="${esc(T(`In #${tg} eintauchen (Karten & Netz-Suche)`, `Explore #${tg} (cards & web search)`))}">#${esc(tg)}</button>`)
+          .map((tg) => {
+            const tInk = getCustomTagColor(tg);
+            return `<button type="button" class="t-vtag" data-explore-tag="${esc(tg)}" title="${esc(T(`In #${tg} eintauchen (Karten & Netz-Suche)`, `Explore #${tg} (cards & web search)`))}">${tInk ? `<i class="t-vtag-dot" style="background:${esc(tInk)}" aria-hidden="true"></i>` : ""}#${esc(tg)}</button>`;
+          })
           .join("");
         const cardExtUrl = getCardPrimaryExternalUrl(t);
         const mediaProg = state.mediaProgressById && state.mediaProgressById[t.baseId] ? state.mediaProgressById[t.baseId] : null;
@@ -17660,9 +17810,10 @@
           .map(
             ([tg, w]) => {
               const tc = tagColor(tg);
+              const isCustomCol = Boolean(getCustomTagColor(tg));
               return `
           <div class="tag-slider-row" data-tag-row="${esc(String(tg).toLowerCase())}">
-            <label class="tag-color-dot" style="background:${esc(tc)}" title="Farbe für #${esc(tg)} im Farbzirkel">
+            <label class="tag-color-dot ${isCustomCol ? "is-custom" : ""}" style="background:${esc(tc)}" title="${esc(T(`Farbe für #${tg} — färbt gestrichelte Hintergrund-Linien & Tag-Fäden auf dem Tisch (Rechtsklick = zurücksetzen)`, `Color for #${tg} — tints dashed background threads & links on the desk (right-click to reset)`))}">
               <input type="color" value="${esc(tc)}" data-tag-color="${esc(tg)}" />
             </label>
             <span class="ts-name">${/^["']/.test(tg) ? esc(tg) : `#${esc(tg)}`}</span>
@@ -18620,6 +18771,24 @@
       }
       return;
     }
+    const emptyUsBtn = e.target.closest("[data-empty-us-act]");
+    if (emptyUsBtn) {
+      e.stopPropagation();
+      const act = emptyUsBtn.dataset.emptyUsAct;
+      if (act === "write") {
+        setAppMode("sheet");
+      } else if (act === "copy" && window.FEED_SOCIAL) {
+        const myId = window.FEED_SOCIAL.getIdentitySync();
+        if (myId) {
+          const link = window.FEED_SOCIAL.buildUserSpaceLink(myId);
+          navigator.clipboard?.writeText(link).catch(() => {});
+          toast(T("Portfolio-Link (#u=…) kopiert", "Portfolio link (#u=…) copied"));
+        }
+      } else if (act === "kreis") {
+        setKreisDrawerOpen(true);
+      }
+      return;
+    }
     const deepDigBtn = e.target.closest("[data-deep-dig-query]");
     if (deepDigBtn) {
       e.stopPropagation();
@@ -19328,11 +19497,18 @@
   $("#rd-tag-groups").addEventListener("input", (e) => {
     const colInp = e.target.closest("[data-tag-color]");
     if (colInp) {
-      const key = colInp.dataset.tagColor;
-      state.tagColors[key] = colInp.value;
-      const wrap = colInp.closest(".tag-color-dot");
-      if (wrap) wrap.style.background = colInp.value;
-      renderGrid();
+      const key = String(colInp.dataset.tagColor || "").trim().toLowerCase().replace(/^#/, "");
+      if (key && /^#[0-9a-f]{6}$/i.test(colInp.value || "")) {
+        state.customTagColors[key] = colInp.value;
+        state.tagColors[key] = colInp.value;
+        persistCustomTagColorsLocal();
+        const wrap = colInp.closest(".tag-color-dot");
+        if (wrap) {
+          wrap.style.background = colInp.value;
+          wrap.classList.add("is-custom");
+        }
+        renderGrid();
+      }
       return;
     }
     const inp = e.target.closest("[data-tg-key]");
@@ -19349,6 +19525,22 @@
       lbl.className = `ts-val ${val >= 0 ? "pos" : "neg"}`;
     }
     renderGrid();
+  });
+  $("#rd-tag-groups").addEventListener("contextmenu", (e) => {
+    const dot = e.target.closest(".tag-color-dot");
+    const colInp = dot?.querySelector("[data-tag-color]");
+    if (!colInp) return;
+    e.preventDefault();
+    const key = String(colInp.dataset.tagColor || "").trim().toLowerCase().replace(/^#/, "");
+    if (key && state.customTagColors[key]) {
+      delete state.customTagColors[key];
+      if (DATA.defaultTagColors?.[key]) state.tagColors[key] = DATA.defaultTagColors[key];
+      else delete state.tagColors[key];
+      persistCustomTagColorsLocal();
+      renderRecipeDrawer();
+      renderGrid();
+      toast(T(`Tag-Farbe für #${key} zurückgesetzt`, `Reset thread color for #${key}`));
+    }
   });
   $("#rd-tag-groups").addEventListener("click", (e) => {
     const sp = activeSpace();
@@ -20985,10 +21177,10 @@
     const isMobileTop = state.mediaPrefs?.mobilePos === "top";
     applyMediaDockCornerClasses(host);
 
-    // Mode A: Persistent Single-Player Host (YouTube, Vimeo, PeerTube, Mixcloud, SoundCloud, Docked Native <video>)
+    // Mode A: Persistent Single-Player Host (YouTube, Vimeo, PeerTube, Mixcloud, SoundCloud, Bandcamp, Docked Native <video>)
     if (dm && dm.el) {
       const vidSuppressed = !dm.isAudioEmbed && isVideoSuppressedByFormat(activeSpace()) && !dm.expanded;
-      const showStage = dm.isAudioEmbed || (dm.expanded && !vidSuppressed);
+      const showStage = dm.isAudioEmbed ? !!dm.expanded : (dm.expanded && !vidSuppressed);
       const canTheater = showStage && !dm.isAudioEmbed;
       const isNativeVid = dm.el.tagName === "VIDEO";
       if (host.dataset.mdMode !== "embed") {
@@ -21151,6 +21343,15 @@
             <div class="md-acts">
               <button type="button" class="btn ghost sm mono ${curRate !== 1 ? "is-on" : ""}" id="btn-md-speed" title="${T("Wiedergabe-Geschwindigkeit", "Playback speed")}">${curRate}×</button>
               <button type="button" class="btn ghost sm mono ${sleepMin > 0 ? "is-on" : ""}" id="btn-md-sleep" title="${T("Sleep-Timer (15 / 30 / 60 Min.)", "Sleep timer (15 / 30 / 60 min)")}">${sleepMin > 0 ? `${sleepMin}m` : "Sleep"}</button>
+              ${
+                st.canBypassProxy
+                  ? `<button type="button" class="btn ghost sm mono ${st.usingProxy ? "" : "is-on"}" id="btn-md-proxy-toggle" title="${
+                      st.usingProxy
+                        ? T("Lädt über Feed-Proxy (schützt deine IP) — klicken, um Proxy für dieses Medium abzuschalten", "Loading via Feed proxy (hides your IP) — click to disable proxy for this media")
+                        : T("Proxy für dieses Medium aus (Anbieter sieht deine IP) — klicken, um wieder über Proxy zu laden", "Proxy disabled for this media (provider sees your IP) — click to re-enable proxy")
+                    }">${st.usingProxy ? T("Proxy ✓", "Proxy ✓") : T("Direkt (IP)", "Direct (IP)")}</button>`
+                  : ""
+              }
               <button type="button" class="btn ghost sm mono ${state.mediaQueueOpen || qLen > 0 ? "is-on" : ""}" id="btn-md-queue" title="${T("Warteschlange öffnen", "Open queue")}">${qLen > 0 ? `Q (${qLen})` : "Q"}</button>
               <button type="button" class="btn ghost sm md-mobile-pos-btn" id="btn-md-mpos" title="${T("Player oben oder unten platzieren", "Move player top or bottom")}">${isMobileTop ? "↓" : "↑"}</button>
               ${cur.cardId ? `<button type="button" class="btn ghost sm" id="btn-anb-open-btn">${T("Karte", "Card")}</button>` : ""}
@@ -21455,6 +21656,26 @@
     if (e.target.closest("#btn-anb-mute")) {
       applyGlobalVolume(state.mediaPrefs.volume, !state.mediaPrefs.muted);
       renderAudioNowBar();
+      return;
+    }
+    if (e.target.closest("#btn-md-proxy-toggle") && state.audioNow?.cardId) {
+      const curCard = DATA.cards.find((x) => x.id === state.audioNow.cardId);
+      const st = ENG.getAudioState ? ENG.getAudioState() : null;
+      if (curCard && st) {
+        const nextBypass = !!st.usingProxy;
+        const bi = Number(state.audioNow.blockIdx || 0);
+        const curSec = !st.isLive && Number.isFinite(Number(st.currentTime)) ? Number(st.currentTime) : null;
+        startCardAudioPlayback(curCard, bi, {
+          bypassProxyOverride: nextBypass,
+          resumeSecOverride: curSec,
+          silent: true,
+        });
+        toast(
+          nextBypass
+            ? T("Proxy für dieses Medium aus — lädt direkt (Anbieter sieht deine IP)", "Proxy disabled for this media — loading directly (provider sees your IP)")
+            : T("Proxy für dieses Medium wieder aktiv", "Proxy re-enabled for this media")
+        );
+      }
       return;
     }
     if (e.target.closest("#btn-anb-loop")) {
@@ -25905,14 +26126,14 @@
     }
   }
 
-  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false, silent = false, resumeSecOverride = null } = {}) {
+  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false, silent = false, resumeSecOverride = null, bypassProxyOverride = null } = {}) {
     if (!card) return false;
     pauseAllNativeVideos();
     if (state.dockedMedia) closeDockedMedia();
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
     const blks = getPlayableAudioBlocksForCard(base);
     if (!blks.length) {
-      // One-click fallback for Mixcloud / SoundCloud audio-embed cards directly from the 2D desk!
+      // One-click fallback for Mixcloud / SoundCloud / Bandcamp audio-embed cards directly from the 2D desk!
       const embIdx = Array.isArray(base.blocks) ? base.blocks.findIndex((b) => isAudioEmbedBlock(b) && b.embedUrl && isSafeVideoEmbedUrl(b.embedUrl)) : -1;
       if (embIdx >= 0) {
         const emb = base.blocks[embIdx];
@@ -25937,15 +26158,25 @@
     }
     const safeIdx = Math.max(0, Math.min(blks.length - 1, Number(blockIdx || 0)));
     const entry = blks[safeIdx];
-    if (entry && entry.block && entry.block.audioEmbedUrl && !entry.block.audioUrl && !entry.block.blobCid && isSafeVideoEmbedUrl(entry.block.audioEmbedUrl)) {
-      const provLbl = formatMediaProviderTag(entry.block.audioProvider || "", false, "");
+    const isLoopbackHost = window.location && ["127.0.0.1", "localhost", "::1"].includes(String(window.location.hostname || "").toLowerCase());
+    const preferDirectEmbedNow = Boolean(
+      entry &&
+      entry.block &&
+      entry.block.audioEmbedUrl &&
+      !entry.block.audioUrl &&
+      !entry.block.blobCid &&
+      isSafeVideoEmbedUrl(entry.block.audioEmbedUrl) &&
+      (entry.block.adapterId !== "bandcamp" || !isLoopbackHost || bypassProxyOverride === true)
+    );
+    if (preferDirectEmbedNow) {
+      const provLbl = formatMediaProviderTag(entry.block.audioProvider || entry.block.adapterId || "", false, "");
       mountEmbedInOmniPlayer(base, entry.block.audioEmbedUrl, {
         provider: provLbl,
         isAudioEmbed: true,
         pinnedToCorner: true,
         blockIdx: safeIdx,
       });
-      if (!silent) toast(T(`${provLbl} im Player unten geöffnet`, `${provLbl} opened in bottom player`));
+      if (!silent) toast(T(`${provLbl} direkt im Player unten geöffnet`, `${provLbl} opened directly in bottom player`));
       return true;
     }
     const deskTile = (state.currentTiles || []).find((t) => (t.baseId || t.id) === base.id);
@@ -26004,12 +26235,25 @@
       ...entry.block,
       ...(previewMs ? { previewMs } : {}),
       ...(resumeSec !== undefined ? { resumeSec } : {}),
+      ...(bypassProxyOverride !== null ? { bypassProxy: !!bypassProxyOverride } : {}),
     };
     Promise.resolve(ENG.togglePlayAudio(key, blkToPlay)).then((started) => {
       if (!started) {
         if (!wasSameKey && state.audioNow && state.audioNow.key === key) {
           state.audioNow = null;
           renderAudioNowBar();
+          // Automatic fallback to official embed (e.g. Bandcamp on public VPS) when native refresh fails!
+          if (entry.block?.audioEmbedUrl && isSafeVideoEmbedUrl(entry.block.audioEmbedUrl)) {
+            const provLbl = formatMediaProviderTag(entry.block.audioProvider || entry.block.adapterId || "", false, "");
+            mountEmbedInOmniPlayer(base, entry.block.audioEmbedUrl, {
+              provider: provLbl,
+              isAudioEmbed: true,
+              pinnedToCorner: true,
+              blockIdx: safeIdx,
+            });
+            if (!silent) toast(T(`${provLbl}-Player direkt geladen (ohne Server-Proxy)`, `${provLbl} player loaded directly (no server proxy)`));
+            return;
+          }
           if (!silent) {
             toast(T("Kein abspielbarer Stream — öffne die Karte für „Audio finden“ oder Original ↗", "No playable stream — open card for 'Find Audio' or Original ↗"));
           }
@@ -26353,7 +26597,21 @@
     syncAudioNowBarProgress(ev?.detail);
   });
 
-  // v71/v88: Safe Privacy Video Embed Allowlist + Selective Essential-Only Embed Prep!
+  window.addEventListener("feed-audio-proxy-failed", (ev) => {
+    const cur = state.audioNow;
+    if (!cur || !cur.cardId) return;
+    const base = DATA.cards.find((x) => x.id === cur.cardId);
+    const dUrl = ev?.detail?.directUrl || "";
+    if (!base || !dUrl) return;
+    toast(
+      T(
+        "Audio-Proxy vom Anbieter blockiert — du kannst im Player auf „Direkt (IP)“ umschalten",
+        "Audio proxy blocked by provider — switch to 'Direct (IP)' in the player to bypass proxy"
+      )
+    );
+  });
+
+  // v71/v88/v147: Safe Privacy Video/Audio Embed Allowlist + Selective Essential-Only Embed Prep!
   function isSafeVideoEmbedUrl(url) {
     try {
       const u = new URL(String(url || "").trim());
@@ -26367,6 +26625,7 @@
       if (h === "player.twitch.tv") return true;
       if (h === "player-widget.mixcloud.com" || h === "www.mixcloud.com") return u.pathname === "/widget/iframe" || u.pathname.startsWith("/widget/iframe/");
       if (h === "w.soundcloud.com") return u.pathname.startsWith("/player/");
+      if (h === "bandcamp.com" || h === "www.bandcamp.com") return u.pathname.startsWith("/EmbeddedPlayer/");
       // Fediverse PeerTube instances use standard /videos/embed/<uuid>
       if (u.pathname.startsWith("/videos/embed/")) return true;
       return false;
@@ -26394,7 +26653,12 @@
       }
       if (h === "player-widget.mixcloud.com" && u.pathname.startsWith("/widget/iframe")) {
         u.searchParams.set("mini", "1");
+        u.searchParams.set("hide_cover", "1");
+        u.searchParams.set("light", document.body.classList.contains("paper-dark") ? "0" : "1");
         if (autoplay) u.searchParams.set("autoplay", "1");
+        return u.toString();
+      }
+      if ((h === "bandcamp.com" || h === "www.bandcamp.com") && u.pathname.startsWith("/EmbeddedPlayer/")) {
         return u.toString();
       }
       if (h === "w.soundcloud.com" && u.pathname.startsWith("/player/")) {
@@ -27835,13 +28099,13 @@
         <details class="soc-adv-details soc-p2p-qr-details" id="soc-p2p-qr-details" ${p2pUiState.qrOpen ? "open" : ""}>
           <summary class="mono sm" style="cursor:pointer;">${T("Offline-Verbindung ohne Netz (QR / Code)", "Offline Pairing (QR / Code)")}</summary>
           <div class="soc-p2p-qr-wrap">
-            <div class="muted sm">${T("Funktioniert im selben WLAN oder Handy-Hotspot ganz ohne Internet-Kabel.", "Works over the same Wi-Fi or phone hotspot with zero internet connection.")}</div>
+            <div class="muted sm">${T("Für 2 Geräte im selben WLAN/Hotspot ohne Internet: Gerät A erzeugt Einladungs-QR → Gerät B scannt ihn → Antwort-Code zurück zu Gerät A.", "For 2 devices on the same Wi-Fi/hotspot without internet: Device A creates Invite QR → Device B scans it → paste Answer back into Device A.")}</div>
             <div class="soc-btn-row">
-              <button type="button" class="btn primary sm" id="btn-soc-p2p-offer">${T("1. Einladen (QR erzeugen)", "1. Invite (Create QR)")}</button>
+              <button type="button" class="btn primary sm" id="btn-soc-p2p-offer">${T("Gerät A: 1. Einladen (QR erzeugen)", "Device A: 1. Invite (Create QR)")}</button>
             </div>
             ${p2pOfferHtml}
             <div class="soc-inline-form" style="margin-top:4px;">
-              <input type="text" id="inp-soc-p2p-offer-in" class="soc-inp mono" placeholder="${T("Einladungs-Code (FEED1:…) einfügen…", "Paste Invite code (FEED1:…)…")}" />
+              <input type="text" id="inp-soc-p2p-offer-in" class="soc-inp mono" placeholder="${T("Gerät B: Einladungs-Code einfügen (oder QR scannen)…", "Device B: Paste Invite code (or scan QR)…")}" />
               <button type="button" class="btn sm" id="btn-soc-p2p-accept">${T("Antwort-QR", "Answer QR")}</button>
             </div>
             ${p2pAnswerHtml}
@@ -28711,6 +28975,7 @@
       readProgressById: state.readProgressById || {},
       faceDownStacks: state.faceDownStacks || {},
       faceDownCardsBySpace: state.faceDownCardsBySpace || {},
+      customTagColors: state.customTagColors || {},
       stackView: {
         layerSet: normalizeStackLayerSet(state.stackLayerSet),
         order: state.stackOrder || "layers",
@@ -28776,6 +29041,16 @@
     if (obj.spatialTagsByCard && typeof obj.spatialTagsByCard === "object") {
       state.spatialTagsByCard = { ...state.spatialTagsByCard, ...obj.spatialTagsByCard };
       persistSpatialTags();
+    }
+    if (obj.customTagColors && typeof obj.customTagColors === "object") {
+      for (const [k, v] of Object.entries(obj.customTagColors)) {
+        const cleanK = String(k || "").trim().toLowerCase().replace(/^#/, "");
+        if (cleanK && /^#[0-9a-f]{6}$/i.test(String(v || ""))) {
+          state.customTagColors[cleanK] = String(v);
+          state.tagColors[cleanK] = String(v);
+        }
+      }
+      persistCustomTagColorsLocal();
     }
     if (typeof obj.shareSpatialTagsGlobal === "boolean") {
       state.shareSpatialTagsGlobal = obj.shareSpatialTagsGlobal;
@@ -37511,11 +37786,29 @@
     }
     if (d.type === "post" || d.type === "sync" || d.type === "profile") {
       const curSp = activeSpace();
-      const targetPeer = d.peerId || d.post?.pubId || "";
-      if (targetPeer && (state.userSpaceData[targetPeer] || (curSp && curSp.isUserSpace && curSp.ownerPubId === targetPeer))) {
-        await openUserSpace(targetPeer, { silent: true, keepActiveSpace: true, stayInMode: true }).catch(() => {});
+      const targetPeers = new Set();
+      if (d.peerId) targetPeers.add(d.peerId);
+      if (d.post?.pubId) targetPeers.add(d.post.pubId);
+      for (const a of Array.isArray(d.syncedAuthors) ? d.syncedAuthors : []) {
+        if (a) targetPeers.add(a);
+      }
+      if (curSp && curSp.isUserSpace && curSp.ownerPubId && (targetPeers.has(curSp.ownerPubId) || Number(d.newPosts || 0) > 0)) {
+        targetPeers.add(curSp.ownerPubId);
+      }
+      for (const tp of targetPeers) {
+        if (state.userSpaceData[tp] || (curSp && curSp.isUserSpace && curSp.ownerPubId === tp)) {
+          await openUserSpace(tp, { silent: true, keepActiveSpace: true, stayInMode: true }).catch(() => {});
+        }
       }
       await syncSocialFeedCards().catch(() => {});
+      if (d.type === "sync" && Number(d.newPosts || 0) > 0) {
+        toast(
+          T(
+            `${d.newPosts} signierte Karte${d.newPosts === 1 ? "" : "n"} lokal abgeholt (${d.peerName || T("Kreis", "Circle")})`,
+            `Synced ${d.newPosts} signed card${d.newPosts === 1 ? "" : "s"} locally (${d.peerName || "Circle"})`
+          )
+        );
+      }
       if (d.type === "post" && d.post) {
         const ttl = shortLabel(d.post.title || d.post.bodyText || T("Blatt", "Sheet"), 34);
         const e2e = d.post.e2ee && d.post.e2eeDecrypted ? ` · ${T("E2E ✓", "E2E ✓")}` : "";

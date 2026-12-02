@@ -19099,3 +19099,32 @@ html[dir="rtl"] .soc-p2p-qr-panel input[readonly] {
   direction: ltr;
   unicode-bidi: isolate;
 }
+
+/* ==================== v147: ARCHIVAL TAG-THREAD DASHED LINES & EMPTY PORTFOLIO CTA ==================== */
+.tag-thread-path {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 6;
+  stroke-opacity: 0.44;
+  stroke-linecap: butt;
+  transition: stroke-opacity 0.16s ease, stroke-width 0.16s ease;
+}
+#trail-svg .tag-thread-path.is-armed {
+  stroke-opacity: 0.88 !important;
+  stroke-width: 2.2 !important;
+}
+.t-vtag-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 4px;
+  vertical-align: 1px;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+}
+.tag-color-dot.is-custom {
+  outline: 1.5px solid var(--text);
+  outline-offset: 1px;
+}
+.tile.is-portfolio-empty {
+  min-height: 220px;
+}

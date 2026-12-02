@@ -147,9 +147,11 @@
 
   function buildQrLink(code) {
     try {
+      const host = String(window.location?.hostname || "").toLowerCase();
+      const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
       const origin = window.location?.origin || "https://feed.aethelburg.network";
       const path = window.location?.pathname || "/";
-      if (/^https?:\/\//i.test(origin)) return `${origin}${path}#p2p=${code}`;
+      if (/^https?:\/\//i.test(origin) && !isLoopback) return `${origin}${path}#p2p=${code}`;
     } catch {}
     return `https://feed.aethelburg.network/#p2p=${code}`;
   }
@@ -248,12 +250,26 @@
     if (!S || !entry || !entry.dc || entry.dc.readyState !== "open") return;
     try {
       const profile = await S.buildSignedLocalProfile();
-      const wirePosts = (S.getLocalWirePosts() || []).slice(0, 50);
-      safeSend(entry.dc, {
+      const peerProfs = S.getLocalP2PProfiles ? Object.values(S.getLocalP2PProfiles()).slice(0, 40) : [];
+      const wirePosts = (S.getLocalWirePosts() || []).slice(0, 80);
+      const firstBatch = wirePosts.slice(0, 20);
+      const ok = safeSend(entry.dc, {
         t: "hello",
         profile,
-        posts: wirePosts,
+        profiles: peerProfs,
+        posts: firstBatch,
       });
+      if (!ok) {
+        // Fallback if first batch exceeded frame limit: send profile first, then stream each post individually!
+        safeSend(entry.dc, { t: "hello", profile, profiles: peerProfs.slice(0, 16), posts: [] });
+        for (const wp of wirePosts) {
+          safeSend(entry.dc, { t: "post", post: wp });
+        }
+      } else if (wirePosts.length > firstBatch.length) {
+        for (const wp of wirePosts.slice(firstBatch.length)) {
+          safeSend(entry.dc, { t: "post", post: wp });
+        }
+      }
     } catch {}
   }
 
@@ -293,7 +309,13 @@
           }
         }
       }
+      if (Array.isArray(msg.profiles)) {
+        for (const p of msg.profiles.slice(0, 40)) {
+          if (p && p.pubId) S.ingestP2PProfile(p);
+        }
+      }
       let newPosts = 0;
+      const syncedAuthors = new Set();
       for (const wp of Array.isArray(msg.posts) ? msg.posts : []) {
         if (!wp || !wp.sig) continue;
         if (seenSigs.has(wp.sig)) continue;
@@ -301,9 +323,16 @@
         if (ok) {
           seenSigs.add(wp.sig);
           newPosts++;
+          if (ok.pubId) syncedAuthors.add(ok.pubId);
         }
       }
-      emitUpdate({ type: "sync", peerId: entry.pubId, peerName: entry.name, newPosts });
+      emitUpdate({
+        type: "sync",
+        peerId: entry.pubId,
+        peerName: entry.name,
+        newPosts,
+        syncedAuthors: Array.from(syncedAuthors),
+      });
       return;
     }
     if (msg.t === "profile" && msg.profile) {

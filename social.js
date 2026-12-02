@@ -466,6 +466,37 @@
     persistLocalWirePosts(filtered);
   }
 
+  function cacheVerifiedRelayPost(p) {
+    // Store-and-forward courier cache: persist intact verified signed wire posts fetched from relay
+    // so an offline peer on local Wi-Fi / QR / bundle can pull them later without internet!
+    if (!p || !p.sig || !p.pubKey || p.locked || p.nameMasked || p.mediaStripped) return;
+    upsertLocalWirePost({
+      id: String(p.id || ""),
+      kind: p.kind === "comment" ? "comment" : "sheet",
+      targetUrl: String(p.targetUrl || ""),
+      authorName: String(p.authorName || ""),
+      pubId: String(p.pubId || ""),
+      pubKey: String(p.pubKey || ""),
+      nameSalt: String(p.nameSalt || ""),
+      nameHash: String(p.nameHash || ""),
+      nameVisibility: normalizeVis(p.nameVisibility),
+      contentVisibility: normalizeVis(p.contentVisibility),
+      mediaVisibility: normalizeVis(p.mediaVisibility),
+      burner: !!p.burner,
+      title: String(p.title || ""),
+      bodyText: String(p.bodyText || ""),
+      bodyHtml: String(p.bodyHtml || ""),
+      bodyHtmlText: String(p.bodyHtmlText || ""),
+      htmlFullHash: String(p.htmlFullHash || ""),
+      htmlTextHash: String(p.htmlTextHash || ""),
+      tags: Array.isArray(p.tags) ? p.tags.slice(0, 8) : [],
+      createdAt: Number(p.createdAt || 0),
+      sig: String(p.sig),
+      sigVersion: Number(p.sigVersion || 3),
+      transport: "relay",
+    });
+  }
+
   function loadLocalP2PProfiles() {
     try {
       const raw = JSON.parse(localStorage.getItem(P2P_PROFILES_KEY) || "{}");
@@ -660,7 +691,7 @@
     };
   }
 
-  async function exportOfflineBundle({ includePeers = false } = {}) {
+  async function exportOfflineBundle({ includePeers = true } = {}) {
     const myProf = await buildSignedLocalProfile();
     const allWire = loadLocalWirePosts();
     const posts = includePeers ? allWire : allWire.filter((p) => p && p.pubId === myProf.pubId);
@@ -1643,6 +1674,11 @@
         const data = await resp.json().catch(() => ({}));
         if (resp.ok && data.ok && Array.isArray(data.posts)) {
           relayPosts = data.posts;
+          for (const rp of relayPosts) {
+            if (rp && !rp.burner && (await verifyPostSignature(rp))) {
+              cacheVerifiedRelayPost(rp);
+            }
+          }
         }
       } catch {}
     }
@@ -1986,6 +2022,7 @@
         if (p.id) seenIds.add(p.id);
       } else {
         const verified = await verifyPostSignature(p);
+        if (verified) cacheVerifiedRelayPost(p);
         if (p.sig) seenSigs.add(p.sig);
         if (p.id) seenIds.add(p.id);
         const dec = await maybeDecryptPost({
@@ -2213,6 +2250,7 @@
     ingestP2PProfile,
     getLocalWirePosts: loadLocalWirePosts,
     getLocalP2PProfile,
+    getLocalP2PProfiles: loadLocalP2PProfiles,
     getOutboxCount,
     flushOfflineOutbox,
     buildSignedLocalProfile,

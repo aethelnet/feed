@@ -3896,12 +3896,20 @@ def _adapter_bandcamp(query: str, limit: int, keys: dict, *, allow_local_test: b
             raw_tag_list = it.get("tag_names") if isinstance(it.get("tag_names"), list) else []
             tags = list(dict.fromkeys(["bandcamp", *(_slug_tag(str(t)) for t in raw_tag_list if t)]))[:6]
             loc = clean_ws(str(it.get("location") or ""))[:40]
+            bc_type = str(it.get("type") or "").strip().lower()
+            bc_id = str(it.get("id") or "").strip()
+            bc_embed = (
+                f"https://bandcamp.com/EmbeddedPlayer/{'album' if bc_type == 'a' else 'track'}={bc_id}/size=small/bgcol=ffffff/linkcol=181816/transparent=true/"
+                if bc_type in ("a", "t") and bc_id.isdigit()
+                else ""
+            )
             cid = make_cid(f"bandcamp:{item_url}")
             blocks: list[dict] = [
                 {
                     "type": "audio",
                     "label": f"{artist} — {title}"[:64],
                     "audioUrl": None,
+                    **({"audioEmbedUrl": bc_embed, "audioProvider": "bandcamp"} if bc_embed else {}),
                     "adapterId": "bandcamp",
                     "sourceUrl": item_url,
                     "durationSec": 0,

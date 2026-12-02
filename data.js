@@ -258,7 +258,6 @@ window.FEED_DATA = {
       visibility: "public",
       format: "audio",
       blocks: [
-        { type: "audio", label: "BTS Encore · Roh-Mikrofon", durationSec: 222, startSec: 134, endSec: 168, synthPreset: "chords" },
         { type: "text", text: "Gerade eben gedroppt: **4-stimmige Harmonien** komplett live ohne Backing-Track.\n> Ab `02:14` setzt die Terz-Harmonie ohne jedes Autotune ein." },
       ],
       tags: ["bts", "kpop", "live-vocals", "audio"],
@@ -587,7 +586,6 @@ window.FEED_DATA = {
       body: "Newton-Raphson direkt in der tanh-Stufe — klingt warm bei Selbstoszillation und braucht 1,18 % CPU.",
       artifact: "ZDF 4-Pole · Sweep 00:08–00:22 · 96 kHz",
       blocks: [
-        { type: "audio", label: "ZDF Resonanz-Sweep (96 kHz)", durationSec: 36, startSec: 8, endSec: 22, synthPreset: "zdf" },
         { type: "code", lang: "rust", code: "let y = (g * (x - k * s4) + s1) / (1.0 + g);\nlet sat = (y + 0.08 * y * y).tanh();" },
       ],
       tags: ["dsp", "audio", "rust", "handwerk"],
@@ -823,7 +821,6 @@ window.FEED_DATA = {
       body: "Unkomprimierte WAV zum Runterkommen abends — liegt direkt in unserem Ordner.",
       artifact: "48 kHz WAV · 01:12–01:44 · E2EE",
       blocks: [
-        { type: "audio", label: "piano_rain_88pct.wav · 48 kHz", durationSec: 734, startSec: 72, endSec: 104, synthPreset: "tape" },
         { type: "text", text: "2× Kleinmembran **ORTF** + Kassette auf `88 %` Geschwindigkeit. Liegt unkomprimiert im gemeinsamen E2EE-Ordner." },
       ],
       tags: ["freunde", "audio", "ruhe"],
@@ -1216,7 +1213,6 @@ window.FEED_DATA = {
       tags: ["lain", "cyberpunk-90s", "anime", "ost"],
       calmFriendly: true,
       blocks: [
-        { type: "audio", label: "Powerline 60Hz Drone · Wired Study", durationSec: 184, startSec: 18, endSec: 54, synthPreset: "ambient" },
         { type: "text", text: "Lange bevor soziale Plattformen existiert haben, stellte **Serial Experiments Lain** (Yoshitoshi ABe / Chiaki Konaka / Ryutaro Nakamura) die Frage, was passiert, wenn die Membran zwischen analogem Ich und Netz verschwindet." },
       ],
       depthFloors: {},
@@ -1240,7 +1236,6 @@ window.FEED_DATA = {
       tags: ["cyberpunk-90s", "anime", "ost", "sakuga"],
       calmFriendly: true,
       blocks: [
-        { type: "audio", label: "Making of Cyborg · Percussion Study", durationSec: 210, startSec: 10, endSec: 48, synthPreset: "chords" },
         { type: "text", text: "Mamoru Oshii lässt die Stadt selbst atmen: Keine Exposition, nur Wasser, Neon-Spiegelungen, schwebende Schilder und **Kenji Kawais** karge Trommeln." },
       ],
       depthFloors: {},
