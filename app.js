@@ -37408,6 +37408,67 @@
   checkArtifactHashOpen();
   syncSocialFeedCards();
 
+  async function checkP2PHashOpen() {
+    if (!window.FEED_P2P || !window.location?.hash) return;
+    const h = String(window.location.hash || "");
+    if (!h.startsWith("#p2p=")) return;
+    const raw = decodeURIComponent(h.slice(5)).trim();
+    try {
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+    } catch {}
+    if (!raw) return;
+    try {
+      const info = window.FEED_P2P.inspectCompactCode(raw);
+      if (info.kind === "offer") {
+        const res = await window.FEED_P2P.acceptManualOffer(info.code);
+        p2pUiState.answer = res;
+        p2pUiState.qrOpen = true;
+        setKreisDrawerOpen(true);
+        renderSocialSourcesSection();
+        setTimeout(() => document.getElementById("soc-p2p-answer-qr")?.scrollIntoView({ block: "center" }), 120);
+        toast(
+          T(
+            "Einladung per QR erkannt — Antwort-QR für Gerät A ist bereit",
+            "QR invite recognized — Answer QR is ready for Device A"
+          )
+        );
+      } else if (info.kind === "answer") {
+        if (window.FEED_P2P.hasPendingOffer()) {
+          await window.FEED_P2P.completeManualAnswer(info.code);
+          p2pUiState.offer = null;
+          setKreisDrawerOpen(true);
+          renderSocialSourcesSection();
+          toast(T("Antwort-QR erkannt — direkte WLAN-Verbindung startet…", "Answer QR recognized — opening direct Wi-Fi connection…"));
+        } else {
+          const relayed = await window.FEED_P2P.relayAnswerToWaitingTab(info.code);
+          if (relayed) {
+            toast(
+              T(
+                "Antwort-QR an deinen offenen Feed-Tab übergeben — Verbindung aktiv! Du kannst diesen Tab schließen.",
+                "Answer QR handed off to your open Feed tab — connected! You can close this tab."
+              )
+            );
+          } else {
+            await navigator.clipboard?.writeText(info.code).catch(() => {});
+            setKreisDrawerOpen(true);
+            p2pUiState.qrOpen = true;
+            renderSocialSourcesSection();
+            toast(
+              T(
+                "Antwort-Code kopiert — bitte im ursprünglichen Feed-Tab in Schritt 2 einfügen",
+                "Answer code copied — paste into Step 2 in your original Feed tab"
+              )
+            );
+          }
+        }
+      }
+    } catch (err) {
+      toast(T(`QR-Link ungültig: ${err.message || err}`, `Invalid QR link: ${err.message || err}`));
+    }
+  }
+  window.addEventListener("hashchange", checkP2PHashOpen);
+  checkP2PHashOpen();
+
   if (window.FEED_SOCIAL && window.FEED_SOCIAL.getPrefs().enabled) {
     const existingId = window.FEED_SOCIAL.getIdentitySync();
     if (existingId && !existingId.encPubKey) {
@@ -37424,6 +37485,12 @@
     const d = ev?.detail || {};
     renderSocialSourcesSection();
     renderUserSpaceBar();
+    if (d.type === "manual-answer-applied") {
+      p2pUiState.offer = null;
+      renderSocialSourcesSection();
+      toast(T("Antwort-QR empfangen — direkte WLAN-Verbindung startet…", "Answer QR received — opening direct Wi-Fi link…"));
+      return;
+    }
     if (d.type === "peer-open") {
       toast(
         T(

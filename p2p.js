@@ -133,10 +133,82 @@
     return "FEED1:" + b64uEncStr(JSON.stringify(obj));
   }
 
+  function extractCompactCode(rawStr) {
+    const s = String(rawStr || "").trim();
+    const m = s.match(/FEED1:[A-Za-z0-9_-]+/);
+    return m ? m[0] : s.replace(/\s+/g, "");
+  }
+
   function decodeCompactCode(rawStr) {
-    const clean = String(rawStr || "").trim().replace(/\s+/g, "");
+    const clean = extractCompactCode(rawStr);
     if (!clean.startsWith("FEED1:")) throw new Error(T("Kein gültiger FEED1:-Code", "Not a valid FEED1: code"));
     return JSON.parse(b64uDecStr(clean.slice(6)));
+  }
+
+  function buildQrLink(code) {
+    try {
+      const origin = window.location?.origin || "https://feed.aethelburg.network";
+      const path = window.location?.pathname || "/";
+      if (/^https?:\/\//i.test(origin)) return `${origin}${path}#p2p=${code}`;
+    } catch {}
+    return `https://feed.aethelburg.network/#p2p=${code}`;
+  }
+
+  function inspectCompactCode(rawStr) {
+    const code = extractCompactCode(rawStr);
+    const data = decodeCompactCode(code);
+    return { kind: data.t === "a" ? "answer" : "offer", code, peerName: data.n || "", pubId: data.pid || "" };
+  }
+
+  const HANDSHAKE_CHANNEL_NAME = "feed-p2p-handshake-v1";
+  let handshakeBc = null;
+  function ensureHandshakeChannel() {
+    if (handshakeBc || typeof BroadcastChannel === "undefined") return handshakeBc;
+    try {
+      handshakeBc = new BroadcastChannel(HANDSHAKE_CHANNEL_NAME);
+      handshakeBc.onmessage = (ev) => {
+        const msg = ev?.data;
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "answer" && msg.code && manualPc && manualKey) {
+          completeManualAnswer(msg.code)
+            .then((res) => {
+              try { handshakeBc.postMessage({ type: "answer-ack", ok: true, peer: res.peer }); } catch {}
+              emitUpdate({ type: "manual-answer-applied", peer: res.peer });
+            })
+            .catch(() => {});
+        }
+      };
+    } catch {}
+    return handshakeBc;
+  }
+
+  function relayAnswerToWaitingTab(answerCode) {
+    const code = extractCompactCode(answerCode);
+    if (typeof BroadcastChannel === "undefined") return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let done = false;
+      try {
+        const bc = new BroadcastChannel(HANDSHAKE_CHANNEL_NAME);
+        const tm = setTimeout(() => {
+          if (!done) {
+            done = true;
+            try { bc.close(); } catch {}
+            resolve(false);
+          }
+        }, 1200);
+        bc.onmessage = (ev) => {
+          if (ev?.data?.type === "answer-ack" && !done) {
+            done = true;
+            clearTimeout(tm);
+            try { bc.close(); } catch {}
+            resolve(true);
+          }
+        };
+        bc.postMessage({ type: "answer", code });
+      } catch {
+        resolve(false);
+      }
+    });
   }
 
   function waitIceComplete(pc, maxMs = 2400) {
@@ -485,8 +557,10 @@
       ek: id.encPubKey || "",
     };
     const code = encodeCompactCode(payload);
-    const svg = window.FEED_QR ? window.FEED_QR.toSvg(code, 2) : "";
-    return { code, svg, bytes: code.length };
+    const qrUrl = buildQrLink(code);
+    const svg = window.FEED_QR ? window.FEED_QR.toSvg(qrUrl, 2) : "";
+    ensureHandshakeChannel();
+    return { code, qrUrl, svg, bytes: qrUrl.length };
   }
 
   async function acceptManualOffer(offerCode) {
@@ -533,8 +607,9 @@
       ek: id.encPubKey || "",
     };
     const code = encodeCompactCode(payload);
-    const svg = window.FEED_QR ? window.FEED_QR.toSvg(code, 2) : "";
-    return { code, svg, peer: { pubId: data.pid || "", name: entry.name } };
+    const qrUrl = buildQrLink(code);
+    const svg = window.FEED_QR ? window.FEED_QR.toSvg(qrUrl, 2) : "";
+    return { code, qrUrl, svg, peer: { pubId: data.pid || "", name: entry.name } };
   }
 
   async function completeManualAnswer(answerCode) {
@@ -645,5 +720,8 @@
     acceptManualOffer,
     completeManualAnswer,
     resetManualSession,
+    hasPendingOffer: () => Boolean(manualPc && manualKey),
+    inspectCompactCode,
+    relayAnswerToWaitingTab,
   };
 })();
