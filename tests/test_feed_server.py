@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 Niklas Herlyn
 import base64
 import hashlib
 import json

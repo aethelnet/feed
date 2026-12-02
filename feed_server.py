@@ -4013,7 +4013,7 @@ def _adapter_nina(query: str, limit: int, keys: dict, *, allow_local_test: bool 
         headers={
             "Content-Type": "application/json",
             "Accept": "application/json",
-            "User-Agent": "Feed-LocalFirst/1.0 (+https://github.com/nhrlyn/substrate-feed)",
+            "User-Agent": "Feed-LocalFirst/1.0 (+https://github.com/aethelnet/feed)",
         },
     )
     with safe_urlopen(req, allow_local_test=allow_local_test, timeout=10) as resp:

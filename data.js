@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 Niklas Herlyn
 /* Feed 2D×Z Dataset — Ordered Omnidirectional 2D Grid with Spatially Coherent Infinite Floors!
  * Notice how clusters sit in coherent 2D neighborhoods (e.g. BTS near center, Blackpink adjacent right/outward):
  * When you step down a floor (-1, -2, -3, ...), you stay at your EXACT (X, Y) cluster!
