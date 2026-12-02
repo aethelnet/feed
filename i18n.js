@@ -1319,7 +1319,7 @@
     "#src-backup-details > summary": "System · Backup, Demo & Import",
     "#btn-src-wipe-local": "Wipe data",
     "#btn-src-xml-import": "Import XML",
-    "#btn-src-privacy": "Privacy & Imprint",
+    "#paper-lang-lbl": "Language",
     "#src-local-media-lbl": "Local Media Library (FLAC / MP3 / WAV / MP4 · strictly local)",
     "#btn-src-local-media-save": "Link folder",
     "#src-adapters-details details > summary": "API keys (Discogs, YouTube, Freesound · local)",
@@ -1515,9 +1515,7 @@
       btn.setAttribute("aria-pressed", on ? "true" : "false");
     });
 
-    // Update legal footer badge & Blatt mode tab
-    const legBadge = document.querySelector(".src-legal-foot .mono");
-    if (legBadge) legBadge.textContent = en ? "AGPL-3.0 · Local" : "AGPL-3.0 · Lokal";
+    // Update Blatt mode tab
     const sheetBtn = document.getElementById("btn-mode-sheet");
     if (sheetBtn) {
       sheetBtn.textContent = t("Blatt", "Sheet");

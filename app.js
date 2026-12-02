@@ -15105,7 +15105,7 @@
 
   // Resolve WHERE Spatial Surfacing ("Hier auftauchen") will break the surface — zero numeric floor labels!
   function resolveSurfacingPlan() {
-    if (state.floorZ >= 1) return null;
+    if (state.floorZ >= 1 || state.inPlaceFocusZoom) return null;
     if (state.openDeckFocus) {
       return { kind: "fold-deck", label: T("Deck einklappen", "Fold deck back") };
     }
@@ -16320,6 +16320,7 @@
       _lastPlaneTy = ty;
       _lastPlaneZ = z;
       plane.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${z.toFixed(4)})`;
+      plane.style.setProperty("--ip-ui-scale", (z < 0.99 ? Math.min(2.25, 1 / Math.max(0.42, z)) : 1).toFixed(3));
       updateLivePaperFoldPreview(z);
       updateViewportCulling(false);
 
@@ -28330,21 +28331,6 @@
            </div>
          </div>`
       : "";
-    const curLangCode = I18N.getLang ? I18N.getLang() : "de";
-    const langBtnsHtml = [
-      ["de", "DE"],
-      ["en", "EN"],
-      ["es", "ES"],
-      ["fr", "FR"],
-      ["fa", "فارسی"],
-      ["zh", "中文"],
-      ["ru", "RU"],
-    ]
-      .map(
-        ([code, lbl]) =>
-          `<button type="button" class="soc-seg-btn ${curLangCode === code ? "active" : ""}" data-set-lang="${code}">${lbl}</button>`
-      )
-      .join("");
 
     const swOfflineReady = Boolean("serviceWorker" in navigator && navigator.serviceWorker.controller);
     const swStatusPillHtml =
@@ -28465,13 +28451,6 @@
       </div>
 
       ${muteHtml}
-
-      <div class="soc-sub-blk">
-        <div class="soc-row-between">
-          <span class="mono sm">${T("SPRACHE", "Language")}</span>
-        </div>
-        <div class="soc-seg is-full soc-lang-seg" role="group" aria-label="Language / Sprache">${langBtnsHtml}</div>
-      </div>
 
       <details class="soc-sub-blk soc-adv-details" id="soc-privacy-details">
         <summary class="mono sm muted" style="cursor:pointer;">${T("Erweitert · Standard-Schutz, Relay & RSS/Atom", "Advanced · Default privacy, relay & RSS/Atom")}</summary>
@@ -30048,9 +30027,6 @@
     );
   });
   $("#btn-src-backup")?.addEventListener("click", exportFullBackupJson);
-  $("#btn-src-privacy")?.addEventListener("click", () => {
-    $("#privacy-modal")?.classList.remove("hidden");
-  });
   $("#btn-hud-privacy")?.addEventListener("click", () => {
     $("#privacy-modal")?.classList.remove("hidden");
   });
@@ -32003,6 +31979,14 @@
     return spawnInPlaceTiledCard(cx, cy, opts);
   }
 
+  function inPlaceTileNeedsViewportFit(tile) {
+    if (!tile) return false;
+    const dims = tilePixelDims(tile);
+    const vw = viewport.clientWidth || window.innerWidth || 1280;
+    const vh = viewport.clientHeight || window.innerHeight || 820;
+    return dims.w + 88 > vw || dims.h + 215 > vh;
+  }
+
   function enterInPlaceEdit(cardId, paneId = null, opts = {}) {
     const card = DATA.cards.find((c) => c.id === cardId);
     if (!card || !card.layout || !card.layout.root) return;
@@ -32018,7 +32002,7 @@
       state.target.y = tile.wy;
       state.vel.x = state.vel.y = 0;
     }
-    if (opts.focusZoom) toggleInPlaceFocusZoom(true);
+    if (opts.focusZoom || inPlaceTileNeedsViewportFit(tile)) toggleInPlaceFocusZoom(true);
     if (state.editingPaneId && opts.focusInput !== false) {
       setTimeout(() => {
         $(`#grid-tiles [data-ip-ta="${CSS.escape(state.editingPaneId)}"][data-ip-card="${CSS.escape(cardId)}"]`)?.focus();
@@ -32047,9 +32031,12 @@
         const dims = tilePixelDims(tile);
         const vw = viewport.clientWidth || window.innerWidth || 1280;
         const vh = viewport.clientHeight || window.innerHeight || 820;
-        const fitZ = clamp(Math.min((vw * 0.74) / dims.w, (vh * 0.68) / dims.h), 1.04, 1.85);
-        state.target.x = tile.wx;
-        state.target.y = tile.wy;
+        const needsFitOut = inPlaceTileNeedsViewportFit(tile);
+        const fitZ = needsFitOut
+          ? clamp(Math.min((vw - 88) / dims.w, (vh - 215) / dims.h), 0.42, 0.98)
+          : clamp(Math.min((vw * 0.74) / dims.w, (vh * 0.68) / dims.h), 1.04, 1.85);
+        state.target.x = needsFitOut ? tile.wx + Math.round(10 / fitZ) : tile.wx;
+        state.target.y = needsFitOut ? tile.wy - Math.round(18 / fitZ) : tile.wy;
         state.targetZoom = fitZ;
         state.vel.x = state.vel.y = 0;
       }
@@ -32098,7 +32085,7 @@
     if (updated) {
       state.target.x = updated.wx;
       state.target.y = updated.wy;
-      if (state.inPlaceFocusZoom) toggleInPlaceFocusZoom(true);
+      if (state.inPlaceFocusZoom || inPlaceTileNeedsViewportFit(updated)) toggleInPlaceFocusZoom(true);
     }
   }
 

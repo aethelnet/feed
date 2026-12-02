@@ -19314,7 +19314,78 @@ body:not(.mode-foto) .tile.ed-split:not(.is-bsp-tile):not(.is-unfolded) .t-body.
   -webkit-line-clamp: 5;
   line-height: 1.44;
 }
-.src-legal-foot,
 .lang-switch {
   flex-wrap: wrap;
+}
+
+/* ==================== v153: Single Papier Language Row & Mobile +-Expanded Tile Ergonomics ==================== */
+.paper-lang-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+.paper-lang-row .lang-switch {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 5px;
+}
+
+/* Keep micro-bar, style-popover & +/- span rails at true 1:1 tap size when zoomed out to fit expanded tiles */
+.tile.is-bsp-tile.is-in-place-edit .ip-micro-bar {
+  bottom: calc(100% + calc(8px * var(--ip-ui-scale, 1)));
+  transform: translateX(-50%) scale(var(--ip-ui-scale, 1));
+  transform-origin: bottom center;
+}
+.tile.is-bsp-tile.is-in-place-edit .ip-style-pop {
+  bottom: calc(100% + calc(48px * var(--ip-ui-scale, 1)));
+  transform: translateX(-50%) scale(var(--ip-ui-scale, 1));
+  transform-origin: bottom center;
+}
+.tile.is-bsp-tile.is-in-place-edit .ip-span-rail.is-right {
+  left: calc(100% + calc(6px * var(--ip-ui-scale, 1)));
+  transform: translateY(-50%) scale(var(--ip-ui-scale, 1));
+  transform-origin: left center;
+}
+.tile.is-bsp-tile.is-in-place-edit .ip-span-rail.is-bottom {
+  top: calc(100% + calc(6px * var(--ip-ui-scale, 1)));
+  transform: translateX(-50%) scale(var(--ip-ui-scale, 1));
+  transform-origin: top center;
+}
+
+@media (hover: none), (pointer: coarse), (max-width: 760px) {
+  .tile.is-bsp-tile:not(.is-in-place-edit) .ip-idle-actions {
+    opacity: 0.92;
+    pointer-events: auto;
+  }
+  .ip-idle-flip,
+  .ip-idle-actions .ip-idle-move {
+    min-width: 30px;
+    min-height: 28px;
+    font-size: 13px;
+    touch-action: manipulation;
+  }
+  .ip-span-btn {
+    width: 30px;
+    height: 30px;
+    font-size: 16px;
+    opacity: 0.96;
+    touch-action: manipulation;
+  }
+  .ip-mb-btn {
+    min-height: 30px;
+    padding: 4px 8px;
+    font-size: 12px;
+    touch-action: manipulation;
+  }
+  .tile.is-bsp-tile.is-in-place-edit .ip-micro-bar {
+    max-width: calc(100vw - 36px);
+  }
+  .tile.is-bsp-tile.is-in-place-edit .ip-style-pop {
+    bottom: calc(100% + calc(82px * var(--ip-ui-scale, 1)));
+    max-width: calc(100vw - 16px);
+    white-space: normal;
+  }
 }
