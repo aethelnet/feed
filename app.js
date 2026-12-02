@@ -350,6 +350,7 @@
     }
     const tags = (card.tags || []).map((t) => String(t).toLowerCase());
     if (tags.some((t) => ["reel", "reels", "short", "shorts", "vertical"].includes(t))) return "9:16";
+    if (card.format === "audio" || blocks.some((b) => b && b.type === "audio")) return "1:1";
     if (card.format === "video" || blocks.some((b) => b && b.type === "video")) return "16:9";
     if (tags.some((t) => ["anime", "cinema", "film", "trailer", "widescreen", "stage", "live-vocals"].includes(t))) return "16:9";
     if (card.isArchiveHarvest || card.format === "paper" || tags.some((t) => ["buch", "book", "magazin", "archiv", "poster", "fotografie"].includes(t))) return "3:4";

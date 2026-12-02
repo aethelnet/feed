@@ -19926,3 +19926,40 @@ body[data-table-mod="4:3"]:not(.mode-foto) .tile.is-v-text.is-dense-read:not(.is
     height: 94px;
   }
 }
+
+/* ==================== v160: Unified Echt (auto) & Tall 3:4 Proportions ==================== */
+/* Protect 16:9 photo cards in Echt (308x214) from overflowing #tags */
+body:not(.mode-foto) .tile.ar-16x9.ed-framed:not(.is-video-card):not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 102px;
+  padding: 8px 10px 0;
+}
+/* Give titles breathing room beside book covers on narrower ar-3x4 (232px) & 3:4 (264px) cards */
+body:not(.mode-foto) .tile.ar-3x4.ed-cover-head.is-feature-cover:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-book-thumb {
+  flex: 0 0 68px;
+  width: 68px;
+  height: 98px;
+  min-height: 98px;
+  max-height: 98px;
+}
+body:not(.mode-foto) .tile.ar-3x4.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  font-size: 13.8px;
+  line-height: 1.24;
+}
+body[data-table-mod="3:4"]:not(.mode-foto) .tile.ed-cover-head.is-feature-cover:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-book-thumb {
+  flex: 0 0 80px;
+  width: 80px;
+  height: 114px;
+  min-height: 114px;
+  max-height: 114px;
+}
+body[data-table-mod="3:4"]:not(.mode-foto) .tile.ed-cover-head.is-feature-cover:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  font-size: 14.5px;
+}
+/* Use tall 3:4 (352px) height cleanly for extra readable copy instead of bottom whitespace */
+body[data-table-mod="3:4"]:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-body,
+body[data-table-mod="3:4"]:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {
+  -webkit-line-clamp: 4;
+}
+body[data-table-mod="3:4"]:not(.mode-foto) .tile.is-v-text.is-dense-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
+  -webkit-line-clamp: 8;
+}
