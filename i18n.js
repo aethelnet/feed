@@ -504,7 +504,7 @@
     const radarLbl = document.querySelector("#rd-radar-lbl");
     if (radarLbl) radarLbl.textContent = en ? "Context Radar · on this desk" : "Kontext-Radar · dieser Tisch";
     const radarHint = document.querySelector("#rd-radar-hint");
-    if (radarHint) radarHint.textContent = en ? "+ boost · − hide" : "+ mehr · − raus";
+    if (radarHint) radarHint.textContent = en ? "+ more · − less" : "+ mehr · − weniger";
     const advHeads = document.querySelectorAll("#rd-advanced-details > .rd-section .rd-lbl");
     const enAdv = ["Substance", "Feed Mode", "People & Profiles"];
     const deAdv = ["Substanz", "Feed-Modus", "Leute & Profile"];

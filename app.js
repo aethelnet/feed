@@ -17613,10 +17613,10 @@
           tagMap.set(low, cur);
         }
       }
-      // Include hard-excluded recipe tags (with their suppressed hit counts!) so banned tags stay 1-click reversible
+      // Include negative/excluded recipe tags (with their suppressed hit counts!) so damped & banned tags stay 1-click adjustable
       for (const [low, info] of twLowerMap.entries()) {
         const supHits = Number((audit.suppressedByTag && (audit.suppressedByTag[info.key] || audit.suppressedByTag[low])) || 0);
-        if (info.w <= -1.2 || supHits > 0) {
+        if (info.w <= -0.05 || supHits > 0) {
           const cur = tagMap.get(low) || { tag: info.key, count: 0, suppressed: 0 };
           cur.suppressed = Math.max(cur.suppressed, supHits);
           tagMap.set(low, cur);
@@ -19712,14 +19712,27 @@
     }
     if (boostBtn) {
       const tg = boostBtn.dataset.radarBoost;
-      const curW = Number(flattenedTags(sp)[tg] || 0);
-      const nextW = curW >= 0.2 ? Math.min(1.5, round2(curW + 0.3)) : 0.85;
-      setRecipeTagWeight(sp, tg, nextW);
+      const twNow = flattenedTags(sp);
+      const curEntry = Object.entries(twNow).find(([k]) => k.toLowerCase() === String(tg).toLowerCase());
+      const curW = curEntry ? Number(curEntry[1] || 0) : 0;
+      const lbl = /^["']/.test(tg) ? tg : `#${tg}`;
+      let msg;
+      if (curW <= -1.2) {
+        setRecipeTagWeight(sp, tg, -0.6);
+        msg = `${lbl} ${T("wieder sichtbar · gedämpft (−0.60)", "visible again · damped (−0.60)")}`;
+      } else if (curW < -0.1) {
+        removeRecipeTagEverywhere(sp, tg);
+        msg = `${lbl} ${T("wieder neutral (0.00)", "back to neutral (0.00)")}`;
+      } else {
+        const nextW = curW >= 0.2 ? Math.min(1.5, round2(curW + 0.3)) : 0.85;
+        setRecipeTagWeight(sp, tg, nextW);
+        msg = `${lbl} ${T("verstärkt", "boosted")} (${fmtW(nextW)})`;
+      }
       persistSpacesLocal();
       renderRecipeDrawer();
       renderSourcesDrawer();
       renderGrid(null, { animateLabyrinth: true });
-      toast(`${/^["']/.test(tg) ? tg : `#${tg}`} ${T("verstärkt", "boosted")} (${fmtW(nextW)})`);
+      toast(msg);
       return;
     }
     if (banBtn) {
@@ -19727,21 +19740,29 @@
       const twNow = flattenedTags(sp);
       const curEntry = Object.entries(twNow).find(([k]) => k.toLowerCase() === String(tg).toLowerCase());
       const curW = curEntry ? Number(curEntry[1] || 0) : 0;
-      if (curW <= -1.2) {
+      const lbl = /^["']/.test(tg) ? tg : `#${tg}`;
+      let msg;
+      if (curW > 0.35) {
+        const nextW = Math.max(0.2, round2(curW - 0.3));
+        setRecipeTagWeight(sp, tg, nextW);
+        msg = `${lbl} ${T("etwas weniger", "toned down")} (${fmtW(nextW)})`;
+      } else if (curW > 0.05) {
         removeRecipeTagEverywhere(sp, tg);
-        persistSpacesLocal();
-        renderRecipeDrawer();
-        renderSourcesDrawer();
-        renderGrid(null, { animateLabyrinth: true });
-        toast(`${/^["']/.test(tg) ? tg : `#${tg}`} ${T("wieder zugelassen", "restored")}`);
-      } else {
+        msg = `${lbl} ${T("wieder neutral (0.00)", "back to neutral (0.00)")}`;
+      } else if (curW > -0.15) {
+        setRecipeTagWeight(sp, tg, -0.6);
+        msg = `${lbl} ${T("gedämpft (−0.60) — nochmal − blendet komplett aus", "damped (−0.60) — click − again to hide")}`;
+      } else if (curW > -1.2) {
         setRecipeTagWeight(sp, tg, -1.35);
-        persistSpacesLocal();
-        renderRecipeDrawer();
-        renderSourcesDrawer();
-        renderGrid(null, { animateLabyrinth: true });
-        toast(`${/^["']/.test(tg) ? tg : `#${tg}`} ${T("ausgeblendet (−1.35) — im Radar jederzeit rückgängig", "excluded (−1.35) — reversible anytime in Radar")}`);
+        msg = `${lbl} ${T("ausgeblendet (−1.35) — Klick auf + holt ihn zurück", "hidden (−1.35) — click + to bring back")}`;
+      } else {
+        msg = `${lbl} ${T("bereits ausgeblendet (−1.35) — Klick auf + holt ihn zurück", "already hidden (−1.35) — click + to restore")}`;
       }
+      persistSpacesLocal();
+      renderRecipeDrawer();
+      renderSourcesDrawer();
+      renderGrid(null, { animateLabyrinth: true });
+      toast(msg);
     }
   });
   $("#rd-audit-body")?.addEventListener("click", (e) => {
