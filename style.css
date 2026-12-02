@@ -16791,6 +16791,15 @@ body:has(.tile.is-unfolded) .compass-edge-labels {
   opacity: 0.72;
   margin-left: 2px;
 }
+.hud-legal-btn {
+  font-size: 10.5px;
+  color: var(--text-2);
+  opacity: 0.76;
+}
+.hud-legal-btn:hover {
+  color: var(--text-1);
+  opacity: 1;
+}
 @media (max-width: 520px) {
   #btn-hud-search .hud-search-lbl {
     display: none;

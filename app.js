@@ -29297,6 +29297,9 @@
   $("#btn-src-privacy")?.addEventListener("click", () => {
     $("#privacy-modal")?.classList.remove("hidden");
   });
+  $("#btn-hud-privacy")?.addEventListener("click", () => {
+    $("#privacy-modal")?.classList.remove("hidden");
+  });
   $("#btn-privacy-close")?.addEventListener("click", () => {
     $("#privacy-modal")?.classList.add("hidden");
   });
@@ -35320,6 +35323,8 @@
       try {
         openSharedDeckFromHash(location.hash);
       } catch {}
+    } else if (location.hash && /^#(impressum|datenschutz|imprint|privacy)$/i.test(location.hash)) {
+      $("#privacy-modal")?.classList.remove("hidden");
     } else if (location.hash && location.hash.startsWith("#u=") && window.FEED_SOCIAL) {
       const pubId = decodeURIComponent(location.hash.slice(3)).replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
       if (pubId.length >= 8) {

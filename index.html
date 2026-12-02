@@ -256,6 +256,8 @@
       <button type="button" class="hud-search-btn hidden" id="hud-unfold-pill" title="Dein Tisch wächst schrittweise mit deinen Pins &amp; Interaktionen — Klick zeigt sofort alle Karten"></button>
       <button type="button" class="hud-search-btn hud-rss-new-btn hidden" id="hud-rss-new-pill" title="Neue Artikel aus deinen RSS-Abos ruhig auf den Tisch legen"></button>
       <button type="button" class="hud-search-btn" id="btn-hud-search" title="Karten, Notizen, #Tags &amp; Fächer durchsuchen (Taste / oder Strg+K)"><span class="hud-search-lbl">Suche</span> <kbd>/</kbd></button>
+      <span class="hud-pill-sep" aria-hidden="true"></span>
+      <button type="button" class="hud-search-btn hud-legal-btn" id="btn-hud-privacy" title="Impressum (§ 5 DDG) &amp; Datenschutz (DSGVO)">Impressum</button>
     </div>
     <div class="hud-pill hud-hint">
       Ziehen · / Suche · N Kachel · R Rückseite · V Papier
@@ -758,20 +760,24 @@
       </div>
       <div class="privacy-body">
         <section>
+          <h4>Impressum (§ 5 DDG · § 18 Abs. 2 MStV)</h4>
+          <p><strong>Niklas Herlyn</strong> — Auratic Systems / Aethelnet<br />
+          Taunusblick 10, 61191 Rosbach v. d. Höhe, Deutschland<br />
+          E-Mail: <a href="mailto:nika.hrlyn@gmail.com">nika.hrlyn@gmail.com</a> · Domain: <code>feed.aethelburg.network</code><br />
+          Verantwortlich i.S.d. § 18 Abs. 2 MStV: Niklas Herlyn (Anschrift wie oben)</p>
+          <p><strong>Meldung rechtswidriger Inhalte (DSA Art. 16 / Notice &amp; Takedown):</strong> Hinweise zu öffentlichen Beiträgen im Social-Relay bitte direkt an <a href="mailto:nika.hrlyn@gmail.com">nika.hrlyn@gmail.com</a> unter Angabe der Post-ID oder <code>#u=</code>-URL — Prüfung und ggf. Entfernung erfolgen unverzüglich.</p>
+          <p><strong>Open Source &amp; Quellcode (GNU AGPL-3.0-only, Abschn. 13):</strong> Lizenz <code>GNU AGPL-3.0-only</code> · Quellcode auf Anfrage per E-Mail oder im öffentlichen Repository (<a href="https://github.com/nhrlyn/substrate-feed" target="_blank" rel="noopener noreferrer">github.com/nhrlyn/substrate-feed</a>).</p>
+        </section>
+        <section>
           <h4>Datenschutz (DSGVO / GDPR)</h4>
-          <p><strong>0 Cookies · 0 Tracking · 0 Accounts · 0 externe Fonts.</strong> Alle Fächer, Karten, Notizen, Rezepte, Stapel und Medien bleiben ausschließlich lokal in deinem Browser (<code>localStorage</code> &amp; <code>IndexedDB</code> — technisch erforderlich nach § 25 Abs. 2 TDDDG).</p>
-          <p><strong>Zustandsloser Fetch-Proxy:</strong> Beim Laden von RSS/Atom-Feeds, Web-Artikeln, Adaptern oder Medienbildern ruft der Server die angefragte öffentliche Quelle serverseitig ab, damit deine IP-Adresse nicht an Drittseiten fließt. Der Server speichert keine Profile, keine gelesenen Artikel und loggt standardmäßig keine Client-IPs oder Proxy-URLs (Art. 6 Abs. 1 lit. f DSGVO). Ausgehende Links (<code>Original ↗</code>) öffnen mit <code>no-referrer</code>; nur aktiv angeklickte Medien-Embeds (z. B. YouTube/Mixcloud) senden den minimalen Origin-Header (ohne Pfad/Inhalt), und <code>youtube-nocookie.com</code> ist immer der Standard (Standard-YouTube nur per Klick als Fallback).</p>
-          <p><strong>Deine Rechte (Art. 15–20 DSGVO):</strong> Du kannst jederzeit dein komplettes lokales Backup exportieren (<em>Quellen → Backup ↓</em>) oder sämtliche Browser-Daten mit 1 Klick löschen (<em>Quellen → Daten löschen</em>).</p>
+          <p><strong>1. Privater Tisch (100 % lokal):</strong> <strong>0 Cookies · 0 Tracking · 0 Accounts · 0 externe Fonts.</strong> Alle privaten Fächer, RSS-Abos, Karten, Notizen, Rezepte, Stapel, Lesestände und dein privater ECDSA-P-256-Schlüssel bleiben ausschließlich lokal in deinem Browser (<code>localStorage</code> &amp; <code>IndexedDB</code> — technisch erforderlich nach § 25 Abs. 2 TDDDG).</p>
+          <p><strong>2. Zustandsloser Fetch-Proxy &amp; Zero Access-Logs:</strong> Beim Laden öffentlicher RSS/Atom-Feeds, Web-Artikel, Adapter oder Medienbilder ruft der Server die angefragte öffentliche Quelle serverseitig ab, damit deine IP-Adresse nicht an Drittseiten fließt. Im Produktivbetrieb (<code>--no-access-log</code>) speichert der Server keine Client-IP-Adressen und keine Proxy-URLs auf Festplatte; das Missbrauchs-Rate-Limiting erfolgt ausschließlich flüchtig im Arbeitsspeicher (Art. 6 Abs. 1 lit. f DSGVO). Ausgehende Links (<code>Original ↗</code>) öffnen mit <code>no-referrer</code>; externe Medien-Embeds (z. B. YouTube-nocookie, Mixcloud, SoundCloud) laden erst nach aktivem Klick.</p>
+          <p><strong>3. Optionales Social-Relay (Kreis, Portfolio &amp; Co-Watch):</strong> Erst wenn du aktiv ein Blatt/eine Karte ins Portfolio teilst, dein Profil (Anzeigename, Bio, Kartenrücken, Grid-Lock) speicherst, Freundschafts-Vouches vergibst oder einen Co-Watch-Raum startest, werden diese kryptografisch signierten Daten (ohne Account, E-Mail oder Passwort) auf dem Relay-Server in SQLite gespeichert, damit deine Kontakte dein Portfolio abrufen können (Art. 6 Abs. 1 lit. b/f DSGVO). Sichtbarkeitsstufen (<code>Alle</code> bis <code>Freunde ↔</code>) werden in <code>v1.0</code> serverseitig anhand signierter Anfragen geprüft (noch keine Ende-zu-Ende-Verschlüsselung). Du kannst eigene Beiträge jederzeit signiert in der App löschen oder die vollständige Entfernung deiner <code>pubId</code> per E-Mail anfordern.</p>
+          <p><strong>4. Deine Rechte (Art. 15–20 DSGVO):</strong> Auskunft, Berichtigung, Löschung und Datenübertragbarkeit — jederzeit lokal über <em>Quellen → Backup ↓</em> bzw. <em>Quellen → Daten löschen</em> sowie für Relay-Daten per E-Mail an <a href="mailto:nika.hrlyn@gmail.com">nika.hrlyn@gmail.com</a>.</p>
         </section>
         <section>
-          <h4>Privacy Summary (English)</h4>
-          <p><strong>Local-first by design:</strong> Zero cookies, zero analytics, zero accounts, zero external font CDNs. Your spaces, cards, notes, and feeds stay strictly in your browser. The stateless companion proxy fetches public RSS feeds and media server-side without storing user histories or logging client IPs. Export or wipe all local browser data anytime under <em>Sources → Import, Backup &amp; Options</em>.</p>
-        </section>
-        <section>
-          <h4>Impressum (§ 5 DDG)</h4>
-          <p>Niklas Herlyn · <code>feed.aethelburg.network</code><br />
-          Kontakt: <code>nika.hrlyn@gmail.com</code> · Lizenz: <code>GNU AGPL-3.0-only</code><br />
-          <span class="muted sm">(Ladungsfähige Anschrift vor öffentlichem Launch auf eigener Domain ergänzen.)</span></p>
+          <h4>Privacy &amp; Legal Summary (English)</h4>
+          <p><strong>Local-first by design:</strong> Zero cookies, zero analytics, zero accounts, zero external font CDNs. Your private bays, cards, notes, subscriptions, and private signing key stay strictly in your browser. The stateless companion proxy fetches public RSS feeds and media server-side without logging client IPs or URLs to disk. Only content you explicitly publish to the optional Social Relay (signed Portfolio posts, display name, card-back, friend vouches, or Co-Watch rooms) is stored in the relay SQLite database so peers can fetch it; visibility tiers are enforced server-side in <code>v1.0</code>. Delete posts anytime in-app, wipe local data under <em>Sources</em>, or email <a href="mailto:nika.hrlyn@gmail.com">nika.hrlyn@gmail.com</a> for relay deletion or content takedown notices.</p>
         </section>
       </div>
     </div>

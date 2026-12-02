@@ -35,6 +35,7 @@
     "#btn-src-open-kreis": "Circle →",
     "#src-kreis-hint": "Friends, requests & identity",
     "#btn-hud-search .hud-search-lbl": "Search",
+    "#btn-hud-privacy": "Imprint",
     "#btn-src-fresh-start": "Fresh Start",
     "#btn-src-load-demos": "Load Demo Bays",
     "#btn-edit-active": "Sources",
@@ -148,6 +149,7 @@
     "#btn-grid-center": "Center on origin (key C)",
     "#btn-shelf-toggle": "Desk grid, proximity, pins, recipe & trail",
     "#btn-hud-search": "Quick search (/)",
+    "#btn-hud-privacy": "Imprint (§ 5 DDG) & Privacy (GDPR)",
   };
 
   const savedDeText = new Map();
