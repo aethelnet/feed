@@ -460,6 +460,7 @@
         bodyHtml: safeHtml,
         safeHtml,
         tags: Array.isArray(p.tags) && p.tags.length ? p.tags.slice(0, 8) : post.tags || [],
+        ...(p.geo && window.FeedMapLens?.normalizeGeo ? { geo: window.FeedMapLens.normalizeGeo(p.geo) } : {}),
         e2ee: true,
         e2eeDecrypted: true,
       };
@@ -1167,6 +1168,7 @@
     nameVisibility = null,
     contentVisibility = null,
     mediaVisibility = null,
+    geo = null,
   }) {
     if (!prefs.enabled) throw new Error(T("Social ist auf „Nur lokal“ gestellt", "Social is set to local-only"));
     const base = getRelayBase();
@@ -1190,6 +1192,7 @@
     const origText = stripLocalMediaUrls(String(bodyText || "").trim().slice(0, 8000));
     const origTitle = String(title || "").trim().slice(0, 180);
     const origTags = Array.isArray(tags) ? tags.slice(0, 8) : [];
+    const origGeo = geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(geo) : null;
     const createdAt = Math.floor(Date.now() / 1000);
     const nameVis = signer.burner ? "all" : normalizeVis(nameVisibility || prefs.defaultNameVis);
     const contentVis = signer.burner ? "all" : normalizeVis(contentVisibility || prefs.defaultContentVis);
@@ -1201,6 +1204,7 @@
     let cleanHtml = origHtml;
     let cleanHtmlText = cleanHtml ? stripMediaFromSocialHtml(cleanHtml) : "";
     let cleanTags = origTags;
+    let cleanGeo = origGeo;
     let e2eeUsed = false;
     if (!signer.burner && contentVis === "mutual") {
       try {
@@ -1212,6 +1216,7 @@
               bodyText: origText,
               bodyHtml: origHtml,
               tags: origTags,
+              ...(origGeo ? { geo: origGeo } : {}),
             },
             recipients
           );
@@ -1219,6 +1224,7 @@
           cleanHtml = "";
           cleanHtmlText = "";
           cleanTags = [];
+          cleanGeo = null;
           e2eeUsed = true;
         }
       } catch {}
@@ -1265,6 +1271,7 @@
       htmlFullHash,
       htmlTextHash,
       tags: cleanTags,
+      ...(cleanGeo ? { geo: cleanGeo } : {}),
       createdAt,
       pubKey: signer.pubKey,
       sig,

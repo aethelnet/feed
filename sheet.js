@@ -840,6 +840,7 @@
       folder: String(folder || "").trim().slice(0, 32),
       author: T("Du", "You"),
       tags: [],
+      geo: null,
       template: "editorial",
       sheetStyle: { font: "modern", density: "normal", bg: "", bgImage: "", bgDim: 0, accent: "", ink: "" },
       boardMode: "auto", // "auto" (calm 740px Bogen -> organically widens per column) | "a4" (794px print reflow)
@@ -866,6 +867,7 @@
             sheetStyle: normalizeSheetStyle(d.sheetStyle),
             boardMode: d.boardMode === "a4" ? "a4" : "auto",
             tags: Array.isArray(d.tags) ? d.tags : [],
+            geo: d.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(d.geo) : d.geo || null,
             blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map((b) => normalizeBlock(b, 0)) : [makeBlockByType("text")],
           };
           healTree(doc);
@@ -3215,7 +3217,10 @@
           .join("")}
         ${
           !isPreview
-            ? `<input type="text" id="sh-add-tag-inp" class="sh-add-tag-inp mono" placeholder="${T("+ #tag", "+ #tag")}" aria-label="${T("Tag hinzufügen", "Add tag")}" />`
+            ? `<input type="text" id="sh-add-tag-inp" class="sh-add-tag-inp mono" placeholder="${T("+ #tag", "+ #tag")}" aria-label="${T("Tag hinzufügen", "Add tag")}" />
+               <button type="button" id="btn-sh-geo-pick" class="sh-geo-btn mono ${doc.geo ? "is-set" : ""}" title="${T("Optionalen Ort & Unschärfe festlegen (kein Auto-GPS)", "Set optional place & fuzzing (zero auto-GPS)")}">${doc.geo && window.FeedMapLens?.formatGeoSummary ? `◎ ${esc(window.FeedMapLens.formatGeoSummary(doc.geo))}` : T("+ Ort", "+ Place")}</button>`
+            : doc.geo && window.FeedMapLens?.formatGeoSummary
+            ? `<span class="sh-doc-folder-pill mono">◎ ${esc(window.FeedMapLens.formatGeoSummary(doc.geo))}</span>`
             : ""
         }
       </div>`;
@@ -4330,6 +4335,23 @@
       }
 
       if (e.target.closest("#btn-sh-to-feed")) { publishSheetToFeed(doc); return; }
+      if (e.target.closest("#btn-sh-geo-pick") && window.FeedMapLens?.openGeoPicker) {
+        window.FeedMapLens.openGeoPicker({
+          cardTitle: doc.title || T("Blatt", "Sheet"),
+          initialGeo: doc.geo || null,
+          onSave: (geo) => {
+            doc.geo = geo;
+            touchDoc(doc);
+            renderSheet();
+          },
+          onClear: () => {
+            doc.geo = null;
+            touchDoc(doc);
+            renderSheet();
+          },
+        });
+        return;
+      }
 
       if (e.target.closest("#btn-sh-style-toggle")) {
         sheetState.styleBarOpen = !sheetState.styleBarOpen;
@@ -4497,6 +4519,7 @@
           nameVisibility: nVis,
           contentVisibility: cVis,
           mediaVisibility: mVis,
+          geo: doc.geo || null,
         })
           .then((posted) => {
             sheetState.relayBarOpen = false;
@@ -5102,6 +5125,7 @@
       provenance,
       sheetBodyHtml,
       cardStyle,
+      geo: doc.geo || null,
       silent,
       stayInSheet,
       replyTo: doc.replyTo

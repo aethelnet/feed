@@ -61,6 +61,7 @@ ALLOWED_STATIC_FILES = {
     "/card-engine.js": "card-engine.js",
     "/i18n.js": "i18n.js",
     "/sheet.js": "sheet.js",
+    "/map-lens.js": "map-lens.js",
     "/social.js": "social.js",
     "/qr.js": "qr.js",
     "/p2p.js": "p2p.js",

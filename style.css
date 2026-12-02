@@ -19977,3 +19977,389 @@ body[data-table-mod="3:4"]:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not
 body[data-table-mod="3:4"]:not(.mode-foto) .tile.is-v-text.is-dense-read:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-body {
   -webkit-line-clamp: 8;
 }
+
+/* ==================== v162-dev: QUIET OFFLINE SWISS CARTOGRAPHIC MAP LENS ("KARTE · ORT & ZEIT") ==================== */
+body.mode-map .hud-bottom,
+body.mode-map .zoom-dock {
+  display: none !important;
+}
+.map-lens-stage {
+  position: fixed;
+  inset: 41px 0 0 0;
+  z-index: 34;
+  background: var(--bg);
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+}
+.map-lens-stage.hidden {
+  display: none !important;
+}
+.map-lens-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+.map-lens-canvas:active {
+  cursor: grabbing;
+}
+.map-lens-canvas.is-placing {
+  cursor: crosshair !important;
+}
+.map-zoom-col {
+  position: absolute;
+  right: 14px;
+  bottom: 66px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  z-index: 4;
+}
+html[dir="rtl"] .map-zoom-col {
+  right: auto;
+  left: 14px;
+}
+.map-zoom-col .btn {
+  width: 32px;
+  height: 30px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  justify-content: center;
+  font-family: var(--mono);
+  font-size: 14px;
+}
+.map-zoom-col .btn:last-child {
+  border-bottom: none;
+}
+.map-bottom-bar {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  z-index: 5;
+}
+.map-bar-left,
+.map-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.map-scrub-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.map-scrub-wrap.hidden {
+  display: none !important;
+}
+.map-scrub-wrap input[type="range"] {
+  width: 118px;
+  accent-color: var(--text);
+  cursor: pointer;
+}
+.map-fp-wrap {
+  display: inline-flex;
+  align-items: center;
+}
+#btn-map-place-note.is-active {
+  background: var(--text);
+  color: var(--bg);
+  border-color: var(--text);
+}
+.map-preview-drawer {
+  position: absolute;
+  left: 14px;
+  bottom: 66px;
+  width: min(352px, calc(100vw - 68px));
+  max-height: min(56vh, 420px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  z-index: 6;
+}
+html[dir="rtl"] .map-preview-drawer {
+  left: auto;
+  right: 14px;
+}
+.map-preview-drawer.hidden,
+.map-place-panel.hidden {
+  display: none !important;
+}
+.mp-head,
+.mpp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.mp-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.mp-item {
+  display: flex;
+  gap: 10px;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.mp-item:last-child {
+  border-bottom: none;
+}
+.mp-thumb {
+  flex: 0 0 54px;
+  width: 54px;
+  height: 54px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+}
+.mp-item-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.mp-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+  word-break: break-word;
+}
+.mp-item-excerpt {
+  font-size: 11.8px;
+  line-height: 1.38;
+  color: var(--text-2);
+}
+.mp-item-acts {
+  display: flex;
+  gap: 6px;
+  margin-top: 3px;
+}
+.map-place-panel {
+  position: absolute;
+  left: 50%;
+  bottom: 66px;
+  transform: translateX(-50%);
+  width: min(460px, calc(100vw - 28px));
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 10px;
+}
+.mpp-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 0 10px;
+}
+.mpp-inp {
+  width: 100%;
+  padding: 6px 8px;
+  font: 400 12.5px/1.35 var(--sans);
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 0;
+  outline: none;
+}
+.mpp-inp:focus {
+  border-color: var(--text);
+}
+.mpp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 0 10px;
+}
+
+/* Compact Swiss Location Picker Modal (Card Back & Blatt) */
+.geo-picker-card {
+  width: min(480px, calc(100vw - 24px));
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.gp-search-row {
+  position: relative;
+}
+.gp-suggestions {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 2px);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+}
+.gp-suggestions.hidden {
+  display: none !important;
+}
+.gp-sugg-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font: 400 12.5px/1.3 var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+.gp-sugg-btn:last-child {
+  border-bottom: none;
+}
+.gp-sugg-btn:hover {
+  background: var(--surface-2);
+}
+.gp-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 210px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  overflow: hidden;
+}
+.gp-mini-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+.gp-zoom-mini {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.gp-zoom-mini .btn {
+  width: 26px;
+  height: 24px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  justify-content: center;
+  padding: 0;
+}
+.gp-zoom-mini .btn:last-child {
+  border-bottom: none;
+}
+.gp-coord-badge {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 2px 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  pointer-events: none;
+}
+.gp-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gp-privacy-note {
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.gp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.gp-foot-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sh-geo-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.sh-geo-btn:hover,
+.sh-geo-btn.is-set {
+  color: var(--text);
+  border-color: var(--border);
+}
+@media (max-width: 680px) {
+  .map-bottom-bar {
+    left: 6px;
+    right: 6px;
+    bottom: 6px;
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .map-bar-left,
+  .map-bar-right {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  #map-count-lbl {
+    display: none;
+  }
+  .map-zoom-col {
+    right: 8px;
+    bottom: 96px;
+  }
+  html[dir="rtl"] .map-zoom-col {
+    right: auto;
+    left: 8px;
+  }
+  .map-preview-drawer {
+    left: 6px;
+    right: 6px;
+    width: auto;
+    bottom: 96px;
+    max-height: 44vh;
+  }
+  .map-place-panel {
+    bottom: 96px;
+  }
+  .mpp-row {
+    grid-template-columns: 1fr;
+  }
+}

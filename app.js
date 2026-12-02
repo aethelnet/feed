@@ -1640,6 +1640,7 @@
         return false;
       }
     })(),
+    mapMode: false,
     paperPreset: (() => {
       try {
         const p = localStorage.getItem("feed_paper_preset_v1");
@@ -8894,6 +8895,8 @@
          </div>`
       : "";
     const flipAttr = inReader ? `data-cm-toggle-back="1"` : `data-flip-card="${esc(baseId)}"`;
+    const geoObj = getCardGeo(t);
+    const geoBtnLbl = geoObj ? `◎ ${shortLabel(geoObj.label || T("Ort", "Place"), 14)}` : `◎ ${T("Ort", "Place")}`;
     return `
       <div class="cb-wrap${inReader ? " is-in-reader" : ""}">
         <div class="cb-head">
@@ -8927,6 +8930,7 @@
           <button type="button" class="cb-act ${pinned ? "is-on" : ""}" data-pin-uid="${esc(uid)}" data-back-pin-id="${esc(baseId)}">${pinned ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
           <button type="button" class="cb-act ${spacesContainingCount ? "is-on" : ""}" data-space-pick-uid="${esc(uid)}" data-back-space-id="${esc(baseId)}">${spacesContainingCount ? `${T("Fach", "Bay")} (${spacesContainingCount})` : T("+ Fach", "+ Bay")}</button>
           <button type="button" class="cb-act" data-cite-to-sheet="${esc(baseId)}" title="${T("Neues Blatt mit dieser Karte als Zitat & Quelle öffnen (zum Gestalten & Teilen)", "Open a new Sheet citing this card (to write, style & share)")}">✎ ${T("In Blatt", "To Sheet")}</button>
+          <button type="button" class="cb-act ${geoObj ? "is-on" : ""}" data-back-geo="${esc(baseId)}" title="${T("Optionalen Ort & Unschärfe für die Karten-Linse setzen (kein Auto-GPS)", "Set optional place & fuzzing for the Map lens (zero auto-GPS)")}">${esc(geoBtnLbl)}</button>
           <button type="button" class="cb-act" data-back-remix="${esc(baseId)}" title="${T("Als eigenen bearbeitbaren Ableger (inkl. Audio/Bild) auf den Tisch legen — Original bleibt unberührt", "Branch as an editable tile (incl. audio/image) on your desk — original stays intact")}">⑂ ${T("Ableger", "Branch")}</button>
           ${
             !inReader && !sp?.isUserSpace
@@ -11805,6 +11809,7 @@
     }
     if (state.drawerOpen) renderRecipeDrawer();
     if (state.spacesDrawerOpen) renderSpacesOverview();
+    if (state.mapMode) refreshMapLensIfOpen(true);
   }
 
   function setSpacesDrawerOpen(open) {
@@ -18938,6 +18943,13 @@
       }
       return;
     }
+    const backGeoBtn = e.target.closest("[data-back-geo]");
+    if (backGeoBtn) {
+      e.stopPropagation();
+      const orig = DATA.cards.find((c) => c.id === backGeoBtn.dataset.backGeo);
+      if (orig) openGeoPickerForCard(orig);
+      return;
+    }
     const backRemixBtn = e.target.closest("[data-back-remix]");
     if (backRemixBtn) {
       e.stopPropagation();
@@ -20098,6 +20110,205 @@
     }
   }
 
+  // ==================== v162-dev: QUIET OFFLINE MAP LENS ("KARTE · ORT & ZEIT") ====================
+  const CARD_GEO_KEY = "feed_card_geo_v1";
+  let _cardGeoOverrides = (() => {
+    try {
+      const o = JSON.parse(localStorage.getItem(CARD_GEO_KEY) || "{}");
+      return o && typeof o === "object" ? o : {};
+    } catch {
+      return {};
+    }
+  })();
+
+  function getCardGeo(card) {
+    if (!card) return null;
+    const norm = window.FeedMapLens && typeof window.FeedMapLens.normalizeGeo === "function" ? window.FeedMapLens.normalizeGeo : (x) => x;
+    const baseId = card.baseId || card.id || "";
+    if (baseId && _cardGeoOverrides[baseId]) return norm(_cardGeoOverrides[baseId]);
+    if (card.geo) return norm(card.geo);
+    return null;
+  }
+
+  function setCardGeo(card, geoOrNull) {
+    if (!card) return;
+    const baseId = card.baseId || card.id || "";
+    const norm = geoOrNull && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(geoOrNull) : null;
+    const targetCard = DATA.cards.find((c) => c && c.id === baseId) || card;
+    if (norm) {
+      targetCard.geo = norm;
+      if (baseId) _cardGeoOverrides[baseId] = norm;
+    } else {
+      delete targetCard.geo;
+      if (baseId) delete _cardGeoOverrides[baseId];
+    }
+    try { localStorage.setItem(CARD_GEO_KEY, JSON.stringify(_cardGeoOverrides)); } catch {}
+    if (targetCard.isUserLocal || targetCard.isForgeDoc || targetCard.sheetDocId) {
+      ENG.saveLocalCard(targetCard).catch(() => {});
+    }
+  }
+
+  function openGeoPickerForCard(card) {
+    if (!card || !window.FeedMapLens?.openGeoPicker) return;
+    window.FeedMapLens.openGeoPicker({
+      cardTitle: card.title || "",
+      initialGeo: getCardGeo(card),
+      onSave: (geo) => {
+        setCardGeo(card, geo);
+        renderGrid();
+        if (activeReaderCard() && (activeReaderCard().baseId === card.id || activeReaderCard().id === card.id)) {
+          renderCardReader();
+        }
+        refreshMapLensIfOpen(false);
+        toast(`${T("Ort gesetzt", "Place set")}: ${window.FeedMapLens.formatGeoSummary(geo)}`);
+      },
+      onClear: () => {
+        setCardGeo(card, null);
+        renderGrid();
+        if (activeReaderCard() && (activeReaderCard().baseId === card.id || activeReaderCard().id === card.id)) {
+          renderCardReader();
+        }
+        refreshMapLensIfOpen(false);
+        toast(T("Ort entfernt", "Place removed"));
+      },
+    });
+  }
+
+  function collectActiveSpaceMapCards() {
+    const sp = activeSpace();
+    const seen = new Set();
+    const out = [];
+    const pushIf = (c) => {
+      if (!c || c.isClearing || c.isToothGap) return;
+      const bid = c.baseId || c.id || "";
+      if (!bid || seen.has(bid)) return;
+      seen.add(bid);
+      const base = DATA.cards.find((x) => x && x.id === bid) || c;
+      const g = getCardGeo(base);
+      if (g) out.push({ ...base, baseId: bid, geo: g });
+    };
+    for (const t of state.currentTiles || []) pushIf(t);
+    if (sp) {
+      const curIds = new Set(sp.curatedCardIds || []);
+      for (const c of DATA.cards || []) {
+        if (!c) continue;
+        if (curIds.has(c.id) || c.spaceId === sp.id || c.originSpaceId === sp.id) pushIf(c);
+      }
+    }
+    return out;
+  }
+
+  let _mapLensMounted = false;
+  function ensureMapLensMounted() {
+    if (_mapLensMounted || !window.FeedMapLens) return;
+    const stage = $("#map-lens-stage");
+    if (!stage) return;
+    _mapLensMounted = true;
+    window.FeedMapLens.mount(stage, {
+      getCardThumb: (card) => {
+        try {
+          if (card.coverImage) return card.coverImage;
+          const blks = Array.isArray(card.blocks) ? card.blocks : [];
+          for (const b of blks) {
+            if (!b) continue;
+            if ((b.type === "image" || b.type === "linked-photo") && (b.imageUrl || (b.blobCid && state.blobUrls[b.blobCid]))) {
+              return b.imageUrl || state.blobUrls[b.blobCid] || "";
+            }
+          }
+          if (card.layout && card.layout.root) {
+            const leaves = bspCollectLeaves(card.layout.root);
+            const imgLeaf = leaves.find((l) => l && l.kind === "image" && (l.imageUrl || (l.imageBlobCid && state.blobUrls[l.imageBlobCid])));
+            if (imgLeaf) return imgLeaf.imageUrl || state.blobUrls[imgLeaf.imageBlobCid] || "";
+          }
+        } catch {}
+        return "";
+      },
+      openCard: (baseId) => {
+        const card = DATA.cards.find((c) => c && c.id === baseId);
+        if (!card) return;
+        const tile = state.currentTiles.find((t) => t && t.baseId === baseId) || { ...card, baseId: card.id };
+        openCardReader(tile);
+      },
+      showOnDesk: (baseId) => {
+        setMapMode(false, true);
+        renderGrid();
+        const tile = state.currentTiles.find((t) => t && t.baseId === baseId);
+        if (tile) {
+          state.target.x = tile.wx;
+          state.target.y = tile.wy;
+          state.vel.x = state.vel.y = 0;
+          triggerFlyPulse(tile.baseId);
+        }
+      },
+      createNoteAtGeo: ({ geo, title }) => {
+        const sp = activeSpace();
+        const targetSp = sp && !sp.isUserSpace ? sp : state.spaces.find((s) => s.id === "mein-tisch") || state.spaces[0];
+        const id = `geo-note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+        const cleanTitle = (title || "").trim() || (geo.label ? geo.label : T("Verortete Notiz", "Located Note"));
+        const card = {
+          id,
+          cid: makeCid(id + cleanTitle),
+          originSpaceId: targetSp.id,
+          spaceId: targetSp.id,
+          isUserLocal: true,
+          pool: "freunde",
+          visibility: "local",
+          author: T("Du · Notiz", "You · Note"),
+          meta: window.FeedMapLens.formatGeoSummary(geo),
+          cluster: targetSp.name,
+          color: targetSp.color || "#27584a",
+          title: cleanTitle,
+          body: geo.label ? `${geo.label} · ${window.FeedMapLens.formatCoordShort(geo.lat, geo.lon, geo.precision)}` : window.FeedMapLens.formatCoordShort(geo.lat, geo.lon, geo.precision),
+          tags: geo.label ? [geo.label.toLowerCase().replace(/[^a-z0-9äöüß\u0600-\u06ff]+/gi, "-").replace(/^-|-$/g, "").slice(0, 22)].filter(Boolean) : ["ort"],
+          blocks: [{ type: "text", text: "" }],
+          geo,
+          calmFriendly: true,
+          createdAt: Date.now(),
+        };
+        DATA.cards.unshift(card);
+        setCardGeo(card, geo);
+        targetSp.curatedCardIds = Array.isArray(targetSp.curatedCardIds) ? targetSp.curatedCardIds : [];
+        targetSp.curatedCardIds.unshift(card.id);
+        persistSpacesLocal();
+        ENG.saveLocalCard(card).catch(() => {});
+        renderGrid();
+        refreshMapLensIfOpen(false);
+        toast(`${T("Notiz verortet", "Note placed")}: ${window.FeedMapLens.formatGeoSummary(geo)}`);
+      },
+      toast,
+    });
+  }
+
+  function refreshMapLensIfOpen(fitBounds = false) {
+    if (!state.mapMode || state.appMode !== "feed" || !window.FeedMapLens) return;
+    ensureMapLensMounted();
+    if (fitBounds) {
+      window.FeedMapLens.open({ space: activeSpace(), cards: collectActiveSpaceMapCards(), fitBounds: true });
+    } else {
+      window.FeedMapLens.refresh({ space: activeSpace(), cards: collectActiveSpaceMapCards() });
+    }
+  }
+
+  function setMapMode(on, silent = false) {
+    const next = !!on;
+    state.mapMode = next;
+    document.body.classList.toggle("mode-map", next);
+    if (next) {
+      if (state.appMode !== "feed") setAppMode("feed");
+      if (state.fotoMode) setFotoMode(false, true);
+      closeAllSideDrawers();
+      toggleShelfPopover(false);
+      ensureMapLensMounted();
+      window.FeedMapLens?.open({ space: activeSpace(), cards: collectActiveSpaceMapCards(), fitBounds: true });
+    } else {
+      window.FeedMapLens?.close();
+    }
+    syncTopFormatButton();
+    if (!silent) {
+      toast(next ? T("Karten-Linse an — Ort & Zeit dieses Fachs", "Map lens on — place & time for this bay") : T("Karten-Linse aus", "Map lens off"));
+    }
+  }
+
   function renderPaperPopover() {
     const dl = normalizeDisplayLens(state.displayLens);
     const activePreset = dl.active ? (dl.activeSavedId === "__zeitung__" ? "zeitung" : "custom") : state.paperPreset || "vanilla";
@@ -20203,6 +20414,7 @@
     persistDisplayLens();
     applyRoomStyle(activeSpace());
     renderPaperPopover();
+    if (state.mapMode) refreshMapLensIfOpen(false);
     if (!silent) {
       const names = { vanilla: "Vanilla", light: "Warm", dark: "Nacht", zeitung: "Zeitung", custom: "Eigene Mischung" };
       toast(`${T("Papier", "Paper")}: ${names[next] || next}`);
@@ -20215,12 +20427,16 @@
     const exc = ff.exclude || [];
     const lblEl = $("#top-fmt-active-lbl");
     const caretBtn = $("#btn-format-pop-toggle");
-    const hasFilter = !!state.fotoMode || inc.length > 0 || exc.length > 0;
-    const summaryTxt = state.fotoMode
+    const hasFilter = !!state.fotoMode || !!state.mapMode || inc.length > 0 || exc.length > 0;
+    const summaryTxt = state.mapMode
+      ? T("Karte · Ort & Zeit", "Map · Place & Time")
+      : state.fotoMode
       ? T("Nur Foto", "Photo only")
       : formatFilterSummary(sp);
     if (lblEl) {
-      if (state.fotoMode) {
+      if (state.mapMode) {
+        lblEl.textContent = T("Karte", "Map");
+      } else if (state.fotoMode) {
         lblEl.textContent = T("Foto", "Photo");
       } else if (!inc.length && !exc.length) {
         lblEl.textContent = T("Format", "Format");
@@ -20249,6 +20465,7 @@
     if (!e.target.closest("#btn-afp-clear")) return;
     const sp = activeSpace();
     if (state.fotoMode) setFotoMode(false, true);
+    if (state.mapMode) setMapMode(false, true);
     sp.formatFilter = { include: [], exclude: [] };
     persistSpacesLocal();
     state.readerViewMode = "all";
@@ -20266,14 +20483,15 @@
     const sp = activeSpace();
     const ff = normalizeFormatFilter(sp.formatFilter);
     const inc = ff.include || [];
-    const isAll = !state.fotoMode && inc.length === 0;
+    const isAll = !state.fotoMode && !state.mapMode && inc.length === 0;
     const fmtItems = [
       ["all", T("Alle Formate", "All formats"), isAll],
       ["foto", T("Foto · Stiller Leuchttisch", "Photo · Silent Lightbox"), !!state.fotoMode],
+      ["map", T("Karte · Ort & Zeit", "Map · Place & Time"), !!state.mapMode],
       ...FORMAT_DEFS.filter((f) => ["image", "audio", "video", "text", "paper", "forum"].includes(f.id)).map((f) => [
         f.id,
         formatDefLabel(f.id),
-        !state.fotoMode && inc.includes(f.id),
+        !state.fotoMode && !state.mapMode && inc.includes(f.id),
       ]),
     ];
     host.innerHTML = fmtItems
@@ -20315,6 +20533,7 @@
     const sp = activeSpace();
     if (k === "all") {
       if (state.fotoMode) setFotoMode(false, true);
+      if (state.mapMode) setMapMode(false, true);
       sp.formatFilter = { include: [], exclude: [] };
       persistSpacesLocal();
       state.readerViewMode = "all";
@@ -20326,7 +20545,14 @@
       toast(T("Ansicht: Alle Formate", "View: All formats"));
       return;
     }
+    if (k === "map") {
+      const nextMap = !state.mapMode;
+      toggleFormatPopover(false);
+      setMapMode(nextMap, false);
+      return;
+    }
     if (k === "foto") {
+      if (state.mapMode) setMapMode(false, true);
       const nextFoto = !state.fotoMode;
       if (nextFoto) {
         sp.formatFilter = { include: [], exclude: [] };
@@ -20341,6 +20567,7 @@
       return;
     }
     if (state.fotoMode) setFotoMode(false, true);
+    if (state.mapMode) setMapMode(false, true);
     const ff = normalizeFormatFilter(sp.formatFilter);
     ff.exclude = ff.exclude.filter((x) => x !== k);
     ff.include = ff.include.includes(k) ? ff.include.filter((x) => x !== k) : [...ff.include, k];
@@ -24508,6 +24735,13 @@
         }
         return true;
       }
+      const bGeo = e.target.closest("[data-back-geo]");
+      if (bGeo) {
+        e.stopPropagation();
+        const orig = DATA.cards.find((x) => x.id === bGeo.dataset.backGeo) || c;
+        if (orig) openGeoPickerForCard(orig);
+        return true;
+      }
       const bRemix = e.target.closest("[data-back-remix]");
       if (bRemix) {
         e.stopPropagation();
@@ -27640,6 +27874,7 @@
       else animateZoomOut();
     } else if (e.key === "Escape") {
       if (state.galleryDrawerOpen || state.archiveDrawerOpen || state.drawerOpen || state.kioskDrawerOpen || state.traceDrawerOpen || state.sourcesDrawerOpen) closeAllSideDrawers();
+      else if (state.mapMode) setMapMode(false, false);
       else if (state.floorZ < 0) animateZoomOut();
       else if (state.floorZ === 0 && state.dilationLevel < 0) stepDilationZoom(2);
     } else if (e.key.toLowerCase() === "c") {
@@ -36206,6 +36441,7 @@
       toggleTrailPopover(false);
       $("#toast")?.classList.add("hidden");
       if (state.unfoldedCard) closeUnfoldedCard(true);
+      if (state.mapMode) $("#map-lens-stage")?.classList.add("hidden");
       if (window.FEED_SHEET) {
         if (typeof window.FEED_SHEET.setActiveSpace === "function") {
           window.FEED_SHEET.setActiveSpace(activeSpace().id);
@@ -36218,6 +36454,10 @@
         window.FEED_SHEET.syncActiveLinkedDocToFeed();
       }
       renderGrid();
+      if (state.mapMode) {
+        $("#map-lens-stage")?.classList.remove("hidden");
+        refreshMapLensIfOpen(false);
+      }
       const curFeedSp = activeSpace();
       if (curFeedSp && curFeedSp.isUserSpace && curFeedSp.ownerPubId) {
         openUserSpace(curFeedSp.ownerPubId, { silent: true, stayInMode: true });
@@ -36399,7 +36639,7 @@
           openUserSpace(pid, { silent: true, stayInMode: true, keepActiveSpace: activeSpace()?.ownerPubId !== pid });
         }
       },
-      publishSheetCard: ({ existingCardId, sheetDocId, spaceId, title, body, tags, blocks, provenance, sheetBodyHtml, cardStyle = null, replyTo, silent = false, stayInSheet = false }) => {
+      publishSheetCard: ({ existingCardId, sheetDocId, spaceId, title, body, tags, blocks, provenance, sheetBodyHtml, cardStyle = null, geo = null, replyTo, silent = false, stayInSheet = false }) => {
         let card = existingCardId ? DATA.cards.find((c) => c.id === existingCardId) : null;
         if (!card && sheetDocId) {
           card = DATA.cards.find((c) => c.sheetDocId === sheetDocId) || null;
@@ -36440,6 +36680,7 @@
             tags: tags.length ? tags : ["blatt"],
             blocks,
             provenance,
+            ...(geo ? { geo } : {}),
             calmFriendly: true,
             createdAt: Date.now(),
           };
@@ -36467,6 +36708,8 @@
           card.tags = tags.length ? tags : card.tags || ["blatt"];
           card.blocks = blocks;
           card.provenance = provenance;
+          if (geo) card.geo = geo;
+          else delete card.geo;
           card.artifact = `${replyTo ? T("Antwort-Blatt", "Reply Sheet") : T("Blatt", "Sheet")}${provenance.length ? ` · ${provenance.length} ${T("Quellen", "sources")}` : ""}`;
           card.updatedAt = Date.now();
         }
@@ -37466,6 +37709,7 @@
             archiveUrl: p.targetUrl && /^https?:\/\//i.test(p.targetUrl) ? p.targetUrl : "",
             tags: Array.isArray(p.tags) && p.tags.length ? p.tags : ["portfolio"],
             blocks: p.bodyText ? [{ type: "text", text: p.bodyText }] : [],
+            ...(p.geo && window.FeedMapLens?.normalizeGeo ? { geo: window.FeedMapLens.normalizeGeo(p.geo) } : {}),
             gx: typeof p.gx === "number" ? p.gx : undefined,
             gy: typeof p.gy === "number" ? p.gy : undefined,
             createdAt: (p.createdAt || 0) * 1000,
