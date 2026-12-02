@@ -19245,7 +19245,9 @@ body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-
 body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-vhead {
   gap: 5px;
   min-height: 15px;
-  opacity: 0.86;
+  opacity: 0.82;
+  margin-top: -2px;
+  margin-bottom: 1px;
 }
 body:not(.mode-foto) .tile:not(.is-bsp-tile):not(.is-unfolded):not(.is-clearing-tile) .t-vsrc {
   gap: 5px;
@@ -19387,6 +19389,48 @@ body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-hero
   padding: 11px 12px 0;
   flex-shrink: 0;
 }
+body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media .t-media-badge {
+  right: 17px;
+  bottom: 5px;
+}
+/* Protected Video-Card Framing: 16:9 poster & posterless video-facade NEVER crush headline or body! */
+body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-video-facade-tile {
+  aspect-ratio: auto;
+  height: 108px;
+  margin: 11px 12px 0;
+  padding: 0;
+  width: calc(100% - 24px);
+  border: 1px solid color-mix(in srgb, var(--border) 86%, transparent);
+  background: var(--surface-2);
+}
+body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-video-facade-tile .t-media-badge {
+  right: 6px;
+  bottom: 6px;
+}
+body:not(.mode-foto) .tile.ar-16x9.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media,
+body:not(.mode-foto) .tile.ar-16x9.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+  height: 92px;
+  padding: 8px 10px 0;
+}
+body:not(.mode-foto) .tile.ar-16x9.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-video-facade-tile {
+  height: 86px;
+  margin: 8px 10px 0;
+  padding: 0;
+  width: calc(100% - 20px);
+}
+body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-title {
+  font-size: 14.5px;
+  line-height: 1.24;
+  -webkit-line-clamp: 2;
+}
+body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-body {
+  font-size: 12.5px;
+  line-height: 1.46;
+  -webkit-line-clamp: 3;
+}
+body:not(.mode-foto) .tile.is-video-card .t-vpill.is-epi-opinion_blog {
+  display: none;
+}
 body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-duo {
   height: 112px;
   padding: 11px 12px 0;
@@ -19500,6 +19544,15 @@ body.mode-foto .tile .t-card-quiet-tags {
   body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-duo {
     height: 98px;
     padding: 9px 10px 0;
+  }
+  body:not(.mode-foto) .tile.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media.is-video-facade-tile {
+    height: 90px;
+    margin: 9px 10px 0;
+    padding: 0;
+    width: calc(100% - 20px);
+  }
+  body:not(.mode-foto) .tile.ar-16x9.is-video-card:not(.is-bsp-tile):not(.is-unfolded) .t-hero-media {
+    height: 82px;
   }
   body:not(.mode-foto) .tile.ed-framed:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead,
   body:not(.mode-foto) .tile.ed-duo:not(.is-bsp-tile):not(.is-unfolded) .t-body.is-hero-lead {

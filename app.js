@@ -13643,6 +13643,7 @@
             : "";
         let singleHeroImgUrl = null;
         let singleHeroVisEl = "";
+        const isVideoCardTile = !compLayout && !!(visMeta?.isVideoPoster || visMeta?.kind === "video-facade");
         if (compLayout) {
           heroMediaHtml = `<div class="t-comp-stage-wrap" data-open-uid="${esc(t.uid)}">${renderCompositionStageHtml(compLayout, cs || t.cardStyle, { mode: "mini", cardUid: t.uid })}</div>`;
         } else if (visMeta.kind === "video-facade") {
@@ -13650,7 +13651,7 @@
         } else if (isAudioWithCover) {
           // Square 1:1 uncropped record-sleeve header lives cleanly inside .t-vinner so 1:1 album covers are NEVER cropped into landscape!
           heroMediaHtml = "";
-        } else if (isHeroImage && mediaImgs.length >= 2) {
+        } else if (isHeroImage && mediaImgs.length >= 2 && !isVideoCardTile) {
           const galBadge = mediaBadgeHtml || `<span class="t-media-badge mono">1 / ${mediaImgs.length}</span>`;
           heroMediaHtml = `<div class="t-hero-media is-duo is-img-loading" data-open-uid="${esc(t.uid)}">
             <img src="${esc(mediaImgs[0])}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero-duo" />
@@ -13719,11 +13720,19 @@
             </span>
           </div>
           ${t.bridgeReason ? `<div class="t-bridge-reason mono" title="${T("Kontext-Brücke (warum diese Karte hier auftaucht)", "Context bridge (why this card surfaced here)")}">${esc(t.bridgeReason)}</div>` : ""}`;
+        const rawBodyClean = String(t.body || "").trim();
+        const isDupVideoAuthorBody =
+          isVideoCardTile &&
+          rawBodyClean.length > 0 &&
+          (rawBodyClean.toLowerCase() === String(t.author || "").trim().toLowerCase() ||
+            rawBodyClean.toLowerCase() === String(t.meta || "").trim().toLowerCase());
         const cleanMidHtml = compLayout || isHeroImage ? "" : renderTileMidHtml(t, hMeta.label);
         const mainBodyHtml = compLayout
           ? ""
           : isHeroImage
-          ? `<p class="t-body short is-hero-lead">${esc(t.body)}</p>`
+          ? isDupVideoAuthorBody || !rawBodyClean
+            ? ""
+            : `<p class="t-body short is-hero-lead">${esc(t.body)}</p>`
           : cleanMidHtml;
         const isLinkOnly =
           visMeta.kind === "text" &&
@@ -13733,15 +13742,15 @@
           !replyHtml &&
           !forkHtml &&
           !labyrinthHtml;
-        const rawBodyClean = String(t.body || "").trim();
         const isRawUrlBody = /^(article url|https?:\/\/)/i.test(rawBodyClean);
         const hasLeadText = Boolean(
           !compLayout &&
           !isRawUrlBody &&
+          !isDupVideoAuthorBody &&
           rawBodyClean.length >= 24 &&
           (isHeroImage || (!isLinkOnly && !cleanMidHtml.includes("is-link-host")))
         );
-        const mediaCls = ` is-v-${visMeta.kind}${isAudioWithCover ? " has-audio-cover" : ""}${isLinkOnly ? " is-v-link-only" : ""}${hasLeadText ? " has-lead" : ""}${isRawUrlBody ? " has-url-noise" : ""}${t.isInterstitial ? ` is-interstitial is-fold-${t.foldAxis || "xy"}` : ""}${t.isDilationAnchor ? " is-dilation-anchor" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}`;
+        const mediaCls = ` is-v-${visMeta.kind}${isVideoCardTile ? " is-video-card" : ""}${isAudioWithCover ? " has-audio-cover" : ""}${isLinkOnly ? " is-v-link-only" : ""}${hasLeadText ? " has-lead" : ""}${isRawUrlBody ? " has-url-noise" : ""}${t.isInterstitial ? ` is-interstitial is-fold-${t.foldAxis || "xy"}` : ""}${t.isDilationAnchor ? " is-dilation-anchor" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}`;
         let arStyle = "";
         let arCls = "";
         let arKeyResolved = "1:1";
@@ -13754,23 +13763,20 @@
             arCls = ` ar-${arKeyResolved.replace(":", "x")}`;
           }
         }
-        // v154: Book-readability layout grammar — NEVER squeeze body text beside a tall image!
-        // Books & text-rich single-image articles use the compact Cover-Head row (like Audio sleeves) with full 100%-width body text below;
-        // pure visual photography / galleries / video posters use a framed gallery plate above full-width title + caption.
+        // v154/v155: Book-readability & Video-frame layout grammar — NEVER squeeze body text beside a tall image, and NEVER split a video into a 2-photo duo!
         let edCls = "";
         let useCoverHead = false;
         let isBookCoverHead = false;
         if (!compLayout && !t.isUnfolded) {
-          if (isHeroImage) {
+          if (isVideoCardTile) {
+            edCls = " ed-framed";
+          } else if (isHeroImage) {
             isBookCoverHead =
               t.adapterId === "openlibrary" ||
               arKeyResolved === "4:5" ||
               arKeyResolved === "3:4" ||
               arKeyResolved === "2:3";
-            const isPureVisualPlate =
-              t.adapterId === "wikimedia" ||
-              t.adapterId === "arena" ||
-              !!(visMeta && visMeta.isVideoPoster);
+            const isPureVisualPlate = t.adapterId === "wikimedia" || t.adapterId === "arena";
             if (mediaImgs.length >= 2) {
               edCls = " ed-duo";
             } else if (isBookCoverHead) {
@@ -13871,8 +13877,8 @@
                 <img src="${esc(visMeta.coverUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero" />
               </div>
               <div class="t-audio-sleeve-meta">
-                ${vHeadHtml}
                 <h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>
+                ${vHeadHtml}
                 <span class="t-audio-sleeve-tag mono">♪${(visMeta.trackCount || 0) >= 2 ? ` ${visMeta.trackCount} Tracks` : " Audio"}</span>
               </div>
             </div>`
@@ -13883,8 +13889,8 @@
                 ${singleHeroVisEl}${mediaBadgeHtml}
               </div>
               <div class="t-cover-head-meta">
-                ${vHeadHtml}
                 <h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>
+                ${vHeadHtml}
               </div>
             </div>`
           : "";
@@ -13896,7 +13902,7 @@
           ${stampHtml}
           ${heroMediaHtml}
           <div class="t-vinner">
-            ${isAudioWithCover ? audioSleeveHeadHtml : useCoverHead ? coverHeadHtml : `${vHeadHtml}<h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>`}
+            ${isAudioWithCover ? audioSleeveHeadHtml : useCoverHead ? coverHeadHtml : `<h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>${vHeadHtml}`}
             ${traceHtml}
             ${repostHtml}
             ${replyHtml}
