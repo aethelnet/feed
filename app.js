@@ -12173,13 +12173,13 @@
 
   function detectTileDefaultVisual(t) {
     const blocks = Array.isArray(t.blocks) ? t.blocks : [];
-    if (t.isCollage && t.provenance && t.provenance.length) return { kind: "collage", blk: null };
     const audioBlk = blocks.find((b) => b && b.type === "audio");
     if (audioBlk) {
       const coverUrl = extractCardCoverUrl(t);
       const trackCount = blocks.filter((b) => b && b.type === "audio").length;
       return { kind: "audio", blk: audioBlk, coverUrl: coverUrl || "", trackCount };
     }
+    if (t.isCollage && t.provenance && t.provenance.length) return { kind: "collage", blk: null };
     const vidBlk = blocks.find((b) => b && b.type === "video");
     if (vidBlk) {
       let poster = vidBlk.posterUrl || extractCardCoverUrl(t) || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/mqdefault.jpg` : "");
@@ -12278,8 +12278,10 @@
   }
 
   function renderTileMidHtml(t, sourceLabel = "") {
-    // 1. Collage / Sheet card: 0px clickable provenance frames with quiet known-source recognition (Option 2 × Option 3)
-    if ((t.isCollage || t.sheetDocId) && t.provenance && t.provenance.length) {
+    const blocksPre = Array.isArray(t.blocks) ? t.blocks : [];
+    const hasTileAudioPre = blocksPre.some((b) => b && (b.type === "audio" || isAudioEmbedBlock(b)));
+    // 1. Collage / Sheet card: 0px clickable provenance frames (unless this Sheet carries playable audio -> show live waveform player on front!)
+    if (!hasTileAudioPre && (t.isCollage || t.sheetDocId) && t.provenance && t.provenance.length) {
       const spNow = activeSpace();
       const pinIdSet = new Set(activePins(spNow).map((x) => x.baseId));
       const rows = t.provenance
