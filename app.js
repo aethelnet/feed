@@ -25004,19 +25004,52 @@
     }
     const shAudioBtn = e.target.closest("[data-sh-play-audio]");
     if (shAudioBtn) {
+      e.stopPropagation();
       const key = shAudioBtn.dataset.shPlayAudio || "";
-      const aUrl = shAudioBtn.dataset.shAudioUrl || null;
+      const aUrl = (shAudioBtn.dataset.shAudioUrl || "").trim();
+      const originCid = (shAudioBtn.dataset.shAudioCardId || "").trim();
+      const blobCid = (shAudioBtn.dataset.shAudioBlobCid || "").trim();
+      const lbl = (shAudioBtn.dataset.shAudioLabel || c.title || "Audio").trim();
       const dur = Number(shAudioBtn.dataset.shAudioDur || 30) || 30;
       if (ENG.isAudioPlaying(key)) {
         ENG.stopAudio(true, false);
         shAudioBtn.classList.remove("is-playing");
-      } else {
-        registerExternalAudioNow({ key, card: c, label: c.title || "Audio" });
-        ENG.playAudioSlice({ key, audioUrl: aUrl || null, startSec: 0, endSec: dur, synthPreset: "tape" }, () => {
-          shAudioBtn.classList.toggle("is-playing", ENG.isAudioPlaying(key));
-        });
-        shAudioBtn.classList.add("is-playing");
+        shAudioBtn.textContent = "▶";
+        renderAudioNowBar();
+        return true;
       }
+      // 1. Prefer full startCardAudioPlayback on the cited origin card or matching sheet audio block (handles proxy, archive.org, IndexedDB blobs & Mixcloud/SoundCloud embeds!)
+      const originCard = originCid ? DATA.cards.find((x) => x && x.id === originCid) : null;
+      if (originCard && (getPlayableAudioBlocksForCard(originCard).length || (Array.isArray(originCard.blocks) && originCard.blocks.some((b) => isAudioEmbedBlock(b) && b.embedUrl)))) {
+        const started = startCardAudioPlayback(originCard, 0, { keyOverride: key });
+        if (started) {
+          shAudioBtn.classList.add("is-playing");
+          shAudioBtn.textContent = "■";
+          return true;
+        }
+      }
+      const sheetAudBlks = getPlayableAudioBlocksForCard(c);
+      if (sheetAudBlks.length) {
+        const matchIdx = Math.max(0, sheetAudBlks.findIndex((entry) => (aUrl && entry.block?.audioUrl === aUrl) || (blobCid && entry.block?.blobCid === blobCid)));
+        const started = startCardAudioPlayback(c, matchIdx, { keyOverride: key });
+        if (started) {
+          shAudioBtn.classList.add("is-playing");
+          shAudioBtn.textContent = "■";
+          return true;
+        }
+      }
+      // 2. Direct fallback (with blob URL hydration + audio proxy for external URLs)
+      const resolvedUrl = (blobCid && state.blobUrls[blobCid]) || (aUrl ? (typeof proxyAudioUrl === "function" ? proxyAudioUrl(aUrl) : aUrl) : null);
+      registerExternalAudioNow({ key, card: originCard || c, label: lbl });
+      ENG.playAudioSlice({ key, audioUrl: resolvedUrl, startSec: 0, endSec: dur, synthPreset: "tape" }, () => {
+        const on = ENG.isAudioPlaying(key);
+        shAudioBtn.classList.toggle("is-playing", on);
+        shAudioBtn.textContent = on ? "■" : "▶";
+        renderAudioNowBar();
+      });
+      shAudioBtn.classList.add("is-playing");
+      shAudioBtn.textContent = "■";
+      renderAudioNowBar();
       return true;
     }
     const jumpInSheet = e.target.closest("[data-jump-origin-id]");
@@ -36562,13 +36595,37 @@
           }
         }
         let audioObj = info.audio ? { ...info.audio } : null;
-        if (!audioObj && Array.isArray(card?.blocks)) {
-          const ab = card.blocks.find((b) => b && b.type === "audio");
-          if (ab) audioObj = { blobCid: ab.blobCid || null, audioUrl: ab.audioUrl || null, audioLabel: ab.label || card.title || "Audio", durationSec: ab.durationSec || 30 };
+        const firstAudBlk = Array.isArray(card?.blocks) ? card.blocks.find((b) => b && b.type === "audio") : null;
+        const firstAudEmb = !firstAudBlk && Array.isArray(card?.blocks) ? card.blocks.find((b) => isAudioEmbedBlock(b) && b.embedUrl) : null;
+        if (!audioObj && firstAudBlk) {
+          audioObj = {
+            blobCid: firstAudBlk.blobCid || null,
+            audioUrl: firstAudBlk.audioUrl || null,
+            archiveIdentifier: firstAudBlk.archiveIdentifier || null,
+            audioEmbedUrl: firstAudBlk.audioEmbedUrl || null,
+            audioProvider: firstAudBlk.audioProvider || firstAudBlk.adapterId || null,
+            adapterId: firstAudBlk.adapterId || null,
+            trackId: firstAudBlk.trackId || null,
+            audioLabel: firstAudBlk.label || card.title || "Audio",
+            durationSec: firstAudBlk.durationSec || 30,
+          };
+        } else if (!audioObj && firstAudEmb) {
+          audioObj = {
+            audioUrl: null,
+            audioEmbedUrl: firstAudEmb.embedUrl || null,
+            audioProvider: firstAudEmb.provider || null,
+            audioLabel: firstAudEmb.title || card.title || "Audio",
+            durationSec: Number(firstAudEmb.durationSec || 0),
+          };
         }
-        if (audioObj && !audioObj.audioUrl && Array.isArray(card?.blocks)) {
-          const ab = card.blocks.find((b) => b && b.type === "audio" && b.audioUrl);
-          if (ab) audioObj.audioUrl = ab.audioUrl;
+        if (audioObj && firstAudBlk) {
+          if (!audioObj.audioUrl && firstAudBlk.audioUrl) audioObj.audioUrl = firstAudBlk.audioUrl;
+          if (!audioObj.blobCid && firstAudBlk.blobCid) audioObj.blobCid = firstAudBlk.blobCid;
+          if (!audioObj.archiveIdentifier && firstAudBlk.archiveIdentifier) audioObj.archiveIdentifier = firstAudBlk.archiveIdentifier;
+          if (!audioObj.audioEmbedUrl && firstAudBlk.audioEmbedUrl) audioObj.audioEmbedUrl = firstAudBlk.audioEmbedUrl;
+          if (!audioObj.audioProvider && (firstAudBlk.audioProvider || firstAudBlk.adapterId)) audioObj.audioProvider = firstAudBlk.audioProvider || firstAudBlk.adapterId;
+          if (!audioObj.adapterId && firstAudBlk.adapterId) audioObj.adapterId = firstAudBlk.adapterId;
+          if (!audioObj.trackId && firstAudBlk.trackId) audioObj.trackId = firstAudBlk.trackId;
         }
         const resolvedAudioUrl = audioObj
           ? audioObj.audioUrl || (audioObj.blobCid && state.blobUrls[audioObj.blobCid]) || ""
@@ -36577,6 +36634,12 @@
           imageUrl: resolvedImg,
           hasImage: !!resolvedImg,
           audioUrl: resolvedAudioUrl,
+          blobCid: audioObj?.blobCid || null,
+          archiveIdentifier: audioObj?.archiveIdentifier || null,
+          audioEmbedUrl: audioObj?.audioEmbedUrl || null,
+          audioProvider: audioObj?.audioProvider || null,
+          adapterId: audioObj?.adapterId || null,
+          trackId: audioObj?.trackId || null,
           audioLabel: audioObj ? (audioObj.audioLabel || card?.title || "Audio") : "",
           durationSec: audioObj ? Number(audioObj.durationSec || 30) : 0,
           hasAudio: !!audioObj,
@@ -36591,12 +36654,22 @@
         if (ENG.isAudioPlaying(key)) {
           ENG.stopAudio(true, false);
           if (onUpdate) onUpdate(false);
+          renderAudioNowBar();
           return false;
         }
         const card = cardId ? DATA.cards.find((x) => x.id === cardId) : null;
+        if (card && (getPlayableAudioBlocksForCard(card).length || (Array.isArray(card.blocks) && card.blocks.some((b) => isAudioEmbedBlock(b) && b.embedUrl)))) {
+          const ok = startCardAudioPlayback(card, 0, { keyOverride: key });
+          if (ok) {
+            if (onUpdate) onUpdate(true);
+            return true;
+          }
+        }
+        const proxied = audioUrl ? (typeof proxyAudioUrl === "function" ? proxyAudioUrl(audioUrl) : audioUrl) : null;
         registerExternalAudioNow({ key, card, label: label || card?.title || "Audio" });
-        ENG.playAudioSlice({ key, audioUrl: audioUrl || null, startSec: 0, endSec: Number(durationSec || 30) || 30, synthPreset: "tape" }, () => {
+        ENG.playAudioSlice({ key, audioUrl: proxied, startSec: 0, endSec: Number(durationSec || 30) || 30, synthPreset: "tape" }, () => {
           if (onUpdate) onUpdate(ENG.isAudioPlaying(key));
+          renderAudioNowBar();
         });
         if (onUpdate) onUpdate(true);
         return true;

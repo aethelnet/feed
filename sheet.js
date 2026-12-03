@@ -561,6 +561,9 @@
         imageUrl,
         audioUrl,
         blobCid: raw.blobCid || null,
+        archiveIdentifier: raw.archiveIdentifier || null,
+        audioEmbedUrl: raw.audioEmbedUrl || null,
+        audioProvider: raw.audioProvider || null,
         adapterId: raw.adapterId || null,
         trackId: raw.trackId || null,
         sourceUrl: String(raw.sourceUrl || ""),
@@ -1313,7 +1316,7 @@
       const hasImg = !!(b.showImage && b.imageUrl);
       const hasTitle = !!(b.showTitle && b.title);
       const hasText = !!(b.showText && (b.excerpt || (!hasImg && !hasTitle && b.title)));
-      const hasAudio = !!(b.showAudio && (b.audioLabel || b.audioUrl));
+      const hasAudio = !!(b.showAudio && (b.audioLabel || b.audioUrl || b.blobCid || b.archiveIdentifier || b.audioEmbedUrl));
       const jumpAttrs =
         forReader && b.cardId
           ? `data-jump-origin-id="${esc(b.cardId)}" data-jump-origin-url="${esc(safeUrl)}"`
@@ -1345,7 +1348,7 @@
         : "";
       const audioHtml = hasAudio
         ? forReader
-          ? `<div class="sh-clip-audio"><button type="button" class="sh-clip-play-btn" data-sh-play-audio="sh-aud-${esc(b.id)}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 0))}">▶</button>${clipWaveHtml}<span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
+          ? `<div class="sh-clip-audio"><button type="button" class="sh-clip-play-btn" data-sh-play-audio="sh-aud-${esc(b.id)}" data-sh-audio-card-id="${esc(b.cardId || "")}" data-sh-audio-blob-cid="${esc(b.blobCid || "")}" data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 0))}">▶</button>${clipWaveHtml}<span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
           : b.audioUrl
             ? `<div class="sh-clip-audio"><audio controls preload="none" src="${esc(b.audioUrl)}"></audio><span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span></div>`
             : `<div class="sh-clip-audio"><span class="mono">♪</span>${clipWaveHtml}<span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
@@ -2045,6 +2048,12 @@
       imageUrl: imgStr,
       origImageUrl: imgStr,
       audioUrl: media.audioUrl || "",
+      blobCid: media.blobCid || null,
+      archiveIdentifier: media.archiveIdentifier || null,
+      audioEmbedUrl: media.audioEmbedUrl || null,
+      audioProvider: media.audioProvider || null,
+      adapterId: media.adapterId || null,
+      trackId: media.trackId || null,
       audioLabel: media.audioLabel || "",
       durationSec: media.durationSec || 0,
       showImage,
@@ -5078,14 +5087,18 @@
       } else if (b.type === "math" && (b.tex || "").trim()) {
         cardBlocks.push({ type: "text", text: `$$${b.tex.trim()}$$${b.caption ? `\n*${b.caption.trim()}*` : ""}` });
       } else if (b.type === "quote") {
-        if (b.showAudio && (b.audioUrl || b.blobCid || b.audioLabel || b.sourceUrl)) {
+        if (b.showAudio && (b.audioUrl || b.blobCid || b.archiveIdentifier || b.audioEmbedUrl || b.audioLabel || b.sourceUrl)) {
           cardBlocks.push({
             type: "audio",
             audioUrl: b.audioUrl || null,
             blobCid: b.blobCid || null,
+            archiveIdentifier: b.archiveIdentifier || null,
+            audioEmbedUrl: b.audioEmbedUrl || null,
+            audioProvider: b.audioProvider || null,
             adapterId: b.adapterId || null,
             trackId: b.trackId || null,
             sourceUrl: b.sourceUrl || b.url || null,
+            originCardId: b.cardId || null,
             label: b.audioLabel || b.title || "Audio",
             durationSec: Number(b.durationSec || 30),
             startSec: 0,
