@@ -6995,7 +6995,7 @@ def canonicalize_social_target(raw_url: str) -> str:
 SOCIAL_ALLOWED_HTML_TAGS = {
     "p", "br", "strong", "b", "em", "i", "u", "s", "code", "a", "ul", "ol", "li",
     "blockquote", "aside", "figure", "figcaption", "h2", "h3", "h4", "hr", "div", "span", "img",
-    "sup", "sub", "button",
+    "audio", "sup", "sub", "button",
     "math", "mrow", "mi", "mn", "mo", "mfrac", "msup", "msub", "msubsup", "msqrt", "mroot",
     "mover", "munder", "munderover", "mtable", "mtr", "mtd", "mtext", "mpadded", "mstyle",
 }
@@ -7015,7 +7015,7 @@ class _SocialHtmlValidator(HTMLParser):
         for k, v in attrs:
             kl = (k or "").lower()
             val = (v or "").strip()
-            if kl.startswith("on") or kl in ("srcdoc", "formaction"):
+            if kl.startswith("on") or kl in ("srcdoc", "formaction", "autoplay"):
                 self.unsafe_reason = f"Unzulässiges Attribut {kl}"
                 return
             if kl == "style":
@@ -7027,8 +7027,16 @@ class _SocialHtmlValidator(HTMLParser):
                 if not (re.match(r"^https?://", val, re.I) or val.startswith("#")):
                     self.unsafe_reason = "Unzulässiges Link-Schema"
                     return
+            if kl in ("data-sh-audio-url", "data-sh-audio-embed", "data-sh-audio-source") and val:
+                if not re.match(r"^https://", val, re.I):
+                    self.unsafe_reason = "Unzulässige Audio-Quelle"
+                    return
             if kl == "src" and val:
-                if not (re.match(r"^https?://", val, re.I) or _SAFE_IMG_DATA_RE.match(val)):
+                if t == "audio":
+                    if not re.match(r"^https://", val, re.I):
+                        self.unsafe_reason = "Unzulässige Audio-Quelle"
+                        return
+                elif not (re.match(r"^https?://", val, re.I) or _SAFE_IMG_DATA_RE.match(val)):
                     self.unsafe_reason = "Unzulässige Bildquelle"
                     return
 

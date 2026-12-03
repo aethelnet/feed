@@ -20204,8 +20204,11 @@
       if (!Array.isArray(arr)) return;
       for (const b of arr) {
         if (!b || typeof b !== "object") continue;
-        if (!firstImg && typeof b.imageUrl === "string" && (/^https?:\/\//i.test(b.imageUrl) || b.imageUrl.startsWith("data:image/"))) {
-          firstImg = b.imageUrl;
+        if (!firstImg) {
+          const candUrl = typeof b.imageUrl === "string" && b.imageUrl ? b.imageUrl : (b.type === "image" && typeof b.url === "string" ? b.url : "");
+          if (candUrl && (/^https?:\/\//i.test(candUrl) || candUrl.startsWith("data:image/"))) {
+            firstImg = candUrl;
+          }
         }
         if (!firstTxt && (b.type === "text" || b.type === "callout" || b.type === "heading") && b.html) {
           const plain = String(b.html).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -23430,6 +23433,7 @@
           </div>`;
     };
 
+    const sheetEmbeddedVideoHtmlParts = [];
     const blocksHtml = (c.blocks || [])
       .map((b, bi) => {
         if (!b) return "";
@@ -23723,6 +23727,7 @@
           blkInner = `<div class="cm-img-box${url ? " is-img-loading" : ""}">${visual}${retryHtml}<div class="cm-img-bar"><span>${b.caption ? esc(b.caption) : ""}</span><button type="button" class="cm-fmt-btn" data-open-lightbox="${esc(c.id)}" data-lb-idx="0" title="${T("Ruhige Galerie-Ansicht öffnen (Taste G)", "Open calm gallery lightbox (key G)")}">⤢ ${T("Galerie", "Gallery")}</button></div></div>`;
         }
         if (!blkInner) return "";
+        if (b.type === "video") sheetEmbeddedVideoHtmlParts.push(blkInner);
 
         const hereReplies = cardReplies.filter((r) => r.replyTo.blockIndex === bi || (bi === 0 && r.replyTo.blockIndex == null));
         const repliesHtml = hereReplies.map(renderMarginaliaItemHtml).join("");
@@ -24113,7 +24118,7 @@
       ${viewMode !== "images" ? catalogBrowserHtml : ""}
       ${
         hasSheetBody
-          ? `<div class="cm-sheet-body">${c.sheetBodyHtml}</div>${sheetOrCompMarginaliaHtml}`
+          ? `<div class="cm-sheet-body">${c.sheetBodyHtml}</div>${sheetEmbeddedVideoHtmlParts.length ? `<div class="cm-sheet-media-blocks">${sheetEmbeddedVideoHtmlParts.join("")}</div>` : ""}${sheetOrCompMarginaliaHtml}`
           : viewMode === "images"
             ? imagesGridHtml
             : `${compStageHtml}${hasCompLayout ? sheetOrCompMarginaliaHtml : `<div class="${blocksClass}">${blocksHtml}</div>`}`
@@ -25284,6 +25289,9 @@
       e.stopPropagation();
       const key = shAudioBtn.dataset.shPlayAudio || "";
       const aUrl = (shAudioBtn.dataset.shAudioUrl || "").trim();
+      const aEmbed = (shAudioBtn.dataset.shAudioEmbed || "").trim();
+      const archId = (shAudioBtn.dataset.shArchiveId || "").trim();
+      const aProv = (shAudioBtn.dataset.shAudioProvider || "").trim();
       const originCid = (shAudioBtn.dataset.shAudioCardId || "").trim();
       const blobCid = (shAudioBtn.dataset.shAudioBlobCid || "").trim();
       const lbl = (shAudioBtn.dataset.shAudioLabel || c.title || "Audio").trim();
@@ -25307,9 +25315,31 @@
       }
       const sheetAudBlks = getPlayableAudioBlocksForCard(c);
       if (sheetAudBlks.length) {
-        const matchIdx = Math.max(0, sheetAudBlks.findIndex((entry) => (aUrl && entry.block?.audioUrl === aUrl) || (blobCid && entry.block?.blobCid === blobCid)));
+        const matchIdx = Math.max(0, sheetAudBlks.findIndex((entry) => (aUrl && entry.block?.audioUrl === aUrl) || (archId && entry.block?.archiveIdentifier === archId) || (blobCid && entry.block?.blobCid === blobCid)));
         const started = startCardAudioPlayback(c, matchIdx, { keyOverride: key });
         if (started) {
+          shAudioBtn.classList.add("is-playing");
+          shAudioBtn.textContent = "■";
+          return true;
+        }
+      }
+      if (aEmbed && typeof isSafeVideoEmbedUrl === "function" && isSafeVideoEmbedUrl(aEmbed)) {
+        const embCard = {
+          ...c,
+          blocks: [{ type: "video", isAudioEmbed: true, provider: aProv || "audio", embedUrl: aEmbed, label: lbl, durationSec: dur }],
+        };
+        if (startCardAudioPlayback(embCard, 0, { keyOverride: key })) {
+          shAudioBtn.classList.add("is-playing");
+          shAudioBtn.textContent = "■";
+          return true;
+        }
+      }
+      if (archId) {
+        const archCard = {
+          ...c,
+          blocks: [{ type: "audio", archiveIdentifier: archId, label: lbl, durationSec: dur }],
+        };
+        if (startCardAudioPlayback(archCard, 0, { keyOverride: key })) {
           shAudioBtn.classList.add("is-playing");
           shAudioBtn.textContent = "■";
           return true;
@@ -29264,6 +29294,135 @@
     return "";
   }
 
+  function mediaBlockFromPublicUrl(rawUrl, fallbackTitle = "") {
+    try {
+      const u = new URL(String(rawUrl || "").trim());
+      if (u.protocol !== "https:") return null;
+      const h = u.hostname.toLowerCase();
+      // YouTube (privacy-enhanced nocookie embed!)
+      if (h === "youtu.be" || h.endsWith("youtube.com")) {
+        let vid = "";
+        if (h === "youtu.be") vid = u.pathname.replace(/^\/+/, "").split("/")[0];
+        else if (u.pathname === "/watch") vid = u.searchParams.get("v") || "";
+        else if (u.pathname.startsWith("/shorts/") || u.pathname.startsWith("/embed/")) vid = u.pathname.split("/")[2] || "";
+        if (vid && /^[A-Za-z0-9_-]{6,20}$/.test(vid)) {
+          return {
+            type: "video",
+            provider: "youtube",
+            videoId: vid,
+            embedUrl: `https://www.youtube-nocookie.com/embed/${vid}`,
+            posterUrl: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+            aspectRatio: 1.7778,
+            label: fallbackTitle || "YouTube",
+          };
+        }
+      }
+      // Vimeo
+      if (h === "vimeo.com" || h === "www.vimeo.com") {
+        const m = u.pathname.match(/^\/(\d{5,14})(?:\/|$)/);
+        if (m) {
+          return {
+            type: "video",
+            provider: "vimeo",
+            videoId: m[1],
+            embedUrl: `https://player.vimeo.com/video/${m[1]}`,
+            aspectRatio: 1.7778,
+            label: fallbackTitle || "Vimeo",
+          };
+        }
+      }
+      // PeerTube (/w/<id> or /videos/watch/<id>)
+      const ptM = u.pathname.match(/^\/(?:w|videos\/watch)\/([A-Za-z0-9_-]{6,64})(?:\/|$)/);
+      if (ptM) {
+        return {
+          type: "video",
+          provider: "peertube",
+          videoId: ptM[1],
+          embedUrl: `${u.origin}/videos/embed/${ptM[1]}`,
+          aspectRatio: 1.7778,
+          label: fallbackTitle || "PeerTube",
+        };
+      }
+      // SoundCloud track/set
+      if ((h === "soundcloud.com" || h === "www.soundcloud.com") && u.pathname.split("/").filter(Boolean).length >= 2) {
+        const emb = `https://w.soundcloud.com/player/?url=${encodeURIComponent(u.origin + u.pathname)}&visual=false&show_teaser=false`;
+        return { type: "video", isAudioEmbed: true, provider: "soundcloud", embedUrl: emb, aspectRatio: 2.6, label: fallbackTitle || "SoundCloud" };
+      }
+      // Mixcloud
+      if ((h === "mixcloud.com" || h === "www.mixcloud.com") && u.pathname.split("/").filter(Boolean).length >= 2) {
+        const emb = `https://player-widget.mixcloud.com/widget/iframe/?hide_cover=1&mini=1&feed=${encodeURIComponent(u.pathname)}`;
+        return { type: "video", isAudioEmbed: true, provider: "mixcloud", embedUrl: emb, aspectRatio: 2.6, label: fallbackTitle || "Mixcloud" };
+      }
+      // Archive.org audio/video item
+      if ((h === "archive.org" || h === "www.archive.org") && u.pathname.startsWith("/details/")) {
+        const aid = decodeURIComponent(u.pathname.slice("/details/".length)).split("/")[0].replace(/[^a-zA-Z0-9._-]/g, "");
+        if (aid) {
+          return { type: "audio", archiveIdentifier: aid, sourceUrl: u.href, label: fallbackTitle || aid, durationSec: 0 };
+        }
+      }
+      // Direct HTTPS audio file
+      if (/\.(?:mp3|ogg|oga|opus|m4a|flac|wav)(?:$|\?)/i.test(u.pathname)) {
+        return { type: "audio", audioUrl: u.href, sourceUrl: u.href, label: fallbackTitle || "Audio", durationSec: 0 };
+      }
+    } catch {}
+    return null;
+  }
+
+  function extractSafeMediaBlocksFromRelayPost(safeHtml, bodyText, targetUrl, fallbackTitle = "") {
+    const out = [];
+    const seenKeys = new Set();
+    const pushUnique = (blk) => {
+      if (!blk) return;
+      const k = blk.audioUrl || blk.embedUrl || blk.archiveIdentifier || "";
+      if (!k || seenKeys.has(k)) return;
+      seenKeys.add(k);
+      out.push(blk);
+    };
+    const rawHtml = String(safeHtml || "");
+    if (rawHtml && typeof DOMParser !== "undefined") {
+      try {
+        const doc = new DOMParser().parseFromString(`<div>${rawHtml}</div>`, "text/html");
+        doc.querySelectorAll("button[data-sh-play-audio]").forEach((btn) => {
+          const aUrl = (btn.getAttribute("data-sh-audio-url") || "").trim();
+          const aEmbed = (btn.getAttribute("data-sh-audio-embed") || "").trim();
+          const archId = (btn.getAttribute("data-sh-archive-id") || "").trim();
+          const aProv = (btn.getAttribute("data-sh-audio-provider") || "").trim();
+          const aSrc = (btn.getAttribute("data-sh-audio-source") || "").trim();
+          const lbl = (btn.getAttribute("data-sh-audio-label") || fallbackTitle || "Audio").trim();
+          const dur = Math.max(0, Number(btn.getAttribute("data-sh-audio-dur") || 0));
+          if (aUrl && /^https:\/\//i.test(aUrl)) {
+            pushUnique({ type: "audio", audioUrl: aUrl, sourceUrl: aSrc || aUrl, label: lbl, durationSec: dur });
+          } else if (aEmbed && isSafeVideoEmbedUrl(aEmbed)) {
+            pushUnique({ type: "video", isAudioEmbed: true, provider: aProv || "audio", embedUrl: aEmbed, aspectRatio: 2.6, label: lbl, durationSec: dur });
+          } else if (archId) {
+            pushUnique({ type: "audio", archiveIdentifier: archId, sourceUrl: aSrc || "", label: lbl, durationSec: dur });
+          } else if (aSrc) {
+            pushUnique(mediaBlockFromPublicUrl(aSrc, lbl));
+          }
+        });
+        doc.querySelectorAll("audio[src]").forEach((el) => {
+          const src = (el.getAttribute("src") || "").trim();
+          if (/^https:\/\//i.test(src)) {
+            pushUnique({ type: "audio", audioUrl: src, sourceUrl: src, label: fallbackTitle || "Audio", durationSec: 0 });
+          }
+        });
+        doc.querySelectorAll("a[href]").forEach((a) => {
+          const href = (a.getAttribute("href") || "").trim();
+          const blk = mediaBlockFromPublicUrl(href, (a.textContent || "").trim() || fallbackTitle);
+          if (blk) pushUnique(blk);
+        });
+      } catch {}
+    }
+    if (targetUrl && /^https:\/\//i.test(targetUrl)) {
+      pushUnique(mediaBlockFromPublicUrl(targetUrl, fallbackTitle));
+    }
+    const textUrls = String(bodyText || "").match(/https:\/\/[^\s<>)"']+/gi) || [];
+    for (const u of textUrls.slice(0, 6)) {
+      pushUnique(mediaBlockFromPublicUrl(u, fallbackTitle));
+    }
+    return out.slice(0, 4);
+  }
+
   function buildRelayPayloadFromLocalCard(card) {
     const title = String(card.title || "").trim().slice(0, 180) || T("Notiz", "Note");
     const lines = [];
@@ -29495,6 +29654,9 @@
     const out = { ...node };
     if (typeof out.imageUrl === "string" && out.imageUrl.startsWith("data:image/") && out.imageUrl.length > maxDataImgLen) {
       out.imageUrl = "";
+    }
+    if (out.type === "image" && typeof out.url === "string" && out.url.startsWith("data:image/") && out.url.length > maxDataImgLen) {
+      out.url = "";
     }
     if (typeof out.originImageUrl === "string" && out.originImageUrl.startsWith("data:image/") && out.originImageUrl.length > maxDataImgLen) {
       out.originImageUrl = "";
@@ -29944,6 +30106,13 @@
         const normGeo = p.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(p.geo) : null;
         const safeHtml = p.safeHtml || "";
         const coverImg = extractFirstSafeImgFromHtml(safeHtml);
+        const mediaBlocks = extractSafeMediaBlocksFromRelayPost(safeHtml, p.bodyText, p.targetUrl, p.title || "");
+        const cardBlocks = [...mediaBlocks, ...(p.bodyText ? [{ type: "text", text: p.bodyText }] : [])];
+        const mediaFmt = mediaBlocks.some((b) => b.type === "audio" || b.isAudioEmbed)
+          ? "audio"
+          : mediaBlocks.some((b) => b.type === "video")
+            ? "video"
+            : undefined;
         const existing = DATA.cards.find((x) => x && x.id === cid);
         if (existing) {
           let updated = false;
@@ -29958,6 +30127,8 @@
           }
           if (safeHtml && safeHtml !== existing.sheetBodyHtml) {
             existing.sheetBodyHtml = safeHtml;
+            existing.blocks = cardBlocks;
+            if (mediaFmt) existing.format = mediaFmt;
             updated = true;
           }
           const nextTitle = p.title || (p.bodyText || "").slice(0, 72) || existing.title;
@@ -30017,10 +30188,11 @@
           body: (p.bodyText || "").slice(0, 240),
           sheetBodyHtml: safeHtml,
           ...(coverImg ? { coverImage: coverImg } : {}),
+          ...(mediaFmt ? { format: mediaFmt } : {}),
           ...(normGeo ? { geo: normGeo, geoE2ee: !!p.geoE2ee } : {}),
           archiveUrl: p.targetUrl && /^https?:\/\//i.test(p.targetUrl) ? p.targetUrl : "",
           tags: Array.isArray(p.tags) && p.tags.length ? p.tags : ["social"],
-          blocks: p.bodyText ? [{ type: "text", text: p.bodyText }] : [],
+          blocks: cardBlocks,
           createdAt: (p.createdAt || 0) * 1000,
         };
         DATA.cards.unshift(card);

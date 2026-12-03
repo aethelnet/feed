@@ -1467,12 +1467,28 @@
       const clipWaveHtml = clipPeaks && eng && eng.renderWaveformBars
         ? `<div class="sh-clip-wave" aria-hidden="true">${eng.renderWaveformBars(clipPeaks, 1, 0, 1)}</div>`
         : "";
+      const pubAudioUrl = /^https:\/\//i.test(b.audioUrl || "") ? b.audioUrl : "";
+      const pubEmbedUrl = /^https:\/\//i.test(b.audioEmbedUrl || "") ? b.audioEmbedUrl : "";
+      const pubArchId = String(b.archiveIdentifier || "").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 120);
+      const pubProvider = String(b.audioProvider || b.adapterId || "").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 32);
+      const pubPlayAttrs = [
+        `data-sh-play-audio="sh-aud-${esc(b.id)}"`,
+        `data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}"`,
+        `data-sh-audio-dur="${esc(String(b.durationSec || 0))}"`,
+        pubAudioUrl ? `data-sh-audio-url="${esc(pubAudioUrl)}"` : "",
+        pubEmbedUrl ? `data-sh-audio-embed="${esc(pubEmbedUrl)}"` : "",
+        pubArchId ? `data-sh-archive-id="${esc(pubArchId)}"` : "",
+        pubProvider ? `data-sh-audio-provider="${esc(pubProvider)}"` : "",
+        safeUrl ? `data-sh-audio-source="${esc(safeUrl)}"` : "",
+      ].filter(Boolean).join(" ");
       const audioHtml = hasAudio
         ? forReader
-          ? `<div class="sh-clip-audio"><button type="button" class="sh-clip-play-btn" data-sh-play-audio="sh-aud-${esc(b.id)}" data-sh-audio-card-id="${esc(b.cardId || "")}" data-sh-audio-blob-cid="${esc(b.blobCid || "")}" data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 0))}">▶</button>${clipWaveHtml}<span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
-          : b.audioUrl
-            ? `<div class="sh-clip-audio"><audio controls preload="none" src="${esc(b.audioUrl)}"></audio><span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span></div>`
-            : `<div class="sh-clip-audio"><span class="mono">♪</span>${clipWaveHtml}<span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
+          ? `<div class="sh-clip-audio"><button type="button" class="sh-clip-play-btn" data-sh-play-audio="sh-aud-${esc(b.id)}" data-sh-audio-card-id="${esc(b.cardId || "")}" data-sh-audio-blob-cid="${esc(b.blobCid || "")}" data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-embed="${esc(b.audioEmbedUrl || "")}" data-sh-archive-id="${esc(b.archiveIdentifier || "")}" data-sh-audio-provider="${esc(b.audioProvider || b.adapterId || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 0))}">▶</button>${clipWaveHtml}<span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
+          : pubAudioUrl
+            ? `<div class="sh-clip-audio"><button type="button" class="sh-clip-play-btn" ${pubPlayAttrs}>▶</button><audio controls preload="none" src="${esc(pubAudioUrl)}"></audio><span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span></div>`
+            : pubEmbedUrl || pubArchId || safeUrl
+              ? `<div class="sh-clip-audio"><button type="button" class="sh-clip-play-btn" ${pubPlayAttrs}>▶</button>${clipWaveHtml}<span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
+              : `<div class="sh-clip-audio"><span class="mono">♪</span>${clipWaveHtml}<span class="sh-clip-audio-lbl">${esc(b.audioLabel || b.title || "Audio")}</span>${durTxt ? `<span class="mono sh-clip-audio-dur">${esc(durTxt)}</span>` : ""}</div>`
         : "";
       const cardBtn =
         forReader && b.cardId
@@ -3894,14 +3910,52 @@
       }
     });
 
+    async function readSyncSafePhotoDataUrl(file, maxChars = 152000) {
+      let dataUrl = "";
+      if (window.FEED_ENGINE?.stripImageExifToDataUrl) {
+        dataUrl = await window.FEED_ENGINE.stripImageExifToDataUrl(file, { maxDim: 1120, quality: 0.78 });
+      } else {
+        dataUrl = await new Promise((res) => {
+          const r = new FileReader();
+          r.onload = () => res(String(r.result || ""));
+          r.readAsDataURL(file);
+        });
+      }
+      if (!dataUrl || dataUrl.length <= maxChars || !dataUrl.startsWith("data:image/")) return dataUrl;
+      // Progressive EXIF-free JPEG pass so uploaded phone camera photos sync cleanly across devices (< 152 KB)
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = reject;
+          el.src = dataUrl;
+        });
+        const w0 = img.naturalWidth || img.width || 1;
+        const h0 = img.naturalHeight || img.height || 1;
+        let best = dataUrl;
+        for (const [maxDim, q] of [[960, 0.72], [760, 0.62], [600, 0.52], [480, 0.44]]) {
+          const sc = Math.min(1, maxDim / Math.max(w0, h0));
+          const cv = document.createElement("canvas");
+          cv.width = Math.max(1, Math.round(w0 * sc));
+          cv.height = Math.max(1, Math.round(h0 * sc));
+          const ctx = cv.getContext("2d");
+          if (!ctx) break;
+          ctx.drawImage(img, 0, 0, cv.width, cv.height);
+          const out = cv.toDataURL("image/jpeg", q);
+          if (out.length < best.length) best = out;
+          if (best.length <= maxChars) return best;
+        }
+        return best;
+      } catch {
+        return dataUrl;
+      }
+    }
+
     host.addEventListener("change", (e) => {
       if (e.target.id === "sh-style-bg-file") {
         const file = e.target.files?.[0];
         if (!file || !/^image\//i.test(file.type)) return;
-        const readClean = window.FEED_ENGINE?.stripImageExifToDataUrl
-          ? window.FEED_ENGINE.stripImageExifToDataUrl(file)
-          : new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result || "")); r.readAsDataURL(file); });
-        readClean.then((rawUrl) => {
+        readSyncSafePhotoDataUrl(file, 140000).then((rawUrl) => {
           const doc = activeDoc();
           const cur = normalizeSheetStyle(doc.sheetStyle);
           const dataUrl = sanitizeSheetBgImage(rawUrl);
@@ -3917,10 +3971,7 @@
         const bid = e.target.dataset.shImgFile;
         const file = e.target.files?.[0];
         if (!file || !/^image\//i.test(file.type)) return;
-        const readClean = window.FEED_ENGINE?.stripImageExifToDataUrl
-          ? window.FEED_ENGINE.stripImageExifToDataUrl(file)
-          : new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result || "")); r.readAsDataURL(file); });
-        readClean.then((rawUrl) => {
+        readSyncSafePhotoDataUrl(file, 152000).then((rawUrl) => {
           const doc = activeDoc();
           const loc = findBlockLoc(doc, bid);
           if (loc && loc.block && loc.block.type === "image") {
@@ -5062,10 +5113,7 @@
         clearDropIndicator();
         const targetQuoteEl = e.target.closest(".sh-quote-box")?.closest("[data-sh-block]");
         const targetQuoteId = targetQuoteEl?.dataset?.shBlock || null;
-        const readClean = window.FEED_ENGINE?.stripImageExifToDataUrl
-          ? window.FEED_ENGINE.stripImageExifToDataUrl(imgFile)
-          : new Promise((res) => { const r = new FileReader(); r.onload = () => res(String(r.result || "")); r.readAsDataURL(imgFile); });
-        readClean.then((rawUrl) => {
+        readSyncSafePhotoDataUrl(imgFile, 152000).then((rawUrl) => {
           const doc = activeDoc();
           const dataUrl = String(rawUrl || "");
           if (targetQuoteId) {

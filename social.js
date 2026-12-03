@@ -1067,12 +1067,19 @@
   const ALLOWED_TAGS = new Set([
     "P", "BR", "STRONG", "B", "EM", "I", "U", "S", "CODE", "A", "UL", "OL", "LI",
     "BLOCKQUOTE", "ASIDE", "FIGURE", "FIGCAPTION", "H2", "H3", "H4", "HR", "DIV", "SPAN", "IMG",
-    "SUP", "SUB", "BUTTON",
+    "AUDIO", "SUP", "SUB", "BUTTON",
     "MATH", "MROW", "MI", "MN", "MO", "MFRAC", "MSUP", "MSUB", "MSUBSUP", "MSQRT", "MROOT",
     "MOVER", "MUNDER", "MUNDEROVER", "MTABLE", "MTR", "MTD", "MTEXT", "MPADDED", "MSTYLE",
   ]);
   const SAFE_IMG_DATA_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
   const SAFE_GRID_STYLE_RE = /^grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,12};?$/;
+  const SAFE_HTTPS_DATA_ATTRS = new Set(["data-sh-audio-url", "data-sh-audio-embed", "data-sh-audio-source"]);
+  const SAFE_TEXT_ATTRS = new Set([
+    "class", "id", "alt", "title", "target", "rel", "type",
+    "data-jump-origin-id", "data-jump-origin-url",
+    "data-sh-play-audio", "data-sh-audio-label", "data-sh-audio-provider", "data-sh-archive-id", "data-sh-audio-dur",
+    "display", "mathvariant",
+  ]);
 
   function sanitizeSocialHtml(rawHtml) {
     if (!rawHtml) return "";
@@ -1103,7 +1110,7 @@
           for (const attr of Array.from(ch.attributes)) {
             const k = attr.name.toLowerCase();
             const v = (attr.value || "").trim();
-            if (k.startsWith("on") || k === "srcdoc" || k === "formaction") {
+            if (k.startsWith("on") || k === "srcdoc" || k === "formaction" || k === "autoplay") {
               ch.removeAttribute(attr.name);
             } else if (k === "style") {
               if (!SAFE_GRID_STYLE_RE.test(v)) ch.removeAttribute(attr.name);
@@ -1115,25 +1122,46 @@
               }
             } else if (k === "src") {
               let cleanSrc = v;
-              if (cleanSrc.startsWith("/api/proxy/image?")) {
-                try {
-                  const u = new URL(cleanSrc, "https://local.invalid");
-                  const inner = u.searchParams.get("url") || "";
-                  if (/^https?:\/\//i.test(inner)) cleanSrc = inner;
-                } catch {}
-              }
-              if (/^https?:\/\//i.test(cleanSrc) || SAFE_IMG_DATA_RE.test(cleanSrc)) {
-                ch.setAttribute("src", cleanSrc);
+              if (tag === "AUDIO") {
+                if (/^https:\/\//i.test(cleanSrc)) {
+                  ch.setAttribute("src", cleanSrc);
+                } else {
+                  ch.removeAttribute(attr.name);
+                }
               } else {
-                ch.removeAttribute(attr.name);
+                if (cleanSrc.startsWith("/api/proxy/image?")) {
+                  try {
+                    const u = new URL(cleanSrc, "https://local.invalid");
+                    const inner = u.searchParams.get("url") || "";
+                    if (/^https?:\/\//i.test(inner)) cleanSrc = inner;
+                  } catch {}
+                }
+                if (/^https?:\/\//i.test(cleanSrc) || SAFE_IMG_DATA_RE.test(cleanSrc)) {
+                  ch.setAttribute("src", cleanSrc);
+                } else {
+                  ch.removeAttribute(attr.name);
+                }
               }
-            } else if (!["class", "id", "alt", "title", "target", "rel", "type", "data-jump-origin-id", "data-jump-origin-url", "display", "mathvariant"].includes(k)) {
+            } else if (tag === "AUDIO" && (k === "controls" || k === "preload")) {
+              if (k === "preload") ch.setAttribute("preload", "none");
+              else ch.setAttribute("controls", "");
+            } else if (SAFE_HTTPS_DATA_ATTRS.has(k)) {
+              if (!/^https:\/\//i.test(v)) ch.removeAttribute(attr.name);
+            } else if (!SAFE_TEXT_ATTRS.has(k)) {
               ch.removeAttribute(attr.name);
             }
           }
           if (tag === "IMG" && !ch.getAttribute("src")) {
             ch.remove();
             continue;
+          }
+          if (tag === "AUDIO") {
+            if (!ch.getAttribute("src")) {
+              ch.remove();
+              continue;
+            }
+            ch.setAttribute("controls", "");
+            ch.setAttribute("preload", "none");
           }
           walk(ch);
         }

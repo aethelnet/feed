@@ -256,6 +256,26 @@ class SecurityV138Tests(unittest.TestCase):
         self.assertNotIn("evil.com", xml_txt)
         self.assertIn("http://127.0.0.1:8092/api/social/atom/cccc3333dddd4444.xml", xml_txt)
 
+    def test_v172_social_html_audio_allowlist_and_autoplay_block(self):
+        # Safe HTTPS audio with preload=none and safe https play-button attrs pass
+        fs.validate_safe_social_html(
+            '<div class="sh-clip-audio">'
+            '<button type="button" class="sh-clip-play-btn" data-sh-play-audio="k1" '
+            'data-sh-audio-url="https://archive.org/download/demo/track.mp3">Play</button>'
+            '<audio controls preload="none" src="https://archive.org/download/demo/track.mp3"></audio>'
+            '</div>'
+        )
+        # Autoplay, HTTP audio, javascript audio, and iframe must ALL be rejected
+        for bad in (
+            '<audio controls autoplay src="https://archive.org/download/demo/track.mp3"></audio>',
+            '<audio controls src="http://insecure.example/track.mp3"></audio>',
+            '<audio controls src="javascript:alert(1)"></audio>',
+            '<button data-sh-audio-url="javascript:alert(1)">x</button>',
+            '<iframe src="https://www.youtube-nocookie.com/embed/abc"></iframe>',
+        ):
+            with self.assertRaises(ValueError):
+                fs.validate_safe_social_html(bad)
+
 
 if __name__ == "__main__":
     unittest.main()
