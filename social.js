@@ -1521,6 +1521,10 @@
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
     threadCache.clear();
+    try {
+      const kept = loadLocalWirePosts().filter((p) => p && p.id !== postId);
+      persistLocalWirePosts(kept);
+    } catch {}
     return !!data.deleted;
   }
 
@@ -1804,6 +1808,7 @@
     if (!prefs.enabled) return [];
     const base = getRelayBase();
     let relayPosts = [];
+    let relayOk = false;
     if (base) {
       try {
         await fetchWotGraph({ force: false });
@@ -1814,11 +1819,20 @@
         const resp = await fetch(`${base}/api/social/feed?${params.toString()}`, { headers });
         const data = await resp.json().catch(() => ({}));
         if (resp.ok && data.ok && Array.isArray(data.posts)) {
+          relayOk = true;
           relayPosts = data.posts;
           for (const rp of relayPosts) {
             if (rp && !rp.burner && (await verifyPostSignature(rp))) {
               cacheVerifiedRelayPost(rp);
             }
+          }
+          if (relayPosts.length < 50) {
+            const liveRelayIds = new Set(relayPosts.map((rp) => rp?.id).filter(Boolean));
+            const curWire = loadLocalWirePosts();
+            const nextWire = curWire.filter(
+              (lp) => !(lp && lp.transport === "relay" && lp.id && !liveRelayIds.has(lp.id))
+            );
+            if (nextWire.length !== curWire.length) persistLocalWirePosts(nextWire);
           }
         }
       } catch {}
@@ -1834,6 +1848,8 @@
       merged.push(lp);
     }
     const res = await filterAndVerifyPosts(merged);
+    res.posts._relayOnline = relayOk;
+    res.posts._relayCount = relayPosts.length;
     return res.posts;
   }
 

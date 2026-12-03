@@ -1056,6 +1056,7 @@
     const photoPreviewHtml = pendingPin.imageUrl
       ? `<span class="mpp-photo-chip"><img src="${esc(pendingPin.imageUrl)}" alt="" /><button type="button" class="btn ghost icon sm" id="btn-mpp-rm-photo" title="${esc(T("Foto entfernen", "Remove photo"))}">×</button></span>`
       : `<button type="button" class="btn ghost sm" id="btn-mpp-pick-photo" title="${esc(T("Foto anhängen (EXIF/GPS wird automatisch entfernt)", "Attach photo (EXIF/GPS stripped automatically)"))}">+ ${T("Foto", "Photo")}</button>`;
+    const visMode = pendingPin.visibility || "local";
     bar.innerHTML = `
       <div class="mpp-head">
         <span class="mono sm">${pendingPin.imageUrl ? T("FOTO AN ORT", "PHOTO AT PLACE") : T("NOTIZ AN ORT", "NOTE AT PLACE")} · ${esc(formatCoordShort(q.lat, q.lon, q.precision))}</span>
@@ -1070,6 +1071,11 @@
           <button type="button" class="seg-btn ${pendingPin.precision === "city" ? "active" : ""}" data-mpp-prec="city">${T("Stadt (~10 km)", "City (~10 km)")}</button>
           <button type="button" class="seg-btn ${pendingPin.precision === "area" ? "active" : ""}" data-mpp-prec="area">${T("Viertel (~1 km)", "Area (~1 km)")}</button>
           <button type="button" class="seg-btn ${pendingPin.precision === "point" ? "active" : ""}" data-mpp-prec="point">${T("Punkt", "Point")}</button>
+        </div>
+        <div class="seg-switch" role="group" aria-label="${esc(T("Sichtbarkeit", "Visibility"))}">
+          <button type="button" class="seg-btn ${visMode === "local" ? "active" : ""}" data-mpp-vis="local" title="${esc(T("Nur lokal auf diesem Gerät", "Local on this device only"))}">${T("Privat", "Private")}</button>
+          <button type="button" class="seg-btn ${visMode === "e2ee" ? "active" : ""}" data-mpp-vis="e2ee" title="${esc(T("Ende-zu-Ende verschlüsselt für Freunde", "E2E encrypted for mutual friends"))}">${T("Freunde", "Friends")}</button>
+          <button type="button" class="seg-btn ${visMode === "public" ? "active" : ""}" data-mpp-vis="public" title="${esc(T("Signiert öffentlich am Relay teilen", "Publish signed publicly to relay"))}">${T("Offen", "Public")}</button>
         </div>
         <div class="mpp-foot-acts">
           ${photoPreviewHtml}
@@ -1527,6 +1533,16 @@
         requestDraw();
         return;
       }
+      const visBtn = e.target.closest("button[data-mpp-vis]");
+      if (visBtn && pendingPin) {
+        const lblInp = hostEl.querySelector("#inp-mpp-label");
+        const ttlInp = hostEl.querySelector("#inp-mpp-title");
+        if (lblInp) pendingPin.label = lblInp.value;
+        if (ttlInp) pendingPin.noteTitle = ttlInp.value;
+        pendingPin.visibility = visBtn.dataset.mppVis || "local";
+        renderPlaceComposer();
+        return;
+      }
       if (e.target.closest("#btn-mpp-pick-photo") && pendingPin) {
         const lblInp = hostEl.querySelector("#inp-mpp-label");
         const ttlInp = hostEl.querySelector("#inp-mpp-title");
@@ -1551,6 +1567,7 @@
         const label = (lblInp ? lblInp.value : pendingPin.label || "").trim().slice(0, 64);
         const noteTitle = (ttlInp ? ttlInp.value : pendingPin.noteTitle || "").trim().slice(0, 120);
         const imageUrl = pendingPin.imageUrl || "";
+        const visibility = ["local", "e2ee", "public"].includes(pendingPin.visibility) ? pendingPin.visibility : "local";
         const geo = normalizeGeo({
           lat: pendingPin.lat,
           lon: pendingPin.lon,
@@ -1563,7 +1580,7 @@
         renderPlaceComposer();
         updateScrubUi();
         if (bridge && bridge.createNoteAtGeo && geo) {
-          bridge.createNoteAtGeo({ geo, title: noteTitle, imageUrl });
+          bridge.createNoteAtGeo({ geo, title: noteTitle, imageUrl, visibility });
         }
         requestDraw();
         return;

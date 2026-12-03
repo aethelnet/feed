@@ -20167,7 +20167,12 @@
           renderCardReader();
         }
         refreshMapLensIfOpen(false);
-        toast(`${T("Ort gesetzt", "Place set")}: ${window.FeedMapLens.formatGeoSummary(geo)}`);
+        const baseCard = DATA.cards.find((x) => x && x.id === (card.baseId || card.id)) || card;
+        if (baseCard.isUserLocal && baseCard.visibility && baseCard.visibility !== "local") {
+          syncLocalCardToRelay(baseCard, { silent: false }).catch(() => {});
+        } else {
+          toast(`${T("Ort gesetzt", "Place set")}: ${window.FeedMapLens.formatGeoSummary(geo)}`);
+        }
       },
       onClear: () => {
         setCardGeo(card, null);
@@ -20176,7 +20181,12 @@
           renderCardReader();
         }
         refreshMapLensIfOpen(false);
-        toast(T("Ort entfernt", "Place removed"));
+        const baseCard = DATA.cards.find((x) => x && x.id === (card.baseId || card.id)) || card;
+        if (baseCard.isUserLocal && baseCard.visibility && baseCard.visibility !== "local") {
+          syncLocalCardToRelay(baseCard, { silent: false }).catch(() => {});
+        } else {
+          toast(T("Ort entfernt", "Place removed"));
+        }
       },
     });
   }
@@ -20266,11 +20276,12 @@
           triggerFlyPulse(tile.baseId);
         }
       },
-      createNoteAtGeo: ({ geo, title, imageUrl = "" }) => {
+      createNoteAtGeo: ({ geo, title, imageUrl = "", visibility = "local" }) => {
         const sp = activeSpace();
         const targetSp = sp && !sp.isUserSpace ? sp : state.spaces.find((s) => s.id === "mein-tisch") || state.spaces[0];
         const id = `geo-note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
         const hasImg = !!(imageUrl && String(imageUrl).startsWith("data:image/"));
+        const normVis = ["local", "e2ee", "public"].includes(visibility) ? visibility : "local";
         const cleanTitle = (title || "").trim() || (geo.label ? geo.label : hasImg ? T("Reisefoto", "Photo") : T("Verortete Notiz", "Located Note"));
         const card = {
           id,
@@ -20279,9 +20290,9 @@
           spaceId: targetSp.id,
           isUserLocal: true,
           pool: "freunde",
-          visibility: "local",
+          visibility: normVis,
           ...(hasImg ? { format: "image", coverImage: imageUrl } : {}),
-          author: hasImg ? T("Du · Foto", "You · Photo") : T("Du · Notiz", "You · Note"),
+          author: normVis === "local" ? (hasImg ? T("Du · Foto", "You · Photo") : T("Du · Notiz", "You · Note")) : cardAuthorForVisibility(normVis, ""),
           meta: window.FeedMapLens.formatGeoSummary(geo),
           cluster: targetSp.name,
           color: targetSp.color || "#27584a",
@@ -20301,7 +20312,11 @@
         ENG.saveLocalCard(card).catch(() => {});
         renderGrid();
         refreshMapLensIfOpen(false);
-        toast(`${hasImg ? T("Foto verortet", "Photo pinned") : T("Notiz verortet", "Note placed")}: ${window.FeedMapLens.formatGeoSummary(geo)}`);
+        if (normVis !== "local") {
+          syncLocalCardToRelay(card, { silent: false }).catch(() => {});
+        } else {
+          toast(`${hasImg ? T("Foto verortet", "Photo pinned") : T("Notiz verortet", "Note placed")}: ${window.FeedMapLens.formatGeoSummary(geo)}`);
+        }
       },
       toast,
     });
@@ -24188,8 +24203,15 @@
       depthFloors: {},
     };
 
-    DATA.cards.forEach((c) => { delete c._pinnedTop; });
     const existingIdx = DATA.cards.findIndex((c) => c.id === saved.id);
+    const prevCard = existingIdx >= 0 ? DATA.cards[existingIdx] : null;
+    if (prevCard) {
+      if (prevCard.geo && !saved.geo) saved.geo = prevCard.geo;
+      if (prevCard.relayPostId) saved.relayPostId = prevCard.relayPostId;
+      if (prevCard.relayWasBurner) saved.relayWasBurner = prevCard.relayWasBurner;
+      if (prevCard.coverImage && !saved.coverImage) saved.coverImage = prevCard.coverImage;
+    }
+    DATA.cards.forEach((c) => { delete c._pinnedTop; });
     if (existingIdx >= 0) DATA.cards[existingIdx] = saved;
     else DATA.cards.unshift(saved);
 
@@ -24207,7 +24229,11 @@
     state.cam.x = state.target.x = 0;
     state.cam.y = state.target.y = 0;
     renderGrid("up");
-    toast(`Karte lokal gespeichert (${ENG.visibilityLabel(vis)})`);
+    if (vis !== "local" || saved.relayPostId) {
+      await syncLocalCardToRelay(saved, { silent: false });
+    } else {
+      toast(`Karte lokal gespeichert (${ENG.visibilityLabel(vis)})`);
+    }
   }
 
   $("#card-modal-backdrop").addEventListener("click", (e) => {
@@ -25910,8 +25936,11 @@
       }
       if (hostKind === "modal") renderCardModal();
       renderGrid();
-      if ((nextVis === "public" || nextVis === "anon") && ENG.detectCopyrightPublishRisk?.(c)?.risky) {
+      const targetCard = idx >= 0 ? DATA.cards[idx] : c;
+      if ((nextVis === "public" || nextVis === "anon") && ENG.detectCopyrightPublishRisk?.(targetCard)?.risky) {
         toast(T("Hinweis: Lokale Medien erkannt — lieber nur als Verweis mit offiziellem Link teilen", "Notice: Local media detected — share as reference with an official link instead"));
+      } else if (nextVis !== "local" || targetCard.relayPostId) {
+        await syncLocalCardToRelay(targetCard, { silent: false });
       } else {
         toast(`${T("Sichtbarkeit", "Visibility")}: ${ENG.visibilityLabel(nextVis, c.channel || "")}`);
       }
@@ -26008,11 +26037,16 @@
       const id = state.modal.draft && state.modal.draft.id;
       if (id) {
         const idx = DATA.cards.findIndex((c) => c.id === id);
+        const oldCard = idx >= 0 ? DATA.cards[idx] : null;
+        if (oldCard && oldCard.relayPostId && !oldCard.relayWasBurner && window.FEED_SOCIAL?.deleteFromRelay) {
+          window.FEED_SOCIAL.deleteFromRelay(oldCard.relayPostId).catch(() => {});
+        }
         if (idx >= 0) DATA.cards.splice(idx, 1);
         await ENG.deleteLocalCard(id);
       }
       closeCardModal();
       renderGrid();
+      refreshMapLensIfOpen(false);
       toast("Lokale Karte gelöscht");
       return;
     }
@@ -28926,6 +28960,160 @@
     return "";
   }
 
+  function buildRelayPayloadFromLocalCard(card) {
+    const title = String(card.title || "").trim().slice(0, 180) || T("Notiz", "Note");
+    const lines = [];
+    const htmlParts = [];
+    const bodyStr = String(card.body || "").trim();
+    const blks = Array.isArray(card.blocks) ? card.blocks : [];
+    const seenImgs = new Set();
+    const pushImg = (src, cap = "") => {
+      const s = String(src || "").trim();
+      if (!s || seenImgs.has(s)) return;
+      if (!/^https?:\/\//i.test(s) && !/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(s)) return;
+      seenImgs.add(s);
+      htmlParts.push(`<figure class="sh-img-figure"><img src="${esc(s)}" alt="${esc(cap || title)}" />${cap ? `<figcaption>${esc(cap)}</figcaption>` : ""}</figure>`);
+    };
+    if (card.sheetBodyHtml) {
+      htmlParts.push(card.sheetBodyHtml);
+    } else {
+      if (card.coverImage) pushImg(card.coverImage, "");
+      if (card.layout && card.layout.root) {
+        try {
+          for (const lf of bspCollectLeaves(card.layout.root)) {
+            if (!lf) continue;
+            if (lf.kind === "text" && lf.text && String(lf.text).trim()) {
+              const t = String(lf.text).trim();
+              lines.push(t);
+              htmlParts.push(`<p>${esc(t).replace(/\n/g, "<br/>")}</p>`);
+            } else if (lf.kind === "image" && (lf.imageUrl || (lf.imageBlobCid && state.blobUrls[lf.imageBlobCid]))) {
+              pushImg(lf.imageUrl || state.blobUrls[lf.imageBlobCid], lf.caption || "");
+            }
+          }
+        } catch {}
+      }
+      if (!lines.length && !seenImgs.size) {
+        for (const b of blks) {
+          if (!b) continue;
+          if (b.type === "text" && b.text && String(b.text).trim()) {
+            const t = String(b.text).trim();
+            lines.push(t);
+            htmlParts.push(`<p>${esc(t).replace(/\n/g, "<br/>")}</p>`);
+          } else if (b.type === "quote" && b.text && String(b.text).trim()) {
+            const t = String(b.text).trim();
+            lines.push(`> ${t}`);
+            htmlParts.push(`<blockquote>${esc(t)}</blockquote>`);
+          } else if (b.type === "code" && b.code && String(b.code).trim()) {
+            lines.push(String(b.code).trim());
+            htmlParts.push(`<pre><code>${esc(String(b.code).trim())}</code></pre>`);
+          } else if ((b.type === "image" || b.type === "linked-photo") && (b.imageUrl || (b.blobCid && state.blobUrls[b.blobCid]))) {
+            pushImg(b.imageUrl || state.blobUrls[b.blobCid], b.caption || "");
+          }
+        }
+      }
+      if (!lines.length && bodyStr) {
+        lines.push(bodyStr);
+        htmlParts.push(`<p>${esc(bodyStr).replace(/\n/g, "<br/>")}</p>`);
+      }
+      if (!lines.length && !htmlParts.length) {
+        lines.push(title);
+        htmlParts.push(`<p>${esc(title)}</p>`);
+      }
+    }
+    const bodyText = (lines.join("\n\n") || bodyStr || title).slice(0, 7500);
+    const bodyHtml = htmlParts.join("\n");
+    const tags = Array.isArray(card.tags) ? card.tags.filter(Boolean).slice(0, 8) : [];
+    const geo = getCardGeo(card);
+    return { title, bodyText, bodyHtml, tags, geo };
+  }
+
+  async function syncLocalCardToRelay(card, { silent = false } = {}) {
+    if (!card || !card.isUserLocal || !window.FEED_SOCIAL) return null;
+    const S = window.FEED_SOCIAL;
+    const sprefs = S.getPrefs();
+    if (!sprefs.enabled || !S.getRelayBase()) return null;
+    const baseCard = DATA.cards.find((x) => x && x.id === (card.baseId || card.id)) || card;
+    const vis = baseCard.visibility || "local";
+    const prevPostId = baseCard.relayPostId || "";
+    const prevWasBurner = !!baseCard.relayWasBurner;
+
+    if (vis === "local") {
+      if (prevPostId && !prevWasBurner && typeof S.deleteFromRelay === "function") {
+        try {
+          await S.deleteFromRelay(prevPostId);
+        } catch {}
+      }
+      if (prevPostId) {
+        const oldSocIdx = DATA.cards.findIndex((x) => x && x.id === `soc-${prevPostId}`);
+        if (oldSocIdx >= 0) DATA.cards.splice(oldSocIdx, 1);
+      }
+      delete baseCard.relayPostId;
+      delete baseCard.relayWasBurner;
+      await ENG.saveLocalCard(baseCard).catch(() => {});
+      if (!silent && prevPostId) {
+        toast(T("Privat — vom Relay entfernt", "Private — removed from relay"));
+      }
+      return null;
+    }
+
+    const isAnon = vis === "anon";
+    const isMutual = vis === "e2ee" || vis === "friends";
+    if (!isMutual) {
+      const guard = ENG.checkPublicAllowed(baseCard.provenance, DATA.cards);
+      if (!guard.allowed) return null;
+    }
+    if (prevPostId && !prevWasBurner && typeof S.deleteFromRelay === "function") {
+      try {
+        await S.deleteFromRelay(prevPostId);
+      } catch {}
+      const oldSocIdx = DATA.cards.findIndex((x) => x && x.id === `soc-${prevPostId}`);
+      if (oldSocIdx >= 0) DATA.cards.splice(oldSocIdx, 1);
+    }
+
+    const { title, bodyText, bodyHtml, tags, geo } = buildRelayPayloadFromLocalCard(baseCard);
+    const contentVis = isMutual ? "mutual" : "all";
+    const geoVis = !geo ? "off" : isMutual ? "mutual" : "all";
+    try {
+      const posted = await S.postToRelay({
+        kind: "sheet",
+        targetUrl: "",
+        title,
+        bodyText,
+        bodyHtml,
+        tags,
+        burner: isAnon,
+        nameVisibility: contentVis,
+        contentVisibility: contentVis,
+        mediaVisibility: contentVis,
+        geo,
+        geoVisibility: geoVis,
+      });
+      if (posted && posted.id) {
+        baseCard.relayPostId = posted.id;
+        baseCard.relayWasBurner = isAnon;
+        await ENG.saveLocalCard(baseCard).catch(() => {});
+      }
+      if (!silent) {
+        const where = geo ? ` · ◎ ${window.FeedMapLens?.formatGeoSummary?.(geo) || ""}` : "";
+        if (posted?.offlineQueued) {
+          toast(T(`Offline signiert gespeichert${where}`, `Signed & queued offline${where}`));
+        } else if (isMutual) {
+          toast(T(`Für Freunde (E2E) geteilt${where}`, `Shared with friends (E2E)${where}`));
+        } else if (isAnon) {
+          toast(T(`Anonym (Wegwerf-ID) geteilt${where}`, `Shared anonymously (burner ID)${where}`));
+        } else {
+          toast(T(`Öffentlich am Relay geteilt${where} — auf anderen Geräten sichtbar`, `Published publicly to relay${where} — visible on other devices`));
+        }
+      }
+      return posted;
+    } catch (err) {
+      if (!silent) {
+        toast(T(`Relay-Teilen fehlgeschlagen: ${err.message || err}`, `Relay publish failed: ${err.message || err}`));
+      }
+      return null;
+    }
+  }
+
   let _lastSocialFeedSyncAt = 0;
   let _socialFeedSyncInFlight = false;
 
@@ -28943,8 +29131,12 @@
       const posts = await S.fetchSocialFeed();
       renderSocialSourcesSection();
       let changed = false;
+      const seenPostIds = new Set();
       for (const p of posts) {
         if (p.kind !== "sheet" && !p.isFollowed && (p.degree === null || p.degree > 3)) continue;
+        seenPostIds.add(p.id);
+        // Never duplicate a local note/card that already represents this exact published relay post on the author's own device
+        if (DATA.cards.some((x) => x && x.isUserLocal && x.relayPostId === p.id)) continue;
         const cid = `soc-${p.id}`;
         const normGeo = p.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(p.geo) : null;
         const safeHtml = p.safeHtml || "";
@@ -29020,6 +29212,16 @@
         };
         DATA.cards.unshift(card);
         changed = true;
+      }
+      // Remove stale relay cards that the author revoked/deleted from the relay (strictly when relay answered & < limit=50)
+      if (Array.isArray(posts) && posts._relayOnline && Number(posts._relayCount || 0) < 50) {
+        for (let i = DATA.cards.length - 1; i >= 0; i--) {
+          const c = DATA.cards[i];
+          if (c && c.isSocialRelayPost && c.socialTransport === "relay" && c.socialPostId && !c.isUserLocal && !seenPostIds.has(c.socialPostId)) {
+            DATA.cards.splice(i, 1);
+            changed = true;
+          }
+        }
       }
       if (changed && state.appMode === "feed") {
         renderGrid();
@@ -32526,6 +32728,9 @@
     state.inPlaceStyleOpen = false;
     if (state.inPlaceFocusZoom) toggleInPlaceFocusZoom(false);
     renderGrid();
+    if (card && card.isUserLocal && ((card.visibility && card.visibility !== "local") || card.relayPostId)) {
+      syncLocalCardToRelay(card, { silent: false }).catch(() => {});
+    }
   }
 
   function toggleInPlaceFocusZoom(forceState = null) {
@@ -33984,6 +34189,9 @@
         card.initials = card.visibility === "anon" ? "AN" : "DU";
         syncBspCardSummary(card, true);
         renderGrid();
+        if (card.visibility !== "local" || card.relayPostId) {
+          syncLocalCardToRelay(card, { silent: false }).catch(() => {});
+        }
       }
       return true;
     }
