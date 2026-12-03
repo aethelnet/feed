@@ -377,7 +377,7 @@
   function cardInFriendsScope(card) {
     if (!card) return false;
     if (card.isUserLocal || card.isForgeDoc || card.sheetDocId) return true;
-    if (card.socialE2ee || card.socialContentVis === "mutual") return true;
+    if (card.socialE2ee || card.geoE2ee || card.socialIsMutual || card.socialContentVis === "mutual" || card.pool === "freunde") return true;
     if (card.socialPubId && window.FEED_SOCIAL && typeof window.FEED_SOCIAL.getMutualEncKeys === "function") {
       try {
         const mut = window.FEED_SOCIAL.getMutualEncKeys() || {};

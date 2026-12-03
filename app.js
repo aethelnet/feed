@@ -611,7 +611,7 @@
     } else if (meta.degree === 1) base = 18 + Math.round(hashJitter * 0.6); // Freunde: ~14..22
     else if (meta.degree === 2) base = 42 + Math.round(hashJitter * 1.1) + scoreNudge * 0.4; // Bekannte: ~34..50
     else if (meta.degree === 3) {
-      const inSpace = (sp.sources || []).includes(card.pool) || card.isRssItem || card.isWebDistilled || card.isWebLinkStub;
+      const inSpace = (sp.sources || []).includes(card.pool) || card.isRssItem || card.isWebDistilled || card.isWebLinkStub || !!card.isSocialRelayPost;
       base = (inSpace ? 64 : 84) + hashJitter * 1.4 + scoreNudge; // Themen: ~52..76
     } else {
       base = 90 + Math.round(hashJitter * 1.2) + scoreNudge * 0.5; // Welt: ~80..100
@@ -3617,7 +3617,7 @@
     }
     const isLiveWeb = !!(card.isRssItem || card.isWebDistilled || card.isWebLinkStub);
     const liveInSpace = isLiveWeb && isLiveWebCardInSpace(card, sp, tw, null, isWeitwinkel, recipeMatch);
-    const inPool = (sp.sources || []).includes(card.pool) || inRamSource || directPin || liveInSpace || (comp && ramMatchCount >= 1);
+    const inPool = (sp.sources || []).includes(card.pool) || inRamSource || directPin || liveInSpace || !!card.isSocialRelayPost || (comp && ramMatchCount >= 1);
     const contentMeta = classifyCardContent(card);
     const recency = computeTypeAwareRecency(card, contentMeta);
     const sub = computeCardSubstance(card);
@@ -5644,6 +5644,10 @@
           const homeId = state.spaces[0]?.id;
           return !!homeId && sp.id === homeId;
         }
+        if (c.isSocialRelayPost) {
+          const hasOpenOrSocial = (sp.sources || []).some((s) => s === "offen" || s === "freunde" || s === "bekannte");
+          if (sp.id === state.spaces[0]?.id || hasOpenOrSocial || sm.degree <= 2) return true;
+        }
         // When pulling toward Freunde/Bekannte (1..62%), bring friends & 2nd-degree acquaintances into the candidate pool so they glide inward!
         if (radPct <= 62 && sm.degree <= 2) return true;
         if (radPct > 87) return true;
@@ -5845,6 +5849,7 @@
             c._isCuratedInSpace ||
             c.isLiveAdapter ||
             c.isWebDistilled ||
+            (c.isSocialRelayPost && !c.socialBurner) ||
             pinnedIds.has(c.id);
           if (isAlwaysVisible) {
             nextOrdered.push(c);
@@ -20192,9 +20197,14 @@
     for (const t of state.currentTiles || []) pushIf(t);
     if (sp) {
       const curIds = new Set(sp.curatedCardIds || []);
+      const includeLiveRelay = !sp.isPersonalDesk && !sp.collectionOnly && !sp.isUserSpace && !sp.isCreatorChannel;
       for (const c of DATA.cards || []) {
         if (!c) continue;
-        if (curIds.has(c.id) || c.spaceId === sp.id || c.originSpaceId === sp.id) pushIf(c);
+        if (curIds.has(c.id) || c.spaceId === sp.id || c.originSpaceId === sp.id) {
+          pushIf(c);
+        } else if (includeLiveRelay && c.isSocialRelayPost && !c.isLockedCardBack) {
+          pushIf(c);
+        }
       }
     }
     return out;
@@ -20318,6 +20328,10 @@
       toggleShelfPopover(false);
       ensureMapLensMounted();
       window.FeedMapLens?.open({ space: activeSpace(), cards: collectActiveSpaceMapCards(), fitBounds: true });
+      const curSp = activeSpace();
+      if (curSp && !curSp.isPersonalDesk && !curSp.collectionOnly) {
+        syncSocialFeedCards({ force: true }).catch(() => {});
+      }
     } else {
       window.FeedMapLens?.close();
     }
@@ -20470,7 +20484,7 @@
     }
     const pill = $("#active-filter-pill");
     if (pill) {
-      if (!hasFilter) {
+      if (!hasFilter || state.mapMode) {
         pill.classList.add("hidden");
         pill.innerHTML = "";
       } else {
@@ -28064,12 +28078,19 @@
 
   window.addEventListener("focus", () => {
     refreshSocialWotLive({ force: false });
+    syncSocialFeedCards({ force: false }).catch(() => {});
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") refreshSocialWotLive({ force: false });
+    if (document.visibilityState === "visible") {
+      refreshSocialWotLive({ force: false });
+      syncSocialFeedCards({ force: false }).catch(() => {});
+    }
   });
   setInterval(() => {
-    if (document.visibilityState === "visible") refreshSocialWotLive({ force: false });
+    if (document.visibilityState === "visible") {
+      refreshSocialWotLive({ force: false });
+      syncSocialFeedCards({ force: false }).catch(() => {});
+    }
   }, 25000);
   setTimeout(() => refreshSocialWotLive({ force: true }), 900);
 
@@ -28891,11 +28912,33 @@
     }
   }
 
-  async function syncSocialFeedCards() {
+  function extractFirstSafeImgFromHtml(htmlStr) {
+    const raw = String(htmlStr || "");
+    if (!raw || raw.indexOf("<img") === -1) return "";
+    try {
+      const m = raw.match(/<img\b[^>]*\bsrc=["']([^"']+)["']/i);
+      if (!m || !m[1]) return "";
+      const src = m[1].trim();
+      if (/^https?:\/\//i.test(src) || /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(src)) {
+        return src;
+      }
+    } catch {}
+    return "";
+  }
+
+  let _lastSocialFeedSyncAt = 0;
+  let _socialFeedSyncInFlight = false;
+
+  async function syncSocialFeedCards({ force = false } = {}) {
     if (!window.FEED_SOCIAL) return;
     const S = window.FEED_SOCIAL;
     const prefs = S.getPrefs();
     if (!prefs.enabled) return;
+    const now = Date.now();
+    if (_socialFeedSyncInFlight) return;
+    if (!force && now - _lastSocialFeedSyncAt < 15000) return;
+    _socialFeedSyncInFlight = true;
+    _lastSocialFeedSyncAt = now;
     try {
       const posts = await S.fetchSocialFeed();
       renderSocialSourcesSection();
@@ -28903,7 +28946,32 @@
       for (const p of posts) {
         if (p.kind !== "sheet" && !p.isFollowed && (p.degree === null || p.degree > 3)) continue;
         const cid = `soc-${p.id}`;
-        if (DATA.cards.some((x) => x.id === cid)) continue;
+        const normGeo = p.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(p.geo) : null;
+        const safeHtml = p.safeHtml || "";
+        const coverImg = extractFirstSafeImgFromHtml(safeHtml);
+        const existing = DATA.cards.find((x) => x && x.id === cid);
+        if (existing) {
+          let updated = false;
+          if (normGeo && (!existing.geo || existing.geo.lat !== normGeo.lat || existing.geo.lon !== normGeo.lon || existing.geo.label !== normGeo.label)) {
+            existing.geo = normGeo;
+            existing.geoE2ee = !!p.geoE2ee;
+            updated = true;
+          }
+          if (coverImg && !existing.coverImage) {
+            existing.coverImage = coverImg;
+            updated = true;
+          }
+          if (safeHtml && safeHtml !== existing.sheetBodyHtml) {
+            existing.sheetBodyHtml = safeHtml;
+            updated = true;
+          }
+          if (existing.socialIsMutual !== !!p.isMutual) {
+            existing.socialIsMutual = !!p.isMutual;
+            updated = true;
+          }
+          if (updated) changed = true;
+          continue;
+        }
         const viaStr = (p.wotVia || []).slice(0, 2).map((v) => v.name).filter(Boolean).join(", ");
         const metaLbl = p.burner
           ? T("Relay · Wegwerf-ID", "Relay · Burner ID")
@@ -28923,7 +28991,10 @@
           id: cid,
           cid: `blake3:${p.id}`,
           isSocialRelayPost: true,
+          socialPostId: p.id,
           socialPubId: p.pubId,
+          socialContentVis: p.contentVisibility || "all",
+          socialIsMutual: !!p.isMutual,
           socialBurner: !!p.burner,
           socialE2ee: !!p.e2ee,
           socialE2eeDecrypted: !!p.e2eeDecrypted,
@@ -28939,7 +29010,9 @@
           color: "#368470",
           title: p.title || (p.bodyText || "").slice(0, 72) || T("Öffentliches Blatt", "Public Sheet"),
           body: (p.bodyText || "").slice(0, 240),
-          sheetBodyHtml: p.safeHtml || "",
+          sheetBodyHtml: safeHtml,
+          ...(coverImg ? { coverImage: coverImg } : {}),
+          ...(normGeo ? { geo: normGeo, geoE2ee: !!p.geoE2ee } : {}),
           archiveUrl: p.targetUrl && /^https?:\/\//i.test(p.targetUrl) ? p.targetUrl : "",
           tags: Array.isArray(p.tags) && p.tags.length ? p.tags : ["social"],
           blocks: p.bodyText ? [{ type: "text", text: p.bodyText }] : [],
@@ -28948,8 +29021,13 @@
         DATA.cards.unshift(card);
         changed = true;
       }
-      if (changed && state.appMode === "feed") renderGrid();
-    } catch {}
+      if (changed && state.appMode === "feed") {
+        renderGrid();
+        refreshMapLensIfOpen(false);
+      }
+    } catch {} finally {
+      _socialFeedSyncInFlight = false;
+    }
   }
 
   function renderSourcesDrawer() {
@@ -31091,7 +31169,7 @@
     navigator.serviceWorker
       .register("./sw.js", { updateViaCache: "none" })
       .then((reg) => {
-        try { reg.update(); } catch {}
+        try { reg.update().catch(() => {}); } catch {}
       })
       .catch(() => {});
     navigator.serviceWorker.addEventListener("controllerchange", () => {
@@ -36725,11 +36803,13 @@
       },
       refreshUserSpace: (pubId) => {
         const pid = pubId || (window.FEED_SOCIAL && window.FEED_SOCIAL.getIdentitySync()?.pubId);
-        if (!pid) return;
-        const hasSp = state.spaces.some((s) => s.isUserSpace && s.ownerPubId === pid);
-        if (hasSp || activeSpace()?.ownerPubId === pid) {
-          openUserSpace(pid, { silent: true, stayInMode: true, keepActiveSpace: activeSpace()?.ownerPubId !== pid });
+        if (pid) {
+          const hasSp = state.spaces.some((s) => s.isUserSpace && s.ownerPubId === pid);
+          if (hasSp || activeSpace()?.ownerPubId === pid) {
+            openUserSpace(pid, { silent: true, stayInMode: true, keepActiveSpace: activeSpace()?.ownerPubId !== pid });
+          }
         }
+        syncSocialFeedCards({ force: true }).catch(() => {});
       },
       publishSheetCard: ({ existingCardId, sheetDocId, spaceId, title, body, tags, blocks, provenance, sheetBodyHtml, cardStyle = null, geo = null, replyTo, silent = false, stayInSheet = false }) => {
         let card = existingCardId ? DATA.cards.find((c) => c.id === existingCardId) : null;
@@ -37773,6 +37853,8 @@
           const e2eeTag = p.e2ee ? (p.e2eeDecrypted ? T("E2E ✓", "E2E ✓") : T("E2E 🔒", "E2E 🔒")) : "";
           const localTag = p.transport === "p2p-local" || p.transport === "offline-bundle" ? T("Direkt · Lokal", "Direct · Local") : "";
           const badgeTxt = [e2eeTag, localTag].filter(Boolean).join(" · ");
+          const usCoverImg = extractFirstSafeImgFromHtml(p.bodyHtml || "");
+          const usNormGeo = p.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(p.geo) : null;
           const cardObj = {
             id: cid,
             cid: `blake3:${p.id}`,
@@ -37781,6 +37863,7 @@
             socialContentVis: p.contentVisibility || "all",
             socialMediaVis: p.mediaVisibility || p.contentVisibility || "all",
             socialNameVis: p.nameVisibility || "all",
+            socialIsMutual: !!p.isMutual,
             socialE2ee: !!p.e2ee,
             socialE2eeDecrypted: !!p.e2eeDecrypted,
             socialTransport: p.transport || "relay",
@@ -37798,10 +37881,11 @@
             title: p.title || (p.bodyText || "").slice(0, 72) || T("Blatt", "Sheet"),
             body: (p.bodyText || "").slice(0, 260),
             sheetBodyHtml: p.bodyHtml || "",
+            ...(usCoverImg ? { coverImage: usCoverImg } : {}),
             archiveUrl: p.targetUrl && /^https?:\/\//i.test(p.targetUrl) ? p.targetUrl : "",
             tags: Array.isArray(p.tags) && p.tags.length ? p.tags : ["portfolio"],
             blocks: p.bodyText ? [{ type: "text", text: p.bodyText }] : [],
-            ...(p.geo && window.FeedMapLens?.normalizeGeo ? { geo: window.FeedMapLens.normalizeGeo(p.geo) } : {}),
+            ...(usNormGeo ? { geo: usNormGeo, geoE2ee: !!p.geoE2ee } : {}),
             gx: typeof p.gx === "number" ? p.gx : undefined,
             gy: typeof p.gy === "number" ? p.gy : undefined,
             createdAt: (p.createdAt || 0) * 1000,

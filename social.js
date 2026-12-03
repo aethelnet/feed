@@ -1166,6 +1166,69 @@
     }
   }
 
+  async function compressDataImageUrl(dataUrl, maxChars) {
+    if (!dataUrl || dataUrl.length <= maxChars || typeof document === "undefined") return dataUrl;
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = dataUrl;
+      });
+      const w0 = img.naturalWidth || img.width || 1;
+      const h0 = img.naturalHeight || img.height || 1;
+      let best = dataUrl;
+      for (const [maxDim, q] of [
+        [720, 0.68],
+        [560, 0.56],
+        [420, 0.46],
+        [320, 0.38],
+      ]) {
+        const sc = Math.min(1, maxDim / Math.max(w0, h0));
+        const cw = Math.max(1, Math.round(w0 * sc));
+        const ch = Math.max(1, Math.round(h0 * sc));
+        const c = document.createElement("canvas");
+        c.width = cw;
+        c.height = ch;
+        const ctx = c.getContext("2d");
+        if (!ctx) break;
+        ctx.drawImage(img, 0, 0, cw, ch);
+        const out = c.toDataURL("image/jpeg", q);
+        if (out.length < best.length) best = out;
+        if (best.length <= maxChars) return best;
+      }
+      return best;
+    } catch {
+      return dataUrl;
+    }
+  }
+
+  async function shrinkHtmlDataImagesForRelay(htmlStr, maxTotalChars = 68000) {
+    const raw = String(htmlStr || "");
+    if (!raw || raw.length <= maxTotalChars || !raw.includes("data:image/")) return raw;
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(`<div>${raw}</div>`, "text/html");
+      const root = doc.body.firstElementChild;
+      if (!root) return raw;
+      const imgs = Array.from(root.querySelectorAll("img")).filter((im) =>
+        /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(String(im.getAttribute("src") || ""))
+      );
+      if (!imgs.length) return raw;
+      const perBudget = Math.max(14000, Math.floor((maxTotalChars - 6000) / imgs.length));
+      for (const im of imgs) {
+        const src = String(im.getAttribute("src") || "");
+        if (src.length > perBudget) {
+          const shrunk = await compressDataImageUrl(src, perBudget);
+          if (shrunk && shrunk.length < src.length) im.setAttribute("src", shrunk);
+        }
+      }
+      return root.innerHTML;
+    } catch {
+      return raw;
+    }
+  }
+
   /* ==================== 4. RELAY API, VOUCHES, MUTUAL REQUESTS & WOT FILTERING ==================== */
   const threadCache = new Map();
 
@@ -1201,7 +1264,8 @@
     const canonTarget = canonicalizeTargetUrl(targetUrl);
     const stripLocalMediaUrls = (s) =>
       String(s || "").replace(/\/api\/local-media\/stream\?id=[a-f0-9]+/gi, "#local-media-omitted");
-    const origHtml = bodyHtml ? stripLocalMediaUrls(sanitizeSocialHtml(bodyHtml)) : "";
+    const rawSanitizedHtml = bodyHtml ? stripLocalMediaUrls(sanitizeSocialHtml(bodyHtml)) : "";
+    const origHtml = rawSanitizedHtml ? await shrinkHtmlDataImagesForRelay(rawSanitizedHtml, 68000) : "";
     const origText = stripLocalMediaUrls(String(bodyText || "").trim().slice(0, 8000));
     const origTitle = String(title || "").trim().slice(0, 180);
     const origTags = Array.isArray(tags) ? tags.slice(0, 8) : [];
@@ -1339,13 +1403,15 @@
         relayPost = data.post;
         upsertLocalWirePost({ ...relayPost, transport: "relay" }, { replaceSig: sig });
       } else if (resp.status >= 400 && resp.status < 500) {
-        throw new Error(data.error || `HTTP ${resp.status}`);
+        const httpErr = new Error(data.error || `HTTP ${resp.status}`);
+        httpErr.isHttp4xx = true;
+        throw httpErr;
       } else {
         offlineQueued = true;
       }
     } catch (err) {
       // Only re-throw explicit 4xx validation rejections (not network/offline errors)
-      if (err && /HTTP 4\d\d|darf nicht|Lokale Mediendateien|Ungültig/i.test(String(err.message || ""))) {
+      if (err && (err.isHttp4xx || /HTTP 4\d\d|darf nicht|Lokale Mediendateien|Ungültig|zu groß/i.test(String(err.message || "")))) {
         throw err;
       }
       offlineQueued = true;

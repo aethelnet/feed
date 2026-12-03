@@ -7572,7 +7572,7 @@ class SocialStore:
         raw_geo = payload.get("geo")
         if isinstance(raw_geo, dict):
             enc_s = raw_geo.get("enc")
-            if isinstance(enc_s, str) and enc_s.startswith("FEED-E2EE1:") and len(enc_s) <= 8192:
+            if isinstance(enc_s, str) and enc_s.startswith("FEED_E2EE_V1:") and len(enc_s) <= 8192:
                 geo_json = json.dumps({"enc": enc_s}, separators=(",", ":"))
             else:
                 try:

@@ -19980,7 +19980,9 @@ body[data-table-mod="3:4"]:not(.mode-foto) .tile.is-v-text.is-dense-read:not(.is
 
 /* ==================== v162-dev: QUIET OFFLINE SWISS CARTOGRAPHIC MAP LENS ("KARTE · ORT & ZEIT") ==================== */
 body.mode-map .hud-bottom,
-body.mode-map .zoom-dock {
+body.mode-map .zoom-dock,
+body.mode-map .active-filter-pill,
+body.mode-map #active-filter-pill {
   display: none !important;
 }
 .map-lens-stage {

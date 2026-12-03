@@ -2559,6 +2559,80 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         finally:
             fs.fetch_url_bytes = orig_fetch
 
+    def test_v163_public_and_e2ee_geo_relay_roundtrip(self):
+        def b64u(raw: bytes) -> str:
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        def make_keypair(priv: int) -> tuple[int, str, str]:
+            pt = _p256_mul(priv, (P256_GX, P256_GY))
+            assert pt is not None
+            raw = b"\x04" + pt[0].to_bytes(32, "big") + pt[1].to_bytes(32, "big")
+            pub = b64u(raw)
+            return priv, pub, p256_pub_id(pub)
+
+        def sign_msg(priv: int, msg: bytes, nonce: int) -> str:
+            z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+            pt = _p256_mul(nonce, (P256_GX, P256_GY))
+            assert pt is not None
+            r = pt[0] % P256_N
+            s = (pow(nonce, -1, P256_N) * (z + r * priv)) % P256_N
+            return b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+        alice = make_keypair(0xA11CE163000100020003000400050006)
+        now = int(time.time())
+
+        def post_with_geo(store, title, geo_obj, nonce, offset=0):
+            salt = "aabbccddeeff00112233445566778899"
+            nh = compute_social_name_hash("Alice Map", salt)
+            html = f"<p>{title}</p>"
+            hh = compute_social_html_hash(html)
+            msg = build_social_sign_payload_v3(
+                kind="sheet", target_url="", name_hash=nh, burner=False,
+                name_visibility="all", content_visibility="all", media_visibility="all",
+                title=title, body_text=title, html_full_hash=hh, html_text_hash=hh,
+                created_at=now + offset, pub_key=alice[1],
+            )
+            payload = {
+                "sigVersion": 3, "kind": "sheet", "targetUrl": "", "authorName": "Alice Map",
+                "nameSalt": salt, "nameHash": nh, "nameVisibility": "all", "contentVisibility": "all",
+                "mediaVisibility": "all", "burner": False, "title": title, "bodyText": title,
+                "bodyHtml": html, "bodyHtmlText": html, "htmlFullHash": hh, "htmlTextHash": hh,
+                "createdAt": now + offset, "pubKey": alice[1], "sig": sign_msg(alice[0], msg, nonce),
+            }
+            if geo_obj is not None:
+                payload["geo"] = geo_obj
+            return store.create_post(payload)
+
+        with tempfile.TemporaryDirectory() as td:
+            store = SocialStore(Path(td) / "v163_geo.sqlite3")
+            # 1. Public quantized geo round-trip
+            p_pub = post_with_geo(
+                store,
+                "Berlin Archive",
+                {"lat": 52.520008, "lon": 13.404954, "precision": "city", "label": "Berlin", "ts": now * 1000},
+                0xF101,
+                1,
+            )
+            self.assertEqual(p_pub["geo"]["lat"], 52.52)
+            self.assertEqual(p_pub["geo"]["lon"], 13.405)
+            self.assertEqual(p_pub["geo"]["label"], "Berlin")
+
+            # 2. E2EE geo envelope (`FEED_E2EE_V1:`) round-trip
+            e2ee_blob = "FEED_E2EE_V1:{\"v\":1,\"iv\":\"abc\",\"ephem\":\"def\",\"ct\":\"ghi\",\"keys\":{}}"
+            p_e2e = post_with_geo(store, "Friends Place", {"enc": e2ee_blob}, 0xF102, 2)
+            self.assertEqual(p_e2e["geo"], {"enc": e2ee_blob})
+
+            # 3. Bogus / invalid prefix or out-of-range coordinates safely stripped
+            p_bad = post_with_geo(store, "Bad Geo", {"enc": "BOGUS:123"}, 0xF103, 3)
+            self.assertNotIn("geo", p_bad)
+
+            # 4. Anonymous stranger fetching list_feed receives public geo + opaque E2EE envelope intact
+            feed = store.list_feed(viewer_pub_id=None)
+            by_title = {p["title"]: p for p in feed}
+            self.assertEqual(by_title["Berlin Archive"]["geo"]["label"], "Berlin")
+            self.assertEqual(by_title["Friends Place"]["geo"], {"enc": e2ee_blob})
+            self.assertNotIn("geo", by_title["Bad Geo"])
+
 
 if __name__ == "__main__":
     unittest.main()
