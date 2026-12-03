@@ -1212,6 +1212,8 @@
         [560, 0.56],
         [420, 0.46],
         [320, 0.38],
+        [240, 0.32],
+        [180, 0.28],
       ]) {
         const sc = Math.min(1, maxDim / Math.max(w0, h0));
         const cw = Math.max(1, Math.round(w0 * sc));
@@ -1232,7 +1234,7 @@
     }
   }
 
-  async function shrinkHtmlDataImagesForRelay(htmlStr, maxTotalChars = 68000) {
+  async function shrinkHtmlDataImagesForRelay(htmlStr, maxTotalChars = 70000) {
     const raw = String(htmlStr || "");
     if (!raw || raw.length <= maxTotalChars || !raw.includes("data:image/")) return raw;
     try {
@@ -1244,7 +1246,9 @@
         /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(String(im.getAttribute("src") || ""))
       );
       if (!imgs.length) return raw;
-      const perBudget = Math.max(14000, Math.floor((maxTotalChars - 6000) / imgs.length));
+      const textOverhead = raw.length - imgs.reduce((s, im) => s + String(im.getAttribute("src") || "").length, 0);
+      const avail = Math.max(8000, maxTotalChars - textOverhead - 2000);
+      const perBudget = Math.max(6000, Math.floor(avail / imgs.length));
       for (const im of imgs) {
         const src = String(im.getAttribute("src") || "");
         if (src.length > perBudget) {
@@ -1294,7 +1298,7 @@
     const stripLocalMediaUrls = (s) =>
       String(s || "").replace(/\/api\/local-media\/stream\?id=[a-f0-9]+/gi, "#local-media-omitted");
     const rawSanitizedHtml = bodyHtml ? stripLocalMediaUrls(sanitizeSocialHtml(bodyHtml)) : "";
-    const origHtml = rawSanitizedHtml ? await shrinkHtmlDataImagesForRelay(rawSanitizedHtml, 68000) : "";
+    const origHtml = rawSanitizedHtml ? await shrinkHtmlDataImagesForRelay(rawSanitizedHtml, 70000) : "";
     const origText = stripLocalMediaUrls(String(bodyText || "").trim().slice(0, 8000));
     const origTitle = String(title || "").trim().slice(0, 180);
     const origTags = Array.isArray(tags) ? tags.slice(0, 8) : [];

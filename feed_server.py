@@ -7044,8 +7044,8 @@ class _SocialHtmlValidator(HTMLParser):
 def validate_safe_social_html(raw_html: str) -> None:
     if not raw_html:
         return
-    if len(raw_html) > 48_000:
-        raise ValueError("HTML-Inhalt zu groß (max. 48 KB)")
+    if len(raw_html) > 84_000:
+        raise ValueError("HTML-Inhalt zu groß (max. 84 KB)")
     parser = _SocialHtmlValidator()
     parser.feed(raw_html)
     parser.close()
@@ -7488,7 +7488,7 @@ class SocialStore:
         burner = bool(payload.get("burner"))
         title = str(payload.get("title") or "").strip()[:180]
         raw_bt = str(payload.get("bodyText") or "").strip()
-        body_text = raw_bt[:64000] if raw_bt.startswith("FEED_E2EE_V1:") else raw_bt[:8000]
+        body_text = raw_bt[:96000] if raw_bt.startswith("FEED_E2EE_V1:") else raw_bt[:8000]
         body_html = str(payload.get("bodyHtml") or "")
         if not body_text and not body_html.strip():
             raise ValueError("Inhalt darf nicht leer sein")
