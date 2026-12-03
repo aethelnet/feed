@@ -1001,11 +1001,110 @@
     }, 550);
   }
 
+  const _relaySyncTimers = new Map();
+  const _relaySyncInFlight = new Set();
+  const _relaySyncQueued = new Set();
+
+  async function syncPublishedSheetToRelay(doc, { silent = true } = {}) {
+    if (!doc || !doc.portfolioPub || !doc.portfolioPub.postId || !window.FEED_SOCIAL) return;
+    const S = window.FEED_SOCIAL;
+    if (!S.getPrefs().enabled || !window.crypto?.subtle) return;
+    const myId = typeof S.getIdentitySync === "function" ? S.getIdentitySync() : null;
+    if (!myId || (doc.portfolioPub.pubId && myId.pubId !== doc.portfolioPub.pubId)) return;
+    if (_relaySyncInFlight.has(doc.id)) {
+      _relaySyncQueued.add(doc.id);
+      return;
+    }
+    _relaySyncInFlight.add(doc.id);
+    const prevPostId = String(doc.portfolioPub.postId || "");
+    const cVis = doc.portfolioPub.contentVis || "all";
+    const mVis = doc.portfolioPub.mediaVis || cVis;
+    const nVis = doc.portfolioPub.nameVis || "all";
+    const gVis = doc.portfolioPub.geoVis || (cVis === "all" && doc.geo ? "all" : "mutual");
+    try {
+      let targetUrl = "";
+      if (doc.replyTo?.baseId) {
+        const origCard = sheetState.bridge?.getContext()?.cards?.find((c) => c.id === doc.replyTo.baseId);
+        targetUrl = origCard ? S.canonicalTargetForCard(origCard) : `card:${doc.replyTo.baseId}`;
+      }
+      const title = (doc.title || "").trim() || (doc.replyTo ? `${T("Antwort auf", "Reply to")} ${doc.replyTo.author}` : T("Öffentliches Blatt", "Public Sheet"));
+      const bodyHtml = renderSheetBodyHtml(doc, false);
+      const bodyText = buildSheetMarkdown(doc).slice(0, 7500);
+      const autoTags = deriveQuietSheetTags(doc);
+      const posted = await S.postToRelay({
+        kind: "sheet",
+        targetUrl,
+        title,
+        bodyText,
+        bodyHtml,
+        tags: autoTags.slice(0, 8),
+        burner: false,
+        nameVisibility: nVis,
+        contentVisibility: cVis,
+        mediaVisibility: mVis,
+        geo: gVis === "off" ? null : doc.geo || null,
+        geoVisibility: gVis,
+      });
+      if (posted && posted.id) {
+        if (prevPostId && prevPostId !== posted.id && typeof S.deleteFromRelay === "function") {
+          S.deleteFromRelay(prevPostId).catch(() => {});
+        }
+        doc.portfolioPub = {
+          postId: posted.id,
+          pubId: posted.pubId || myId.pubId,
+          contentVis: cVis,
+          mediaVis: mVis,
+          nameVis: nVis,
+          geoVis: gVis,
+          e2ee: !!posted.e2ee,
+          publishedAt: Date.now(),
+        };
+        persistSheets();
+        sheetState.bridge?.refreshUserSpace?.(posted.pubId || myId.pubId, {
+          sheetDocId: doc.id,
+          postId: posted.id,
+          prevPostId: prevPostId && prevPostId !== posted.id ? prevPostId : "",
+        });
+        if (!silent) {
+          sheetState.bridge?.toast?.(T("Geteiltes Blatt live aktualisiert", "Shared sheet updated live"));
+        }
+      }
+    } catch {
+      // Keep previous published post untouched on transient network error
+    } finally {
+      _relaySyncInFlight.delete(doc.id);
+      if (_relaySyncQueued.has(doc.id)) {
+        _relaySyncQueued.delete(doc.id);
+        const latest = sheetState.docs.find((d) => d && d.id === doc.id);
+        if (latest) scheduleLinkedRelaySync(latest);
+      }
+    }
+  }
+
+  function scheduleLinkedRelaySync(doc) {
+    if (!doc || !doc.portfolioPub || !doc.portfolioPub.postId) return;
+    const prev = _relaySyncTimers.get(doc.id);
+    if (prev) clearTimeout(prev);
+    _relaySyncTimers.set(
+      doc.id,
+      setTimeout(() => {
+        _relaySyncTimers.delete(doc.id);
+        const latest = sheetState.docs.find((d) => d && d.id === doc.id);
+        if (latest && latest.portfolioPub && latest.portfolioPub.postId) {
+          syncPublishedSheetToRelay(latest, { silent: true });
+        }
+      }, 2200)
+    );
+  }
+
   function touchDoc(doc, { skipFeedSync = false } = {}) {
     doc.updatedAt = Date.now();
     persistSheets();
     if (!skipFeedSync && doc && doc.publishedCardId) {
       scheduleLinkedFeedSync(doc);
+    }
+    if (!skipFeedSync && doc && doc.portfolioPub && doc.portfolioPub.postId) {
+      scheduleLinkedRelaySync(doc);
     }
   }
 
@@ -3540,7 +3639,7 @@
                     <span class="sh-share-summary sm muted">${esc(summaryTxt)}</span>
                     <div class="sh-share-acts">
                       <button type="button" class="sh-tb-btn" id="btn-sh-open-kreis" title="${T("Freunde, Anfragen & Bürgschaften im Kreis-Drawer verwalten", "Manage friends, requests & vouches in Circle drawer")}">${T("Kreis verwalten ↗", "Manage Circle ↗")}</button>
-                      <button type="button" class="sh-tb-btn is-primary" id="btn-sh-relay-send">${isPrivate ? T("Lokal speichern", "Save locally") : T("Jetzt teilen", "Share now")}</button>
+                      <button type="button" class="sh-tb-btn is-primary" id="btn-sh-relay-send">${isPrivate ? T("Lokal speichern", "Save locally") : doc.portfolioPub?.postId && !sheetState.relayBurner ? T("Jetzt aktualisieren", "Update live") : T("Jetzt teilen", "Share now")}</button>
                     </div>
                   </div>
                 </div>`;
@@ -4163,7 +4262,14 @@
         e.stopPropagation();
         const did = delDocBtn.dataset.shDelDoc;
         const curSpId = getActiveFeedSpaceId();
+        const doomed = sheetState.docs.find((d) => d && d.id === did);
         if (sheetState.docs.length > 1) {
+          if (doomed && doomed.portfolioPub && doomed.portfolioPub.postId && window.FEED_SOCIAL?.deleteFromRelay) {
+            const oldPid = doomed.portfolioPub.postId;
+            const oldPub = doomed.portfolioPub.pubId || "";
+            window.FEED_SOCIAL.deleteFromRelay(oldPid).catch(() => {});
+            sheetState.bridge?.refreshUserSpace?.(oldPub, { sheetDocId: did, prevPostId: oldPid, revoked: true });
+          }
           sheetState.docs = sheetState.docs.filter((d) => d.id !== did);
           if (sheetState.activeId === did) {
             const sameSp = sheetState.docs.find((d) => docBelongsToSpace(d, curSpId));
@@ -4536,11 +4642,23 @@
         const cVis = sheetState.relayContentVis || S.getPrefs().defaultContentVis || "all";
         if (!sheetState.relayBurner && cVis === "private") {
           sheetState.relayBarOpen = false;
+          const oldPid = doc.portfolioPub?.postId || "";
+          const oldPub = doc.portfolioPub?.pubId || "";
+          if (oldPid && typeof S.deleteFromRelay === "function") {
+            S.deleteFromRelay(oldPid).catch(() => {});
+            delete doc.portfolioPub;
+            touchDoc(doc, { skipFeedSync: true });
+            sheetState.bridge?.refreshUserSpace?.(oldPub, { sheetDocId: doc.id, prevPostId: oldPid, revoked: true });
+          }
           publishSheetToFeed(doc);
+          if (oldPid) {
+            sheetState.bridge?.toast?.(T("Vom Relay entfernt — Blatt ist jetzt nur noch privat lokal.", "Removed from relay — sheet is now private local only."));
+          }
           return;
         }
         const sendBtn = document.getElementById("btn-sh-relay-send");
         if (sendBtn) sendBtn.disabled = true;
+        const prevPostId = !sheetState.relayBurner && doc.portfolioPub?.postId ? String(doc.portfolioPub.postId) : "";
         let targetUrl = "";
         if (doc.replyTo?.baseId) {
           const origCard = sheetState.bridge?.getContext()?.cards?.find((c) => c.id === doc.replyTo.baseId);
@@ -4571,15 +4689,25 @@
           .then((posted) => {
             sheetState.relayBarOpen = false;
             if (!posted.burner) {
+              if (prevPostId && prevPostId !== posted.id && typeof S.deleteFromRelay === "function") {
+                S.deleteFromRelay(prevPostId).catch(() => {});
+              }
               doc.portfolioPub = {
                 postId: posted.id || "",
                 pubId: posted.pubId || "",
                 contentVis: cVis,
+                mediaVis: mVis,
+                nameVis: nVis,
+                geoVis: gVis,
                 e2ee: !!posted.e2ee,
                 publishedAt: Date.now(),
               };
               touchDoc(doc, { skipFeedSync: true });
-              sheetState.bridge?.refreshUserSpace?.(posted.pubId, { sheetDocId: doc.id, postId: posted.id });
+              sheetState.bridge?.refreshUserSpace?.(posted.pubId, {
+                sheetDocId: doc.id,
+                postId: posted.id,
+                prevPostId: prevPostId && prevPostId !== posted.id ? prevPostId : "",
+              });
             }
             renderSheet();
             const e2eeNote = posted.e2ee ? ` · ${T("E2E ✓", "E2E ✓")}` : "";
@@ -4595,6 +4723,11 @@
               shareMsg = T(
                 `Offline signiert gespeichert${e2eeNote} — wird bei WLAN-/QR-Sync oder Netz automatisch übertragen`,
                 `Signed & queued offline${e2eeNote} — will sync via local Wi-Fi/QR or when online`
+              );
+            } else if (prevPostId) {
+              shareMsg = T(
+                `Blatt live aktualisiert (${posted.authorName})${e2eeNote} — Änderungen künftig automatisch synchron`,
+                `Sheet updated live (${posted.authorName})${e2eeNote} — future edits auto-sync`
               );
             } else {
               shareMsg = T(

@@ -20353,6 +20353,16 @@
             actionLabel: T("Alle zeigen", "Show all"),
           };
         }
+        if (typeof window !== "undefined" && !window.isSecureContext) {
+          return {
+            text: T(
+              "HTTP ohne HTTPS (LAN) — WebCrypto blockiert. Öffne https://feed.aethelburg.network/",
+              "Plain HTTP (LAN) — WebCrypto disabled. Open https://feed.aethelburg.network/"
+            ),
+            action: "",
+            actionLabel: "",
+          };
+        }
         if (diag && diag.error) {
           return {
             text: T(`Relay-Fehler: ${diag.error}`, `Relay error: ${diag.error}`),
@@ -29009,6 +29019,12 @@
           <input type="text" id="inp-soc-pair-code" class="soc-inp mono" placeholder="${T("Oder Kopplungs-Link (#pair=…) einfügen…", "Or paste pairing link (#pair=…)…")}" />
           <button type="button" class="btn ghost sm" id="btn-soc-pair-apply">${T("Koppeln", "Pair")}</button>
         </div>
+        ${typeof window !== "undefined" && !window.isSecureContext
+          ? `<div class="soc-diag-warn" style="margin-top:4px;padding:6px 8px;border:1px solid #c45;border-radius:3px;font-size:11px;line-height:1.35;">${T(
+              "Unsicheres HTTP (z. B. lokale LAN-IP) — der Browser sperrt WebCrypto (Sync, Signatur & Karte). Öffne stattdessen <strong>https://feed.aethelburg.network/</strong>.",
+              "Insecure HTTP (e.g. local LAN IP) — browser disables WebCrypto (sync, signatures & map). Open <strong>https://feed.aethelburg.network/</strong> instead."
+            )}</div>`
+          : ""}
         ${(() => {
           const d = typeof S.getLastFeedSyncDiag === "function" ? S.getLastFeedSyncDiag() : null;
           const sp = activeSpace();
@@ -37577,18 +37593,30 @@
         }
       },
       refreshUserSpace: (pubId, meta = null) => {
-        if (meta && meta.sheetDocId && meta.postId) {
+        if (meta && meta.prevPostId) {
+          const oldIdx = DATA.cards.findIndex((c) => c && c.id === `soc-${meta.prevPostId}`);
+          if (oldIdx >= 0) DATA.cards.splice(oldIdx, 1);
+        }
+        if (meta && meta.sheetDocId) {
           const loc = DATA.cards.find((c) => c && c.isUserLocal && c.sheetDocId === meta.sheetDocId);
           if (loc) {
-            loc.relayPostId = meta.postId;
-            ENG.saveLocalCard(loc).catch(() => {});
-            const dupIdx = DATA.cards.findIndex((c) => c && c.id === `soc-${meta.postId}`);
-            if (dupIdx >= 0) {
-              DATA.cards.splice(dupIdx, 1);
-              if (state.appMode === "feed") renderGrid();
+            if (meta.revoked) {
+              delete loc.relayPostId;
+              loc.visibility = "local";
+              ENG.saveLocalCard(loc).catch(() => {});
+            } else if (meta.postId) {
+              loc.relayPostId = meta.postId;
+              ENG.saveLocalCard(loc).catch(() => {});
+              const dupIdx = DATA.cards.findIndex((c) => c && c.id === `soc-${meta.postId}`);
+              if (dupIdx >= 0) DATA.cards.splice(dupIdx, 1);
             }
           }
+          if (state.appMode === "feed") {
+            renderGrid();
+            refreshMapLensIfOpen(false);
+          }
         }
+        scheduleDeviceVaultPush();
         const pid = pubId || (window.FEED_SOCIAL && window.FEED_SOCIAL.getIdentitySync()?.pubId);
         if (pid) {
           const hasSp = state.spaces.some((s) => s.isUserSpace && s.ownerPubId === pid);
