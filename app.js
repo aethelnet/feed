@@ -20353,6 +20353,27 @@
             actionLabel: T("Alle zeigen", "Show all"),
           };
         }
+        if (diag && diag.error) {
+          return {
+            text: T(`Relay-Fehler: ${diag.error}`, `Relay error: ${diag.error}`),
+            action: "sync-now",
+            actionLabel: T("↻ Nochmal", "↻ Retry"),
+          };
+        }
+        if (diag && diag.invalidSigs > 0) {
+          return {
+            text: T(`Signatur-Prüfung fehlgeschlagen (${diag.invalidSigs})`, `Signature check failed (${diag.invalidSigs})`),
+            action: "sync-now",
+            actionLabel: T("↻ Prüfen", "↻ Retry"),
+          };
+        }
+        if (diag && diag.hiddenMuted > 0) {
+          return {
+            text: T(`${diag.hiddenMuted} Beiträge stummgeschaltet (Kreis)`, `${diag.hiddenMuted} posts muted (Circle)`),
+            action: "sync-now",
+            actionLabel: T("↻ Prüfen", "↻ Refresh"),
+          };
+        }
         if (sp && (sp.isPersonalDesk || sp.collectionOnly || sp.isUserSpace) && diag && diag.geoRawCount > 0) {
           return {
             text: T(
@@ -20363,8 +20384,11 @@
             actionLabel: T("Zu Mein Tisch", "Go to My Desk"),
           };
         }
+        const dbgInfo = diag
+          ? ` (Relay: ${diag.ok ? "ok" : "off"}, ${diag.rawCount} Posts, ${diag.geoRawCount} Orte, Fach: ${sp?.name || "?"})`
+          : "";
         return {
-          text: T("0 Karten mit Ort in diesem Fach", "0 located cards in this bay"),
+          text: `${T("0 Karten mit Ort", "0 located cards")}${dbgInfo}`,
           action: "sync-now",
           actionLabel: T("↻ Aktualisieren", "↻ Refresh"),
         };
@@ -26061,45 +26085,30 @@
       const bi = Number(clipAudio.dataset.clipAudio);
       const b = c.blocks[bi];
       if (b) {
-        const doc = ensureWorkingForgeDraft();
         const base = DATA.cards.find((x) => x.id === (c.baseId || c.id)) || c;
-        const origCid = base.cid || makeCid(base.id + base.title);
-        const sliceTxt = `${b.label || "Audio"} · ${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)}`;
-        const item = resolveShelfOrCardItem(base.id) || {
-          baseId: base.id,
-          cid: origCid,
-          title: base.title,
-          author: base.author,
-          cluster: base.cluster,
-          color: base.color || "#368470",
-          body: base.body || "",
-          tags: base.tags || [],
-          url: base.archiveUrl || "",
-          visibility: base.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
-        };
-        ensureCitationOnDoc(doc, item, `Audio-Clip ${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)}`);
-        doc.bricks ||= [];
-        doc.bricks.push({
-          type: "audio",
-          label: b.label || base.title || "Audio-Clip",
-          startSec: Number(b.startSec || 0),
-          endSec: Number(b.endSec || b.durationSec || 60),
-          durationSec: Number(b.durationSec || 60),
-          peaks: b.peaks || ENG.syntheticPeaks(base.id + sliceTxt, 44),
-          blobCid: b.blobCid || null,
-          audioUrl: b.audioUrl || null,
-          adapterId: b.adapterId || null,
-          sourceUrl: b.sourceUrl || null,
-          originBaseId: base.id,
-          originAuthor: base.author,
-          originTitle: base.title,
-          originCid: origCid,
-          originPassage: sliceTxt,
-        });
-        persistActiveForgeDoc();
-        updateGalleryBadge();
-        rerenderSelf();
-        toast(`Audio-Clip ${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)} in deinen Forge-Entwurf gelegt!`);
+        const sliceTxt = `${b.label || base.title || "Audio"} · ${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)}`;
+        if (window.FEED_SHEET && typeof window.FEED_SHEET.citePassage === "function") {
+          window.FEED_SHEET.citePassage(base, {
+            excerpt: sliceTxt,
+            blockIndex: bi,
+            audioClip: {
+              label: b.label || base.title || "Audio-Clip",
+              startSec: Number(b.startSec || 0),
+              endSec: Number(b.endSec || b.durationSec || 60),
+              durationSec: Number(b.durationSec || 60),
+              audioUrl: b.audioUrl || null,
+              blobCid: b.blobCid || null,
+              archiveIdentifier: b.archiveIdentifier || null,
+              audioEmbedUrl: b.audioEmbedUrl || null,
+              audioProvider: b.audioProvider || b.adapterId || null,
+              adapterId: b.adapterId || null,
+              trackId: b.trackId || null,
+            },
+          });
+          toast(T(`Audio-Clip (${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)}) ins aktive Blatt gelegt`, `Audio clip (${ENG.fmtTime(b.startSec)}–${ENG.fmtTime(b.endSec)}) added to active Sheet`));
+        } else {
+          toast(T("Blatt-Editor nicht bereit", "Sheet editor unavailable"));
+        }
       }
       return true;
     }
@@ -29000,6 +29009,18 @@
           <input type="text" id="inp-soc-pair-code" class="soc-inp mono" placeholder="${T("Oder Kopplungs-Link (#pair=…) einfügen…", "Or paste pairing link (#pair=…)…")}" />
           <button type="button" class="btn ghost sm" id="btn-soc-pair-apply">${T("Koppeln", "Pair")}</button>
         </div>
+        ${(() => {
+          const d = typeof S.getLastFeedSyncDiag === "function" ? S.getLastFeedSyncDiag() : null;
+          const sp = activeSpace();
+          const mapCnt = collectActiveSpaceMapCards().length;
+          const relSt = d
+            ? d.error
+              ? `Err: ${d.error}`
+              : `${d.ok ? "ok" : "off"} · ${d.rawCount} Posts (${d.geoRawCount} Orte, vis ${d.visibleCount}, sigErr ${d.invalidSigs})`
+            : "—";
+          const vErr = vMeta.lastError ? ` · Vault-Err: ${vMeta.lastError}` : "";
+          return `<div class="mono sm muted" style="font-size:10.5px;line-height:1.35;margin-top:4px;word-break:break-word;">Relay: ${esc(relSt)}${esc(vErr)} · Fach: ${esc(sp?.name || "?")} (${mapCnt} Orte)</div>`;
+        })()}
       </div>
 
       <div class="soc-sub-blk">
@@ -29567,6 +29588,9 @@
       let expectedRev = S.getVaultMeta().rev || 0;
       if (pull) {
         const res = await S.pullEncryptedVault();
+        if (res && !res.ok && !res.noIdentity && !res.disabled) {
+          throw new Error(res.error || "Pull failed");
+        }
         if (res && res.ok && !res.empty && res.data) {
           expectedRev = Math.max(expectedRev, Number(res.rev || 0));
           mergedAny = await mergeDeviceVaultSnapshot(res.data);
@@ -31900,7 +31924,7 @@
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (state.kreisDrawerOpen) renderSocialSourcesSection();
       if (!hadSwController || swAutoReloaded) return;
-      if (state.editingTileId || state.appMode === "sheet") {
+      if (state.editingTileId || state.appMode === "sheet" || vaultUiState.pendingPair || (location.hash && location.hash.startsWith("#pair="))) {
         toast(T("Neue Version bereit — kurz neu laden", "New version ready — reload when done"));
         return;
       }
@@ -37276,15 +37300,16 @@
       $("#privacy-modal")?.classList.remove("hidden");
     } else if (location.hash && location.hash.startsWith("#pair=") && window.FEED_SOCIAL && typeof window.FEED_SOCIAL.parseDevicePairInput === "function") {
       const rawHash = location.hash;
-      try { history.replaceState(null, "", location.pathname + location.search); } catch {}
       window.FEED_SOCIAL.parseDevicePairInput(rawHash)
         .then((parsed) => {
           vaultUiState.pendingPair = parsed;
           vaultUiState.pendingRaw = rawHash;
+          try { history.replaceState(null, "", location.pathname + location.search); } catch {}
           setKreisDrawerOpen(true);
           renderSocialSourcesSection();
         })
         .catch((err) => {
+          try { history.replaceState(null, "", location.pathname + location.search); } catch {}
           toast(T(`Kopplungs-Link ungültig: ${err.message || err}`, `Invalid pairing link: ${err.message || err}`));
         });
     } else if (location.hash && location.hash.startsWith("#u=") && window.FEED_SOCIAL) {
@@ -37789,10 +37814,13 @@
         const applied = await S.applyDevicePairInput(raw);
         if (window.FEED_P2P) window.FEED_P2P.start();
         renderSocialSourcesSection();
-        await syncDeviceVault({ push: true, pull: true, silent: true });
+        const syncRes = await syncDeviceVault({ push: true, pull: true, silent: false });
         await syncSocialFeedCards({ force: true });
         refreshMapLensIfOpen(true);
-        toast(T(`Gerät gekoppelt als ${applied.name} — verschlüsselter Sync aktiv`, `Device paired as ${applied.name} — encrypted sync active`));
+        if (syncRes && syncRes.ok) {
+          const mapCnt = collectActiveSpaceMapCards().length;
+          toast(T(`Gekoppelt als ${applied.name} — ${mapCnt} Ort${mapCnt === 1 ? "" : "e"} & Sync aktiv`, `Paired as ${applied.name} — ${mapCnt} place${mapCnt === 1 ? "" : "s"} & sync active`));
+        }
       } catch (err) {
         toast(T(`Koppeln fehlgeschlagen: ${err.message || err}`, `Pairing failed: ${err.message || err}`));
       }

@@ -543,6 +543,7 @@
       htmlFullHash: String(p.htmlFullHash || ""),
       htmlTextHash: String(p.htmlTextHash || ""),
       tags: Array.isArray(p.tags) ? p.tags.slice(0, 8) : [],
+      ...(p.geo && typeof p.geo === "object" ? { geo: p.geo } : {}),
       createdAt: Number(p.createdAt || 0),
       sig: String(p.sig),
       sigVersion: Number(p.sigVersion || 3),
@@ -1815,6 +1816,7 @@
     hiddenOutside: 0,
     hiddenMuted: 0,
     invalidSigs: 0,
+    error: "",
     at: 0,
   };
 
@@ -1826,11 +1828,12 @@
     const base = getRelayBase();
     const rf = normalizeReadFilter(prefs.readFilter);
     if (!prefs.enabled) {
-      lastFeedSyncDiag = { ok: false, enabled: false, relayBase: base, readFilter: rf, rawCount: 0, geoRawCount: 0, visibleCount: 0, hiddenOutside: 0, hiddenMuted: 0, invalidSigs: 0, at: Date.now() };
+      lastFeedSyncDiag = { ok: false, enabled: false, relayBase: base, readFilter: rf, rawCount: 0, geoRawCount: 0, visibleCount: 0, hiddenOutside: 0, hiddenMuted: 0, invalidSigs: 0, error: "", at: Date.now() };
       return [];
     }
     let relayPosts = [];
     let relayOk = false;
+    let fetchError = "";
     if (base) {
       try {
         await fetchWotGraph({ force: false });
@@ -1855,8 +1858,14 @@
             );
             if (nextWire.length !== curWire.length) persistLocalWirePosts(nextWire);
           }
+        } else {
+          fetchError = data.error || `HTTP ${resp.status}`;
         }
-      } catch {}
+      } catch (err) {
+        fetchError = String(err?.message || err || "Network error").slice(0, 120);
+      }
+    } else {
+      fetchError = "No relay URL";
     }
     // Merge locally synced P2P / offline posts (deduped by sig/id) so feed works even offline!
     const seen = new Set(relayPosts.map((p) => p?.sig || p?.id).filter(Boolean));
@@ -1881,6 +1890,7 @@
       hiddenOutside: res.hiddenOutside || 0,
       hiddenMuted: res.hiddenMuted || 0,
       invalidSigs: res.invalidSigs || 0,
+      error: fetchError,
       at: Date.now(),
     };
     res.posts._relayOnline = relayOk;

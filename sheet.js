@@ -2158,10 +2158,10 @@
     return { activeId: cur ? cur.id : null, activeTitle: cur ? String(cur.title || "").trim() : "", docs: sorted };
   }
 
-  function citePassageIntoActiveSheet(card, { excerpt = "", contextText = "", blockIndex = 0, targetDocId = null } = {}) {
+  function citePassageIntoActiveSheet(card, { excerpt = "", contextText = "", blockIndex = 0, targetDocId = null, audioClip = null } = {}) {
     if (!card) return null;
-    const cleanEx = String(excerpt || "").replace(/\s+/g, " ").trim().slice(0, 480);
-    if (!cleanEx) return null;
+    const cleanEx = String(excerpt || audioClip?.label || card.title || "").replace(/\s+/g, " ").trim().slice(0, 480);
+    if (!cleanEx && !audioClip) return null;
     let doc = activeDoc();
     if (targetDocId === "__new__") {
       const freshTitle = String(card.title || "").trim().slice(0, 48);
@@ -2176,7 +2176,7 @@
         doc = found;
       }
     }
-    const blk = makeQuoteBlockFromCard(card, "text");
+    const blk = makeQuoteBlockFromCard(card, audioClip ? "audio" : "text");
     blk.excerpt = cleanEx;
     blk.origExcerpt = cleanEx;
     const cleanCtx = String(contextText || "").replace(/\s+/g, " ").trim().slice(0, 800);
@@ -2185,7 +2185,22 @@
     blk.doi = extractCardDoi(card);
     blk.blockIndex = Number(blockIndex || 0);
     blk.showImage = false;
-    blk.showAudio = false;
+    if (audioClip) {
+      blk.showAudio = true;
+      blk.audioLabel = audioClip.label || blk.audioLabel || card.title || "Audio";
+      if (audioClip.audioUrl) blk.audioUrl = audioClip.audioUrl;
+      if (audioClip.blobCid) blk.blobCid = audioClip.blobCid;
+      if (audioClip.archiveIdentifier) blk.archiveIdentifier = audioClip.archiveIdentifier;
+      if (audioClip.audioEmbedUrl) blk.audioEmbedUrl = audioClip.audioEmbedUrl;
+      if (audioClip.audioProvider) blk.audioProvider = audioClip.audioProvider;
+      if (audioClip.adapterId) blk.adapterId = audioClip.adapterId;
+      if (audioClip.trackId) blk.trackId = audioClip.trackId;
+      blk.audioStartSec = Number(audioClip.startSec || 0);
+      blk.audioEndSec = Number(audioClip.endSec || audioClip.durationSec || 0);
+      blk.durationSec = Number(audioClip.durationSec || blk.durationSec || 30);
+    } else {
+      blk.showAudio = false;
+    }
     blk.showTitle = !!(blk.title || "").trim();
     blk.showText = true;
 
