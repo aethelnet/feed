@@ -31,14 +31,15 @@ Feed replaces algorithmic scroll feeds with a quiet, finite **2D desk** that liv
 
 1. **My Desk (*Mein Tisch*):** A live 2D feed assembled strictly from sources you choose — RSS/Atom feeds, distilled web articles, open cultural archives (Internet Archive, Wikimedia, arXiv, OpenLibrary, Freesound, etc.), audio/video cards, and your own editable 2D canvas tiles (`1×1` up to `4×4` split layouts). Flip any card (`R`) to adjust its local `#tag` / source weights, pin it, branch it, or lay it face-down.
 2. **Archive (*Archiv*) & Sheet (*Blatt*):** A 100 % private bay with zero incoming feed noise, paired with a full-screen Markdown + LaTeX block editor (*Sheet*). Cite cards straight from your desk and export as a HiDPI print PNG, Markdown with citations, or a self-contained single-file HTML5 page.
-3. **Circle (*Kreis*) & Portfolio:** No email, username, or password — your browser generates a local `ECDSA P-256` + `ECDH P-256` keypair. Share cards with per-post trust levels (`Everyone | ≤3° | ≤2° | 1° | Friends ↔`). Posts set to **`Friends ↔`** are **end-to-end encrypted client-side (`ECDH P-256 + HKDF-SHA256 + AES-256-GCM`)**. Mutual friends can also sync directly over **local Wi-Fi WebRTC DataChannels** (zero external STUN servers), **QR handshakes**, or **offline signed `.feed.json` courier bundles**.
+3. **Circle (*Kreis*) & Portfolio:** No email, username, or password — your browser generates a local `ECDSA P-256` + `ECDH P-256` keypair. Share cards and sheets with per-post trust levels (`Everyone | ≤3° | ≤2° | 1° | Friends ↔`). Posts set to **`Friends ↔`** are **strictly fail-closed end-to-end encrypted client-side (`ECDH P-256 + HKDF-SHA256 + AES-256-GCM`)** — if encryption cannot run, publishing aborts rather than degrading to plaintext. Mutual friends can also sync directly over **local Wi-Fi WebRTC DataChannels** (zero external STUN servers), **QR handshakes**, or **offline signed `.feed.json` courier bundles**.
+4. **Zero-Knowledge Multi-Device Sync (`PC ↔ Phone`):** Pair your own devices with a 1-scan QR code (`#pair=` scrubbed immediately on boot) or paste an offline **Recovery Code** (`PAIR:...`) into a fresh browser. Bays, sheets, canvas notes, pins, desk placements, map coordinates, and deletion tombstones sync end-to-end encrypted (`HKDF-SHA256 → AES-256-GCM`) — the server only stores opaque ciphertext. Includes **Sign Out & Full Local Wipe** (clears all `localStorage`, `sessionStorage`, and IndexedDB stores + clean reload) and **Two-Phase Atomic Key Rotation** (re-encrypts under a fresh keypair before purging the old server vault with a domain-separated `X-Feed-Vault-Delete` signature).
 
 ### Print Craft & Privacy Defaults
 
 - **Paper & Grid Controls (`Paper ▾`):** Switch live between `Vanilla`, `Warm`, `Night`, `Newsprint`, or a custom mix, choose your desk module (`True | 1:1 | 4:3 | 3:4`), gap (`0 | 16 | 28`), audio cover fit (`1:1 | Fill`), and UI language (`DE / EN / ES / FR / فارسی / 中文 / RU`).
 - **Offline Equal Earth Map Lens (`Format ▾ → Map · Place & Time`):** Optional zero-clutter Swiss vector atlas (area-true *Equal Earth* coastlines + major lakes, ~27 KB embedded, zero external tile servers or IP leaks) with `All | Friends` circle filter, `24h / 7d / 30d / All` time scrubber, archival photo frames, opt-in fuzzed coordinates (`City ~10 km` default, E2EE for mutual friends), local site-map overlays, and 1-click `geo:` / OpenStreetMap handoff.
-- **Automatic EXIF/GPS Stripping:** Every uploaded photo is re-encoded through an in-browser canvas before storage or sharing so camera/location metadata is stripped automatically.
-- **Hardened by Default:** Strict `script-src 'self'` Content-Security-Policy (zero inline scripts, zero external CDNs or web fonts), SSRF/redirect guards, and zero client-IP logging in production (`--no-access-log`).
+- **Playable Media & Automatic EXIF/GPS Stripping:** Every uploaded photo is re-encoded through an in-browser canvas before storage or sharing so camera/location metadata is stripped automatically and photos sync cleanly across devices and map pins. Shared sheets support safe HTTPS `<audio>` streams and privacy-first click-to-play embeds (`youtube-nocookie.com`, Archive.org, SoundCloud, Mixcloud, Vimeo, PeerTube — zero tracking before click).
+- **Hardened by Default:** Strict `script-src 'self'` Content-Security-Policy (zero inline scripts, zero external CDNs or web fonts), SSRF/redirect guards, domain-separated vault deletion signatures, and zero client-IP logging in production (`--no-access-log`).
 
 ---
 
@@ -66,12 +67,17 @@ To browse a local music or video folder privately on your own machine (strictly 
 python3 feed_server.py --port 8092 --media-dir ~/Music
 ```
 
-### Option 3 — Native Packages (Roadmap)
+### Option 3 — Install as a CLI Package (`pipx` / `pip`) & Packaging Roadmap
 
-Native packaging will be added successively so Feed installs cleanly without manual terminal steps:
+Feed ships standard PEP 621 packaging metadata ([`pyproject.toml`](pyproject.toml)) with zero required runtime dependencies and automatic XDG user data directory support (`~/.local/share/substrate-feed` when installed outside a git checkout):
 
-- **Linux (Flatpak — first planned target):** Self-contained local daemon + desktop shell for Fedora Silverblue, GNOME, KDE, and other Linux desktops.
-- **Further targets:** Additional system package managers (e.g. Homebrew / Nix) will follow once the desktop package layout stabilizes.
+```bash
+pipx install git+https://github.com/aethelnet/feed.git
+substrate-feed --version
+substrate-feed --port 8092
+```
+
+Further native distribution targets (Flatpak for Linux desktops, PyPI release, Homebrew / AUR / Nix) are prepared on top of this layout once the first tagged release stabilizes.
 
 ---
 
@@ -146,7 +152,8 @@ Feed is deliberately **zero-build** — every file runs directly as checked in, 
 | `p2p.js` & `qr.js` | Local Wi-Fi WebRTC DataChannel sync (zero external STUN) & offline QR handshake |
 | `i18n.js` | 7-language UI dictionary (`DE / EN / ES / FR / فارسی / 中文 / RU`) + RTL switching |
 | `data.js` & `sw.js` | Starter bay templates & Cache-First offline Service Worker with safe reload updates |
-| `tests/test_feed_server.py` | Backend security, SSRF, CSP, rate-limit, social relay & proxy unit test suite |
+| `tests/test_feed_server.py` & `tests/test_security_v138.py` | 52 backend security, SSRF, CSP, rate-limit, E2EE/vault auth, social relay & proxy unit tests |
+| `pyproject.toml` | Standard PEP 621 zero-dependency packaging metadata (`substrate-feed` CLI) |
 
 ### Running Tests & Checks
 

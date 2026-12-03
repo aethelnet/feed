@@ -74,9 +74,15 @@ Active-bay controls stay separated in **`Desk & Filter ▲`** (bottom left): `FE
 
 Open **`Circle`** in the top bar:
 
-- **Zero-Account Identity:** Your browser generates a local `ECDSA P-256` signing key and `ECDH P-256` encryption keypair. Export a backup anytime under `Sources → System · Backup`.
-- **Per-Post Trust Levels:** When sharing a sheet or card to your portfolio, pick who can read it: `Everyone`, `≤3°`, `≤2°`, `1°`, or **`Friends ↔`**.
-- **Client-Side E2EE (`Friends ↔`):** Posts shared with mutual friends are encrypted in your browser with **`ECDH P-256 + HKDF-SHA256 + AES-256-GCM`** before leaving your device — the relay only stores ciphertext.
+- **Zero-Account Identity:** Your browser generates a local `ECDSA P-256` signing key and `ECDH P-256` encryption keypair. Export a backup anytime under `Sources → System · Backup`, or save your offline **Recovery Code** under `Circle → Your Devices → Save recovery`.
+- **Zero-Knowledge Multi-Device Sync (`PC ↔ Phone`):**
+  - Open `Circle → Your Devices → Pair device (QR)` on your primary device and scan with your phone (on HTTPS — never plain-HTTP LAN).
+  - Or paste your saved `PAIR:...` Recovery Code into any fresh browser to restore your identity and encrypted vault even without a second active device.
+  - **Sign Out:** Choose *Disconnect key only* (stops sync on this device) or *Sign out & wipe local data* (purges all `feed_*` storage, IndexedDB vaults, and reloads cleanly).
+  - **Rotate Key:** If a device is lost, click *Rotate key* to generate a brand-new P-256 keypair, re-encrypt your vault, and permanently delete the old ciphertext from the server (old public posts stay under the previous ID, and mutual friends confirm your new profile link once).
+- **Per-Post Trust Levels:** When sharing a sheet or card, pick who can read it: `Everyone`, `≤3°`, `≤2°`, `1°`, or **`Friends ↔`**.
+- **Strict Fail-Closed E2EE (`Friends ↔`):** Posts shared with mutual friends are encrypted in your browser with **`ECDH P-256 + HKDF-SHA256 + AES-256-GCM`** before leaving your device — the relay only stores ciphertext, and publishing aborts if encryption fails. *(Note: `1°–3°` visibility is relay-gated, not E2EE.)*
+- **Live Sheet Updates & Playable Media:** Editing a published sheet automatically updates the signed relay post (~2 s debounce, zero duplicates). Uploaded photos are automatically EXIF-stripped and compressed for both private sync and map pins; HTTPS audio streams and links to Archive.org, YouTube (`youtube-nocookie.com`), SoundCloud, Mixcloud, Vimeo, and PeerTube render with click-to-play controls.
 - **Offline & Direct P2P Sync:**
   - **Local Wi-Fi WebRTC:** Mutual friends on the same network connect directly via WebRTC DataChannels (zero external STUN servers).
   - **QR Handshake:** Exchange an invite/answer code across two screens with zero internet.

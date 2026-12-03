@@ -1,0 +1,80 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "substrate-feed"
+version = "0.175.0"
+description = "Local-first 2D reading desk, Markdown/LaTeX sheet editor, offline Equal Earth map, and E2EE social circle with zero-knowledge multi-device sync."
+readme = "README.md"
+license = { text = "AGPL-3.0-only" }
+requires-python = ">=3.10"
+authors = [
+  { name = "Niklas Herlyn" }
+]
+keywords = [
+  "local-first",
+  "offline-first",
+  "e2ee",
+  "pwa",
+  "rss",
+  "webcrypto",
+  "spatial-canvas",
+  "zero-dependencies",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Web Environment",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: GNU Affero General Public License v3 (AGPLv3)",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+  "Topic :: Security :: Cryptography",
+]
+dependencies = []
+
+[project.optional-dependencies]
+pdf = ["pymupdf>=1.23"]
+
+[project.urls]
+Homepage = "https://feed.aethelburg.network/"
+Repository = "https://github.com/aethelnet/feed"
+Documentation = "https://github.com/aethelnet/feed/blob/main/docs/GUIDE.md"
+Issues = "https://github.com/aethelnet/feed/issues"
+
+[project.scripts]
+substrate-feed = "substrate_feed.feed_server:main"
+
+[tool.setuptools]
+packages = ["substrate_feed"]
+package-dir = { "substrate_feed" = "." }
+include-package-data = false
+
+[tool.setuptools.package-data]
+substrate_feed = [
+  "index.html",
+  "style.css",
+  "app.js",
+  "card-engine.js",
+  "data.js",
+  "i18n.js",
+  "map-lens.js",
+  "p2p.js",
+  "qr.js",
+  "sheet.js",
+  "social.js",
+  "sw.js",
+  "manifest.webmanifest",
+  "icon.svg",
+  "icon-180.png",
+  "icon-192.png",
+  "icon-512.png",
+  "icon-maskable-512.png",
+  "LICENSE",
+]

@@ -41,8 +41,29 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+APP_VERSION = "0.175.0"
 ROOT_DIR = Path(__file__).resolve().parent
-USER_AGENT = "FeedLocalReader/0.2 (+https://feed.aethelburg.network)"
+
+
+def _default_data_dir() -> Path:
+    """Resolve writable runtime data dir: explicit FEED_DATA_DIR, local git checkout, or XDG user data dir."""
+    env_dir = os.environ.get("FEED_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    if (ROOT_DIR / ".git").exists() or (ROOT_DIR / ".feed_social.sqlite3").exists():
+        if os.access(ROOT_DIR, os.W_OK):
+            return ROOT_DIR
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "substrate-feed"
+    if os.name == "nt":
+        base = os.environ.get("APPDATA", "").strip()
+        return (Path(base) if base else Path.home()) / "substrate-feed"
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    return (Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share") / "substrate-feed"
+
+
+DATA_DIR = _default_data_dir()
+USER_AGENT = f"FeedLocalReader/{APP_VERSION} (+https://feed.aethelburg.network)"
 MAX_FETCH_BYTES = 3_500_000
 FETCH_TIMEOUT = 14
 IMAGE_FETCH_TIMEOUT = 7
@@ -2466,7 +2487,7 @@ def _adapter_link(url: str, label: str) -> list[dict]:
 
 
 # ==================== SAFE LOOPBACK-ONLY LOCAL MEDIA LIBRARY (v73) ====================
-DEFAULT_LOCAL_MEDIA_CFG = ROOT_DIR / ".feed_local_media.json"
+DEFAULT_LOCAL_MEDIA_CFG = DATA_DIR / ".feed_local_media.json"
 LOCAL_AUDIO_EXTS = {".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac"}
 LOCAL_VIDEO_EXTS = {".mp4", ".webm", ".ogv", ".mov"}
 LOCAL_MEDIA_MIMES = {
@@ -2709,6 +2730,7 @@ class LocalMediaLibrary:
 
     def _save_config(self):
         try:
+            self.config_path.parent.mkdir(parents=True, exist_ok=True)
             self.config_path.write_text(
                 json.dumps({"dirs": [str(p) for p in self.media_dirs]}, ensure_ascii=False, indent=2),
                 encoding="utf-8",
@@ -7351,6 +7373,7 @@ def verify_viewer_auth_header(raw_header: str | None) -> str | None:
 class SocialStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._init_db()
 
@@ -8520,7 +8543,7 @@ class SocialStore:
 
 
 SOCIAL_POST_LIMITER = TokenBucketLimiter(rate_per_sec=0.05, capacity=20.0)
-DEFAULT_SOCIAL_DB = ROOT_DIR / ".feed_social.sqlite3"
+DEFAULT_SOCIAL_DB = DATA_DIR / ".feed_social.sqlite3"
 _DEFAULT_SOCIAL_STORE: SocialStore | None = None
 
 
@@ -10002,6 +10025,7 @@ class HardenedFeedHTTPServer(ThreadingHTTPServer):
 def main():
     global OUTBOUND_PROXY_URL
     ap = argparse.ArgumentParser(description="Feed Local-First Companion & Public Relay Server")
+    ap.add_argument("-V", "--version", action="version", version=f"substrate-feed {APP_VERSION}")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8092)
     ap.add_argument("--social-db", default=str(DEFAULT_SOCIAL_DB), help="SQLite file for signed Social Relay posts")

@@ -5,3 +5,6 @@ __pycache__/
 *.tmp
 .feed_social.sqlite3*
 .feed_local_media.json
+build/
+dist/
+*.egg-info/
