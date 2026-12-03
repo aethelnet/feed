@@ -929,7 +929,7 @@
   let _idbVaultHydrated = false;
   let _lastQuotaWarnAt = 0;
 
-  function persistSheets() {
+  function persistSheets({ skipVaultPush = false } = {}) {
     let lsOk = false;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(sheetState.docs));
@@ -952,6 +952,9 @@
       sheetState.bridge?.toast?.(
         T("Browser-Speicher voll — bitte Blatt als Markdown/Backup sichern.", "Browser storage full — please export your sheet as Markdown/Backup.")
       );
+    }
+    if (!skipVaultPush) {
+      sheetState.bridge?.onSheetsChanged?.();
     }
   }
 
@@ -1057,7 +1060,7 @@
           nameVis: nVis,
           geoVis: gVis,
           e2ee: !!posted.e2ee,
-          publishedAt: Date.now(),
+          publishedAt: Math.max(Date.now(), Number(doc.updatedAt || 0)),
         };
         persistSheets();
         sheetState.bridge?.refreshUserSpace?.(posted.pubId || myId.pubId, {
@@ -1095,6 +1098,25 @@
         }
       }, 2200)
     );
+  }
+
+  async function reconcilePendingRelaySheets() {
+    if (!window.FEED_SOCIAL || !window.crypto?.subtle) return;
+    const S = window.FEED_SOCIAL;
+    if (!S.getPrefs().enabled) return;
+    const myId = typeof S.getIdentitySync === "function" ? S.getIdentitySync() : null;
+    if (!myId || !myId.pubId) return;
+    const stale = (sheetState.docs || []).filter(
+      (d) =>
+        d &&
+        d.portfolioPub &&
+        d.portfolioPub.postId &&
+        (!d.portfolioPub.pubId || d.portfolioPub.pubId === myId.pubId) &&
+        Number(d.updatedAt || 0) > Number(d.portfolioPub.publishedAt || 0) + 1500
+    );
+    for (const d of stale.slice(0, 3)) {
+      await syncPublishedSheetToRelay(d, { silent: true }).catch(() => {});
+    }
   }
 
   function touchDoc(doc, { skipFeedSync = false } = {}) {
@@ -4270,6 +4292,7 @@
             window.FEED_SOCIAL.deleteFromRelay(oldPid).catch(() => {});
             sheetState.bridge?.refreshUserSpace?.(oldPub, { sheetDocId: did, prevPostId: oldPid, revoked: true });
           }
+          sheetState.bridge?.onSheetDeleted?.(did);
           sheetState.docs = sheetState.docs.filter((d) => d.id !== did);
           if (sheetState.activeId === did) {
             const sameSp = sheetState.docs.find((d) => docBelongsToSpace(d, curSpId));
@@ -5361,7 +5384,7 @@
       }
       sheetState.activeMathBlockId = null;
       sheetState.relayBarOpen = false;
-      persistSheets();
+      persistSheets({ skipVaultPush: true });
     }
     if (document.body.dataset.appMode === "sheet") renderSheet();
   }
@@ -5373,14 +5396,20 @@
       const curSpId = getActiveFeedSpaceId();
       if (curSpId) sheetState.spaceId = curSpId;
       bindEvents();
-      hydrateSheetsFromVault();
+      Promise.resolve(hydrateSheetsFromVault())
+        .then(() => {
+          setTimeout(() => {
+            reconcilePendingRelaySheets().catch(() => {});
+          }, 1600);
+        })
+        .catch(() => {});
     },
     render() { bindEvents(); renderSheet(); },
     setActiveSpace,
     openDoc(docId) {
       if (docId && sheetState.docs.some((d) => d.id === docId)) {
         sheetState.activeId = docId;
-        persistSheets();
+        persistSheets({ skipVaultPush: true });
       }
       sheetState.viewMode = "write";
       renderSheet();
@@ -5419,18 +5448,48 @@
     replyToCard(card) { startReplySheetForCard(card); },
     openFromCanvasCard(card) { openCanvasCardInSheet(card); },
     syncActiveLinkedDocToFeed,
+    reconcilePendingRelaySheets,
     exportDocs() { return sheetState.docs.map((d) => JSON.parse(JSON.stringify(d))); },
-    importDocs(arr) {
-      if (!Array.isArray(arr) || !arr.length) return;
-      sheetState.docs = arr.map((d) => ({
-        ...createBlankSheet(),
-        ...d,
-        kind: "sheet",
-        blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map(normalizeBlock) : [makeBlockByType("text")],
-      }));
-      sheetState.activeId = sheetState.docs[0].id;
-      persistSheets();
-      if (document.body.dataset.appMode === "sheet") renderSheet();
+    importDocs(arr, { preserveActive = true, allowEmpty = false } = {}) {
+      if (!Array.isArray(arr)) return;
+      if (!arr.length && !allowEmpty) return;
+      const prevActiveId = sheetState.activeId;
+      const prevActiveDoc = sheetState.docs.find((d) => d && d.id === prevActiveId) || null;
+      const prevActiveUpdatedAt = Number(prevActiveDoc?.updatedAt || 0);
+      const nextDocs = arr.length
+        ? arr.map((d) => ({
+            ...createBlankSheet(),
+            ...d,
+            kind: "sheet",
+            blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map(normalizeBlock) : [makeBlockByType("text")],
+          }))
+        : [createBlankSheet("", "", getActiveFeedSpaceId())];
+      sheetState.docs = nextDocs;
+      if (preserveActive && prevActiveId && sheetState.docs.some((d) => d.id === prevActiveId)) {
+        sheetState.activeId = prevActiveId;
+      } else {
+        sheetState.activeId = sheetState.docs[0].id;
+      }
+      persistSheets({ skipVaultPush: true });
+      if (document.body.dataset.appMode === "sheet") {
+        const ae = document.activeElement;
+        const isTypingInSheet = !!(
+          ae &&
+          ae.closest &&
+          ae.closest("#sheet-workspace") &&
+          (ae.matches("input, textarea") || ae.isContentEditable)
+        );
+        const curDoc = sheetState.docs.find((d) => d && d.id === sheetState.activeId) || null;
+        const activeDocUnchanged = !!(
+          prevActiveId &&
+          sheetState.activeId === prevActiveId &&
+          curDoc &&
+          Number(curDoc.updatedAt || 0) <= prevActiveUpdatedAt
+        );
+        if (!(isTypingInSheet && activeDocUnchanged)) {
+          renderSheet();
+        }
+      }
     },
     texToMathML,
     sanitizeInlineHtml,

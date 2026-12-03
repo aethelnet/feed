@@ -4359,10 +4359,13 @@
     } catch {}
   }
 
-  function persistPinsLocal() {
+  function persistPinsLocal({ skipVaultPush = false } = {}) {
     try {
       localStorage.setItem("feed_pins_v1", JSON.stringify(state.pinsBySpace || {}));
     } catch {}
+    if (!skipVaultPush && typeof scheduleDeviceVaultPush === "function") {
+      scheduleDeviceVaultPush();
+    }
   }
 
   const pendingVisualCards = new Set();
@@ -29317,6 +29320,7 @@
   const VAULT_TOMBSTONE_KEY = "feed_vault_tombstones_v1";
   const vaultUiState = { pairQr: null, pairQrTimer: null, pendingPair: null, pendingRaw: "" };
   let _vaultSyncInFlight = false;
+  let _vaultPushPending = false;
   let _vaultLastPullAt = 0;
   let _vaultPushTimer = null;
 
@@ -29349,7 +29353,14 @@
     saveVaultTombstones(tb);
   }
 
-  function trimCardForVault(card) {
+  function recordDeletedSheetTombstone(sheetId) {
+    if (!sheetId) return;
+    const tb = loadVaultTombstones();
+    tb.sheets[String(sheetId)] = Date.now();
+    saveVaultTombstones(tb);
+  }
+
+  function trimCardForVault(card, maxDataImgLen = 180000) {
     const c = { ...card };
     delete c._eval;
     delete c._sm;
@@ -29358,12 +29369,12 @@
     delete c._isCuratedInSpace;
     delete c.rawSocialPost;
     // Bound inline base64 data URLs so the encrypted vault never overflows 1.7 MB
-    if (typeof c.coverImage === "string" && c.coverImage.startsWith("data:image/") && c.coverImage.length > 140000) {
+    if (typeof c.coverImage === "string" && c.coverImage.startsWith("data:image/") && c.coverImage.length > maxDataImgLen) {
       delete c.coverImage;
     }
     if (Array.isArray(c.blocks)) {
       c.blocks = c.blocks.map((b) => {
-        if (b && typeof b.imageUrl === "string" && b.imageUrl.startsWith("data:image/") && b.imageUrl.length > 140000) {
+        if (b && typeof b.imageUrl === "string" && b.imageUrl.startsWith("data:image/") && b.imageUrl.length > maxDataImgLen) {
           return { ...b, imageUrl: "" };
         }
         return b;
@@ -29372,23 +29383,62 @@
     return c;
   }
 
-  function buildDeviceVaultSnapshot() {
+  function trimSheetBlockImages(node, maxDataImgLen) {
+    if (!node || typeof node !== "object") return node;
+    const out = { ...node };
+    if (typeof out.imageUrl === "string" && out.imageUrl.startsWith("data:image/") && out.imageUrl.length > maxDataImgLen) {
+      out.imageUrl = "";
+    }
+    if (typeof out.originImageUrl === "string" && out.originImageUrl.startsWith("data:image/") && out.originImageUrl.length > maxDataImgLen) {
+      out.originImageUrl = "";
+    }
+    if (Array.isArray(out.blocks)) out.blocks = out.blocks.map((b) => trimSheetBlockImages(b, maxDataImgLen));
+    if (Array.isArray(out.columns)) out.columns = out.columns.map((c) => trimSheetBlockImages(c, maxDataImgLen));
+    if (Array.isArray(out.rows)) out.rows = out.rows.map((r) => trimSheetBlockImages(r, maxDataImgLen));
+    return out;
+  }
+
+  function trimSheetDocForVault(doc, maxDataImgLen = 180000) {
+    if (!doc || typeof doc !== "object") return doc;
+    const out = { ...doc };
+    if (Array.isArray(out.blocks)) {
+      out.blocks = out.blocks.map((b) => trimSheetBlockImages(b, maxDataImgLen));
+    }
+    return out;
+  }
+
+  function buildDeviceVaultSnapshot(maxDataImgLen = 180000) {
     const S = window.FEED_SOCIAL;
     const tb = loadVaultTombstones();
     const localCards = (DATA.cards || [])
       .filter((c) => c && (c.isUserLocal || c.isForgeDoc || c.sheetDocId) && !c.isStarterGuide && !tb.cards[c.id])
       .slice(0, 120)
-      .map(trimCardForVault);
+      .map((c) => trimCardForVault(c, maxDataImgLen));
     const spaces = (state.spaces || [])
       .filter((s) => s && !s.isUserSpace)
       .slice(0, 32)
       .map((s) => ({ ...s }));
-    const sheetDocs = window.FEED_SHEET && typeof window.FEED_SHEET.exportDocs === "function"
-      ? window.FEED_SHEET.exportDocs().slice(0, 80)
+    const rawSheets = window.FEED_SHEET && typeof window.FEED_SHEET.exportDocs === "function"
+      ? window.FEED_SHEET.exportDocs()
       : [];
+    const sheetDocs = rawSheets
+      .filter((d) => d && d.id && !(tb.sheets[d.id] && Number(tb.sheets[d.id]) >= Number(d.updatedAt || 0)))
+      .slice(0, 80)
+      .map((d) => trimSheetDocForVault(d, maxDataImgLen));
+    const compactPlacements = {};
+    for (const sp of spaces) {
+      const pm = state.placementsBySpace && state.placementsBySpace[sp.id];
+      if (!pm || typeof pm !== "object") continue;
+      const cleanPm = {};
+      for (const [cid, pos] of Object.entries(pm)) {
+        if (!cid || tb.cards[cid] || !pos || typeof pos.gx !== "number" || typeof pos.gy !== "number") continue;
+        cleanPm[cid] = { gx: pos.gx, gy: pos.gy };
+      }
+      if (Object.keys(cleanPm).length) compactPlacements[sp.id] = cleanPm;
+    }
     const socialPrefs = S ? S.getPrefs() : null;
     const profile = S && typeof S.getLocalProfile === "function" ? S.getLocalProfile() : null;
-    return {
+    const snap = {
       schema: "feed-vault-snap-v1",
       exportedAt: Date.now(),
       profile,
@@ -29411,8 +29461,18 @@
       rssSubs: (state.rssSubs || []).slice(0, 120),
       savedByBaseId: state.savedByBaseId || {},
       pinsBySpace: state.pinsBySpace || {},
+      placementsBySpace: compactPlacements,
       tombstones: tb,
     };
+    // Safety valve: if many pasted images push JSON near the 1.7 MB encrypted cap, re-trim inline data images tighter
+    if (maxDataImgLen > 45000) {
+      try {
+        if (JSON.stringify(snap).length > 1_150_000) {
+          return buildDeviceVaultSnapshot(40000);
+        }
+      } catch {}
+    }
+    return snap;
   }
 
   async function mergeDeviceVaultSnapshot(remote) {
@@ -29516,22 +29576,84 @@
       }
     }
 
-    // 5. Merge Sheet documents by newest updatedAt
-    if (Array.isArray(remote.sheetDocs) && remote.sheetDocs.length && window.FEED_SHEET && typeof window.FEED_SHEET.exportDocs === "function" && typeof window.FEED_SHEET.importDocs === "function") {
+    // 5. Merge Sheet documents by newest updatedAt + apply deletion tombstones (zero zombie resurrection!)
+    if (window.FEED_SHEET && typeof window.FEED_SHEET.exportDocs === "function" && typeof window.FEED_SHEET.importDocs === "function") {
       const localDocs = window.FEED_SHEET.exportDocs() || [];
-      const byId = new Map(localDocs.map((d) => [d.id, d]));
+      const byId = new Map();
       let sheetChanged = false;
-      for (const rd of remote.sheetDocs) {
-        if (!rd || !rd.id) continue;
-        const ld = byId.get(rd.id);
-        if (!ld || Number(rd.updatedAt || 0) > Number(ld.updatedAt || 0)) {
-          byId.set(rd.id, rd);
+      for (const ld of localDocs) {
+        if (!ld || !ld.id) continue;
+        const delTs = Number(localTb.sheets[ld.id] || 0);
+        if (delTs && delTs >= Number(ld.updatedAt || 0)) {
           sheetChanged = true;
+          continue;
+        }
+        byId.set(ld.id, ld);
+      }
+      if (Array.isArray(remote.sheetDocs)) {
+        for (const rd of remote.sheetDocs) {
+          if (!rd || !rd.id) continue;
+          const delTs = Number(localTb.sheets[rd.id] || 0);
+          if (delTs && delTs >= Number(rd.updatedAt || 0)) continue;
+          const ld = byId.get(rd.id);
+          if (!ld || Number(rd.updatedAt || 0) > Number(ld.updatedAt || 0)) {
+            byId.set(rd.id, rd);
+            sheetChanged = true;
+          }
         }
       }
       if (sheetChanged) {
-        window.FEED_SHEET.importDocs(Array.from(byId.values()));
+        window.FEED_SHEET.importDocs(Array.from(byId.values()), { preserveActive: true, allowEmpty: true });
         changed = true;
+        if (typeof window.FEED_SHEET.reconcilePendingRelaySheets === "function") {
+          setTimeout(() => window.FEED_SHEET.reconcilePendingRelaySheets().catch(() => {}), 1200);
+        }
+      }
+    }
+
+    // 5b. Merge pinsBySpace & 2D desk placementsBySpace (excluding deleted card tombstones)
+    if (remote.pinsBySpace && typeof remote.pinsBySpace === "object") {
+      let pinsChanged = false;
+      for (const [spId, rPins] of Object.entries(remote.pinsBySpace)) {
+        if (!spId || !Array.isArray(rPins)) continue;
+        const curArr = Array.isArray(state.pinsBySpace[spId]) ? state.pinsBySpace[spId] : [];
+        const filteredCur = curArr.filter((p) => p && p.baseId && !localTb.cards[p.baseId]);
+        if (filteredCur.length !== curArr.length) {
+          state.pinsBySpace[spId] = filteredCur;
+          pinsChanged = true;
+        }
+        const seen = new Set(filteredCur.map((p) => p.baseId));
+        for (const rp of rPins) {
+          if (!rp || !rp.baseId || localTb.cards[rp.baseId] || seen.has(rp.baseId)) continue;
+          filteredCur.push({ ...rp });
+          seen.add(rp.baseId);
+          pinsChanged = true;
+        }
+        state.pinsBySpace[spId] = filteredCur;
+      }
+      if (pinsChanged) {
+        persistPinsLocal({ skipVaultPush: true });
+        changed = true;
+      }
+    }
+    if (remote.placementsBySpace && typeof remote.placementsBySpace === "object") {
+      for (const [spId, rPosMap] of Object.entries(remote.placementsBySpace)) {
+        if (!spId || !rPosMap || typeof rPosMap !== "object") continue;
+        const localPm = (state.placementsBySpace[spId] ||= {});
+        let pmChanged = false;
+        for (const [cid, pos] of Object.entries(rPosMap)) {
+          if (!cid || localTb.cards[cid] || !pos || typeof pos.gx !== "number" || typeof pos.gy !== "number") continue;
+          if (!localPm[cid]) {
+            localPm[cid] = { gx: pos.gx, gy: pos.gy };
+            pmChanged = true;
+          }
+        }
+        if (pmChanged) {
+          if (ENG.saveSpacePlacements) {
+            ENG.saveSpacePlacements({ spaceId: spId, positions: localPm, updatedAt: Date.now() }).catch?.(() => {});
+          }
+          changed = true;
+        }
       }
     }
 
@@ -29594,11 +29716,14 @@
     const S = window.FEED_SOCIAL;
     if (!S || typeof S.pullEncryptedVault !== "function" || typeof S.pushEncryptedVault !== "function") return null;
     if (!S.getPrefs().enabled || !S.getRelayBase()) return null;
-    if (_vaultSyncInFlight) return null;
+    if (_vaultSyncInFlight) {
+      if (push) _vaultPushPending = true;
+      return null;
+    }
     const now = Date.now();
     if (!push && silent && now - _vaultLastPullAt < 15000) return null;
     _vaultSyncInFlight = true;
-    _vaultLastPullAt = now;
+    if (pull) _vaultLastPullAt = now;
     try {
       let mergedAny = false;
       let expectedRev = S.getVaultMeta().rev || 0;
@@ -29618,7 +29743,11 @@
         if (pRes && pRes.conflict && pRes.remoteData) {
           await mergeDeviceVaultSnapshot(pRes.remoteData);
           const snap2 = buildDeviceVaultSnapshot();
-          await S.pushEncryptedVault(snap2, { expectedRev: pRes.remoteRev });
+          const pRes2 = await S.pushEncryptedVault(snap2, { expectedRev: pRes.remoteRev });
+          if (pRes2 && pRes2.conflict && pRes2.remoteData) {
+            await mergeDeviceVaultSnapshot(pRes2.remoteData);
+            _vaultPushPending = true;
+          }
         }
       }
       if (state.kreisDrawerOpen) renderSocialSourcesSection();
@@ -29638,6 +29767,10 @@
       return { ok: false, error: err };
     } finally {
       _vaultSyncInFlight = false;
+      if (_vaultPushPending) {
+        _vaultPushPending = false;
+        scheduleDeviceVaultPush();
+      }
     }
   }
 
@@ -29710,6 +29843,16 @@
           }
           if (safeHtml && safeHtml !== existing.sheetBodyHtml) {
             existing.sheetBodyHtml = safeHtml;
+            updated = true;
+          }
+          const nextTitle = p.title || (p.bodyText || "").slice(0, 72) || existing.title;
+          if (nextTitle && nextTitle !== existing.title) {
+            existing.title = nextTitle;
+            updated = true;
+          }
+          const nextBody = (p.bodyText || "").slice(0, 240);
+          if (nextBody && nextBody !== existing.body) {
+            existing.body = nextBody;
             updated = true;
           }
           if (existing.socialIsMutual !== !!p.isMutual) {
@@ -32390,7 +32533,11 @@
         stripEl.classList.toggle("hidden", !nextHtml);
       }
     }
-    const saveNow = () => { ENG.saveLocalCard(card).catch(() => {}); };
+    const saveNow = () => {
+      card.updatedAt = Date.now();
+      ENG.saveLocalCard(card).catch(() => {});
+      scheduleDeviceVaultPush();
+    };
     if (immediate) {
       clearTimeout(_bspSaveTimer);
       saveNow();
@@ -37584,6 +37731,11 @@
         jumpToCardInContext(cardId);
       },
       openKreisDrawer: () => setKreisDrawerOpen(true),
+      onSheetsChanged: () => scheduleDeviceVaultPush(),
+      onSheetDeleted: (sheetId) => {
+        recordDeletedSheetTombstone(sheetId);
+        scheduleDeviceVaultPush();
+      },
       openMyPortfolio: async () => {
         if (!window.FEED_SOCIAL) return;
         const id = await window.FEED_SOCIAL.ensureIdentity();
