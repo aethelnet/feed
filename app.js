@@ -1337,6 +1337,7 @@
     try {
       localStorage.setItem(SPACES_STORAGE_KEY, JSON.stringify(state.spaces));
     } catch {}
+    if (typeof scheduleDeviceVaultPush === "function") scheduleDeviceVaultPush();
   }
 
   const savedRoomStylesInit = loadRoomStylesLocal();
@@ -20151,8 +20152,10 @@
     }
     try { localStorage.setItem(CARD_GEO_KEY, JSON.stringify(_cardGeoOverrides)); } catch {}
     if (targetCard.isUserLocal || targetCard.isForgeDoc || targetCard.sheetDocId) {
+      targetCard.updatedAt = Date.now();
       ENG.saveLocalCard(targetCard).catch(() => {});
     }
+    scheduleDeviceVaultPush();
   }
 
   function openGeoPickerForCard(card) {
@@ -20312,11 +20315,98 @@
         ENG.saveLocalCard(card).catch(() => {});
         renderGrid();
         refreshMapLensIfOpen(false);
+        scheduleDeviceVaultPush();
         if (normVis !== "local") {
           syncLocalCardToRelay(card, { silent: false }).catch(() => {});
         } else {
           toast(`${hasImg ? T("Foto verortet", "Photo pinned") : T("Notiz verortet", "Note placed")}: ${window.FeedMapLens.formatGeoSummary(geo)}`);
         }
+      },
+      getMapEmptyDiagnostic: ({ totalGeo = 0, scopeFilter = "all", timeWindow = "all" } = {}) => {
+        const sp = activeSpace();
+        const S = window.FEED_SOCIAL;
+        const diag = S && typeof S.getLastFeedSyncDiag === "function" ? S.getLastFeedSyncDiag() : null;
+        if (totalGeo > 0) {
+          return {
+            text: T(
+              `${totalGeo} verortete Karte${totalGeo === 1 ? "" : "n"} durch Karten-Filter ausgeblendet`,
+              `${totalGeo} located card${totalGeo === 1 ? "" : "s"} hidden by map filter`
+            ),
+            action: "reset-map-filters",
+            actionLabel: T("Alle zeigen", "Show all"),
+          };
+        }
+        if (diag && !diag.enabled) {
+          return {
+            text: T("Relay ist aus (Nur lokal)", "Relay is off (Local-only)"),
+            action: "enable-relay",
+            actionLabel: T("Aktivieren", "Enable"),
+          };
+        }
+        if (diag && diag.hiddenOutside > 0 && diag.readFilter !== "all") {
+          return {
+            text: T(
+              `${diag.hiddenOutside} Beiträge durch Empfangsfilter (Kreis) ausgeblendet`,
+              `${diag.hiddenOutside} posts hidden by Circle receiver filter`
+            ),
+            action: "filter-all",
+            actionLabel: T("Alle zeigen", "Show all"),
+          };
+        }
+        if (sp && (sp.isPersonalDesk || sp.collectionOnly || sp.isUserSpace) && diag && diag.geoRawCount > 0) {
+          return {
+            text: T(
+              `In „${sp.name}“ sind 0 Orte · ${diag.geoRawCount} öffentliche auf „Mein Tisch“`,
+              `0 places in "${sp.name}" · ${diag.geoRawCount} public on "My Desk"`
+            ),
+            action: "goto-home-bay",
+            actionLabel: T("Zu Mein Tisch", "Go to My Desk"),
+          };
+        }
+        return {
+          text: T("0 Karten mit Ort in diesem Fach", "0 located cards in this bay"),
+          action: "sync-now",
+          actionLabel: T("↻ Aktualisieren", "↻ Refresh"),
+        };
+      },
+      runMapFix: async (act) => {
+        const S = window.FEED_SOCIAL;
+        if (act === "enable-relay" && S) {
+          S.setEnabled(true);
+          if (window.FEED_P2P) window.FEED_P2P.start();
+          renderSocialSourcesSection();
+          await syncSocialFeedCards({ force: true });
+          refreshMapLensIfOpen(true);
+          toast(T("Relay aktiviert", "Relay enabled"));
+        } else if (act === "filter-all" && S) {
+          S.setReadFilter("all");
+          renderSocialSourcesSection();
+          await syncSocialFeedCards({ force: true });
+          refreshMapLensIfOpen(true);
+          toast(T("Empfangsfilter: Alle", "Receiver filter: All"));
+        } else if (act === "goto-home-bay") {
+          const home = state.spaces.find((s) => !s.isPersonalDesk && !s.collectionOnly && !s.isUserSpace) || state.spaces[0];
+          if (home) {
+            state.activeSpaceId = home.id;
+            renderSpacePills();
+            renderGrid();
+            await syncSocialFeedCards({ force: true });
+            refreshMapLensIfOpen(true);
+          }
+        } else if (act === "sync-now") {
+          await syncSocialFeedCards({ force: true });
+          if (S?.getVaultMeta?.().enabled) await syncDeviceVault({ push: false, pull: true, silent: true }).catch(() => {});
+          refreshMapLensIfOpen(true);
+          toast(T("Karte aktualisiert", "Map refreshed"));
+        }
+      },
+      syncNow: async () => {
+        await syncSocialFeedCards({ force: true });
+        if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
+          await syncDeviceVault({ push: true, pull: true, silent: true }).catch(() => {});
+        }
+        refreshMapLensIfOpen(true);
+        toast(T("Karte & Sync aktualisiert", "Map & sync refreshed"));
       },
       toast,
     });
@@ -24217,6 +24307,7 @@
 
     await ENG.saveLocalCard(saved);
     closeCardModal();
+    scheduleDeviceVaultPush();
 
     // Jump cleanly to the target pool's Space so the newly saved card is immediately visible at (0,0)!
     const curSp = activeSpace();
@@ -26041,12 +26132,14 @@
         if (oldCard && oldCard.relayPostId && !oldCard.relayWasBurner && window.FEED_SOCIAL?.deleteFromRelay) {
           window.FEED_SOCIAL.deleteFromRelay(oldCard.relayPostId).catch(() => {});
         }
+        recordDeletedCardTombstone(id);
         if (idx >= 0) DATA.cards.splice(idx, 1);
         await ENG.deleteLocalCard(id);
       }
       closeCardModal();
       renderGrid();
       refreshMapLensIfOpen(false);
+      scheduleDeviceVaultPush();
       toast("Lokale Karte gelöscht");
       return;
     }
@@ -28113,17 +28206,26 @@
   window.addEventListener("focus", () => {
     refreshSocialWotLive({ force: false });
     syncSocialFeedCards({ force: false }).catch(() => {});
+    if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
+      syncDeviceVault({ push: false, pull: true, silent: true }).catch(() => {});
+    }
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
       refreshSocialWotLive({ force: false });
       syncSocialFeedCards({ force: false }).catch(() => {});
+      if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
+        syncDeviceVault({ push: false, pull: true, silent: true }).catch(() => {});
+      }
     }
   });
   setInterval(() => {
     if (document.visibilityState === "visible") {
       refreshSocialWotLive({ force: false });
       syncSocialFeedCards({ force: false }).catch(() => {});
+      if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
+        syncDeviceVault({ push: false, pull: true, silent: true }).catch(() => {});
+      }
     }
   }, 25000);
   setTimeout(() => refreshSocialWotLive({ force: true }), 900);
@@ -28820,7 +28922,45 @@
          </div>`
       : "";
 
+    const vMeta = typeof S.getVaultMeta === "function" ? S.getVaultMeta() : { enabled: false, rev: 0, lastSyncAt: 0 };
+    const vStatusTxt = vMeta.enabled
+      ? vMeta.lastSyncAt
+        ? `${T("E2E-Sync ✓", "E2E Sync ✓")} · v${vMeta.rev || 1} · ${formatSocialAge(Math.floor(vMeta.lastSyncAt / 1000))}`
+        : T("E2E-Sync aktiv", "E2E Sync on")
+      : T("Aus", "Off");
+    const pendingPairHtml = vaultUiState.pendingPair
+      ? `<div class="soc-pair-confirm-card">
+           <div class="soc-row-between">
+             <span class="mono sm">${T("EIGENES GERÄT KOPPELN", "PAIR YOUR OWN DEVICE")}</span>
+             <button type="button" class="soc-micro-btn" id="btn-soc-pair-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
+           </div>
+           <div class="sm">${T(
+             `Möchtest du dieses Gerät als <strong>${esc(vaultUiState.pendingPair.name)}</strong> (${esc(S.formatShortId(vaultUiState.pendingPair.pubId))}) koppeln und deine verschlüsselten Fächer, Blätter & Karten synchronisieren?`,
+             `Pair this device as <strong>${esc(vaultUiState.pendingPair.name)}</strong> (${esc(S.formatShortId(vaultUiState.pendingPair.pubId))}) and sync your encrypted bays, sheets & cards?`
+           )}</div>
+           <div class="soc-btn-row">
+             <button type="button" class="btn primary sm" id="btn-soc-pair-confirm">${T("Koppeln & synchronisieren", "Pair & sync now")}</button>
+             <button type="button" class="btn ghost sm" id="btn-soc-pair-cancel">${T("Abbrechen", "Cancel")}</button>
+           </div>
+         </div>`
+      : "";
+    const vaultQrHtml = vaultUiState.pairQr
+      ? `<div class="soc-vault-qr-panel">
+           <div class="soc-row-between">
+             <span class="mono sm">${T("KOPPLUNGS-QR (NUR EIGENE GERÄTE)", "PAIRING QR (YOUR DEVICES ONLY)")}</span>
+             <button type="button" class="soc-micro-btn" id="btn-soc-vault-qr-close" title="${T("Ausblenden", "Hide")}">×</button>
+           </div>
+           ${vaultUiState.pairQr.svg ? `<div class="soc-vault-qr-box" id="soc-vault-qr-box">${vaultUiState.pairQr.svg}</div>` : ""}
+           <div class="muted sm">${T("Mit Handy-Kamera scannen (enthält deinen privaten Schlüssel — niemals mit Fremden teilen, blendet nach 90 s automatisch aus).", "Scan with your phone camera (contains your private key — never share with others, auto-hides after 90s).")}</div>
+           <div class="soc-inline-form">
+             <input type="text" class="soc-inp mono" readonly value="${esc(vaultUiState.pairQr.url)}" aria-label="Pairing link" />
+             <button type="button" class="btn ghost sm" id="btn-soc-vault-copy">${T("Link kopieren", "Copy link")}</button>
+           </div>
+         </div>`
+      : "";
+
     body.innerHTML = `
+      ${pendingPairHtml}
       ${emptyIntroHtml}
       ${reqHtml}
 
@@ -28842,6 +28982,23 @@
           <button type="button" class="btn primary sm" id="btn-soc-open-my-space" title="${T("Deinen eigenen Nutzer-Tisch / dein Portfolio öffnen & per Grid-Lock anordnen", "Open your own User-Space / Portfolio & arrange with Grid-Lock")}">${T("Mein Portfolio ↗", "My Portfolio ↗")}</button>
           <button type="button" class="btn ghost sm" id="btn-soc-copy-portfolio" title="${T("Einen Profil- & Portfolio-Link (#u=…) teilen — Besucher sehen deinen Tisch & können dir direkt folgen", "Share one Profile & Portfolio link (#u=…) — visitors see your desk & can follow you directly")}">${T("Profil-Link teilen", "Share profile link")}</button>
           <span class="mono sm muted" style="margin-left:auto;">${id ? esc(S.formatShortId(id.pubId)) : T("Schlüssel beim 1. Post", "Key on 1st post")}</span>
+        </div>
+      </div>
+
+      <div class="soc-sub-blk" id="soc-device-sync-blk">
+        <div class="soc-row-between">
+          <span class="mono sm">${T("EIGENE GERÄTE (PC ↔ HANDY SYNC)", "YOUR DEVICES (PC ↔ PHONE SYNC)")}</span>
+          <span class="soc-badge mono ${vMeta.enabled ? "is-fol" : ""}" id="soc-vault-status-badge">${esc(vStatusTxt)}</span>
+        </div>
+        <div class="muted sm">${T("Synchronisiert Schlüssel, Fächer, Notizen, Blätter & Karten-Pins Ende-zu-Ende verschlüsselt (AES-256-GCM) über WLAN & Mobilfunk — der Server sieht nur Chiffretext.", "Syncs your key, bays, notes, sheets & map pins end-to-end encrypted (AES-256-GCM) over Wi-Fi & mobile data — server only sees opaque ciphertext.")}</div>
+        <div class="soc-btn-row">
+          <button type="button" class="btn primary sm" id="btn-soc-vault-qr">${T("Gerät koppeln (QR)", "Pair device (QR)")}</button>
+          <button type="button" class="btn ghost sm" id="btn-soc-vault-sync">${T("Jetzt syncen", "Sync now")}</button>
+        </div>
+        ${vaultQrHtml}
+        <div class="soc-inline-form" style="margin-top:4px;">
+          <input type="text" id="inp-soc-pair-code" class="soc-inp mono" placeholder="${T("Oder Kopplungs-Link (#pair=…) einfügen…", "Or paste pairing link (#pair=…)…")}" />
+          <button type="button" class="btn ghost sm" id="btn-soc-pair-apply">${T("Koppeln", "Pair")}</button>
         </div>
       </div>
 
@@ -29117,6 +29274,340 @@
       }
       return null;
     }
+  }
+
+  /* ==================== v167: ENCRYPTED MULTI-DEVICE VAULT SYNC (CRDT MERGE + TOMBSTONES) ==================== */
+  const VAULT_TOMBSTONE_KEY = "feed_vault_tombstones_v1";
+  const vaultUiState = { pairQr: null, pairQrTimer: null, pendingPair: null, pendingRaw: "" };
+  let _vaultSyncInFlight = false;
+  let _vaultLastPullAt = 0;
+  let _vaultPushTimer = null;
+
+  function loadVaultTombstones() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(VAULT_TOMBSTONE_KEY) || "{}");
+      return {
+        cards: raw && raw.cards && typeof raw.cards === "object" ? raw.cards : {},
+        sheets: raw && raw.sheets && typeof raw.sheets === "object" ? raw.sheets : {},
+      };
+    } catch {
+      return { cards: {}, sheets: {} };
+    }
+  }
+
+  function saveVaultTombstones(tb) {
+    try {
+      const trim = (obj) => {
+        const entries = Object.entries(obj || {}).sort((a, b) => Number(b[1] || 0) - Number(a[1] || 0)).slice(0, 300);
+        return Object.fromEntries(entries);
+      };
+      localStorage.setItem(VAULT_TOMBSTONE_KEY, JSON.stringify({ cards: trim(tb.cards), sheets: trim(tb.sheets) }));
+    } catch {}
+  }
+
+  function recordDeletedCardTombstone(cardId) {
+    if (!cardId) return;
+    const tb = loadVaultTombstones();
+    tb.cards[String(cardId)] = Date.now();
+    saveVaultTombstones(tb);
+  }
+
+  function trimCardForVault(card) {
+    const c = { ...card };
+    delete c._eval;
+    delete c._sm;
+    delete c._dist;
+    delete c._aff;
+    delete c._isCuratedInSpace;
+    delete c.rawSocialPost;
+    // Bound inline base64 data URLs so the encrypted vault never overflows 1.7 MB
+    if (typeof c.coverImage === "string" && c.coverImage.startsWith("data:image/") && c.coverImage.length > 140000) {
+      delete c.coverImage;
+    }
+    if (Array.isArray(c.blocks)) {
+      c.blocks = c.blocks.map((b) => {
+        if (b && typeof b.imageUrl === "string" && b.imageUrl.startsWith("data:image/") && b.imageUrl.length > 140000) {
+          return { ...b, imageUrl: "" };
+        }
+        return b;
+      });
+    }
+    return c;
+  }
+
+  function buildDeviceVaultSnapshot() {
+    const S = window.FEED_SOCIAL;
+    const tb = loadVaultTombstones();
+    const localCards = (DATA.cards || [])
+      .filter((c) => c && (c.isUserLocal || c.isForgeDoc || c.sheetDocId) && !c.isStarterGuide && !tb.cards[c.id])
+      .slice(0, 120)
+      .map(trimCardForVault);
+    const spaces = (state.spaces || [])
+      .filter((s) => s && !s.isUserSpace)
+      .slice(0, 32)
+      .map((s) => ({ ...s }));
+    const sheetDocs = window.FEED_SHEET && typeof window.FEED_SHEET.exportDocs === "function"
+      ? window.FEED_SHEET.exportDocs().slice(0, 80)
+      : [];
+    const socialPrefs = S ? S.getPrefs() : null;
+    const profile = S && typeof S.getLocalProfile === "function" ? S.getLocalProfile() : null;
+    return {
+      schema: "feed-vault-snap-v1",
+      exportedAt: Date.now(),
+      profile,
+      socialPrefs: socialPrefs
+        ? {
+            following: socialPrefs.following || {},
+            vouches: socialPrefs.vouches || {},
+            groups: socialPrefs.groups || {},
+            muted: socialPrefs.muted || {},
+            readFilter: socialPrefs.readFilter || "all",
+            defaultNameVis: socialPrefs.defaultNameVis || "all",
+            defaultContentVis: socialPrefs.defaultContentVis || "all",
+            defaultMediaVis: socialPrefs.defaultMediaVis || "all",
+          }
+        : null,
+      spaces,
+      sheetDocs,
+      localCards,
+      cardGeoOverrides: { ..._cardGeoOverrides },
+      rssSubs: (state.rssSubs || []).slice(0, 120),
+      savedByBaseId: state.savedByBaseId || {},
+      pinsBySpace: state.pinsBySpace || {},
+      tombstones: tb,
+    };
+  }
+
+  async function mergeDeviceVaultSnapshot(remote) {
+    if (!remote || remote.schema !== "feed-vault-snap-v1") return false;
+    let changed = false;
+    const localTb = loadVaultTombstones();
+    const remTb = remote.tombstones || { cards: {}, sheets: {} };
+    for (const [cid, ts] of Object.entries(remTb.cards || {})) {
+      if (Number(ts || 0) > Number(localTb.cards[cid] || 0)) localTb.cards[cid] = Number(ts || 0);
+    }
+    for (const [sid, ts] of Object.entries(remTb.sheets || {})) {
+      if (Number(ts || 0) > Number(localTb.sheets[sid] || 0)) localTb.sheets[sid] = Number(ts || 0);
+    }
+    saveVaultTombstones(localTb);
+
+    // 1. Apply card deletions from tombstones
+    for (let i = DATA.cards.length - 1; i >= 0; i--) {
+      const c = DATA.cards[i];
+      if (c && c.isUserLocal && localTb.cards[c.id]) {
+        const cTs = Number(c.updatedAt || c.createdAt || 0);
+        if (localTb.cards[c.id] >= cTs) {
+          DATA.cards.splice(i, 1);
+          ENG.deleteLocalCard(c.id).catch(() => {});
+          changed = true;
+        }
+      }
+    }
+
+    // 2. Merge local cards (Notes, Map Notes, Photo Pins, Local Sheets) by newest timestamp
+    if (Array.isArray(remote.localCards)) {
+      for (const rc of remote.localCards) {
+        if (!rc || !rc.id) continue;
+        const rTs = Number(rc.updatedAt || rc.createdAt || 0);
+        if (localTb.cards[rc.id] && localTb.cards[rc.id] >= rTs) continue;
+        const idx = DATA.cards.findIndex((x) => x && x.id === rc.id);
+        if (idx < 0) {
+          DATA.cards.unshift(rc);
+          if (rc.geo && window.FeedMapLens?.normalizeGeo) {
+            _cardGeoOverrides[rc.id] = window.FeedMapLens.normalizeGeo(rc.geo);
+          }
+          await ENG.saveLocalCard(rc).catch(() => {});
+          changed = true;
+        } else {
+          const lc = DATA.cards[idx];
+          const lTs = Number(lc.updatedAt || lc.createdAt || 0);
+          if (rTs > lTs || (rc.geo && !lc.geo) || (rc.relayPostId && !lc.relayPostId)) {
+            DATA.cards[idx] = { ...lc, ...rc };
+            if (rc.geo && window.FeedMapLens?.normalizeGeo) {
+              _cardGeoOverrides[rc.id] = window.FeedMapLens.normalizeGeo(rc.geo);
+            }
+            await ENG.saveLocalCard(DATA.cards[idx]).catch(() => {});
+            changed = true;
+          }
+        }
+      }
+    }
+
+    // 3. Merge geo overrides
+    if (remote.cardGeoOverrides && typeof remote.cardGeoOverrides === "object" && window.FeedMapLens?.normalizeGeo) {
+      for (const [cid, g] of Object.entries(remote.cardGeoOverrides)) {
+        if (localTb.cards[cid]) continue;
+        const norm = window.FeedMapLens.normalizeGeo(g);
+        if (!norm) continue;
+        const cur = _cardGeoOverrides[cid];
+        if (!cur || Number(norm.ts || 0) > Number(cur.ts || 0)) {
+          _cardGeoOverrides[cid] = norm;
+          const cardObj = DATA.cards.find((x) => x && x.id === cid);
+          if (cardObj) cardObj.geo = norm;
+          changed = true;
+        }
+      }
+      try { localStorage.setItem(CARD_GEO_KEY, JSON.stringify(_cardGeoOverrides)); } catch {}
+    }
+
+    // 4. Merge spaces (union of bays + curatedCardIds minus deleted)
+    if (Array.isArray(remote.spaces)) {
+      for (const rsp of remote.spaces) {
+        if (!rsp || !rsp.id || rsp.isUserSpace) continue;
+        const lsp = state.spaces.find((s) => s && s.id === rsp.id);
+        if (!lsp) {
+          const cleanedCur = (rsp.curatedCardIds || []).filter((id) => !localTb.cards[id]);
+          state.spaces.push({ ...rsp, curatedCardIds: cleanedCur });
+          changed = true;
+        } else {
+          const unionCur = Array.from(new Set([...(lsp.curatedCardIds || []), ...(rsp.curatedCardIds || [])])).filter((id) => !localTb.cards[id]);
+          if (unionCur.length !== (lsp.curatedCardIds || []).length) {
+            lsp.curatedCardIds = unionCur;
+            changed = true;
+          }
+          if (Number(rsp.lastUsedAt || 0) > Number(lsp.lastUsedAt || 0)) {
+            if (rsp.name) lsp.name = rsp.name;
+            if (rsp.color) lsp.color = rsp.color;
+            if (typeof rsp.socialRadius === "number") lsp.socialRadius = rsp.socialRadius;
+            lsp.lastUsedAt = rsp.lastUsedAt;
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        try { localStorage.setItem(SPACES_STORAGE_KEY, JSON.stringify(state.spaces)); } catch {}
+      }
+    }
+
+    // 5. Merge Sheet documents by newest updatedAt
+    if (Array.isArray(remote.sheetDocs) && remote.sheetDocs.length && window.FEED_SHEET && typeof window.FEED_SHEET.exportDocs === "function" && typeof window.FEED_SHEET.importDocs === "function") {
+      const localDocs = window.FEED_SHEET.exportDocs() || [];
+      const byId = new Map(localDocs.map((d) => [d.id, d]));
+      let sheetChanged = false;
+      for (const rd of remote.sheetDocs) {
+        if (!rd || !rd.id) continue;
+        const ld = byId.get(rd.id);
+        if (!ld || Number(rd.updatedAt || 0) > Number(ld.updatedAt || 0)) {
+          byId.set(rd.id, rd);
+          sheetChanged = true;
+        }
+      }
+      if (sheetChanged) {
+        window.FEED_SHEET.importDocs(Array.from(byId.values()));
+        changed = true;
+      }
+    }
+
+    // 6. Merge RSS subscriptions by URL
+    if (Array.isArray(remote.rssSubs)) {
+      const existingUrls = new Set((state.rssSubs || []).map((r) => r && r.url).filter(Boolean));
+      let rssAdded = false;
+      for (const r of remote.rssSubs) {
+        if (r && r.url && !existingUrls.has(r.url)) {
+          state.rssSubs.push(r);
+          existingUrls.add(r.url);
+          rssAdded = true;
+        }
+      }
+      if (rssAdded) {
+        persistRssSubs();
+        changed = true;
+      }
+    }
+
+    // 7. Merge savedByBaseId & social profile/prefs
+    if (remote.savedByBaseId && typeof remote.savedByBaseId === "object") {
+      for (const [bid, rec] of Object.entries(remote.savedByBaseId)) {
+        if (bid && rec && !state.savedByBaseId[bid]) {
+          state.savedByBaseId[bid] = { ...rec, baseId: rec.baseId || bid };
+          ENG.saveGalleryItem(state.savedByBaseId[bid]).catch(() => {});
+          changed = true;
+        }
+      }
+      if (changed) updateGalleryBadge();
+    }
+    if (remote.socialPrefs && window.FEED_SOCIAL && typeof window.FEED_SOCIAL.importBackupState === "function") {
+      const S = window.FEED_SOCIAL;
+      const curP = S.getPrefs();
+      const rp = remote.socialPrefs;
+      S.importBackupState({
+        prefs: {
+          ...curP,
+          following: { ...(rp.following || {}), ...(curP.following || {}) },
+          vouches: { ...(rp.vouches || {}), ...(curP.vouches || {}) },
+          muted: { ...(rp.muted || {}), ...(curP.muted || {}) },
+        },
+        profile: remote.profile || undefined,
+      });
+    }
+
+    if (changed) {
+      renderSpacePills();
+      renderPinRail();
+      if (state.appMode === "feed") {
+        renderGrid();
+        refreshMapLensIfOpen(false);
+      }
+      if (state.kreisDrawerOpen) renderSocialSourcesSection();
+    }
+    return changed;
+  }
+
+  async function syncDeviceVault({ push = true, pull = true, silent = false } = {}) {
+    const S = window.FEED_SOCIAL;
+    if (!S || typeof S.pullEncryptedVault !== "function" || typeof S.pushEncryptedVault !== "function") return null;
+    if (!S.getPrefs().enabled || !S.getRelayBase()) return null;
+    if (_vaultSyncInFlight) return null;
+    const now = Date.now();
+    if (!push && silent && now - _vaultLastPullAt < 15000) return null;
+    _vaultSyncInFlight = true;
+    _vaultLastPullAt = now;
+    try {
+      let mergedAny = false;
+      let expectedRev = S.getVaultMeta().rev || 0;
+      if (pull) {
+        const res = await S.pullEncryptedVault();
+        if (res && res.ok && !res.empty && res.data) {
+          expectedRev = Math.max(expectedRev, Number(res.rev || 0));
+          mergedAny = await mergeDeviceVaultSnapshot(res.data);
+        }
+      }
+      if (push) {
+        const snap = buildDeviceVaultSnapshot();
+        const pRes = await S.pushEncryptedVault(snap, { expectedRev });
+        if (pRes && pRes.conflict && pRes.remoteData) {
+          await mergeDeviceVaultSnapshot(pRes.remoteData);
+          const snap2 = buildDeviceVaultSnapshot();
+          await S.pushEncryptedVault(snap2, { expectedRev: pRes.remoteRev });
+        }
+      }
+      if (state.kreisDrawerOpen) renderSocialSourcesSection();
+      if (!silent) {
+        const vm = S.getVaultMeta();
+        toast(
+          mergedAny
+            ? T(`Geräte-Sync fertig (v${vm.rev || 1}) — Änderungen zusammengeführt`, `Device sync complete (v${vm.rev || 1}) — merged updates`)
+            : T(`Geräte-Sync aktuell (v${vm.rev || 1}, AES-256-GCM)`, `Device sync up to date (v${vm.rev || 1}, AES-256-GCM)`)
+        );
+      }
+      return { ok: true, mergedAny };
+    } catch (err) {
+      if (!silent) {
+        toast(T(`Geräte-Sync fehlgeschlagen: ${err.message || err}`, `Device sync failed: ${err.message || err}`));
+      }
+      return { ok: false, error: err };
+    } finally {
+      _vaultSyncInFlight = false;
+    }
+  }
+
+  function scheduleDeviceVaultPush() {
+    const S = window.FEED_SOCIAL;
+    if (!S || !S.getVaultMeta?.().enabled || !S.getPrefs().enabled) return;
+    clearTimeout(_vaultPushTimer);
+    _vaultPushTimer = setTimeout(() => {
+      syncDeviceVault({ push: true, pull: false, silent: true }).catch(() => {});
+    }, 2200);
   }
 
   let _lastSocialFeedSyncAt = 0;
@@ -32877,7 +33368,13 @@
     if (!cardId) return;
     const sp = activeSpace();
     const tile = state.currentTiles.find((t) => t.baseId === cardId);
+    const oldCard = DATA.cards.find((c) => c && c.id === cardId);
+    if (oldCard && oldCard.relayPostId && !oldCard.relayWasBurner && window.FEED_SOCIAL?.deleteFromRelay) {
+      window.FEED_SOCIAL.deleteFromRelay(oldCard.relayPostId).catch(() => {});
+    }
+    recordDeletedCardTombstone(cardId);
     DATA.cards = DATA.cards.filter((c) => c.id !== cardId);
+    scheduleDeviceVaultPush();
     for (const s of state.spaces) {
       if (Array.isArray(s.curatedCardIds)) s.curatedCardIds = s.curatedCardIds.filter((id) => id !== cardId);
       if (state.placementsBySpace[s.id]) delete state.placementsBySpace[s.id][cardId];
@@ -36777,6 +37274,19 @@
       } catch {}
     } else if (location.hash && /^#(impressum|datenschutz|imprint|privacy)$/i.test(location.hash)) {
       $("#privacy-modal")?.classList.remove("hidden");
+    } else if (location.hash && location.hash.startsWith("#pair=") && window.FEED_SOCIAL && typeof window.FEED_SOCIAL.parseDevicePairInput === "function") {
+      const rawHash = location.hash;
+      try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+      window.FEED_SOCIAL.parseDevicePairInput(rawHash)
+        .then((parsed) => {
+          vaultUiState.pendingPair = parsed;
+          vaultUiState.pendingRaw = rawHash;
+          setKreisDrawerOpen(true);
+          renderSocialSourcesSection();
+        })
+        .catch((err) => {
+          toast(T(`Kopplungs-Link ungültig: ${err.message || err}`, `Invalid pairing link: ${err.message || err}`));
+        });
     } else if (location.hash && location.hash.startsWith("#u=") && window.FEED_SOCIAL) {
       const pubId = decodeURIComponent(location.hash.slice(3)).replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
       if (pubId.length >= 8) {
@@ -37222,6 +37732,76 @@
       S.mutePerson({ pubId: reqMute.dataset.socReqMute, name: reqMute.dataset.socReqName || "" });
       renderSocialSourcesSection();
       toast(T("Schlüssel stummgeschaltet", "Key muted"));
+      return;
+    }
+    if (e.target.closest("#btn-soc-vault-qr")) {
+      try {
+        const qrObj = await S.buildDevicePairLink();
+        vaultUiState.pairQr = qrObj;
+        clearTimeout(vaultUiState.pairQrTimer);
+        vaultUiState.pairQrTimer = setTimeout(() => {
+          vaultUiState.pairQr = null;
+          if (state.kreisDrawerOpen) renderSocialSourcesSection();
+        }, 90000);
+        renderSocialSourcesSection();
+        syncDeviceVault({ push: true, pull: true, silent: true }).catch(() => {});
+        toast(T("Kopplungs-QR bereit — mit eigenem Handy scannen", "Pairing QR ready — scan with your own phone"));
+      } catch (err) {
+        toast(T(`Kopplungs-QR fehlgeschlagen: ${err.message || err}`, `Pairing QR failed: ${err.message || err}`));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-vault-qr-close")) {
+      clearTimeout(vaultUiState.pairQrTimer);
+      vaultUiState.pairQr = null;
+      renderSocialSourcesSection();
+      return;
+    }
+    if (e.target.closest("#btn-soc-vault-copy") && vaultUiState.pairQr?.url) {
+      navigator.clipboard?.writeText(vaultUiState.pairQr.url).catch(() => {});
+      toast(T("Kopplungs-Link kopiert (privat halten!)", "Pairing link copied (keep private!)"));
+      return;
+    }
+    if (e.target.closest("#btn-soc-vault-sync")) {
+      S.setVaultEnabled(true);
+      await syncDeviceVault({ push: true, pull: true, silent: false });
+      await syncSocialFeedCards({ force: true });
+      return;
+    }
+    if (e.target.closest("#btn-soc-pair-apply")) {
+      const raw = $("#inp-soc-pair-code")?.value || "";
+      if (!raw.trim()) return;
+      try {
+        const parsed = await S.parseDevicePairInput(raw);
+        vaultUiState.pendingPair = parsed;
+        vaultUiState.pendingRaw = raw.trim();
+        renderSocialSourcesSection();
+      } catch (err) {
+        toast(T(`Kopplungs-Link ungültig: ${err.message || err}`, `Invalid pairing link: ${err.message || err}`));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-pair-confirm") && vaultUiState.pendingRaw) {
+      const raw = vaultUiState.pendingRaw;
+      vaultUiState.pendingPair = null;
+      vaultUiState.pendingRaw = "";
+      try {
+        const applied = await S.applyDevicePairInput(raw);
+        if (window.FEED_P2P) window.FEED_P2P.start();
+        renderSocialSourcesSection();
+        await syncDeviceVault({ push: true, pull: true, silent: true });
+        await syncSocialFeedCards({ force: true });
+        refreshMapLensIfOpen(true);
+        toast(T(`Gerät gekoppelt als ${applied.name} — verschlüsselter Sync aktiv`, `Device paired as ${applied.name} — encrypted sync active`));
+      } catch (err) {
+        toast(T(`Koppeln fehlgeschlagen: ${err.message || err}`, `Pairing failed: ${err.message || err}`));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-pair-cancel")) {
+      vaultUiState.pendingPair = null;
+      vaultUiState.pendingRaw = "";
+      renderSocialSourcesSection();
       return;
     }
     if (e.target.closest("#btn-soc-toggle-enabled")) {
@@ -38898,6 +39478,9 @@
   requestAnimationFrame(tick);
   checkArtifactHashOpen();
   syncSocialFeedCards();
+  if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
+    setTimeout(() => syncDeviceVault({ push: false, pull: true, silent: true }).catch(() => {}), 600);
+  }
 
   async function handleP2PCodePayload(raw) {
     if (!window.FEED_P2P || !raw) return false;

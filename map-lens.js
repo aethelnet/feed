@@ -895,16 +895,36 @@
     // 8. Scale bar
     drawNiceScaleBar(ctx, w, h, colors);
 
-    // Update live readout in bottom hairline bar
+    // Update live readout in bottom hairline bar + actionable empty-state hint (visible on both desktop & mobile!)
+    const totalGeo = allCards.filter((c) => c && normalizeGeo(c.geo)).length;
     const countEl = hostEl && hostEl.querySelector("#map-count-lbl");
     if (countEl) {
-      const totalGeo = allCards.filter((c) => c && normalizeGeo(c.geo)).length;
       const winLbl = timeWindow === "all" ? T("Alle", "All") : timeWindow === "24h" ? "24h" : timeWindow === "7d" ? T("7T", "7d") : T("30T", "30d");
       const scopeTag = scopeFilter === "friends" ? ` · ${T("Freunde", "Friends")}` : "";
       const scaleTag = isMetricScale ? ` · ${T("Nahmaßstab", "Local scale")}` : "";
       countEl.textContent = totalGeo
         ? `${items.length}/${totalGeo} ${T("verortet", "located")} · ${winLbl}${scopeTag}${scaleTag}`
-        : T("0 Karten mit Ort in diesem Fach", "0 located cards in this bay");
+        : T("0 Karten mit Ort", "0 located cards");
+    }
+    const emptyEl = hostEl && hostEl.querySelector("#map-empty-hint");
+    if (emptyEl) {
+      if (items.length > 0 || placeMode || fpEdit || pendingPin) {
+        emptyEl.classList.add("hidden");
+        emptyEl.innerHTML = "";
+      } else {
+        const diag = bridge && typeof bridge.getMapEmptyDiagnostic === "function"
+          ? bridge.getMapEmptyDiagnostic({ totalGeo, scopeFilter, timeWindow })
+          : null;
+        if (diag && diag.text) {
+          emptyEl.innerHTML = `
+            <span class="mono sm">${esc(diag.text)}</span>
+            ${diag.action && diag.actionLabel ? `<button type="button" class="btn primary sm" data-map-fix="${esc(diag.action)}">${esc(diag.actionLabel)}</button>` : ""}`;
+          emptyEl.classList.remove("hidden");
+        } else {
+          emptyEl.classList.add("hidden");
+          emptyEl.innerHTML = "";
+        }
+      }
     }
   }
 
@@ -1347,12 +1367,14 @@
     if (!hostEl) return;
     hostEl.innerHTML = `
       <canvas id="map-lens-canvas" class="map-lens-canvas" aria-label="${esc(T("Karten-Ansicht", "Map View"))}"></canvas>
+      <div id="map-empty-hint" class="map-empty-hint hidden" role="status" aria-live="polite"></div>
       <div id="map-preview-drawer" class="map-preview-drawer hidden" role="region" aria-label="${esc(T("Karten-Vorschau", "Card preview"))}"></div>
       <div id="map-place-panel" class="map-place-panel hidden" role="dialog" aria-label="${esc(T("Notiz an Ort anlegen", "Create note at place"))}"></div>
       <div class="map-zoom-col" aria-label="${esc(T("Karten-Zoom", "Map zoom"))}">
         <button type="button" class="btn ghost icon sm" id="btn-map-zin" title="${esc(T("Hineinzoomen", "Zoom in"))}">+</button>
         <button type="button" class="btn ghost icon sm" id="btn-map-zout" title="${esc(T("Herauszoomen", "Zoom out"))}">−</button>
         <button type="button" class="btn ghost icon sm" id="btn-map-fit" title="${esc(T("Auf verortete Karten zentrieren", "Center on located cards"))}">◎</button>
+        <button type="button" class="btn ghost icon sm" id="btn-map-sync" title="${esc(T("Relay & Geräte-Sync jetzt abrufen", "Refresh relay & device sync now"))}">↻</button>
       </div>
       <div class="map-bottom-bar" id="map-bottom-main" role="region" aria-label="${esc(T("Zeit & Ort", "Time & place"))}">
         <div class="map-bar-left">
@@ -1436,6 +1458,27 @@
       }
       if (e.target.closest("#btn-map-fit")) {
         fitToItems(true);
+        return;
+      }
+      if (e.target.closest("#btn-map-sync")) {
+        if (bridge && typeof bridge.syncNow === "function") bridge.syncNow();
+        return;
+      }
+      const fixBtn = e.target.closest("button[data-map-fix]");
+      if (fixBtn) {
+        const act = fixBtn.dataset.mapFix;
+        if (act === "reset-map-filters") {
+          scopeFilter = "all";
+          timeWindow = "all";
+          scrubRatio = 1.0;
+          selectedCluster = null;
+          renderPreviewDrawer();
+          updateScrubUi();
+          fitToItems(true);
+          requestDraw();
+        } else if (bridge && typeof bridge.runMapFix === "function") {
+          bridge.runMapFix(act);
+        }
         return;
       }
       if (e.target.closest("#btn-map-place-note")) {

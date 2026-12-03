@@ -2633,6 +2633,69 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
             self.assertEqual(by_title["Friends Place"]["geo"], {"enc": e2ee_blob})
             self.assertNotIn("geo", by_title["Bad Geo"])
 
+    def test_v167_encrypted_device_vault_auth_sig_and_conflict(self):
+        from feed_server import VaultConflictError, build_social_vault_payload
+
+        def b64u(raw: bytes) -> str:
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        def make_keypair(priv: int) -> tuple[int, str, str]:
+            pt = _p256_mul(priv, (P256_GX, P256_GY))
+            assert pt is not None
+            raw = b"\x04" + pt[0].to_bytes(32, "big") + pt[1].to_bytes(32, "big")
+            pub = b64u(raw)
+            return priv, pub, p256_pub_id(pub)
+
+        def sign_msg(priv: int, msg: bytes, nonce: int) -> str:
+            z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+            pt = _p256_mul(nonce, (P256_GX, P256_GY))
+            assert pt is not None
+            r = pt[0] % P256_N
+            s = (pow(nonce, -1, P256_N) * (z + r * priv)) % P256_N
+            return b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+        alice = make_keypair(0xA11CE167000100020003000400050006)
+        bob = make_keypair(0xB0B00167000100020003000400050006)
+        now = int(time.time())
+
+        def make_vault_req(kp, rev, ct, nonce, ts=now):
+            ct_h = hashlib.sha256(ct.encode("utf-8")).hexdigest()
+            msg = build_social_vault_payload(rev=rev, ciphertext_hash=ct_h, updated_at=ts, pub_key=kp[1])
+            return {"rev": rev, "ciphertext": ct, "updatedAt": ts, "pubKey": kp[1], "sig": sign_msg(kp[0], msg, nonce)}
+
+        with tempfile.TemporaryDirectory() as td:
+            store = SocialStore(Path(td) / "v167_vault.sqlite3")
+            ct1 = "FEED_VAULT_V1:aXZfMTIzNDU2Nzg5MA:Y2lwaGVydGV4dF9vbmU"
+            ct2 = "FEED_VAULT_V1:aXZfOTg3NjU0MzIxMA:Y2lwaGVydGV4dF90d28"
+
+            # 1. Valid signed vault upsert -> stored & readable ONLY by owner pub_id
+            r1 = store.upsert_vault(make_vault_req(alice, 1, ct1, 0x9101))
+            self.assertEqual(r1["pubId"], alice[2])
+            self.assertEqual(r1["rev"], 1)
+            self.assertEqual(store.get_vault(alice[2])["ciphertext"], ct1)
+            self.assertIsNone(store.get_vault(bob[2]))
+
+            # 2. Forged signature rejected with PermissionError
+            bad_req = make_vault_req(alice, 2, ct2, 0x9102)
+            bad_req["ciphertext"] = "FEED_VAULT_V1:aXZfOTg3NjU0MzIxMA:dGFtcGVyZWQ"
+            with self.assertRaises(PermissionError):
+                store.upsert_vault(bad_req)
+
+            # 3. Non-encrypted plaintext prefix rejected with ValueError
+            with self.assertRaises(ValueError):
+                store.upsert_vault(make_vault_req(alice, 2, '{"plaintext":true}', 0x9103))
+
+            # 4. Stale revision triggers VaultConflictError returning remote vault for clean CRDT merge
+            with self.assertRaises(VaultConflictError) as ctx:
+                store.upsert_vault(make_vault_req(alice, 1, ct2, 0x9104))
+            self.assertEqual(ctx.exception.remote["rev"], 1)
+            self.assertEqual(ctx.exception.remote["ciphertext"], ct1)
+
+            # 5. Advancing to rev=2 succeeds cleanly
+            r2 = store.upsert_vault(make_vault_req(alice, 2, ct2, 0x9105))
+            self.assertEqual(r2["rev"], 2)
+            self.assertEqual(store.get_vault(alice[2])["ciphertext"], ct2)
+
 
 if __name__ == "__main__":
     unittest.main()

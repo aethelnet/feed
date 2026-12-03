@@ -7256,6 +7256,16 @@ def build_social_auth_payload(*, window_ts: int, pub_key: str) -> bytes:
     return "\n".join(["feed-social-auth-v1", str(int(window_ts)), pub_key]).encode("utf-8")
 
 
+def build_social_vault_payload(*, rev: int, ciphertext_hash: str, updated_at: int, pub_key: str) -> bytes:
+    return "\n".join(["feed-vault-v1", str(int(rev)), str(ciphertext_hash or ""), str(int(updated_at)), pub_key]).encode("utf-8")
+
+
+class VaultConflictError(Exception):
+    def __init__(self, remote: dict):
+        super().__init__("Vault revision conflict")
+        self.remote = remote
+
+
 _AUTH_CACHE_LOCK = threading.Lock()
 _AUTH_HEADER_CACHE: dict[tuple[str, int, str], tuple[str, float]] = {}
 
@@ -7403,6 +7413,18 @@ class SocialStore:
                 }
                 if "enc_pub_key" not in prof_cols:
                     conn.execute("ALTER TABLE social_profiles ADD COLUMN enc_pub_key TEXT NOT NULL DEFAULT ''")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS social_vaults (
+                        pub_id TEXT PRIMARY KEY,
+                        pub_key TEXT NOT NULL,
+                        rev INTEGER NOT NULL DEFAULT 1,
+                        ciphertext TEXT NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        sig TEXT NOT NULL
+                    )
+                    """
+                )
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict:
@@ -8047,6 +8069,87 @@ class SocialStore:
                     out["wot"] = viewer_wot_nodes.get(p["pubId"])
             visible.append(out)
         return visible
+
+    def get_vault(self, pub_id: str) -> dict | None:
+        clean_id = re.sub(r"[^a-f0-9]", "", str(pub_id or "").lower())
+        if len(clean_id) < 8:
+            return None
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT pub_id, rev, ciphertext, updated_at FROM social_vaults WHERE pub_id = ?",
+                    (clean_id,),
+                ).fetchone()
+        if not row:
+            return None
+        return {
+            "pubId": row["pub_id"],
+            "rev": int(row["rev"]),
+            "ciphertext": row["ciphertext"],
+            "updatedAt": int(row["updated_at"]),
+        }
+
+    def upsert_vault(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid JSON object")
+        pub_key = str(payload.get("pubKey") or "").strip()
+        sig = str(payload.get("sig") or "").strip()
+        ciphertext = str(payload.get("ciphertext") or "").strip()
+        if not pub_key or not sig:
+            raise ValueError("pubKey and sig are required")
+        if not ciphertext.startswith("FEED_VAULT_V1:") or len(ciphertext) > 1_800_000:
+            raise ValueError("Ungültiger verschlüsselter Vault (erwartet FEED_VAULT_V1:, max 1.8 MB)")
+        try:
+            pub_id = p256_pub_id(pub_key)
+        except Exception as exc:
+            raise ValueError(f"Invalid public key: {exc}") from exc
+        try:
+            rev = int(payload.get("rev") or 0)
+            updated_at = int(payload.get("updatedAt") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("rev und updatedAt müssen Ganzzahlen sein") from exc
+        if rev < 1 or rev > 1_000_000_000:
+            raise ValueError("Ungültige Vault-Revision")
+        now_s = int(time.time())
+        if abs(now_s - updated_at) > 600:
+            raise ValueError("Zeitstempel außerhalb des erlaubten Fensters (±10 Min.)")
+        ct_hash = hashlib.sha256(ciphertext.encode("utf-8")).hexdigest()
+        msg = build_social_vault_payload(rev=rev, ciphertext_hash=ct_hash, updated_at=updated_at, pub_key=pub_key)
+        if not verify_p256_signature(pub_key, sig, msg):
+            raise PermissionError("Ungültige kryptografische Vault-Signatur")
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "SELECT pub_id, rev, ciphertext, updated_at FROM social_vaults WHERE pub_id = ?",
+                    (pub_id,),
+                ).fetchone()
+                if cur and rev <= int(cur["rev"]):
+                    raise VaultConflictError(
+                        {
+                            "pubId": cur["pub_id"],
+                            "rev": int(cur["rev"]),
+                            "ciphertext": cur["ciphertext"],
+                            "updatedAt": int(cur["updated_at"]),
+                        }
+                    )
+                if not cur:
+                    tot_v = int(conn.execute("SELECT COUNT(*) FROM social_vaults").fetchone()[0])
+                    if tot_v >= 20_000:
+                        raise ValueError("Vault-Kapazität erreicht")
+                conn.execute(
+                    """
+                    INSERT INTO social_vaults (pub_id, pub_key, rev, ciphertext, updated_at, sig)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(pub_id) DO UPDATE SET
+                        pub_key = excluded.pub_key,
+                        rev = excluded.rev,
+                        ciphertext = excluded.ciphertext,
+                        updated_at = excluded.updated_at,
+                        sig = excluded.sig
+                    """,
+                    (pub_id, pub_key, rev, ciphertext, updated_at, sig),
+                )
+        return {"pubId": pub_id, "rev": rev, "updatedAt": updated_at}
 
     def upsert_profile(self, payload: dict) -> dict:
         if not isinstance(payload, dict):
@@ -8852,6 +8955,16 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             posts = self._get_social_store().list_feed(authors=authors, include_burners=inc_b, limit=lim, viewer_pub_id=viewer_id)
             self._send_json({"ok": True, "viewerPubId": viewer_id, "posts": posts}, cors=True)
             return
+        if parsed.path == "/api/social/vault":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            viewer_id = verify_viewer_auth_header(self.headers.get("X-Feed-Auth"))
+            if not viewer_id:
+                self._send_json({"ok": False, "error": "Signierter X-Feed-Auth Header erforderlich"}, status=HTTPStatus.UNAUTHORIZED, cors=True)
+                return
+            vault = self._get_social_store().get_vault(viewer_id)
+            self._send_json({"ok": True, "vault": vault}, cors=True)
+            return
         if parsed.path == "/api/social/signal":
             if not self._check_rate(API_RATE_LIMITER):
                 return
@@ -9187,7 +9300,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._explicit_csp_sent = False
         self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
-        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/visibility", "/api/social/vouch", "/api/social/profile", "/api/social/signal")
+        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/visibility", "/api/social/vouch", "/api/social/profile", "/api/social/signal", "/api/social/vault")
         # Signed social endpoints are cryptographically authenticated by ECDSA P-256 (not cookies), so cross-relay POST is safe!
         if not is_social_post and not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
             self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
@@ -9195,14 +9308,21 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/cowatch/create":
             if not self._check_rate(COWATCH_CREATE_LIMITER):
                 return
-        elif parsed.path == "/api/social/signal":
+        elif parsed.path in ("/api/social/signal", "/api/social/vault"):
             if not self._check_rate(API_RATE_LIMITER):
                 return
         elif not self._check_rate(SOCIAL_POST_LIMITER if is_social_post else API_RATE_LIMITER):
             return
         try:
-            max_body = 128_000 if (is_social_post or parsed.path.startswith("/api/cowatch/")) else 500_000
+            max_body = 2_000_000 if parsed.path == "/api/social/vault" else (128_000 if (is_social_post or parsed.path.startswith("/api/cowatch/")) else 500_000)
             body = self._read_json_body(max_bytes=max_body)
+            if parsed.path == "/api/social/vault":
+                try:
+                    v = self._get_social_store().upsert_vault(body)
+                    self._send_json({"ok": True, "vault": v}, status=HTTPStatus.CREATED, cors=True)
+                except VaultConflictError as conf:
+                    self._send_json({"ok": False, "conflict": True, "vault": conf.remote}, status=HTTPStatus.CONFLICT, cors=True)
+                return
             if parsed.path == "/api/social/post":
                 post = self._get_social_store().create_post(body)
                 self._send_json({"ok": True, "post": post}, status=HTTPStatus.CREATED, cors=True)

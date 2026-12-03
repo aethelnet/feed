@@ -1804,16 +1804,37 @@
     return await filterAndVerifyPosts(data.posts || []);
   }
 
+  let lastFeedSyncDiag = {
+    ok: false,
+    enabled: true,
+    relayBase: "",
+    readFilter: "all",
+    rawCount: 0,
+    geoRawCount: 0,
+    visibleCount: 0,
+    hiddenOutside: 0,
+    hiddenMuted: 0,
+    invalidSigs: 0,
+    at: 0,
+  };
+
+  function getLastFeedSyncDiag() {
+    return { ...lastFeedSyncDiag, enabled: !!prefs.enabled, readFilter: normalizeReadFilter(prefs.readFilter), relayBase: getRelayBase() };
+  }
+
   async function fetchSocialFeed() {
-    if (!prefs.enabled) return [];
     const base = getRelayBase();
+    const rf = normalizeReadFilter(prefs.readFilter);
+    if (!prefs.enabled) {
+      lastFeedSyncDiag = { ok: false, enabled: false, relayBase: base, readFilter: rf, rawCount: 0, geoRawCount: 0, visibleCount: 0, hiddenOutside: 0, hiddenMuted: 0, invalidSigs: 0, at: Date.now() };
+      return [];
+    }
     let relayPosts = [];
     let relayOk = false;
     if (base) {
       try {
         await fetchWotGraph({ force: false });
         const params = new URLSearchParams({ limit: "50" });
-        const rf = normalizeReadFilter(prefs.readFilter);
         if (rf !== "all") params.set("include_burners", "0");
         const headers = await getAuthHeaders();
         const resp = await fetch(`${base}/api/social/feed?${params.toString()}`, { headers });
@@ -1848,6 +1869,20 @@
       merged.push(lp);
     }
     const res = await filterAndVerifyPosts(merged);
+    const geoRawCount = merged.filter((p) => p && p.geo && (typeof p.geo.lat === "number" || typeof p.geo.enc === "string")).length;
+    lastFeedSyncDiag = {
+      ok: relayOk,
+      enabled: true,
+      relayBase: base,
+      readFilter: rf,
+      rawCount: relayPosts.length,
+      geoRawCount,
+      visibleCount: res.posts.length,
+      hiddenOutside: res.hiddenOutside || 0,
+      hiddenMuted: res.hiddenMuted || 0,
+      invalidSigs: res.invalidSigs || 0,
+      at: Date.now(),
+    };
     res.posts._relayOnline = relayOk;
     res.posts._relayCount = relayPosts.length;
     return res.posts;
@@ -2339,6 +2374,238 @@
     }
   }
 
+  /* ==================== 8. ZERO-KNOWLEDGE ENCRYPTED MULTI-DEVICE VAULT SYNC & 1-SCAN QR PAIRING ==================== */
+  const VAULT_PREFIX = "FEED_VAULT_V1:";
+  const VAULT_META_KEY = "feed_device_vault_meta_v1";
+
+  function loadVaultMeta() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(VAULT_META_KEY) || "{}");
+      return {
+        enabled: !!raw.enabled,
+        rev: Math.max(0, Number(raw.rev || 0)),
+        lastSyncAt: Math.max(0, Number(raw.lastSyncAt || 0)),
+        lastError: "",
+      };
+    } catch {
+      return { enabled: false, rev: 0, lastSyncAt: 0, lastError: "" };
+    }
+  }
+
+  let vaultMeta = loadVaultMeta();
+  function saveVaultMeta(patch = {}) {
+    vaultMeta = { ...vaultMeta, ...patch };
+    try {
+      localStorage.setItem(
+        VAULT_META_KEY,
+        JSON.stringify({ enabled: !!vaultMeta.enabled, rev: vaultMeta.rev || 0, lastSyncAt: vaultMeta.lastSyncAt || 0 })
+      );
+    } catch {}
+    return { ...vaultMeta };
+  }
+
+  function getVaultMeta() {
+    return { ...vaultMeta };
+  }
+
+  function setVaultEnabled(on) {
+    return saveVaultMeta({ enabled: !!on, lastError: "" });
+  }
+
+  async function deriveVaultAesKey(idObj) {
+    const id = idObj || (await ensureIdentity());
+    if (!id || !id.jwkPrivate?.d || !window.crypto?.subtle) {
+      throw new Error(T("Identitäts-Schlüssel fehlt", "Identity key missing"));
+    }
+    const ikmBytes = b64uDecode(id.jwkPrivate.d);
+    const hkdfKey = await crypto.subtle.importKey("raw", ikmBytes, "HKDF", false, ["deriveKey"]);
+    return await crypto.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: new TextEncoder().encode("feed-device-vault-v1"),
+        info: new TextEncoder().encode(String(id.pubId || "")),
+      },
+      hkdfKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  async function encryptVaultJson(obj, idObj) {
+    const key = await deriveVaultAesKey(idObj);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const pt = new TextEncoder().encode(JSON.stringify(obj));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, pt));
+    return `${VAULT_PREFIX}${b64uEncode(iv)}:${b64uEncode(ct)}`;
+  }
+
+  async function decryptVaultJson(ciphertext, idObj) {
+    const raw = String(ciphertext || "").trim();
+    if (!raw.startsWith(VAULT_PREFIX)) throw new Error("Ungültiges Vault-Format");
+    const rest = raw.slice(VAULT_PREFIX.length);
+    const colon = rest.indexOf(":");
+    if (colon <= 0) throw new Error("Ungültiger Vault-Header");
+    const iv = b64uDecode(rest.slice(0, colon));
+    const ct = b64uDecode(rest.slice(colon + 1));
+    const key = await deriveVaultAesKey(idObj);
+    const ptBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct);
+    return JSON.parse(new TextDecoder().decode(ptBuf));
+  }
+
+  function buildUncompressedPointFromXY(xB64u, yB64u) {
+    const xb = b64uDecode(xB64u);
+    const yb = b64uDecode(yB64u);
+    if (xb.length !== 32 || yb.length !== 32) throw new Error("Ungültiger P-256 Schlüssel");
+    const out = new Uint8Array(65);
+    out[0] = 0x04;
+    out.set(xb, 1);
+    out.set(yb, 33);
+    return out;
+  }
+
+  async function buildDevicePairLink() {
+    const id = await ensureIdentity();
+    if (!id.jwkPrivate?.x || !id.jwkPrivate?.y || !id.jwkPrivate?.d || !id.encJwkPrivate?.x || !id.encJwkPrivate?.y || !id.encJwkPrivate?.d) {
+      throw new Error(T("Privater Schlüssel unvollständig", "Private key incomplete"));
+    }
+    const customRelay = String(prefs.relayUrl || "").trim().replace(/\/+$/, "");
+    const payload = {
+      v: 1,
+      n: String(id.name || `Feed-${id.pubId.slice(0, 4)}`).slice(0, 48),
+      s: [id.jwkPrivate.x, id.jwkPrivate.y, id.jwkPrivate.d],
+      e: [id.encJwkPrivate.x, id.encJwkPrivate.y, id.encJwkPrivate.d],
+      ...(customRelay ? { r: customRelay } : {}),
+    };
+    const encoded = b64uEncode(new TextEncoder().encode(JSON.stringify(payload)));
+    const originBase = window.location && /^https?:$/i.test(window.location.protocol)
+      ? `${window.location.origin}${window.location.pathname}`
+      : "https://feed.aethelburg.network/";
+    const url = `${originBase}#pair=${encoded}`;
+    const svg = window.FEED_QR && typeof window.FEED_QR.toSvg === "function" ? window.FEED_QR.toSvg(url, 2) : "";
+    saveVaultMeta({ enabled: true });
+    return { url, code: `PAIR:${encoded}`, svg, pubId: id.pubId, name: id.name };
+  }
+
+  async function parseDevicePairInput(rawStr) {
+    let s = String(rawStr || "").trim();
+    if (!s) throw new Error(T("Kein Kopplungs-Code gefunden", "No pairing code found"));
+    const hashIdx = s.indexOf("#pair=");
+    if (hashIdx >= 0) s = s.slice(hashIdx + 6);
+    else if (s.startsWith("pair=")) s = s.slice(5);
+    else if (s.startsWith("PAIR:")) s = s.slice(5);
+    s = s.split(/[&\s]/)[0].trim();
+    const obj = JSON.parse(new TextDecoder().decode(b64uDecode(s)));
+    if (!obj || obj.v !== 1 || !Array.isArray(obj.s) || obj.s.length !== 3 || !Array.isArray(obj.e) || obj.e.length !== 3) {
+      throw new Error(T("Ungültiger Kopplungs-Code", "Invalid pairing code"));
+    }
+    const pubRaw = buildUncompressedPointFromXY(obj.s[0], obj.s[1]);
+    const encPubRaw = buildUncompressedPointFromXY(obj.e[0], obj.e[1]);
+    if (b64uDecode(obj.s[2]).length !== 32 || b64uDecode(obj.e[2]).length !== 32) {
+      throw new Error(T("Ungültige Schlüssellänge", "Invalid key length"));
+    }
+    const pubId = (await sha256Hex(pubRaw)).slice(0, 12);
+    return {
+      v: 1,
+      name: String(obj.n || `Feed-${pubId.slice(0, 4)}`).trim().slice(0, 48),
+      pubId,
+      pubKey: b64uEncode(pubRaw),
+      encPubKey: b64uEncode(encPubRaw),
+      jwkPrivate: { kty: "EC", crv: "P-256", x: obj.s[0], y: obj.s[1], d: obj.s[2], ext: true, key_ops: ["sign"] },
+      encJwkPrivate: { kty: "EC", crv: "P-256", x: obj.e[0], y: obj.e[1], d: obj.e[2], ext: true, key_ops: ["deriveBits"] },
+      relayUrl: typeof obj.r === "string" && /^https?:\/\//i.test(obj.r) ? obj.r.trim().replace(/\/+$/, "") : "",
+    };
+  }
+
+  async function applyDevicePairInput(rawStr) {
+    const parsed = await parseDevicePairInput(rawStr);
+    // Validate keys import cleanly in WebCrypto before overwriting local identity!
+    await importPrivateJwk(parsed.jwkPrivate);
+    await crypto.subtle.importKey("jwk", parsed.encJwkPrivate, { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+    const nextId = {
+      name: parsed.name,
+      pubKey: parsed.pubKey,
+      pubId: parsed.pubId,
+      jwkPrivate: parsed.jwkPrivate,
+      encPubKey: parsed.encPubKey,
+      encJwkPrivate: parsed.encJwkPrivate,
+      createdAt: Date.now(),
+    };
+    saveStoredIdentity(nextId);
+    saveLocalProfile({ displayName: parsed.name });
+    prefs.enabled = true;
+    if (parsed.relayUrl) prefs.relayUrl = parsed.relayUrl;
+    savePrefs();
+    saveVaultMeta({ enabled: true, rev: 0, lastError: "" });
+    threadCache.clear();
+    wotCache.fetchedAt = 0;
+    return { pubId: parsed.pubId, name: parsed.name };
+  }
+
+  async function pullEncryptedVault() {
+    if (!prefs.enabled) return { ok: false, disabled: true };
+    const base = getRelayBase();
+    if (!base) return { ok: false, error: "No relay" };
+    const id = getIdentitySync();
+    if (!id) return { ok: false, noIdentity: true };
+    const headers = await getAuthHeaders();
+    if (!headers["X-Feed-Auth"]) return { ok: false, error: "Auth unavailable" };
+    const resp = await fetch(`${base}/api/social/vault`, { headers });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      const msg = data.error || `HTTP ${resp.status}`;
+      saveVaultMeta({ lastError: msg });
+      return { ok: false, error: msg };
+    }
+    if (!data.vault || !data.vault.ciphertext) {
+      return { ok: true, empty: true, rev: 0, data: null };
+    }
+    const decrypted = await decryptVaultJson(data.vault.ciphertext, id);
+    const rev = Number(data.vault.rev || 1);
+    saveVaultMeta({ enabled: true, rev: Math.max(vaultMeta.rev || 0, rev), lastSyncAt: Date.now(), lastError: "" });
+    return { ok: true, empty: false, rev, updatedAt: Number(data.vault.updatedAt || 0), data: decrypted };
+  }
+
+  async function pushEncryptedVault(snapshotObj, { expectedRev = null } = {}) {
+    if (!prefs.enabled) return { ok: false, disabled: true };
+    const base = getRelayBase();
+    if (!base) return { ok: false, error: "No relay" };
+    const id = await ensureIdentity();
+    const privKey = await importPrivateJwk(id.jwkPrivate);
+    const nextRev = Math.max(1, Number(expectedRev !== null ? expectedRev : vaultMeta.rev || 0) + 1);
+    const updatedAt = Math.floor(Date.now() / 1000);
+    const ciphertext = await encryptVaultJson(snapshotObj, id);
+    if (ciphertext.length > 1_750_000) {
+      throw new Error(T("Sync-Vault zu groß (>1,7 MB)", "Sync vault too large (>1.7 MB)"));
+    }
+    const ctHash = await sha256Hex(ciphertext);
+    const msg = ["feed-vault-v1", String(nextRev), ctHash, String(updatedAt), id.pubKey].join("\n");
+    const sig = await signMessage(privKey, msg);
+    const resp = await fetch(`${base}/api/social/vault`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rev: nextRev, ciphertext, updatedAt, pubKey: id.pubKey, sig }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 409 && data.conflict && data.vault) {
+      let remoteData = null;
+      try {
+        remoteData = await decryptVaultJson(data.vault.ciphertext, id);
+      } catch {}
+      const rRev = Number(data.vault.rev || nextRev);
+      saveVaultMeta({ rev: rRev });
+      return { ok: false, conflict: true, remoteRev: rRev, remoteData };
+    }
+    if (!resp.ok || !data.ok) {
+      const errMsg = data.error || `HTTP ${resp.status}`;
+      saveVaultMeta({ lastError: errMsg });
+      throw new Error(errMsg);
+    }
+    saveVaultMeta({ enabled: true, rev: nextRev, lastSyncAt: Date.now(), lastError: "" });
+    return { ok: true, rev: nextRev, updatedAt };
+  }
+
   window.FEED_SOCIAL = {
     CARD_BACK_PATTERNS,
     CARD_BACK_FONTS,
@@ -2418,6 +2685,14 @@
     buildSignedLocalProfile,
     exportOfflineBundle,
     importOfflineBundle,
+    getLastFeedSyncDiag,
+    getVaultMeta,
+    setVaultEnabled,
+    buildDevicePairLink,
+    parseDevicePairInput,
+    applyDevicePairInput,
+    pullEncryptedVault,
+    pushEncryptedVault,
     clearCache: () => {
       threadCache.clear();
       wotCache.fetchedAt = 0;
