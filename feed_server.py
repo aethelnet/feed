@@ -8692,6 +8692,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
     def do_HEAD(self):
         self._explicit_csp_sent = False
         self._apply_app_csp = False
+        self._no_cache_sw = False
         parsed = urllib.parse.urlparse(self.path)
         static_path = resolve_allowed_static_path(parsed.path)
         if static_path is None:
@@ -8699,6 +8700,8 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             return
         if static_path.suffix.lower() == ".html":
             self._apply_app_csp = True
+        if static_path.name == "sw.js":
+            self._no_cache_sw = True
         super().do_HEAD()
 
     def _get_local_media_lib(self) -> LocalMediaLibrary:
@@ -8747,6 +8750,8 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
         if self._apply_app_csp and not self._explicit_csp_sent:
             self.send_header("Content-Security-Policy", APP_HTML_CSP)
+        if getattr(self, "_no_cache_sw", False):
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         super().end_headers()
 
     def log_message(self, format: str, *args):
@@ -9175,6 +9180,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             return
         if static_path.suffix.lower() == ".html":
             self._apply_app_csp = True
+        self._no_cache_sw = static_path.name == "sw.js"
         super().do_GET()
 
     def do_POST(self):

@@ -4564,7 +4564,7 @@
                 publishedAt: Date.now(),
               };
               touchDoc(doc, { skipFeedSync: true });
-              sheetState.bridge?.refreshUserSpace?.(posted.pubId);
+              sheetState.bridge?.refreshUserSpace?.(posted.pubId, { sheetDocId: doc.id, postId: posted.id });
             }
             renderSheet();
             const e2eeNote = posted.e2ee ? ` · ${T("E2E ✓", "E2E ✓")}` : "";

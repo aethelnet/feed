@@ -29133,6 +29133,7 @@
     _socialFeedSyncInFlight = true;
     _lastSocialFeedSyncAt = now;
     try {
+      const beforeMapCount = state.mapMode ? collectActiveSpaceMapCards().length : 0;
       const posts = await S.fetchSocialFeed();
       renderSocialSourcesSection();
       let changed = false;
@@ -29140,8 +29141,26 @@
       for (const p of posts) {
         if (p.kind !== "sheet" && !p.isFollowed && (p.degree === null || p.degree > 3)) continue;
         seenPostIds.add(p.id);
-        // Never duplicate a local note/card that already represents this exact published relay post on the author's own device
-        if (DATA.cards.some((x) => x && x.isUserLocal && x.relayPostId === p.id)) continue;
+        // Never duplicate a local note/sheet card that already represents this exact published relay post on the author's own device
+        let localOwnerCard = DATA.cards.find((x) => x && x.isUserLocal && x.relayPostId === p.id);
+        if (!localOwnerCard && p.isSelf && p.title) {
+          const normT = String(p.title).trim().toLowerCase();
+          localOwnerCard = DATA.cards.find(
+            (x) => x && x.isUserLocal && x.sheetDocId && !x.relayPostId && String(x.title || "").trim().toLowerCase() === normT
+          );
+          if (localOwnerCard) {
+            localOwnerCard.relayPostId = p.id;
+            ENG.saveLocalCard(localOwnerCard).catch(() => {});
+          }
+        }
+        if (localOwnerCard) {
+          const dupIdx = DATA.cards.findIndex((x) => x && x.id === `soc-${p.id}`);
+          if (dupIdx >= 0) {
+            DATA.cards.splice(dupIdx, 1);
+            changed = true;
+          }
+          continue;
+        }
         const cid = `soc-${p.id}`;
         const normGeo = p.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(p.geo) : null;
         const safeHtml = p.safeHtml || "";
@@ -29230,7 +29249,8 @@
       }
       if (changed && state.appMode === "feed") {
         renderGrid();
-        refreshMapLensIfOpen(false);
+        const afterMapCount = state.mapMode ? collectActiveSpaceMapCards().length : 0;
+        refreshMapLensIfOpen(beforeMapCount === 0 && afterMapCount > 0);
       }
     } catch {} finally {
       _socialFeedSyncInFlight = false;
@@ -31377,6 +31397,13 @@
       .register("./sw.js", { updateViaCache: "none" })
       .then((reg) => {
         try { reg.update().catch(() => {}); } catch {}
+        let lastSwChk = Date.now();
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible" && Date.now() - lastSwChk > 30000) {
+            lastSwChk = Date.now();
+            try { reg.update().catch(() => {}); } catch {}
+          }
+        });
       })
       .catch(() => {});
     navigator.serviceWorker.addEventListener("controllerchange", () => {
@@ -37014,7 +37041,19 @@
           openUserSpace(id.pubId);
         }
       },
-      refreshUserSpace: (pubId) => {
+      refreshUserSpace: (pubId, meta = null) => {
+        if (meta && meta.sheetDocId && meta.postId) {
+          const loc = DATA.cards.find((c) => c && c.isUserLocal && c.sheetDocId === meta.sheetDocId);
+          if (loc) {
+            loc.relayPostId = meta.postId;
+            ENG.saveLocalCard(loc).catch(() => {});
+            const dupIdx = DATA.cards.findIndex((c) => c && c.id === `soc-${meta.postId}`);
+            if (dupIdx >= 0) {
+              DATA.cards.splice(dupIdx, 1);
+              if (state.appMode === "feed") renderGrid();
+            }
+          }
+        }
         const pid = pubId || (window.FEED_SOCIAL && window.FEED_SOCIAL.getIdentitySync()?.pubId);
         if (pid) {
           const hasSp = state.spaces.some((s) => s.isUserSpace && s.ownerPubId === pid);
