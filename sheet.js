@@ -3409,7 +3409,7 @@
                       : cMode === "private"
                         ? T("Privat", "Private")
                         : S.formatVisLabel(cMode, true);
-                    return `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Signiert in dein Portfolio / deinen Freundeskreis teilen (Trust-Level, Foto- & Namens-Schutz wählen)", "Publish signed to your Portfolio / Circle (choose trust level, photo & name visibility)")}">${T("↗ Ins Portfolio", "↗ Portfolio")}: ${esc(shortTarget)} ▾</button>${doc.portfolioPub ? `<button type="button" class="sh-tb-btn" id="btn-sh-open-portfolio" title="${T("Dein Portfolio auf dem 2D-Tisch öffnen & anordnen", "Open & arrange your Portfolio on the 2D desk")}">${T("Portfolio ↗", "Portfolio ↗")}</button>` : ""}`;
+                    return `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Signiert teilen — erscheint im Feed, auf der Karte & auf deinem Profil (Kreis, Foto-, Namens- & Ortsschutz wählen)", "Share signed — appears in feeds, on the map & on your profile (choose audience, photo, name & place privacy)")}">${T("↗ Teilen", "↗ Share")}: ${esc(shortTarget)} ▾</button>${doc.portfolioPub ? `<button type="button" class="sh-tb-btn" id="btn-sh-open-portfolio" title="${T("Dein Portfolio auf dem 2D-Tisch öffnen & anordnen", "Open & arrange your Portfolio on the 2D desk")}">${T("Portfolio ↗", "Portfolio ↗")}</button>` : ""}`;
                   })()
                 : ""
             }
@@ -3525,7 +3525,7 @@
                     <span class="sh-share-summary sm muted">${esc(summaryTxt)}</span>
                     <div class="sh-share-acts">
                       <button type="button" class="sh-tb-btn" id="btn-sh-open-kreis" title="${T("Freunde, Anfragen & Bürgschaften im Kreis-Drawer verwalten", "Manage friends, requests & vouches in Circle drawer")}">${T("Kreis verwalten ↗", "Manage Circle ↗")}</button>
-                      <button type="button" class="sh-tb-btn is-primary" id="btn-sh-relay-send">${isPrivate ? T("Lokal aufs Fach", "Save locally") : T("Ins Portfolio teilen", "Publish to Portfolio")}</button>
+                      <button type="button" class="sh-tb-btn is-primary" id="btn-sh-relay-send">${isPrivate ? T("Lokal speichern", "Save locally") : T("Jetzt teilen", "Share now")}</button>
                     </div>
                   </div>
                 </div>`;
@@ -4583,8 +4583,8 @@
               );
             } else {
               shareMsg = T(
-                `Blatt signiert als ${posted.authorName} am Relay veröffentlicht${e2eeNote} — erscheint im Portfolio`,
-                `Sheet published signed as ${posted.authorName}${e2eeNote} — now live in your portfolio`
+                `Signiert als ${posted.authorName} geteilt${e2eeNote} — erscheint im Feed, auf der Karte & im Portfolio`,
+                `Shared signed as ${posted.authorName}${e2eeNote} — now live in feed, map & portfolio`
               );
             }
             sheetState.bridge?.toast?.(shareMsg);

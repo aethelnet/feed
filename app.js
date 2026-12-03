@@ -13246,7 +13246,7 @@
             <p class="muted sm" style="max-width:250px;margin:0;line-height:1.45;">${
               t.isPortfolioSelf
                 ? T(
-                    "Schreibe dein erstes Blatt und teile es mit „↗ Ins Portfolio“ — für Freunde ↔ automatisch Ende-zu-Ende verschlüsselt.",
+                    "Schreibe dein erstes Blatt und teile es über „↗ Teilen“ — für Freunde ↔ automatisch Ende-zu-Ende verschlüsselt.",
                     "Write your first Sheet and share it via '↗ To Portfolio' — automatically end-to-end encrypted for Mutual ↔ friends."
                   )
                 : T(
@@ -28901,7 +28901,7 @@
 
       <div class="soc-sub-blk">
         <div class="soc-row-between">
-          <span class="mono sm">${T("EMPFANGS-GRAD (MAX. 3 GRADE)", "RECEIVER DEGREE (MAX 3 DEGREES)")}</span>
+          <span class="mono sm">${T("EMPFANGSFILTER", "RECEIVER FILTER")}</span>
         </div>
         <div class="soc-seg is-full" role="group">${filterBtns}</div>
         <div class="muted sm">${esc(filterHint)}</div>
@@ -29031,7 +29031,12 @@
     if (!card || !card.isUserLocal || !window.FEED_SOCIAL) return null;
     const S = window.FEED_SOCIAL;
     const sprefs = S.getPrefs();
-    if (!sprefs.enabled || !S.getRelayBase()) return null;
+    if (!sprefs.enabled || !S.getRelayBase()) {
+      if (!silent && card.visibility && card.visibility !== "local") {
+        toast(T("Lokal gespeichert — aktiviere oben in „Kreis“ das Relay, damit andere Geräte es sehen", "Saved locally — enable the relay in 'Circle' above so other devices see it"));
+      }
+      return null;
+    }
     const baseCard = DATA.cards.find((x) => x && x.id === (card.baseId || card.id)) || card;
     const vis = baseCard.visibility || "local";
     const prevPostId = baseCard.relayPostId || "";
