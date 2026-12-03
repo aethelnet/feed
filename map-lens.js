@@ -906,6 +906,20 @@
         ? `${items.length}/${totalGeo} ${T("verortet", "located")} · ${winLbl}${scopeTag}${scaleTag}`
         : T("0 Karten mit Ort", "0 located cards");
     }
+    const liveBayBtn = hostEl && hostEl.querySelector("#btn-map-live-bay");
+    if (liveBayBtn) {
+      const hint =
+        !placeMode && !fpEdit && !pendingPin && bridge && typeof bridge.getMapLiveBayHint === "function"
+          ? bridge.getMapLiveBayHint({ visibleCount: items.length, totalGeo })
+          : null;
+      if (hint && hint.label) {
+        liveBayBtn.textContent = hint.label;
+        liveBayBtn.title = hint.title || hint.label;
+        liveBayBtn.classList.remove("hidden");
+      } else {
+        liveBayBtn.classList.add("hidden");
+      }
+    }
     const emptyEl = hostEl && hostEl.querySelector("#map-empty-hint");
     if (emptyEl) {
       if (items.length > 0 || placeMode || fpEdit || pendingPin) {
@@ -1396,6 +1410,7 @@
         </div>
         <div class="map-bar-right">
           <span id="map-count-lbl" class="mono sm muted"></span>
+          <button type="button" class="btn ghost sm hidden" id="btn-map-live-bay" data-map-fix="goto-home-bay"></button>
           <label class="map-fp-wrap">
             <button type="button" class="btn ghost sm" id="btn-map-floorplan" title="${esc(T("Optionaler lokaler Lageplan (z. B. Festival-Gelände) auf den aktuellen Ausschnitt legen — 100 % lokal, EXIF-frei", "Overlay an optional local site map onto the current viewport — 100% local, EXIF-stripped"))}">${T("+ Lageplan", "+ Site map")}</button>
             <input type="file" id="inp-map-floorplan" accept="image/*" class="hidden" />

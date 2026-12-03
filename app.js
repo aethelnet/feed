@@ -20197,9 +20197,34 @@
     });
   }
 
+  function extractSheetMapPreview(doc) {
+    let firstImg = "";
+    let firstTxt = String(doc?.subtitle || "").trim();
+    const walk = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (const b of arr) {
+        if (!b || typeof b !== "object") continue;
+        if (!firstImg && typeof b.imageUrl === "string" && (/^https?:\/\//i.test(b.imageUrl) || b.imageUrl.startsWith("data:image/"))) {
+          firstImg = b.imageUrl;
+        }
+        if (!firstTxt && (b.type === "text" || b.type === "callout" || b.type === "heading") && b.html) {
+          const plain = String(b.html).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+          if (plain) firstTxt = plain.slice(0, 180);
+        }
+        if (Array.isArray(b.blocks)) walk(b.blocks);
+        if (Array.isArray(b.columns)) walk(b.columns);
+        if (Array.isArray(b.rows)) walk(b.rows);
+      }
+    };
+    walk(doc?.blocks);
+    return { firstImg, firstTxt };
+  }
+
   function collectActiveSpaceMapCards() {
     const sp = activeSpace();
     const seen = new Set();
+    const seenSheetDocIds = new Set();
+    const seenRelayPostIds = new Set();
     const out = [];
     const pushIf = (c) => {
       if (!c || c.isClearing || c.isToothGap) return;
@@ -20208,18 +20233,60 @@
       seen.add(bid);
       const base = DATA.cards.find((x) => x && x.id === bid) || c;
       const g = getCardGeo(base);
-      if (g) out.push({ ...base, baseId: bid, geo: g });
+      if (g) {
+        if (base.sheetDocId) seenSheetDocIds.add(base.sheetDocId);
+        if (base.relayPostId) seenRelayPostIds.add(base.relayPostId);
+        if (base.socialPostId) seenRelayPostIds.add(base.socialPostId);
+        out.push({ ...base, baseId: bid, geo: g });
+      }
     };
     for (const t of state.currentTiles || []) pushIf(t);
+    const includeLiveRelay = !!(sp && !sp.isPersonalDesk && !sp.collectionOnly && !sp.isUserSpace && !sp.isCreatorChannel);
     if (sp) {
       const curIds = new Set(sp.curatedCardIds || []);
-      const includeLiveRelay = !sp.isPersonalDesk && !sp.collectionOnly && !sp.isUserSpace && !sp.isCreatorChannel;
       for (const c of DATA.cards || []) {
         if (!c) continue;
         if (curIds.has(c.id) || c.spaceId === sp.id || c.originSpaceId === sp.id) {
           pushIf(c);
-        } else if (includeLiveRelay && c.isSocialRelayPost && !c.isLockedCardBack) {
+        } else if (includeLiveRelay && ((c.isSocialRelayPost && !c.isLockedCardBack) || (c.isUserLocal && c.relayPostId))) {
           pushIf(c);
+        }
+      }
+      // v171: Include geotagged Sheet docs directly on the map even before explicitly placing them onto the 2D desk
+      if (window.FEED_SHEET && typeof window.FEED_SHEET.exportDocs === "function" && window.FeedMapLens?.normalizeGeo) {
+        const docs = window.FEED_SHEET.exportDocs() || [];
+        for (const d of docs) {
+          if (!d || !d.id || !d.geo) continue;
+          const g = window.FeedMapLens.normalizeGeo(d.geo);
+          if (!g) continue;
+          if (seenSheetDocIds.has(d.id)) continue;
+          if (d.publishedCardId && seen.has(d.publishedCardId)) continue;
+          if (d.portfolioPub?.postId && seenRelayPostIds.has(d.portfolioPub.postId)) continue;
+          const matchesBay =
+            (d.spaceId && d.spaceId === sp.id) ||
+            (!d.spaceId && includeLiveRelay) ||
+            (includeLiveRelay && d.portfolioPub && d.portfolioPub.postId);
+          if (!matchesBay) continue;
+          seenSheetDocIds.add(d.id);
+          if (d.portfolioPub?.postId) seenRelayPostIds.add(d.portfolioPub.postId);
+          const { firstImg, firstTxt } = extractSheetMapPreview(d);
+          const pid = `sheetdoc-${d.id}`;
+          seen.add(pid);
+          out.push({
+            id: pid,
+            baseId: pid,
+            isSheetDocPin: true,
+            sheetDocId: d.id,
+            isUserLocal: true,
+            title: String(d.title || "").trim() || T("Blatt", "Sheet"),
+            author: T("Du · Blatt", "You · Sheet"),
+            meta: d.portfolioPub?.postId ? T("Blatt · geteilt", "Sheet · shared") : T("Blatt · Entwurf", "Sheet · draft"),
+            body: firstTxt,
+            ...(firstImg ? { coverImage: firstImg } : {}),
+            visibility: d.portfolioPub?.postId ? "public" : "local",
+            createdAt: Number(d.updatedAt || d.createdAt || Date.now()),
+            geo: g,
+          });
         }
       }
     }
@@ -20252,6 +20319,13 @@
         return "";
       },
       openCard: (baseId) => {
+        if (typeof baseId === "string" && baseId.startsWith("sheetdoc-")) {
+          const docId = baseId.slice("sheetdoc-".length);
+          setMapMode(false, true);
+          setAppMode("sheet");
+          window.FEED_SHEET?.openDoc?.(docId);
+          return;
+        }
         const card = DATA.cards.find((c) => c && c.id === baseId);
         if (!card) return;
         const frames = typeof getCardGalleryFrames === "function" ? getCardGalleryFrames(card) : [];
@@ -20272,6 +20346,13 @@
         openCardReader(tile);
       },
       showOnDesk: (baseId) => {
+        if (typeof baseId === "string" && baseId.startsWith("sheetdoc-")) {
+          const docId = baseId.slice("sheetdoc-".length);
+          setMapMode(false, true);
+          setAppMode("sheet");
+          window.FEED_SHEET?.openDoc?.(docId);
+          return;
+        }
         setMapMode(false, true);
         renderGrid();
         const tile = state.currentTiles.find((t) => t && t.baseId === baseId);
@@ -20404,6 +20485,32 @@
           text: `${T("0 Karten mit Ort", "0 located cards")}${dbgInfo}`,
           action: "sync-now",
           actionLabel: T("↻ Aktualisieren", "↻ Refresh"),
+        };
+      },
+      getMapLiveBayHint: ({ visibleCount = 0 } = {}) => {
+        const sp = activeSpace();
+        if (!sp || (!sp.isPersonalDesk && !sp.collectionOnly && !sp.isUserSpace)) return null;
+        if (visibleCount <= 0) return null; // Empty-state hint already shows "Zu Mein Tisch"
+        const shownIds = new Set(collectActiveSpaceMapCards().map((c) => c.baseId || c.id));
+        let extra = 0;
+        for (const c of DATA.cards || []) {
+          if (!c || shownIds.has(c.id)) continue;
+          if (!((c.isSocialRelayPost && !c.isLockedCardBack) || (c.isUserLocal && c.relayPostId))) continue;
+          if (getCardGeo(c)) extra++;
+        }
+        const diag = window.FEED_SOCIAL?.getLastFeedSyncDiag?.();
+        if (extra === 0 && diag && diag.geoRawCount > 0 && visibleCount < diag.geoRawCount) {
+          extra = diag.geoRawCount - visibleCount;
+        }
+        if (extra <= 0) return null;
+        const home = state.spaces.find((s) => !s.isPersonalDesk && !s.collectionOnly && !s.isUserSpace);
+        const homeName = home ? home.name : T("Mein Tisch", "My Desk");
+        return {
+          label: T(`+${extra} Live → ${homeName}`, `+${extra} Live → ${homeName}`),
+          title: T(
+            `„${sp.name}“ zeigt nur Gesammeltes (0 % Fremd-Zulauf) — klicken für alle Live-Orte auf „${homeName}“`,
+            `"${sp.name}" only shows collected items — click for all live places on "${homeName}"`
+          ),
         };
       },
       runMapFix: async (act) => {
@@ -29818,6 +29925,14 @@
           }
         }
         if (localOwnerCard) {
+          const pGeo = p.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(p.geo) : null;
+          if (pGeo && (!localOwnerCard.geo || Number(pGeo.ts || 0) > Number(localOwnerCard.geo.ts || 0))) {
+            localOwnerCard.geo = pGeo;
+            _cardGeoOverrides[localOwnerCard.id] = pGeo;
+            try { localStorage.setItem(CARD_GEO_KEY, JSON.stringify(_cardGeoOverrides)); } catch {}
+            ENG.saveLocalCard(localOwnerCard).catch(() => {});
+            changed = true;
+          }
           const dupIdx = DATA.cards.findIndex((x) => x && x.id === `soc-${p.id}`);
           if (dupIdx >= 0) {
             DATA.cards.splice(dupIdx, 1);
@@ -37865,7 +37980,7 @@
           state.activeSpaceId = sp.id;
           state.diveStack = [];
           state.floorZ = 0;
-          renderSpacesBar();
+          renderSpacePills();
         }
         if (state.formatFilter && state.formatFilter !== "all") {
           state.formatFilter = "all";
