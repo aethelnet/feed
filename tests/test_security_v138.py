@@ -276,6 +276,75 @@ class SecurityV138Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fs.validate_safe_social_html(bad)
 
+    def test_v174_vault_delete_requires_signed_auth_and_isolates_owner(self):
+        import base64, hashlib, time
+
+        port, store = self._start_server()
+
+        def b64u(raw: bytes) -> str:
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        def make_kp(priv: int):
+            pt = fs._p256_mul(priv, (fs.P256_GX, fs.P256_GY))
+            assert pt is not None
+            pub = b64u(b"\x04" + pt[0].to_bytes(32, "big") + pt[1].to_bytes(32, "big"))
+            return priv, pub, fs.p256_pub_id(pub)
+
+        def sign_p256(priv: int, msg: bytes, nonce: int) -> str:
+            z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+            pt = fs._p256_mul(nonce, (fs.P256_GX, fs.P256_GY))
+            assert pt is not None
+            r = pt[0] % fs.P256_N
+            s = (pow(nonce, -1, fs.P256_N) * (z + r * priv)) % fs.P256_N
+            return b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+        alice = make_kp(0xA11CE174000100020003000400050006)
+        bob = make_kp(0xB0B00174000100020003000400050006)
+        now = int(time.time())
+        win_ts = (now // 300) * 300
+
+        def upload_vault(kp, ct, nonce):
+            ct_hash = hashlib.sha256(ct.encode("utf-8")).hexdigest()
+            msg = fs.build_social_vault_payload(rev=1, ciphertext_hash=ct_hash, updated_at=now, pub_key=kp[1])
+            sig = sign_p256(kp[0], msg, nonce)
+            store.upsert_vault({"rev": 1, "ciphertext": ct, "updatedAt": now, "pubKey": kp[1], "sig": sig})
+
+        upload_vault(alice, "FEED_VAULT_V1:ivA:ctA", 0x7101)
+        upload_vault(bob, "FEED_VAULT_V1:ivB:ctB", 0x7102)
+        self.assertIsNotNone(store.get_vault(alice[2]))
+        self.assertIsNotNone(store.get_vault(bob[2]))
+
+        # 1. Unauthenticated DELETE -> 401
+        c1 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c1.request("DELETE", "/api/social/vault")
+        r1 = c1.getresponse()
+        r1.read()
+        c1.close()
+        self.assertEqual(r1.status, 401)
+
+        # 2. Forged X-Feed-Auth signature -> 401
+        bad_hdr = f"v1.{win_ts}.{alice[1]}.{b64u(b'0' * 64)}"
+        c2 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c2.request("DELETE", "/api/social/vault", headers={"X-Feed-Auth": bad_hdr})
+        r2 = c2.getresponse()
+        r2.read()
+        c2.close()
+        self.assertEqual(r2.status, 401)
+
+        # 3. Valid signed Alice DELETE -> 200, deletes Alice's vault ONLY, leaves Bob untouched!
+        auth_msg = "\n".join(["feed-social-auth-v1", str(win_ts), alice[1]]).encode("utf-8")
+        alice_hdr = f"v1.{win_ts}.{alice[1]}.{sign_p256(alice[0], auth_msg, 0x7103)}"
+        c3 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c3.request("DELETE", "/api/social/vault", headers={"X-Feed-Auth": alice_hdr})
+        r3 = c3.getresponse()
+        body3 = json.loads(r3.read().decode("utf-8"))
+        c3.close()
+        self.assertEqual(r3.status, 200)
+        self.assertTrue(body3["ok"])
+        self.assertEqual(body3["deleted"], 1)
+        self.assertIsNone(store.get_vault(alice[2]))
+        self.assertEqual(store.get_vault(bob[2])["ciphertext"], "FEED_VAULT_V1:ivB:ctB")
+
 
 if __name__ == "__main__":
     unittest.main()

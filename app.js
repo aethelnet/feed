@@ -18193,6 +18193,7 @@
       const sp = state.spaces.find((s) => s.id === pinBtn.dataset.spPinHome);
       if (!sp) return;
       sp.pinnedHome = !sp.pinnedHome;
+      sp.lastUsedAt = Date.now();
       persistSpacesLocal();
       renderSpacePills();
       renderSpacesOverview();
@@ -29156,9 +29157,53 @@
         </div>
         ${vaultQrHtml}
         <div class="soc-inline-form" style="margin-top:4px;">
-          <input type="text" id="inp-soc-pair-code" class="soc-inp mono" placeholder="${T("Oder Kopplungs-Link (#pair=…) einfügen…", "Or paste pairing link (#pair=…)…")}" />
+          <input type="text" id="inp-soc-pair-code" class="soc-inp mono" placeholder="${T("Oder Kopplungs-Link (#pair=…) / Recovery-Code einfügen…", "Or paste pairing link (#pair=…) / recovery code…")}" />
           <button type="button" class="btn ghost sm" id="btn-soc-pair-apply">${T("Koppeln", "Pair")}</button>
         </div>
+        <div class="soc-btn-row" style="margin-top:4px;flex-wrap:wrap;">
+          <button type="button" class="btn ghost sm" id="btn-soc-recovery-save" title="${T("Wiederherstellungs-Schlüssel als .txt laden & kopieren (Login auch ohne 2. Gerät)", "Download & copy recovery key .txt (log back in even without a 2nd device)")}">${vMeta.recoverySavedAt ? T("Recovery gesichert ✓", "Recovery saved ✓") : T("Recovery sichern", "Save recovery")}</button>
+          <button type="button" class="btn ghost sm" id="btn-soc-key-rotate-ask" title="${T("Neuen Schlüssel erzeugen, Vault neu verschlüsseln & alten Server-Vault löschen (z. B. bei Geräteverlust)", "Generate a new key, re-encrypt vault & purge old server vault (e.g. lost device)")}">${T("Schlüssel rotieren", "Rotate key")}</button>
+          <button type="button" class="btn ghost sm danger-txt" id="btn-soc-logout-ask" title="${T("Dieses Gerät vom Sync-Schlüssel trennen / abmelden", "Disconnect / sign out this device from sync key")}">${T("Abmelden", "Sign out")}</button>
+        </div>
+        ${
+          vaultUiState.confirmMode === "rotate"
+            ? `<div class="soc-p2p-consent-box" id="soc-vault-rotate-box" style="margin-top:6px;">
+                 <div class="soc-row-between">
+                   <span class="mono sm"><strong>${T("SCHLÜSSEL ROTIEREN", "ROTATE IDENTITY KEY")}</strong></span>
+                   <button type="button" class="soc-micro-btn" id="btn-soc-key-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
+                 </div>
+                 <div class="muted sm">${T(
+                   "Erzeugt einen brandneuen P-256-Schlüssel, verschlüsselt deinen gesamten Sync-Vault neu und löscht den alten verschlüsselten Vault dauerhaft vom Server. Ein verlorenes/altes Gerät verliert sofort den Zugang; deine anderen vertrauenswürdigen Geräte koppelst du danach einfach mit dem neuen QR-Code.",
+                   "Generates a brand-new P-256 key, re-encrypts your entire sync vault, and permanently deletes the old ciphertext from the server. Any lost device immediately loses access; re-pair your other trusted devices with the new QR code."
+                 )}</div>
+                 <div class="soc-btn-row" style="margin-top:4px;">
+                   <button type="button" class="btn primary sm" id="btn-soc-key-rotate-confirm">${T("Jetzt rotieren & neuen QR zeigen", "Rotate now & show new QR")}</button>
+                   <button type="button" class="btn ghost sm" id="btn-soc-key-cancel">${T("Abbrechen", "Cancel")}</button>
+                 </div>
+               </div>`
+            : vaultUiState.confirmMode === "logout"
+              ? `<div class="soc-p2p-consent-box" id="soc-vault-logout-box" style="margin-top:6px;">
+                   <div class="soc-row-between">
+                     <span class="mono sm"><strong>${T("GERÄT ABMELDEN / TRENNEN", "SIGN OUT THIS DEVICE")}</strong></span>
+                     <button type="button" class="soc-micro-btn" id="btn-soc-key-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
+                   </div>
+                   ${
+                     !vMeta.recoverySavedAt
+                       ? `<div class="soc-diag-warn" style="margin:4px 0;padding:5px 7px;border:1px solid #c45;border-radius:3px;font-size:11px;line-height:1.35;">${T(
+                           "Du hast noch keinen Recovery-Code gesichert. Wenn dies dein letztes aktives Gerät ist, kannst du den verschlüsselten Server-Vault danach nicht mehr wiederherstellen!",
+                           "You haven't saved a recovery code yet. If this is your last active device, your encrypted server vault cannot be recovered afterwards!"
+                         )}</div>`
+                       : `<div class="muted sm">${T("Recovery-Code wurde gesichert. Der verschlüsselte Server-Vault bleibt für deine anderen Geräte erhalten.", "Recovery code saved. Your encrypted server vault stays intact for your other devices.")}</div>`
+                   }
+                   <div class="soc-btn-row" style="margin-top:4px;flex-wrap:wrap;">
+                     ${!vMeta.recoverySavedAt ? `<button type="button" class="btn primary sm" id="btn-soc-recovery-save">${T("Erst Recovery sichern", "Save recovery first")}</button>` : ""}
+                     <button type="button" class="btn ghost sm" id="btn-soc-logout-key" title="${T("Entfernt den Schlüssel hier & stoppt Sync — lokale Karten bleiben lesbar", "Removes sync key here & stops sync — local cards stay on this device")}">${T("Nur Schlüssel trennen", "Disconnect key only")}</button>
+                     <button type="button" class="btn ghost sm danger-txt" id="btn-soc-logout-wipe" title="${T("Entfernt Schlüssel UND löscht alle lokalen Blätter, Notizen & Fächer auf diesem Gerät", "Removes key AND wipes all local sheets, notes & bays on this device")}">${T("Abmelden & Daten hier löschen", "Sign out & wipe local data")}</button>
+                     <button type="button" class="btn ghost sm" id="btn-soc-key-cancel">${T("Abbrechen", "Cancel")}</button>
+                   </div>
+                 </div>`
+              : ""
+        }
         ${typeof window !== "undefined" && !window.isSecureContext
           ? `<div class="soc-diag-warn" style="margin-top:4px;padding:6px 8px;border:1px solid #c45;border-radius:3px;font-size:11px;line-height:1.35;">${T(
               "Unsicheres HTTP (z. B. lokale LAN-IP) — der Browser sperrt WebCrypto (Sync, Signatur & Karte). Öffne stattdessen <strong>https://feed.aethelburg.network/</strong>.",
@@ -29584,7 +29629,7 @@
 
   /* ==================== v167: ENCRYPTED MULTI-DEVICE VAULT SYNC (CRDT MERGE + TOMBSTONES) ==================== */
   const VAULT_TOMBSTONE_KEY = "feed_vault_tombstones_v1";
-  const vaultUiState = { pairQr: null, pairQrTimer: null, pendingPair: null, pendingRaw: "" };
+  const vaultUiState = { pairQr: null, pairQrTimer: null, pendingPair: null, pendingRaw: "", confirmMode: null };
   let _vaultSyncInFlight = false;
   let _vaultPushPending = false;
   let _vaultLastPullAt = 0;
@@ -29835,6 +29880,15 @@
             if (rsp.name) lsp.name = rsp.name;
             if (rsp.color) lsp.color = rsp.color;
             if (typeof rsp.socialRadius === "number") lsp.socialRadius = rsp.socialRadius;
+            if (typeof rsp.pinnedHome === "boolean") lsp.pinnedHome = rsp.pinnedHome;
+            if (!lsp.isPersonalDesk && typeof rsp.collectionOnly === "boolean") lsp.collectionOnly = rsp.collectionOnly;
+            if (Array.isArray(rsp.tagGroups)) lsp.tagGroups = rsp.tagGroups;
+            if (Array.isArray(rsp.sources)) lsp.sources = rsp.sources;
+            if (rsp.roomStyle && typeof rsp.roomStyle === "object") lsp.roomStyle = rsp.roomStyle;
+            if (Array.isArray(rsp.digQueries)) lsp.digQueries = rsp.digQueries;
+            if (rsp.mode) lsp.mode = rsp.mode;
+            if (typeof rsp.freshness === "number") lsp.freshness = rsp.freshness;
+            if (typeof rsp.substancePref === "number") lsp.substancePref = rsp.substancePref;
             lsp.lastUsedAt = rsp.lastUsedAt;
             changed = true;
           }
@@ -29971,6 +30025,7 @@
 
     if (changed) {
       renderSpacePills();
+      if (state.spacesDrawerOpen) renderSpacesOverview();
       renderPinRail();
       if (state.appMode === "feed") {
         renderGrid();
@@ -38299,6 +38354,125 @@
       renderSocialSourcesSection();
       return;
     }
+    if (e.target.closest("#btn-soc-recovery-save")) {
+      try {
+        const kit = await S.buildRecoveryKit();
+        try { navigator.clipboard?.writeText(kit.code).catch(() => {}); } catch {}
+        try {
+          const blob = new Blob([kit.textFile], { type: "text/plain;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = kit.filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1200);
+        } catch {}
+        renderSocialSourcesSection();
+        toast(T("Recovery-Code gespeichert (.txt + Zwischenablage) — bitte sicher verwahren!", "Recovery code saved (.txt + clipboard) — keep it safe!"));
+      } catch (err) {
+        toast(T(`Recovery-Export fehlgeschlagen: ${err.message || err}`, `Recovery export failed: ${err.message || err}`));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-key-rotate-ask")) {
+      vaultUiState.confirmMode = vaultUiState.confirmMode === "rotate" ? null : "rotate";
+      renderSocialSourcesSection();
+      return;
+    }
+    if (e.target.closest("#btn-soc-logout-ask")) {
+      vaultUiState.confirmMode = vaultUiState.confirmMode === "logout" ? null : "logout";
+      renderSocialSourcesSection();
+      return;
+    }
+    if (e.target.closest("#btn-soc-key-cancel")) {
+      vaultUiState.confirmMode = null;
+      renderSocialSourcesSection();
+      return;
+    }
+    if (e.target.closest("#btn-soc-key-rotate-confirm")) {
+      const btn = $("#btn-soc-key-rotate-confirm");
+      if (btn) btn.disabled = true;
+      try {
+        const res = await S.rotateIdentityAndVault(() => buildDeviceVaultSnapshot());
+        vaultUiState.confirmMode = null;
+        // Immediately show the brand-new QR code so user can re-pair trusted devices in 1 scan!
+        try {
+          const pair = await S.buildDevicePairLink();
+          vaultUiState.pairQr = pair;
+          clearTimeout(vaultUiState.pairQrTimer);
+          vaultUiState.pairQrTimer = setTimeout(() => {
+            vaultUiState.pairQr = null;
+            if (state.kreisDrawerOpen) renderSocialSourcesSection();
+          }, 90000);
+        } catch {}
+        renderSocialSourcesSection();
+        await syncSocialFeedCards({ force: true });
+        toast(
+          T(
+            `Schlüssel rotiert (${S.formatShortId(res.newPubId)}) — alter Server-Vault gelöscht. Bitte neue Recovery sichern & andere Geräte per QR neu koppeln.`,
+            `Key rotated (${S.formatShortId(res.newPubId)}) — old server vault purged. Save new recovery & re-pair other devices via QR.`
+          )
+        );
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        toast(T(`Schlüssel-Rotation fehlgeschlagen: ${err.message || err}`, `Key rotation failed: ${err.message || err}`));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-logout-key") || e.target.closest("#btn-soc-logout-wipe")) {
+      const wipeLocal = !!e.target.closest("#btn-soc-logout-wipe");
+      vaultUiState.confirmMode = null;
+      vaultUiState.pairQr = null;
+      clearTimeout(vaultUiState.pairQrTimer);
+      clearTimeout(_vaultPushTimer);
+      try {
+        const res = await S.disconnectDeviceIdentity();
+        if (wipeLocal) {
+          for (let i = DATA.cards.length - 1; i >= 0; i--) {
+            const c = DATA.cards[i];
+            if (c && (c.isUserLocal || c.isForgeDoc || c.sheetDocId) && !c.isStarterGuide) {
+              ENG.deleteLocalCard(c.id).catch(() => {});
+              DATA.cards.splice(i, 1);
+            }
+          }
+          state.spaces = buildFreshStarterSpaces();
+          state.activeSpaceId = state.spaces[0]?.id || "mein-tisch";
+          state.pinsBySpace = {};
+          state.placementsBySpace = {};
+          state.savedByBaseId = {};
+          state.rssSubs = [];
+          for (const k of Object.keys(_cardGeoOverrides)) delete _cardGeoOverrides[k];
+          try {
+            localStorage.setItem(SPACES_STORAGE_KEY, JSON.stringify(state.spaces));
+            localStorage.removeItem("feed_pins_v1");
+            localStorage.removeItem(CARD_GEO_KEY);
+            localStorage.removeItem(VAULT_TOMBSTONE_KEY);
+            localStorage.removeItem("feed_rss_subs_v1");
+          } catch {}
+          if (window.FEED_SHEET && typeof window.FEED_SHEET.importDocs === "function") {
+            window.FEED_SHEET.importDocs([], { preserveActive: false, allowEmpty: true });
+          }
+          renderSpacePills();
+          renderPinRail();
+          updateGalleryBadge();
+          if (state.appMode === "feed") {
+            renderGrid();
+            refreshMapLensIfOpen(true);
+          }
+        }
+        renderSocialSourcesSection();
+        toast(
+          wipeLocal
+            ? T(`Abgemeldet & lokale Kopie gelöscht (neue ID: ${S.formatShortId(res.newPubId)})`, `Signed out & local data wiped (new ID: ${S.formatShortId(res.newPubId)})`)
+            : T(`Gerät getrennt (neue anonyme ID: ${S.formatShortId(res.newPubId)}) — Sync gestoppt`, `Device disconnected (new anonymous ID: ${S.formatShortId(res.newPubId)}) — sync stopped`)
+        );
+      } catch (err) {
+        toast(T(`Abmelden fehlgeschlagen: ${err.message || err}`, `Sign out failed: ${err.message || err}`));
+      }
+      return;
+    }
     if (e.target.closest("#btn-soc-toggle-enabled")) {
       const next = !S.getPrefs().enabled;
       S.setEnabled(next);
@@ -39342,6 +39516,7 @@
     }
     if (e.target.closest("#btn-us-keep")) {
       sp.pinnedHome = !sp.pinnedHome;
+      sp.lastUsedAt = Date.now();
       persistSpacesLocal();
       renderSpacePills();
       renderUserSpaceBar();

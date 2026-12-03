@@ -2427,10 +2427,11 @@
         enabled: !!raw.enabled,
         rev: Math.max(0, Number(raw.rev || 0)),
         lastSyncAt: Math.max(0, Number(raw.lastSyncAt || 0)),
+        recoverySavedAt: Math.max(0, Number(raw.recoverySavedAt || 0)),
         lastError: "",
       };
     } catch {
-      return { enabled: false, rev: 0, lastSyncAt: 0, lastError: "" };
+      return { enabled: false, rev: 0, lastSyncAt: 0, recoverySavedAt: 0, lastError: "" };
     }
   }
 
@@ -2440,10 +2441,19 @@
     try {
       localStorage.setItem(
         VAULT_META_KEY,
-        JSON.stringify({ enabled: !!vaultMeta.enabled, rev: vaultMeta.rev || 0, lastSyncAt: vaultMeta.lastSyncAt || 0 })
+        JSON.stringify({
+          enabled: !!vaultMeta.enabled,
+          rev: vaultMeta.rev || 0,
+          lastSyncAt: vaultMeta.lastSyncAt || 0,
+          recoverySavedAt: vaultMeta.recoverySavedAt || 0,
+        })
       );
     } catch {}
     return { ...vaultMeta };
+  }
+
+  function markRecoverySaved() {
+    return saveVaultMeta({ recoverySavedAt: Date.now() });
   }
 
   function getVaultMeta() {
@@ -2648,6 +2658,133 @@
     return { ok: true, rev: nextRev, updatedAt };
   }
 
+  async function deleteEncryptedVault({ authHeadersOverride = null } = {}) {
+    const base = getRelayBase();
+    if (!base) return { ok: false, error: "No relay" };
+    const headers = authHeadersOverride || (await getAuthHeaders());
+    if (!headers || !headers["X-Feed-Auth"]) return { ok: false, error: "Auth unavailable" };
+    const resp = await fetch(`${base}/api/social/vault`, { method: "DELETE", headers });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      return { ok: false, error: data.error || `HTTP ${resp.status}` };
+    }
+    return { ok: true, deleted: Number(data.deleted || 0) };
+  }
+
+  async function buildRecoveryKit() {
+    const pair = await buildDevicePairLink();
+    const iso = new Date().toISOString().slice(0, 19).replace("T", " ") + " UTC";
+    const textFile = [
+      "============================================================",
+      "  FEED — WIEDERHERSTELLUNGS-SCHLÜSSEL / RECOVERY CODE",
+      "============================================================",
+      `Name:       ${pair.name || ""}`,
+      `ID:         ${formatShortId(pair.pubId)} (${pair.pubId})`,
+      `Erstellt:   ${iso}`,
+      "",
+      "WICHTIG / IMPORTANT:",
+      "- Diesen Code privat aufbewahren (Passwortmanager / Papier).",
+      "- Niemals mit Fremden teilen — wer ihn hat, kann deinen",
+      "  verschlüsselten Sync-Vault entschlüsseln und in deinem Namen posten.",
+      "",
+      "WIEDERHERSTELLEN / RESTORE (auch ohne 2. aktives Gerät):",
+      "1. Feed über HTTPS öffnen (z. B. https://feed.aethelburg.network/)",
+      "2. Kreis → EIGENE GERÄTE → Code unten einfügen → Koppeln",
+      "",
+      "RECOVERY CODE:",
+      pair.code,
+      "",
+      "DIRECT LINK:",
+      pair.url,
+      "============================================================",
+      "",
+    ].join("\n");
+    markRecoverySaved();
+    return { ...pair, textFile, filename: `feed-recovery-${pair.pubId.slice(0, 8)}.txt` };
+  }
+
+  async function disconnectDeviceIdentity() {
+    const oldId = getIdentitySync();
+    const oldPubId = oldId?.pubId || "";
+    cachedIdentity = null;
+    cachedAuthToken = null;
+    try {
+      localStorage.removeItem(ID_KEY);
+    } catch {}
+    saveVaultMeta({ enabled: false, rev: 0, lastSyncAt: 0, recoverySavedAt: 0, lastError: "" });
+    threadCache.clear();
+    wotCache.fetchedAt = 0;
+    let fresh = null;
+    if (window.crypto?.subtle) {
+      try {
+        fresh = await ensureIdentity();
+      } catch {}
+    }
+    return { ok: true, oldPubId, newPubId: fresh?.pubId || "", newName: fresh?.name || "" };
+  }
+
+  async function rotateIdentityAndVault(buildSnapshotFn) {
+    if (!window.crypto?.subtle) {
+      throw new Error(T("WebCrypto nicht verfügbar (HTTPS erforderlich)", "WebCrypto unavailable (HTTPS required)"));
+    }
+    if (!prefs.enabled || !getRelayBase()) {
+      throw new Error(T("Relay muss für Schlüssel-Rotation aktiv sein", "Relay must be enabled for key rotation"));
+    }
+    const oldId = await ensureIdentity();
+    const oldAuthHeaders = await getAuthHeaders();
+    const oldProfile = getLocalProfile();
+    const keepName = String(oldId.name || oldProfile.displayName || "").trim();
+
+    // Generate brand-new ECDSA P-256 + ECDH P-256 keypairs
+    const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const pubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
+    const jwkPrivate = await crypto.subtle.exportKey("jwk", kp.privateKey);
+    const pubKey = b64uEncode(pubRaw);
+    const pubId = (await sha256Hex(pubRaw)).slice(0, 12);
+
+    const encKp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    const encPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", encKp.publicKey));
+    const encJwkPrivate = await crypto.subtle.exportKey("jwk", encKp.privateKey);
+
+    const nextName =
+      keepName && !/^Feed-[a-f0-9]{4}$/i.test(keepName) ? keepName : `Feed-${pubId.slice(0, 4)}`;
+    const nextId = {
+      name: nextName,
+      pubKey,
+      pubId,
+      jwkPrivate,
+      encPubKey: b64uEncode(encPubRaw),
+      encJwkPrivate,
+      createdAt: Date.now(),
+    };
+
+    // Two-phase atomic rotation: upload new encrypted vault FIRST; rollback cleanly on any network error!
+    saveStoredIdentity(nextId);
+    try {
+      const snap = typeof buildSnapshotFn === "function" ? buildSnapshotFn() : { schema: "feed-vault-snap-v1", exportedAt: Date.now() };
+      await pushEncryptedVault(snap, { expectedRev: 0 });
+    } catch (err) {
+      saveStoredIdentity(oldId);
+      throw err;
+    }
+
+    saveLocalProfile({ ...oldProfile, displayName: nextName });
+    saveVaultMeta({ enabled: true, rev: 1, lastSyncAt: Date.now(), recoverySavedAt: 0, lastError: "" });
+    threadCache.clear();
+    wotCache.fetchedAt = 0;
+
+    // Now safely purge old server-side vault ciphertext signed with the old key!
+    let oldVaultDeleted = false;
+    try {
+      const delRes = await deleteEncryptedVault({ authHeadersOverride: oldAuthHeaders });
+      oldVaultDeleted = !!(delRes && delRes.ok);
+    } catch {}
+    // Best-effort publish of new profile/encPubKey
+    publishProfile({ displayName: nextName }).catch(() => {});
+
+    return { ok: true, oldPubId: oldId.pubId, newPubId: nextId.pubId, newName: nextId.name, oldVaultDeleted };
+  }
+
   window.FEED_SOCIAL = {
     CARD_BACK_PATTERNS,
     CARD_BACK_FONTS,
@@ -2730,11 +2867,16 @@
     getLastFeedSyncDiag,
     getVaultMeta,
     setVaultEnabled,
+    markRecoverySaved,
+    buildRecoveryKit,
     buildDevicePairLink,
     parseDevicePairInput,
     applyDevicePairInput,
     pullEncryptedVault,
     pushEncryptedVault,
+    deleteEncryptedVault,
+    disconnectDeviceIdentity,
+    rotateIdentityAndVault,
     clearCache: () => {
       threadCache.clear();
       wotCache.fetchedAt = 0;

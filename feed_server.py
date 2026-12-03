@@ -8097,6 +8097,16 @@ class SocialStore:
             "updatedAt": int(row["updated_at"]),
         }
 
+    def delete_vault(self, pub_id: str) -> int:
+        clean_id = re.sub(r"[^a-f0-9]", "", str(pub_id or "").lower())
+        if len(clean_id) < 8:
+            return 0
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute("DELETE FROM social_vaults WHERE pub_id = ?", (clean_id,))
+                conn.commit()
+                return int(cur.rowcount or 0)
+
     def upsert_vault(self, payload: dict) -> dict:
         if not isinstance(payload, dict):
             raise ValueError("Invalid JSON object")
@@ -8887,7 +8897,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         if cors:
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth")
         self.end_headers()
         self.wfile.write(body)
@@ -8897,12 +8907,32 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path.startswith("/api/social/"):
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth")
             self.send_header("Access-Control-Max-Age", "3600")
             self.end_headers()
             return
         self.send_error(HTTPStatus.METHOD_NOT_ALLOWED, "OPTIONS not allowed")
+
+    def do_DELETE(self):
+        self._explicit_csp_sent = False
+        self._apply_app_csp = False
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/social/vault":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            viewer_id = verify_viewer_auth_header(self.headers.get("X-Feed-Auth"))
+            if not viewer_id:
+                self._send_json(
+                    {"ok": False, "error": "Signierter X-Feed-Auth Header erforderlich"},
+                    status=HTTPStatus.UNAUTHORIZED,
+                    cors=True,
+                )
+                return
+            deleted = self._get_social_store().delete_vault(viewer_id)
+            self._send_json({"ok": True, "deleted": deleted}, cors=True)
+            return
+        self.send_error(HTTPStatus.METHOD_NOT_ALLOWED, "DELETE not allowed")
 
     def _read_json_body(self, max_bytes: int = 500_000) -> dict:
         raw_len = (self.headers.get("Content-Length") or "0").strip()
