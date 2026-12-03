@@ -13,6 +13,15 @@
 (() => {
   "use strict";
 
+  // v175: Synchronously capture & scrub #pair= secret fragment BEFORE any rendering or async work so private keys never linger in URL bar!
+  let _bootPairHash = "";
+  if (typeof location !== "undefined" && location.hash && location.hash.startsWith("#pair=")) {
+    _bootPairHash = location.hash;
+    try {
+      history.replaceState(null, "", location.pathname + location.search);
+    } catch {}
+  }
+
   const $ = (s) => document.querySelector(s);
   const $$ = (s) => Array.from(document.querySelectorAll(s));
 
@@ -29173,8 +29182,8 @@
                    <button type="button" class="soc-micro-btn" id="btn-soc-key-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
                  </div>
                  <div class="muted sm">${T(
-                   "Erzeugt einen brandneuen P-256-Schlüssel, verschlüsselt deinen gesamten Sync-Vault neu und löscht den alten verschlüsselten Vault dauerhaft vom Server. Ein verlorenes/altes Gerät verliert sofort den Zugang; deine anderen vertrauenswürdigen Geräte koppelst du danach einfach mit dem neuen QR-Code.",
-                   "Generates a brand-new P-256 key, re-encrypts your entire sync vault, and permanently deletes the old ciphertext from the server. Any lost device immediately loses access; re-pair your other trusted devices with the new QR code."
+                   "Erzeugt einen brandneuen P-256-Schlüssel, verschlüsselt deinen gesamten Sync-Vault neu und löscht den alten verschlüsselten Vault dauerhaft vom Server. Ein verlorenes Gerät verliert sofort den Zugang; deine anderen Geräte koppelst du per neuem QR-Code neu. Hinweis: Alte öffentliche Posts bleiben unter der alten ID, und gegenseitige Freunde müssen einmal deinen neuen Profil-Link bestätigen.",
+                   "Generates a brand-new P-256 key, re-encrypts your entire sync vault, and permanently purges the old ciphertext from the server. Any lost device immediately loses access; re-pair trusted devices via the new QR code. Note: old public posts stay under the old ID, and mutual friends must accept your new profile link once."
                  )}</div>
                  <div class="soc-btn-row" style="margin-top:4px;">
                    <button type="button" class="btn primary sm" id="btn-soc-key-rotate-confirm">${T("Jetzt rotieren & neuen QR zeigen", "Rotate now & show new QR")}</button>
@@ -32425,7 +32434,7 @@
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (state.kreisDrawerOpen) renderSocialSourcesSection();
       if (!hadSwController || swAutoReloaded) return;
-      if (state.editingTileId || state.appMode === "sheet" || vaultUiState.pendingPair || (location.hash && location.hash.startsWith("#pair="))) {
+      if (state.editingTileId || state.appMode === "sheet" || vaultUiState.pendingPair || _bootPairHash || (location.hash && location.hash.startsWith("#pair="))) {
         toast(T("Neue Version bereit — kurz neu laden", "New version ready — reload when done"));
         return;
       }
@@ -37803,18 +37812,20 @@
       } catch {}
     } else if (location.hash && /^#(impressum|datenschutz|imprint|privacy)$/i.test(location.hash)) {
       $("#privacy-modal")?.classList.remove("hidden");
-    } else if (location.hash && location.hash.startsWith("#pair=") && window.FEED_SOCIAL && typeof window.FEED_SOCIAL.parseDevicePairInput === "function") {
-      const rawHash = location.hash;
+    } else if ((_bootPairHash || (location.hash && location.hash.startsWith("#pair="))) && window.FEED_SOCIAL && typeof window.FEED_SOCIAL.parseDevicePairInput === "function") {
+      const rawHash = _bootPairHash || location.hash;
+      _bootPairHash = "";
+      if (location.hash && location.hash.startsWith("#pair=")) {
+        try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+      }
       window.FEED_SOCIAL.parseDevicePairInput(rawHash)
         .then((parsed) => {
           vaultUiState.pendingPair = parsed;
           vaultUiState.pendingRaw = rawHash;
-          try { history.replaceState(null, "", location.pathname + location.search); } catch {}
           setKreisDrawerOpen(true);
           renderSocialSourcesSection();
         })
         .catch((err) => {
-          try { history.replaceState(null, "", location.pathname + location.search); } catch {}
           toast(T(`Kopplungs-Link ungültig: ${err.message || err}`, `Invalid pairing link: ${err.message || err}`));
         });
     } else if (location.hash && location.hash.startsWith("#u=") && window.FEED_SOCIAL) {
@@ -38428,45 +38439,39 @@
       clearTimeout(vaultUiState.pairQrTimer);
       clearTimeout(_vaultPushTimer);
       try {
-        const res = await S.disconnectDeviceIdentity();
         if (wipeLocal) {
-          for (let i = DATA.cards.length - 1; i >= 0; i--) {
-            const c = DATA.cards[i];
-            if (c && (c.isUserLocal || c.isForgeDoc || c.sheetDocId) && !c.isStarterGuide) {
-              ENG.deleteLocalCard(c.id).catch(() => {});
-              DATA.cards.splice(i, 1);
-            }
-          }
-          state.spaces = buildFreshStarterSpaces();
-          state.activeSpaceId = state.spaces[0]?.id || "mein-tisch";
-          state.pinsBySpace = {};
-          state.placementsBySpace = {};
-          state.savedByBaseId = {};
-          state.rssSubs = [];
-          for (const k of Object.keys(_cardGeoOverrides)) delete _cardGeoOverrides[k];
+          // v175 Complete local wipe: purge ALL feed_* localStorage/sessionStorage keys + ALL IndexedDB stores + hard clean reload (zero secrets in RAM!)
+          if (typeof S.wipeAllLocalSocialStorage === "function") S.wipeAllLocalSocialStorage();
           try {
-            localStorage.setItem(SPACES_STORAGE_KEY, JSON.stringify(state.spaces));
-            localStorage.removeItem("feed_pins_v1");
-            localStorage.removeItem(CARD_GEO_KEY);
-            localStorage.removeItem(VAULT_TOMBSTONE_KEY);
-            localStorage.removeItem("feed_rss_subs_v1");
+            const lsKeys = [];
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i);
+              if (k && k.startsWith("feed_")) lsKeys.push(k);
+            }
+            for (const k of lsKeys) localStorage.removeItem(k);
           } catch {}
-          if (window.FEED_SHEET && typeof window.FEED_SHEET.importDocs === "function") {
-            window.FEED_SHEET.importDocs([], { preserveActive: false, allowEmpty: true });
+          try {
+            const ssKeys = [];
+            for (let i = 0; i < sessionStorage.length; i++) {
+              const k = sessionStorage.key(i);
+              if (k && k.startsWith("feed_")) ssKeys.push(k);
+            }
+            for (const k of ssKeys) sessionStorage.removeItem(k);
+          } catch {}
+          if (typeof ENG.wipeAllLocalVaults === "function") {
+            await ENG.wipeAllLocalVaults();
           }
-          renderSpacePills();
-          renderPinRail();
-          updateGalleryBadge();
-          if (state.appMode === "feed") {
-            renderGrid();
-            refreshMapLensIfOpen(true);
-          }
+          try { sessionStorage.setItem("feed_wiped_notice_v1", "1"); } catch {}
+          window.location.replace(location.pathname + location.search);
+          return;
         }
+        const res = await S.disconnectDeviceIdentity();
         renderSocialSourcesSection();
         toast(
-          wipeLocal
-            ? T(`Abgemeldet & lokale Kopie gelöscht (neue ID: ${S.formatShortId(res.newPubId)})`, `Signed out & local data wiped (new ID: ${S.formatShortId(res.newPubId)})`)
-            : T(`Gerät getrennt (neue anonyme ID: ${S.formatShortId(res.newPubId)}) — Sync gestoppt`, `Device disconnected (new anonymous ID: ${S.formatShortId(res.newPubId)}) — sync stopped`)
+          T(
+            `Gerät getrennt (neue anonyme ID: ${S.formatShortId(res.newPubId)}) — Sync gestoppt`,
+            `Device disconnected (new anonymous ID: ${S.formatShortId(res.newPubId)}) — sync stopped`
+          )
         );
       } catch (err) {
         toast(T(`Abmelden fehlgeschlagen: ${err.message || err}`, `Sign out failed: ${err.message || err}`));
@@ -40147,6 +40152,12 @@
   renderMediaDock();
   requestAnimationFrame(tick);
   checkArtifactHashOpen();
+  try {
+    if (sessionStorage.getItem("feed_wiped_notice_v1") === "1") {
+      sessionStorage.removeItem("feed_wiped_notice_v1");
+      setTimeout(() => toast(T("Abgemeldet & alle lokalen Daten gelöscht", "Signed out & all local data wiped")), 350);
+    }
+  } catch {}
   syncSocialFeedCards();
   if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
     setTimeout(() => syncDeviceVault({ push: false, pull: true, silent: true }).catch(() => {}), 600);

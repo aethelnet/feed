@@ -7268,6 +7268,36 @@ def build_social_vault_payload(*, rev: int, ciphertext_hash: str, updated_at: in
     return "\n".join(["feed-vault-v1", str(int(rev)), str(ciphertext_hash or ""), str(int(updated_at)), pub_key]).encode("utf-8")
 
 
+def build_social_vault_delete_payload(*, ts: int, pub_key: str) -> bytes:
+    return "\n".join(["feed-vault-delete-v1", str(int(ts)), pub_key]).encode("utf-8")
+
+
+def verify_vault_delete_header(raw_header: str | None) -> str | None:
+    """Verify domain-separated X-Feed-Vault-Delete: v1.<ts>.<pub_key>.<sig> header (120s window, never replayable from GET auth)."""
+    s = str(raw_header or "").strip()
+    if not s:
+        return None
+    parts = s.split(".")
+    if len(parts) != 4 or parts[0] != "v1":
+        return None
+    try:
+        ts = int(parts[1])
+    except ValueError:
+        return None
+    pub_key, sig = parts[2].strip(), parts[3].strip()
+    now_s = int(time.time())
+    if abs(now_s - ts) > 120 or not pub_key or not sig:
+        return None
+    try:
+        pub_id = p256_pub_id(pub_key)
+    except ValueError:
+        return None
+    msg = build_social_vault_delete_payload(ts=ts, pub_key=pub_key)
+    if not verify_p256_signature(pub_key, sig, msg):
+        return None
+    return pub_id
+
+
 class VaultConflictError(Exception):
     def __init__(self, remote: dict):
         super().__init__("Vault revision conflict")
@@ -8898,7 +8928,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if cors:
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth, X-Feed-Vault-Delete")
         self.end_headers()
         self.wfile.write(body)
 
@@ -8908,7 +8938,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth, X-Feed-Vault-Delete")
             self.send_header("Access-Control-Max-Age", "3600")
             self.end_headers()
             return
@@ -8921,10 +8951,10 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/social/vault":
             if not self._check_rate(API_RATE_LIMITER):
                 return
-            viewer_id = verify_viewer_auth_header(self.headers.get("X-Feed-Auth"))
+            viewer_id = verify_vault_delete_header(self.headers.get("X-Feed-Vault-Delete"))
             if not viewer_id:
                 self._send_json(
-                    {"ok": False, "error": "Signierter X-Feed-Auth Header erforderlich"},
+                    {"ok": False, "error": "Signierter X-Feed-Vault-Delete Header erforderlich"},
                     status=HTTPStatus.UNAUTHORIZED,
                     cors=True,
                 )

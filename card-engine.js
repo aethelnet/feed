@@ -168,6 +168,58 @@
     return rows.find((r) => r && r.id === "vault") || null;
   };
 
+  async function wipeAllLocalVaults() {
+    for (const url of blobUrlCache.values()) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    blobUrlCache.clear();
+    memCards.clear();
+    memBlobs.clear();
+    memTrail.clear();
+    memSaved.clear();
+    memDocs.clear();
+    memPlacements.clear();
+    memSheets.clear();
+    try {
+      const db = await openDB();
+      if (db) {
+        const stores = ["cards", "blobs", "trail", "saved", "articles", "placements", "sheets"].filter((s) =>
+          db.objectStoreNames.contains(s)
+        );
+        if (stores.length) {
+          await new Promise((resolve) => {
+            try {
+              const tx = db.transaction(stores, "readwrite");
+              for (const s of stores) tx.objectStore(s).clear();
+              tx.oncomplete = () => resolve();
+              tx.onerror = () => resolve();
+              tx.onabort = () => resolve();
+            } catch {
+              resolve();
+            }
+          });
+        }
+        try { db.close(); } catch {}
+      }
+    } catch {}
+    dbPromise = null;
+    if (typeof indexedDB !== "undefined") {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        setTimeout(finish, 900);
+        try {
+          const req = indexedDB.deleteDatabase(DB_NAME);
+          req.onsuccess = finish;
+          req.onerror = finish;
+          req.onblocked = finish;
+        } catch {
+          finish();
+        }
+      });
+    }
+  }
+
   // ==================== CLIENT-SIDE EXIF / GPS / CAMERA METADATA STRIPPER (V126) ====================
   async function stripImageExifToBlob(blob, { maxDim = 3200, quality = 0.92 } = {}) {
     if (!blob || typeof document === "undefined") return blob;
@@ -2255,6 +2307,7 @@
     deleteSpacePlacements,
     saveSheetVault,
     loadSheetVault,
+    wipeAllLocalVaults,
     putBlob,
     stripImageExifToBlob,
     stripImageExifToDataUrl,

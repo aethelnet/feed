@@ -322,20 +322,32 @@ class SecurityV138Tests(unittest.TestCase):
         c1.close()
         self.assertEqual(r1.status, 401)
 
-        # 2. Forged X-Feed-Auth signature -> 401
-        bad_hdr = f"v1.{win_ts}.{alice[1]}.{b64u(b'0' * 64)}"
+        # 2. Valid read-only X-Feed-Auth header MUST NOT work for DELETE (zero cross-endpoint replay!) -> 401
+        auth_msg = "\n".join(["feed-social-auth-v1", str(win_ts), alice[1]]).encode("utf-8")
+        alice_read_hdr = f"v1.{win_ts}.{alice[1]}.{sign_p256(alice[0], auth_msg, 0x7103)}"
         c2 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        c2.request("DELETE", "/api/social/vault", headers={"X-Feed-Auth": bad_hdr})
+        c2.request("DELETE", "/api/social/vault", headers={"X-Feed-Auth": alice_read_hdr, "X-Feed-Vault-Delete": alice_read_hdr})
         r2 = c2.getresponse()
         r2.read()
         c2.close()
         self.assertEqual(r2.status, 401)
 
-        # 3. Valid signed Alice DELETE -> 200, deletes Alice's vault ONLY, leaves Bob untouched!
-        auth_msg = "\n".join(["feed-social-auth-v1", str(win_ts), alice[1]]).encode("utf-8")
-        alice_hdr = f"v1.{win_ts}.{alice[1]}.{sign_p256(alice[0], auth_msg, 0x7103)}"
+        # 2b. Expired (>120s) X-Feed-Vault-Delete -> 401
+        old_ts = now - 300
+        old_del_msg = fs.build_social_vault_delete_payload(ts=old_ts, pub_key=alice[1])
+        old_del_hdr = f"v1.{old_ts}.{alice[1]}.{sign_p256(alice[0], old_del_msg, 0x7104)}"
+        c2b = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c2b.request("DELETE", "/api/social/vault", headers={"X-Feed-Vault-Delete": old_del_hdr})
+        r2b = c2b.getresponse()
+        r2b.read()
+        c2b.close()
+        self.assertEqual(r2b.status, 401)
+
+        # 3. Valid domain-separated X-Feed-Vault-Delete -> 200, deletes Alice's vault ONLY, leaves Bob untouched!
+        del_msg = fs.build_social_vault_delete_payload(ts=now, pub_key=alice[1])
+        alice_del_hdr = f"v1.{now}.{alice[1]}.{sign_p256(alice[0], del_msg, 0x7105)}"
         c3 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        c3.request("DELETE", "/api/social/vault", headers={"X-Feed-Auth": alice_hdr})
+        c3.request("DELETE", "/api/social/vault", headers={"X-Feed-Vault-Delete": alice_del_hdr})
         r3 = c3.getresponse()
         body3 = json.loads(r3.read().decode("utf-8"))
         c3.close()

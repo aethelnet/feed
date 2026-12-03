@@ -1310,6 +1310,7 @@
     const mediaVis = signer.burner ? "all" : normalizeVis(mediaVisibility || prefs.defaultMediaVis);
 
     // Client-side E2E Encryption (ECDH P-256 + HKDF-SHA256 + AES-256-GCM) for Mutual Friends (`mutual`)!
+    // v175 STRICT FAIL-CLOSED: NEVER silently downgrade mutual E2EE to plaintext on any error!
     let cleanTitle = origTitle;
     let cleanText = origText;
     let cleanHtml = origHtml;
@@ -1318,29 +1319,42 @@
     let cleanGeo = normGeoVis === "all" ? origGeo : null;
     let e2eeUsed = false;
     if (!signer.burner && contentVis === "mutual") {
+      const recipients = getMutualEncKeys();
+      if (Object.keys(recipients).length < 1) {
+        throw new Error(
+          T(
+            "E2E-Verschlüsselung nicht möglich (kein eigener Verschlüsselungs-Schlüssel) — Beitrag wurde NICHT im Klartext gesendet.",
+            "E2E encryption unavailable (missing encryption key) — post was NOT sent in plaintext."
+          )
+        );
+      }
       try {
-        const recipients = getMutualEncKeys();
-        if (Object.keys(recipients).length >= 1) {
-          cleanText = await encryptEnvelopeV1(
-            {
-              title: origTitle,
-              bodyText: origText,
-              bodyHtml: origHtml,
-              tags: origTags,
-              ...(origGeo ? { geo: origGeo } : {}),
-            },
-            recipients
-          );
-          cleanTitle = "[E2E]";
-          cleanHtml = "";
-          cleanHtmlText = "";
-          cleanTags = [];
-          cleanGeo = null;
-          e2eeUsed = true;
-        }
-      } catch {}
+        cleanText = await encryptEnvelopeV1(
+          {
+            title: origTitle,
+            bodyText: origText,
+            bodyHtml: origHtml,
+            tags: origTags,
+            ...(origGeo ? { geo: origGeo } : {}),
+          },
+          recipients
+        );
+        cleanTitle = "[E2E]";
+        cleanHtml = "";
+        cleanHtmlText = "";
+        cleanTags = [];
+        cleanGeo = null;
+        e2eeUsed = true;
+      } catch (encErr) {
+        throw new Error(
+          T(
+            `E2E-Verschlüsselung fehlgeschlagen (${encErr?.message || encErr}) — Beitrag wurde aus Sicherheitsgründen NICHT im Klartext gesendet.`,
+            `E2E encryption failed (${encErr?.message || encErr}) — post was NOT sent in plaintext for safety.`
+          )
+        );
+      }
     } else if (!signer.burner && origGeo && normGeoVis === "mutual") {
-      // Public/non-mutual content with E2EE-only location for mutual friends!
+      // Public/non-mutual content with E2EE-only location for mutual friends (fail-closed: never leak plaintext geo!)
       try {
         const recipients = getMutualEncKeys();
         if (Object.keys(recipients).length >= 1) {
@@ -2658,11 +2672,21 @@
     return { ok: true, rev: nextRev, updatedAt };
   }
 
-  async function deleteEncryptedVault({ authHeadersOverride = null } = {}) {
+  async function buildVaultDeleteHeaders(idObj) {
+    const id = idObj || getIdentitySync();
+    if (!id || !id.jwkPrivate || !window.crypto?.subtle) return {};
+    const ts = Math.floor(Date.now() / 1000);
+    const privKey = await importPrivateJwk(id.jwkPrivate);
+    const msg = ["feed-vault-delete-v1", String(ts), id.pubKey].join("\n");
+    const sig = await signMessage(privKey, msg);
+    return { "X-Feed-Vault-Delete": `v1.${ts}.${id.pubKey}.${sig}` };
+  }
+
+  async function deleteEncryptedVault({ deleteHeadersOverride = null } = {}) {
     const base = getRelayBase();
     if (!base) return { ok: false, error: "No relay" };
-    const headers = authHeadersOverride || (await getAuthHeaders());
-    if (!headers || !headers["X-Feed-Auth"]) return { ok: false, error: "Auth unavailable" };
+    const headers = deleteHeadersOverride || (await buildVaultDeleteHeaders());
+    if (!headers || !headers["X-Feed-Vault-Delete"]) return { ok: false, error: "Delete auth unavailable" };
     const resp = await fetch(`${base}/api/social/vault`, { method: "DELETE", headers });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.ok) {
@@ -2674,6 +2698,7 @@
   async function buildRecoveryKit() {
     const pair = await buildDevicePairLink();
     const iso = new Date().toISOString().slice(0, 19).replace("T", " ") + " UTC";
+    // v175: Export non-clickable PAIR:... code only (never a clickable #pair= URL that could leak into browser history or link previews!)
     const textFile = [
       "============================================================",
       "  FEED — WIEDERHERSTELLUNGS-SCHLÜSSEL / RECOVERY CODE",
@@ -2689,18 +2714,30 @@
       "",
       "WIEDERHERSTELLEN / RESTORE (auch ohne 2. aktives Gerät):",
       "1. Feed über HTTPS öffnen (z. B. https://feed.aethelburg.network/)",
-      "2. Kreis → EIGENE GERÄTE → Code unten einfügen → Koppeln",
+      "2. Kreis → EIGENE GERÄTE → Recovery-Code unten einfügen → Koppeln",
       "",
       "RECOVERY CODE:",
       pair.code,
-      "",
-      "DIRECT LINK:",
-      pair.url,
       "============================================================",
       "",
     ].join("\n");
     markRecoverySaved();
     return { ...pair, textFile, filename: `feed-recovery-${pair.pubId.slice(0, 8)}.txt` };
+  }
+
+  function wipeAllLocalSocialStorage() {
+    cachedIdentity = null;
+    cachedAuthToken = null;
+    peerEncKeysCache = {};
+    prefs = defaultPrefs();
+    vaultMeta = { enabled: false, rev: 0, lastSyncAt: 0, recoverySavedAt: 0, lastError: "" };
+    threadCache.clear();
+    wotCache = { root: "", nodes: {}, myVouches: [], mutualIds: [], incomingRequests: [], fetchedAt: 0 };
+    try {
+      for (const k of [ID_KEY, PREFS_KEY, VAULT_META_KEY, PEER_ENC_KEYS_KEY, P2P_POSTS_KEY, P2P_PROFILES_KEY, P2P_OUTBOX_KEY, "feed_social_profile_v1"]) {
+        localStorage.removeItem(k);
+      }
+    } catch {}
   }
 
   async function disconnectDeviceIdentity() {
@@ -2731,7 +2768,7 @@
       throw new Error(T("Relay muss für Schlüssel-Rotation aktiv sein", "Relay must be enabled for key rotation"));
     }
     const oldId = await ensureIdentity();
-    const oldAuthHeaders = await getAuthHeaders();
+    const oldDeleteHeaders = await buildVaultDeleteHeaders(oldId);
     const oldProfile = getLocalProfile();
     const keepName = String(oldId.name || oldProfile.displayName || "").trim();
 
@@ -2773,10 +2810,10 @@
     threadCache.clear();
     wotCache.fetchedAt = 0;
 
-    // Now safely purge old server-side vault ciphertext signed with the old key!
+    // Now safely purge old server-side vault ciphertext with domain-separated X-Feed-Vault-Delete signature!
     let oldVaultDeleted = false;
     try {
-      const delRes = await deleteEncryptedVault({ authHeadersOverride: oldAuthHeaders });
+      const delRes = await deleteEncryptedVault({ deleteHeadersOverride: oldDeleteHeaders });
       oldVaultDeleted = !!(delRes && delRes.ok);
     } catch {}
     // Best-effort publish of new profile/encPubKey
@@ -2875,6 +2912,8 @@
     pullEncryptedVault,
     pushEncryptedVault,
     deleteEncryptedVault,
+    buildVaultDeleteHeaders,
+    wipeAllLocalSocialStorage,
     disconnectDeviceIdentity,
     rotateIdentityAndVault,
     clearCache: () => {
