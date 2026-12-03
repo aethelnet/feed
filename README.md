@@ -77,7 +77,7 @@ substrate-feed --version
 substrate-feed --port 8092
 ```
 
-Further native distribution targets (Flatpak for Linux desktops, PyPI release, Homebrew / AUR / Nix) are prepared on top of this layout once the first tagged release stabilizes.
+Further native distribution targets (**Flatpak / Flathub** for Linux desktops, PyPI release, Homebrew / Nix) are prepared on top of this layout once the first tagged release stabilizes.
 
 ---
 
