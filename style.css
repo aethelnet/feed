@@ -12255,6 +12255,43 @@ body .sh-page-head .sh-doc-sub-inp,
   white-space: nowrap;
 }
 .sh-clip-audio-dur { font-size: 11px; color: var(--muted); }
+.sh-clip-q-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  height: 22px;
+  padding: 0 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.sh-clip-q-btn:hover {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--surface);
+}
+.cm-sheet-tracklist-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.cm-sheet-tracklist-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 
 /* 12-Column Draggable Hairline Splitters & Drag Handles */
 .sh-row-grid.is-write {

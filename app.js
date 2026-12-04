@@ -22153,10 +22153,41 @@
     renderMediaDock();
   }
 
-  function detectCardMediaDescriptor(card, preferredBi = null) {
+  function resolveAudioIdxForCardBlock(card, rawBi = null) {
+    if (!card) return 0;
+    const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
+    const audBlks = getPlayableAudioBlocksForCard(base);
+    if (!audBlks.length) return 0;
+    if (Number.isInteger(rawBi)) {
+      const exact = audBlks.findIndex((entry) => entry && entry.rawIdx === rawBi);
+      if (exact >= 0) return exact;
+    }
+    return 0;
+  }
+
+  function detectCardMediaDescriptor(card, preferredBi = null, preferredAudioIdx = null) {
     if (!card) return null;
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
     const blocks = Array.isArray(base.blocks) ? base.blocks : [];
+    const audBlks = getPlayableAudioBlocksForCard(base);
+    if (Number.isInteger(preferredAudioIdx) && audBlks[preferredAudioIdx]) {
+      const entry = audBlks[preferredAudioIdx];
+      const trLbl = String(entry.label || entry.block?.label || "").trim();
+      const cardLbl = String(base.title || "").trim();
+      const title =
+        audBlks.length > 1 && trLbl && cardLbl && trLbl.toLowerCase() !== cardLbl.toLowerCase()
+          ? `${trLbl} · ${cardLbl}`
+          : trLbl || cardLbl || "Audio";
+      return {
+        cardId: base.id,
+        blockIdx: entry.rawIdx,
+        audioIdx: preferredAudioIdx,
+        kind: "audio",
+        title,
+        author: cleanCardSourceName(base.author || base.cluster || ""),
+        provider: entry.block?.audioProvider || entry.block?.provider || detectNativeAudioProvider(base),
+      };
+    }
     const pickBlock = (idx) => (Number.isInteger(idx) && blocks[idx] ? { block: blocks[idx], bi: idx } : null);
     let picked = pickBlock(preferredBi);
     if (!picked) {
@@ -22167,28 +22198,45 @@
       const ai = blocks.findIndex((b) => b && b.type === "audio");
       if (ai >= 0) picked = { block: blocks[ai], bi: ai };
     }
+    if (!picked && audBlks.length) {
+      return detectCardMediaDescriptor(base, null, 0);
+    }
     if (!picked) return null;
     const b = picked.block;
     const kind = b.type === "audio" ? "audio" : b.videoUrl ? "video" : "embed";
+    const audioIdx = kind === "audio" ? resolveAudioIdxForCardBlock(base, picked.bi) : null;
+    const trLbl = String(b.label || "").trim();
+    const cardLbl = String(base.title || "").trim();
+    const title =
+      kind === "audio" && audBlks.length > 1 && trLbl && cardLbl && trLbl.toLowerCase() !== cardLbl.toLowerCase()
+        ? `${trLbl} · ${cardLbl}`
+        : cardLbl || trLbl || "Media";
     return {
       cardId: base.id,
       blockIdx: picked.bi,
+      ...(kind === "audio" ? { audioIdx } : {}),
       kind,
-      title: base.title || b.label || "Media",
+      title,
       author: cleanCardSourceName(base.author || base.cluster || ""),
       provider: b.provider || (kind === "audio" ? detectNativeAudioProvider(base) : "Video"),
     };
   }
 
-  function enqueueCardToMediaQueue(cardOrId, preferredBi = null) {
+  function enqueueCardToMediaQueue(cardOrId, preferredBi = null, preferredAudioIdx = null) {
     const cid = typeof cardOrId === "string" ? cardOrId : cardOrId && (cardOrId.baseId || cardOrId.id);
     const base = DATA.cards.find((x) => x.id === cid) || (typeof cardOrId === "object" ? cardOrId : null);
-    const desc = detectCardMediaDescriptor(base, preferredBi);
+    const desc = detectCardMediaDescriptor(base, preferredBi, preferredAudioIdx);
     if (!desc) {
       toast(T("Keine abspielbare Spur auf dieser Karte", "No playable track on this card"));
       return false;
     }
-    state.mediaQueue = (state.mediaQueue || []).filter((q) => !(q.cardId === desc.cardId && q.blockIdx === desc.blockIdx));
+    state.mediaQueue = (state.mediaQueue || []).filter((q) => {
+      if (q.cardId !== desc.cardId) return true;
+      if (desc.kind === "audio" && q.kind === "audio") {
+        return Number(q.audioIdx ?? -1) !== Number(desc.audioIdx ?? -1);
+      }
+      return q.blockIdx !== desc.blockIdx;
+    });
     state.mediaQueue.push(desc);
     persistMediaQueue();
     renderMediaDock();
@@ -22196,15 +22244,48 @@
     return true;
   }
 
+  function enqueueAllCardMediaToQueue(cardOrId) {
+    const cid = typeof cardOrId === "string" ? cardOrId : cardOrId && (cardOrId.baseId || cardOrId.id);
+    const base = DATA.cards.find((x) => x.id === cid) || (typeof cardOrId === "object" ? cardOrId : null);
+    if (!base) return false;
+    const audBlks = getPlayableAudioBlocksForCard(base);
+    if (audBlks.length <= 1) {
+      return enqueueCardToMediaQueue(base, null, audBlks.length === 1 ? 0 : null);
+    }
+    state.mediaQueue = (state.mediaQueue || []).filter((q) => !(q.cardId === base.id && q.kind === "audio"));
+    let added = 0;
+    for (let i = 0; i < audBlks.length; i++) {
+      const desc = detectCardMediaDescriptor(base, null, i);
+      if (desc) {
+        state.mediaQueue.push(desc);
+        added++;
+      }
+    }
+    if (!added) return false;
+    persistMediaQueue();
+    renderMediaDock();
+    toast(T(`In Queue (+${added} Tracks): ${shortLabel(base.title || "Tracklist", 30)}`, `Queued (+${added} tracks): ${shortLabel(base.title || "Tracklist", 30)}`));
+    return true;
+  }
+
   function playQueuedMediaItem(item) {
     if (!item || !item.cardId) return false;
     const card = DATA.cards.find((x) => x.id === item.cardId);
     if (!card) return false;
+    if (item.kind === "audio") {
+      const audIdx = Number.isInteger(item.audioIdx)
+        ? item.audioIdx
+        : resolveAudioIdxForCardBlock(card, Number.isInteger(item.blockIdx) ? item.blockIdx : null);
+      return startCardAudioPlayback(card, audIdx, { fromStart: false });
+    }
     const blocks = Array.isArray(card.blocks) ? card.blocks : [];
     const blk = blocks[item.blockIdx] || blocks.find((b) => b && (b.type === "audio" || b.type === "video"));
-    if (!blk) return false;
+    if (!blk) {
+      if (getPlayableAudioBlocksForCard(card).length) return startCardAudioPlayback(card, 0, { fromStart: false });
+      return false;
+    }
     if (blk.type === "audio") {
-      return startCardAudioPlayback(card, item.blockIdx || 0, { fromStart: false });
+      return startCardAudioPlayback(card, resolveAudioIdxForCardBlock(card, item.blockIdx), { fromStart: false });
     }
     if (blk.type === "video" && blk.videoUrl) {
       const vid = document.createElement("video");
@@ -24139,7 +24220,7 @@
             : hasKnownDur
               ? `${ENG.fmtTime(sSec)} – ${ENG.fmtTime(eSec)} (${T("Gesamt", "Total")} ${ENG.fmtTime(dur)})`
               : T("Voller Stream · Länge lädt beim Abspielen", "Full stream · duration loads on play");
-          const audioTrackIdx = getPlayableAudioBlocksForCard(c).findIndex((entry) => entry && entry.blockIdx === bi);
+          const audioTrackIdx = getPlayableAudioBlocksForCard(c).findIndex((entry) => entry && entry.rawIdx === bi);
           const wfBlockIdx = audioTrackIdx >= 0 ? audioTrackIdx : 0;
           blkInner = `
             <div class="cm-audio-box${playing ? " is-playing-track" : ""}" data-audio-bi="${bi}" data-wf-time-host="${esc(c.id)}::${wfBlockIdx}">
@@ -24762,7 +24843,62 @@
       ${viewMode !== "images" ? catalogBrowserHtml : ""}
       ${
         hasSheetBody
-          ? `<div class="cm-sheet-body">${c.sheetBodyHtml}</div>${sheetEmbeddedVideoHtmlParts.length ? `<div class="cm-sheet-media-blocks">${sheetEmbeddedVideoHtmlParts.join("")}</div>` : ""}${sheetOrCompMarginaliaHtml}`
+          ? (() => {
+              const sheetAudBlks = getPlayableAudioBlocksForCard(c);
+              const activeSheetTrackIdx =
+                state.audioNow && state.audioNow.cardId === (c.baseId || c.id) && ENG.isAudioPlaying()
+                  ? Number(state.audioNow.blockIdx || 0)
+                  : -1;
+              let sheetRenderedHtml = String(c.sheetBodyHtml || "");
+              if (sheetRenderedHtml.includes("sh-clip-audio") && typeof DOMParser !== "undefined") {
+                try {
+                  const doc = new DOMParser().parseFromString(`<div>${sheetRenderedHtml}</div>`, "text/html");
+                  const root = doc.body && doc.body.firstElementChild;
+                  if (root) {
+                    const rows = root.querySelectorAll(".sh-clip-audio");
+                    rows.forEach((row, rIdx) => {
+                      const pBtn = row.querySelector("[data-sh-play-audio]");
+                      if (pBtn) {
+                        const isPlayingThis = activeSheetTrackIdx === rIdx;
+                        pBtn.classList.toggle("is-playing", isPlayingThis);
+                        row.classList.toggle("is-playing", isPlayingThis);
+                        pBtn.textContent = isPlayingThis ? "■" : "▶";
+                        pBtn.setAttribute("data-sh-audio-idx", String(rIdx));
+                      }
+                      if (!row.querySelector("[data-sh-queue-audio]") && pBtn) {
+                        const qBtn = doc.createElement("button");
+                        qBtn.type = "button";
+                        qBtn.className = "sh-clip-q-btn";
+                        qBtn.setAttribute("data-sh-queue-audio", pBtn.getAttribute("data-sh-play-audio") || `sh-q-${rIdx}`);
+                        qBtn.setAttribute("data-sh-audio-idx", String(rIdx));
+                        for (const attr of ["data-sh-audio-card-id", "data-sh-audio-blob-cid", "data-sh-audio-label", "data-sh-audio-url", "data-sh-archive-id"]) {
+                          const v = pBtn.getAttribute(attr);
+                          if (v) qBtn.setAttribute(attr, v);
+                        }
+                        qBtn.title = T("Nur diesen Track in die Warteschlange legen", "Add just this track to queue");
+                        qBtn.textContent = "+ Q";
+                        row.appendChild(qBtn);
+                      } else {
+                        const existingQ = row.querySelector("[data-sh-queue-audio]");
+                        if (existingQ) existingQ.setAttribute("data-sh-audio-idx", String(rIdx));
+                      }
+                    });
+                    sheetRenderedHtml = root.innerHTML;
+                  }
+                } catch {}
+              }
+              const tracklistBarHtml =
+                sheetAudBlks.length >= 2
+                  ? `<div class="cm-sheet-tracklist-bar">
+                      <span class="mono sm">♪ ${T(`${sheetAudBlks.length} Tracks · von oben nach unten`, `${sheetAudBlks.length} tracks · top to bottom`)}</span>
+                      <div class="cm-sheet-tracklist-acts">
+                        <button type="button" class="btn sm" data-play-card-tracklist="${esc(c.baseId || c.id)}" title="${T("Alle Tracks dieses Blatts von oben nach unten abspielen", "Play all tracks in this sheet from top to bottom")}">▶ ${T("Alle spielen", "Play all")}</button>
+                        <button type="button" class="btn ghost sm" data-queue-card="${esc(c.baseId || c.id)}::all" title="${T("Alle Tracks dieses Blatts in Reihenfolge in die Warteschlange legen", "Add all tracks of this sheet to the queue in order")}">+ ${T(`Queue (${sheetAudBlks.length})`, `Queue (${sheetAudBlks.length})`)}</button>
+                      </div>
+                    </div>`
+                  : "";
+              return `${tracklistBarHtml}<div class="cm-sheet-body">${sheetRenderedHtml}</div>${sheetEmbeddedVideoHtmlParts.length ? `<div class="cm-sheet-media-blocks">${sheetEmbeddedVideoHtmlParts.join("")}</div>` : ""}${sheetOrCompMarginaliaHtml}`;
+            })()
           : viewMode === "images"
             ? imagesGridHtml
             : `${compStageHtml}${hasCompLayout ? sheetOrCompMarginaliaHtml : `<div class="${blocksClass}">${blocksHtml}</div>`}`
@@ -26059,6 +26195,45 @@
       remixCardOntoTable(c);
       return true;
     }
+    const shQueueBtn = e.target.closest("[data-sh-queue-audio]");
+    if (shQueueBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const aUrl = (shQueueBtn.dataset.shAudioUrl || "").trim();
+      const archId = (shQueueBtn.dataset.shArchiveId || "").trim();
+      const blobCid = (shQueueBtn.dataset.shAudioBlobCid || "").trim();
+      const originCid = (shQueueBtn.dataset.shAudioCardId || "").trim();
+      const rawDomIdx = Number(shQueueBtn.dataset.shAudioIdx);
+      const sheetAudBlks = getPlayableAudioBlocksForCard(c);
+      let matchIdx = -1;
+      if (Number.isInteger(rawDomIdx) && rawDomIdx >= 0 && rawDomIdx < sheetAudBlks.length) {
+        matchIdx = rawDomIdx;
+      } else {
+        matchIdx = sheetAudBlks.findIndex((entry) =>
+          (aUrl && entry.block?.audioUrl === aUrl) ||
+          (archId && entry.block?.archiveIdentifier === archId) ||
+          (blobCid && entry.block?.blobCid === blobCid) ||
+          (originCid && entry.block?.originCardId === originCid)
+        );
+      }
+      if (matchIdx >= 0) {
+        enqueueCardToMediaQueue(c, null, matchIdx);
+      } else if (originCid) {
+        enqueueCardToMediaQueue(originCid, null, 0);
+      } else {
+        enqueueCardToMediaQueue(c);
+      }
+      return true;
+    }
+    const playTracklistBtn = e.target.closest("[data-play-card-tracklist]");
+    if (playTracklistBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetCid = playTracklistBtn.dataset.playCardTracklist || c.baseId || c.id;
+      const targetCard = DATA.cards.find((x) => x && x.id === targetCid) || c;
+      startCardAudioPlayback(targetCard, 0, { fromStart: true });
+      return true;
+    }
     const shAudioBtn = e.target.closest("[data-sh-play-audio]");
     if (shAudioBtn) {
       e.stopPropagation();
@@ -26071,27 +26246,43 @@
       const blobCid = (shAudioBtn.dataset.shAudioBlobCid || "").trim();
       const lbl = (shAudioBtn.dataset.shAudioLabel || c.title || "Audio").trim();
       const dur = Number(shAudioBtn.dataset.shAudioDur || 30) || 30;
-      if (ENG.isAudioPlaying(key)) {
+      const rawDomIdx = Number(shAudioBtn.dataset.shAudioIdx);
+      const isPlayingThisKey =
+        ENG.isAudioPlaying(key) ||
+        (Number.isInteger(rawDomIdx) && state.audioNow?.cardId === (c.baseId || c.id) && Number(state.audioNow?.blockIdx) === rawDomIdx && ENG.isAudioPlaying());
+      if (isPlayingThisKey) {
         ENG.stopAudio(true, false);
         shAudioBtn.classList.remove("is-playing");
         shAudioBtn.textContent = "▶";
         renderAudioNowBar();
         return true;
       }
-      // 1. Prefer full startCardAudioPlayback on the cited origin card or matching sheet audio block (handles proxy, archive.org, IndexedDB blobs & Mixcloud/SoundCloud embeds!)
-      const originCard = originCid ? DATA.cards.find((x) => x && x.id === originCid) : null;
-      if (originCard && (getPlayableAudioBlocksForCard(originCard).length || (Array.isArray(originCard.blocks) && originCard.blocks.some((b) => isAudioEmbedBlock(b) && b.embedUrl)))) {
-        const started = startCardAudioPlayback(originCard, 0, { keyOverride: key });
+      // 1. Prefer playing in THIS sheet's own tracklist order so Track 2 -> Track 3 -> Track 4 continues top-to-bottom!
+      const sheetAudBlks = getPlayableAudioBlocksForCard(c);
+      if (sheetAudBlks.length) {
+        let matchIdx = -1;
+        if (Number.isInteger(rawDomIdx) && rawDomIdx >= 0 && rawDomIdx < sheetAudBlks.length) {
+          matchIdx = rawDomIdx;
+        } else {
+          matchIdx = sheetAudBlks.findIndex((entry) =>
+            (aUrl && entry.block?.audioUrl === aUrl) ||
+            (archId && entry.block?.archiveIdentifier === archId) ||
+            (blobCid && entry.block?.blobCid === blobCid) ||
+            (originCid && entry.block?.originCardId === originCid)
+          );
+        }
+        if (matchIdx < 0) matchIdx = 0;
+        const started = startCardAudioPlayback(c, matchIdx, { keyOverride: key });
         if (started) {
           shAudioBtn.classList.add("is-playing");
           shAudioBtn.textContent = "■";
           return true;
         }
       }
-      const sheetAudBlks = getPlayableAudioBlocksForCard(c);
-      if (sheetAudBlks.length) {
-        const matchIdx = Math.max(0, sheetAudBlks.findIndex((entry) => (aUrl && entry.block?.audioUrl === aUrl) || (archId && entry.block?.archiveIdentifier === archId) || (blobCid && entry.block?.blobCid === blobCid)));
-        const started = startCardAudioPlayback(c, matchIdx, { keyOverride: key });
+      // 2. Fallback to cited origin card if this sheet hasn't materialized its own audio blocks yet
+      const originCard = originCid ? DATA.cards.find((x) => x && x.id === originCid) : null;
+      if (originCard && (getPlayableAudioBlocksForCard(originCard).length || (Array.isArray(originCard.blocks) && originCard.blocks.some((b) => isAudioEmbedBlock(b) && b.embedUrl)))) {
+        const started = startCardAudioPlayback(originCard, 0, { keyOverride: key });
         if (started) {
           shAudioBtn.classList.add("is-playing");
           shAudioBtn.textContent = "■";
@@ -26271,7 +26462,11 @@
       e.preventDefault();
       e.stopPropagation();
       const [qCid, qBiStr] = String(queueCardBtn.dataset.queueCard || "").split("::");
-      enqueueCardToMediaQueue(qCid || c, Number.isFinite(Number(qBiStr)) ? Number(qBiStr) : null);
+      if (!qBiStr || qBiStr === "all") {
+        enqueueAllCardMediaToQueue(qCid || c);
+      } else {
+        enqueueCardToMediaQueue(qCid || c, Number.isFinite(Number(qBiStr)) ? Number(qBiStr) : null);
+      }
       return true;
     }
     const seekSecBtn = e.target.closest("[data-seek-sec]");
@@ -26283,7 +26478,7 @@
         // Start this card's audio/video first, then jump to timestamp!
         const desc = detectCardMediaDescriptor(c);
         if (desc && desc.kind === "audio") {
-          startCardAudioPlayback(c, desc.blockIdx, { fromStart: false });
+          startCardAudioPlayback(c, Number.isInteger(desc.audioIdx) ? desc.audioIdx : 0, { fromStart: false });
           setTimeout(() => seekActiveMediaToSec(secVal), 220);
         } else if (desc && desc.kind === "embed") {
           const blk = (c.blocks || [])[desc.blockIdx];
@@ -27836,6 +28031,19 @@
     }
     const safeIdx = Math.max(0, Math.min(blks.length - 1, Number(blockIdx || 0)));
     const entry = blks[safeIdx];
+    // Hydrate missing stream fields from cited originCard (e.g., inside a Tracklist Sheet) while keeping THIS card as the active playlist context!
+    if (entry && entry.block && entry.block.originCardId && !entry.block.audioUrl && !entry.block.blobCid && !entry.block.archiveIdentifier) {
+      const oCard = DATA.cards.find((x) => x && x.id === entry.block.originCardId);
+      const oAud = oCard ? getPlayableAudioBlocksForCard(oCard)[0]?.block : null;
+      if (oAud) {
+        if (oAud.audioUrl) entry.block.audioUrl = oAud.audioUrl;
+        if (oAud.blobCid) entry.block.blobCid = oAud.blobCid;
+        if (oAud.archiveIdentifier) entry.block.archiveIdentifier = oAud.archiveIdentifier;
+        if (oAud.audioEmbedUrl && !entry.block.audioEmbedUrl) entry.block.audioEmbedUrl = oAud.audioEmbedUrl;
+        if (oAud.adapterId && !entry.block.adapterId) entry.block.adapterId = oAud.adapterId;
+        if (oAud.trackId && !entry.block.trackId) entry.block.trackId = oAud.trackId;
+      }
+    }
     const preferDirectEmbedNow = Boolean(
       entry &&
       entry.block &&
@@ -27869,8 +28077,8 @@
     const deskTile = (state.currentTiles || []).find((t) => (t.baseId || t.id) === base.id);
     const key = keyOverride || (deskTile && safeIdx === 0 ? `tile::${deskTile.uid}` : `card-audio::${base.id}::${safeIdx}`);
     const wasSameKey = ENG.isAudioPlaying(key);
-    // Push currently playing track onto real Previous (⏮) history stack!
-    if (!isBack && state.audioNow && state.audioNow.cardId && state.audioNow.cardId !== base.id) {
+    // Push currently playing track onto real Previous (⏮) history stack (including track-to-track inside multi-track sheets!)
+    if (!isBack && state.audioNow && state.audioNow.cardId && (state.audioNow.cardId !== base.id || Number(state.audioNow.blockIdx || 0) !== safeIdx)) {
       state.audioHistory = [
         ...(state.audioHistory || []),
         { cardId: state.audioNow.cardId, blockIdx: Number(state.audioNow.blockIdx || 0) },
@@ -27878,7 +28086,8 @@
     }
     state.audioRecentIds = [...(state.audioRecentIds || []).filter((id) => id !== base.id), base.id].slice(-12);
     const next = findNextAudioTarget(base, safeIdx);
-    const savedProg = !fromStart && state.mediaProgressById ? state.mediaProgressById[base.id] : null;
+    const progKey = blks.length > 1 ? `${base.id}::${safeIdx}` : base.id;
+    const savedProg = !fromStart && state.mediaProgressById ? state.mediaProgressById[progKey] : null;
     const resumeSec =
       Number.isFinite(Number(resumeSecOverride)) && resumeSecOverride !== null
         ? Math.max(0, Number(resumeSecOverride))
@@ -28838,8 +29047,11 @@
   window.addEventListener("feed-audio-state", (ev) => {
     const det = ev?.detail || {};
     if (det.lastState && state.audioNow?.cardId) {
+      const playingCard = DATA.cards.find((x) => x && x.id === state.audioNow.cardId);
+      const isMulti = playingCard && getPlayableAudioBlocksForCard(playingCard).length > 1;
+      const progKey = isMulti ? `${state.audioNow.cardId}::${Number(state.audioNow.blockIdx || 0)}` : state.audioNow.cardId;
       recordMediaProgress(
-        state.audioNow.cardId,
+        progKey,
         det.endedNaturally ? (det.lastState.endSec || det.lastState.duration || 60) : det.lastState.currentTime,
         det.lastState.endSec || det.lastState.duration || 60
       );
