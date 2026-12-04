@@ -164,7 +164,7 @@
     <div class="paper-lang-row">
       <div class="rd-row-between">
         <span class="mono sm muted" id="paper-lang-lbl" style="letter-spacing:0.06em;">SPRACHE</span>
-        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v176</span>
+        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v177</span>
       </div>
       <div class="lang-switch" role="group" aria-label="Language / Sprache">
         <button type="button" class="lang-btn" data-set-lang="de" title="Deutsch">DE</button>
@@ -498,22 +498,23 @@
     </form>
   </div>
 
-  <!-- Fächer & Collections Overview Drawer (v42 decluttered flat stationery list!) -->
+  <!-- Fächer & Collections Overview Drawer (v177 decluttered stationery list with clean Share & Import slots) -->
   <aside id="spaces-drawer" class="recipe-drawer hidden" aria-label="Alle Fächer &amp; Sammlungen">
     <div class="rd-head">
       <div class="rd-head-title">
         <span class="rd-lbl" style="font-size:14px;">Fächer</span>
       </div>
       <div style="display:flex;gap:5px;align-items:center;">
-        <label class="btn ghost sm" style="cursor:pointer;" title="Geteiltes Fach-Paket (.feed-space.json) importieren">Paket ↑<input type="file" accept="application/json,.json" id="sp-import-bundle-file" style="display:none;" /></label>
+        <button type="button" class="btn ghost sm" id="btn-sp-toggle-create" title="Neues Fach oder Sammlung anlegen">+ Neu</button>
+        <button type="button" class="btn ghost sm" id="btn-sp-toggle-import" title="Geteilten Link (#recipe= / #card-recipe=) oder Paket (.feed-space.json) importieren">Import</button>
         <button type="button" class="btn ghost icon" id="btn-sp-close" title="Schließen">×</button>
       </div>
     </div>
-    <div class="rd-section">
-      <div style="display:flex;gap:6px;margin-bottom:8px;">
+    <div class="rd-section" style="padding-bottom:8px;">
+      <div style="display:flex;gap:6px;">
         <input type="text" id="sp-search-inp" class="tag-add-inp" placeholder="Fächer filtern…" style="flex:1;" />
       </div>
-      <form id="sp-quick-create-form" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
+      <form id="sp-quick-create-form" class="sp-drawer-subpanel hidden" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;">
         <input type="text" id="sp-new-name-inp" class="tag-add-inp" placeholder="Neues Fach oder Sammlung…" style="flex:1;min-width:130px;" required />
         <select id="sp-new-kind" class="sp-kind-select" title="Sammlung (nur handverlesene Karten) oder Live-Feed">
           <option value="collection">Sammlung</option>
@@ -521,10 +522,16 @@
         </select>
         <button type="submit" class="btn primary sm">+ Anlegen</button>
       </form>
-      <form id="sp-import-recipe-form" style="display:flex;gap:6px;align-items:center;">
-        <input type="text" id="sp-import-recipe-inp" class="tag-add-inp" placeholder="Geteilten #recipe=-Link einfügen…" style="flex:1;min-width:130px;" autocomplete="off" />
-        <button type="submit" class="btn ghost sm" id="btn-sp-import-recipe" title="Geteiltes Fach über #recipe=-Link oder URL importieren">Importieren</button>
-      </form>
+      <div id="sp-import-panel" class="sp-drawer-subpanel hidden" style="margin-top:8px;display:flex;flex-direction:column;gap:7px;">
+        <form id="sp-import-recipe-form" style="display:flex;gap:6px;align-items:center;">
+          <input type="text" id="sp-import-recipe-inp" class="tag-add-inp" placeholder="#recipe=- oder #card-recipe=-Link einfügen…" style="flex:1;min-width:130px;" autocomplete="off" />
+          <button type="submit" class="btn primary sm" id="btn-sp-import-recipe" title="Geteiltes Fach oder geteilte Karte über Link öffnen">Öffnen</button>
+        </form>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span class="mono sm muted">Oder komplettes Fach-Paket:</span>
+          <label class="btn ghost sm" style="cursor:pointer;" title="Geteiltes Fach-Paket (.feed-space.json) importieren">Paket ↑ (.json)<input type="file" accept="application/json,.json" id="sp-import-bundle-file" style="display:none;" /></label>
+        </div>
+      </div>
     </div>
     <div class="rd-section" style="border-bottom:none;">
       <div id="sp-overview-body" class="sp-overview-body"></div>

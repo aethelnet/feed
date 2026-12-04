@@ -4766,6 +4766,37 @@ body[data-floor-depth="3"] .grid-viewport {
   cursor: pointer;
 }
 .sp-mini-btn:hover { border-color: var(--accent); color: var(--accent); }
+.sp-mini-btn.is-open { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.sp-drawer-subpanel.hidden { display: none !important; }
+.sp-drawer-subpanel {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  background: var(--surface-2);
+}
+.sp-subtray {
+  margin-top: 2px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sp-subtray-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sp-subtray-hint {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.uf-shared-card-strip {
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface)) !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border)) !important;
+}
 .sp-mini-btn.is-pinned { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
 .sp-mini-btn.is-danger:hover { border-color: var(--danger); color: var(--danger); }
 

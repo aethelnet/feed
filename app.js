@@ -11858,6 +11858,28 @@
           ? T(`Sammlung · ${curCnt}`, `Collection · ${curCnt}`)
           : `${sp.mode === "fixed" ? T("Fix", "Fixed") : T("Adaptiv", "Adaptive")}${curCnt ? ` · ${curCnt}` : ""}`;
       const isDefault = !!sp.isPersonalDesk || DATA.defaultSpaces.some((d) => d.id === sp.id);
+      const exp = state.spacesExpandedPanel && state.spacesExpandedPanel.id === sp.id ? state.spacesExpandedPanel.kind : "";
+      const shareTrayHtml =
+        !sp.isPersonalDesk && exp === "share"
+          ? `<div class="sp-subtray" data-sp-tray="share">
+              <div class="sp-subtray-row">
+                <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Rezept-Link (#recipe=…) kopieren — Tags, Quellen &amp; Suchbegriffe", "Copy recipe link (#recipe=…) — tags, sources &amp; searches")}">${T("Rezept-Link", "Recipe link")}</button>
+                <button type="button" class="sp-mini-btn" data-sp-export="${esc(sp.id)}" title="${T("Fach inkl. öffentlicher Karten, Bilder &amp; Pins als .feed-space.json laden", "Download bay incl. public cards, images &amp; pins as .feed-space.json")}">${T("Paket ↓", "Bundle ↓")}</button>
+              </div>
+              <div class="sp-subtray-hint">${T("Private Notizen bleiben immer lokal. Live-Zugangs-Links &amp; Key-Rotation folgen direkt hier.", "Private notes always stay local. Live access links &amp; key rotation will live right here.")}</div>
+            </div>`
+          : "";
+      const moreTrayHtml =
+        !sp.isPersonalDesk && exp === "more"
+          ? `<div class="sp-subtray" data-sp-tray="more">
+              <div class="sp-subtray-row">
+                <button type="button" class="sp-mini-btn" data-sp-edit="${esc(sp.id)}" title="${T("Fach umbenennen, Farbe &amp; Rezept bearbeiten", "Rename bay, edit color &amp; recipe")}">✎ ${T("Bearbeiten", "Edit")}</button>
+                <button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="${T("Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten", "Switch between fixed collection (0% incoming feed) and live feed")}">${sp.collectionOnly ? T("→ Live-Feed", "→ Live Feed") : T("→ Sammlung", "→ Collection")}</button>
+                ${!isAct && !curSp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="${T(`Karten &amp; Themen aus „${esc(sp.name)}“ (+35 %) ins aktuell geöffnete Fach „${esc(curSp.name)}“ mischen`, `Blend cards &amp; topics from "${esc(sp.name)}" (+35%) into the currently open bay "${esc(curSp.name)}"`)}">${T(`+ in „${esc(shortLabel(curSp.name, 10))}“`, `+ into "${esc(shortLabel(curSp.name, 10))}"`)}</button>` : ""}
+                ${!isDefault && state.spaces.length > 1 ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="${T("Fach entfernen", "Remove bay")}">× ${T("Löschen", "Delete")}</button>` : ""}
+              </div>
+            </div>`
+          : "";
       return `
         <div class="sp-item ${isAct ? "is-active" : ""}" data-sp-row="${esc(sp.id)}">
           <div class="sp-item-top">
@@ -11867,13 +11889,11 @@
           </div>
           <div class="sp-item-actions">
             <button type="button" class="sp-mini-btn ${sp.pinnedHome ? "is-pinned" : ""}" data-sp-pin-home="${esc(sp.id)}" title="${sp.pinnedHome ? T("Aus Home-Leiste lösen", "Unpin from top bar") : T("In Home-Leiste anpinnen", "Pin to top bar")}">${sp.pinnedHome ? "Home ✓" : "+ Home"}</button>
-            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-edit="${esc(sp.id)}" title="${T("Fach umbenennen, Farbe & Rezept bearbeiten", "Rename bay, edit color & recipe")}">✎</button>` : ""}
-            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="${T("Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten", "Switch between fixed collection (0% incoming feed) and live feed")}">${sp.collectionOnly ? T("Live-Feed", "Live Feed") : T("Sammlung", "Collection")}</button>` : ""}
-            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Rezept-Link (#recipe=…) kopieren", "Copy recipe link (#recipe=…)")}">${T("Link", "Link")}</button>` : ""}
-            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-export="${esc(sp.id)}" title="${T("Fach inkl. öffentlicher Karten, Pins &amp; Rezept als Paket (.feed-space.json) herunterladen", "Download bay incl. public cards, pins &amp; recipe as bundle (.feed-space.json)")}">${T("Paket ↓", "Bundle ↓")}</button>` : ""}
-            ${!isAct && !sp.isPersonalDesk && !curSp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="${T(`Karten &amp; Themen aus „${esc(sp.name)}“ (+35 %) ins aktuell geöffnete Fach „${esc(curSp.name)}“ mischen`, `Blend cards &amp; topics from "${esc(sp.name)}" (+35%) into the currently open bay "${esc(curSp.name)}"`)}">${T(`+ in „${esc(shortLabel(curSp.name, 10))}“`, `+ into "${esc(shortLabel(curSp.name, 10))}"`)}</button>` : ""}
-            ${!isDefault && state.spaces.length > 1 ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="${T("Fach entfernen", "Remove bay")}">×</button>` : ""}
+            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn ${exp === "share" ? "is-open" : ""}" data-sp-toggle-tray="share" data-sp-tray-id="${esc(sp.id)}" title="${T("Zugang, Rezept-Link &amp; Paket-Export für dieses Fach", "Access, recipe link &amp; bundle export for this bay")}">${T("Teilen", "Share")} ${exp === "share" ? "▴" : "▾"}</button>` : ""}
+            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn ${exp === "more" ? "is-open" : ""}" data-sp-toggle-tray="more" data-sp-tray-id="${esc(sp.id)}" title="${T("Umbenennen, Typ wechseln, Einmischen oder Löschen", "Rename, switch type, blend or delete")}">⋯</button>` : ""}
           </div>
+          ${shareTrayHtml}
+          ${moreTrayHtml}
         </div>`;
     };
 
@@ -13364,9 +13384,20 @@
                 </div>
               </div>`
             : "";
+          const sharedRecMeta = mergedCard._sharedCardRecipe || null;
+          const sharedStripHtml = sharedRecMeta
+            ? `<div class="uf-dock-strip uf-shared-card-strip">
+                <span class="uf-dock-label">${T(`Geteilte Karte${sharedRecMeta.from ? ` · ${sharedRecMeta.from}` : ""}`, `Shared card${sharedRecMeta.from ? ` · ${sharedRecMeta.from}` : ""}`)}</span>
+                <div class="uf-dock-actions">
+                  <button type="button" class="cm-fmt-btn is-active" data-shared-save-bay="${esc(t.baseId)}" title="${T(`Karte dauerhaft in „${sp.name}“ sichern`, `Save card permanently to "${sp.name}"`)}">${T(`+ In „${shortLabel(sp.name, 16)}“`, `+ Save to "${shortLabel(sp.name, 16)}"`)}</button>
+                  <button type="button" class="cm-fmt-btn" data-shared-spawn-bay="${esc(t.baseId)}" title="${T("Nur auf Wunsch ein eigenes Fach aus dieser Karte + ihren #Tags anlegen", "Optionally create a dedicated bay from this card + its #tags")}">${T("Als eigenes Fach", "Open as bay")}</button>
+                </div>
+              </div>`
+            : "";
           return `
           <article class="tile is-unfolded${dockCls} ${ufStyleCls}" style="--card-col:${esc(t.color)};${esc(ufStyleVars)}width:${cardDims.w}px;height:${cardDims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}">
             ${dockStripHtml}
+            ${sharedStripHtml}
             ${buildReaderInnerHtml(mergedCard, sp, tw, true)}
           </article>`;
         }
@@ -18204,6 +18235,24 @@
 
   $("#btn-spaces-overview")?.addEventListener("click", () => setSpacesDrawerOpen(!state.spacesDrawerOpen));
   $("#btn-sp-close")?.addEventListener("click", () => setSpacesDrawerOpen(false));
+  $("#btn-sp-toggle-create")?.addEventListener("click", () => {
+    const f = $("#sp-quick-create-form");
+    const imp = $("#sp-import-panel");
+    if (imp) imp.classList.add("hidden");
+    if (f) {
+      const opening = f.classList.toggle("hidden") === false;
+      if (opening) setTimeout(() => $("#sp-new-name-inp")?.focus(), 20);
+    }
+  });
+  $("#btn-sp-toggle-import")?.addEventListener("click", () => {
+    const f = $("#sp-quick-create-form");
+    const imp = $("#sp-import-panel");
+    if (f) f.classList.add("hidden");
+    if (imp) {
+      const opening = imp.classList.toggle("hidden") === false;
+      if (opening) setTimeout(() => $("#sp-import-recipe-inp")?.focus(), 20);
+    }
+  });
   $("#sp-search-inp")?.addEventListener("input", () => renderSpacesOverview());
   $("#sp-quick-create-form")?.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -18231,11 +18280,21 @@
     state.spaces.push(sp);
     persistSpacesLocal();
     nameInp.value = "";
+    $("#sp-quick-create-form")?.classList.add("hidden");
     selectSpaceById(sp.id);
     toast(isCol ? `Sammlung „${name}“ angelegt — lege Karten per „+ Fach“ hinein!` : `Live-Feed „${name}“ angelegt!`);
   });
 
   $("#sp-overview-body")?.addEventListener("click", (e) => {
+    const trayBtn = e.target.closest("[data-sp-toggle-tray]");
+    if (trayBtn) {
+      const kind = trayBtn.dataset.spToggleTray;
+      const id = trayBtn.dataset.spTrayId;
+      const cur = state.spacesExpandedPanel;
+      state.spacesExpandedPanel = cur && cur.id === id && cur.kind === kind ? null : { id, kind };
+      renderSpacesOverview();
+      return;
+    }
     const openBtn = e.target.closest("[data-sp-open]");
     if (openBtn) {
       selectSpaceById(openBtn.dataset.spOpen);
@@ -18594,8 +18653,23 @@
     const inp = $("#sp-import-recipe-inp");
     const raw = String((inp && inp.value) || "").trim();
     if (!raw) return;
+    if (raw.includes("#card-recipe=")) {
+      const frag = "#" + raw.split("#").slice(1).join("#");
+      const ok = openCardRecipeFromHash(frag, { fromUrlHash: false });
+      if (ok) {
+        if (inp) inp.value = "";
+        $("#sp-import-panel")?.classList.add("hidden");
+        setSpacesDrawerOpen(false);
+      } else {
+        toast(T("Karten-Link ungültig", "Invalid card link"));
+      }
+      return;
+    }
     const sp = await importRecipeTokenOrUrl(raw, { fromUrlHash: false });
-    if (sp && inp) inp.value = "";
+    if (sp && inp) {
+      inp.value = "";
+      $("#sp-import-panel")?.classList.add("hidden");
+    }
   });
 
   function setSocialRadius(rawVal, recordUndo = false) {
@@ -25953,6 +26027,16 @@
       addBacklinkToForgeDoc({ card: c, scope: "post", preferredMode: "quote" });
       renderGrid();
       toast(`Karte „${shortLabel(c.title, 28)}“ direkt in offene Forge zitiert!`);
+      return true;
+    }
+    const sharedSaveBtn = e.target.closest("[data-shared-save-bay]");
+    if (sharedSaveBtn) {
+      saveSharedCardToActiveBay(c);
+      return true;
+    }
+    const sharedSpawnBtn = e.target.closest("[data-shared-spawn-bay]");
+    if (sharedSpawnBtn) {
+      spawnBayFromSharedCard(c);
       return true;
     }
     if (e.target.closest("#btn-cm-quick-comment")) {
@@ -37434,22 +37518,21 @@
     return { hash, fullUrl, payload };
   }
 
-  function openCardRecipeFromHash(rawHash) {
+  function openCardRecipeFromHash(rawHash, { fromUrlHash = true } = {}) {
     const obj = decodeCardRecipeHash(rawHash);
     if (!obj || !obj.cover || !obj.cover.title) return false;
-    const spId = `cr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-    const coverId = `cr-cover-${Date.now().toString(36)}`;
+    const coverId = `cr-cover-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const coverCard = {
       id: coverId,
+      baseId: coverId,
       cid: makeCid(coverId + obj.cover.title),
       pool: "freunde",
-      originSpaceId: spId,
       isUserLocal: false,
       isIsolatedRecipeCover: true,
-      cluster: obj.cover.cluster || obj.cover.author || T("Rezept-Karte", "Recipe Card"),
+      cluster: obj.cover.cluster || obj.cover.author || T("Geteilte Karte", "Shared Card"),
       author: obj.cover.author || obj.from || T("Freund", "Friend"),
       initials: String(obj.cover.author || "RK").slice(0, 2).toUpperCase(),
-      meta: `${T("Rezept-Karte", "Recipe card")}${obj.from ? ` · ${obj.from}` : ""}`,
+      meta: `${T("Geteilte Karte", "Shared card")}${obj.from ? ` · ${obj.from}` : ""}`,
       color: obj.cover.color || "#368470",
       format: obj.cover.format || "text",
       title: obj.cover.title,
@@ -37461,19 +37544,18 @@
       minutesAgo: 1,
       visibility: "public",
       calmFriendly: true,
+      _sharedCardRecipe: {
+        from: obj.from || "",
+        recipe: obj.recipe || {},
+        subCards: Array.isArray(obj.subCards) ? obj.subCards.slice(0, 4) : [],
+      },
     };
-    DATA.cards.unshift(coverCard);
-
-    const subIds = [];
-    const subObjs = [];
-    (Array.isArray(obj.subCards) ? obj.subCards : []).slice(0, 4).forEach((sc, idx) => {
-      if (!sc || !sc.title) return;
+    const subObjs = (Array.isArray(obj.subCards) ? obj.subCards : []).slice(0, 4).filter((sc) => sc && sc.title).map((sc, idx) => {
       const sid = `cr-sub-${Date.now().toString(36)}-${idx}`;
-      const subCard = {
+      return {
         id: sid,
         cid: makeCid(sid + sc.title),
         pool: "freunde",
-        originSpaceId: spId,
         isDepthChildOf: coverId,
         cluster: sc.cluster || sc.author || T("Schicht", "Layer"),
         author: sc.author || obj.from || "Feed",
@@ -37491,17 +37573,62 @@
         visibility: "public",
         calmFriendly: true,
       };
-      DATA.cards.unshift(subCard);
-      subIds.push(sid);
-      subObjs.push(subCard);
     });
     if (subObjs.length) coverCard.depthFloors = { "-1": subObjs };
 
-    const recTags = obj.recipe && obj.recipe.tags && typeof obj.recipe.tags === "object" ? obj.recipe.tags : {};
+    // Scrub #card-recipe= from URL bar immediately so reload never re-opens a duplicate
+    if (fromUrlHash && location.hash && location.hash.startsWith("#card-recipe=")) {
+      try {
+        history.replaceState(null, "", location.pathname + location.search);
+      } catch {}
+    }
+
+    // Open calmly directly in the in-place Reader WITHOUT spawning a clutter bay in state.spaces!
+    if (state.appMode !== "feed") setAppMode("feed");
+    openCardReader(coverCard);
+    toast(T(`Geteilte Karte „${shortLabel(coverCard.title, 26)}“ geöffnet`, `Opened shared card “${shortLabel(coverCard.title, 26)}”`));
+    return true;
+  }
+
+  async function saveSharedCardToActiveBay(card) {
+    if (!card || !card.id) return;
+    const sp = activeSpace();
+    if (!sp) return;
+    const cleanCard = { ...card };
+    delete cleanCard._sharedCardRecipe;
+    cleanCard.dugForSpaceId = sp.id;
+    cleanCard.dugForSpaceIds = Array.from(new Set([sp.id, ...(Array.isArray(cleanCard.dugForSpaceIds) ? cleanCard.dugForSpaceIds : [])]));
+    await upsertPersistedCard(cleanCard, false);
+    const depthSubs = (cleanCard.depthFloors && Array.isArray(cleanCard.depthFloors["-1"])) ? cleanCard.depthFloors["-1"] : [];
+    for (const sc of depthSubs) {
+      if (sc && sc.id) await upsertPersistedCard(sc, false);
+    }
+    sp.curatedCardIds = Array.from(new Set([cleanCard.id, ...(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [])]));
+    persistSpacesLocal();
+    if (state.unfoldedCard && state.unfoldedCard.baseId === cleanCard.id) {
+      state.unfoldedCard.card = cleanCard;
+      state.unfoldedCard.ephemeral = false;
+    }
+    renderGrid();
+    toast(T(`Karte in „${sp.name}“ gesichert!`, `Card saved to "${sp.name}"!`));
+  }
+
+  async function spawnBayFromSharedCard(card) {
+    if (!card || !card.id) return;
+    const meta = card._sharedCardRecipe || {};
+    const spId = `cr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const cleanCard = { ...card, originSpaceId: spId, dugForSpaceId: spId, dugForSpaceIds: [spId] };
+    delete cleanCard._sharedCardRecipe;
+    await upsertPersistedCard(cleanCard, false);
+    const depthSubs = (cleanCard.depthFloors && Array.isArray(cleanCard.depthFloors["-1"])) ? cleanCard.depthFloors["-1"] : [];
+    for (const sc of depthSubs) {
+      if (sc && sc.id) await upsertPersistedCard({ ...sc, originSpaceId: spId }, false);
+    }
+    const recTags = meta.recipe && meta.recipe.tags && typeof meta.recipe.tags === "object" ? meta.recipe.tags : {};
     const sp = {
       id: spId,
-      name: `◈ ${shortLabel(coverCard.title, 22)}`,
-      color: coverCard.color || "#368470",
+      name: `◈ ${shortLabel(cleanCard.title, 22)}`,
+      color: cleanCard.color || "#368470",
       mode: "adaptive",
       socialRadius: 100,
       freshness: 0.5,
@@ -37512,28 +37639,29 @@
       liveOnly: false,
       collectionOnly: true,
       isIsolatedCardRecipe: true,
-      curatedCardIds: [coverId],
-      pinnedHome: false,
+      curatedCardIds: [cleanCard.id],
+      pinnedHome: true,
       lastUsedAt: Date.now(),
-      tagGroups: [{ name: shortLabel(coverCard.title, 24), tags: recTags }],
+      tagGroups: [{ name: shortLabel(cleanCard.title, 24), tags: recTags }],
     };
     state.spaces.push(sp);
-    if (obj.recipe && Array.isArray(obj.recipe.adapters) && obj.recipe.adapters.length) {
-      setActiveSpaceAdapters(obj.recipe.adapters, sp);
+    if (meta.recipe && Array.isArray(meta.recipe.adapters) && meta.recipe.adapters.length) {
+      setActiveSpaceAdapters(meta.recipe.adapters, sp);
     }
     state.activeSpaceId = spId;
+    state.unfoldedCard = null;
     state.pinsBySpace[spId] = [{
-      uid: `surf::${coverId}`,
-      baseId: coverId,
-      cid: coverCard.cid,
-      author: coverCard.author,
-      cluster: coverCard.cluster,
-      color: coverCard.color,
-      title: coverCard.title,
-      body: coverCard.body,
-      tags: coverCard.tags,
+      uid: `surf::${cleanCard.id}`,
+      baseId: cleanCard.id,
+      cid: cleanCard.cid,
+      author: cleanCard.author,
+      cluster: cleanCard.cluster,
+      color: cleanCard.color,
+      title: cleanCard.title,
+      body: cleanCard.body,
+      tags: cleanCard.tags,
     }];
-    state.placementsBySpace[spId] = { [coverId]: { gx: 0, gy: 0, neighbors: null } };
+    state.placementsBySpace[spId] = { [cleanCard.id]: { gx: 0, gy: 0, neighbors: null } };
     state.floorZ = 0;
     state.dilationLevel = 0;
     state.cam.x = state.target.x = 0;
@@ -37542,8 +37670,7 @@
     persistPinsLocal();
     renderSpacePills();
     renderGrid();
-    toast(T(`Isolierte Rezept-Karte „${shortLabel(coverCard.title, 24)}“ geöffnet — Reinzoomen zeigt ${subIds.length} Schichten dahinter`, `Opened isolated recipe card “${shortLabel(coverCard.title, 24)}” — zoom in for ${subIds.length} layers behind`));
-    return true;
+    toast(T(`Eigenes Fach „${sp.name}“ angelegt!`, `Created dedicated bay "${sp.name}"!`));
   }
 
   /* ==================== v77: VIDEO SUBTITLES (CC / SRT->VTT) & LIVE CO-WATCH ==================== */
