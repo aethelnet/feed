@@ -5482,9 +5482,52 @@
     },
     render() { bindEvents(); renderSheet(); },
     setActiveSpace,
-    openDoc(docId) {
-      if (docId && sheetState.docs.some((d) => d.id === docId)) {
-        sheetState.activeId = docId;
+    openDoc(docId, fallbackCard = null) {
+      const hydrateBlocksFromCard = (card) => {
+        const out = [];
+        for (const b of Array.isArray(card?.blocks) ? card.blocks : []) {
+          if (!b || typeof b !== "object") continue;
+          if (b.type === "heading" && (b.text || "").trim()) {
+            out.push({ id: uid("blk"), type: "heading", level: Number(b.level || 2), html: esc(b.text) });
+          } else if (b.type === "image" && (b.imageUrl || b.url)) {
+            out.push({ id: uid("blk"), type: "image", url: String(b.imageUrl || b.url), caption: String(b.caption || "") });
+          } else if (b.type === "formula" && (b.tex || "").trim()) {
+            out.push({ id: uid("blk"), type: "math", tex: String(b.tex), caption: String(b.note || "") });
+          } else if (b.type === "quote" && (b.text || "").trim()) {
+            out.push({ id: uid("blk"), type: "callout", html: esc(b.text) });
+          } else if (b.type === "text" && (b.text || "").trim()) {
+            out.push({ id: uid("blk"), type: "text", html: esc(b.text).replace(/\n/g, "<br />") });
+          }
+        }
+        if (!out.length) {
+          const fallbackTxt = String(card?.body || "").trim();
+          out.push({ id: uid("blk"), type: "text", html: esc(fallbackTxt).replace(/\n/g, "<br />") });
+        }
+        return out;
+      };
+      let existing = docId ? sheetState.docs.find((d) => d.id === docId) : null;
+      if (!existing && fallbackCard && fallbackCard.id) {
+        existing = sheetState.docs.find((d) => d.publishedCardId === fallbackCard.id) || null;
+      }
+      if (existing) {
+        if (fallbackCard && Number(fallbackCard.updatedAt || 0) > Number(existing.updatedAt || 0) + 1500) {
+          existing.title = String(fallbackCard.title || existing.title || "");
+          existing.tags = Array.isArray(fallbackCard.tags) ? fallbackCard.tags.slice(0, 8) : existing.tags;
+          existing.blocks = hydrateBlocksFromCard(fallbackCard);
+          existing.publishedCardId = fallbackCard.id;
+          existing.updatedAt = Number(fallbackCard.updatedAt || Date.now());
+          persistSheets({ skipVaultPush: true });
+        }
+        sheetState.activeId = existing.id;
+      } else if (fallbackCard && fallbackCard.id) {
+        const fresh = createBlankSheet(String(fallbackCard.title || ""), "", getActiveFeedSpaceId());
+        if (docId) fresh.id = String(docId);
+        fresh.publishedCardId = fallbackCard.id;
+        fresh.tags = Array.isArray(fallbackCard.tags) ? fallbackCard.tags.slice(0, 8) : [];
+        fresh.blocks = hydrateBlocksFromCard(fallbackCard);
+        fresh.updatedAt = Number(fallbackCard.updatedAt || Date.now());
+        sheetState.docs.unshift(fresh);
+        sheetState.activeId = fresh.id;
         persistSheets({ skipVaultPush: true });
       }
       sheetState.viewMode = "write";

@@ -442,6 +442,15 @@ class SecurityV138Tests(unittest.TestCase):
         r_rep = c_rep.getresponse(); r_rep.read(); c_rep.close()
         self.assertEqual(r_rep.status, 401)
 
+        # 5b. Lightweight sinceRev polling returns tiny unchanged JSON without ciphertext when rev <= sinceRev
+        c_same = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c_same.request("GET", f"/api/social/room?id={room_id}&sinceRev=2", headers={"X-Feed-Room-Token": good_tok})
+        r_same = c_same.getresponse(); d_same = json.loads(r_same.read().decode("utf-8")); c_same.close()
+        self.assertEqual(r_same.status, 200)
+        self.assertTrue(d_same.get("unchanged"))
+        self.assertEqual(d_same.get("rev"), 2)
+        self.assertNotIn("room", d_same)
+
         # 6. Owner Alice deletes room with valid X-Feed-Room-Delete -> 200; subsequent GET -> 404 revoked; stale rev>1 POST -> 410 Gone
         adel_msg = fs.build_social_room_delete_payload(ts=now, room_id=room_id, pub_key=alice[1])
         adel_hdr = f"v1.{now}.{alice[1]}.{sign_p256(alice[0], adel_msg, 0x8107)}"

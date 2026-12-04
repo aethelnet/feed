@@ -42,7 +42,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VERSION = "0.178.0"
+APP_VERSION = "0.179.0"
 ROOT_DIR = Path(__file__).resolve().parent
 
 
@@ -9288,11 +9288,22 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 return
             qs = urllib.parse.parse_qs(parsed.query)
             room_id = (qs.get("id") or [""])[0].strip()
+            raw_since = (qs.get("sinceRev") or ["0"])[0].strip()
+            try:
+                since_rev = max(0, int(raw_since))
+            except ValueError:
+                since_rev = 0
             raw_tok = self.headers.get("X-Feed-Room-Token")
             try:
                 room = self._get_social_store().get_room(room_id, raw_tok)
                 if not room:
                     self._send_json({"ok": False, "revoked": True, "error": "Raum nicht gefunden oder Schlüssel rotiert"}, status=HTTPStatus.NOT_FOUND, cors=True)
+                    return
+                if since_rev > 0 and int(room.get("rev") or 0) <= since_rev:
+                    self._send_json(
+                        {"ok": True, "unchanged": True, "rev": int(room.get("rev") or 1), "ownerPubId": room.get("ownerPubId") or ""},
+                        cors=True,
+                    )
                     return
                 self._send_json({"ok": True, "room": room}, cors=True)
             except PermissionError as exc:

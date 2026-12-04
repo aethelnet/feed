@@ -23,9 +23,12 @@
 
   function b64uEncode(buf) {
     const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    const parts = [];
+    const CHUNK = 0x8000;
+    for (let i = 0; i < bytes.length; i += CHUNK) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + CHUNK, bytes.length))));
+    }
+    return btoa(parts.join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
   }
 
   function b64uDecode(str) {
@@ -2945,18 +2948,28 @@
     return JSON.parse(new TextDecoder().decode(ptBuf));
   }
 
-  async function pullSharedRoom(roomId, roomKey) {
+  async function pullSharedRoom(roomId, roomKey, { sinceRev = 0 } = {}) {
     if (!prefs.enabled) return { ok: false, disabled: true };
     const base = getRelayBase();
     if (!base) return { ok: false, error: "No relay" };
     const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
     const tok = await deriveRoomToken(cleanId, roomKey);
-    const resp = await fetch(`${base}/api/social/room?id=${encodeURIComponent(cleanId)}`, {
+    const revQ = Number(sinceRev) > 0 ? `&sinceRev=${Math.floor(Number(sinceRev))}` : "";
+    const resp = await fetch(`${base}/api/social/room?id=${encodeURIComponent(cleanId)}${revQ}`, {
       headers: { "X-Feed-Room-Token": tok },
     });
     const data = await resp.json().catch(() => ({}));
     if (resp.status === 404 || data.revoked) {
       return { ok: false, revoked: true, error: data.error || T("Raum beendet oder Schlüssel rotiert", "Room ended or key rotated") };
+    }
+    if (resp.ok && data.ok && data.unchanged) {
+      return {
+        ok: true,
+        unchanged: true,
+        roomId: cleanId,
+        rev: Number(data.rev || sinceRev || 1),
+        ownerPubId: data.ownerPubId || "",
+      };
     }
     if (!resp.ok || !data.ok || !data.room?.ciphertext) {
       return { ok: false, error: data.error || `HTTP ${resp.status}` };

@@ -19564,20 +19564,58 @@
     }
   });
 
-  // Recipe Drawer interactions
+  // Recipe Drawer interactions (debounced so typing bay name / picking color / dragging sliders NEVER hangs big bays!)
+  let _rdMetaPersistTimer = null;
+  function flushRecipeMetaPersist(sp) {
+    if (_rdMetaPersistTimer) {
+      clearTimeout(_rdMetaPersistTimer);
+      _rdMetaPersistTimer = null;
+    }
+    if (!sp) return;
+    sp.lastUsedAt = Date.now();
+    persistSpacesLocal();
+    if (sp.sharedRoom && !sp.sharedRoom.revoked && typeof scheduleSharedRoomPush === "function") {
+      scheduleSharedRoomPush(sp);
+    }
+  }
+  function scheduleRecipeMetaPersist(sp, delayMs = 320) {
+    if (_rdMetaPersistTimer) clearTimeout(_rdMetaPersistTimer);
+    _rdMetaPersistTimer = setTimeout(() => flushRecipeMetaPersist(sp), delayMs);
+  }
+  let _rdSliderGridTimer = null;
+  function scheduleRecipeSliderGridRender(sp, immediate = false) {
+    if (_rdSliderGridTimer) {
+      clearTimeout(_rdSliderGridTimer);
+      _rdSliderGridTimer = null;
+    }
+    const run = () => {
+      if (sp) clearCalmDeskPositions(sp.id);
+      renderGrid();
+      if (sp) scheduleRecipeMetaPersist(sp, 350);
+    };
+    if (immediate) run();
+    else _rdSliderGridTimer = setTimeout(run, 95);
+  }
+
   $("#rd-name").addEventListener("input", (e) => {
-    activeSpace().name = e.target.value || "Fach";
-    persistSpacesLocal();
-    renderGrid();
+    const sp = activeSpace();
+    sp.name = e.target.value || "Fach";
+    renderSpacePills();
+    renderBreadcrumbs();
     if (state.spacesDrawerOpen) renderSpacesOverview();
+    scheduleRecipeMetaPersist(sp, 350);
   });
+  $("#rd-name").addEventListener("change", () => flushRecipeMetaPersist(activeSpace()));
+  $("#rd-name").addEventListener("blur", () => flushRecipeMetaPersist(activeSpace()));
   $("#rd-color").addEventListener("input", (e) => {
-    activeSpace().color = e.target.value;
+    const sp = activeSpace();
+    sp.color = e.target.value;
     $("#rd-color-wrap").style.background = e.target.value;
-    persistSpacesLocal();
-    renderGrid();
+    renderSpacePills();
     if (state.spacesDrawerOpen) renderSpacesOverview();
+    scheduleRecipeMetaPersist(sp, 260);
   });
+  $("#rd-color").addEventListener("change", () => flushRecipeMetaPersist(activeSpace()));
   // Delegated live inputs & local background-image upload inside Inline Center-Forge & Unfolded Cards!
   $("#grid-tiles").addEventListener("input", (e) => {
     if (e.target.closest(".tile.is-unfolded") && state.unfoldedCard) {
@@ -19854,11 +19892,12 @@
     renderGrid();
   });
   $("#rd-freshness").addEventListener("input", (e) => {
-    activeSpace().freshness = Number(e.target.value);
-    $("#rd-fresh-val").textContent = `${Math.round(activeSpace().freshness * 100)} %`;
-    clearCalmDeskPositions(activeSpace().id);
-    renderGrid();
+    const sp = activeSpace();
+    sp.freshness = Number(e.target.value);
+    $("#rd-fresh-val").textContent = `${Math.round(sp.freshness * 100)} %`;
+    scheduleRecipeSliderGridRender(sp, false);
   });
+  $("#rd-freshness").addEventListener("change", () => scheduleRecipeSliderGridRender(activeSpace(), true));
   $("#btn-rd-open-sources")?.addEventListener("click", () => setSourcesDrawerOpen(true));
 
   $("#rd-pin-steer-sec")?.addEventListener("click", (e) => {
@@ -19930,11 +19969,12 @@
   });
 
   $("#rd-substance").addEventListener("input", (e) => {
-    activeSpace().substancePref = Number(e.target.value);
-    $("#rd-sub-val").textContent = fmtSubstancePref(activeSpace().substancePref);
-    clearCalmDeskPositions(activeSpace().id);
-    renderGrid();
+    const sp = activeSpace();
+    sp.substancePref = Number(e.target.value);
+    $("#rd-sub-val").textContent = fmtSubstancePref(sp.substancePref);
+    scheduleRecipeSliderGridRender(sp, false);
   });
+  $("#rd-substance").addEventListener("change", () => scheduleRecipeSliderGridRender(activeSpace(), true));
   $("#rd-sources")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-rd-pool]");
     if (!btn) return;
@@ -19960,14 +20000,13 @@
           wrap.style.background = colInp.value;
           wrap.classList.add("is-custom");
         }
-        renderGrid();
+        scheduleRecipeSliderGridRender(activeSpace(), false);
       }
       return;
     }
     const inp = e.target.closest("[data-tg-key]");
     if (!inp) return;
     const sp = activeSpace();
-    clearCalmDeskPositions(sp.id);
     const gi = Number(inp.dataset.tgGi);
     const key = inp.dataset.tgKey;
     const val = Number(inp.value);
@@ -19977,7 +20016,12 @@
       lbl.textContent = fmtW(val);
       lbl.className = `ts-val ${val >= 0 ? "pos" : "neg"}`;
     }
-    renderGrid();
+    scheduleRecipeSliderGridRender(sp, false);
+  });
+  $("#rd-tag-groups").addEventListener("change", (e) => {
+    if (e.target.closest("[data-tg-key]") || e.target.closest("[data-tag-color]")) {
+      scheduleRecipeSliderGridRender(activeSpace(), true);
+    }
   });
   $("#rd-tag-groups").addEventListener("contextmenu", (e) => {
     const dot = e.target.closest(".tag-color-dot");
@@ -24737,11 +24781,24 @@
 
     const existingIdx = DATA.cards.findIndex((c) => c.id === saved.id);
     const prevCard = existingIdx >= 0 ? DATA.cards[existingIdx] : null;
+    saved.createdAt = prevCard?.createdAt || Date.now();
+    saved.updatedAt = Math.max(Date.now(), Number(prevCard?.updatedAt || 0) + 1);
     if (prevCard) {
       if (prevCard.geo && !saved.geo) saved.geo = prevCard.geo;
       if (prevCard.relayPostId) saved.relayPostId = prevCard.relayPostId;
       if (prevCard.relayWasBurner) saved.relayWasBurner = prevCard.relayWasBurner;
       if (prevCard.coverImage && !saved.coverImage) saved.coverImage = prevCard.coverImage;
+      if (prevCard.roomShared) saved.roomShared = true;
+      if (prevCard.dugForSpaceId) saved.dugForSpaceId = prevCard.dugForSpaceId;
+      if (Array.isArray(prevCard.dugForSpaceIds) && prevCard.dugForSpaceIds.length) {
+        saved.dugForSpaceIds = [...prevCard.dugForSpaceIds];
+      }
+    }
+    const curSp = activeSpace();
+    if (curSp && curSp.sharedRoom && !curSp.sharedRoom.revoked) {
+      saved.roomShared = true;
+      saved.dugForSpaceId = saved.dugForSpaceId || curSp.id;
+      saved.dugForSpaceIds = Array.from(new Set([curSp.id, ...(saved.dugForSpaceIds || [])]));
     }
     DATA.cards.forEach((c) => { delete c._pinnedTop; });
     if (existingIdx >= 0) DATA.cards[existingIdx] = saved;
@@ -24750,10 +24807,10 @@
     await ENG.saveLocalCard(saved);
     closeCardModal();
     scheduleDeviceVaultPush();
+    if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(saved, curSp);
 
-    // Jump cleanly to the target pool's Space so the newly saved card is immediately visible at (0,0)!
-    const curSp = activeSpace();
-    if (!(curSp.sources || []).includes(saved.pool)) {
+    // Jump cleanly to the target pool's Space ONLY if we are not editing inside an active Live Room or collection!
+    if (!(curSp && (curSp.sharedRoom || curSp.collectionOnly)) && !(curSp.sources || []).includes(saved.pool)) {
       const targetSp = state.spaces.find((s) => (s.sources || []).includes(saved.pool));
       if (targetSp) state.activeSpaceId = targetSp.id;
     }
@@ -26150,7 +26207,7 @@
       if (c.isUserLocal && c.sheetDocId && window.FEED_SHEET) {
         closeQuiet();
         if (typeof setAppMode === "function") setAppMode("sheet");
-        window.FEED_SHEET.openDoc(c.sheetDocId);
+        window.FEED_SHEET.openDoc(c.sheetDocId, c);
         return true;
       }
       if (!c.isUserLocal) {
@@ -26338,7 +26395,9 @@
           const tb = targetNote.blocks.find((b) => b && b.type === "text");
           if (tb) tb.text = nextBody;
         }
+        targetNote.updatedAt = Math.max(Date.now(), Number(targetNote.updatedAt || 0) + 1);
         if (ENG.saveLocalCard) await ENG.saveLocalCard(targetNote);
+        if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(targetNote);
       }
       state.editingMarginaliaId = null;
       rerenderSelf();
@@ -30826,13 +30885,12 @@
     if (sp && sp.sharedRoom && !sp.sharedRoom.revoked && (card.dugForSpaceId === sp.id || (sp.curatedCardIds || []).includes(card.id) || card.isUserLocal)) {
       card.roomShared = true;
     }
+    card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
     const idx = DATA.cards.findIndex((c) => c.id === card.id);
     if (idx >= 0) DATA.cards[idx] = card;
     else DATA.cards.unshift(card);
     await ENG.saveLocalCard(card);
-    if (sp && sp.sharedRoom && !sp.sharedRoom.revoked && card.roomShared) {
-      scheduleSharedRoomPush(sp);
-    }
+    if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card, sp);
     if (focusOnGrid) {
       state.diveStack = [];
       state.floorZ = 0;
@@ -31315,6 +31373,7 @@
     return {
       schema: "feed-shared-room-v1",
       updatedAt: Date.now(),
+      recipeUpdatedAt: Number(sp.lastUsedAt || Date.now()),
       recipe: decodeRecipe(encodeRecipe(sp)),
       activeAdapters: (state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) ? state.coreLoop.activeAdapters : []).slice(0, 6),
       pinnedCardIds: pins.filter((p) => sharedCards.some((c) => c.id === p.baseId)).map((p) => p.baseId).slice(0, 60),
@@ -31323,16 +31382,48 @@
     };
   }
 
+  function notifyRoomsForCard(card, explicitSp = null) {
+    if (!card || !card.id) return;
+    const targets = new Set();
+    const cur = activeSpace();
+    for (const sp of state.spaces || []) {
+      if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked) continue;
+      const inCurated = Array.isArray(sp.curatedCardIds) && sp.curatedCardIds.includes(card.id);
+      const inDug = card.dugForSpaceId === sp.id || (Array.isArray(card.dugForSpaceIds) && card.dugForSpaceIds.includes(sp.id));
+      const inOrigin = card.originSpaceId === sp.id || card.spaceId === sp.id;
+      const isExplicit = (explicitSp && explicitSp.id === sp.id) || (cur && cur.id === sp.id && (card.roomShared || inCurated || inDug || inOrigin || card.isUserLocal));
+      if (inCurated || inDug || inOrigin || isExplicit) {
+        targets.add(sp);
+      }
+    }
+    if (!targets.size) return;
+    card.roomShared = true;
+    card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
+    let spacesDirty = false;
+    for (const sp of targets) {
+      sp.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
+      if (!sp.curatedCardIds.includes(card.id)) {
+        sp.curatedCardIds.unshift(card.id);
+        spacesDirty = true;
+      }
+      scheduleSharedRoomPush(sp);
+    }
+    if (spacesDirty) persistSpacesLocal();
+  }
+
   async function mergeSharedRoomSnapshot(sp, remote, { rev = 1, ownerPubId = "" } = {}) {
     if (!sp || !remote || typeof remote !== "object") return false;
     let changed = false;
     const removedSet = new Set([...(Array.isArray(sp.roomRemovedCardIds) ? sp.roomRemovedCardIds : []), ...(Array.isArray(remote.removedCardIds) ? remote.removedCardIds : [])]);
     sp.roomRemovedCardIds = Array.from(removedSet).slice(-120);
 
-    // 1. Merge recipe tags & digs non-destructively
+    // 1. Merge recipe name, tags & digs non-destructively
     if (remote.recipe && typeof remote.recipe === "object") {
-      if (remote.recipe.name && (!sp.name || sp.name === T("Live-Raum", "Live Room"))) {
+      const remRecTs = Number(remote.recipeUpdatedAt || remote.updatedAt || 0);
+      const locRecTs = Number(sp.lastUsedAt || 0);
+      if (remote.recipe.name && (!sp.name || sp.name === T("Live-Raum", "Live Room") || (remRecTs > locRecTs && String(remote.recipe.name).trim() !== String(sp.name).trim()))) {
         sp.name = String(remote.recipe.name).slice(0, 42);
+        if (remRecTs > locRecTs) sp.lastUsedAt = remRecTs;
         changed = true;
       }
       if (Array.isArray(remote.recipe.tagGroups) && remote.recipe.tagGroups.length) {
@@ -31380,6 +31471,12 @@
         const idx = DATA.cards.findIndex((c) => c && c.id === merged.id);
         if (idx >= 0) DATA.cards[idx] = merged;
         else DATA.cards.unshift(merged);
+        if (state.unfoldedCard && state.unfoldedCard.baseId === merged.id) {
+          state.unfoldedCard.card = merged;
+        }
+        if (state.modal && state.modal.mode === "read" && state.modal.card && state.modal.card.id === merged.id) {
+          state.modal.card = merged;
+        }
         await ENG.saveLocalCard(merged).catch(() => {});
         changed = true;
       } else {
@@ -31429,6 +31526,9 @@
       renderSpacePills();
       if (state.activeSpaceId === sp.id) renderGrid();
       if (state.spacesDrawerOpen) renderSpacesOverview();
+      if (state.modal && state.modal.mode === "read" && typeof renderCardModal === "function") {
+        renderCardModal();
+      }
     }
     return changed;
   }
@@ -31442,8 +31542,10 @@
     _roomSyncBusy.add(roomId);
     try {
       let pulledChanges = false;
-      if (pull) {
-        const res = await S.pullSharedRoom(roomId, roomKey);
+      // Always do a lightweight sinceRev check before pushing so alternating edits merge cleanly with zero 409 conflicts!
+      if (pull || push) {
+        const curRev = sp.sharedRoom.lastSyncAt ? Number(sp.sharedRoom.rev || 0) : 0;
+        const res = await S.pullSharedRoom(roomId, roomKey, { sinceRev: curRev });
         if (res && res.revoked) {
           sp.sharedRoom.revoked = true;
           persistSpacesLocal();
@@ -31452,7 +31554,10 @@
           if (!silent) toast(T(`Zugang zu „${sp.name}“ wurde rotiert oder beendet`, `Access to "${sp.name}" was rotated or ended`));
           return { ok: false, revoked: true };
         }
-        if (res && res.ok && res.data) {
+        if (res && res.ok && res.unchanged) {
+          sp.sharedRoom.lastSyncAt = Date.now();
+          if (res.ownerPubId && !sp.sharedRoom.ownerPubId) sp.sharedRoom.ownerPubId = res.ownerPubId;
+        } else if (res && res.ok && res.data) {
           if (res.rev > Number(sp.sharedRoom.rev || 0) || !sp.sharedRoom.lastSyncAt) {
             pulledChanges = await mergeSharedRoomSnapshot(sp, res.data, { rev: res.rev, ownerPubId: res.ownerPubId });
           } else {
@@ -31509,7 +31614,7 @@
         if (cur && cur.sharedRoom && !cur.sharedRoom.revoked) {
           syncSharedRoom(cur, { push: true, pull: false, silent: true }).catch(() => {});
         }
-      }, 1500)
+      }, 700)
     );
   }
 
@@ -31681,14 +31786,14 @@
     toast(T(`Live-Raum „${sp.name}“ verlassen (lokale Kopie bleibt)`, `Left live room "${sp.name}" (local copy kept)`));
   }
 
-  // Gentle live-room refresh every 18s when viewing an active shared room + on tab resume
+  // Ultra-lightweight live-room refresh every 6s (55-byte sinceRev check) when viewing an active shared room + on tab resume
   setInterval(() => {
     if (document.hidden) return;
     const sp = activeSpace();
     if (sp && sp.sharedRoom && !sp.sharedRoom.revoked) {
       syncSharedRoom(sp, { push: false, pull: true, silent: true }).catch(() => {});
     }
-  }, 18000);
+  }, 6000);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       const sp = activeSpace();
@@ -33641,7 +33746,8 @@
       }
     }
     const saveNow = () => {
-      card.updatedAt = Date.now();
+      card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
+      if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
       ENG.saveLocalCard(card).catch(() => {});
       scheduleDeviceVaultPush();
     };
@@ -38868,8 +38974,11 @@
         card.tags = Array.isArray(card.tags) ? card.tags : [];
         if (!card.tags.includes(tag)) {
           card.tags.push(tag);
-          if (card.isUserLocal) ENG.saveLocalCard(card).catch(() => {});
-          else {
+          if (card.isUserLocal) {
+            card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
+            ENG.saveLocalCard(card).catch(() => {});
+            if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
+          } else {
             const stMap = (state.spatialTagsByCard[card.id] ||= {});
             stMap[tag] = Math.max(0.8, Number(stMap[tag] || 0));
             persistSpatialTags();
@@ -38881,7 +38990,9 @@
         const card = DATA.cards.find((c) => c.id === cardId);
         if (!card || !card.isUserLocal || !Array.isArray(card.tags)) return;
         card.tags = card.tags.filter((t) => t !== tag);
+        card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
         ENG.saveLocalCard(card).catch(() => {});
+        if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
       },
       openCardInFeed: (cardId) => {
         jumpToCardInContext(cardId);
@@ -38978,6 +39089,7 @@
             ...(geo ? { geo } : {}),
             calmFriendly: true,
             createdAt: Date.now(),
+            updatedAt: Date.now(),
           };
           DATA.cards.unshift(card);
         } else {
@@ -39010,8 +39122,14 @@
         }
         sp.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
         if (!sp.curatedCardIds.includes(card.id)) sp.curatedCardIds.unshift(card.id);
+        if (sp.sharedRoom && !sp.sharedRoom.revoked) {
+          card.roomShared = true;
+          card.dugForSpaceId = card.dugForSpaceId || sp.id;
+          card.dugForSpaceIds = Array.from(new Set([sp.id, ...(card.dugForSpaceIds || [])]));
+        }
         persistSpacesLocal();
         ENG.saveLocalCard(card).catch(() => {});
+        if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card, sp);
         if (stayInSheet) {
           if (state.appMode === "feed") renderGrid();
           return card.id;
