@@ -907,6 +907,12 @@
     relayBurner: false,
     relayMediaCustom: false,
     relayNameCustom: false,
+    undoByDoc: {},
+    redoByDoc: {},
+    lastSnapByDoc: {},
+    lastStructByDoc: {},
+    lastUndoAtByDoc: {},
+    _restoringHistory: false,
     bridge: null,
   };
   let dragPayload = null;
@@ -925,7 +931,150 @@
       doc = sheetState.docs[0];
       sheetState.activeId = doc.id;
     }
+    ensureDocHistoryBaseline(doc);
     return doc;
+  }
+
+  function captureDocSnapshot(doc) {
+    if (!doc) return "";
+    return JSON.stringify({
+      title: doc.title || "",
+      subtitle: doc.subtitle || "",
+      tags: Array.isArray(doc.tags) ? doc.tags : [],
+      folder: doc.folder || "",
+      boardMode: doc.boardMode || "auto",
+      sheetStyle: doc.sheetStyle || null,
+      blocks: Array.isArray(doc.blocks) ? doc.blocks : [],
+    });
+  }
+
+  function computeDocStructSig(doc) {
+    if (!doc) return "";
+    const parts = [doc.boardMode || "auto", JSON.stringify(doc.sheetStyle || null), (doc.tags || []).join(","), doc.folder || ""];
+    const walk = (nodes) => {
+      for (const n of Array.isArray(nodes) ? nodes : []) {
+        if (!n) continue;
+        if (n.type === "row") {
+          parts.push(`row:${n.id}:${(n.cols || []).length}`);
+          walk(n.cols);
+        } else if (n.type === "colstack") {
+          parts.push(`stk:${n.id}:${(n.items || []).length}`);
+          walk(n.items);
+        } else {
+          parts.push(`${n.type}:${n.id}:${n.level || ""}:${n.ordered ? 1 : 0}:${n.showAudio ? 1 : 0}${n.showImage ? 1 : 0}${n.showText === false ? 0 : 1}`);
+        }
+      }
+    };
+    walk(doc.blocks);
+    return parts.join("|");
+  }
+
+  function ensureDocHistoryBaseline(doc) {
+    if (!doc || !doc.id) return;
+    if (!sheetState.lastSnapByDoc[doc.id]) {
+      sheetState.lastSnapByDoc[doc.id] = captureDocSnapshot(doc);
+      sheetState.lastStructByDoc[doc.id] = computeDocStructSig(doc);
+    }
+  }
+
+  function syncSheetUndoButtons(doc) {
+    if (!doc || !doc.id) return;
+    const uBtn = document.getElementById("btn-sh-undo");
+    const rBtn = document.getElementById("btn-sh-redo");
+    if (uBtn) uBtn.disabled = !(sheetState.undoByDoc[doc.id] && sheetState.undoByDoc[doc.id].length > 0);
+    if (rBtn) rBtn.disabled = !(sheetState.redoByDoc[doc.id] && sheetState.redoByDoc[doc.id].length > 0);
+  }
+
+  function recordDocHistoryOnTouch(doc) {
+    if (sheetState._restoringHistory || !doc || !doc.id) return;
+    const nextSnap = captureDocSnapshot(doc);
+    const nextStruct = computeDocStructSig(doc);
+    const prevSnap = sheetState.lastSnapByDoc[doc.id];
+    if (!prevSnap) {
+      sheetState.lastSnapByDoc[doc.id] = nextSnap;
+      sheetState.lastStructByDoc[doc.id] = nextStruct;
+      return;
+    }
+    if (prevSnap === nextSnap) return;
+    const uStack = (sheetState.undoByDoc[doc.id] ||= []);
+    const structChanged = sheetState.lastStructByDoc[doc.id] !== nextStruct;
+    const now = Date.now();
+    const lastAt = Number(sheetState.lastUndoAtByDoc[doc.id] || 0);
+    if (structChanged || !uStack.length || now - lastAt > 1200) {
+      uStack.push(prevSnap);
+      if (uStack.length > 40) uStack.shift();
+      sheetState.lastUndoAtByDoc[doc.id] = now;
+    }
+    sheetState.redoByDoc[doc.id] = [];
+    sheetState.lastSnapByDoc[doc.id] = nextSnap;
+    sheetState.lastStructByDoc[doc.id] = nextStruct;
+    syncSheetUndoButtons(doc);
+  }
+
+  function applyDocSnapshot(doc, snapStr) {
+    if (!doc || !snapStr) return false;
+    let snap = null;
+    try {
+      snap = JSON.parse(snapStr);
+    } catch {
+      return false;
+    }
+    if (!snap || typeof snap !== "object") return false;
+    doc.title = String(snap.title || "");
+    doc.subtitle = String(snap.subtitle || "");
+    doc.tags = Array.isArray(snap.tags) ? snap.tags.slice() : [];
+    doc.folder = String(snap.folder || "");
+    doc.boardMode = snap.boardMode || "auto";
+    doc.sheetStyle = snap.sheetStyle ? JSON.parse(JSON.stringify(snap.sheetStyle)) : null;
+    doc.blocks = Array.isArray(snap.blocks) && snap.blocks.length ? snap.blocks.map(normalizeBlock) : [makeBlockByType("text")];
+    healTree(doc);
+    sheetState._restoringHistory = true;
+    try {
+      sheetState.lastSnapByDoc[doc.id] = captureDocSnapshot(doc);
+      sheetState.lastStructByDoc[doc.id] = computeDocStructSig(doc);
+      sheetState.lastUndoAtByDoc[doc.id] = 0;
+      touchDoc(doc);
+    } finally {
+      sheetState._restoringHistory = false;
+    }
+    renderSheet();
+    return true;
+  }
+
+  function performSheetUndo() {
+    const doc = activeDoc();
+    if (!doc || !doc.id) return false;
+    const uStack = sheetState.undoByDoc[doc.id] || [];
+    if (!uStack.length) {
+      toastMsg(T("Nichts zum Rückgängigmachen", "Nothing to undo"));
+      return false;
+    }
+    const curSnap = captureDocSnapshot(doc);
+    const prevSnap = uStack.pop();
+    const rStack = (sheetState.redoByDoc[doc.id] ||= []);
+    rStack.push(curSnap);
+    if (rStack.length > 40) rStack.shift();
+    applyDocSnapshot(doc, prevSnap);
+    toastMsg(T("Blatt rückgängig", "Sheet undone"));
+    return true;
+  }
+
+  function performSheetRedo() {
+    const doc = activeDoc();
+    if (!doc || !doc.id) return false;
+    const rStack = sheetState.redoByDoc[doc.id] || [];
+    if (!rStack.length) {
+      toastMsg(T("Nichts zum Wiederherstellen", "Nothing to redo"));
+      return false;
+    }
+    const curSnap = captureDocSnapshot(doc);
+    const nextSnap = rStack.pop();
+    const uStack = (sheetState.undoByDoc[doc.id] ||= []);
+    uStack.push(curSnap);
+    if (uStack.length > 40) uStack.shift();
+    applyDocSnapshot(doc, nextSnap);
+    toastMsg(T("Blatt wiederhergestellt", "Sheet redone"));
+    return true;
   }
 
   let _idbVaultHydrated = false;
@@ -1122,6 +1271,7 @@
   }
 
   function touchDoc(doc, { skipFeedSync = false } = {}) {
+    recordDocHistoryOnTouch(doc);
     doc.updatedAt = Date.now();
     persistSheets();
     if (!skipFeedSync && doc && doc.publishedCardId) {
@@ -3523,6 +3673,8 @@
       buildSheetPageStyleVars(docStyle),
     ].filter(Boolean).join("");
 
+    const canUndoDoc = !!(sheetState.undoByDoc[doc.id] && sheetState.undoByDoc[doc.id].length);
+    const canRedoDoc = !!(sheetState.redoByDoc[doc.id] && sheetState.redoByDoc[doc.id].length);
     host.innerHTML = `
       ${renderLeftRail(doc, cites, queryRes)}
       <section class="sh-main" aria-label="${T("Blatt-Arbeitsfläche", "Sheet writing canvas")}">
@@ -3533,6 +3685,8 @@
               <button type="button" class="sh-tb-btn ${!isPreview ? "active" : ""}" data-sh-view="write" role="tab">${T("Schreiben", "Write")}</button>
               <button type="button" class="sh-tb-btn ${isPreview ? "active" : ""}" data-sh-view="preview" role="tab">${T("Satz", "Preview")}</button>
             </div>
+            <button type="button" class="sh-tb-btn" id="btn-sh-undo" ${canUndoDoc ? "" : "disabled"} title="${T("Rückgängig (Strg+Z)", "Undo (Ctrl+Z)")}">↶</button>
+            <button type="button" class="sh-tb-btn" id="btn-sh-redo" ${canRedoDoc ? "" : "disabled"} title="${T("Wiederherstellen (Strg+Shift+Z / Strg+Y)", "Redo (Ctrl+Shift+Z / Ctrl+Y)")}">↷</button>
             <button type="button" class="sh-tb-btn ${isA4Flow ? "active" : ""}" id="btn-sh-a4-toggle" data-sh-board-mode="${isA4Flow ? "auto" : "a4"}" title="${isA4Flow ? T("Zurück zur adaptiven Breite (wächst mit Spalten nach links/rechts)", "Back to adaptive width (grows horizontally with columns)") : T("A4-Umbruch: ordnet auch breite Spalten sauber auf 794px Druckbreite um", "A4 reflow: cleanly rearranges even wide columns into 794px print width")}">${isA4Flow ? "A4 ✓" : `A4${hCols >= 3 ? ` · ${hCols}|` : ""}`}</button>
             <button type="button" class="sh-tb-btn ${sheetState.styleBarOpen || hasCustomStyle ? "active" : ""}" id="btn-sh-style-toggle" title="${T("Schrift, Satz & Papier-Ton dieses Blatts gestalten", "Style font, rhythm & paper tone of this sheet")}">${T("Stil", "Style")}${hasCustomStyle ? " ·" : ""}</button>
             <span class="sh-tb-stats mono">${wc} ${T("Wörter", "words")} · ${cites.length} ${T("Quellen", "sources")}</span>
@@ -4007,6 +4161,23 @@
 
     host.addEventListener("keydown", (e) => {
       const doc = activeDoc();
+      const isAuxInput = !!(e.target && e.target.matches && e.target.matches("#sh-search-inp, #sh-docs-search-inp, #sh-add-tag-inp, #sh-doc-folder-inp, #sh-fmt-prompt-inp, [data-sh-add-card-tag-inp]"));
+      if (!isAuxInput && (e.ctrlKey || e.metaKey) && !e.altKey) {
+        const lk = e.key.toLowerCase();
+        if (lk === "z") {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.shiftKey) performSheetRedo();
+          else performSheetUndo();
+          return;
+        }
+        if (lk === "y") {
+          e.preventDefault();
+          e.stopPropagation();
+          performSheetRedo();
+          return;
+        }
+      }
       if (e.target.id === "sh-doc-folder-inp" && e.key === "Enter") {
         e.preventDefault();
         doc.folder = String(e.target.value || "").trim().slice(0, 32);
@@ -4558,6 +4729,8 @@
         return;
       }
 
+      if (e.target.closest("#btn-sh-undo")) { performSheetUndo(); return; }
+      if (e.target.closest("#btn-sh-redo")) { performSheetRedo(); return; }
       if (e.target.closest("#btn-sh-to-feed")) { publishSheetToFeed(doc); return; }
       if (e.target.closest("#btn-sh-geo-pick") && window.FeedMapLens?.openGeoPicker) {
         window.FeedMapLens.openGeoPicker({
@@ -5601,6 +5774,8 @@
     openFromCanvasCard(card) { openCanvasCardInSheet(card); },
     syncActiveLinkedDocToFeed,
     reconcilePendingRelaySheets,
+    undo: performSheetUndo,
+    redo: performSheetRedo,
     exportDocs() { return sheetState.docs.map((d) => JSON.parse(JSON.stringify(d))); },
     importDocs(arr, { preserveActive = true, allowEmpty = false } = {}) {
       if (!Array.isArray(arr)) return;

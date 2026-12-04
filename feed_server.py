@@ -9099,6 +9099,9 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._apply_app_csp = False
         self._no_cache_sw = False
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/proxy/audio":
+            self._handle_proxy_audio(parsed, head_only=True)
+            return
         static_path = resolve_allowed_static_path(parsed.path)
         if static_path is None:
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
@@ -9108,6 +9111,97 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if static_path.name == "sw.js":
             self._no_cache_sw = True
         super().do_HEAD()
+
+    def _handle_proxy_audio(self, parsed, head_only: bool = False):
+        if not is_allowed_same_site_proxy_request(self.headers, self.headers.get("Host", "")):
+            self.send_error(HTTPStatus.FORBIDDEN, "Cross-site proxy blocked")
+            return
+        if not self._check_rate(PROXY_RATE_LIMITER):
+            return
+        qs = urllib.parse.parse_qs(parsed.query)
+        raw_u = (qs.get("url") or [""])[0].strip()
+        is_live = (qs.get("live") or ["0"])[0].strip() == "1"
+        if not AUDIO_PROXY_SEMAPHORE.acquire(blocking=False):
+            self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "Audio proxy busy — please retry shortly")
+            return
+        try:
+            safe_u = validate_public_http_url(raw_u, allow_local_test=self.allow_local_test)
+            req_hdrs = {"User-Agent": USER_AGENT, "Accept": "audio/*, video/*, */*;q=0.5"}
+            rng_in = (self.headers.get("Range") or "").strip()
+            if rng_in and not is_live and not head_only:
+                req_hdrs["Range"] = rng_in
+
+            def _open_upstream(method: str, hdrs: dict):
+                r = urllib.request.Request(safe_u, headers=hdrs, method=method)
+                return safe_urlopen(r, allow_local_test=self.allow_local_test, timeout=FETCH_TIMEOUT)
+
+            try:
+                cm = _open_upstream("HEAD" if head_only else "GET", req_hdrs)
+            except urllib.error.HTTPError as he:
+                if head_only and he.code in (405, 501):
+                    fb_hdrs = {**req_hdrs, "Range": "bytes=0-0"}
+                    cm = _open_upstream("GET", fb_hdrs)
+                else:
+                    raise
+
+            with cm as resp:
+                ctype = resp.headers.get("Content-Type", "")
+                mime = (ctype.split(";", 1)[0] or "").strip().lower()
+                if not (mime.startswith("audio/") or mime in ("application/ogg", "application/octet-stream", "video/mp4", "video/webm", "video/ogg")):
+                    self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Not audio or video")
+                    return
+                status_out = resp.status if resp.status in (200, 206) else HTTPStatus.OK
+                if head_only and status_out == 206:
+                    status_out = HTTPStatus.OK
+                self.send_response(status_out)
+                out_mime = mime if (mime.startswith("audio/") or mime.startswith("video/")) else "audio/mpeg"
+                self.send_header("Content-Type", out_mime)
+                clen = resp.headers.get("Content-Length")
+                crng = resp.headers.get("Content-Range")
+                has_exact_len = bool(clen and clen.isdigit() and not is_live)
+                if head_only:
+                    if has_exact_len:
+                        self.send_header("Content-Length", clen)
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                elif has_exact_len:
+                    self.send_header("Content-Length", clen)
+                else:
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                if crng and not is_live and not head_only:
+                    self.send_header("Content-Range", crng)
+                if not is_live:
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Cache-Control", "public, max-age=1800")
+                else:
+                    self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                self.end_headers()
+                if head_only:
+                    return
+                max_stream = 64_000_000 if not is_live else 256_000_000
+                deadline = time.monotonic() + (4 * 3600.0 if is_live else 180.0)
+                sent = 0
+                while sent < max_stream and time.monotonic() < deadline:
+                    chunk = resp.read(16384)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    sent += len(chunk)
+                if has_exact_len and sent != int(clen):
+                    self.close_connection = True
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except ValueError as exc:
+            self.send_error(HTTPStatus.BAD_REQUEST, str(exc))
+        except Exception:
+            try:
+                self.send_error(HTTPStatus.BAD_GATEWAY, "Audio fetch failed")
+            except Exception:
+                pass
+        finally:
+            AUDIO_PROXY_SEMAPHORE.release()
 
     def _get_local_media_lib(self) -> LocalMediaLibrary:
         return self.local_media_lib if self.local_media_lib is not None else get_default_local_media_library()
@@ -9668,73 +9762,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self.send_error(HTTPStatus.BAD_GATEWAY, "Image fetch failed")
             return
         if parsed.path == "/api/proxy/audio":
-            if not is_allowed_same_site_proxy_request(self.headers, self.headers.get("Host", "")):
-                self.send_error(HTTPStatus.FORBIDDEN, "Cross-site proxy blocked")
-                return
-            if not self._check_rate(PROXY_RATE_LIMITER):
-                return
-            qs = urllib.parse.parse_qs(parsed.query)
-            raw_u = (qs.get("url") or [""])[0].strip()
-            is_live = (qs.get("live") or ["0"])[0].strip() == "1"
-            if not AUDIO_PROXY_SEMAPHORE.acquire(blocking=False):
-                self.send_error(HTTPStatus.SERVICE_UNAVAILABLE, "Audio proxy busy — please retry shortly")
-                return
-            try:
-                safe_u = validate_public_http_url(raw_u, allow_local_test=self.allow_local_test)
-                req_hdrs = {"User-Agent": USER_AGENT, "Accept": "audio/*, video/*, */*;q=0.5"}
-                rng_in = (self.headers.get("Range") or "").strip()
-                if rng_in and not is_live:
-                    req_hdrs["Range"] = rng_in
-                req = urllib.request.Request(safe_u, headers=req_hdrs)
-                with safe_urlopen(req, allow_local_test=self.allow_local_test, timeout=FETCH_TIMEOUT) as resp:
-                    ctype = resp.headers.get("Content-Type", "")
-                    mime = (ctype.split(";", 1)[0] or "").strip().lower()
-                    if not (mime.startswith("audio/") or mime in ("application/ogg", "application/octet-stream", "video/mp4", "video/webm", "video/ogg")):
-                        self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Not audio or video")
-                        return
-                    status_out = resp.status if resp.status in (200, 206) else HTTPStatus.OK
-                    self.send_response(status_out)
-                    out_mime = mime if (mime.startswith("audio/") or mime.startswith("video/")) else "audio/mpeg"
-                    self.send_header("Content-Type", out_mime)
-                    clen = resp.headers.get("Content-Length")
-                    crng = resp.headers.get("Content-Range")
-                    has_exact_len = bool(clen and clen.isdigit() and not is_live)
-                    if has_exact_len:
-                        self.send_header("Content-Length", clen)
-                    else:
-                        self.send_header("Connection", "close")
-                        self.close_connection = True
-                    if crng and not is_live:
-                        self.send_header("Content-Range", crng)
-                    if not is_live:
-                        self.send_header("Accept-Ranges", "bytes")
-                        self.send_header("Cache-Control", "public, max-age=1800")
-                    else:
-                        self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
-                    self.end_headers()
-                    max_stream = 64_000_000 if not is_live else 256_000_000
-                    deadline = time.monotonic() + (4 * 3600.0 if is_live else 180.0)
-                    sent = 0
-                    while sent < max_stream and time.monotonic() < deadline:
-                        chunk = resp.read(16384)
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        sent += len(chunk)
-                    if has_exact_len and sent != int(clen):
-                        self.close_connection = True
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-            except ValueError as exc:
-                self.send_error(HTTPStatus.BAD_REQUEST, str(exc))
-            except Exception:
-                try:
-                    self.send_error(HTTPStatus.BAD_GATEWAY, "Audio fetch failed")
-                except Exception:
-                    pass
-            finally:
-                AUDIO_PROXY_SEMAPHORE.release()
+            self._handle_proxy_audio(parsed, head_only=False)
             return
         static_path = resolve_allowed_static_path(parsed.path)
         if static_path is None:

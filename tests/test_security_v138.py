@@ -122,6 +122,35 @@ class SecurityV138Tests(unittest.TestCase):
         conn.close()
         self.assertEqual(resp.status, 403)
 
+        # HEAD /api/proxy/audio enforces same-site + returns media headers with empty body
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("HEAD", "/api/proxy/audio?url=https://example.com/a.mp3", headers={"Sec-Fetch-Site": "cross-site"})
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        self.assertEqual(resp.status, 403)
+
+        class _FakeAudioResp:
+            status = 200
+            headers = {"Content-Type": "audio/mpeg", "Content-Length": "4096"}
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n=-1): return b""
+
+        from unittest.mock import patch
+
+        with patch.object(fs, "validate_public_http_url", side_effect=lambda u, **kw: u), \
+             patch.object(fs, "safe_urlopen", return_value=_FakeAudioResp()):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("HEAD", "/api/proxy/audio?url=https://example.com/a.mp3")
+            resp = conn.getresponse()
+            body = resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(resp.getheader("Content-Type"), "audio/mpeg")
+            self.assertEqual(resp.getheader("Accept-Ranges"), "bytes")
+            self.assertEqual(body, b"")
+
     def test_public_relay_hard_disables_local_media_even_on_loopback(self):
         port, _ = self._start_server(public_relay=True)
 

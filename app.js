@@ -29233,6 +29233,20 @@
       return;
     }
     if (state.appMode === "sheet") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const lk = e.key.toLowerCase();
+        if (lk === "z") {
+          e.preventDefault();
+          if (e.shiftKey) window.FEED_SHEET?.redo?.();
+          else window.FEED_SHEET?.undo?.();
+          return;
+        }
+        if (lk === "y") {
+          e.preventDefault();
+          window.FEED_SHEET?.redo?.();
+          return;
+        }
+      }
       if (e.key.toLowerCase() === "v" && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         const order = ["vanilla", "light", "dark", "zeitung"];

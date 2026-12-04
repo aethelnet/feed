@@ -11303,6 +11303,7 @@ body[data-app-mode="sheet"] .topbar {
 .sh-tb-btn:hover { color: var(--text); border-color: var(--text); }
 .sh-tb-btn.active { background: var(--surface-2); color: var(--text); font-weight: 650; }
 .sh-tb-btn.is-primary { border-color: var(--text); color: var(--text); font-weight: 620; }
+.sh-tb-btn:disabled { opacity: 0.34; cursor: default; pointer-events: none; }
 .sh-tb-stats {
   font-size: 11px;
   color: var(--muted);
