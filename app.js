@@ -1434,6 +1434,7 @@
       }
     })(),
     mediaQueueOpen: false,
+    directMediaPrompt: null, // Explicit privacy consent prompt before any direct (non-proxied) media load that exposes user IP!
     sleepTimer: { minutes: 0, endAt: 0, timerId: null },
     cowatch: null,          // { roomId, peer, room, pollTimer, lastSyncedPos }
     cardEditionsOverrides: (() => {
@@ -12370,7 +12371,7 @@
     if (t.isCollage && t.provenance && t.provenance.length) return { kind: "collage", blk: null };
     const vidBlk = blocks.find((b) => b && b.type === "video");
     if (vidBlk) {
-      let poster = vidBlk.posterUrl || extractCardCoverUrl(t) || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/mqdefault.jpg` : "");
+      let poster = proxyImageUrlIfExternal(vidBlk.posterUrl || extractCardCoverUrl(t) || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/mqdefault.jpg` : ""));
       if (poster && /ytimg\.com\/vi\/[^/]+\/hqdefault\.jpg/i.test(poster)) {
         poster = poster.replace(/\/hqdefault\.jpg(\?|$)/i, "/mqdefault.jpg$1");
       }
@@ -22510,8 +22511,9 @@
       const hasPrev = Array.isArray(state.audioHistory) && state.audioHistory.length > 0;
       const pct = Math.round(clamp(Number(st.progress || 0), 0, 1) * 100);
       const timeStr = formatSafeAudioTimeLabel(st);
-      const thumbHtml = cur.artwork && /^https?:\/\//i.test(cur.artwork)
-        ? `<img class="md-thumb" src="${esc(cur.artwork)}" alt="" loading="lazy" />`
+      const safeThumbSrc = proxyImageUrlIfExternal(cur.artwork || "");
+      const thumbHtml = safeThumbSrc
+        ? `<img class="md-thumb" src="${esc(safeThumbSrc)}" alt="" loading="lazy" />`
         : "";
       const extHtml = cur.extUrl && /^https?:\/\//i.test(cur.extUrl)
         ? `<a class="btn ghost sm" href="${esc(cur.extUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Originalquelle öffnen", "Open original source")}">↗</a>`
@@ -22588,8 +22590,9 @@
     // Mode B2: Reload-safe Paused Audio Resume Dock (never autoplays — 1-click resume!)
     if (state.audioResume && state.audioResume.cardId) {
       const res = state.audioResume;
-      const thumbHtml = res.artwork && /^https?:\/\//i.test(res.artwork)
-        ? `<img class="md-thumb" src="${esc(res.artwork)}" alt="" loading="lazy" />`
+      const safeResThumb = proxyImageUrlIfExternal(res.artwork || "");
+      const thumbHtml = safeResThumb
+        ? `<img class="md-thumb" src="${esc(safeResThumb)}" alt="" loading="lazy" />`
         : "";
       const timeTxt = formatSafeAudioTimeLabel({
         currentTime: Number(res.sec || 0),
@@ -22629,9 +22632,57 @@
       return;
     }
 
+    // Mode B3: Explicit Privacy Consent Bar before any Direct (non-proxied) Audio/Embed load that exposes user IP!
+    if (state.directMediaPrompt && state.directMediaPrompt.cardId) {
+      const dp = state.directMediaPrompt;
+      const prov = dp.provider || T("Anbieter", "Provider");
+      const warnTxt =
+        dp.reason === "proxy-blocked"
+          ? T(
+              `${prov} blockiert den Server-Proxy (Bot-Schutz). Direkt-Wiedergabe legt deine IP gegenüber ${prov} offen.`,
+              `${prov} blocks the server proxy (anti-bot). Direct playback exposes your IP to ${prov}.`
+            )
+          : T(
+              `${prov} läuft nur als externer Player ohne Server-Proxy — ab Klick sieht ${prov} deine IP.`,
+              `${prov} only runs as a direct external player without proxy — on click ${prov} sees your IP.`
+            );
+      const extHtml = dp.extUrl && /^https?:\/\//i.test(dp.extUrl)
+        ? `<a class="btn ghost sm" href="${esc(dp.extUrl)}" target="_blank" rel="noopener noreferrer">${T("Original ↗", "Original ↗")}</a>`
+        : "";
+      host.dataset.mdMode = "direct-consent";
+      host.classList.remove("is-theater", "is-in-card", "is-resume-dock", "hidden");
+      host.style.left = "";
+      host.style.top = "";
+      host.style.height = "";
+      host.style.width = window.innerWidth > 720 ? "520px" : "";
+      host.classList.add("is-native-audio", "is-direct-consent");
+      host.innerHTML = `
+        <div class="md-audio-shell md-consent-shell">
+          <div class="md-bar" id="md-drag-bar">
+            <div class="md-left">
+              <span class="md-prov mono sm">${esc(prov)}</span>
+              <span class="md-title">${esc(shortLabel(dp.title || prov, 34))}</span>
+            </div>
+            <div class="md-acts">
+              <button type="button" class="btn ghost icon sm" id="btn-direct-consent-close" title="${T("Abbrechen (keine Verbindung zu Dritten)", "Cancel (zero third-party contact)")}">×</button>
+            </div>
+          </div>
+          <div class="md-consent-body">
+            <div class="md-consent-warn">${esc(warnTxt)}</div>
+            <div class="md-consent-acts">
+              <button type="button" class="btn primary sm" id="btn-direct-consent-go">${T(`Direkt laden (${prov} sieht IP)`, `Load directly (${prov} sees IP)`)}</button>
+              ${extHtml}
+              <button type="button" class="btn ghost sm" id="btn-direct-consent-cancel">${T("Abbrechen", "Cancel")}</button>
+            </div>
+          </div>
+        </div>`;
+      document.body.classList.add("has-media-dock");
+      return;
+    }
+
     // Mode C: Idle — completely hidden
     host.classList.add("hidden");
-    host.classList.remove("is-theater", "is-native-audio", "is-resume-dock", "is-in-card");
+    host.classList.remove("is-theater", "is-native-audio", "is-resume-dock", "is-in-card", "is-direct-consent");
     host.style.left = "";
     host.style.top = "";
     host.style.width = "";
@@ -22884,6 +22935,37 @@
       toast(nextLoop ? T("Loop aktiviert ↻", "Loop enabled ↻") : T("Loop aus", "Loop off"));
       return;
     }
+    if (e.target.closest("#btn-direct-consent-close") || e.target.closest("#btn-direct-consent-cancel")) {
+      state.directMediaPrompt = null;
+      renderMediaDock();
+      return;
+    }
+    if (e.target.closest("#btn-direct-consent-go") && state.directMediaPrompt) {
+      const dp = state.directMediaPrompt;
+      state.directMediaPrompt = null;
+      const targetCard = DATA.cards.find((x) => x && x.id === dp.cardId);
+      if (!targetCard) {
+        renderMediaDock();
+        return;
+      }
+      if (dp.preferEmbed && dp.embedUrl && isSafeVideoEmbedUrl(dp.embedUrl)) {
+        mountEmbedInOmniPlayer(targetCard, dp.embedUrl, {
+          provider: dp.provider || "Audio",
+          isAudioEmbed: true,
+          pinnedToCorner: true,
+          blockIdx: Number(dp.blockIdx || 0),
+          videoId: dp.videoId || "",
+        });
+        toast(T(`${dp.provider || "Externer Player"} direkt geladen (IP sichtbar)`, `${dp.provider || "External player"} loaded directly (IP visible)`));
+      } else {
+        startCardAudioPlayback(targetCard, Number(dp.blockIdx || 0), {
+          bypassProxyOverride: true,
+          allowDirectConsent: true,
+          silent: false,
+        });
+      }
+      return;
+    }
     if (e.target.closest("#btn-anb-resume")) {
       resumeSavedAudio();
       return;
@@ -23077,7 +23159,7 @@
           provider: "youtube",
           videoId: ytId,
           embedUrl: `https://www.youtube-nocookie.com/embed/${ytId}?rel=0`,
-          posterUrl: posterUrl || `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
+          posterUrl: proxyImageUrlIfExternal(posterUrl || `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`),
           aspectRatio: isShort ? 0.5625 : 1.7778,
           label: label || "YouTube",
         };
@@ -24047,7 +24129,10 @@
           const arVal = clamp(Number(b.aspectRatio || (isAudioEmbed ? 2.6 : 1.7778)), 0.52, 2.8);
           const isVert = !isAudioEmbed && arVal < 0.85;
           const durLbl = Number(b.durationSec || 0) > 0 ? ENG.fmtTime(b.durationSec) : "";
-          const nativeVideoSrc = b.videoUrl || (b.videoBlobCid ? state.blobUrls[b.videoBlobCid] : "") || "";
+          const rawNativeVideoSrc = b.videoUrl || (b.videoBlobCid ? state.blobUrls[b.videoBlobCid] : "") || "";
+          const nativeVideoSrc = proxyMediaUrlIfExternal(rawNativeVideoSrc);
+          const isNativeProxied = Boolean(nativeVideoSrc && nativeVideoSrc.startsWith("/api/proxy/"));
+          const isNativeBlob = Boolean(nativeVideoSrc && (nativeVideoSrc.startsWith("blob:") || nativeVideoSrc.startsWith("/api/local-media/")));
           const provName =
             b.provider === "youtube" ? "YouTube (NoCookie)"
             : b.provider === "vimeo" ? "Vimeo (DNT)"
@@ -24055,14 +24140,14 @@
             : b.provider === "dailymotion" ? "Dailymotion"
             : b.provider === "mixcloud" ? "Mixcloud"
             : b.provider === "soundcloud" ? "SoundCloud"
-            : nativeVideoSrc ? (String(nativeVideoSrc).toLowerCase().includes("archive.org") ? "Internet Archive" : T("HTML5 Video", "HTML5 Video"))
+            : nativeVideoSrc ? (String(rawNativeVideoSrc).toLowerCase().includes("archive.org") ? "Internet Archive" : T("HTML5 Video", "HTML5 Video"))
             : b.provider || "Embed";
-          const provTag = formatMediaProviderTag(b.provider, !!nativeVideoSrc, nativeVideoSrc);
+          const provTag = formatMediaProviderTag(b.provider, !!nativeVideoSrc, rawNativeVideoSrc);
           const fmtSuppressedVid = !isAudioEmbed && isVideoSuppressedByFormat(sp);
           const manualShowPic = !!(state.videoShowPicOverrideById && state.videoShowPicOverrideById[c.id]);
           const isAudOnly = !isAudioEmbed && ((fmtSuppressedVid && !manualShowPic) || !!(state.videoAudioOnlyById && state.videoAudioOnlyById[c.id]));
           if (nativeVideoSrc) {
-            const nativePoster = b.posterUrl || c.coverImage || "";
+            const nativePoster = proxyImageUrlIfExternal(b.posterUrl || c.coverImage || "");
             const posterAttr = nativePoster ? ` poster="${esc(nativePoster)}"` : "";
             const savedV = state.mediaProgressById && state.mediaProgressById[c.id] ? state.mediaProgressById[c.id] : null;
             const initPct = savedV ? Math.round(clamp(Number(savedV.ratio || 0), 0, 1) * 100) : 0;
@@ -24072,15 +24157,20 @@
             const tracksHtml = subList
               .map((s, si) => `<track kind="subtitles" src="${esc(s.url)}" srclang="${esc(s.lang || "en")}" label="${esc(s.label || s.lang || "CC")}"${si === 0 && isCcOn ? " default" : ""} />`)
               .join("");
+            const nativePrivacyNote = isNativeBlob
+              ? T("Lokal · privat", "Local · private")
+              : isNativeProxied
+              ? T("Privat · über Proxy", "Private · via proxy")
+              : T("Direkt · Anbieter sieht IP", "Direct · provider sees IP");
             blkInner = `
               <div class="cm-video-box is-native ${isVert ? "is-vertical" : ""} ${isAudOnly ? "is-audio-only" : ""}" data-video-box-card="${esc(c.id)}" data-video-box-bi="${bi}" style="--vid-ar:${arVal.toFixed(4)};">
                 <div class="vid-stage-wrap">
-                  <video class="cm-native-video" playsinline preload="metadata" data-video-card-id="${esc(c.id)}"${posterAttr} src="${esc(nativeVideoSrc)}">${tracksHtml}</video>
+                  <video class="cm-native-video" playsinline webkit-playsinline preload="none" data-video-card-id="${esc(c.id)}"${posterAttr} src="${esc(nativeVideoSrc)}">${tracksHtml}</video>
                   <div class="cm-media-facade is-native-overlay" data-vid-act="toggle" role="button" tabindex="0" aria-label="${esc(T("Video abspielen", "Play video"))}">
                     ${nativePoster ? `<img class="cm-facade-poster" src="${esc(nativePoster)}" alt="${esc(b.label || c.title)}" loading="lazy" data-img-fb="facade" />` : `<div class="cm-facade-blank"><span class="cm-facade-blank-title">${esc(shortLabel(b.label || c.title || "Video", 64))}</span></div>`}
                     <span class="cm-facade-prov mono">${esc(provTag)}</span>
                     ${durLbl ? `<span class="cm-facade-dur mono">${esc(durLbl)}</span>` : ""}
-                    <span class="cm-facade-note mono">${esc(T("Direkt · HTML5", "Direct · HTML5"))}</span>
+                    <span class="cm-facade-note mono">${esc(nativePrivacyNote)}</span>
                     <button type="button" class="cm-facade-play mono" data-vid-act="toggle" title="${esc(T("Video abspielen (kein Autoplay)", "Play video (zero autoplay)"))}">▶ ${esc(T("Abspielen", "Play"))}</button>
                   </div>
                   <div class="vid-cc-overlay hidden" aria-live="polite"></div>
@@ -24129,7 +24219,9 @@
               </div>`;
           } else if (b.embedUrl || (b.provider === "youtube" && b.videoId)) {
             const embUrl = b.embedUrl || `https://www.youtube-nocookie.com/embed/${b.videoId}?rel=0`;
-            const poster = b.posterUrl || c.coverImage || (b.provider === "youtube" && b.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(b.videoId)}/hqdefault.jpg` : "");
+            // Privacy-first: ALWAYS proxy third-party poster thumbnails (e.g. i.ytimg.com) so opening a card leaks ZERO IP to Google/YouTube!
+            const rawPoster = b.posterUrl || c.coverImage || (b.provider === "youtube" && b.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(b.videoId)}/hqdefault.jpg` : "");
+            const poster = proxyImageUrlIfExternal(rawPoster);
             const trackPillsHtml = Array.isArray(b.tracks) && b.tracks.length > 1
               ? `<div class="cm-yt-tracks" role="list" aria-label="${T("Tracks", "Tracks")}">${b.tracks
                   .slice(0, 12)
@@ -24166,8 +24258,8 @@
                   ${poster ? `<img class="cm-facade-poster" src="${esc(poster)}" alt="${esc(b.label || c.title)}" loading="lazy" data-img-fb="facade" />` : `<div class="cm-facade-blank"><span class="cm-facade-blank-title">${esc(shortLabel(b.label || c.title || provName, 64))}</span></div>`}
                   <span class="cm-facade-prov mono">${esc(provTag)}</span>
                   ${durLbl ? `<span class="cm-facade-dur mono">${esc(durLbl)}</span>` : ""}
-                  <span class="cm-facade-note mono">${esc(T("Extern · erst auf Klick", "External · click to load"))}</span>
-                  <button type="button" class="cm-facade-play mono" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" title="${T(`Player erst auf Klick laden (${provName}, null Tracking vorher)`, `Load player only on click (${provName}, zero tracking before)`)}">${facadeGlyph} ${esc(loadActionLbl)}</button>
+                  <span class="cm-facade-note mono">${esc(T("Extern · Klick lädt direkt (Anbieter sieht IP)", "External · click loads directly (provider sees IP)"))}</span>
+                  <button type="button" class="cm-facade-play mono" data-load-yt-embed="${esc(b.videoId || "embed")}" data-yt-embed-url="${esc(embUrl)}" title="${T(`Direkt von ${provName} laden — ohne Server-Proxy (Anbieter sieht deine IP)`, `Load directly from ${provName} — bypasses proxy (provider sees your IP)`)}">${facadeGlyph} ${esc(loadActionLbl)}</button>
                 </div>`;
             blkInner = `
               <div class="cm-video-box ${isVert ? "is-vertical" : ""} ${isAudioEmbed ? "is-audio-embed" : ""} ${isAudOnly ? "is-audio-only" : ""} ${isMountedInCardSlot ? "is-host-mounted" : ""}" data-yt-box="${esc(b.videoId || b.provider || "vid")}" data-video-box-card="${esc(c.id)}" data-video-box-bi="${bi}" style="--vid-ar:${arVal.toFixed(4)};">
@@ -24456,8 +24548,8 @@
     const canMatchAudio = !hasAudioNow && !hasPlayableVideoNow && (c.canLookupAudio || c.adapterId === "discogs" || c.adapterId === "musicbrainz");
     const audioLookupBarHtml = canMatchAudio
       ? `<div class="cm-audio-lookup-bar">
-          <span class="mono sm muted">${T("Release-Eintrag ohne eingebetteten Stream", "Release entry without embedded stream")}</span>
-          <button type="button" class="btn sm" id="btn-cm-match-audio" data-match-audio-card="${esc(c.id)}" title="${T("Abspielbaren Track für dieses Release holen (Lokal / Discogs-Tracks / Audius / YouTube / Archive)", "Find playable track for this release (Local / Discogs Tracks / Audius / YouTube / Archive)")}">♪ ${T("Audio finden", "Find Audio")}</button>
+          <span class="mono sm muted">${T("Katalog-Eintrag (sucht zuerst lokal / Audius / Archiv über Proxy)", "Catalog entry (searches Local / Audius / Archive via proxy first)")}</span>
+          <button type="button" class="btn sm" id="btn-cm-match-audio" data-match-audio-card="${esc(c.id)}" title="${T("Abspielbaren Track suchen — zuerst privat über Proxy, YouTube nur als gesperrte Klick-Fassade", "Find playable track — private via proxy first, YouTube only as locked click-to-load facade")}">♪ ${T("Privat suchen", "Find audio")}</button>
         </div>`
       : "";
     const backlinks = getCardPublicBacklinks(c);
@@ -27528,6 +27620,40 @@
     return true;
   }
 
+  function proxyImageUrlIfExternal(rawUrl) {
+    const u = String(rawUrl || "").trim();
+    if (!u) return "";
+    if (u.startsWith("/") || u.startsWith("blob:") || u.startsWith("data:")) return u;
+    if (/^https?:\/\//i.test(u)) return `/api/proxy/image?url=${encodeURIComponent(u)}`;
+    return "";
+  }
+
+  function proxyMediaUrlIfExternal(rawUrl, isLive = false) {
+    const u = String(rawUrl || "").trim();
+    if (!u) return "";
+    if (u.startsWith("/") || u.startsWith("blob:")) return u;
+    if (/^https?:\/\//i.test(u)) return `/api/proxy/audio?url=${encodeURIComponent(u)}${isLive ? "&live=1" : ""}`;
+    return "";
+  }
+
+  function openDirectMediaConsentPrompt(card, { blockIdx = 0, provider = "Audio", directUrl = "", embedUrl = "", videoId = "", preferEmbed = false, reason = "embed-only" } = {}) {
+    if (!card) return;
+    const base = DATA.cards.find((x) => x && x.id === (card.baseId || card.id)) || card;
+    state.directMediaPrompt = {
+      cardId: base.id,
+      blockIdx: Number(blockIdx || 0),
+      title: base.title || provider,
+      provider: provider || "Audio",
+      directUrl: directUrl || "",
+      embedUrl: embedUrl || "",
+      videoId: videoId || "",
+      preferEmbed: !!preferEmbed,
+      reason,
+      extUrl: getCardPrimaryExternalUrl(base) || "",
+    };
+    renderMediaDock();
+  }
+
   async function matchAudioForCard(cardId, btnEl = null) {
     const card =
       DATA.cards.find((x) => x.id === cardId || x.baseId === cardId) ||
@@ -27581,42 +27707,60 @@
       }
       renderGrid();
       if (state.modal && state.modal.mode === "read") renderCardModal();
-      if (j.audioBlock) {
-        startCardAudioPlayback(card, 0);
-      } else if (j.videoBlock) {
-        // Immediately load the matched YouTube embed inside the open Reader/Unfolded card so playback begins right away!
-        setTimeout(() => {
-          const host = document.querySelector(".tile.is-unfolded, #card-modal");
-          const loadBtn = host && host.querySelector(`[data-video-box-card="${CSS.escape(card.id)}"] [data-load-yt-embed]`);
-          if (loadBtn) loadBtn.click();
-        }, 40);
-      }
       const trSuffix = Number(j.trackCount || 0) > 1 ? ` · ${j.trackCount} Tracks` : "";
       const srcLabel = j.adapter === "discogs" ? "Discogs → YouTube" : j.adapter === "youtube" ? "YouTube" : j.adapter === "local_media" ? T("Lokal", "Local") : (j.adapter || "Audio");
-      toast(T(`Track gefunden (${srcLabel}${trSuffix}): ${shortLabel(j.matchedTitle || card.title, 34)}`, `Track matched (${srcLabel}${trSuffix}): ${shortLabel(j.matchedTitle || card.title, 34)}`));
+      if (j.audioBlock) {
+        // 100% proxy-safe or local stream -> play right away!
+        startCardAudioPlayback(card, 0);
+        toast(T(`Privat gefunden (${srcLabel}${trSuffix}): ${shortLabel(j.matchedTitle || card.title, 34)}`, `Matched privately (${srcLabel}${trSuffix}): ${shortLabel(j.matchedTitle || card.title, 34)}`));
+      } else if (j.videoBlock) {
+        // Privacy-First: NEVER auto-click YouTube embed! Show the locked Click-to-Load facade so user explicitly consents before exposing IP!
+        const tileObj = (state.currentTiles || []).find((t) => (t.baseId || t.id) === card.id);
+        if (!state.unfoldedCard && (!state.modal || state.modal.card?.id !== card.id)) {
+          openCardReader(tileObj || card);
+        }
+        toast(
+          T(
+            `Nur extern gefunden (${srcLabel}${trSuffix}) — im Reader erst nach bewusstem Klick laden (Anbieter sieht IP)`,
+            `External match only (${srcLabel}${trSuffix}) — click inside Reader to load directly (provider sees IP)`
+          )
+        );
+      }
       return true;
     } catch (err) {
       toast(err.message || String(err));
       if (btnEl) {
         btnEl.disabled = false;
-        btnEl.textContent = `♪ ${T("Audio finden", "Find Audio")}`;
+        btnEl.textContent = `♪ ${T("Privat suchen", "Find audio")}`;
       }
       return false;
     }
   }
 
-  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false, silent = false, resumeSecOverride = null, bypassProxyOverride = null } = {}) {
+  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false, silent = false, resumeSecOverride = null, bypassProxyOverride = null, allowDirectConsent = false } = {}) {
     if (!card) return false;
+    state.directMediaPrompt = null;
     pauseAllNativeVideos();
     if (state.dockedMedia) closeDockedMedia();
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
     const blks = getPlayableAudioBlocksForCard(base);
     if (!blks.length) {
-      // One-click fallback for Mixcloud / SoundCloud / Bandcamp audio-embed cards directly from the 2D desk!
+      // Embed-only audio card (Mixcloud / SoundCloud / Bandcamp embed): require explicit privacy consent before connecting directly!
       const embIdx = Array.isArray(base.blocks) ? base.blocks.findIndex((b) => isAudioEmbedBlock(b) && b.embedUrl && isSafeVideoEmbedUrl(b.embedUrl)) : -1;
       if (embIdx >= 0) {
         const emb = base.blocks[embIdx];
         const provLbl = formatMediaProviderTag(emb.provider, false, "");
+        if (!allowDirectConsent) {
+          openDirectMediaConsentPrompt(base, {
+            blockIdx: embIdx,
+            provider: provLbl,
+            embedUrl: emb.embedUrl,
+            videoId: emb.videoId || "",
+            preferEmbed: true,
+            reason: "embed-only",
+          });
+          return true;
+        }
         mountEmbedInOmniPlayer(base, emb.embedUrl, {
           provider: provLbl,
           isAudioEmbed: true,
@@ -27626,12 +27770,18 @@
         });
         renderGrid();
         if (!silent) {
-          toast(T(`${provLbl} im Player unten geöffnet`, `${provLbl} opened in bottom player`));
+          toast(T(`${provLbl} direkt geladen (IP sichtbar)`, `${provLbl} loaded directly (IP visible)`));
         }
         return true;
       }
+      // Smart Auto-Audio for Discogs / MusicBrainz catalog cards: automatically search proxy-safe audio on Play click!
+      if (base.canLookupAudio || base.adapterId === "discogs" || base.adapterId === "musicbrainz") {
+        toast(T("Suche privaten Stream (Lokal / Audius / Archiv)…", "Searching private stream (Local / Audius / Archive)…"));
+        matchAudioForCard(base.id);
+        return true;
+      }
       if (!silent) {
-        toast(T("Kein abspielbarer Stream — öffne die Karte für „Audio finden“ oder Original ↗", "No playable stream — open card for 'Find Audio' or Original ↗"));
+        toast(T("Kein abspielbarer Stream — Original ↗ in der Karte öffnen", "No playable stream — open Original ↗ inside card"));
       }
       return false;
     }
@@ -27648,13 +27798,23 @@
     );
     if (preferDirectEmbedNow) {
       const provLbl = formatMediaProviderTag(entry.block.audioProvider || entry.block.adapterId || "", false, "");
+      if (!allowDirectConsent) {
+        openDirectMediaConsentPrompt(base, {
+          blockIdx: safeIdx,
+          provider: provLbl,
+          embedUrl: entry.block.audioEmbedUrl,
+          preferEmbed: true,
+          reason: "embed-only",
+        });
+        return true;
+      }
       mountEmbedInOmniPlayer(base, entry.block.audioEmbedUrl, {
         provider: provLbl,
         isAudioEmbed: true,
         pinnedToCorner: true,
         blockIdx: safeIdx,
       });
-      if (!silent) toast(T(`${provLbl} direkt im Player unten geöffnet`, `${provLbl} opened directly in bottom player`));
+      if (!silent) toast(T(`${provLbl} direkt geladen (IP sichtbar)`, `${provLbl} loaded directly (IP visible)`));
       return true;
     }
     const deskTile = (state.currentTiles || []).find((t) => (t.baseId || t.id) === base.id);
@@ -27726,20 +27886,20 @@
         if (!wasSameKey && state.audioNow && state.audioNow.key === key) {
           state.audioNow = null;
           renderAudioNowBar();
-          // Automatic fallback to official embed (e.g. Bandcamp on public VPS) when native refresh fails!
+          // Privacy-First: NEVER silently mount Bandcamp/external iframe without consent! Ask user explicitly in the dock!
           if (entry.block?.audioEmbedUrl && isSafeVideoEmbedUrl(entry.block.audioEmbedUrl)) {
             const provLbl = formatMediaProviderTag(entry.block.audioProvider || entry.block.adapterId || "", false, "");
-            mountEmbedInOmniPlayer(base, entry.block.audioEmbedUrl, {
-              provider: provLbl,
-              isAudioEmbed: true,
-              pinnedToCorner: true,
+            openDirectMediaConsentPrompt(base, {
               blockIdx: safeIdx,
+              provider: provLbl,
+              embedUrl: entry.block.audioEmbedUrl,
+              preferEmbed: true,
+              reason: "proxy-blocked",
             });
-            if (!silent) toast(T(`${provLbl}-Player direkt geladen (ohne Server-Proxy)`, `${provLbl} player loaded directly (no server proxy)`));
             return;
           }
           if (!silent) {
-            toast(T("Kein abspielbarer Stream — öffne die Karte für „Audio finden“ oder Original ↗", "No playable stream — open card for 'Find Audio' or Original ↗"));
+            toast(T("Stream über Proxy nicht erreichbar — Original ↗ in der Karte öffnen", "Stream unreachable via proxy — open Original ↗ inside card"));
           }
         }
         return;
@@ -27775,8 +27935,9 @@
           const extraTracks = blkToPlay.albumTracks.slice(1).map((tr) => ({
             type: "audio",
             label: tr.title || "Track",
-            audioUrl: tr.audioUrl || tr.directAudioUrl || null,
-            bypassProxy: true,
+            audioUrl: tr.audioUrl || null,
+            audioEmbedUrl: entry.block?.audioEmbedUrl || null,
+            audioProvider: "bandcamp",
             adapterId: "bandcamp",
             sourceUrl: entry.block?.sourceUrl || null,
             bandcampBandId: entry.block?.bandcampBandId || null,
@@ -28130,13 +28291,20 @@
     if (!cur || !cur.cardId) return;
     const base = DATA.cards.find((x) => x.id === cur.cardId);
     const dUrl = ev?.detail?.directUrl || "";
-    if (!base || !dUrl) return;
-    toast(
-      T(
-        "Audio-Proxy vom Anbieter blockiert — du kannst im Player auf „Direkt (IP)“ umschalten",
-        "Audio proxy blocked by provider — switch to 'Direct (IP)' in the player to bypass proxy"
-      )
-    );
+    const embUrl = ev?.detail?.embedUrl || cur.fallbackBlock?.audioEmbedUrl || "";
+    const provRaw = ev?.detail?.provider || cur.provider || cur.fallbackBlock?.adapterId || "Audio";
+    const provLbl = formatMediaProviderTag(provRaw, false, "") || provRaw || "Audio";
+    if (!base || (!dUrl && !embUrl)) return;
+    // Privacy-First: show explicit opt-in bar in dock so user knowingly chooses whether to expose IP to provider!
+    const useEmbed = Boolean(embUrl && isSafeVideoEmbedUrl(embUrl) && String(provRaw).toLowerCase() === "bandcamp");
+    openDirectMediaConsentPrompt(base, {
+      blockIdx: Number(cur.blockIdx || 0),
+      provider: provLbl,
+      directUrl: dUrl,
+      embedUrl: embUrl,
+      preferEmbed: useEmbed,
+      reason: "proxy-blocked",
+    });
   });
 
   // v71/v88/v147: Safe Privacy Video/Audio Embed Allowlist + Selective Essential-Only Embed Prep!
@@ -30046,7 +30214,7 @@
             provider: "youtube",
             videoId: vid,
             embedUrl: `https://www.youtube-nocookie.com/embed/${vid}`,
-            posterUrl: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+            posterUrl: proxyImageUrlIfExternal(`https://i.ytimg.com/vi/${vid}/hqdefault.jpg`),
             aspectRatio: 1.7778,
             label: fallbackTitle || "YouTube",
           };
@@ -34973,7 +35141,7 @@
       const vidCid = p.videoBlobCid || (p.kind === "video" ? p.blobCid : null) || null;
       const nativeSrc = p.videoUrl || (vidCid ? state.blobUrls[vidCid] : null) || "";
       const hasEmbed = !!(p.videoEmbedUrl || (p.videoProvider === "youtube" && p.videoId));
-      const poster = p.videoPosterUrl || (p.videoProvider === "youtube" && p.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(p.videoId)}/hqdefault.jpg` : "");
+      const poster = proxyImageUrlIfExternal(p.videoPosterUrl || (p.videoProvider === "youtube" && p.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(p.videoId)}/hqdefault.jpg` : ""));
       const provTag = formatMediaProviderTag(p.videoProvider, !!nativeSrc, nativeSrc);
       const durSec = Number(p.videoDurationSec || 0);
       const durLbl = durSec > 0 ? ENG.fmtTime(durSec) : "";
@@ -35500,7 +35668,7 @@
             const vidCid = p.videoBlobCid || (p.kind === "video" ? p.blobCid : null) || null;
             const nativeSrc = p.videoUrl || (vidCid ? state.blobUrls[vidCid] : null) || "";
             const hasVid = Boolean(nativeSrc || p.videoEmbedUrl || (p.videoProvider === "youtube" && p.videoId));
-            const poster = p.videoPosterUrl || (p.videoProvider === "youtube" && p.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(p.videoId)}/hqdefault.jpg` : "");
+            const poster = proxyImageUrlIfExternal(p.videoPosterUrl || (p.videoProvider === "youtube" && p.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(p.videoId)}/hqdefault.jpg` : ""));
             const provTag = formatMediaProviderTag(p.videoProvider, !!nativeSrc, nativeSrc);
             innerHtml = hasVid
               ? `<div class="fe-pane-video-wrap">
@@ -42297,7 +42465,7 @@
       tfMediaHtml = `<div class="cm-video-box is-native"><video class="cm-native-video" controls playsinline preload="metadata" data-video-card-id="${esc(c.id)}"${vidBlk.posterUrl ? ` poster="${esc(vidBlk.posterUrl)}"` : ""} src="${esc(vidBlk.videoUrl)}"></video></div>`;
     } else if (vidBlk && (vidBlk.embedUrl || (vidBlk.provider === "youtube" && vidBlk.videoId))) {
       const embUrl = vidBlk.embedUrl || `https://www.youtube-nocookie.com/embed/${vidBlk.videoId}?rel=0`;
-      const pUrl = vidBlk.posterUrl || imgUrl || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg` : "");
+      const pUrl = proxyImageUrlIfExternal(vidBlk.posterUrl || imgUrl || (vidBlk.provider === "youtube" && vidBlk.videoId ? `https://i.ytimg.com/vi/${encodeURIComponent(vidBlk.videoId)}/hqdefault.jpg` : ""));
       const isDockedTf = !!(state.dockedMedia && state.dockedMedia.cardId === c.id && !state.dockedMedia.pinnedToCorner && !state.dockedMedia.isAudioEmbed);
       tfMediaHtml = isDockedTf
         ? `<div class="cm-video-box is-host-mounted" style="--vid-ar:${clamp(Number(vidBlk.aspectRatio || 1.7778), 0.56, 2.2).toFixed(4)};"><div class="cm-video-host-slot" data-media-slot-card="${esc(c.id)}" data-media-slot-bi="0"><span class="mono sm muted">${T("Aktiv im Omni-Player", "Active in Omni-Player")}</span></div></div>`

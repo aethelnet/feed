@@ -1034,41 +1034,21 @@
   async function fetchArchiveDetails(identifier) {
     if (!identifier) return null;
     if (archiveMetaCache.has(identifier)) return archiveMetaCache.get(identifier);
-    const res = await fetch(`https://archive.org/metadata/${encodeURIComponent(identifier)}`);
+    // Privacy-first: resolve Internet Archive metadata & proxied audio tracks strictly via our server (zero direct browser contact with archive.org!)
+    const res = await fetch(`/api/adapters/archive-meta?id=${encodeURIComponent(identifier)}`);
     if (!res.ok) return null;
     const data = await res.json();
-    const meta = (data && data.metadata) || {};
-    const files = Array.isArray(data && data.files) ? data.files : [];
-
-    const audioTracks = files
-      .filter((f) => f && f.name && /\.(mp3|ogg|flac)$/i.test(f.name) && !/64kb/i.test(f.name))
-      .slice(0, 4)
-      .map((f) => ({
-        name: f.title || f.name.replace(/\.[^.]+$/, ""),
-        fileName: f.name,
-        durationSec: Math.max(10, Math.round(Number(f.length || 120))),
-        audioUrl: `https://archive.org/download/${encodeURIComponent(identifier)}/${f.name.split("/").map(encodeURIComponent).join("/")}`,
-      }));
-
-    const readableFiles = files
-      .filter((f) => f && f.name && /\.(pdf|epub|txt)$/i.test(f.name))
-      .slice(0, 4)
-      .map((f) => ({
-        format: f.format || f.name.split(".").pop().toUpperCase(),
-        fileName: f.name,
-        url: `https://archive.org/download/${encodeURIComponent(identifier)}/${f.name.split("/").map(encodeURIComponent).join("/")}`,
-      }));
-
+    if (!data || !data.ok) return null;
     const out = {
       identifier,
-      title: stripHtml(meta.title || identifier),
-      publisher: stripHtml(meta.publisher || ""),
-      language: Array.isArray(meta.language) ? meta.language.join(", ") : stripHtml(meta.language || ""),
-      pages: meta.imagecount || meta.pages || null,
-      description: stripHtml(Array.isArray(meta.description) ? meta.description.join(" ") : meta.description || ""),
-      subjects: Array.isArray(meta.subject) ? meta.subject.slice(0, 8) : meta.subject ? [meta.subject] : [],
-      audioTracks,
-      readableFiles,
+      title: data.title || identifier,
+      publisher: data.publisher || "",
+      language: data.language || "",
+      pages: data.pages || null,
+      description: data.description || "",
+      subjects: Array.isArray(data.subjects) ? data.subjects : [],
+      audioTracks: Array.isArray(data.audioTracks) ? data.audioTracks : [],
+      readableFiles: Array.isArray(data.readableFiles) ? data.readableFiles : [],
       readerUrl: `https://archive.org/details/${encodeURIComponent(identifier)}/mode/2up`,
     };
     archiveMetaCache.set(identifier, out);
@@ -1786,6 +1766,9 @@
     return `/api/adapters/audio-refresh?${qs.toString()}`;
   }
 
+  // 44-byte 1-sample silent PCM WAV for synchronous iOS Safari / Mobile Chrome audio gesture unlock before async stream refresh
+  const SILENT_WAV_DATA_URI = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
   async function togglePlayAudio(key, block, onStateChange = null) {
     if (activeAudio && activeAudio.key === key) {
       stopAudio(true, false, false);
@@ -1803,22 +1786,39 @@
     let endSec = hasKnownDur ? Math.min(dur, Math.max(startSec + 1, rawEnd > 0 ? rawEnd : dur)) : Number.POSITIVE_INFINITY;
     const resumeSecRaw = Number(blk.resumeSec);
 
-    // 1. Direct Audio Stream URL (Bandcamp, Nina, Deezer, Internet Archive, Podcast, local IndexedDB Blob!)
+    // 1. Direct Audio Stream URL (Bandcamp, Audius, Internet Archive, Radio, Podcast, local IndexedDB Blob!)
     let streamUrl = blk.audioUrl || null;
+    // Create & gesture-unlock the Audio element SYNCHRONOUSLY inside the user tap so iOS Safari & Android Chrome
+    // never reject play() with NotAllowedError after an async IndexedDB/refresh/archive-meta fetch!
+    const preEl = new Audio();
+    preEl.setAttribute("playsinline", "");
+    preEl.setAttribute("webkit-playsinline", "");
+    liveAudioElements.add(preEl);
+    if (!streamUrl) {
+      try {
+        preEl.src = SILENT_WAV_DATA_URI;
+        preEl.muted = true;
+        const pUnlock = preEl.play();
+        if (pUnlock && typeof pUnlock.then === "function") {
+          pUnlock.then(() => { if (preEl.src === SILENT_WAV_DATA_URI) { try { preEl.pause(); } catch {} } }).catch(() => {});
+        }
+      } catch {}
+    }
+
     if (!streamUrl && blk.blobCid) {
       streamUrl = await getBlobUrl(blk.blobCid);
-      if (myGen !== playGeneration) return false;
+      if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
     }
     if (!streamUrl && blk.adapterId === "bandcamp" && (blk.sourceUrl || (blk.bandcampBandId && blk.bandcampTralbumId))) {
       try {
         const r = await fetch(buildBandcampRefreshUrl(blk));
-        if (myGen !== playGeneration) return false;
+        if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
         const j = await r.json();
-        if (myGen !== playGeneration) return false;
+        if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
         if (r.ok && j && j.ok && (j.audioUrl || j.directAudioUrl)) {
+          // Privacy-first: ALWAYS store proxied audioUrl; NEVER silently flip bypassProxy without explicit user consent!
           streamUrl = j.audioUrl || j.directAudioUrl;
           blk.audioUrl = streamUrl;
-          if (j.preferDirect && blk.bypassProxy !== false) blk.bypassProxy = true;
           if (j.durationSec) {
             blk.durationSec = Number(j.durationSec);
             rawDur = blk.durationSec;
@@ -1830,12 +1830,12 @@
           if (Array.isArray(j.tracks) && j.tracks.length) blk.albumTracks = j.tracks;
         }
       } catch {}
-      if (myGen !== playGeneration) return false;
+      if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
     }
     if (!streamUrl && blk.archiveIdentifier) {
       try {
         const meta = await fetchArchiveDetails(blk.archiveIdentifier);
-        if (myGen !== playGeneration) return false;
+        if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
         if (meta && meta.audioTracks && meta.audioTracks.length) {
           streamUrl = meta.audioTracks[0].audioUrl;
           blk.audioUrl = streamUrl;
@@ -1846,7 +1846,7 @@
           endSec = hasKnownDur ? Math.min(dur, Math.max(startSec + 1, rawEnd > 0 ? rawEnd : dur)) : Number.POSITIVE_INFINITY;
         }
       } catch {}
-      if (myGen !== playGeneration) return false;
+      if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
     }
 
     const initialSec =
@@ -1854,24 +1854,31 @@
         ? resumeSecRaw
         : startSec;
 
-    if (myGen !== playGeneration) return false;
+    if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
 
     if (streamUrl) {
+      const isExplicitDirect = blk.bypassProxy === true;
       const rawDirectFromProxy = unwrapProxyAudioUrl(streamUrl);
-      const canBypassProxy = Boolean(rawDirectFromProxy || (/^https:\/\//i.test(streamUrl) && blk.bypassProxy));
-      let usingProxy = Boolean(rawDirectFromProxy);
+      const isLive = !!blk.isLiveStream || String(streamUrl).includes("live=1");
       let effectiveUrl = streamUrl;
-      if (blk.bypassProxy && rawDirectFromProxy) {
+      let usingProxy = Boolean(rawDirectFromProxy);
+      // Hard Privacy-First Invariant: ANY external http(s) stream goes via /api/proxy/audio UNLESS user explicitly opted into Direct (IP visible)!
+      if (!isExplicitDirect && /^https?:\/\//i.test(effectiveUrl) && !effectiveUrl.includes("/api/proxy/audio")) {
+        effectiveUrl = `/api/proxy/audio?url=${encodeURIComponent(effectiveUrl)}${isLive ? "&live=1" : ""}`;
+        usingProxy = true;
+      } else if (isExplicitDirect && rawDirectFromProxy) {
         effectiveUrl = rawDirectFromProxy;
         usingProxy = false;
       }
-      const el = new Audio(effectiveUrl);
-      liveAudioElements.add(el);
+      const rawDirectForOptIn = rawDirectFromProxy || (/^https?:\/\//i.test(streamUrl) ? streamUrl : "");
+      const canBypassProxy = Boolean(rawDirectForOptIn);
+      const el = preEl;
       if (effectiveUrl.startsWith("/") || effectiveUrl.startsWith("blob:")) el.crossOrigin = "anonymous";
-      const isLive = !!blk.isLiveStream || streamUrl.includes("live=1");
+      else el.removeAttribute("crossorigin");
       el.preload = isLive ? "none" : "metadata";
       el.volume = audioVolume;
       el.muted = audioMuted;
+      el.src = effectiveUrl;
       if (!isLive) {
         try { el.playbackRate = audioPlaybackRate; } catch {}
       }
@@ -1902,7 +1909,22 @@
 
       const trySelfHealAudio = async () => {
         if (isStale()) return;
-        if (retriedRefresh) { if (!isStale()) stopAudio(true, false); return; }
+        if (retriedRefresh) {
+          if (usingProxy && (rawDirectForOptIn || blk.audioEmbedUrl)) {
+            window.dispatchEvent(
+              new CustomEvent("feed-audio-proxy-failed", {
+                detail: {
+                  key,
+                  directUrl: rawDirectForOptIn,
+                  embedUrl: blk.audioEmbedUrl || "",
+                  provider: blk.audioProvider || blk.adapterId || "",
+                },
+              })
+            );
+          }
+          if (!isStale()) stopAudio(true, false);
+          return;
+        }
         retriedRefresh = true;
         if (blk.adapterId === "audius" && blk.trackId) {
           try {
@@ -1927,30 +1949,46 @@
             const j = await r.json();
             if (isStale()) return;
             if (r.ok && j && j.ok && (j.audioUrl || j.directAudioUrl)) {
-              blk.audioUrl = j.audioUrl || j.directAudioUrl;
-              const useDirect = Boolean((blk.bypassProxy === true || (j.preferDirect && blk.bypassProxy !== false)) && j.directAudioUrl);
-              const nextSrc = useDirect ? j.directAudioUrl : (j.audioUrl || j.directAudioUrl);
+              // Privacy-first: ONLY use directAudioUrl if user explicitly opted into bypassProxy === true!
+              const useDirect = Boolean(blk.bypassProxy === true && j.directAudioUrl);
+              const nextSrc = useDirect ? j.directAudioUrl : (j.audioUrl || `/api/proxy/audio?url=${encodeURIComponent(j.directAudioUrl)}`);
+              blk.audioUrl = j.audioUrl || nextSrc;
               usingProxy = !useDirect && nextSrc.startsWith("/api/proxy/audio?");
               if (activeAudio && activeAudio.key === key) activeAudio.usingProxy = usingProxy;
               el.src = nextSrc;
               el.currentTime = initialSec;
-              el.play().catch(() => { if (!isStale()) stopAudio(true, false); });
+              el.play().catch(() => {
+                if (isStale()) return;
+                if (usingProxy && (j.directAudioUrl || blk.audioEmbedUrl)) {
+                  window.dispatchEvent(
+                    new CustomEvent("feed-audio-proxy-failed", {
+                      detail: {
+                        key,
+                        directUrl: j.directAudioUrl || rawDirectForOptIn,
+                        embedUrl: blk.audioEmbedUrl || "",
+                        provider: "bandcamp",
+                      },
+                    })
+                  );
+                }
+                stopAudio(true, false);
+              });
               return;
             }
           } catch {}
           if (isStale()) return;
         }
-        if (!blk.bypassProxy && /^https?:\/\//i.test(effectiveUrl) && !effectiveUrl.includes("/api/proxy/audio")) {
-          if (isStale()) return;
-          el.src = `/api/proxy/audio?url=${encodeURIComponent(effectiveUrl)}${isLive ? "&live=1" : ""}`;
-          usingProxy = true;
-          if (activeAudio && activeAudio.key === key) activeAudio.usingProxy = true;
-          if (!isLive) el.currentTime = initialSec;
-          el.play().catch(() => { if (!isStale()) stopAudio(true, false); });
-          return;
-        }
-        if (usingProxy && rawDirectFromProxy) {
-          window.dispatchEvent(new CustomEvent("feed-audio-proxy-failed", { detail: { key, directUrl: rawDirectFromProxy } }));
+        if (usingProxy && (rawDirectForOptIn || blk.audioEmbedUrl)) {
+          window.dispatchEvent(
+            new CustomEvent("feed-audio-proxy-failed", {
+              detail: {
+                key,
+                directUrl: rawDirectForOptIn,
+                embedUrl: blk.audioEmbedUrl || "",
+                provider: blk.audioProvider || blk.adapterId || "",
+              },
+            })
+          );
         }
         if (!isStale()) stopAudio(true, false);
       };
@@ -2068,6 +2106,8 @@
     }
 
     // 2. No playable stream available — never play synthetic placeholder tones!
+    liveAudioElements.delete(preEl);
+    try { preEl.pause(); preEl.removeAttribute("src"); } catch {}
     if (typeof onStateChange === "function") {
       try { onStateChange({ playing: false, key, unavailable: true }); } catch {}
     }

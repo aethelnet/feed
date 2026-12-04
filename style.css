@@ -20727,3 +20727,23 @@ html[dir="rtl"] .map-preview-drawer {
   padding-top: 6px;
   border-top: 1px solid var(--border);
 }
+
+/* ==================== v183: DIRECT-MEDIA PRIVACY CONSENT DOCK ==================== */
+.media-dock.is-direct-consent .md-consent-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--border);
+}
+.md-consent-warn {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+}
+.md-consent-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}

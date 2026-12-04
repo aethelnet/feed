@@ -42,7 +42,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VERSION = "0.182.0"
+APP_VERSION = "0.183.0"
 ROOT_DIR = Path(__file__).resolve().parent
 
 
@@ -4584,7 +4584,7 @@ def _adapter_archive_video(query: str, limit: int, keys: dict, *, allow_local_te
             pass
         if not mp4_name:
             continue
-        video_url = f"https://archive.org/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(mp4_name)}"
+        video_url = proxy_audio_url(f"https://archive.org/download/{urllib.parse.quote(ident)}/{urllib.parse.quote(mp4_name)}")
         poster = proxy_image_url(f"https://archive.org/services/img/{urllib.parse.quote(ident)}")
         title = clean_ws(str(doc.get("title") or ident))[:120]
         creator_raw = doc.get("creator")
@@ -4727,7 +4727,7 @@ def _adapter_peertube(query: str, limit: int, keys: dict, *, allow_local_test: b
             "label": title[:64],
         }
         if native_mp4:
-            vid_blk["videoUrl"] = native_mp4
+            vid_blk["videoUrl"] = proxy_audio_url(native_mp4)
         cards.append({
             "id": f"ad-pt-{cid.split(':')[1]}",
             "cid": cid,
@@ -4866,7 +4866,6 @@ def _fetch_bandcamp_tralbum_json(band_id: str, tralbum_id: str, tralbum_type: st
         "adapter": "bandcamp",
         "audioUrl": t0["audioUrl"],
         "directAudioUrl": t0["directAudioUrl"],
-        "preferDirect": True,
         "durationSec": t0["durationSec"],
         "label": t0["title"],
         "trackCount": len(tracks_out),
@@ -5117,7 +5116,44 @@ def match_audio_for_query(
         except Exception:
             continue
 
-    # 2. Exact curated tracks directly from Discogs release/master API (uses Discogs token if present, zero YT quota!)
+    # 2. Privacy-First: Try Audius (100% proxy-safe full MP3 streams, zero IP leak) BEFORE any direct external embed!
+    for cq in cands[:2]:
+        try:
+            cards = _adapter_audius(cq, 3, {}, allow_local_test=allow_local_test)
+            for c in cards:
+                if not _query_tokens_overlap(cq, f"{c.get('author', '')} {c.get('title', '')}"):
+                    continue
+                ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and b.get("audioUrl")), None)
+                if ab:
+                    return {
+                        "ok": True,
+                        "adapter": "audius",
+                        "matchedTitle": c.get("title", ""),
+                        "matchedAuthor": c.get("author", ""),
+                        "audioBlock": ab,
+                    }
+        except Exception:
+            continue
+
+    # 3. Privacy-First: Internet Archive Audio (100% proxy-safe uploads, verified token overlap)
+    try:
+        cards = _adapter_archive_audio(cands[0], 3, {}, allow_local_test=allow_local_test)
+        for c in cards:
+            if not _query_tokens_overlap(cands[0], f"{c.get('author', '')} {c.get('title', '')}"):
+                continue
+            ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and (b.get("audioUrl") or b.get("archiveIdentifier"))), None)
+            if ab:
+                return {
+                    "ok": True,
+                    "adapter": "archive_audio",
+                    "matchedTitle": c.get("title", ""),
+                    "matchedAuthor": c.get("author", ""),
+                    "audioBlock": ab,
+                }
+    except Exception:
+        pass
+
+    # 4. External Embed Fallback (requires explicit user click on privacy facade!): Discogs release videos -> YouTube
     if source_url and "discogs.com" in source_url.lower():
         dg_tracks = _fetch_discogs_release_videos(source_url, keys_map, allow_local_test=allow_local_test)
         if dg_tracks:
@@ -5137,32 +5173,14 @@ def match_audio_for_query(
             return {
                 "ok": True,
                 "adapter": "discogs",
+                "directExternal": True,
                 "matchedTitle": primary["label"],
                 "matchedAuthor": "",
                 "trackCount": len(dg_tracks),
                 "videoBlock": vblk,
             }
 
-    # 3. Try Audius (fast JSON API, full-length MP3 streams, zero key) with token-overlap verification
-    for cq in cands[:2]:
-        try:
-            cards = _adapter_audius(cq, 3, {}, allow_local_test=allow_local_test)
-            for c in cards:
-                if not _query_tokens_overlap(cq, f"{c.get('author', '')} {c.get('title', '')}"):
-                    continue
-                ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and b.get("audioUrl")), None)
-                if ab:
-                    return {
-                        "ok": True,
-                        "adapter": "audius",
-                        "matchedTitle": c.get("title", ""),
-                        "matchedAuthor": c.get("author", ""),
-                        "audioBlock": ab,
-                    }
-        except Exception:
-            continue
-
-    # 4. YouTube Data API v3 (uses user's optional YouTube API key -> full-length track/album via youtube-nocookie)
+    # 5. YouTube Data API v3 (optional key — returned as locked Click-to-Load privacy facade!)
     if str(keys_map.get("youtube") or "").strip():
         for cq in cands[:2]:
             try:
@@ -5195,6 +5213,7 @@ def match_audio_for_query(
                     return {
                         "ok": True,
                         "adapter": "youtube",
+                        "directExternal": True,
                         "matchedTitle": primary["label"],
                         "matchedAuthor": yt_cards[0].get("author", "") if yt_cards else "",
                         "trackCount": len(yt_tracks),
@@ -5202,24 +5221,6 @@ def match_audio_for_query(
                     }
             except Exception:
                 continue
-
-    # 5. Internet Archive Audio (public domain / full uploads, verified token overlap)
-    try:
-        cards = _adapter_archive_audio(cands[0], 3, {}, allow_local_test=allow_local_test)
-        for c in cards:
-            if not _query_tokens_overlap(cands[0], f"{c.get('author', '')} {c.get('title', '')}"):
-                continue
-            ab = next((b for b in (c.get("blocks") or []) if b.get("type") == "audio" and (b.get("audioUrl") or b.get("archiveIdentifier"))), None)
-            if ab:
-                return {
-                    "ok": True,
-                    "adapter": "archive_audio",
-                    "matchedTitle": c.get("title", ""),
-                    "matchedAuthor": c.get("author", ""),
-                    "audioBlock": ab,
-                }
-    except Exception:
-        pass
 
     # 6. If user has Discogs token and card wasn't already from Discogs (e.g. MusicBrainz), resolve via Discogs search -> release videos
     if str(keys_map.get("discogs") or "").strip() and "discogs.com" not in (source_url or "").lower():
@@ -9391,6 +9392,72 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/adapters":
             self._send_json({"ok": True, "adapters": ADAPTER_CATALOG})
             return
+        if parsed.path == "/api/adapters/archive-meta":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            ident = re.sub(r"[^a-zA-Z0-9._-]+", "", (qs.get("id") or [""])[0].strip())[:140]
+            if not ident:
+                self._send_json({"ok": False, "error": "Archive identifier fehlt"}, status=HTTPStatus.BAD_REQUEST)
+                return
+            try:
+                raw, ctype, _ = fetch_url_bytes(f"https://archive.org/metadata/{urllib.parse.quote(ident)}", allow_local_test=self.allow_local_test, timeout=10)
+                data = json.loads(decode_bytes(raw, ctype))
+                meta = (data.get("metadata") if isinstance(data, dict) else {}) or {}
+                files = (data.get("files") if isinstance(data, dict) else []) or []
+                audio_tracks = []
+                for f in files:
+                    if not isinstance(f, dict):
+                        continue
+                    fname = str(f.get("name") or "")
+                    if not fname or not re.search(r"\.(mp3|ogg|flac|m4a)$", fname, re.I) or re.search(r"64kb", fname, re.I):
+                        continue
+                    raw_dl = f"https://archive.org/download/{urllib.parse.quote(ident)}/{'/'.join(urllib.parse.quote(p) for p in fname.split('/'))}"
+                    try:
+                        dur_s = max(10, int(round(float(f.get("length") or 120))))
+                    except Exception:
+                        dur_s = 120
+                    audio_tracks.append({
+                        "name": clean_ws(str(f.get("title") or re.sub(r"\.[^.]+$", "", fname)))[:84],
+                        "fileName": fname,
+                        "durationSec": dur_s,
+                        "audioUrl": proxy_audio_url(raw_dl),
+                    })
+                    if len(audio_tracks) >= 8:
+                        break
+                readable_files = []
+                for f in files:
+                    if not isinstance(f, dict):
+                        continue
+                    fname = str(f.get("name") or "")
+                    if not fname or not re.search(r"\.(pdf|epub|txt)$", fname, re.I):
+                        continue
+                    raw_dl = f"https://archive.org/download/{urllib.parse.quote(ident)}/{'/'.join(urllib.parse.quote(p) for p in fname.split('/'))}"
+                    readable_files.append({
+                        "format": fname.rsplit(".", 1)[-1].upper(),
+                        "fileName": fname,
+                        "url": raw_dl,
+                    })
+                    if len(readable_files) >= 4:
+                        break
+                lang_raw = meta.get("language")
+                desc_raw = meta.get("description")
+                subj_raw = meta.get("subject")
+                self._send_json({
+                    "ok": True,
+                    "identifier": ident,
+                    "title": clean_ws(strip_html_tags(str(meta.get("title") or ident)))[:140],
+                    "publisher": clean_ws(strip_html_tags(str(meta.get("publisher") or "")))[:80],
+                    "language": ", ".join(str(x) for x in lang_raw[:4]) if isinstance(lang_raw, list) else clean_ws(str(lang_raw or ""))[:40],
+                    "pages": meta.get("imagecount") or meta.get("pages") or None,
+                    "description": clean_ws(strip_html_tags(" ".join(str(x) for x in desc_raw) if isinstance(desc_raw, list) else str(desc_raw or "")))[:800],
+                    "subjects": [clean_ws(str(x))[:40] for x in (subj_raw[:8] if isinstance(subj_raw, list) else ([subj_raw] if subj_raw else []))],
+                    "audioTracks": audio_tracks,
+                    "readableFiles": readable_files,
+                })
+            except Exception as exc:
+                self._send_json({"ok": False, "error": f"Archive-Metadaten fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
+            return
         if parsed.path == "/api/adapters/audio-refresh":
             if not self._check_rate(API_RATE_LIMITER):
                 return
@@ -9614,7 +9681,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 return
             try:
                 safe_u = validate_public_http_url(raw_u, allow_local_test=self.allow_local_test)
-                req_hdrs = {"User-Agent": USER_AGENT, "Accept": "audio/*, */*;q=0.5"}
+                req_hdrs = {"User-Agent": USER_AGENT, "Accept": "audio/*, video/*, */*;q=0.5"}
                 rng_in = (self.headers.get("Range") or "").strip()
                 if rng_in and not is_live:
                     req_hdrs["Range"] = rng_in
@@ -9622,12 +9689,13 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 with safe_urlopen(req, allow_local_test=self.allow_local_test, timeout=FETCH_TIMEOUT) as resp:
                     ctype = resp.headers.get("Content-Type", "")
                     mime = (ctype.split(";", 1)[0] or "").strip().lower()
-                    if not (mime.startswith("audio/") or mime in ("application/ogg", "application/octet-stream", "video/mp4")):
-                        self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Not audio")
+                    if not (mime.startswith("audio/") or mime in ("application/ogg", "application/octet-stream", "video/mp4", "video/webm", "video/ogg")):
+                        self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Not audio or video")
                         return
                     status_out = resp.status if resp.status in (200, 206) else HTTPStatus.OK
                     self.send_response(status_out)
-                    self.send_header("Content-Type", mime if mime.startswith("audio/") else "audio/mpeg")
+                    out_mime = mime if (mime.startswith("audio/") or mime.startswith("video/")) else "audio/mpeg"
+                    self.send_header("Content-Type", out_mime)
                     clen = resp.headers.get("Content-Length")
                     crng = resp.headers.get("Content-Range")
                     has_exact_len = bool(clen and clen.isdigit() and not is_live)

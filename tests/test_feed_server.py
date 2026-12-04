@@ -2543,7 +2543,9 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
                 tralbum_type="a",
             )
             self.assertTrue(res["ok"])
-            self.assertTrue(res["preferDirect"])
+            # v183 Privacy-First: Bandcamp NEVER silently bypasses proxy without explicit user consent!
+            self.assertFalse(res.get("preferDirect"))
+            self.assertTrue(res["audioUrl"].startswith("/api/proxy/audio?url="))
             self.assertEqual(res["label"], "Intrance")
             self.assertEqual(res["durationSec"], 65)
             self.assertEqual(len(res["tracks"]), 2)
@@ -2558,6 +2560,38 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
             self.assertNotIn("downloads+desc", ia_urls[0])
         finally:
             fs.fetch_url_bytes = orig_fetch
+
+    def test_v183_zero_leak_media_privacy_order_and_proxy(self):
+        """v183: match_audio_for_query prioritizes proxy-safe Audius over external YouTube embeds & never sets preferDirect."""
+        import feed_server as fs
+        orig_local = fs._adapter_local_media
+        orig_audius = fs._adapter_audius
+        orig_discogs = fs._fetch_discogs_release_videos
+        called = []
+        try:
+            fs._adapter_local_media = lambda *a, **kw: []
+            def _mock_audius(q, limit, keys, **kw):
+                called.append("audius")
+                return [{
+                    "title": "Dub Echoes",
+                    "author": "Rhythm & Sound",
+                    "blocks": [{"type": "audio", "audioUrl": "/api/proxy/audio?url=https%3A%2F%2Fapi.audius.co%2Fv1%2Ftracks%2F123%2Fstream"}],
+                }]
+            def _mock_discogs(*a, **kw):
+                called.append("discogs_yt")
+                return [{"videoId": "abc12345678", "label": "Dub Echoes", "durationSec": 200, "embedUrl": "https://www.youtube-nocookie.com/embed/abc12345678?rel=0"}]
+            fs._adapter_audius = _mock_audius
+            fs._fetch_discogs_release_videos = _mock_discogs
+
+            res = fs.match_audio_for_query("Rhythm & Sound - Dub Echoes", source_url="https://www.discogs.com/release/999")
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["adapter"], "audius")
+            self.assertEqual(called, ["audius"])
+            self.assertTrue(res["audioBlock"]["audioUrl"].startswith("/api/proxy/audio?url="))
+        finally:
+            fs._adapter_local_media = orig_local
+            fs._adapter_audius = orig_audius
+            fs._fetch_discogs_release_videos = orig_discogs
 
     def test_v163_public_and_e2ee_geo_relay_roundtrip(self):
         def b64u(raw: bytes) -> str:
