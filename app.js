@@ -7074,6 +7074,22 @@
       const twBase = tileW();
       const thBase = tileH();
 
+      // Precompute concentric atomic shell plan for spread === "circle" (1 core + 6, 12, 18, 24... non-overlapping shells!)
+      const circleShellStepX = Math.round(twBase * 1.18);
+      const circleShellStepY = Math.round(thBase * 1.26);
+      const circleShellMeta = [];
+      if (spread === "circle" && n > 1) {
+        let rem = n - 1;
+        let s = 1;
+        while (rem > 0) {
+          const cap = 6 * s;
+          const cnt = Math.min(cap, rem);
+          circleShellMeta.push({ shell: s, count: cnt, rx: s * circleShellStepX, ry: s * circleShellStepY });
+          rem -= cnt;
+          s += 1;
+        }
+      }
+
       const mainOut = stackCards.map((ct, i) => {
         const dims = tilePixelDims(ct);
         const fitScale = Math.min(1, twBase / Math.max(1, dims.w), thBase / Math.max(1, dims.h));
@@ -7082,6 +7098,9 @@
         let stackRot = 0;
         let stackZ = 10 + i;
         let stackDepth = 0;
+        let stackShell = 0;
+        let stackShellRx = 0;
+        let stackShellRy = 0;
 
         if (spread === "deck") {
           const rel = (i - state.stackIndex + n) % n;
@@ -7095,15 +7114,26 @@
           if (i === 0) {
             wx = 0;
             wy = 0;
-            stackZ = 25;
+            stackShell = 0;
+            stackZ = 30;
           } else {
-            const ringCount = Math.max(1, n - 1);
-            const angle = -Math.PI / 2 + ((i - 1) / ringCount) * Math.PI * 2;
-            const radiusX = Math.max(twBase + 78, Math.round(ringCount * 68));
-            const radiusY = Math.max(thBase + 62, Math.round(ringCount * 58));
-            wx = Math.round(Math.cos(angle) * radiusX);
-            wy = Math.round(Math.sin(angle) * radiusY);
-            stackZ = 12 + i;
+            let offset = i - 1;
+            let sh = circleShellMeta[circleShellMeta.length - 1] || { shell: 1, count: 1, rx: circleShellStepX, ry: circleShellStepY };
+            for (const candSh of circleShellMeta) {
+              if (offset < candSh.count) {
+                sh = candSh;
+                break;
+              }
+              offset -= candSh.count;
+            }
+            const phase = sh.shell % 2 === 0 ? Math.PI / Math.max(1, sh.count) : 0;
+            const angle = -Math.PI / 2 + phase + (offset / Math.max(1, sh.count)) * Math.PI * 2;
+            wx = Math.round(Math.cos(angle) * sh.rx);
+            wy = Math.round(Math.sin(angle) * sh.ry);
+            stackShell = sh.shell;
+            stackShellRx = sh.rx;
+            stackShellRy = sh.ry;
+            stackZ = Math.max(6, 26 - sh.shell * 2) + (offset % 2);
           }
         } else if (spread === "fan") {
           const tNorm = n === 1 ? 0 : (i / (n - 1)) * 2 - 1; // -1 .. +1
@@ -7133,6 +7163,9 @@
           stackOrderNum: i + 1,
           stackTotal: n,
           stackDepth,
+          stackShell,
+          stackShellRx,
+          stackShellRy,
           stackRot,
           stackScale: 1,
           stackZ,
@@ -14314,7 +14347,25 @@
         })
         .join("");
     }
-    $("#grid-tiles").innerHTML = tilesHtml + frontierHtml;
+    let atomicOrbitsHtml = "";
+    if (state.floorZ === 0 && state.dilationLevel === -2 && state.stackSpread === "circle") {
+      const shells = new Map();
+      for (const t of allTiles) {
+        if (t && t.isStackCard && Number(t.stackShell || 0) >= 1 && Number(t.stackShellRx || 0) > 0) {
+          shells.set(t.stackShell, { rx: t.stackShellRx, ry: t.stackShellRy });
+        }
+      }
+      if (shells.size) {
+        atomicOrbitsHtml = Array.from(shells.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(
+            ([sNum, { rx, ry }]) =>
+              `<div class="atomic-shell-orbit" aria-hidden="true" style="width:${rx * 2}px;height:${ry * 2}px;"><span class="atomic-shell-lbl mono">S${sNum}</span></div>`
+          )
+          .join("");
+      }
+    }
+    $("#grid-tiles").innerHTML = atomicOrbitsHtml + tilesHtml + frontierHtml;
     rebuildTileDomCache();
     updateViewportCulling(true);
     if (state.shelfOpen) renderShelfPopover();
@@ -15993,6 +16044,9 @@
       leporello: delta > 0 ? "unfold" : "fold",
       fanOutOrigins: fanOutOrigins.size ? fanOutOrigins : null,
     });
+    if (nextLevel === -2 && isSpreadOverviewZoomMode()) {
+      fitSpreadOverviewZoom();
+    }
     if (leavingStackTop && leavingStackTop.baseId) {
       // Zooming back IN from Stapel & Decks unfolds the table directly centered on the active top stack card!
       const landed = state.currentTiles.find(
@@ -16065,10 +16119,45 @@
   const plane = $("#grid-plane");
   let zoomSpringTimer = null;
 
+  function isSpreadOverviewZoomMode() {
+    return state.floorZ === 0 && state.dilationLevel <= -2 && state.stackSpread !== "deck" && !state.openDeckFocus;
+  }
+
+  function fitSpreadOverviewZoom() {
+    if (!isSpreadOverviewZoomMode()) return;
+    const stackTiles = (state.currentTiles || []).filter((t) => t && t.isStackCard);
+    if (stackTiles.length <= 1) {
+      state.targetZoom = 1.0;
+      return;
+    }
+    const tw = tileW();
+    const th = tileH();
+    // Fit up to shell 2 (or whole spread if smaller) comfortably into the viewport so cards stay readable!
+    const fitTiles =
+      state.stackSpread === "circle"
+        ? stackTiles.filter((t) => Number(t.stackShell || 0) <= 2)
+        : stackTiles;
+    const targetList = fitTiles.length ? fitTiles : stackTiles;
+    let maxAbsX = tw * 0.6;
+    let maxAbsY = th * 0.6;
+    for (const t of targetList) {
+      maxAbsX = Math.max(maxAbsX, Math.abs(Number(t.wx || 0)) + tw * 0.58);
+      maxAbsY = Math.max(maxAbsY, Math.abs(Number(t.wy || 0)) + th * 0.58);
+    }
+    const availW = Math.max(260, _vpW - 48);
+    const availH = Math.max(240, _vpH - 180);
+    const fitZ = Math.min(availW / (maxAbsX * 2), availH / (maxAbsY * 2));
+    state.targetZoom = clamp(Number.isFinite(fitZ) ? fitZ : 0.72, 0.34, 0.96);
+  }
+
   function scheduleZoomSpringBack() {
     clearTimeout(zoomSpringTimer);
     zoomSpringTimer = setTimeout(() => {
       if (activePointers.size < 2 && !state.autoZoom) {
+        if (isSpreadOverviewZoomMode() && state.targetZoom <= 1.0) {
+          state.zoomTargetTile = null;
+          return;
+        }
         state.targetZoom = 1.0;
         state.zoomTargetTile = null;
       }
@@ -16084,7 +16173,7 @@
 
     const oldZ = state.targetZoom;
     const atTopCeiling = state.floorZ >= 1 || (state.floorZ === 0 && state.dilationLevel <= -2 && !state.openDeckFocus);
-    const minZ = atTopCeiling ? 0.88 : 0.42;
+    const minZ = isSpreadOverviewZoomMode() ? 0.26 : atTopCeiling ? 0.88 : 0.42;
     const newZ = clamp(oldZ * factor, minZ, 1.72);
     if (Math.abs(newZ - oldZ) < 0.0005) return;
 
@@ -39290,6 +39379,11 @@
       state.cam.x = state.target.x = 0;
       state.cam.y = state.target.y = 0;
       renderGrid(null, { animateLabyrinth: true });
+      if (state.stackSpread === "deck") {
+        state.targetZoom = 1.0;
+      } else {
+        fitSpreadOverviewZoom();
+      }
       return;
     }
     const reorderBtn = e.target.closest("[data-stack-reorder]");

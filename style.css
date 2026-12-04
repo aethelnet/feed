@@ -11304,6 +11304,28 @@ body[data-app-mode="sheet"] .topbar {
 .sh-tb-btn.active { background: var(--surface-2); color: var(--text); font-weight: 650; }
 .sh-tb-btn.is-primary { border-color: var(--text); color: var(--text); font-weight: 620; }
 .sh-tb-btn:disabled { opacity: 0.34; cursor: default; pointer-events: none; }
+.atomic-shell-orbit {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px dashed color-mix(in srgb, var(--text) 20%, transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+.atomic-shell-lbl {
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 6px;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  background: var(--bg);
+  opacity: 0.85;
+}
 .sh-tb-stats {
   font-size: 11px;
   color: var(--muted);
