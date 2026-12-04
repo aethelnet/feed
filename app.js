@@ -5514,6 +5514,30 @@
     return true;
   }
 
+  function isClosedCollectionSpace(sp) {
+    return !!(sp && (sp.collectionOnly || sp.isPersonalDesk));
+  }
+
+  function isCardMemberOfClosedCollection(c, sp, curatedSet, pinnedSet) {
+    if (!c || !sp) return false;
+    if (sp.isPersonalDesk) {
+      if (c.isStarterGuide) return false;
+      return !!(c.isUserLocal || c.isForgeDoc || c.sheetDocId || (curatedSet && curatedSet.has(c.id)) || (pinnedSet && pinnedSet.has(c.id)));
+    }
+    if (sp.collectionOnly) {
+      if ((curatedSet && curatedSet.has(c.id)) || (pinnedSet && pinnedSet.has(c.id))) return true;
+      if (c.isUserLocal || c.isForgeDoc || c.sheetDocId) {
+        return c.originSpaceId === sp.id || c.spaceId === sp.id;
+      }
+      return false;
+    }
+    return false;
+  }
+
+  function isExternalLiveDepthItem(item) {
+    return !!(item && (item.bridgeKind || item.isLiveAdapter || item.isWebLinkStub));
+  }
+
   function buildSurfaceTiles(sp, isWeitwinkel) {
     if (sp && sp.isUserSpace && sp.ownerPubId) {
       const unfoldPill = $("#hud-unfold-pill");
@@ -5644,7 +5668,7 @@
     const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
     const dismissedSet = new Set((state.coreLoop && state.coreLoop.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
     const isPersonalDesk = !!sp.isPersonalDesk;
-    const isCollectionOnly = (!!sp.collectionOnly || isPersonalDesk) && !isWeitwinkel;
+    const isCollectionOnly = isClosedCollectionSpace(sp);
     const interMap = computeNodeInteractionMap(sp);
 
     const rawCandidates = DATA.cards
@@ -7434,6 +7458,7 @@
         // 2. Direct replies / curator reactions anchored specifically to this card
         for (const r of DATA.cards) {
           if (r && r.replyTo && r.replyTo.baseId === base.id) {
+            if (isCollectionOnly && !r.isUserLocal && !isCardMemberOfClosedCollection(r, sp, curatedSet, pinnedIds)) continue;
             pushOwn(r, "Reaktion");
           }
         }
@@ -7443,12 +7468,16 @@
         const floorKeys = dilLevel >= 2 ? ["-1", "-2"] : ["-1"];
         for (const fk of floorKeys) {
           if (Array.isArray(df[fk])) {
-            df[fk].forEach((it, idx) => pushOwn(materializeDepthItem(base, it, fk, idx), it.badge || `Ebene ${fk}`));
+            df[fk].forEach((it, idx) => {
+              const itId = (it && (it.baseId || it.id)) || "";
+              if (isCollectionOnly && isExternalLiveDepthItem(it) && !curatedSet.has(itId) && !pinnedIds.has(itId)) return;
+              pushOwn(materializeDepthItem(base, it, fk, idx), it.badge || `Ebene ${fk}`);
+            });
           }
         }
 
-        // 4. Live web/RSS card outgoing links (when not yet materialized into depthFloors)
-        if (Array.isArray(base.outgoingLinks) && base.outgoingLinks.length) {
+        // 4. Live web/RSS card outgoing links (when not yet materialized into depthFloors; skipped in closed Sammlung)
+        if (!isCollectionOnly && Array.isArray(base.outgoingLinks) && base.outgoingLinks.length) {
           const refs = base.outgoingLinks.filter((l) => l && l.url && /^https?:\/\//i.test(l.url));
           refs.slice(0, 3).forEach((rl, idx) => {
             if (idx === 0 && refs.length > 1 && !rl.isReferencedLink) return;
@@ -7479,8 +7508,14 @@
         if (c.isDepthChildOf) return false; // Depth children belong strictly to their own parent anchor!
         if (dismissedSet.has(c.id)) return false;
         if (isCardFromMutedFeed(c)) return false;
-        if (state.hideDemoCards && isBuiltInDemoCard(c)) return false;
         if (!cardMatchesFormatFilter(c, sp)) return false;
+        if (isCollectionOnly) {
+          return isCardMemberOfClosedCollection(c, sp, curatedSet, pinnedIds);
+        }
+        if ((sp.liveOnly || state.hideDemoCards) && isBuiltInDemoCard(c) && !pinnedIds.has(c.id)) return false;
+        if (cardHasExplicitDugScope(c) && !cardMatchesDugSpace(c, sp.id) && !pinnedIds.has(c.id)) return false;
+        if (c.isLiveAdapter && !cardMatchesDugSpace(c, sp.id) && !pinnedIds.has(c.id)) return false;
+        if ((c.isUserLocal || c.isForgeDoc || c.sheetDocId) && c.originSpaceId && c.originSpaceId !== sp.id && !curatedSet.has(c.id) && !pinnedIds.has(c.id)) return false;
         return true;
       });
 
@@ -7975,6 +8010,9 @@
   function buildFocusedClusterTiles(anchor, depthZ, sp) {
     const base = DATA.cards.find((c) => c.id === anchor.baseId) || DATA.cards[0];
     const depthN = Math.abs(depthZ);
+    const isClosedCol = isClosedCollectionSpace(sp);
+    const spCuratedSet = new Set(Array.isArray(sp && sp.curatedCardIds) ? sp.curatedCardIds : []);
+    const spPinnedSet = new Set(activePins(sp).map((p) => p.baseId));
     const items = [];
     const seenTitles = new Set();
 
@@ -8064,7 +8102,18 @@
       const anchorTags = new Set(anchor.tags || []);
       const depthLevel = Math.abs(depthZ);
       const bridges = DATA.cards
-        .filter((c) => c.id !== anchor.baseId && !provIds.has(c.id) && cardMatchesSocialRadius(c, sp))
+        .filter((c) => {
+          if (!c || c.id === anchor.baseId || provIds.has(c.id)) return false;
+          if (isCardFromMutedFeed(c)) return false;
+          if (isClosedCol) {
+            if (c.replyTo && c.replyTo.baseId === anchor.baseId && c.isUserLocal) return true;
+            return isCardMemberOfClosedCollection(c, sp, spCuratedSet, spPinnedSet);
+          }
+          if ((sp.liveOnly || state.hideDemoCards) && isBuiltInDemoCard(c) && !spPinnedSet.has(c.id)) return false;
+          if (cardHasExplicitDugScope(c) && !cardMatchesDugSpace(c, sp.id) && !spPinnedSet.has(c.id)) return false;
+          if (c.originSpaceId && c.originSpaceId !== sp.id && !spCuratedSet.has(c.id) && !spPinnedSet.has(c.id)) return false;
+          return cardMatchesSocialRadius(c, sp);
+        })
         .map((c) => {
           const shared = (c.tags || []).filter((t) => anchorTags.has(t)).length;
           return { c, shared, rank: shared * 1.4 + scoreBaseCard(c, sp, false).score };
@@ -8119,7 +8168,7 @@
       }
 
       const nearBridges = bridges.filter((b) => b.shared > 0).slice(0, 3);
-      const farBridges = bridges.filter((b) => b.shared === 0).slice(0, Math.min(4, 2 + depthLevel));
+      const farBridges = isClosedCol || sp.liveOnly ? [] : bridges.filter((b) => b.shared === 0).slice(0, Math.min(4, 2 + depthLevel));
       nearBridges.forEach(({ c }, idx) => {
         const s = takeSlot(idx === 0 ? 1 : 0);
         outTiles.push({
@@ -8234,6 +8283,11 @@
       for (const item of curatedAtZ) {
         if (anchorExcludeTags.length && cardHitsExcludeTagsClient(item, anchorExcludeTags)) continue;
         const itemBaseId = item.baseId || item.id || base.id;
+        // Option B (v184): Closed Sammlung stays 100% sealed in depth — never show uncollected external live bridges/stubs!
+        if (isClosedCol && isExternalLiveDepthItem(item) && !spCuratedSet.has(itemBaseId) && !spPinnedSet.has(itemBaseId)) continue;
+        const isFreshExternal = !isClosedCol && isExternalLiveDepthItem(item) && !spCuratedSet.has(itemBaseId) && !spPinnedSet.has(itemBaseId);
+        const rawBadge = item.bridgeReason || item.badge || item.cluster || "Brücke";
+        const displayBadge = isFreshExternal && !/^neu\b/i.test(String(rawBadge || "")) ? `${T("Neu", "New")} · ${rawBadge}` : rawBadge;
         pushUnique(coreItems, {
           baseId: itemBaseId,
           cid: item.cid || makeCid(itemBaseId + (item.title || "")),
@@ -8241,8 +8295,8 @@
           color: item.color || anchor.color,
           author: item.author || anchor.author,
           initials: item.initials || "BR",
-          meta: item.bridgeReason || item.meta || `${anchor.cluster} · Detail`,
-          badge: item.bridgeReason || item.badge || item.cluster || "Brücke",
+          meta: isFreshExternal ? `${T("Neu · Live-Suche", "New · Live search")} · ${item.bridgeReason || item.meta || anchor.cluster}` : (item.bridgeReason || item.meta || `${anchor.cluster} · Detail`),
+          badge: displayBadge,
           badgeCls: item.e2eeOverlay ? "e2ee" : item.bridgeKind === "direct_intersection" ? "deep" : "deep",
           title: item.title,
           body: item.body,
@@ -8267,7 +8321,7 @@
 
     // V81C: Show a calm live-loading card while /api/adapters/context-dive fetches fresh results
     // instead of polluting a clean Space with old cards from other Spaces!
-    if (base._ctxDepthLoading && !coreItems.length) {
+    if (!isClosedCol && base._ctxDepthLoading && !coreItems.length) {
       const searchSummary = [
         ...(anchorLens && anchorLens.anchors ? anchorLens.anchors : []),
         ...((anchorLens && anchorLens.includeTags) || []).map((x) => `#${x}`),
@@ -8295,37 +8349,42 @@
     const nextFloorCurated = base.depthFloors && base.depthFloors[String(depthZ - 1)];
     if (nextFloorCurated && nextFloorCurated.length) {
       const nxt = nextFloorCurated[0];
-      pushUnique(coreItems, {
-        baseId: nxt.baseId || nxt.id || base.id,
-        cluster: nxt.cluster || anchor.cluster,
-        color: nxt.color || anchor.color,
-        author: nxt.author,
-        initials: nxt.initials,
-        meta: nxt.bridgeReason || `${anchor.cluster} · Primärquelle`,
-        badge: nxt.bridgeReason || "Quelle",
-        badgeCls: "deep",
-        title: nxt.title,
-        body: nxt.body,
-        artifact: nxt.artifact,
-        tags: nxt.tags || base.tags,
-        isDeep: true,
-        e2eeOverlay: !!nxt.e2eeOverlay,
-        isHorizon: false,
-        isMuted: false,
-      });
+      const nxtId = (nxt && (nxt.baseId || nxt.id)) || "";
+      if (!isClosedCol || !isExternalLiveDepthItem(nxt) || spCuratedSet.has(nxtId) || spPinnedSet.has(nxtId)) {
+        pushUnique(coreItems, {
+          baseId: nxt.baseId || nxt.id || base.id,
+          cluster: nxt.cluster || anchor.cluster,
+          color: nxt.color || anchor.color,
+          author: nxt.author,
+          initials: nxt.initials,
+          meta: nxt.bridgeReason || `${anchor.cluster} · Primärquelle`,
+          badge: nxt.bridgeReason || "Quelle",
+          badgeCls: "deep",
+          title: nxt.title,
+          body: nxt.body,
+          artifact: nxt.artifact,
+          tags: nxt.tags || base.tags,
+          isDeep: true,
+          e2eeOverlay: !!nxt.e2eeOverlay,
+          isHorizon: false,
+          isMuted: false,
+        });
+      }
     }
 
-    // 3. STRICT SPACE ISOLATION IN DEPTH (v81c):
+    // 3. STRICT SPACE ISOLATION IN DEPTH (v81c + v184 closed Sammlung):
     // Never bleed cards from other Spaces or Demo pools into this Space's depth unless explicitly curated/pinned here!
     const anchorTags = new Set([...(anchor.tags || base.tags || []), ...anchorIncludeTags, ...((anchorLens && anchorLens.inferredTags) || [])]);
     const deepTw = flattenedTags(sp);
     const spSources = Array.isArray(sp.sources) ? sp.sources : [];
-    const spCuratedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
-    const spPinnedSet = new Set(activePins(sp).map((p) => p.baseId));
     const isCardAllowedInThisSpaceDepth = (c) => {
       if (!c || c.id === anchor.baseId || c.id === base.id || visitedInStack.has(c.id)) return false;
       if (isCardFromMutedFeed(c)) return false;
       if (anchorExcludeTags.length && cardHitsExcludeTagsClient(c, anchorExcludeTags)) return false;
+      if (isClosedCol) {
+        if (c.replyTo && c.replyTo.baseId === anchor.baseId && c.isUserLocal) return true;
+        return isCardMemberOfClosedCollection(c, sp, spCuratedSet, spPinnedSet);
+      }
       if (spCuratedSet.has(c.id) || spPinnedSet.has(c.id)) return true;
       // Strict liveOnly isolation: new user Spaces NEVER leak built-in demo cards!
       if ((sp.liveOnly || state.hideDemoCards) && isBuiltInDemoCard(c)) return false;
@@ -8428,9 +8487,9 @@
       });
     }
 
-    // Far tier: ONLY within THIS isolated Space, and NEVER dump unrelated 0-match cards into liveOnly/portal dives!
+    // Far tier: ONLY within THIS isolated Space, and NEVER dump unrelated 0-match cards into liveOnly/portal/Sammlung dives!
     const isPortalAnchor = !!(base.isUserLocal || base.layout || anchorEntities.length > 0);
-    const farCands = sp.liveOnly || isPortalAnchor
+    const farCands = isClosedCol || sp.liveOnly || isPortalAnchor
       ? []
       : candidates
           .filter((x) => !pickedBaseIds.has(x.c.id))
@@ -8499,10 +8558,10 @@
       });
     });
 
-    // Interactive Zahnlücken open progressively as direct matches thin out — plus 1 quiet Live-Dig tile so depth stays honestly infinite!
+    // Interactive Zahnlücken open progressively as direct matches thin out — plus 1 quiet Live-Dig tile in Live-Feeds only (never in a closed Sammlung)!
     const gapCount = clamp(1 + Math.min(2, sparseFactor), 1, 3);
     const pInfo = extractKeyPassage(anchorCardTile);
-    if (coreItems.length <= 1 || depthLevel >= 2) {
+    if (!isClosedCol && (coreItems.length <= 1 || depthLevel >= 2)) {
       const digTags = (anchorCardTile.tags || [])
         .map((tg) => String(tg || "").replace(/^#/, "").trim())
         .filter((tg) => tg.length >= 3 && !["rss", "web", "feed", "news", "tagesschau"].includes(tg.toLowerCase()));
@@ -10769,6 +10828,7 @@
   // AND populates Ebene -1 with its real outgoing referenced links (each recursively diveable!).
   async function hydrateWebDepthForCard(card) {
     if (!card || !state.localCompanionOnline) return;
+    if (isClosedCollectionSpace(activeSpace())) return;
     const base = DATA.cards.find((c) => c.id === (card.baseId || card.id)) || card;
     if (!base || base._webDepthLoaded || base.archiveIdentifier) return;
     const isWebCard = !!(base.isRssItem || base.isWebDistilled || base.isWebLinkStub);
@@ -10838,6 +10898,12 @@
     const base = DATA.cards.find((c) => c.id === (card.baseId || card.id)) || card;
     if (!base || base.archiveIdentifier) return;
     const sp = activeSpace();
+    if (isClosedCollectionSpace(sp)) {
+      if (forceRefresh) {
+        toast(T(`„${sp.name}“ ist eine feste Sammlung — wechsle auf Live-Feed für Kontext-Suche im Netz.`, `"${sp.name}" is a fixed collection — switch to Live Feed for live context search.`));
+      }
+      return;
+    }
     const depthKey = String(depthZ || -1);
     const lens = syncCardContextLens(base) || parseCardContextSpecClient("", base);
 
@@ -15667,8 +15733,10 @@
     state.zoomTargetTile = null;
     renderGrid("down");
     hydrateArchiveDepthForCard(tile);
-    hydrateWebDepthForCard(tile);
-    hydrateContextDepthForCard(tile, state.floorZ);
+    if (!isClosedCollectionSpace(activeSpace())) {
+      hydrateWebDepthForCard(tile);
+      hydrateContextDepthForCard(tile, state.floorZ);
+    }
   }
 
   function exitFloorUp() {
