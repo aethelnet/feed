@@ -4793,6 +4793,43 @@ body[data-floor-depth="3"] .grid-viewport {
   color: var(--muted);
   line-height: 1.35;
 }
+.sp-subtray-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sp-subtray-sec + .sp-subtray-sec {
+  margin-top: 4px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
+}
+.sp-subtray-lbl {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.sp-chk-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.sp-chk-lbl input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--text);
+  cursor: pointer;
+}
+.sp-mini-btn.is-primary-mini {
+  font-weight: 600;
+  color: var(--accent);
+}
+.tbadge.is-room {
+  color: var(--accent);
+}
 .uf-shared-card-strip {
   background: color-mix(in srgb, var(--accent) 9%, var(--surface)) !important;
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border)) !important;

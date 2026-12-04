@@ -357,6 +357,141 @@ class SecurityV138Tests(unittest.TestCase):
         self.assertIsNone(store.get_vault(alice[2]))
         self.assertEqual(store.get_vault(bob[2])["ciphertext"], "FEED_VAULT_V1:ivB:ctB")
 
+    def test_v178_shared_room_auth_isolation_and_none_visibility(self):
+        """v178: /api/social/room enforces token + owner-only X-Feed-Room-Delete + 409/410; 'none' masks name & media for non-authors."""
+        import base64, hashlib, time
+
+        port, store = self._start_server()
+
+        def b64u(raw: bytes) -> str:
+            return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+        def make_kp(priv: int):
+            pt = fs._p256_mul(priv, (fs.P256_GX, fs.P256_GY))
+            assert pt is not None
+            pub = b64u(b"\x04" + pt[0].to_bytes(32, "big") + pt[1].to_bytes(32, "big"))
+            return priv, pub, fs.p256_pub_id(pub)
+
+        def sign_p256(priv: int, msg: bytes, nonce: int) -> str:
+            z = int.from_bytes(hashlib.sha256(msg).digest(), "big")
+            pt = fs._p256_mul(nonce, (fs.P256_GX, fs.P256_GY))
+            assert pt is not None
+            r = pt[0] % fs.P256_N
+            s = (pow(nonce, -1, fs.P256_N) * (z + r * priv)) % fs.P256_N
+            return b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+        alice = make_kp(0xA11CE178000100020003000400050006)
+        bob = make_kp(0xB0B00178000100020003000400050006)
+        now = int(time.time())
+        room_id = "0123456789abcdef0123456789abcdef"
+        good_tok = hashlib.sha256(b"room-secret-good").hexdigest()
+        bad_tok = hashlib.sha256(b"room-secret-bad").hexdigest()
+
+        def post_room(kp, rev, ct, tok, nonce):
+            ct_hash = hashlib.sha256(ct.encode("utf-8")).hexdigest()
+            msg = fs.build_social_room_payload(room_id=room_id, rev=rev, ciphertext_hash=ct_hash, updated_at=now, pub_key=kp[1])
+            sig = sign_p256(kp[0], msg, nonce)
+            body = json.dumps({"roomId": room_id, "roomToken": tok, "rev": rev, "ciphertext": ct, "updatedAt": now, "pubKey": kp[1], "sig": sig}).encode("utf-8")
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/api/social/room", body=body, headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            conn.close()
+            return resp.status, data
+
+        # 1. Alice creates room rev=1 -> 201
+        st1, d1 = post_room(alice, 1, "FEED_ROOM_V1:iv1.ct1", good_tok, 0x8101)
+        self.assertEqual(st1, 201)
+        self.assertEqual(d1["room"]["ownerPubId"], alice[2])
+
+        # 2. GET with wrong room token -> 403; GET with valid token -> 200
+        c_bad = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c_bad.request("GET", f"/api/social/room?id={room_id}", headers={"X-Feed-Room-Token": bad_tok})
+        r_bad = c_bad.getresponse(); r_bad.read(); c_bad.close()
+        self.assertEqual(r_bad.status, 403)
+
+        c_ok = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c_ok.request("GET", f"/api/social/room?id={room_id}", headers={"X-Feed-Room-Token": good_tok})
+        r_ok = c_ok.getresponse(); d_ok = json.loads(r_ok.read().decode("utf-8")); c_ok.close()
+        self.assertEqual(r_ok.status, 200)
+        self.assertEqual(d_ok["room"]["ciphertext"], "FEED_ROOM_V1:iv1.ct1")
+
+        # 3. Bob with wrong token cannot write -> 403; Bob with right token updates rev=2 -> 201; stale rev=2 -> 409 Conflict
+        st_b_bad, _ = post_room(bob, 2, "FEED_ROOM_V1:iv2.ct2", bad_tok, 0x8102)
+        self.assertEqual(st_b_bad, 403)
+        st_b_ok, d_b_ok = post_room(bob, 2, "FEED_ROOM_V1:iv2.ct2", good_tok, 0x8103)
+        self.assertEqual(st_b_ok, 201)
+        self.assertEqual(d_b_ok["room"]["ownerPubId"], alice[2])
+        st_conf, d_conf = post_room(alice, 2, "FEED_ROOM_V1:ivX.ctX", good_tok, 0x8104)
+        self.assertEqual(st_conf, 409)
+        self.assertTrue(d_conf.get("conflict"))
+
+        # 4. Non-owner Bob CANNOT delete/revoke Alice's room even with valid X-Feed-Room-Delete -> 403
+        bob_del_msg = fs.build_social_room_delete_payload(ts=now, room_id=room_id, pub_key=bob[1])
+        bob_del_hdr = f"v1.{now}.{bob[1]}.{sign_p256(bob[0], bob_del_msg, 0x8105)}"
+        c_bdel = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c_bdel.request("DELETE", f"/api/social/room?id={room_id}", headers={"X-Feed-Room-Delete": bob_del_hdr})
+        r_bdel = c_bdel.getresponse(); r_bdel.read(); c_bdel.close()
+        self.assertEqual(r_bdel.status, 403)
+
+        # 5. Plain X-Feed-Vault-Delete MUST NOT replay onto DELETE /api/social/room -> 401
+        vdel_msg = fs.build_social_vault_delete_payload(ts=now, pub_key=alice[1])
+        vdel_hdr = f"v1.{now}.{alice[1]}.{sign_p256(alice[0], vdel_msg, 0x8106)}"
+        c_rep = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c_rep.request("DELETE", f"/api/social/room?id={room_id}", headers={"X-Feed-Room-Delete": vdel_hdr})
+        r_rep = c_rep.getresponse(); r_rep.read(); c_rep.close()
+        self.assertEqual(r_rep.status, 401)
+
+        # 6. Owner Alice deletes room with valid X-Feed-Room-Delete -> 200; subsequent GET -> 404 revoked; stale rev>1 POST -> 410 Gone
+        adel_msg = fs.build_social_room_delete_payload(ts=now, room_id=room_id, pub_key=alice[1])
+        adel_hdr = f"v1.{now}.{alice[1]}.{sign_p256(alice[0], adel_msg, 0x8107)}"
+        c_adel = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c_adel.request("DELETE", f"/api/social/room?id={room_id}", headers={"X-Feed-Room-Delete": adel_hdr})
+        r_adel = c_adel.getresponse(); d_adel = json.loads(r_adel.read().decode("utf-8")); c_adel.close()
+        self.assertEqual(r_adel.status, 200)
+        self.assertEqual(d_adel["deleted"], 1)
+
+        c_gone = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c_gone.request("GET", f"/api/social/room?id={room_id}", headers={"X-Feed-Room-Token": good_tok})
+        r_gone = c_gone.getresponse(); d_gone = json.loads(r_gone.read().decode("utf-8")); c_gone.close()
+        self.assertEqual(r_gone.status, 404)
+        self.assertTrue(d_gone.get("revoked"))
+
+        st_410, d_410 = post_room(bob, 3, "FEED_ROOM_V1:iv3.ct3", good_tok, 0x8108)
+        self.assertEqual(st_410, 410)
+        self.assertTrue(d_410.get("revoked"))
+
+        # 7. Visibility 'none' (Aus) masks name & media for non-authors (even mutual friends!) while author still sees them
+        self.assertEqual(fs.normalize_social_vis("none"), "none")
+        salt = "salt12345678"
+        name_hash = fs.compute_social_name_hash("AliceReal", salt)
+        full_html = '<p>Hello</p><img src="data:image/png;base64,iVBORw0KGgo=" alt="x">'
+        text_html = "<p>Hello</p>"
+        h_full = fs.compute_social_html_hash(full_html)
+        h_text = fs.compute_social_html_hash(text_html)
+        pmsg = fs.build_social_sign_payload_v3(
+            kind="sheet", target_url="", name_hash=name_hash, name_visibility="none", content_visibility="all",
+            media_visibility="none", burner=False, title="Anon Photoless", body_text="Hello",
+            html_full_hash=h_full, html_text_hash=h_text, created_at=now, pub_key=alice[1],
+        )
+        psig = sign_p256(alice[0], pmsg, 0x8109)
+        store.create_post({
+            "kind": "sheet", "targetUrl": "", "authorName": "AliceReal", "nameSalt": salt, "nameHash": name_hash,
+            "nameVisibility": "none", "contentVisibility": "all", "mediaVisibility": "none", "burner": False,
+            "title": "Anon Photoless", "bodyText": "Hello", "bodyHtml": full_html, "bodyHtmlText": text_html,
+            "htmlFullHash": h_full, "htmlTextHash": h_text, "createdAt": now, "pubKey": alice[1], "sig": psig, "sigVersion": 3,
+        })
+        feed_for_bob = store.list_feed(viewer_pub_id=bob[2])
+        self.assertEqual(len(feed_for_bob), 1)
+        self.assertTrue(feed_for_bob[0].get("nameMasked"))
+        self.assertEqual(feed_for_bob[0].get("authorName"), "")
+        self.assertTrue(feed_for_bob[0].get("mediaMasked"))
+        self.assertNotIn("<img", feed_for_bob[0].get("bodyHtml", ""))
+        feed_for_alice = store.list_feed(viewer_pub_id=alice[2])
+        self.assertFalse(feed_for_alice[0].get("nameMasked"))
+        self.assertEqual(feed_for_alice[0].get("authorName"), "AliceReal")
+        self.assertIn("<img", feed_for_alice[0].get("bodyHtml", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

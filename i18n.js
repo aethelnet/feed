@@ -1473,7 +1473,7 @@
     "#csp-new-name": "+ New collection…",
     "#sp-search-inp": "Filter bays…",
     "#sp-new-name-inp": "New bay or collection…",
-    "#sp-import-recipe-inp": "Paste #recipe= or #card-recipe= link…",
+    "#sp-import-recipe-inp": "Paste #recipe=, #card-recipe=, or #room= link…",
     "#rd-name": "Bay name…",
     "#rd-new-dig": "Dig a topic or full name (e.g. Slavoj Žižek)…",
     "#rd-new-tag": "#topic or full phrase (e.g. #dub-techno, Slavoj Žižek)…",

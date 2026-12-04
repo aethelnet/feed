@@ -10,7 +10,7 @@
   const T = (de, en) => (window.FEED_I18N ? window.FEED_I18N.t(de, en) : de);
 
   const VALID_FILTERS = new Set(["all", "named", "deg3", "deg2", "deg1", "mutual"]);
-  const VALID_VIS = new Set(["all", "deg3", "deg2", "deg1", "mutual"]);
+  const VALID_VIS = new Set(["all", "deg3", "deg2", "deg1", "mutual", "none"]);
 
   function normalizeReadFilter(raw) {
     if (raw === "following") return "deg1";
@@ -65,6 +65,7 @@
 
   function formatVisLabel(vis, compact = false) {
     const v = normalizeVis(vis);
+    if (v === "none") return compact ? T("Aus", "Off") : T("Aus (verborgen)", "Off (hidden)");
     if (v === "mutual") return compact ? T("Freunde ↔", "Mutual ↔") : T("Gegenseitig (Freunde)", "Mutual friends");
     if (v === "deg1") return compact ? T("1. Grad", "1st deg") : T("Nur 1. Grad", "1st deg only");
     if (v === "deg2") return compact ? T("≤ 2. Grad", "≤ 2nd deg") : T("Bis 2. Grad", "Up to 2nd deg");
@@ -2860,6 +2861,217 @@
     return { ok: true, oldPubId: oldId.pubId, newPubId: nextId.pubId, newName: nextId.name, oldVaultDeleted };
   }
 
+  /* ==================== 8. ZERO-KNOWLEDGE E2EE SHARED BAY ROOMS (v178) ==================== */
+  const ROOM_PREFIX = "FEED_ROOM_V1:";
+
+  function createRoomCredentials() {
+    if (!window.crypto?.getRandomValues) {
+      throw new Error(T("WebCrypto nicht verfügbar", "WebCrypto unavailable"));
+    }
+    const idBytes = crypto.getRandomValues(new Uint8Array(16));
+    const roomId = Array.from(idBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const keyBytes = crypto.getRandomValues(new Uint8Array(32));
+    const roomKey = b64uEncode(keyBytes);
+    return { roomId, roomKey };
+  }
+
+  function parseRoomInvite(raw) {
+    let s = String(raw || "").trim();
+    const m = s.match(/#room=([a-f0-9]{16,40}):([A-Za-z0-9_-]{32,80})/i);
+    if (m) {
+      return { roomId: m[1].toLowerCase(), roomKey: m[2] };
+    }
+    const mBare = s.match(/^([a-f0-9]{16,40}):([A-Za-z0-9_-]{32,80})$/i);
+    if (mBare) {
+      return { roomId: mBare[1].toLowerCase(), roomKey: mBare[2] };
+    }
+    return null;
+  }
+
+  function buildRoomShareLink(roomId, roomKey) {
+    const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
+    const cleanKey = String(roomKey || "").replace(/[^A-Za-z0-9_-]/g, "");
+    return `${location.origin}${location.pathname}#room=${cleanId}:${cleanKey}`;
+  }
+
+  async function deriveRoomToken(roomId, roomKey) {
+    const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
+    return await sha256Hex(`feed-room-write-v1:${cleanId}:${String(roomKey || "")}`);
+  }
+
+  async function deriveRoomAesKey(roomId, roomKey) {
+    if (!window.crypto?.subtle) {
+      throw new Error(T("WebCrypto nicht verfügbar (HTTPS oder localhost erforderlich)", "WebCrypto unavailable (requires HTTPS or localhost)"));
+    }
+    const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
+    const keyBytes = b64uDecode(roomKey);
+    const ikm = await crypto.subtle.importKey("raw", keyBytes, "HKDF", false, ["deriveKey"]);
+    return await crypto.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: new TextEncoder().encode("feed-room-salt-v1"),
+        info: new TextEncoder().encode(`feed-room-v1:${cleanId}`),
+      },
+      ikm,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  async function encryptRoomJson(obj, roomId, roomKey) {
+    const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
+    const aesKey = await deriveRoomAesKey(cleanId, roomKey);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const pt = new TextEncoder().encode(JSON.stringify(obj));
+    const aad = new TextEncoder().encode(`feed-room-v1:${cleanId}`);
+    const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, aesKey, pt);
+    return `${ROOM_PREFIX}${b64uEncode(iv)}.${b64uEncode(new Uint8Array(ctBuf))}`;
+  }
+
+  async function decryptRoomJson(wire, roomId, roomKey) {
+    const raw = String(wire || "").trim();
+    if (!raw.startsWith(ROOM_PREFIX)) throw new Error("Unbekanntes Raum-Format");
+    const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
+    const rest = raw.slice(ROOM_PREFIX.length);
+    const dot = rest.indexOf(".");
+    if (dot < 8) throw new Error("Ungültiger Raum-Ciphertext");
+    const iv = b64uDecode(rest.slice(0, dot));
+    const ct = b64uDecode(rest.slice(dot + 1));
+    const aesKey = await deriveRoomAesKey(cleanId, roomKey);
+    const aad = new TextEncoder().encode(`feed-room-v1:${cleanId}`);
+    const ptBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aad }, aesKey, ct);
+    return JSON.parse(new TextDecoder().decode(ptBuf));
+  }
+
+  async function pullSharedRoom(roomId, roomKey) {
+    if (!prefs.enabled) return { ok: false, disabled: true };
+    const base = getRelayBase();
+    if (!base) return { ok: false, error: "No relay" };
+    const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
+    const tok = await deriveRoomToken(cleanId, roomKey);
+    const resp = await fetch(`${base}/api/social/room?id=${encodeURIComponent(cleanId)}`, {
+      headers: { "X-Feed-Room-Token": tok },
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 404 || data.revoked) {
+      return { ok: false, revoked: true, error: data.error || T("Raum beendet oder Schlüssel rotiert", "Room ended or key rotated") };
+    }
+    if (!resp.ok || !data.ok || !data.room?.ciphertext) {
+      return { ok: false, error: data.error || `HTTP ${resp.status}` };
+    }
+    const decrypted = await decryptRoomJson(data.room.ciphertext, cleanId, roomKey);
+    return {
+      ok: true,
+      roomId: cleanId,
+      ownerPubId: data.room.ownerPubId || "",
+      rev: Number(data.room.rev || 1),
+      updatedAt: Number(data.room.updatedAt || 0),
+      lastPubId: data.room.lastPubId || "",
+      data: decrypted,
+    };
+  }
+
+  async function pushSharedRoom(roomId, roomKey, snapshotObj, { expectedRev = 0 } = {}) {
+    if (!prefs.enabled) return { ok: false, disabled: true };
+    const base = getRelayBase();
+    if (!base) return { ok: false, error: "No relay" };
+    const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
+    const id = await ensureIdentity();
+    const privKey = await importPrivateJwk(id.jwkPrivate);
+    const nextRev = Math.max(1, Number(expectedRev || 0) + 1);
+    const updatedAt = Math.floor(Date.now() / 1000);
+    const ciphertext = await encryptRoomJson(snapshotObj, cleanId, roomKey);
+    if (ciphertext.length > 1_180_000) {
+      throw new Error(T("Live-Raum zu groß (>1,1 MB) — bitte große Bilder verkleinern", "Live room too large (>1.1 MB) — please shrink large images"));
+    }
+    const ctHash = await sha256Hex(ciphertext);
+    const msg = ["feed-room-v1", cleanId, String(nextRev), ctHash, String(updatedAt), id.pubKey].join("\n");
+    const sig = await signMessage(privKey, msg);
+    const roomToken = await deriveRoomToken(cleanId, roomKey);
+    const resp = await fetch(`${base}/api/social/room`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ roomId: cleanId, roomToken, rev: nextRev, ciphertext, updatedAt, pubKey: id.pubKey, sig }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 410 || data.revoked) {
+      return { ok: false, revoked: true, error: data.error || T("Raum wurde rotiert oder beendet", "Room was rotated or ended") };
+    }
+    if (resp.status === 409 && data.conflict && data.room) {
+      let remoteData = null;
+      try {
+        remoteData = await decryptRoomJson(data.room.ciphertext, cleanId, roomKey);
+      } catch {}
+      return {
+        ok: false,
+        conflict: true,
+        remoteRev: Number(data.room.rev || nextRev),
+        ownerPubId: data.room.ownerPubId || "",
+        remoteData,
+      };
+    }
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    return {
+      ok: true,
+      roomId: cleanId,
+      ownerPubId: data.room?.ownerPubId || id.pubId,
+      rev: nextRev,
+      updatedAt,
+    };
+  }
+
+  async function buildRoomDeleteHeaders(roomId, idObj = null) {
+    const id = idObj || (await ensureIdentity());
+    const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
+    if (!id || !id.jwkPrivate || !cleanId || !window.crypto?.subtle) return {};
+    const ts = Math.floor(Date.now() / 1000);
+    const privKey = await importPrivateJwk(id.jwkPrivate);
+    const msg = ["feed-room-delete-v1", String(ts), cleanId, id.pubKey].join("\n");
+    const sig = await signMessage(privKey, msg);
+    return { "X-Feed-Room-Delete": `v1.${ts}.${id.pubKey}.${sig}` };
+  }
+
+  async function deleteSharedRoom(roomId) {
+    const base = getRelayBase();
+    if (!base) return { ok: false, error: "No relay" };
+    const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
+    const headers = await buildRoomDeleteHeaders(cleanId);
+    if (!headers["X-Feed-Room-Delete"]) return { ok: false, error: "Delete auth unavailable" };
+    const resp = await fetch(`${base}/api/social/room?id=${encodeURIComponent(cleanId)}`, {
+      method: "DELETE",
+      headers,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      return { ok: false, status: resp.status, error: data.error || `HTTP ${resp.status}` };
+    }
+    return { ok: true, deleted: Number(data.deleted || 0) };
+  }
+
+  async function rotateSharedRoom(oldRoomId, snapshotObj) {
+    // Atomic two-phase rotation: create & upload fresh room FIRST, then revoke old room on relay!
+    const nextCreds = createRoomCredentials();
+    const pushed = await pushSharedRoom(nextCreds.roomId, nextCreds.roomKey, snapshotObj, { expectedRev: 0 });
+    if (!pushed || !pushed.ok) {
+      throw new Error(pushed?.error || T("Neuer Raum-Key konnte nicht aktiviert werden", "Could not activate new room key"));
+    }
+    const delRes = oldRoomId ? await deleteSharedRoom(oldRoomId).catch((e) => ({ ok: false, error: String(e?.message || e) })) : { ok: true, deleted: 0 };
+    return {
+      ok: true,
+      roomId: nextCreds.roomId,
+      roomKey: nextCreds.roomKey,
+      ownerPubId: pushed.ownerPubId,
+      rev: pushed.rev,
+      shareUrl: buildRoomShareLink(nextCreds.roomId, nextCreds.roomKey),
+      oldDeleted: !!delRes.ok,
+      oldDeleteError: delRes.ok ? "" : delRes.error || "",
+    };
+  }
+
   window.FEED_SOCIAL = {
     CARD_BACK_PATTERNS,
     CARD_BACK_FONTS,
@@ -2954,6 +3166,13 @@
     wipeAllLocalSocialStorage,
     disconnectDeviceIdentity,
     rotateIdentityAndVault,
+    createRoomCredentials,
+    parseRoomInvite,
+    buildRoomShareLink,
+    pullSharedRoom,
+    pushSharedRoom,
+    deleteSharedRoom,
+    rotateSharedRoom,
     clearCache: () => {
       threadCache.clear();
       wotCache.fetchedAt = 0;

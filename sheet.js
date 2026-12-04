@@ -905,6 +905,8 @@
     tagFilter: "",
     relayBarOpen: false,
     relayBurner: false,
+    relayMediaCustom: false,
+    relayNameCustom: false,
     bridge: null,
   };
   let dragPayload = null;
@@ -3576,11 +3578,13 @@
                 const S = window.FEED_SOCIAL;
                 const sprefs = S.getPrefs();
                 const myName = S.getIdentitySync()?.name || T("Feste ID", "Fixed ID");
-                const cVis = sheetState.relayContentVis || sprefs.defaultContentVis || "all";
-                const mVis = sheetState.relayMediaVis || sprefs.defaultMediaVis || "same";
-                const nVis = sheetState.relayNameVis || sprefs.defaultNameVis || "all";
+                const cVis = sheetState.relayContentVis || doc.portfolioPub?.contentVis || sprefs.defaultContentVis || "all";
+                const rawMInit = sheetState.relayMediaVis || doc.portfolioPub?.mediaVis || sprefs.defaultMediaVis || cVis;
+                const mVis = rawMInit === "same" ? cVis : rawMInit;
+                const rawNInit = sheetState.relayNameVis || doc.portfolioPub?.nameVis || (sheetState.relayNameCustom ? sprefs.defaultNameVis : cVis) || "all";
+                const nVis = rawNInit === "private" ? "none" : rawNInit;
                 const hasGeo = !!(doc.geo && window.FeedMapLens?.normalizeGeo?.(doc.geo));
-                const gVis = sheetState.relayGeoVis || "mutual"; // Safe default: E2EE mutual friends only!
+                const gVis = sheetState.relayGeoVis || doc.portfolioPub?.geoVis || "mutual"; // Safe default: E2EE mutual friends only!
                 const isPrivate = !sheetState.relayBurner && cVis === "private";
                 const seg = (attr, cur, items) =>
                   items
@@ -3598,14 +3602,15 @@
                   ["all", T("Alle", "All"), T("Öffentlich für alle", "Public for everyone")],
                 ];
                 const mediaItems = [
-                  ["same", T("Wie Inhalt", "Same"), T("Gleicher Kreis wie Inhalt", "Same audience as content")],
-                  ["mutual", T("↔", "↔"), T("Fotos nur für gegenseitige Freunde", "Photos for mutual friends only")],
-                  ["deg1", T("1.", "1st"), T("Fotos nur für 1. Grad", "Photos for 1st deg only")],
+                  ["none", T("Aus", "Off"), T("Fotos beim Teilen ausblenden (nur Text teilen)", "Hide photos when sharing (text only)")],
+                  ["mutual", T("↔ Freunde", "↔ Mutual"), T("Fotos nur für gegenseitige Freunde", "Photos for mutual friends only")],
+                  ["deg1", T("1. Grad", "1st"), T("Fotos nur für 1. Grad", "Photos for 1st deg only")],
                   ["deg2", T("≤ 2.", "≤ 2nd"), T("Fotos nur bis 2. Grad (3. Grad sieht nur Text)", "Photos up to 2nd deg only (3rd deg sees text only)")],
                   ["deg3", T("≤ 3.", "≤ 3rd"), T("Fotos bis 3. Grad", "Photos up to 3rd deg")],
                   ["all", T("Alle", "All"), T("Fotos öffentlich", "Photos public")],
                 ];
                 const nameItems = [
+                  ["none", T("Aus", "Off"), T("Namen für andere verbergen (zeigt nur deine Kurz-ID)", "Hide display name from others (shows short ID only)")],
                   ["mutual", T("↔ Freunde", "↔ Mutual"), T("Name nur für gegenseitige Freunde", "Name for mutual friends only")],
                   ["deg1", T("1. Grad", "1st"), T("Name nur für 1. Grad", "Name for 1st deg only")],
                   ["deg2", T("≤ 2.", "≤ 2nd"), T("Name bis 2. Grad", "Name up to 2nd deg")],
@@ -3619,7 +3624,7 @@
                 ];
                 const effGeoVis = hasGeo ? (cVis === "mutual" && gVis === "all" ? "mutual" : gVis) : "off";
                 const effGeoLbl = effGeoVis === "off" ? T("Aus", "Off") : effGeoVis === "mutual" ? T("↔ Freunde (E2E)", "↔ Mutual (E2E)") : T("Alle", "All");
-                const effMedia = mVis === "same" ? cVis : mVis;
+                const effMedia = mVis === "private" ? "none" : mVis;
                 const cpRisk = !isPrivate && window.FEED_ENGINE?.detectCopyrightPublishRisk ? window.FEED_ENGINE.detectCopyrightPublishRisk(doc) : { risky: false };
                 const cpWarnHtml = cpRisk.risky
                   ? `<div class="cp-guard-banner" id="sh-cp-guard-banner">
@@ -3638,8 +3643,8 @@
                   : isPrivate
                     ? T("Bleibt rein privat auf deinem Gerät — nichts geht ans Relay.", "Stays strictly private on your device — nothing sent to relay.")
                     : T(
-                        `Text für ${S.formatVisLabel(cVis, true)} · Fotos für ${S.formatVisLabel(effMedia, true)} · Name für ${S.formatVisLabel(nVis, true)}${hasGeo ? ` · Ort: ${effGeoLbl}` : ""}.`,
-                        `Text for ${S.formatVisLabel(cVis, true)} · Photos for ${S.formatVisLabel(effMedia, true)} · Name for ${S.formatVisLabel(nVis, true)}${hasGeo ? ` · Place: ${effGeoLbl}` : ""}.`
+                        `Text für ${S.formatVisLabel(cVis, true)} · ${effMedia === "none" ? "Fotos ausgeblendet" : `Fotos für ${S.formatVisLabel(effMedia, true)}`} · ${nVis === "none" ? "Name ausgeblendet" : `Name für ${S.formatVisLabel(nVis, true)}`}${hasGeo ? ` · Ort: ${effGeoLbl}` : ""}.`,
+                        `Text for ${S.formatVisLabel(cVis, true)} · ${effMedia === "none" ? "Photos hidden" : `Photos for ${S.formatVisLabel(effMedia, true)}`} · ${nVis === "none" ? "Name hidden" : `Name for ${S.formatVisLabel(nVis, true)}`}${hasGeo ? ` · Place: ${effGeoLbl}` : ""}.`
                       );
                 return `<div class="sh-relay-bar is-share-pop">
                   <div class="sh-share-head">
@@ -4645,7 +4650,20 @@
 
       if (e.target.closest("#btn-sh-relay-toggle")) {
         sheetState.relayBarOpen = !sheetState.relayBarOpen;
-        if (sheetState.relayBarOpen) sheetState.styleBarOpen = false;
+        if (sheetState.relayBarOpen) {
+          sheetState.styleBarOpen = false;
+          const sprefs = window.FEED_SOCIAL?.getPrefs?.() || {};
+          const pub = doc.portfolioPub || null;
+          const initC = pub?.contentVis || sheetState.relayContentVis || sprefs.defaultContentVis || "all";
+          const initM = pub?.mediaVis && pub.mediaVis !== "same" ? pub.mediaVis : initC === "private" ? "none" : initC;
+          const initN = pub?.nameVis ? pub.nameVis : initC === "private" ? "none" : initC;
+          sheetState.relayContentVis = initC;
+          sheetState.relayMediaVis = initM;
+          sheetState.relayNameVis = initN;
+          sheetState.relayMediaCustom = initM !== initC;
+          sheetState.relayNameCustom = initN !== initC;
+          if (pub?.geoVis) sheetState.relayGeoVis = pub.geoVis;
+        }
         renderSheet();
         return;
       }
@@ -4662,19 +4680,28 @@
       }
       const shCVis = e.target.closest("[data-sh-cvis]");
       if (shCVis) {
-        sheetState.relayContentVis = shCVis.dataset.shCvis;
+        const nextC = shCVis.dataset.shCvis;
+        sheetState.relayContentVis = nextC;
+        if (nextC !== "private") {
+          if (!sheetState.relayMediaCustom) sheetState.relayMediaVis = nextC;
+          if (!sheetState.relayNameCustom) sheetState.relayNameVis = nextC;
+        }
         renderSheet();
         return;
       }
       const shMVis = e.target.closest("[data-sh-mvis]");
       if (shMVis) {
-        sheetState.relayMediaVis = shMVis.dataset.shMvis;
+        const nextM = shMVis.dataset.shMvis;
+        sheetState.relayMediaVis = nextM;
+        sheetState.relayMediaCustom = nextM !== (sheetState.relayContentVis || "all");
         renderSheet();
         return;
       }
       const shNVis = e.target.closest("[data-sh-nvis]");
       if (shNVis) {
-        sheetState.relayNameVis = shNVis.dataset.shNvis;
+        const nextN = shNVis.dataset.shNvis;
+        sheetState.relayNameVis = nextN;
+        sheetState.relayNameCustom = nextN !== (sheetState.relayContentVis || "all");
         renderSheet();
         return;
       }
@@ -4741,9 +4768,10 @@
         const title = (doc.title || "").trim() || (doc.replyTo ? `${T("Antwort auf", "Reply to")} ${doc.replyTo.author}` : T("Öffentliches Blatt", "Public Sheet"));
         const bodyHtml = renderSheetBodyHtml(doc, false);
         const bodyText = buildSheetMarkdown(doc).slice(0, 7500);
-        const rawMVis = sheetState.relayMediaVis || S.getPrefs().defaultMediaVis || "same";
-        const mVis = rawMVis === "same" ? cVis : rawMVis;
-        const nVis = sheetState.relayNameVis || S.getPrefs().defaultNameVis || "all";
+        const rawMVis = sheetState.relayMediaVis || cVis;
+        const mVis = rawMVis === "same" ? cVis : rawMVis === "private" ? "none" : rawMVis;
+        const rawNVis = sheetState.relayNameVis || cVis;
+        const nVis = rawNVis === "private" ? "none" : rawNVis;
         const gVis = sheetState.relayGeoVis || "mutual";
         const autoTags = deriveQuietSheetTags(doc);
         S.postToRelay({

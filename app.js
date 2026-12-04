@@ -13,13 +13,21 @@
 (() => {
   "use strict";
 
-  // v175: Synchronously capture & scrub #pair= secret fragment BEFORE any rendering or async work so private keys never linger in URL bar!
+  // v175/v178: Synchronously capture & scrub secret #pair= and #room= fragments BEFORE any rendering or async work so keys never linger in URL bar!
   let _bootPairHash = "";
-  if (typeof location !== "undefined" && location.hash && location.hash.startsWith("#pair=")) {
-    _bootPairHash = location.hash;
-    try {
-      history.replaceState(null, "", location.pathname + location.search);
-    } catch {}
+  let _bootRoomHash = "";
+  if (typeof location !== "undefined" && location.hash) {
+    if (location.hash.startsWith("#pair=")) {
+      _bootPairHash = location.hash;
+      try {
+        history.replaceState(null, "", location.pathname + location.search);
+      } catch {}
+    } else if (location.hash.startsWith("#room=")) {
+      _bootRoomHash = location.hash;
+      try {
+        history.replaceState(null, "", location.pathname + location.search);
+      } catch {}
+    }
   }
 
   const $ = (s) => document.querySelector(s);
@@ -4368,12 +4376,25 @@
     } catch {}
   }
 
+  let _lastPersistedPinsJson = JSON.stringify(state.pinsBySpace || {});
   function persistPinsLocal({ skipVaultPush = false } = {}) {
+    let nextJson = "{}";
     try {
-      localStorage.setItem("feed_pins_v1", JSON.stringify(state.pinsBySpace || {}));
+      nextJson = JSON.stringify(state.pinsBySpace || {});
+    } catch {}
+    if (nextJson === _lastPersistedPinsJson) return;
+    _lastPersistedPinsJson = nextJson;
+    try {
+      localStorage.setItem("feed_pins_v1", nextJson);
     } catch {}
     if (!skipVaultPush && typeof scheduleDeviceVaultPush === "function") {
       scheduleDeviceVaultPush();
+    }
+    if (!skipVaultPush) {
+      const curSp = activeSpace();
+      if (curSp && curSp.sharedRoom && !curSp.sharedRoom.revoked && typeof scheduleSharedRoomPush === "function") {
+        scheduleSharedRoomPush(curSp);
+      }
     }
   }
 
@@ -4570,6 +4591,9 @@
         const restDigs = prevDigs.filter((d) => d && String(d.query || "").trim().toLowerCase() !== cleanDig.toLowerCase());
         sp.digs = [{ query: cleanDig, count: added, at: Date.now() }, ...restDigs].slice(0, 16);
         persistSpacesLocal();
+      }
+      if (sp.sharedRoom && !sp.sharedRoom.revoked && (added > 0 || finalQuery)) {
+        scheduleSharedRoomPush(sp);
       }
       renderGrid();
       if (state.drawerOpen) renderRecipeDrawer();
@@ -11780,6 +11804,8 @@
         const curCnt = (sp.curatedCardIds || []).length;
         const badge = sp.isUserSpace
           ? `<span class="tbadge">${sp.gridLock ? T("Portfolio · Fix", "Portfolio · Lock") : T("Portfolio", "Portfolio")}</span>`
+          : sp.sharedRoom && !sp.sharedRoom.revoked
+          ? `<span class="tbadge is-room" title="${T("Gemeinsamer E2EE-Live-Raum aktiv", "Shared E2EE live room active")}">● ${T("Raum", "Room")}</span>`
           : sp.collectionOnly
           ? `<span class="tbadge">${T("Sammlung", "Collection")}${curCnt ? ` · ${curCnt}` : ""}</span>`
           : sp.mode === "fixed"
@@ -11825,6 +11851,9 @@
     if (sp.isUserSpace && sp.ownerPubId) {
       openUserSpace(sp.ownerPubId, { silent: true, stayInMode: true });
     }
+    if (sp.sharedRoom && !sp.sharedRoom.revoked) {
+      syncSharedRoom(sp, { push: false, pull: true, silent: true }).catch(() => {});
+    }
     if (state.drawerOpen) renderRecipeDrawer();
     if (state.spacesDrawerOpen) renderSpacesOverview();
     if (state.mapMode) refreshMapLensIfOpen(true);
@@ -11852,23 +11881,77 @@
       const ring = buildSpaceRing(sp);
       const curCnt = (sp.curatedCardIds || []).length;
       const isAct = sp.id === state.activeSpaceId;
-      const kindTxt = sp.isPersonalDesk
+      const roomMeta = sp.sharedRoom && !sp.sharedRoom.revoked
+        ? ` · ● ${T("Raum", "Room")}`
+        : sp.sharedRoom && sp.sharedRoom.revoked
+          ? ` · ${T("Raum beendet", "Room ended")}`
+          : "";
+      const kindTxt = (sp.isPersonalDesk
         ? T(`Nur Eigene · ${DATA.cards.filter((c) => c && !c.isStarterGuide && (c.isUserLocal || c.isForgeDoc || c.sheetDocId)).length}`, `Own only · ${DATA.cards.filter((c) => c && !c.isStarterGuide && (c.isUserLocal || c.isForgeDoc || c.sheetDocId)).length}`)
         : sp.collectionOnly
           ? T(`Sammlung · ${curCnt}`, `Collection · ${curCnt}`)
-          : `${sp.mode === "fixed" ? T("Fix", "Fixed") : T("Adaptiv", "Adaptive")}${curCnt ? ` · ${curCnt}` : ""}`;
+          : `${sp.mode === "fixed" ? T("Fix", "Fixed") : T("Adaptiv", "Adaptive")}${curCnt ? ` · ${curCnt}` : ""}`) + roomMeta;
       const isDefault = !!sp.isPersonalDesk || DATA.defaultSpaces.some((d) => d.id === sp.id);
       const exp = state.spacesExpandedPanel && state.spacesExpandedPanel.id === sp.id ? state.spacesExpandedPanel.kind : "";
-      const shareTrayHtml =
-        !sp.isPersonalDesk && exp === "share"
-          ? `<div class="sp-subtray" data-sp-tray="share">
-              <div class="sp-subtray-row">
-                <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Rezept-Link (#recipe=…) kopieren — Tags, Quellen &amp; Suchbegriffe", "Copy recipe link (#recipe=…) — tags, sources &amp; searches")}">${T("Rezept-Link", "Recipe link")}</button>
-                <button type="button" class="sp-mini-btn" data-sp-export="${esc(sp.id)}" title="${T("Fach inkl. öffentlicher Karten, Bilder &amp; Pins als .feed-space.json laden", "Download bay incl. public cards, images &amp; pins as .feed-space.json")}">${T("Paket ↓", "Bundle ↓")}</button>
-              </div>
-              <div class="sp-subtray-hint">${T("Private Notizen bleiben immer lokal. Live-Zugangs-Links &amp; Key-Rotation folgen direkt hier.", "Private notes always stay local. Live access links &amp; key rotation will live right here.")}</div>
-            </div>`
+      let shareTrayHtml = "";
+      if (!sp.isPersonalDesk && exp === "share") {
+        const counts = countSpaceExportCards(sp);
+        const incPriv = !!(state.spaceExportIncludePrivate && state.spaceExportIncludePrivate[sp.id]);
+        const myPub = window.FEED_SOCIAL?.getIdentitySync?.()?.pubId || "";
+        const rm = sp.sharedRoom || null;
+        const isRoomOwner = !!(rm && (!rm.ownerPubId || (myPub && rm.ownerPubId === myPub)));
+        const bundleTotal = incPriv ? counts.pubCount + counts.privCount : counts.pubCount;
+        const bundleStatsTxt = counts.privCount
+          ? T(`${counts.pubCount} öffentl. · ${counts.privCount} private Notizen lokal`, `${counts.pubCount} public · ${counts.privCount} private notes local`)
+          : T(`${counts.pubCount} Karten bereit`, `${counts.pubCount} cards ready`);
+        const privCheckboxHtml = counts.privCount
+          ? `<label class="sp-chk-lbl"><input type="checkbox" data-sp-inc-priv="${esc(sp.id)}" ${incPriv ? "checked" : ""} /><span>${T(`Eigene Notizen mit einpacken (+${counts.privCount})`, `Include own private notes (+${counts.privCount})`)}</span></label>`
           : "";
+        let roomSectionHtml = "";
+        if (!rm) {
+          roomSectionHtml = `
+            <div class="sp-subtray-sec">
+              <div class="sp-subtray-lbl">${T("GEMEINSAMER LIVE-RAUM (E2EE)", "SHARED LIVE ROOM (E2EE)")}</div>
+              <div class="sp-subtray-row">
+                <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-start="${esc(sp.id)}" title="${T("Eigenen AES-256-GCM Raum-Key erzeugen und Zugangs-Link kopieren", "Generate dedicated AES-256-GCM room key and copy invite link")}">${T("Live-Raum starten", "Start live room")}</button>
+              </div>
+              <div class="sp-subtray-hint">${T("Eigener Raum-Key (getrennt von deiner ID). Alte private Notizen bleiben lokal; neue Karten hier drin syncen live.", "Dedicated room key (separate from your ID). Existing private notes stay local; new cards added here sync live.")}</div>
+            </div>`;
+        } else if (rm.revoked) {
+          roomSectionHtml = `
+            <div class="sp-subtray-sec">
+              <div class="sp-subtray-lbl">${T("LIVE-RAUM BEENDET / ROTIERT", "LIVE ROOM ENDED / ROTATED")}</div>
+              <div class="sp-subtray-hint">${T("Der Zugangs-Key wurde rotiert oder beendet. Deine lokale Kopie bleibt erhalten.", "Access key was rotated or ended. Your local copy remains intact.")}</div>
+              <div class="sp-subtray-row">
+                <button type="button" class="sp-mini-btn" data-sp-room-leave="${esc(sp.id)}">${T("Verknüpfung lösen", "Detach room")}</button>
+              </div>
+            </div>`;
+        } else {
+          roomSectionHtml = `
+            <div class="sp-subtray-sec">
+              <div class="sp-subtray-lbl">● ${T(`LIVE-RAUM AKTIV (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Ersteller" : ""})`, `LIVE ROOM ACTIVE (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Owner" : ""})`)}</div>
+              <div class="sp-subtray-row">
+                <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-copy="${esc(sp.id)}" title="${T("Geheimen #room=-Zugangs-Link für Freunde kopieren", "Copy secret #room= invite link for friends")}">${T("Zugangs-Link", "Invite link")}</button>
+                <button type="button" class="sp-mini-btn" data-sp-room-sync="${esc(sp.id)}" title="${T("Jetzt mit dem Live-Raum abgleichen", "Sync with live room now")}">${T("Sync", "Sync")}</button>
+                ${isRoomOwner ? `<button type="button" class="sp-mini-btn" data-sp-room-rotate="${esc(sp.id)}" title="${T("Neuen Raum-Key erzeugen, alten Zugang am Relay löschen und frischen Link kopieren", "Generate fresh room key, revoke old room on relay, and copy fresh link")}">${T("Key rotieren", "Rotate key")}</button>` : ""}
+                ${isRoomOwner ? `<button type="button" class="sp-mini-btn is-danger" data-sp-room-end="${esc(sp.id)}" title="${T("Live-Raum am Relay beenden (lokale Kopie bleibt)", "End live room on relay (local copy stays)")}">${T("Beenden", "End")}</button>` : `<button type="button" class="sp-mini-btn" data-sp-room-leave="${esc(sp.id)}" title="${T("Live-Raum verlassen (lokale Kopie bleibt)", "Leave live room (local copy stays)")}">${T("Verlassen", "Leave")}</button>`}
+              </div>
+              <div class="sp-subtray-hint">${isRoomOwner ? T("Zu viele Randoms drin? „Key rotieren“ löscht den alten Link am Relay und gibt dir einen frischen nur für deine Homies.", "Too many randoms? \"Rotate key\" revokes the old link on the relay and gives you a fresh link for your friends.") : T("Synchronisiert Ende-zu-Ende-verschlüsselt. Nur der Ersteller kann den Raum-Key rotieren.", "Syncs end-to-end encrypted. Only the creator can rotate the room key.")}</div>
+            </div>`;
+        }
+        shareTrayHtml = `<div class="sp-subtray" data-sp-tray="share">
+            <div class="sp-subtray-sec">
+              <div class="sp-subtray-lbl">${T("KOPIE WEITERGEBEN", "SHARE A COPY")}</div>
+              <div class="sp-subtray-row">
+                <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Rezept-Link (#recipe=…) kopieren — nur Tags, Quellen &amp; Suchbegriffe", "Copy recipe link (#recipe=…) — tags, sources &amp; searches only")}">${T("Rezept-Link", "Recipe link")}</button>
+                <button type="button" class="sp-mini-btn" data-sp-export="${esc(sp.id)}" title="${T("Offline-Paket (.feed-space.json) inkl. Rezept, Karten &amp; Pins herunterladen", "Download offline bundle (.feed-space.json) incl. recipe, cards &amp; pins")}">${T(`Paket ↓ (${bundleTotal})`, `Bundle ↓ (${bundleTotal})`)}</button>
+              </div>
+              <div class="sp-subtray-hint">${esc(bundleStatsTxt)}</div>
+              ${privCheckboxHtml}
+            </div>
+            ${roomSectionHtml}
+          </div>`;
+      }
       const moreTrayHtml =
         !sp.isPersonalDesk && exp === "more"
           ? `<div class="sp-subtray" data-sp-tray="more">
@@ -11940,6 +12023,10 @@
     }
     sp.lastUsedAt = Date.now();
     persistSpacesLocal();
+    if (sp.sharedRoom && !sp.sharedRoom.revoked) {
+      if (card.isUserLocal || card.isForgeDoc) card.roomShared = true;
+      scheduleSharedRoomPush(sp);
+    }
     return true;
   }
 
@@ -18349,7 +18436,43 @@
     const expBtn = e.target.closest("[data-sp-export]");
     if (expBtn) {
       const sp = state.spaces.find((s) => s.id === expBtn.dataset.spExport);
-      if (sp) exportSpaceBundleJson(sp);
+      if (sp) exportSpaceBundleJson(sp, { includePrivate: !!(state.spaceExportIncludePrivate && state.spaceExportIncludePrivate[sp.id]) });
+      return;
+    }
+    const rmStart = e.target.closest("[data-sp-room-start]");
+    if (rmStart) {
+      const sp = state.spaces.find((s) => s.id === rmStart.dataset.spRoomStart);
+      if (sp) startSharedRoom(sp);
+      return;
+    }
+    const rmCopy = e.target.closest("[data-sp-room-copy]");
+    if (rmCopy) {
+      const sp = state.spaces.find((s) => s.id === rmCopy.dataset.spRoomCopy);
+      if (sp) copySharedRoomInviteLink(sp);
+      return;
+    }
+    const rmSync = e.target.closest("[data-sp-room-sync]");
+    if (rmSync) {
+      const sp = state.spaces.find((s) => s.id === rmSync.dataset.spRoomSync);
+      if (sp) syncSharedRoom(sp, { push: true, pull: true, silent: false });
+      return;
+    }
+    const rmRotate = e.target.closest("[data-sp-room-rotate]");
+    if (rmRotate) {
+      const sp = state.spaces.find((s) => s.id === rmRotate.dataset.spRoomRotate);
+      if (sp) rotateSharedRoomForBay(sp);
+      return;
+    }
+    const rmEnd = e.target.closest("[data-sp-room-end]");
+    if (rmEnd) {
+      const sp = state.spaces.find((s) => s.id === rmEnd.dataset.spRoomEnd);
+      if (sp) endSharedRoomForBay(sp);
+      return;
+    }
+    const rmLeave = e.target.closest("[data-sp-room-leave]");
+    if (rmLeave) {
+      const sp = state.spaces.find((s) => s.id === rmLeave.dataset.spRoomLeave);
+      if (sp) leaveSharedRoomForBay(sp);
       return;
     }
     const blendBtn = e.target.closest("[data-sp-blend]");
@@ -18383,6 +18506,14 @@
       renderSpacesOverview();
       renderGrid();
     }
+  });
+
+  $("#sp-overview-body")?.addEventListener("change", (e) => {
+    const chk = e.target.closest("[data-sp-inc-priv]");
+    if (!chk) return;
+    state.spaceExportIncludePrivate ||= {};
+    state.spaceExportIncludePrivate[chk.dataset.spIncPriv] = !!chk.checked;
+    renderSpacesOverview();
   });
 
   $("#btn-csp-close")?.addEventListener("click", closeCardSpacePopover);
@@ -18653,6 +18784,14 @@
     const inp = $("#sp-import-recipe-inp");
     const raw = String((inp && inp.value) || "").trim();
     if (!raw) return;
+    if (raw.includes("#room=") || /^[a-f0-9]{16,40}:[A-Za-z0-9_-]{32,80}$/i.test(raw)) {
+      const joined = await joinSharedRoomFromInvite(raw, { fromUrlHash: false });
+      if (joined && inp) {
+        inp.value = "";
+        $("#sp-import-panel")?.classList.add("hidden");
+      }
+      return;
+    }
     if (raw.includes("#card-recipe=")) {
       const frag = "#" + raw.split("#").slice(1).join("#");
       const ok = openCardRecipeFromHash(frag, { fromUrlHash: false });
@@ -30045,6 +30184,13 @@
             if (typeof rsp.socialRadius === "number") lsp.socialRadius = rsp.socialRadius;
             if (typeof rsp.pinnedHome === "boolean") lsp.pinnedHome = rsp.pinnedHome;
             if (!lsp.isPersonalDesk && typeof rsp.collectionOnly === "boolean") lsp.collectionOnly = rsp.collectionOnly;
+            if (rsp.sharedRoom && typeof rsp.sharedRoom === "object") {
+              const lRev = Number(lsp.sharedRoom?.rev || 0);
+              const rRev = Number(rsp.sharedRoom?.rev || 0);
+              if (!lsp.sharedRoom || rsp.sharedRoom.roomId !== lsp.sharedRoom.roomId || rRev >= lRev) {
+                lsp.sharedRoom = { ...rsp.sharedRoom };
+              }
+            }
             if (Array.isArray(rsp.tagGroups)) lsp.tagGroups = rsp.tagGroups;
             if (Array.isArray(rsp.sources)) lsp.sources = rsp.sources;
             if (rsp.roomStyle && typeof rsp.roomStyle === "object") lsp.roomStyle = rsp.roomStyle;
@@ -30677,10 +30823,16 @@
     if (!card || !card.id) return;
     const sp = activeSpace();
     if (!card.pool) card.pool = (sp.sources && sp.sources[0]) || "offen";
+    if (sp && sp.sharedRoom && !sp.sharedRoom.revoked && (card.dugForSpaceId === sp.id || (sp.curatedCardIds || []).includes(card.id) || card.isUserLocal)) {
+      card.roomShared = true;
+    }
     const idx = DATA.cards.findIndex((c) => c.id === card.id);
     if (idx >= 0) DATA.cards[idx] = card;
     else DATA.cards.unshift(card);
     await ENG.saveLocalCard(card);
+    if (sp && sp.sharedRoom && !sp.sharedRoom.revoked && card.roomShared) {
+      scheduleSharedRoomPush(sp);
+    }
     if (focusOnGrid) {
       state.diveStack = [];
       state.floorZ = 0;
@@ -31071,20 +31223,41 @@
     return clone;
   }
 
-  async function exportSpaceBundleJson(sp = activeSpace()) {
+  function collectSpaceCandidateCards(sp = activeSpace()) {
+    if (!sp) return [];
     const pins = activePins(sp);
     const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
     const pinSet = new Set(pins.map((p) => p.baseId));
-    const spaceCandidates = DATA.cards.filter((c) => {
-      if (isBuiltInDemoCard(c)) return false;
+    return DATA.cards.filter((c) => {
+      if (!c || isBuiltInDemoCard(c)) return false;
       const inDugList = Array.isArray(c.dugForSpaceIds) && c.dugForSpaceIds.includes(sp.id);
       return curatedSet.has(c.id) || pinSet.has(c.id) || c.dugForSpaceId === sp.id || inDugList || (sp.liveOnly && (c.isRssItem || c.isWebDistilled || c.isLiveAdapter));
     });
+  }
+
+  function countSpaceExportCards(sp = activeSpace()) {
+    let pubCount = 0;
+    let privCount = 0;
+    for (const c of collectSpaceCandidateCards(sp)) {
+      if (isCardShareablePublicly(c)) pubCount += 1;
+      else if (c.visibility !== "e2ee") privCount += 1;
+    }
+    return { pubCount, privCount };
+  }
+
+  async function exportSpaceBundleJson(sp = activeSpace(), { includePrivate = false } = {}) {
+    const pins = activePins(sp);
+    const spaceCandidates = collectSpaceCandidateCards(sp);
     const shareableCards = [];
     let skippedPrivate = 0;
     for (const c of spaceCandidates) {
-      if (isCardShareablePublicly(c)) shareableCards.push(sanitizeCardForPublicShare(c));
-      else skippedPrivate += 1;
+      if (isCardShareablePublicly(c)) {
+        shareableCards.push(sanitizeCardForPublicShare(c));
+      } else if (includePrivate && c.visibility !== "e2ee") {
+        shareableCards.push(sanitizeCardForPublicShare(c));
+      } else {
+        skippedPrivate += 1;
+      }
     }
     const blobs = await collectBlobsForExport(shareableCards, [], 4_000_000, 14_000_000);
     const activeRssUrls = (state.rssSubs || [])
@@ -31108,9 +31281,422 @@
     a.download = `${slug}.feed-space.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    const privNote = skippedPrivate ? ` · ${skippedPrivate} private lokal behalten` : "";
-    toast(`Fach-Paket „${sp.name}“ exportiert (${shareableCards.length} Karten${privNote})`);
+    const privNote = includePrivate
+      ? T(" (inkl. eigener Notizen)", " (incl. own notes)")
+      : skippedPrivate
+        ? T(` · ${skippedPrivate} private lokal behalten`, ` · ${skippedPrivate} private kept local`)
+        : "";
+    toast(T(`Fach-Paket „${sp.name}“ exportiert (${shareableCards.length} Karten${privNote})`, `Bay bundle "${sp.name}" exported (${shareableCards.length} cards${privNote})`));
   }
+
+  /* ==================== v178: E2EE SHARED LIVE BAY ROOMS (#room=<id>:<key> + KEY ROTATION) ==================== */
+  const _roomPushTimers = new Map();
+  const _roomSyncBusy = new Set();
+
+  function buildSharedRoomSnapshot(sp) {
+    if (!sp) return null;
+    const pins = activePins(sp);
+    const candidates = collectSpaceCandidateCards(sp);
+    const sharedCards = [];
+    let approxBytes = 0;
+    for (const c of candidates) {
+      // Safety by Design: existing private notes from before room activation NEVER leak!
+      // Only public/web/archive cards OR cards explicitly created/placed inside this live room (roomShared === true) enter the room.
+      if (!isCardShareablePublicly(c) && !c.roomShared) continue;
+      const clean = sanitizeCardForPublicShare(c);
+      clean.roomShared = true;
+      // Keep individual room snapshot well under 900 KB ciphertext cap by capping oversized inline data URIs
+      const rawJson = JSON.stringify(clean);
+      if (approxBytes + rawJson.length > 780_000) continue;
+      approxBytes += rawJson.length;
+      sharedCards.push(clean);
+      if (sharedCards.length >= 90) break;
+    }
+    return {
+      schema: "feed-shared-room-v1",
+      updatedAt: Date.now(),
+      recipe: decodeRecipe(encodeRecipe(sp)),
+      activeAdapters: (state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) ? state.coreLoop.activeAdapters : []).slice(0, 6),
+      pinnedCardIds: pins.filter((p) => sharedCards.some((c) => c.id === p.baseId)).map((p) => p.baseId).slice(0, 60),
+      removedCardIds: Array.isArray(sp.roomRemovedCardIds) ? sp.roomRemovedCardIds.slice(-120) : [],
+      cards: sharedCards,
+    };
+  }
+
+  async function mergeSharedRoomSnapshot(sp, remote, { rev = 1, ownerPubId = "" } = {}) {
+    if (!sp || !remote || typeof remote !== "object") return false;
+    let changed = false;
+    const removedSet = new Set([...(Array.isArray(sp.roomRemovedCardIds) ? sp.roomRemovedCardIds : []), ...(Array.isArray(remote.removedCardIds) ? remote.removedCardIds : [])]);
+    sp.roomRemovedCardIds = Array.from(removedSet).slice(-120);
+
+    // 1. Merge recipe tags & digs non-destructively
+    if (remote.recipe && typeof remote.recipe === "object") {
+      if (remote.recipe.name && (!sp.name || sp.name === T("Live-Raum", "Live Room"))) {
+        sp.name = String(remote.recipe.name).slice(0, 42);
+        changed = true;
+      }
+      if (Array.isArray(remote.recipe.tagGroups) && remote.recipe.tagGroups.length) {
+        const localGroups = Array.isArray(sp.tagGroups) && sp.tagGroups.length ? sp.tagGroups : [{ name: "Fokus", tags: {} }];
+        for (const rg of remote.recipe.tagGroups) {
+          for (const [tk, tv] of Object.entries(rg.tags || {})) {
+            if (!(tk in localGroups[0].tags)) {
+              localGroups[0].tags[tk] = clamp(Number(tv || 0), -1.5, 1.5);
+              changed = true;
+            }
+          }
+        }
+        sp.tagGroups = localGroups;
+      }
+      if (Array.isArray(remote.recipe.digs) && remote.recipe.digs.length) {
+        const seenQ = new Set((sp.digs || []).map((d) => String(d?.query || "").toLowerCase()));
+        sp.digs = Array.isArray(sp.digs) ? sp.digs : [];
+        for (const rd of remote.recipe.digs) {
+          const q = String(rd?.query || "").trim();
+          if (q && !seenQ.has(q.toLowerCase())) {
+            sp.digs.push({ query: q, count: Number(rd.count || 0), at: Number(rd.at || Date.now()) });
+            seenQ.add(q.toLowerCase());
+            changed = true;
+          }
+        }
+      }
+    }
+
+    // 2. Merge cards (newer updatedAt wins; respect removedSet)
+    const curatedSet = new Set((sp.curatedCardIds || []).filter((id) => !removedSet.has(id)));
+    for (const rc of Array.isArray(remote.cards) ? remote.cards : []) {
+      if (!rc || !rc.id || removedSet.has(rc.id)) continue;
+      const existing = DATA.cards.find((c) => c && c.id === rc.id);
+      const rUpd = Number(rc.updatedAt || 0);
+      const lUpd = Number(existing?.updatedAt || 0);
+      if (!existing || rUpd > lUpd) {
+        const prevDugIds = Array.isArray(existing?.dugForSpaceIds) ? existing.dugForSpaceIds : [];
+        const merged = {
+          ...(existing || {}),
+          ...rc,
+          roomShared: true,
+          dugForSpaceId: existing?.dugForSpaceId || sp.id,
+          dugForSpaceIds: Array.from(new Set([sp.id, ...prevDugIds])),
+        };
+        const idx = DATA.cards.findIndex((c) => c && c.id === merged.id);
+        if (idx >= 0) DATA.cards[idx] = merged;
+        else DATA.cards.unshift(merged);
+        await ENG.saveLocalCard(merged).catch(() => {});
+        changed = true;
+      } else {
+        const prevDugIds = Array.isArray(existing.dugForSpaceIds) ? existing.dugForSpaceIds : [];
+        if (!prevDugIds.includes(sp.id)) {
+          existing.dugForSpaceIds = [...prevDugIds, sp.id];
+          existing.roomShared = true;
+          await ENG.saveLocalCard(existing).catch(() => {});
+          changed = true;
+        }
+      }
+      curatedSet.add(rc.id);
+    }
+    const nextCur = Array.from(curatedSet);
+    if (nextCur.length !== (sp.curatedCardIds || []).length) {
+      sp.curatedCardIds = nextCur;
+      changed = true;
+    }
+
+    // 3. Union pins (excluding removed cards)
+    if (Array.isArray(remote.pinnedCardIds) && remote.pinnedCardIds.length) {
+      const curPins = (state.pinsBySpace[sp.id] || []).filter((p) => p && !removedSet.has(p.baseId));
+      const pinIds = new Set(curPins.map((p) => p.baseId));
+      let pinsChanged = curPins.length !== (state.pinsBySpace[sp.id] || []).length;
+      for (const cid of remote.pinnedCardIds) {
+        if (cid && !removedSet.has(cid) && !pinIds.has(cid)) {
+          curPins.push({ uid: cid, baseId: cid, at: Date.now() });
+          pinIds.add(cid);
+          pinsChanged = true;
+        }
+      }
+      if (pinsChanged) {
+        state.pinsBySpace[sp.id] = curPins;
+        persistPinsLocal({ skipVaultPush: true });
+        changed = true;
+      }
+    }
+
+    if (sp.sharedRoom) {
+      sp.sharedRoom.rev = Math.max(Number(sp.sharedRoom.rev || 0), Number(rev || 1));
+      if (ownerPubId) sp.sharedRoom.ownerPubId = ownerPubId;
+      sp.sharedRoom.revoked = false;
+      sp.sharedRoom.lastSyncAt = Date.now();
+    }
+    persistSpacesLocal();
+    if (changed) {
+      renderSpacePills();
+      if (state.activeSpaceId === sp.id) renderGrid();
+      if (state.spacesDrawerOpen) renderSpacesOverview();
+    }
+    return changed;
+  }
+
+  async function syncSharedRoom(sp, { push = true, pull = true, silent = false } = {}) {
+    const S = window.FEED_SOCIAL;
+    if (!S || !sp || !sp.sharedRoom || sp.sharedRoom.revoked) return { ok: false };
+    const { roomId, roomKey } = sp.sharedRoom;
+    if (!roomId || !roomKey) return { ok: false };
+    if (_roomSyncBusy.has(roomId)) return { ok: false, busy: true };
+    _roomSyncBusy.add(roomId);
+    try {
+      let pulledChanges = false;
+      if (pull) {
+        const res = await S.pullSharedRoom(roomId, roomKey);
+        if (res && res.revoked) {
+          sp.sharedRoom.revoked = true;
+          persistSpacesLocal();
+          renderSpacePills();
+          if (state.spacesDrawerOpen) renderSpacesOverview();
+          if (!silent) toast(T(`Zugang zu „${sp.name}“ wurde rotiert oder beendet`, `Access to "${sp.name}" was rotated or ended`));
+          return { ok: false, revoked: true };
+        }
+        if (res && res.ok && res.data) {
+          if (res.rev > Number(sp.sharedRoom.rev || 0) || !sp.sharedRoom.lastSyncAt) {
+            pulledChanges = await mergeSharedRoomSnapshot(sp, res.data, { rev: res.rev, ownerPubId: res.ownerPubId });
+          } else {
+            sp.sharedRoom.lastSyncAt = Date.now();
+            if (res.ownerPubId && !sp.sharedRoom.ownerPubId) sp.sharedRoom.ownerPubId = res.ownerPubId;
+          }
+        }
+      }
+      if (push) {
+        const snap = buildSharedRoomSnapshot(sp);
+        let pRes = await S.pushSharedRoom(roomId, roomKey, snap, { expectedRev: Number(sp.sharedRoom.rev || 0) });
+        if (pRes && pRes.conflict && pRes.remoteData) {
+          await mergeSharedRoomSnapshot(sp, pRes.remoteData, { rev: pRes.remoteRev, ownerPubId: pRes.ownerPubId });
+          const mergedSnap = buildSharedRoomSnapshot(sp);
+          pRes = await S.pushSharedRoom(roomId, roomKey, mergedSnap, { expectedRev: Number(pRes.remoteRev || sp.sharedRoom.rev || 1) });
+        }
+        if (pRes && pRes.revoked) {
+          sp.sharedRoom.revoked = true;
+          persistSpacesLocal();
+          renderSpacePills();
+          if (state.spacesDrawerOpen) renderSpacesOverview();
+          if (!silent) toast(T(`Zugang zu „${sp.name}“ wurde rotiert oder beendet`, `Access to "${sp.name}" was rotated or ended`));
+          return { ok: false, revoked: true };
+        }
+        if (pRes && pRes.ok) {
+          sp.sharedRoom.rev = pRes.rev;
+          if (pRes.ownerPubId) sp.sharedRoom.ownerPubId = pRes.ownerPubId;
+          sp.sharedRoom.lastSyncAt = Date.now();
+          persistSpacesLocal();
+          if (state.spacesDrawerOpen) renderSpacesOverview();
+        }
+      }
+      if (!silent) {
+        toast(pulledChanges ? T(`Live-Raum „${sp.name}“ aktualisiert!`, `Live room "${sp.name}" updated!`) : T(`Live-Raum „${sp.name}“ ist synchron`, `Live room "${sp.name}" is in sync`));
+      }
+      return { ok: true, pulledChanges };
+    } catch (err) {
+      if (!silent) toast(T(`Raum-Sync fehlgeschlagen: ${err.message || err}`, `Room sync failed: ${err.message || err}`));
+      return { ok: false, error: String(err?.message || err) };
+    } finally {
+      _roomSyncBusy.delete(roomId);
+    }
+  }
+
+  function scheduleSharedRoomPush(sp) {
+    if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked) return;
+    const key = sp.id;
+    if (_roomPushTimers.has(key)) clearTimeout(_roomPushTimers.get(key));
+    _roomPushTimers.set(
+      key,
+      setTimeout(() => {
+        _roomPushTimers.delete(key);
+        const cur = state.spaces.find((s) => s && s.id === key);
+        if (cur && cur.sharedRoom && !cur.sharedRoom.revoked) {
+          syncSharedRoom(cur, { push: true, pull: false, silent: true }).catch(() => {});
+        }
+      }, 1500)
+    );
+  }
+
+  async function copySharedRoomInviteLink(sp) {
+    const S = window.FEED_SOCIAL;
+    if (!S || !sp || !sp.sharedRoom || sp.sharedRoom.revoked) return "";
+    const url = S.buildRoomShareLink(sp.sharedRoom.roomId, sp.sharedRoom.roomKey);
+    let copied = false;
+    try {
+      await navigator.clipboard?.writeText(url);
+      copied = true;
+    } catch {}
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.style.cssText = "position:fixed;opacity:0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        ta.remove();
+      } catch {}
+    }
+    toast(
+      copied
+        ? T(`Live-Zugangs-Link für „${sp.name}“ kopiert (E2EE)!`, `Live invite link for "${sp.name}" copied (E2EE)!`)
+        : T("Zugangs-Link bereit (Zwischenablage blockiert)", "Invite link ready (clipboard blocked)")
+    );
+    return url;
+  }
+
+  async function startSharedRoom(sp) {
+    const S = window.FEED_SOCIAL;
+    if (!S || !sp || sp.isPersonalDesk) return null;
+    try {
+      const id = await S.ensureIdentity();
+      const creds = S.createRoomCredentials();
+      const snap = buildSharedRoomSnapshot(sp);
+      const pushed = await S.pushSharedRoom(creds.roomId, creds.roomKey, snap, { expectedRev: 0 });
+      if (!pushed || !pushed.ok) throw new Error(pushed?.error || "Relay error");
+      sp.sharedRoom = {
+        roomId: creds.roomId,
+        roomKey: creds.roomKey,
+        ownerPubId: pushed.ownerPubId || id.pubId,
+        rev: pushed.rev,
+        revoked: false,
+        lastSyncAt: Date.now(),
+      };
+      sp.pinnedHome = true;
+      persistSpacesLocal();
+      renderSpacePills();
+      renderSpacesOverview();
+      const url = await copySharedRoomInviteLink(sp);
+      return { ok: true, roomId: creds.roomId, roomKey: creds.roomKey, url };
+    } catch (err) {
+      toast(T(`Live-Raum fehlgeschlagen: ${err.message || err}`, `Live room failed: ${err.message || err}`));
+      return null;
+    }
+  }
+
+  async function joinSharedRoomFromInvite(raw, { fromUrlHash = false } = {}) {
+    const S = window.FEED_SOCIAL;
+    if (!S) return null;
+    const parsed = S.parseRoomInvite(raw);
+    if (!parsed) {
+      toast(T("Ungültiger #room=-Zugangs-Link", "Invalid #room= invite link"));
+      return null;
+    }
+    if (fromUrlHash && location.hash && location.hash.startsWith("#room=")) {
+      try {
+        history.replaceState(null, "", location.pathname + location.search);
+      } catch {}
+    }
+    try {
+      const pulled = await S.pullSharedRoom(parsed.roomId, parsed.roomKey);
+      if (!pulled || !pulled.ok || !pulled.data) {
+        toast(pulled?.revoked ? T("Dieser Live-Raum-Link wurde rotiert oder beendet", "This live room link was rotated or ended") : T(`Raum konnte nicht geladen werden: ${pulled?.error || "Fehler"}`, `Could not load room: ${pulled?.error || "error"}`));
+        return null;
+      }
+      let sp = state.spaces.find((s) => s && s.sharedRoom && s.sharedRoom.roomId === parsed.roomId);
+      if (!sp) {
+        const rec = pulled.data.recipe || { name: T("Live-Raum", "Live Room") };
+        const baseName = String(rec.name || T("Live-Raum", "Live Room")).trim().slice(0, 42);
+        const dup = state.spaces.some((s) => s && String(s.name || "").trim().toLowerCase() === baseName.toLowerCase());
+        sp = importRecipeObject(rec, dup ? T(" (Raum)", " (Room)") : "");
+      }
+      sp.pinnedHome = true;
+      sp.sharedRoom = {
+        roomId: parsed.roomId,
+        roomKey: parsed.roomKey,
+        ownerPubId: pulled.ownerPubId || "",
+        rev: pulled.rev || 1,
+        revoked: false,
+        lastSyncAt: Date.now(),
+      };
+      await mergeSharedRoomSnapshot(sp, pulled.data, { rev: pulled.rev, ownerPubId: pulled.ownerPubId });
+      selectSpaceById(sp.id);
+      renderSpacePills();
+      if (state.spacesDrawerOpen) setSpacesDrawerOpen(false);
+      toast(T(`Live-Raum „${sp.name}“ beigetreten (E2EE · ${(pulled.data.cards || []).length} Karten)!`, `Joined live room "${sp.name}" (E2EE · ${(pulled.data.cards || []).length} cards)!`));
+      return sp;
+    } catch (err) {
+      toast(T(`Raum-Beitritt fehlgeschlagen: ${err.message || err}`, `Room join failed: ${err.message || err}`));
+      return null;
+    }
+  }
+
+  async function rotateSharedRoomForBay(sp) {
+    const S = window.FEED_SOCIAL;
+    if (!S || !sp || !sp.sharedRoom) return null;
+    try {
+      // Pull latest first so no homie's recent card is lost before rotation!
+      if (!sp.sharedRoom.revoked) {
+        await syncSharedRoom(sp, { push: false, pull: true, silent: true }).catch(() => {});
+      }
+      const oldRoomId = sp.sharedRoom.roomId;
+      const snap = buildSharedRoomSnapshot(sp);
+      const rot = await S.rotateSharedRoom(oldRoomId, snap);
+      sp.sharedRoom = {
+        roomId: rot.roomId,
+        roomKey: rot.roomKey,
+        ownerPubId: rot.ownerPubId,
+        rev: rot.rev,
+        revoked: false,
+        lastSyncAt: Date.now(),
+      };
+      persistSpacesLocal();
+      renderSpacePills();
+      renderSpacesOverview();
+      let copied = false;
+      try {
+        await navigator.clipboard?.writeText(rot.shareUrl);
+        copied = true;
+      } catch {}
+      toast(
+        copied
+          ? T(`Raum-Key rotiert & alter Link am Relay gelöscht — neuer Link für „${sp.name}“ kopiert!`, `Room key rotated & old link revoked on relay — fresh link for "${sp.name}" copied!`)
+          : T(`Raum-Key rotiert & alter Zugang gelöscht — bitte neuen Link kopieren`, `Room key rotated & old access revoked — please copy fresh link`)
+      );
+      return rot;
+    } catch (err) {
+      toast(T(`Key-Rotation fehlgeschlagen: ${err.message || err}`, `Key rotation failed: ${err.message || err}`));
+      return null;
+    }
+  }
+
+  async function endSharedRoomForBay(sp) {
+    const S = window.FEED_SOCIAL;
+    if (!S || !sp || !sp.sharedRoom) return;
+    const oldId = sp.sharedRoom.roomId;
+    const res = await S.deleteSharedRoom(oldId).catch((e) => ({ ok: false, error: String(e?.message || e) }));
+    delete sp.sharedRoom;
+    persistSpacesLocal();
+    renderSpacePills();
+    renderSpacesOverview();
+    toast(
+      res.ok
+        ? T(`Live-Raum „${sp.name}“ am Relay beendet (lokale Kopie bleibt)`, `Live room "${sp.name}" ended on relay (local copy kept)`)
+        : T(`Lokal getrennt (${res.error || "Relay nicht erreichbar"})`, `Detached locally (${res.error || "relay unreachable"})`)
+    );
+  }
+
+  function leaveSharedRoomForBay(sp) {
+    if (!sp || !sp.sharedRoom) return;
+    delete sp.sharedRoom;
+    persistSpacesLocal();
+    renderSpacePills();
+    renderSpacesOverview();
+    toast(T(`Live-Raum „${sp.name}“ verlassen (lokale Kopie bleibt)`, `Left live room "${sp.name}" (local copy kept)`));
+  }
+
+  // Gentle live-room refresh every 18s when viewing an active shared room + on tab resume
+  setInterval(() => {
+    if (document.hidden) return;
+    const sp = activeSpace();
+    if (sp && sp.sharedRoom && !sp.sharedRoom.revoked) {
+      syncSharedRoom(sp, { push: false, pull: true, silent: true }).catch(() => {});
+    }
+  }, 18000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      const sp = activeSpace();
+      if (sp && sp.sharedRoom && !sp.sharedRoom.revoked) {
+        syncSharedRoom(sp, { push: false, pull: true, silent: true }).catch(() => {});
+      }
+    }
+  });
 
   async function importSpaceBundleJson(file) {
     try {
@@ -38025,6 +38611,10 @@
       } catch {}
     } else if (location.hash && /^#(impressum|datenschutz|imprint|privacy)$/i.test(location.hash)) {
       $("#privacy-modal")?.classList.remove("hidden");
+    } else if ((_bootRoomHash || (location.hash && location.hash.startsWith("#room="))) && window.FEED_SOCIAL) {
+      const rawHash = _bootRoomHash || location.hash;
+      _bootRoomHash = "";
+      joinSharedRoomFromInvite(rawHash, { fromUrlHash: true }).catch(() => {});
     } else if ((_bootPairHash || (location.hash && location.hash.startsWith("#pair="))) && window.FEED_SOCIAL && typeof window.FEED_SOCIAL.parseDevicePairInput === "function") {
       const rawHash = _bootPairHash || location.hash;
       _bootPairHash = "";

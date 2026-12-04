@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import hmac
 import html
 import ipaddress
 import json
@@ -41,7 +42,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VERSION = "0.177.0"
+APP_VERSION = "0.178.0"
 ROOT_DIR = Path(__file__).resolve().parent
 
 
@@ -7075,8 +7076,8 @@ def validate_safe_social_html(raw_html: str) -> None:
         raise ValueError(parser.unsafe_reason)
 
 
-SOCIAL_VIS_MODES = ("all", "deg3", "deg2", "deg1", "mutual")
-_VIS_MAX_HOPS: dict[str, int | None] = {"all": None, "deg3": 3, "deg2": 2, "deg1": 1, "mutual": 0}
+SOCIAL_VIS_MODES = ("all", "deg3", "deg2", "deg1", "mutual", "none")
+_VIS_MAX_HOPS: dict[str, int | None] = {"all": None, "deg3": 3, "deg2": 2, "deg1": 1, "mutual": 0, "none": -1}
 
 
 def normalize_social_vis(raw: str | None) -> str:
@@ -7294,6 +7295,59 @@ def build_social_vault_delete_payload(*, ts: int, pub_key: str) -> bytes:
     return "\n".join(["feed-vault-delete-v1", str(int(ts)), pub_key]).encode("utf-8")
 
 
+def build_social_room_payload(*, room_id: str, rev: int, ciphertext_hash: str, updated_at: int, pub_key: str) -> bytes:
+    """Domain-separated signed payload for E2EE shared room updates (POST /api/social/room)."""
+    return "\n".join(
+        [
+            "feed-room-v1",
+            str(room_id),
+            str(int(rev)),
+            str(ciphertext_hash),
+            str(int(updated_at)),
+            str(pub_key),
+        ]
+    ).encode("utf-8")
+
+
+def build_social_room_delete_payload(*, ts: int, room_id: str, pub_key: str) -> bytes:
+    """Domain-separated signed payload for owner-only room deletion / key rotation (DELETE /api/social/room)."""
+    return "\n".join(
+        [
+            "feed-room-delete-v1",
+            str(int(ts)),
+            str(room_id),
+            str(pub_key),
+        ]
+    ).encode("utf-8")
+
+
+def verify_room_delete_header(raw_header: str | None, room_id: str) -> str | None:
+    """Verify domain-separated X-Feed-Room-Delete: v1.<ts>.<pub_key>.<sig> header bound to exact room_id (120s window)."""
+    s = str(raw_header or "").strip()
+    clean_rid = re.sub(r"[^a-f0-9]", "", str(room_id or "").lower())
+    if not s or len(clean_rid) < 16 or len(clean_rid) > 40:
+        return None
+    parts = s.split(".")
+    if len(parts) != 4 or parts[0] != "v1":
+        return None
+    try:
+        ts = int(parts[1])
+    except ValueError:
+        return None
+    pub_key, sig = parts[2].strip(), parts[3].strip()
+    now_s = int(time.time())
+    if abs(now_s - ts) > 120 or not pub_key or not sig:
+        return None
+    try:
+        pub_id = p256_pub_id(pub_key)
+    except ValueError:
+        return None
+    msg = build_social_room_delete_payload(ts=ts, room_id=clean_rid, pub_key=pub_key)
+    if not verify_p256_signature(pub_key, sig, msg):
+        return None
+    return pub_id
+
+
 def verify_vault_delete_header(raw_header: str | None) -> str | None:
     """Verify domain-separated X-Feed-Vault-Delete: v1.<ts>.<pub_key>.<sig> header (120s window, never replayable from GET auth)."""
     s = str(raw_header or "").strip()
@@ -7483,6 +7537,20 @@ class SocialStore:
                         ciphertext TEXT NOT NULL,
                         updated_at INTEGER NOT NULL,
                         sig TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS social_rooms (
+                        room_id TEXT PRIMARY KEY,
+                        owner_pub_id TEXT NOT NULL,
+                        owner_pub_key TEXT NOT NULL,
+                        token_hash TEXT NOT NULL,
+                        rev INTEGER NOT NULL DEFAULT 1,
+                        ciphertext TEXT NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        last_pub_id TEXT NOT NULL DEFAULT ''
                     )
                     """
                 )
@@ -8093,6 +8161,8 @@ class SocialStore:
                 return False
             if viewer_pub_id == author_id:
                 return True
+            if vm == "none":
+                return False
             nodes = author_wot_cache.get(author_id)
             if nodes is None:
                 nodes = self._compute_wot_from_adj(author_id, adj, names, max_hops=3)["nodes"]
@@ -8157,6 +8227,142 @@ class SocialStore:
         with self._lock:
             with self._connect() as conn:
                 cur = conn.execute("DELETE FROM social_vaults WHERE pub_id = ?", (clean_id,))
+                conn.commit()
+                return int(cur.rowcount or 0)
+
+    def get_room(self, room_id: str, raw_token: str | None) -> dict | None:
+        clean_rid = re.sub(r"[^a-f0-9]", "", str(room_id or "").lower())
+        tok = re.sub(r"[^a-f0-9]", "", str(raw_token or "").lower())
+        if len(clean_rid) < 16 or len(clean_rid) > 40:
+            raise ValueError("Ungültige Raum-ID")
+        if len(tok) != 64:
+            raise PermissionError("Gültiger X-Feed-Room-Token erforderlich")
+        tok_hash = hashlib.sha256(tok.encode("utf-8")).hexdigest()
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT room_id, owner_pub_id, token_hash, rev, ciphertext, updated_at, last_pub_id FROM social_rooms WHERE room_id = ?",
+                    (clean_rid,),
+                ).fetchone()
+        if not row:
+            return None
+        if not hmac.compare_digest(str(row["token_hash"] or ""), tok_hash):
+            raise PermissionError("Ungültiger Raum-Token")
+        return {
+            "roomId": row["room_id"],
+            "ownerPubId": row["owner_pub_id"],
+            "rev": int(row["rev"]),
+            "ciphertext": row["ciphertext"],
+            "updatedAt": int(row["updated_at"]),
+            "lastPubId": row["last_pub_id"] or "",
+        }
+
+    def upsert_room(self, payload: dict) -> dict:
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid JSON object")
+        clean_rid = re.sub(r"[^a-f0-9]", "", str(payload.get("roomId") or "").lower())
+        tok = re.sub(r"[^a-f0-9]", "", str(payload.get("roomToken") or "").lower())
+        pub_key = str(payload.get("pubKey") or "").strip()
+        sig = str(payload.get("sig") or "").strip()
+        ciphertext = str(payload.get("ciphertext") or "").strip()
+        if len(clean_rid) < 16 or len(clean_rid) > 40:
+            raise ValueError("Ungültige Raum-ID (16–40 Hex-Zeichen)")
+        if len(tok) != 64:
+            raise PermissionError("Ungültiger Raum-Token")
+        if not pub_key or not sig:
+            raise ValueError("pubKey and sig are required")
+        if not ciphertext.startswith("FEED_ROOM_V1:") or len(ciphertext) > 1_200_000:
+            raise ValueError("Ungültiger verschlüsselter Raum (erwartet FEED_ROOM_V1:, max 1.2 MB)")
+        try:
+            pub_id = p256_pub_id(pub_key)
+        except Exception as exc:
+            raise ValueError(f"Invalid public key: {exc}") from exc
+        try:
+            rev = int(payload.get("rev") or 0)
+            updated_at = int(payload.get("updatedAt") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("rev und updatedAt müssen Ganzzahlen sein") from exc
+        if rev < 1 or rev > 1_000_000_000:
+            raise ValueError("Ungültige Raum-Revision")
+        now_s = int(time.time())
+        if abs(now_s - updated_at) > 600:
+            raise ValueError("Zeitstempel außerhalb des erlaubten Fensters (±10 Min.)")
+        ct_hash = hashlib.sha256(ciphertext.encode("utf-8")).hexdigest()
+        msg = build_social_room_payload(room_id=clean_rid, rev=rev, ciphertext_hash=ct_hash, updated_at=updated_at, pub_key=pub_key)
+        if not verify_p256_signature(pub_key, sig, msg):
+            raise PermissionError("Ungültige kryptografische Raum-Signatur")
+        tok_hash = hashlib.sha256(tok.encode("utf-8")).hexdigest()
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "SELECT room_id, owner_pub_id, token_hash, rev, ciphertext, updated_at, last_pub_id FROM social_rooms WHERE room_id = ?",
+                    (clean_rid,),
+                ).fetchone()
+                if cur:
+                    if not hmac.compare_digest(str(cur["token_hash"] or ""), tok_hash):
+                        raise PermissionError("Raum-Token stimmt nicht — Zugriff verweigert")
+                    if rev <= int(cur["rev"]):
+                        raise VaultConflictError(
+                            {
+                                "roomId": cur["room_id"],
+                                "ownerPubId": cur["owner_pub_id"],
+                                "rev": int(cur["rev"]),
+                                "ciphertext": cur["ciphertext"],
+                                "updatedAt": int(cur["updated_at"]),
+                                "lastPubId": cur["last_pub_id"] or "",
+                            }
+                        )
+                    conn.execute(
+                        "UPDATE social_rooms SET rev = ?, ciphertext = ?, updated_at = ?, last_pub_id = ? WHERE room_id = ?",
+                        (rev, ciphertext, updated_at, pub_id, clean_rid),
+                    )
+                    conn.commit()
+                    return {
+                        "roomId": clean_rid,
+                        "ownerPubId": cur["owner_pub_id"],
+                        "rev": rev,
+                        "ciphertext": ciphertext,
+                        "updatedAt": updated_at,
+                        "lastPubId": pub_id,
+                    }
+                if rev != 1:
+                    raise LookupError("Raum existiert nicht mehr (wurde rotiert oder beendet)")
+                tot_r = int(conn.execute("SELECT COUNT(*) FROM social_rooms").fetchone()[0])
+                if tot_r >= 20_000:
+                    raise ValueError("Raum-Kapazität erreicht")
+                conn.execute(
+                    """
+                    INSERT INTO social_rooms (room_id, owner_pub_id, owner_pub_key, token_hash, rev, ciphertext, updated_at, last_pub_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (clean_rid, pub_id, pub_key, tok_hash, rev, ciphertext, updated_at, pub_id),
+                )
+                conn.commit()
+                return {
+                    "roomId": clean_rid,
+                    "ownerPubId": pub_id,
+                    "rev": rev,
+                    "ciphertext": ciphertext,
+                    "updatedAt": updated_at,
+                    "lastPubId": pub_id,
+                }
+
+    def delete_room(self, room_id: str, owner_pub_id: str) -> int:
+        clean_rid = re.sub(r"[^a-f0-9]", "", str(room_id or "").lower())
+        clean_owner = re.sub(r"[^a-f0-9]", "", str(owner_pub_id or "").lower())
+        if len(clean_rid) < 16 or len(clean_owner) < 8:
+            return 0
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT owner_pub_id FROM social_rooms WHERE room_id = ?",
+                    (clean_rid,),
+                ).fetchone()
+                if not row:
+                    return 0
+                if str(row["owner_pub_id"] or "") != clean_owner:
+                    raise PermissionError("Nur der Raum-Ersteller darf diesen Raum rotieren oder löschen")
+                cur = conn.execute("DELETE FROM social_rooms WHERE room_id = ?", (clean_rid,))
                 conn.commit()
                 return int(cur.rowcount or 0)
 
@@ -8393,6 +8599,8 @@ class SocialStore:
                 return False
             if viewer_pub_id == clean_id:
                 return True
+            if vm == "none":
+                return False
             hit = author_wot_nodes.get(viewer_pub_id)
             if not hit:
                 return False
@@ -8951,7 +9159,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if cors:
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth, X-Feed-Vault-Delete")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth, X-Feed-Vault-Delete, X-Feed-Room-Token, X-Feed-Room-Delete")
         self.end_headers()
         self.wfile.write(body)
 
@@ -8961,7 +9169,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth, X-Feed-Vault-Delete")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth, X-Feed-Vault-Delete, X-Feed-Room-Token, X-Feed-Room-Delete")
             self.send_header("Access-Control-Max-Age", "3600")
             self.end_headers()
             return
@@ -8984,6 +9192,25 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 return
             deleted = self._get_social_store().delete_vault(viewer_id)
             self._send_json({"ok": True, "deleted": deleted}, cors=True)
+            return
+        if parsed.path == "/api/social/room":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            room_id = (qs.get("id") or [""])[0].strip()
+            viewer_id = verify_room_delete_header(self.headers.get("X-Feed-Room-Delete"), room_id)
+            if not viewer_id:
+                self._send_json(
+                    {"ok": False, "error": "Signierter X-Feed-Room-Delete Header erforderlich"},
+                    status=HTTPStatus.UNAUTHORIZED,
+                    cors=True,
+                )
+                return
+            try:
+                deleted = self._get_social_store().delete_room(room_id, viewer_id)
+                self._send_json({"ok": True, "deleted": deleted}, cors=True)
+            except PermissionError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.FORBIDDEN, cors=True)
             return
         self.send_error(HTTPStatus.METHOD_NOT_ALLOWED, "DELETE not allowed")
 
@@ -9055,6 +9282,23 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 return
             vault = self._get_social_store().get_vault(viewer_id)
             self._send_json({"ok": True, "vault": vault}, cors=True)
+            return
+        if parsed.path == "/api/social/room":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            room_id = (qs.get("id") or [""])[0].strip()
+            raw_tok = self.headers.get("X-Feed-Room-Token")
+            try:
+                room = self._get_social_store().get_room(room_id, raw_tok)
+                if not room:
+                    self._send_json({"ok": False, "revoked": True, "error": "Raum nicht gefunden oder Schlüssel rotiert"}, status=HTTPStatus.NOT_FOUND, cors=True)
+                    return
+                self._send_json({"ok": True, "room": room}, cors=True)
+            except PermissionError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.FORBIDDEN, cors=True)
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST, cors=True)
             return
         if parsed.path == "/api/social/signal":
             if not self._check_rate(API_RATE_LIMITER):
@@ -9391,7 +9635,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._explicit_csp_sent = False
         self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
-        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/visibility", "/api/social/vouch", "/api/social/profile", "/api/social/signal", "/api/social/vault")
+        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/visibility", "/api/social/vouch", "/api/social/profile", "/api/social/signal", "/api/social/vault", "/api/social/room")
         # Signed social endpoints are cryptographically authenticated by ECDSA P-256 (not cookies), so cross-relay POST is safe!
         if not is_social_post and not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
             self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
@@ -9399,13 +9643,13 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/cowatch/create":
             if not self._check_rate(COWATCH_CREATE_LIMITER):
                 return
-        elif parsed.path in ("/api/social/signal", "/api/social/vault"):
+        elif parsed.path in ("/api/social/signal", "/api/social/vault", "/api/social/room"):
             if not self._check_rate(API_RATE_LIMITER):
                 return
         elif not self._check_rate(SOCIAL_POST_LIMITER if is_social_post else API_RATE_LIMITER):
             return
         try:
-            max_body = 2_000_000 if parsed.path == "/api/social/vault" else (128_000 if (is_social_post or parsed.path.startswith("/api/cowatch/")) else 500_000)
+            max_body = 2_000_000 if parsed.path in ("/api/social/vault", "/api/social/room") else (128_000 if (is_social_post or parsed.path.startswith("/api/cowatch/")) else 500_000)
             body = self._read_json_body(max_bytes=max_body)
             if parsed.path == "/api/social/vault":
                 try:
@@ -9413,6 +9657,15 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     self._send_json({"ok": True, "vault": v}, status=HTTPStatus.CREATED, cors=True)
                 except VaultConflictError as conf:
                     self._send_json({"ok": False, "conflict": True, "vault": conf.remote}, status=HTTPStatus.CONFLICT, cors=True)
+                return
+            if parsed.path == "/api/social/room":
+                try:
+                    rm = self._get_social_store().upsert_room(body)
+                    self._send_json({"ok": True, "room": rm}, status=HTTPStatus.CREATED, cors=True)
+                except VaultConflictError as conf:
+                    self._send_json({"ok": False, "conflict": True, "room": conf.remote}, status=HTTPStatus.CONFLICT, cors=True)
+                except LookupError as exc:
+                    self._send_json({"ok": False, "revoked": True, "error": str(exc)}, status=HTTPStatus.GONE, cors=True)
                 return
             if parsed.path == "/api/social/post":
                 post = self._get_social_store().create_post(body)
