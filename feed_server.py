@@ -42,7 +42,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VERSION = "0.181.0"
+APP_VERSION = "0.182.0"
 ROOT_DIR = Path(__file__).resolve().parent
 
 
@@ -9072,6 +9072,7 @@ def get_default_p2p_hub() -> P2PSignalHub:
 class FeedRequestHandler(SimpleHTTPRequestHandler):
     allow_local_test = False
     trust_proxy = False
+    protocol_version = "HTTP/1.1"
     verbose_logs = False
     public_relay = False
     no_access_log = False
@@ -9543,6 +9544,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                         if start >= fsize or start > end:
                             self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
                             self.send_header("Content-Range", f"bytes */{fsize}")
+                            self.send_header("Content-Length", "0")
                             self.end_headers()
                             return
                         end = min(end, fsize - 1)
@@ -9628,8 +9630,12 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     self.send_header("Content-Type", mime if mime.startswith("audio/") else "audio/mpeg")
                     clen = resp.headers.get("Content-Length")
                     crng = resp.headers.get("Content-Range")
-                    if clen and not is_live:
+                    has_exact_len = bool(clen and clen.isdigit() and not is_live)
+                    if has_exact_len:
                         self.send_header("Content-Length", clen)
+                    else:
+                        self.send_header("Connection", "close")
+                        self.close_connection = True
                     if crng and not is_live:
                         self.send_header("Content-Range", crng)
                     if not is_live:
@@ -9648,6 +9654,8 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                             break
                         self.wfile.write(chunk)
                         sent += len(chunk)
+                    if has_exact_len and sent != int(clen):
+                        self.close_connection = True
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except ValueError as exc:
