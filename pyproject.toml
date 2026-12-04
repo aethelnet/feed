@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "substrate-feed"
-version = "0.179.0"
+version = "0.180.0"
 description = "Local-first 2D reading desk, Markdown/LaTeX sheet editor, offline Equal Earth map, and E2EE social circle with zero-knowledge multi-device sync."
 readme = "README.md"
 license = { text = "AGPL-3.0-only" }

@@ -461,12 +461,13 @@
     return def ? T(def.label, def.en || def.label) : String(id || "");
   }
 
-  // ==================== CONTINUOUS 0–100% SOCIAL ORIGIN SLIDER (0% FREUNDE <-> 100% OFFENE WELT; "ICH/STAPEL" LIVES ON ZOOM-OUT!) ====================
+  // ==================== CONTINUOUS 0–100% SOCIAL ORIGIN SLIDER (0% NUR DU <-> 100% OFFENE WELT) ====================
   const SOCIAL_RADIUS_DEFS = [
-    { level: 0, pct: 0, short: "Freunde", label: "Freunde", color: "#368470", desc: "0–18 % — Direkte Freunde & am stärksten interagierte Nodes" },
-    { level: 1, pct: 33, short: "Bekannte", label: "Bekannte", color: "#4d86a8", desc: "19–50 % — Freunde, Bekannte (2. Grad) & regelmäßig gelesene Quellen" },
-    { level: 2, pct: 67, short: "Themen", label: "Themen", color: "#5e56a6", desc: "51–83 % — Dein kuratiertes Themen-Netz, Kanäle & RSS-Feeds" },
-    { level: 3, pct: 100, short: "Welt", label: "Welt", color: "#b4783c", desc: "84–100 % — Freie Themen-Welt unabhängig von Kontakten" },
+    { level: 0, pct: 0, short: "Nur Du", label: "Nur Du", color: "#181818", desc: "0 % — Nur deine eigenen Notizen, Blätter & lokalen Dateien" },
+    { level: 1, pct: 25, short: "Freunde", label: "Freunde", color: "#368470", desc: "25 % — Eigene Notizen & direkte Freunde" },
+    { level: 2, pct: 50, short: "2. Grad", label: "2. Grad", color: "#4d86a8", desc: "50 % — Freunde, Bekannte (2. Grad) & regelmäßig gelesene Quellen" },
+    { level: 3, pct: 75, short: "Themen", label: "Themen", color: "#5e56a6", desc: "75 % — Dein kuratiertes Themen-Netz, Digs & RSS-Feeds dieses Fachs" },
+    { level: 4, pct: 100, short: "Welt", label: "Welt", color: "#b4783c", desc: "100 % — Freie Themen-Welt unabhängig von Kontakten" },
   ];
 
   // Deterministic social-graph defaults for demo cards that don't explicitly carry socialDegree
@@ -510,18 +511,19 @@
       return clamp(Math.round(sp.socialRadiusPct), 0, 100);
     }
     if (sp && typeof sp.socialRadius === "number" && !Number.isNaN(sp.socialRadius)) {
-      if (sp.socialRadius <= 3) return [0, 33, 67, 100][clamp(Math.round(sp.socialRadius), 0, 3)];
+      if (sp.socialRadius <= 3) return [25, 50, 75, 100][clamp(Math.round(sp.socialRadius), 0, 3)];
       return clamp(Math.round(sp.socialRadius), 0, 100);
     }
-    return sp && sp.id === "wohnzimmer" ? 0 : 67;
+    return sp && sp.id === "wohnzimmer" ? 25 : 75;
   }
 
   function activeSocialRadius(sp = activeSpace()) {
     const pct = activeSocialRadiusPct(sp);
-    if (pct <= 18) return 0;
-    if (pct <= 50) return 1;
-    if (pct <= 83) return 2;
-    return 3;
+    if (pct <= 8) return 0;
+    if (pct <= 37) return 1;
+    if (pct <= 62) return 2;
+    if (pct <= 87) return 3;
+    return 4;
   }
 
   function cardSocialMeta(card) {
@@ -650,23 +652,24 @@
     if (!bar) return;
     const pct = activeSocialRadiusPct(sp);
     const rad = activeSocialRadius(sp);
-    const def = SOCIAL_RADIUS_DEFS[rad] || SOCIAL_RADIUS_DEFS[2];
+    const def = SOCIAL_RADIUS_DEFS[rad] || SOCIAL_RADIUS_DEFS[3];
     bar.dataset.radius = String(rad);
     bar.dataset.pct = String(pct);
     const dot = $("#sr-dot");
     if (dot) dot.style.background = def.color;
     const lbl = $("#sr-label");
-    const shortLbl = I18N.isEn() ? (["Friends", "Acquaintances", "Topics", "World"][rad] || def.short) : def.short;
+    const shortLbl = I18N.isEn() ? (["Only You", "Friends", "2nd deg", "Topics", "World"][rad] || def.short) : def.short;
     if (lbl) lbl.textContent = `${shortLbl} · ${pct}%`;
     const slider = $("#social-radius-slider");
     if (slider && Number(slider.value) !== pct) slider.value = String(pct);
     bar.querySelectorAll(".sr-tick").forEach((b) => {
       const targetPct = Number(b.dataset.sr);
       const isActive =
-        (targetPct === 0 && pct <= 18) ||
-        (targetPct === 33 && pct > 18 && pct <= 50) ||
-        (targetPct === 67 && pct > 50 && pct <= 83) ||
-        (targetPct === 100 && pct > 83);
+        (targetPct === 0 && pct <= 8) ||
+        (targetPct === 25 && pct > 8 && pct <= 37) ||
+        (targetPct === 50 && pct > 37 && pct <= 62) ||
+        (targetPct === 75 && pct > 62 && pct <= 87) ||
+        (targetPct === 100 && pct > 87);
       b.classList.toggle("is-active", isActive);
     });
     bar.title = `${def.label} (${pct} %): ${def.desc}`;
@@ -1876,10 +1879,19 @@
     for (const tg of usedTags) {
       if (state.tagColors[tg] && state.tagColors[tg] !== defCols[tg]) tagColors[tg] = state.tagColors[tg];
     }
-    const activeRssUrls = (state.rssSubs || [])
-      .filter((s) => s && !s.muted && /^https?:\/\//i.test(String(s.url || "")))
-      .map((s) => s.url)
-      .slice(0, 6);
+    // Strict Space Isolation: NEVER leak other bays' RSS subscriptions into a shared bay or Sammlung recipe!
+    const isHomeDeskForEnc = sp.id === "mein-tisch" || (state.spaces[0] && sp.id === state.spaces[0].id);
+    const activeRssUrls = sp.collectionOnly
+      ? []
+      : (state.rssSubs || [])
+          .filter((s) => {
+            if (!s || s.muted || !/^https?:\/\//i.test(String(s.url || ""))) return false;
+            const bound = Array.isArray(s.spaceIds) ? s.spaceIds.filter(Boolean) : [];
+            if (bound.length > 0) return bound.includes(sp.id);
+            return isHomeDeskForEnc || !!s.globalAllSpaces;
+          })
+          .map((s) => s.url)
+          .slice(0, 6);
     const ff = normalizeFormatFilter(sp.formatFilter);
     const rad = activeSocialRadiusPct(sp);
     const fresh = round2(Number(sp.freshness ?? 0.5));
@@ -2059,12 +2071,12 @@
         persistCoreLoopState();
       }
     }
-    if (Array.isArray(obj.rssUrls) && obj.rssUrls.length && state.localCompanionOnline) {
+    if (!sp.collectionOnly && Array.isArray(obj.rssUrls) && obj.rssUrls.length && state.localCompanionOnline) {
       const existingUrls = new Set((state.rssSubs || []).map((s) => s.url));
       obj.rssUrls
         .filter((u) => /^https?:\/\//i.test(String(u || "")) && !existingUrls.has(u))
         .slice(0, 5)
-        .forEach((u) => { fetchAndStoreRssFeed(u, true, 6).catch(() => {}); });
+        .forEach((u) => { fetchAndStoreRssFeed(u, true, 6, { spaceIds: [sp.id] }).catch(() => {}); });
     }
     if (obj.tagColors && typeof obj.tagColors === "object") {
       for (const [k, v] of Object.entries(obj.tagColors)) {
@@ -5681,16 +5693,20 @@
           const homeId = state.spaces[0]?.id;
           return !!homeId && sp.id === homeId;
         }
+        const isHomeDesk = sp.id === "mein-tisch" || (state.spaces[0] && sp.id === state.spaces[0].id);
         if (c.isSocialRelayPost) {
-          const hasOpenOrSocial = (sp.sources || []).some((s) => s === "offen" || s === "freunde" || s === "bekannte");
-          if (sp.id === state.spaces[0]?.id || hasOpenOrSocial || sm.degree <= 2) return true;
+          const explicitSocial = (sp.sources || []).some((s) => s === "freunde" || s === "bekannte");
+          if (isHomeDesk || explicitSocial) return true;
+          const mRel = evaluateCardRecipeMatch(c, tw);
+          if (mRel.posTagSum >= 0.45) return true;
+          return false;
         }
-        // When pulling toward Freunde/Bekannte (1..62%), bring friends & 2nd-degree acquaintances into the candidate pool so they glide inward!
-        if (radPct <= 62 && sm.degree <= 2) return true;
-        if (radPct > 87) return true;
-        if (isWeitwinkel || (sp.sources || []).includes(c.pool) || pinnedIds.has(c.id)) return true;
+        // Only the main home desk ("mein-tisch") pulls broad global discovery streams; dedicated bays & Live Rooms stay strictly isolated!
+        if (isHomeDesk && radPct > 8 && radPct <= 62 && sm.degree <= 2) return true;
+        if (isHomeDesk && radPct > 87) return true;
+        if (isWeitwinkel || (isHomeDesk && (sp.sources || []).includes(c.pool)) || pinnedIds.has(c.id)) return true;
         if (!comp) return false;
-        if (ramSources.has(c.pool)) return true;
+        if (isHomeDesk && ramSources.has(c.pool)) return true;
         return (c.tags || []).some((tg) => ramPosTags.has(tg));
       })
       .map((c) => {
@@ -5720,21 +5736,24 @@
         return { ...c, _eval: ev, _sm: sm, _dist: dist, _aff: aff, _isCuratedInSpace: curatedSet.has(c.id) };
       });
 
-    // Continuous 0..100% Social Origin Filter ("Freunde (0%) -> Bekannte (33%) -> Themen (67%) -> Welt (100%)"):
-    // Maps 0% to friends & deeply interacted nodes (dist <= 26), scaling continuously to 100% open world!
-    // v76: Internet Archive & external catalog adapters respect the slider cleanly — pulling to Freunde (0%) collapses them away!
+    // Continuous 0..100% Social Origin Filter ("Nur Du (0%) -> Freunde (25%) -> 2. Grad (50%) -> Themen (75%) -> Welt (100%)"):
     let poolCards = rawCandidates;
-    const distCeiling = Math.round(26 + radPct * 0.74);
+    const distCeiling = radPct <= 8 ? 0 : Math.round(radPct * 1.02);
     if (!isCollectionOnly && radPct < 100) {
-      poolCards = rawCandidates.filter((c) => {
-        if (c._dist === 0) return true; // Your own anchor cards, local files & starter cards always stay anchored
-        if (pinnedIds.has(c.id)) return true;
-        if (c._isCuratedInSpace && !c.isLiveAdapter) return true;
-        if (radPct >= 50 && c.isLiveAdapter && cardMatchesDugSpace(c, sp.id)) return true;
-        if (radPct >= 50 && (c.isWebDistilled || c.isWebLinkStub)) return true;
-        if (radPct >= 50 && c.isRssItem && findSubForRssCard(c)) return true;
-        return c._dist <= distCeiling;
-      });
+      if (radPct <= 8) {
+        // 0% ("Nur Du"): strictly only your own notes, sheets & local files — total calm!
+        poolCards = rawCandidates.filter((c) => c._dist === 0);
+      } else {
+        poolCards = rawCandidates.filter((c) => {
+          if (c._dist === 0) return true; // Your own anchor cards, local files & starter cards always stay anchored
+          if (pinnedIds.has(c.id)) return true;
+          if (radPct >= 55 && c._isCuratedInSpace && !c.isLiveAdapter) return true;
+          if (radPct >= 60 && c.isLiveAdapter && cardMatchesDugSpace(c, sp.id)) return true;
+          if (radPct >= 60 && (c.isWebDistilled || c.isWebLinkStub)) return true;
+          if (radPct >= 60 && c.isRssItem && findSubForRssCard(c)) return true;
+          return c._dist <= distCeiling;
+        });
+      }
     }
 
     // v102/v104: Honest Hard-Exclude (recipe tags <= -1.2 + per-Space muted sources cleanly filter unpinned polluting cards off the desk,
@@ -11909,13 +11928,23 @@
           : "";
         let roomSectionHtml = "";
         if (!rm) {
+          const roomIncMap = (state.spaceRoomIncludePrivate ||= {});
+          const roomIncPriv =
+            typeof roomIncMap[sp.id] === "boolean"
+              ? roomIncMap[sp.id]
+              : (counts.pubCount === 0 && counts.privCount > 0);
+          const roomStartCount = roomIncPriv ? counts.pubCount + counts.privCount : counts.pubCount;
+          const roomPrivChkHtml = counts.privCount
+            ? `<label class="sp-chk-lbl"><input type="checkbox" data-sp-room-inc-priv="${esc(sp.id)}" ${roomIncPriv ? "checked" : ""} /><span>${T(`Bestehende eigene Notizen in diesem Fach mitnehmen (+${counts.privCount})`, `Include existing own notes in this bay (+${counts.privCount})`)}</span></label>`
+            : "";
           roomSectionHtml = `
             <div class="sp-subtray-sec">
               <div class="sp-subtray-lbl">${T("GEMEINSAMER LIVE-RAUM (E2EE)", "SHARED LIVE ROOM (E2EE)")}</div>
+              ${roomPrivChkHtml}
               <div class="sp-subtray-row">
-                <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-start="${esc(sp.id)}" title="${T("Eigenen AES-256-GCM Raum-Key erzeugen und Zugangs-Link kopieren", "Generate dedicated AES-256-GCM room key and copy invite link")}">${T("Live-Raum starten", "Start live room")}</button>
+                <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-start="${esc(sp.id)}" title="${T("Eigenen AES-256-GCM Raum-Key erzeugen und Zugangs-Link kopieren", "Generate dedicated AES-256-GCM room key and copy invite link")}">${T(`Live-Raum starten (${roomStartCount})`, `Start live room (${roomStartCount})`)}</button>
               </div>
-              <div class="sp-subtray-hint">${T("Eigener Raum-Key (getrennt von deiner ID). Alte private Notizen bleiben lokal; neue Karten hier drin syncen live.", "Dedicated room key (separate from your ID). Existing private notes stay local; new cards added here sync live.")}</div>
+              <div class="sp-subtray-hint">${T("Eigener Raum-Key (getrennt von deiner ID). Neu erstellte, bearbeitete, verschobene &amp; gelöschte Karten syncen live.", "Dedicated room key (separate from your ID). Added, edited, moved &amp; deleted cards sync live.")}</div>
             </div>`;
         } else if (rm.revoked) {
           roomSectionHtml = `
@@ -17143,11 +17172,10 @@
     const dy = e.clientY - lastY;
     state.target.x -= dx / state.zoom;
     state.target.y -= dy / state.zoom;
-    state.vel.x = (-dx / state.zoom) * 0.45;
-    state.vel.y = (-dy / state.zoom) * 0.45;
+    state.vel.x = (-dx / state.zoom) * 0.68;
+    state.vel.y = (-dy / state.zoom) * 0.68;
     lastX = e.clientX;
     lastY = e.clientY;
-    updateDragArmPreview(e.clientX - downX, e.clientY - downY);
   });
 
   const endPointer = (e) => {
@@ -17303,6 +17331,9 @@
         if (!placed.ok) state.undoStack.pop();
         renderGrid(null, { animateLabyrinth: true });
         if (placed.ok) {
+          if (spNow && spNow.sharedRoom && !spNow.sharedRoom.revoked && typeof scheduleSharedRoomPush === "function") {
+            scheduleSharedRoomPush(spNow);
+          }
           toast(wasIslandPeel ? T("Aus Stapel abgelegt (Strg+Z legt zurück)", "Peeled onto desk (Ctrl+Z undoes)") : T("Karte platziert (Strg+Z legt zurück)", "Card placed (Ctrl+Z undoes)"));
         }
         return;
@@ -17328,6 +17359,9 @@
         // Render FIRST so FLIP captures the exact live-slid pixel positions and glides smoothly into the snapped grid detent!
         renderGrid(null, { animateLabyrinth: true });
         if (res.ok) {
+          if (spNow && spNow.sharedRoom && !spNow.sharedRoom.revoked && typeof scheduleSharedRoomPush === "function") {
+            scheduleSharedRoomPush(spNow);
+          }
           const ps = res.pushedCount ? ` · ${res.pushedCount + 1} Karten mitgeschoben` : "";
           const tg = res.sharpenedTags && res.sharpenedTags.length ? ` · geschärft: ${res.sharpenedTags.map((x) => `#${x}`).join(" ")}` : "";
           toast(wasIslandPeel ? `Abgehoben · liegt daneben${ps} (Strg+Z legt zurück)` : `Reihe geschoben${ps}${tg}`);
@@ -17375,51 +17409,31 @@
       clearDragArmPreview();
       if (wasMovedPan && !state.unfoldedCard && !state.inlineForgeOpen && !state.inPlaceFocusZoom) {
         if (state.dilationLevel === -2) {
-          // v136: Free 2D panning in Stack mode! Never hijack empty-canvas pan into Tinder-swipe or snap back to (0,0).
-          // Users can freely pan right/left/up/down to inspect all side stacks & peeled cards.
           state.pendingSnap = false;
         } else {
-        const dist = Math.hypot(totalDx, totalDy);
-        const speed = dist / Math.max(16, elapsed); // px/ms
-        // Real tactile spring-back detent (v36):
-        // Fast decisive flick commits immediately; slow hesitant pull (< 34% card width, ~105px) springs cleanly back so you can cancel!
-        const commitDist = Math.round(tileW() * 0.34);
-        const isFastFlick = speed >= 0.44 && dist >= 28;
-        const isDeepPull = dist >= commitDist && dist < cellW() * 0.92;
-        const isSnappyFlick = isFastFlick || isDeepPull;
-        if (isSnappyFlick) {
-          const origCamX = state.target.x + totalDx / state.zoom;
-          const origCamY = state.target.y + totalDy / state.zoom;
-          if (capturedIsland && capturedIsland.len >= 2 && Math.abs(totalDx) >= Math.abs(totalDy) * 1.12) {
-            // Direct Carousel-Flick on any Island-Stack (Ground-News 1×, ½× Grüppchen, Finished Deck, or 1/2 Sub-Layer Duel):
-            // Swipes cleanly through the island cards; once past the first/last sheet, seamlessly breaks out to neighbor!
+          // v180: True free 2D panning across any number of tiles! Never force single-tile stepping or snap back to start;
+          // only gently settle onto the nearest tile AFTER release & momentum coasting (if Snap is enabled).
+          const dist = Math.hypot(totalDx, totalDy);
+          const speed = dist / Math.max(16, elapsed);
+          const isIslandFlick =
+            capturedIsland &&
+            capturedIsland.len >= 2 &&
+            speed >= 0.48 &&
+            dist >= 28 &&
+            dist < cellW() * 0.7 &&
+            Math.abs(totalDx) >= Math.abs(totalDy) * 1.25;
+          if (isIslandFlick) {
             const res = stepIslandStack(capturedIsland.key, totalDx < 0 ? 1 : -1, false);
-            if ((!res || res.wrappedOut) && state.snapEnabled) {
-              stepCameraInDirection(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
-            }
-          } else if (state.snapEnabled) {
-            stepCameraInDirection(-totalDx / dist, -totalDy / dist, origCamX, origCamY);
-          }
-        } else if (state.snapEnabled) {
-          // Gentle slow pull (< 34% card width) cancels cleanly and springs right back to the card you started on!
-          if (dist < commitDist) {
-            const origCamX = state.target.x + totalDx / state.zoom;
-            const origCamY = state.target.y + totalDy / state.zoom;
-            const homeTile = nearestTileToWorld(origCamX, origCamY);
-            if (homeTile) {
-              state.target.x = homeTile.wx;
-              state.target.y = homeTile.wy;
+            if (!res || res.wrappedOut) {
+              if (state.snapEnabled) state.pendingSnap = true;
+            } else {
               state.vel.x = 0;
               state.vel.y = 0;
-              state.pendingSnap = false;
-              state.snappySnapUntil = Date.now() + 200;
-            } else {
-              state.pendingSnap = true;
+              if (state.snapEnabled) state.pendingSnap = true;
             }
-          } else {
+          } else if (state.snapEnabled) {
             state.pendingSnap = true;
           }
-        }
         }
       }
     } else if (activePointers.size === 1) {
@@ -17703,7 +17717,7 @@
         : [];
     const hasAnyLearned = learnedNegTerms.length > 0 || !!paceDir || curAffEntries.length > 0;
 
-    const radNames = [T("Freunde", "Friends"), T("Bekannte", "2nd deg"), T("Themen", "Topics"), T("Welt", "World")];
+    const radNames = [T("Nur Du", "Only You"), T("Freunde", "Friends"), T("2. Grad", "2nd deg"), T("Themen", "Topics"), T("Welt", "World")];
     const radIdx = activeSocialRadius(sp);
     const radLabel = radNames[radIdx] || T("Themen", "Topics");
 
@@ -18442,7 +18456,15 @@
     const rmStart = e.target.closest("[data-sp-room-start]");
     if (rmStart) {
       const sp = state.spaces.find((s) => s.id === rmStart.dataset.spRoomStart);
-      if (sp) startSharedRoom(sp);
+      if (sp) {
+        const counts = countSpaceExportCards(sp);
+        const roomIncMap = (state.spaceRoomIncludePrivate ||= {});
+        const includeExistingPrivate =
+          typeof roomIncMap[sp.id] === "boolean"
+            ? roomIncMap[sp.id]
+            : (counts.pubCount === 0 && counts.privCount > 0);
+        startSharedRoom(sp, { includeExistingPrivate });
+      }
       return;
     }
     const rmCopy = e.target.closest("[data-sp-room-copy]");
@@ -18510,10 +18532,18 @@
 
   $("#sp-overview-body")?.addEventListener("change", (e) => {
     const chk = e.target.closest("[data-sp-inc-priv]");
-    if (!chk) return;
-    state.spaceExportIncludePrivate ||= {};
-    state.spaceExportIncludePrivate[chk.dataset.spIncPriv] = !!chk.checked;
-    renderSpacesOverview();
+    if (chk) {
+      state.spaceExportIncludePrivate ||= {};
+      state.spaceExportIncludePrivate[chk.dataset.spIncPriv] = !!chk.checked;
+      renderSpacesOverview();
+      return;
+    }
+    const rmChk = e.target.closest("[data-sp-room-inc-priv]");
+    if (rmChk) {
+      state.spaceRoomIncludePrivate ||= {};
+      state.spaceRoomIncludePrivate[rmChk.dataset.spRoomIncPriv] = !!rmChk.checked;
+      renderSpacesOverview();
+    }
   });
 
   $("#btn-csp-close")?.addEventListener("click", closeCardSpacePopover);
@@ -18811,6 +18841,8 @@
     }
   });
 
+  let _srDragRenderTimer = null;
+  let _srPersistTimer = null;
   function setSocialRadius(rawVal, recordUndo = false) {
     const sp = activeSpace();
     const num = Number(rawVal);
@@ -18819,9 +18851,29 @@
     if (recordUndo) pushBoardUndo("Nähe & Radius");
     sp.socialRadiusPct = nextPct;
     sp.socialRadius = nextPct;
-    const def = SOCIAL_RADIUS_DEFS[activeSocialRadius(sp)];
-    renderGrid(null, { animateLabyrinth: !!recordUndo });
-    if (recordUndo) toast(`${def.label} (${nextPct} %)`);
+    renderSocialRadiusBar(sp);
+    updateShelfToggleLabel(sp);
+    const radIdx = activeSocialRadius(sp);
+    const def = SOCIAL_RADIUS_DEFS[radIdx];
+    const toastLbl = I18N.isEn() ? (["Only You", "Friends", "2nd deg", "Topics", "World"][radIdx] || def.label) : def.label;
+    if (recordUndo) {
+      if (_srDragRenderTimer) { clearTimeout(_srDragRenderTimer); _srDragRenderTimer = null; }
+      if (_srPersistTimer) { clearTimeout(_srPersistTimer); _srPersistTimer = null; }
+      persistSpacesLocal();
+      renderGrid(null, { animateLabyrinth: true });
+      toast(`${toastLbl} (${nextPct} %)`);
+    } else {
+      if (_srDragRenderTimer) clearTimeout(_srDragRenderTimer);
+      _srDragRenderTimer = setTimeout(() => {
+        _srDragRenderTimer = null;
+        renderGrid(null, { animateLabyrinth: false });
+      }, 55);
+      if (_srPersistTimer) clearTimeout(_srPersistTimer);
+      _srPersistTimer = setTimeout(() => {
+        _srPersistTimer = null;
+        persistSpacesLocal();
+      }, 260);
+    }
   }
   $("#social-radius-slider")?.addEventListener("pointerdown", () => pushBoardUndo("Sozialer Radius"));
   $("#social-radius-slider")?.addEventListener("input", (e) => setSocialRadius(e.target.value, false));
@@ -26656,6 +26708,7 @@
         recordDeletedCardTombstone(id);
         if (idx >= 0) DATA.cards.splice(idx, 1);
         await ENG.deleteLocalCard(id);
+        if (typeof notifyRoomsForCardDelete === "function") notifyRoomsForCardDelete(id);
       }
       closeCardModal();
       renderGrid();
@@ -31289,7 +31342,15 @@
     return DATA.cards.filter((c) => {
       if (!c || isBuiltInDemoCard(c)) return false;
       const inDugList = Array.isArray(c.dugForSpaceIds) && c.dugForSpaceIds.includes(sp.id);
-      return curatedSet.has(c.id) || pinSet.has(c.id) || c.dugForSpaceId === sp.id || inDugList || (sp.liveOnly && (c.isRssItem || c.isWebDistilled || c.isLiveAdapter));
+      const inOrigin = c.originSpaceId === sp.id || c.spaceId === sp.id;
+      if (curatedSet.has(c.id) || pinSet.has(c.id) || c.dugForSpaceId === sp.id || inDugList || inOrigin) {
+        return true;
+      }
+      // Strict Space Isolation: NEVER pull other bays' live-adapter/web/music cards into a shared bay or Live Room!
+      if (sp.id === "mein-tisch" && sp.liveOnly && c.isRssItem && !c.dugForSpaceId && !(Array.isArray(c.dugForSpaceIds) && c.dugForSpaceIds.length)) {
+        return true;
+      }
+      return false;
     });
   }
 
@@ -31318,10 +31379,18 @@
       }
     }
     const blobs = await collectBlobsForExport(shareableCards, [], 4_000_000, 14_000_000);
-    const activeRssUrls = (state.rssSubs || [])
-      .filter((s) => s && !s.muted && /^https?:\/\//i.test(String(s.url || "")))
-      .map((s) => s.url)
-      .slice(0, 8);
+    const isHomeDeskExp = sp.id === "mein-tisch" || (state.spaces[0] && sp.id === state.spaces[0].id);
+    const activeRssUrls = sp.collectionOnly
+      ? []
+      : (state.rssSubs || [])
+          .filter((s) => {
+            if (!s || s.muted || !/^https?:\/\//i.test(String(s.url || ""))) return false;
+            const bound = Array.isArray(s.spaceIds) ? s.spaceIds.filter(Boolean) : [];
+            if (bound.length > 0) return bound.includes(sp.id);
+            return isHomeDeskExp || !!s.globalAllSpaces;
+          })
+          .map((s) => s.url)
+          .slice(0, 8);
     const payload = {
       schema: "feed-space-bundle-v1",
       exportedAt: new Date().toISOString(),
@@ -31354,21 +31423,33 @@
   function buildSharedRoomSnapshot(sp) {
     if (!sp) return null;
     const pins = activePins(sp);
-    const candidates = collectSpaceCandidateCards(sp);
+    const candidates = collectSpaceCandidateCards(sp)
+      .slice()
+      .sort((a, b) => {
+        const prioA = (a.roomShared ? 2 : 0) + (a.isUserLocal || a.isForgeDoc ? 1 : 0);
+        const prioB = (b.roomShared ? 2 : 0) + (b.isUserLocal || b.isForgeDoc ? 1 : 0);
+        if (prioB !== prioA) return prioB - prioA;
+        return Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0);
+      });
     const sharedCards = [];
+    const sharedIds = new Set();
     let approxBytes = 0;
     for (const c of candidates) {
-      // Safety by Design: existing private notes from before room activation NEVER leak!
-      // Only public/web/archive cards OR cards explicitly created/placed inside this live room (roomShared === true) enter the room.
       if (!isCardShareablePublicly(c) && !c.roomShared) continue;
       const clean = sanitizeCardForPublicShare(c);
       clean.roomShared = true;
-      // Keep individual room snapshot well under 900 KB ciphertext cap by capping oversized inline data URIs
       const rawJson = JSON.stringify(clean);
       if (approxBytes + rawJson.length > 780_000) continue;
       approxBytes += rawJson.length;
       sharedCards.push(clean);
+      sharedIds.add(clean.id);
       if (sharedCards.length >= 90) break;
+    }
+    const pm = spacePlacements(sp);
+    const placements = {};
+    for (const [cid, pos] of Object.entries(pm || {})) {
+      if (!sharedIds.has(cid) || !pos || typeof pos.gx !== "number" || typeof pos.gy !== "number") continue;
+      placements[cid] = { gx: pos.gx, gy: pos.gy, updatedAt: Number(pos.updatedAt || Date.now()) };
     }
     return {
       schema: "feed-shared-room-v1",
@@ -31376,10 +31457,33 @@
       recipeUpdatedAt: Number(sp.lastUsedAt || Date.now()),
       recipe: decodeRecipe(encodeRecipe(sp)),
       activeAdapters: (state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) ? state.coreLoop.activeAdapters : []).slice(0, 6),
-      pinnedCardIds: pins.filter((p) => sharedCards.some((c) => c.id === p.baseId)).map((p) => p.baseId).slice(0, 60),
+      pinnedCardIds: pins.filter((p) => sharedIds.has(p.baseId)).map((p) => p.baseId).slice(0, 60),
       removedCardIds: Array.isArray(sp.roomRemovedCardIds) ? sp.roomRemovedCardIds.slice(-120) : [],
+      placements,
       cards: sharedCards,
     };
+  }
+
+  function notifyRoomsForCardDelete(cardId) {
+    if (!cardId) return;
+    let dirty = false;
+    for (const sp of state.spaces || []) {
+      if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked) continue;
+      const wasIn =
+        (Array.isArray(sp.curatedCardIds) && sp.curatedCardIds.includes(cardId)) ||
+        sp.id === state.activeSpaceId;
+      if (!wasIn) continue;
+      sp.curatedCardIds = (sp.curatedCardIds || []).filter((id) => id !== cardId);
+      sp.roomRemovedCardIds = Array.from(new Set([...(Array.isArray(sp.roomRemovedCardIds) ? sp.roomRemovedCardIds : []), cardId])).slice(-120);
+      const pm = spacePlacements(sp);
+      if (pm && pm[cardId]) {
+        delete pm[cardId];
+        ENG.saveSpacePlacements({ spaceId: sp.id, positions: pm, updatedAt: Date.now() });
+      }
+      dirty = true;
+      scheduleSharedRoomPush(sp);
+    }
+    if (dirty) persistSpacesLocal();
   }
 
   function notifyRoomsForCard(card, explicitSp = null) {
@@ -31465,6 +31569,8 @@
           ...(existing || {}),
           ...rc,
           roomShared: true,
+          originSpaceId: existing?.originSpaceId || sp.id,
+          spaceId: existing?.spaceId || sp.id,
           dugForSpaceId: existing?.dugForSpaceId || sp.id,
           dugForSpaceIds: Array.from(new Set([sp.id, ...prevDugIds])),
         };
@@ -31491,9 +31597,55 @@
       curatedSet.add(rc.id);
     }
     const nextCur = Array.from(curatedSet);
-    if (nextCur.length !== (sp.curatedCardIds || []).length) {
+    if (nextCur.length !== (sp.curatedCardIds || []).length || nextCur.some((id, i) => id !== (sp.curatedCardIds || [])[i])) {
       sp.curatedCardIds = nextCur;
       changed = true;
+    }
+
+    // 2b. Apply remote card deletions cleanly inside this room
+    if (removedSet.size) {
+      const pm = spacePlacements(sp);
+      let pmDel = false;
+      for (const remId of removedSet) {
+        if (pm && pm[remId]) {
+          delete pm[remId];
+          pmDel = true;
+          changed = true;
+        }
+        const idx = DATA.cards.findIndex((c) => c && c.id === remId);
+        if (idx >= 0) {
+          const target = DATA.cards[idx];
+          const usedElsewhere = state.spaces.some((other) => other && other.id !== sp.id && Array.isArray(other.curatedCardIds) && other.curatedCardIds.includes(remId));
+          if (target.roomShared && !usedElsewhere) {
+            DATA.cards.splice(idx, 1);
+            if (ENG.deleteLocalCard) ENG.deleteLocalCard(remId).catch(() => {});
+            changed = true;
+          }
+        }
+      }
+      if (pmDel) ENG.saveSpacePlacements({ spaceId: sp.id, positions: pm, updatedAt: Date.now() });
+    }
+
+    // 2c. Sync 2D desk placements (newest card move wins)
+    if (remote.placements && typeof remote.placements === "object") {
+      const pm = spacePlacements(sp);
+      let pmChanged = false;
+      for (const [cid, rPos] of Object.entries(remote.placements)) {
+        if (!cid || removedSet.has(cid) || !rPos || typeof rPos.gx !== "number" || typeof rPos.gy !== "number") continue;
+        const lPos = pm[cid];
+        const rTs = Number(rPos.updatedAt || 0);
+        const lTs = Number(lPos?.updatedAt || 0);
+        if (!lPos || rTs > lTs) {
+          if (!lPos || lPos.gx !== rPos.gx || lPos.gy !== rPos.gy) {
+            pm[cid] = { gx: rPos.gx, gy: rPos.gy, nudged: false, updatedAt: rTs || Date.now() };
+            pmChanged = true;
+          }
+        }
+      }
+      if (pmChanged) {
+        ENG.saveSpacePlacements({ spaceId: sp.id, positions: pm, updatedAt: Date.now() });
+        changed = true;
+      }
     }
 
     // 3. Union pins (excluding removed cards)
@@ -31646,11 +31798,20 @@
     return url;
   }
 
-  async function startSharedRoom(sp) {
+  async function startSharedRoom(sp, { includeExistingPrivate = false } = {}) {
     const S = window.FEED_SOCIAL;
     if (!S || !sp || sp.isPersonalDesk) return null;
     try {
       const id = await S.ensureIdentity();
+      if (includeExistingPrivate) {
+        for (const c of collectSpaceCandidateCards(sp)) {
+          if (c && !isCardShareablePublicly(c) && c.visibility !== "e2ee") {
+            c.roomShared = true;
+            c.updatedAt = Math.max(Date.now(), Number(c.updatedAt || 0) + 1);
+            await ENG.saveLocalCard(c).catch(() => {});
+          }
+        }
+      }
       const creds = S.createRoomCredentials();
       const snap = buildSharedRoomSnapshot(sp);
       const pushed = await S.pushSharedRoom(creds.roomId, creds.roomKey, snap, { expectedRev: 0 });
@@ -31786,22 +31947,17 @@
     toast(T(`Live-Raum „${sp.name}“ verlassen (lokale Kopie bleibt)`, `Left live room "${sp.name}" (local copy kept)`));
   }
 
-  // Ultra-lightweight live-room refresh every 6s (55-byte sinceRev check) when viewing an active shared room + on tab resume
-  setInterval(() => {
+  // Ultra-lightweight live-room refresh every 4s (55-byte sinceRev check) + immediate pull on tab/window focus!
+  const pullActiveSharedRoomQuiet = () => {
     if (document.hidden) return;
     const sp = activeSpace();
     if (sp && sp.sharedRoom && !sp.sharedRoom.revoked) {
       syncSharedRoom(sp, { push: false, pull: true, silent: true }).catch(() => {});
     }
-  }, 6000);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
-      const sp = activeSpace();
-      if (sp && sp.sharedRoom && !sp.sharedRoom.revoked) {
-        syncSharedRoom(sp, { push: false, pull: true, silent: true }).catch(() => {});
-      }
-    }
-  });
+  };
+  setInterval(pullActiveSharedRoomQuiet, 4000);
+  document.addEventListener("visibilitychange", pullActiveSharedRoomQuiet);
+  window.addEventListener("focus", pullActiveSharedRoomQuiet);
 
   async function importSpaceBundleJson(file) {
     try {
@@ -34808,6 +34964,7 @@
     persistSpacesLocal();
     ENG.saveSpacePlacements({ spaceId: sp.id, positions: spacePlacements(sp), updatedAt: Date.now() });
     if (ENG.deleteLocalCard) ENG.deleteLocalCard(cardId).catch(() => {});
+    if (typeof notifyRoomsForCardDelete === "function") notifyRoomsForCardDelete(cardId);
     renderPinRail();
     renderGrid(null, { animateLabyrinth: true });
     if (state.spacesDrawerOpen) renderSpacesOverview();
@@ -36916,16 +37073,24 @@
   function updateShelfToggleLabel(sp = activeSpace()) {
     const lbl = $("#shelf-toggle-lbl");
     if (!lbl) return;
-    const hints = [];
+    const isRoom = !!(sp && sp.sharedRoom && !sp.sharedRoom.revoked);
     const pins = activePins(sp);
-    if (pins.length) hints.push(`${pins.length} ${pins.length === 1 ? "Pin" : "Pins"}`);
-    const pct = activeSocialRadiusPct(sp);
     const rad = activeSocialRadius(sp);
     const def = SOCIAL_RADIUS_DEFS[rad];
-    const defShort = I18N.isEn() ? (["Friends", "Acquaintances", "Topics", "World"][rad] || def?.short) : def?.short;
-    if (!sp.isPersonalDesk && !sp.collectionOnly && def && rad !== 2) hints.push(defShort);
-    lbl.textContent = hints.length ? `${T("Tisch", "Desk")} · ${hints.slice(0, 2).join(" · ")}` : T("Tisch & Filter", "Desk & Filter");
-    lbl.classList.toggle("has-active-filter", hints.length > 0);
+    const defShort = I18N.isEn() ? (["Only You", "Friends", "2nd deg", "Topics", "World"][rad] || def?.short) : def?.short;
+    let text = T("Tisch & Filter", "Desk & Filter");
+    let hasActive = false;
+    if (sp.isPersonalDesk) {
+      text = T("Archiv · Nur Eigene", "Archive · Own only");
+    } else if (sp.collectionOnly) {
+      text = isRoom ? T("● Raum · Sammlung", "● Room · Collection") : T("Sammlung · 0% Zulauf", "Collection · 0% feed");
+      hasActive = isRoom;
+    } else {
+      text = isRoom ? `${T("● Raum", "● Room")} · ${defShort}` : `${T("Live-Feed", "Live Feed")} · ${defShort}`;
+      hasActive = isRoom || rad !== 3 || pins.length > 0;
+    }
+    lbl.textContent = text;
+    lbl.classList.toggle("has-active-filter", hasActive);
   }
 
   function countActiveSpaceRecipeTags(sp) {
@@ -36954,14 +37119,22 @@
     const activeTagCount = countActiveSpaceRecipeTags(sp);
 
     if (topHost) {
+      const isRoom = !!(sp.sharedRoom && !sp.sharedRoom.revoked);
+      const bayKindSwitchHtml = sp.isPersonalDesk
+        ? ""
+        : `<div class="seg-switch shelf-bay-switch" role="group" aria-label="${T("Fach-Modus", "Bay mode")}">
+             <button type="button" class="seg-btn ${sp.collectionOnly ? "active" : ""}" data-shelf-bay-kind="collection" title="${T("Feste Sammlung: 0 % fremder Zulauf — nur Karten, die du hier ablegst", "Fixed collection: 0% incoming feed — strictly cards placed here")}">${T("Sammlung", "Collection")}</button>
+             <button type="button" class="seg-btn ${!sp.collectionOnly ? "active" : ""}" data-shelf-bay-kind="feed" title="${T("Live-Feed: offener Zulauf steuerbar über Nähe-Regler & Rezept", "Live feed: incoming stream controlled via proximity slider & recipe")}">${T("Live-Feed", "Live Feed")}</button>
+           </div>`;
       topHost.innerHTML = `
         <div class="shelf-head-slim">
           <div class="shelf-head-meta">
-            <span class="shelf-title">${esc(sp.name)}</span>
+            <span class="shelf-title">${esc(sp.name)}${isRoom ? ` <span class="mono sm" style="color:var(--accent);">● ${T("Raum", "Room")}</span>` : ""}</span>
             <span class="mono sm muted">${seenCount}/${realTiles.length} ${T("gesehen", "read")}</span>
           </div>
           <button type="button" class="btn ghost icon sm" data-shelf-act="close" title="${T("Schließen (Esc)", "Close (Esc)")}">×</button>
-        </div>`;
+        </div>
+        ${bayKindSwitchHtml}`;
     }
 
     let pinsHtml = "";
@@ -37079,6 +37252,30 @@
   });
   $("#shelf-popover")?.addEventListener("click", (e) => {
     e.stopPropagation();
+    const kindBtn = e.target.closest("[data-shelf-bay-kind]");
+    if (kindBtn) {
+      const sp = activeSpace();
+      if (!sp || sp.isPersonalDesk) return;
+      const nextCol = kindBtn.dataset.shelfBayKind === "collection";
+      if (!!sp.collectionOnly !== nextCol) {
+        sp.collectionOnly = nextCol;
+        if (!sp.collectionOnly && (!sp.sources || !sp.sources.length)) {
+          sp.sources = ["offen"];
+          if (!IS_DEMO_BOOT) sp.liveOnly = true;
+        }
+        sp.lastUsedAt = Date.now();
+        persistSpacesLocal();
+        if (sp.sharedRoom && !sp.sharedRoom.revoked && typeof scheduleSharedRoomPush === "function") {
+          scheduleSharedRoomPush(sp);
+        }
+        renderSpacePills();
+        if (state.spacesDrawerOpen) renderSpacesOverview();
+        renderGrid();
+        renderShelfPopover();
+        toast(sp.collectionOnly ? T(`„${sp.name}“ ist jetzt eine feste Sammlung (0 % Zulauf)`, `"${sp.name}" is now a fixed collection (0% incoming feed)`) : T(`„${sp.name}“ läuft wieder als Live-Feed`, `"${sp.name}" is back in Live Feed mode`));
+      }
+      return;
+    }
     const snapBtn = e.target.closest("[data-table-snap]");
     if (snapBtn) {
       state.snapEnabled = snapBtn.dataset.tableSnap !== "off";

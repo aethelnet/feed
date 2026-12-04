@@ -164,7 +164,7 @@
     <div class="paper-lang-row">
       <div class="rd-row-between">
         <span class="mono sm muted" id="paper-lang-lbl" style="letter-spacing:0.06em;">SPRACHE</span>
-        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v179</span>
+        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v180</span>
       </div>
       <div class="lang-switch" role="group" aria-label="Language / Sprache">
         <button type="button" class="lang-btn" data-set-lang="de" title="Deutsch">DE</button>
@@ -250,11 +250,12 @@
       </div>
       <div id="social-radius-bar" class="social-radius-bar is-in-shelf" role="region" aria-label="Nähe &amp; Radius">
         <span class="sr-dot hidden" id="sr-dot" aria-hidden="true"></span>
-        <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="100" step="1" value="75" aria-label="Nähe von Freunde bis Welt stufenlos" />
+        <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="100" step="1" value="75" aria-label="Nähe von Nur Du bis Welt stufenlos" />
         <div class="sr-ticks" role="group" aria-label="Quellen-Herkunft direkt wählen">
-          <button type="button" class="sr-tick" data-sr="0" title="0 % — Direkte Freunde &amp; eng interagierte Nodes">Freunde</button>
-          <button type="button" class="sr-tick" data-sr="33" title="33 % — Bekannte (2. Grad) &amp; gelesene Quellen">Bekannte</button>
-          <button type="button" class="sr-tick" data-sr="67" title="67 % — Kuratierte Themen &amp; RSS-Feeds">Themen</button>
+          <button type="button" class="sr-tick" data-sr="0" title="0 % — Nur deine eigenen Notizen, Blätter &amp; lokalen Dateien">Nur Du</button>
+          <button type="button" class="sr-tick" data-sr="25" title="25 % — Eigene Notizen &amp; direkte Freunde">Freunde</button>
+          <button type="button" class="sr-tick" data-sr="50" title="50 % — Bekannte (2. Grad) &amp; gelesene Quellen">2. Grad</button>
+          <button type="button" class="sr-tick" data-sr="75" title="75 % — Kuratierte Themen, Digs &amp; RSS-Feeds dieses Fachs">Themen</button>
           <button type="button" class="sr-tick" data-sr="100" title="100 % — Offene Themen-Welt unabhängig von Kontakten">Welt</button>
         </div>
       </div>

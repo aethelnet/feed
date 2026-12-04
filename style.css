@@ -7396,6 +7396,16 @@ body.table-contact-sheet .tile.is-in-place-edit {
 .social-radius-bar.is-in-shelf .sr-ticks {
   gap: 2px;
 }
+.shelf-bay-switch {
+  display: flex;
+  width: 100%;
+  margin-top: 6px;
+}
+.shelf-bay-switch .seg-btn {
+  flex: 1;
+  text-align: center;
+  justify-content: center;
+}
 .social-radius-bar.is-in-shelf .sr-tick {
   font-size: 10.5px;
   padding: 2px 2px;
