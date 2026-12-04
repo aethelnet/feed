@@ -23791,6 +23791,14 @@
         state.unfoldedCard.card._bookHasMore = base._bookHasMore;
         state.unfoldedCard.card.isWebDistilled = true;
       }
+      if (state.modal && state.modal.card && (state.modal.card.id === base.id || state.modal.card.baseId === base.id)) {
+        state.modal.card.blocks = base.blocks;
+        state.modal.card._bookLoaded = true;
+        state.modal.card._bookNextOffset = base._bookNextOffset;
+        state.modal.card._bookTotalChars = base._bookTotalChars;
+        state.modal.card._bookHasMore = base._bookHasMore;
+        state.modal.card.isWebDistilled = true;
+      }
       return true;
     } catch {
       return false;
@@ -23812,17 +23820,32 @@
       await loadReadableBookIntoCard(base, 0);
       return;
     }
-    if (base.isWebDistilled || base._autoDistillTried || base._autoDistilling || base.isUserLocal || base.layout) return;
+    const textBlocks = Array.isArray(base.blocks) ? base.blocks.filter((b) => b && b.type === "text") : [];
+    const existingTextLen = textBlocks.reduce((acc, b) => acc + String(b.text || "").length, 0) || String(base.body || "").length;
+    // v190: Seamlessly upgrade legacy web-* distilled cards that were previously truncated at the old 10-block cap (e.g. saved Wikipedia articles)
+    const isLegacyTruncatedDistill = !!(
+      base.isWebDistilled &&
+      Number(base.distillVersion || 0) < 2 &&
+      !base.archiveBookId &&
+      !base.isPaperFulltext &&
+      !base.layout &&
+      !base.sheetBodyHtml &&
+      !base.isCollage &&
+      !base.isForgeDoc &&
+      String(base.id || "").startsWith("web-") &&
+      textBlocks.length >= 6 &&
+      textBlocks.length <= 12
+    );
+    if (!isLegacyTruncatedDistill && (base.isWebDistilled || base.isUserLocal || base.layout)) return;
+    if (base._autoDistillTried || base._autoDistilling) return;
     const extUrl = getCardPrimaryExternalUrl(base);
     if (!extUrl || !/^https?:\/\//i.test(extUrl)) return;
     if (detectAutoMediaBlockFromUrl(extUrl)) return;
     // Skip pure catalog/media adapters that already have rich native audio/video/gallery blocks
     const hasNativePlayable = Array.isArray(base.blocks) && base.blocks.some((b) => b && (b.type === "audio" || b.type === "video" || (b.type === "gallery" && (b.items || []).length >= 3)));
     if (hasNativePlayable && base.isLiveAdapter) return;
-    const textBlocks = Array.isArray(base.blocks) ? base.blocks.filter((b) => b && b.type === "text") : [];
-    const existingTextLen = textBlocks.reduce((acc, b) => acc + String(b.text || "").length, 0) || String(base.body || "").length;
-    // Already a full multi-paragraph article -> no need to re-fetch
-    if (!base.isRssItem && textBlocks.length >= 3 && existingTextLen >= 900) return;
+    // Already a full multi-paragraph article -> no need to re-fetch (except legacy 10-block truncated web cards)
+    if (!isLegacyTruncatedDistill && !base.isRssItem && textBlocks.length >= 3 && existingTextLen >= 900) return;
 
     base._autoDistillTried = true;
     base._autoDistilling = true;
@@ -23836,25 +23859,42 @@
       const data = await r.json();
       if (r.ok && data && data.ok && data.card && Array.isArray(data.card.blocks) && data.card.blocks.length) {
         const distBlocks = data.card.blocks;
-        const distTextLen = distBlocks.filter((b) => b && b.type === "text").reduce((acc, b) => acc + String(b.text || "").length, 0);
+        const distTextBlocks = distBlocks.filter((b) => b && b.type === "text");
+        const distTextLen = distTextBlocks.reduce((acc, b) => acc + String(b.text || "").length, 0);
         const hasDistMedia = distBlocks.some((b) => b && (b.type === "gallery" || b.type === "image" || b.type === "video" || b.type === "audio"));
-        if (distTextLen > existingTextLen + 80 || hasDistMedia) {
+        const gainedFulltext = distTextLen > existingTextLen + 80 || distTextBlocks.length > textBlocks.length;
+        if (gainedFulltext || (!isLegacyTruncatedDistill && hasDistMedia)) {
           base.blocks = distBlocks;
           if (data.card.coverImage && !base.coverImage) base.coverImage = data.card.coverImage;
           if (Array.isArray(data.card.mediaImages) && data.card.mediaImages.length) base.mediaImages = data.card.mediaImages;
           base.isWebDistilled = true;
+          base.distillVersion = Number(data.card.distillVersion || 2);
+          if (isLegacyTruncatedDistill && !base._inAppPreview) {
+            upsertPersistedCard(base, false).catch(() => {});
+          }
           if (state.unfoldedCard && state.unfoldedCard.baseId === base.id) {
             state.unfoldedCard.card.blocks = distBlocks;
             state.unfoldedCard.card.isWebDistilled = true;
+            state.unfoldedCard.card.distillVersion = base.distillVersion;
             if (data.card.mediaImages) state.unfoldedCard.card.mediaImages = data.card.mediaImages;
             state.readerViewMode = computeDefaultReaderViewMode(base, activeSpace());
           }
+          if (state.modal && state.modal.card && (state.modal.card.id === base.id || state.modal.card.baseId === base.id)) {
+            state.modal.card.blocks = distBlocks;
+            state.modal.card.isWebDistilled = true;
+            state.modal.card.distillVersion = base.distillVersion;
+          }
+        } else if (isLegacyTruncatedDistill) {
+          base.distillVersion = Number(data.card.distillVersion || 2);
         }
       }
     } catch {}
     finally {
       base._autoDistilling = false;
-      if (state.unfoldedCard && state.unfoldedCard.baseId === base.id) {
+      if (
+        (state.unfoldedCard && state.unfoldedCard.baseId === base.id) ||
+        (state.modal && state.modal.card && (state.modal.card.id === base.id || state.modal.card.baseId === base.id))
+      ) {
         refreshActiveReader();
       }
     }
@@ -24166,14 +24206,15 @@
           .replace(/\s*\[\s*(bearbeiten|quelltext bearbeiten|edit)\s*\]\s*$/i, "")
           .replace(/\*\*/g, "")
           .trim();
-      const mBold = raw.match(/^\*\*([^*]{3,140})\*\*$/);
+      const mBold = raw.match(/^\*\*([^*]{3,160})\*\*$/);
       if (mBold) {
         const clean = cleanHeading(mBold[1]);
         if (clean.length >= 3 && !/^(inhaltsverzeichnis|table of contents|contents|navigation)$/i.test(clean)) {
-          return { text: clean, level: 2 };
+          const explicitLvl = Number(b.headingLevel || 0);
+          return { text: clean, level: explicitLvl === 3 ? 3 : explicitLvl === 1 ? 1 : 2 };
         }
       }
-      const mMd = raw.match(/^(#{1,3})\s+(.{3,140})$/);
+      const mMd = raw.match(/^(#{1,3})\s+(.{3,160})$/);
       if (mMd) {
         const clean = cleanHeading(mMd[2]);
         if (clean.length >= 3 && !/^(inhaltsverzeichnis|table of contents|contents|navigation)$/i.test(clean)) {

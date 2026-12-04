@@ -841,7 +841,7 @@ class ArticleDistiller(HTMLParser):
 
     SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "aside", "form", "iframe", "template", "button"}
     VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
-    BLOCK_TAGS = {"p", "h1", "h2", "h3", "blockquote", "pre", "li"}
+    BLOCK_TAGS = {"p", "h1", "h2", "h3", "h4", "blockquote", "pre", "li"}
 
     def __init__(self, base_url: str):
         super().__init__(convert_charrefs=True)
@@ -850,6 +850,7 @@ class ArticleDistiller(HTMLParser):
         self.skip_until_depth: int | None = None
         self.in_title = False
         self.in_main = 0
+        self._main_depths: list[int] = []
         self.active_tag: str | None = None
         self.buf: list[str] = []
         self.page_title = ""
@@ -908,11 +909,11 @@ class ArticleDistiller(HTMLParser):
             tokens = [tok for tok in re.split(r"\s+", cls_id.strip()) if tok]
             skip_by_cls = any(
                 re.fullmatch(
-                    r"(cookie[-_]?banner|cookie[-_]?consent|consent[-_]?banner|sidebar|site[-_]?sidebar|advert(isement)?|ad[-_]?slot|promo[-_]?box|newsletter[-_]?(box|popup|form)|popup|modal|site[-_]?nav|navbar|nav[-_]?menu|breadcrumb(s)?|related[-_]?(articles|stories|posts|links|content|news)|more[-_]?stories|recommendations)",
+                    r"(cookie[-_]?banner|cookie[-_]?consent|consent[-_]?banner|sidebar|site[-_]?sidebar|advert(isement)?|ad[-_]?slot|promo[-_]?box|newsletter[-_]?(box|popup|form)|popup|modal|site[-_]?nav|navbar|nav[-_]?menu|breadcrumb(s)?|related[-_]?(articles|stories|posts|links|content|news)|more[-_]?stories|recommendations|vector-dropdown|vector-page-toolbar|vector-page-titlebar-toc|vector-toc|vector-column-start|vector-column-end|vector-header-container|p-lang-btn|mw-jump-link|mw-editsection|mw-indicators|mw-empty-elt|catlinks|printfooter|navbox|navbox-container|navileiste|klappleiste|erweiterte-navigationsleiste|sistersitebox|ambox|mbox-small|noprint|mw-references-wrap|reflist|refbegin|refend|authority-control|normdaten|toc|toccolours)",
                     tok,
                 )
                 for tok in tokens
-            )
+            ) or (t == "ol" and "references" in tokens)
         if t == "iframe":
             isrc = (attr.get("src") or attr.get("data-src") or "").strip()
             if isrc:
@@ -931,8 +932,9 @@ class ArticleDistiller(HTMLParser):
         if t == "title":
             self.in_title = True
             return
-        if t in ("article", "main") or re.search(r"\b(article|post-content|entry-content|story-body|prose)\b", cls_id):
-            self.in_main += 1
+        if not is_void and (t in ("article", "main") or re.search(r"\b(article|post-content|entry-content|story-body|prose|mw-parser-output)\b", cls_id)):
+            self._main_depths.append(parent_depth)
+            self.in_main = len(self._main_depths)
         if t == "picture":
             self._in_picture = True
             self._pic_best_url = ""
@@ -1026,8 +1028,9 @@ class ArticleDistiller(HTMLParser):
         if t == "title":
             self.in_title = False
             return
-        if t in ("article", "main") and self.in_main > 0:
-            self.in_main -= 1
+        while self._main_depths and self.tag_depth <= self._main_depths[-1]:
+            self._main_depths.pop()
+        self.in_main = len(self._main_depths)
         if t == "picture" and self._in_picture:
             self._in_picture = False
             if self._pic_best_url:
@@ -1076,8 +1079,12 @@ class ArticleDistiller(HTMLParser):
                 blk = {"type": "code", "code": text[:1600]}
             elif t == "blockquote" and len(text) >= 18:
                 blk = {"type": "quote", "text": text[:600], "cite": ""}
-            elif t in ("h1", "h2", "h3") and len(text) >= 4:
-                blk = {"type": "text", "text": f"**{text[:160]}**"}
+            elif t in ("h1", "h2", "h3", "h4") and len(text) >= 3:
+                h_clean = re.sub(r"\s*\[\s*(?:bearbeiten(?:\s*\|\s*quelltext bearbeiten)?|quelltext bearbeiten|edit)\s*\]\s*$", "", text, flags=re.I).strip()
+                if len(h_clean) < 3 or re.fullmatch(r"(inhaltsverzeichnis|table of contents|contents|navigation)", h_clean, re.I):
+                    return
+                h_lvl = 1 if t == "h1" else (2 if t == "h2" else 3)
+                blk = {"type": "text", "text": f"**{h_clean[:160]}**", "headingLevel": h_lvl}
             elif len(text) >= 28:
                 clipped = text[:1400]
                 # Never leave a half-cut inline markdown link at the end of a clipped paragraph
@@ -1757,8 +1764,54 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     )[:42]
     desc = clean_ws(parser.meta.get("og:description") or parser.meta.get("description") or "")
 
-    raw_blocks = parser.blocks_main if len(parser.blocks_main) >= 2 else parser.blocks_all
-    blocks = list(raw_blocks[:10])
+    is_longform_doc = any(
+        domain == d or domain.endswith("." + d)
+        for d in (
+            "wikipedia.org",
+            "wikisource.org",
+            "wikibooks.org",
+            "wikiversity.org",
+            "wiktionary.org",
+            "gutenberg.org",
+            "zeno.org",
+            "arxiv.org",
+            "plato.stanford.edu",
+            "britannica.com",
+        )
+    )
+    max_text_blocks = 400 if is_longform_doc else 120
+    raw_blocks = list(parser.blocks_main if len(parser.blocks_main) >= 2 else parser.blocks_all)
+
+    # Drop redundant leading H1 heading that merely repeats the article title (e.g. "Berlin" under "Berlin – Wikipedia")
+    def _is_heading_blk(b: dict) -> bool:
+        if not isinstance(b, dict) or b.get("type") != "text":
+            return False
+        t_s = str(b.get("text") or "").strip()
+        return t_s.startswith("**") and t_s.endswith("**") and len(t_s) >= 7
+
+    if raw_blocks and _is_heading_blk(raw_blocks[0]) and int(raw_blocks[0].get("headingLevel") or 2) == 1:
+        h0_norm = clean_ws(raw_blocks[0]["text"].strip("*")).lower()
+        t_norm = clean_ws(re.split(r"\s+[–—|\-]\s+", title, maxsplit=1)[0]).lower()
+        if h0_norm == t_norm or h0_norm == clean_ws(title).lower():
+            raw_blocks.pop(0)
+
+    # Drop empty boilerplate footnote headings (e.g. "Einzelnachweise" / "References") left empty after skipping footnote lists
+    cleaned_blocks: list[dict] = []
+    for idx_b, blk in enumerate(raw_blocks):
+        if _is_heading_blk(blk):
+            h_txt = clean_ws(str(blk.get("text") or "").strip("*"))
+            if re.fullmatch(r"(einzelnachweise|references|footnotes|citations|belege|anmerkungen)", h_txt, re.I):
+                nxt = raw_blocks[idx_b + 1] if idx_b + 1 < len(raw_blocks) else None
+                if nxt is None or _is_heading_blk(nxt):
+                    continue
+        cleaned_blocks.append(blk)
+    raw_blocks = cleaned_blocks
+
+    # Strip trailing empty section headings
+    while raw_blocks and _is_heading_blk(raw_blocks[-1]):
+        raw_blocks.pop()
+
+    blocks = list(raw_blocks[:max_text_blocks])
     if not blocks and desc:
         blocks = [{"type": "text", "text": desc}]
     if not blocks:
@@ -2062,6 +2115,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "visibility": "local",
             "isUserLocal": True,
             "isWebDistilled": True,
+            "distillVersion": 2,
             "isCatalogPage": is_catalog_page,
             "catalogItems": catalog_items if is_catalog_page else [],
             "catalogSearch": catalog_search,
@@ -3623,13 +3677,16 @@ def _parse_book_chunk_to_blocks(raw_text: str, offset: int = 0, chunk_chars: int
         # Skip pure page numbers or OCR artifacts
         if re.fullmatch(r"[\d\s.\-–—|]+", joined):
             continue
-        is_heading = (
-            len(joined) <= 96
-            and (
-                bool(chap_re.match(joined))
-                or (len(lines) == 1 and len(joined) >= 4 and joined.isupper() and any(ch.isalpha() for ch in joined))
-            )
+        alpha_chars = sum(1 for ch in joined if ch.isalpha())
+        is_clean_allcaps = (
+            len(lines) == 1
+            and 4 <= len(joined) <= 84
+            and joined.isupper()
+            and alpha_chars >= 4
+            and alpha_chars / max(1, len(joined.replace(" ", ""))) >= 0.72
+            and not re.search(r"[\\^~|<>{}\[\]=]", joined)
         )
+        is_heading = len(joined) <= 96 and (bool(chap_re.match(joined)) or is_clean_allcaps)
         if is_heading:
             blocks.append({"type": "text", "text": f"**{joined[:120]}**"})
         elif len(joined) >= 18:

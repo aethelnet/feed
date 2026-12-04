@@ -2774,6 +2774,79 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
             self.assertEqual(r2["rev"], 2)
             self.assertEqual(store.get_vault(alice[2])["ciphertext"], ct2)
 
+    def test_v190_long_wikipedia_fulltext_toc_and_book_ocr_noise(self):
+        """Long Wikipedia articles must keep full text & nested h2/h3 TOC headings (not truncate at 10 blocks) while stripping Vector chrome & footnotes."""
+        import feed_server as fs
+
+        sections_html = []
+        for idx in range(1, 9):
+            sections_html.append(
+                f'<div class="mw-heading mw-heading2"><h2 id="S{idx}">Abschnitt {idx}</h2>'
+                f'<span class="mw-editsection">[Bearbeiten | Quelltext bearbeiten]</span></div>'
+                f'<p>Ausführlicher Absatz eins zu Abschnitt {idx} über Architektur, Geschichte und Technik dieses Themas.</p>'
+                f'<div class="mw-heading mw-heading3"><h3 id="U{idx}">Unterabschnitt {idx}.1</h3></div>'
+                f'<p>Vertiefender Absatz zwei zu Unterabschnitt {idx}.1 mit genügend Inhalt für die Volltext-Prüfung.</p>'
+            )
+        wiki_html = f"""<!doctype html><html lang="de"><head>
+        <title>Synthesizer – Wikipedia</title>
+        <meta property="og:title" content="Synthesizer – Wikipedia" />
+        <meta property="og:image" content="https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Minimoog.jpg/800px-Minimoog.jpg" />
+        </head><body>
+        <main id="content">
+          <div id="p-lang-btn" class="vector-dropdown mw-portlet"><ul><li>Srpskohrvatski / српскохрватски</li></ul></div>
+          <div class="vector-page-toolbar"><ul><li>Lesen Bearbeiten Versionsgeschichte</li></ul></div>
+          <h1 id="firstHeading" class="firstHeading">Synthesizer</h1>
+          <div id="mw-content-text"><div class="mw-parser-output">
+            <table class="infobox"><tr><td><img src="https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Minimoog.jpg/800px-Minimoog.jpg" width="400" height="300" alt="Minimoog" /></td></tr></table>
+            <p>Ein Synthesizer ist ein elektronisches Musikinstrument, das Klänge auf elektronischem Weg erzeugt.</p>
+            <p>Ein zweiter Einleitungsabsatz mit weiterem Kontext zur Geschichte und Bedeutung in der Musik.</p>
+            {"".join(sections_html)}
+            <div class="mw-heading mw-heading2"><h2 id="Einzelnachweise">Einzelnachweise</h2></div>
+            <div class="mw-references-wrap"><ol class="references">
+              <li>↑ Fußnote eins die nicht den Volltext zumüllen soll.</li>
+              <li>↑ Fußnote zwei mit noch mehr Referenz-Rauschen.</li>
+            </ol></div>
+            <div class="navbox-container"><p>Navigationsleiste sollte niemals im Text erscheinen.</p></div>
+            <div id="catlinks" class="catlinks"><p>Kategorie: Elektronisches Musikinstrument</p></div>
+          </div></div>
+        </main></body></html>"""
+
+        res = fs.distill_html_to_card(wiki_html, "https://de.wikipedia.org/wiki/Synthesizer")
+        card = res["card"]
+        self.assertGreaterEqual(card.get("distillVersion", 0), 2)
+        text_blocks = [b for b in card["blocks"] if b.get("type") == "text"]
+        # Must NOT be capped at 10 blocks — all 8 sections + 8 subsections + 18 paragraphs must survive!
+        self.assertGreaterEqual(len(text_blocks), 30)
+        headings = [(b.get("headingLevel"), b["text"]) for b in text_blocks if b["text"].startswith("**") and b["text"].endswith("**")]
+        # Duplicate leading H1 "Synthesizer" and empty "Einzelnachweise" must both be stripped
+        h_texts = [h[1] for h in headings]
+        self.assertNotIn("**Synthesizer**", h_texts)
+        self.assertNotIn("**Einzelnachweise**", h_texts)
+        self.assertIn((2, "**Abschnitt 1**"), headings)
+        self.assertIn((3, "**Unterabschnitt 1.1**"), headings)
+        self.assertIn((2, "**Abschnitt 8**"), headings)
+        self.assertIn((3, "**Unterabschnitt 8.1**"), headings)
+        joined = " ".join(b["text"] for b in text_blocks)
+        self.assertNotIn("Srpskohrvatski", joined)
+        self.assertNotIn("Fußnote eins", joined)
+        self.assertNotIn("Navigationsleiste", joined)
+        self.assertNotIn("Kategorie:", joined)
+        self.assertIn("Unterabschnitt 8.1", joined)
+        self.assertTrue(card.get("coverImage") and "/api/proxy/image?url=" in card["coverImage"])
+
+        # Book OCR garbage lines must NOT pollute Reader-TOC while real chapter headings remain intact
+        noisy_book = (
+            "\\ GIVEN\n\n"
+            "Y : ^-M\n\n"
+            "CHAPTER I\n\n"
+            "It was on a dreary night of November that I beheld the accomplishment of my toils.\n\n"
+            "KAPITEL 2\n\n"
+            "Der Morgen brach kühl über dem See an und die Stadt lag noch still im Nebel.\n"
+        )
+        book_blocks, _, _ = fs._parse_book_chunk_to_blocks(noisy_book, offset=0)
+        book_heads = [b["text"] for b in book_blocks if b["text"].startswith("**") and b["text"].endswith("**")]
+        self.assertEqual(book_heads, ["**CHAPTER I**", "**KAPITEL 2**"])
+
 
 if __name__ == "__main__":
     unittest.main()
