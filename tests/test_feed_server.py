@@ -2593,6 +2593,50 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
             fs._adapter_audius = orig_audius
             fs._fetch_discogs_release_videos = orig_discogs
 
+    def test_v188_archive_meta_prefers_mp3_over_ogg_flac_and_skips_private(self):
+        """v188: /api/adapters/archive-meta skips private files and prioritizes mobile-safe MP3/M4A over OGG/FLAC."""
+        import feed_server as fs
+        import http.client
+        import threading
+        from unittest.mock import patch
+
+        fake_meta = json.dumps({
+            "metadata": {"title": "Live Dub Session"},
+            "files": [
+                {"name": "01-locked.mp3", "private": "true", "length": "180"},
+                {"name": "02-session.ogg", "title": "Session 2", "length": "200"},
+                {"name": "02-session.flac", "title": "Session 2", "length": "200"},
+                {"name": "02-session.mp3", "title": "Session 2", "length": "200"},
+                {"name": "03-only-ogg.ogg", "title": "Only Ogg", "length": "140"},
+            ],
+        }).encode("utf-8")
+
+        class _H(fs.FeedRequestHandler):
+            allow_local_test = True
+
+        httpd = fs.ThreadingHTTPServer(("127.0.0.1", 0), _H)
+        port = httpd.server_address[1]
+        th = threading.Thread(target=httpd.serve_forever, daemon=True)
+        th.start()
+        try:
+            with patch.object(fs, "fetch_url_bytes", return_value=(fake_meta, "application/json", "https://archive.org/metadata/test-id")):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.request("GET", "/api/adapters/archive-meta?id=test-id")
+                resp = conn.getresponse()
+                body = json.loads(resp.read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(body["ok"])
+                names = [t["fileName"] for t in body["audioTracks"]]
+                self.assertNotIn("01-locked.mp3", names)
+                self.assertEqual(names[0], "02-session.mp3")
+                self.assertEqual(names[1], "03-only-ogg.ogg")
+                self.assertEqual(len(names), 2)
+                self.assertTrue(body["audioTracks"][0]["audioUrl"].startswith("/api/proxy/audio?url="))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
     def test_v163_public_and_e2ee_geo_relay_roundtrip(self):
         def b64u(raw: bytes) -> str:
             return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")

@@ -22769,8 +22769,8 @@
       const warnTxt =
         dp.reason === "proxy-blocked"
           ? T(
-              `${prov} blockiert den Server-Proxy (Bot-Schutz). Direkt-Wiedergabe legt deine IP gegenüber ${prov} offen.`,
-              `${prov} blocks the server proxy (anti-bot). Direct playback exposes your IP to ${prov}.`
+              `${prov} konnte über den Server-Proxy nicht geladen werden (Bot-Schutz oder Timeout beim Anbieter). Direkt-Wiedergabe legt deine IP gegenüber ${prov} offen.`,
+              `${prov} failed via the server proxy (anti-bot or provider timeout). Direct playback exposes your IP to ${prov}.`
             )
           : T(
               `${prov} läuft nur als externer Player ohne Server-Proxy — ab Klick sieht ${prov} deine IP.`,
@@ -28565,6 +28565,22 @@
     });
   });
 
+  window.addEventListener("feed-audio-direct-failed", (ev) => {
+    const det = ev?.detail || {};
+    const cur = state.audioNow;
+    const provRaw = det.provider || (cur && (cur.provider || cur.fallbackBlock?.adapterId)) || "Audio";
+    const prov = formatMediaProviderTag(provRaw, false, "") || provRaw || "Audio";
+    const reason = String(det.reason || "");
+    const code = Number(det.errCode || 0);
+    if (reason === "mixed-content" || reason === "proxy-http-unreachable") {
+      toast(T(`${prov} sendet nur unverschlüsseltes HTTP und antwortet am Proxy gerade nicht — Original ↗ prüfen`, `${prov} only serves plain HTTP and is unreachable via proxy right now — check Original ↗`));
+    } else if (reason === "unsupported-or-blocked" || code === 4) {
+      toast(T(`${prov} antwortet gerade nicht, ist gesperrt oder das Format wird auf diesem Gerät nicht unterstützt — Original ↗ prüfen`, `${prov} is unreachable, restricted, or unsupported on this device — check Original ↗`));
+    } else {
+      toast(T(`${prov} ist gerade nicht erreichbar (Timeout oder Störung beim Anbieter) — Original ↗ prüfen`, `${prov} is currently unreachable (provider timeout or outage) — check Original ↗`));
+    }
+  });
+
   // v71/v88/v147: Safe Privacy Video/Audio Embed Allowlist + Selective Essential-Only Embed Prep!
   function isSafeVideoEmbedUrl(url) {
     try {
@@ -28708,6 +28724,18 @@
       if (!vid.loop && Array.isArray(state.mediaQueue) && state.mediaQueue.length > 0) {
         setTimeout(() => playNextInMediaQueue(), 200);
       }
+    }
+  }, true);
+
+  document.addEventListener("error", (e) => {
+    const vid = e.target;
+    if (vid && vid.tagName === "VIDEO" && vid.classList.contains("cm-native-video") && vid.getAttribute("src")) {
+      const errCode = Number((vid.error && vid.error.code) || 0);
+      toast(
+        errCode === 4
+          ? T("Video konnte nicht geladen werden (Quelle nicht erreichbar oder Format auf diesem Gerät nicht unterstützt)", "Video failed to load (source unreachable or unsupported codec on this device)")
+          : T("Video-Stream gerade nicht erreichbar — Original ↗ prüfen", "Video stream currently unreachable — check Original ↗")
+      );
     }
   }, true);
 

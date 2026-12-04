@@ -4558,7 +4558,12 @@ def _adapter_archive_video(query: str, limit: int, keys: dict, *, allow_local_te
             f_raw, f_type, _ = fetch_url_bytes(f"https://archive.org/metadata/{urllib.parse.quote(ident)}/files", allow_local_test=allow_local_test)
             f_data = json.loads(decode_bytes(f_raw, f_type))
             files = f_data.get("result") if isinstance(f_data, dict) else []
-            mp4_cands = [f for f in (files or []) if isinstance(f, dict) and str(f.get("name") or "").lower().endswith(".mp4")]
+            mp4_cands = [
+                f for f in (files or [])
+                if isinstance(f, dict)
+                and str(f.get("name") or "").lower().endswith(".mp4")
+                and str(f.get("private") or "").strip().lower() not in ("true", "1", "yes")
+            ]
             # Prefer standard H.264 derivative or smallest clean mp4
             mp4_cands.sort(key=lambda f: (0 if "h.264" in str(f.get("format") or "").lower() else 1, int(str(f.get("size") or "999999999") or 999999999)))
             if mp4_cands:
@@ -9499,26 +9504,36 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 data = json.loads(decode_bytes(raw, ctype))
                 meta = (data.get("metadata") if isinstance(data, dict) else {}) or {}
                 files = (data.get("files") if isinstance(data, dict) else []) or []
-                audio_tracks = []
-                for f in files:
+                # v188: Skip private/borrow-locked files & prefer mobile-universal MP3/M4A over FLAC/OGG (iOS Safari cannot play .ogg)
+                codec_rank = {"mp3": 0, "m4a": 1, "flac": 2, "ogg": 3}
+                by_stem: dict[str, tuple[int, int, dict]] = {}
+                for idx_f, f in enumerate(files):
                     if not isinstance(f, dict):
                         continue
-                    fname = str(f.get("name") or "")
-                    if not fname or not re.search(r"\.(mp3|ogg|flac|m4a)$", fname, re.I) or re.search(r"64kb", fname, re.I):
+                    if str(f.get("private") or "").strip().lower() in ("true", "1", "yes"):
                         continue
+                    fname = str(f.get("name") or "")
+                    m_ext = re.search(r"\.(mp3|ogg|flac|m4a)$", fname, re.I)
+                    if not fname or not m_ext or re.search(r"64kb", fname, re.I):
+                        continue
+                    ext = m_ext.group(1).lower()
+                    rank = codec_rank.get(ext, 9)
+                    stem_key = re.sub(r"\.[^.]+$", "", fname).lower()
                     raw_dl = f"https://archive.org/download/{urllib.parse.quote(ident)}/{'/'.join(urllib.parse.quote(p) for p in fname.split('/'))}"
                     try:
                         dur_s = max(10, int(round(float(f.get("length") or 120))))
                     except Exception:
                         dur_s = 120
-                    audio_tracks.append({
+                    cand = {
                         "name": clean_ws(str(f.get("title") or re.sub(r"\.[^.]+$", "", fname)))[:84],
                         "fileName": fname,
                         "durationSec": dur_s,
                         "audioUrl": proxy_audio_url(raw_dl),
-                    })
-                    if len(audio_tracks) >= 8:
-                        break
+                    }
+                    prev = by_stem.get(stem_key)
+                    if prev is None or rank < prev[0]:
+                        by_stem[stem_key] = (rank, idx_f if prev is None else prev[1], cand)
+                audio_tracks = [item[2] for item in sorted(by_stem.values(), key=lambda x: (x[0], x[1]))[:8]]
                 readable_files = []
                 for f in files:
                     if not isinstance(f, dict):
