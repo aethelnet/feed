@@ -854,13 +854,16 @@
   function buildSheetPageStyleVars(docStyle) {
     const parts = [];
     const dimAlpha = (Math.max(0, Math.min(80, Number(docStyle.bgDim || 0))) / 100).toFixed(2);
+    const effBg = docStyle.bgImage ? (docStyle.bg || "#151517") : docStyle.bg;
+    const effInk = docStyle.ink || (effBg ? sheetAutoContrastInk(effBg) : "");
     if (docStyle.bgImage) {
       const safeUrl = docStyle.bgImage.replace(/"/g, "%22").replace(/\)/g, "%29");
-      parts.push(`background-color:${docStyle.bg || "#151517"};`);
+      parts.push(`background-color:${effBg};`);
       parts.push(`background-image:linear-gradient(rgba(12,12,15,${dimAlpha}),rgba(12,12,15,${dimAlpha})),url("${safeUrl}");`);
       parts.push(`background-size:cover;background-position:center;`);
+      parts.push(`--surface:${effBg};--bg:color-mix(in srgb,${effBg} 92%,${effInk || "#f5f4ef"});--surface-2:color-mix(in srgb,${effBg} 85%,${effInk || "#f5f4ef"});`);
     } else if (docStyle.bg) {
-      parts.push(`background:${docStyle.bg};--surface:${docStyle.bg};`);
+      parts.push(`background:${docStyle.bg};--surface:${docStyle.bg};--bg:color-mix(in srgb,${docStyle.bg} 94%,${effInk || "#ffffff"});--surface-2:color-mix(in srgb,${docStyle.bg} 88%,${effInk || "#ffffff"});`);
     }
     if (docStyle.ink) {
       parts.push(`color:${docStyle.ink};--text:${docStyle.ink};--text-2:color-mix(in srgb,${docStyle.ink} 78%,transparent);--muted:color-mix(in srgb,${docStyle.ink} 66%,transparent);--border:color-mix(in srgb,${docStyle.ink} 22%,transparent);--border-strong:color-mix(in srgb,${docStyle.ink} 38%,transparent);`);
@@ -4301,7 +4304,13 @@
             pageEl.style.background = hex;
             pageEl.style.color = ink;
             pageEl.style.setProperty("--text", ink);
+            pageEl.style.setProperty("--text-2", `color-mix(in srgb,${ink} 78%,transparent)`);
+            pageEl.style.setProperty("--muted", `color-mix(in srgb,${ink} 66%,transparent)`);
+            pageEl.style.setProperty("--border", `color-mix(in srgb,${ink} 22%,transparent)`);
+            pageEl.style.setProperty("--border-strong", `color-mix(in srgb,${ink} 38%,transparent)`);
             pageEl.style.setProperty("--surface", hex);
+            pageEl.style.setProperty("--bg", `color-mix(in srgb,${hex} 94%,${ink})`);
+            pageEl.style.setProperty("--surface-2", `color-mix(in srgb,${hex} 88%,${ink})`);
           }
         }
         return;
