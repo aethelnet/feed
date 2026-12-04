@@ -42,7 +42,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VERSION = "0.180.0"
+APP_VERSION = "0.181.0"
 ROOT_DIR = Path(__file__).resolve().parent
 
 
@@ -7550,10 +7550,16 @@ class SocialStore:
                         rev INTEGER NOT NULL DEFAULT 1,
                         ciphertext TEXT NOT NULL,
                         updated_at INTEGER NOT NULL,
-                        last_pub_id TEXT NOT NULL DEFAULT ''
+                        last_pub_id TEXT NOT NULL DEFAULT '',
+                        write_policy TEXT NOT NULL DEFAULT 'anyone'
                     )
                     """
                 )
+                room_cols = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(social_rooms)").fetchall()
+                }
+                if "write_policy" not in room_cols:
+                    conn.execute("ALTER TABLE social_rooms ADD COLUMN write_policy TEXT NOT NULL DEFAULT 'anyone'")
 
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict:
@@ -8241,7 +8247,7 @@ class SocialStore:
         with self._lock:
             with self._connect() as conn:
                 row = conn.execute(
-                    "SELECT room_id, owner_pub_id, token_hash, rev, ciphertext, updated_at, last_pub_id FROM social_rooms WHERE room_id = ?",
+                    "SELECT room_id, owner_pub_id, token_hash, rev, ciphertext, updated_at, last_pub_id, write_policy FROM social_rooms WHERE room_id = ?",
                     (clean_rid,),
                 ).fetchone()
         if not row:
@@ -8255,6 +8261,7 @@ class SocialStore:
             "ciphertext": row["ciphertext"],
             "updatedAt": int(row["updated_at"]),
             "lastPubId": row["last_pub_id"] or "",
+            "writePolicy": str(row["write_policy"] or "anyone") if str(row["write_policy"] or "") in ("anyone", "owner") else "anyone",
         }
 
     def upsert_room(self, payload: dict) -> dict:
@@ -8292,15 +8299,24 @@ class SocialStore:
         if not verify_p256_signature(pub_key, sig, msg):
             raise PermissionError("Ungültige kryptografische Raum-Signatur")
         tok_hash = hashlib.sha256(tok.encode("utf-8")).hexdigest()
+        req_policy = str(payload.get("writePolicy") or "").strip().lower()
+        if req_policy not in ("anyone", "owner"):
+            req_policy = ""
         with self._lock:
             with self._connect() as conn:
                 cur = conn.execute(
-                    "SELECT room_id, owner_pub_id, token_hash, rev, ciphertext, updated_at, last_pub_id FROM social_rooms WHERE room_id = ?",
+                    "SELECT room_id, owner_pub_id, token_hash, rev, ciphertext, updated_at, last_pub_id, write_policy FROM social_rooms WHERE room_id = ?",
                     (clean_rid,),
                 ).fetchone()
                 if cur:
                     if not hmac.compare_digest(str(cur["token_hash"] or ""), tok_hash):
                         raise PermissionError("Raum-Token stimmt nicht — Zugriff verweigert")
+                    cur_policy = str(cur["write_policy"] or "anyone")
+                    if cur_policy not in ("anyone", "owner"):
+                        cur_policy = "anyone"
+                    is_owner = str(cur["owner_pub_id"] or "") == pub_id
+                    if cur_policy == "owner" and not is_owner:
+                        raise PermissionError("Nur lesen: nur der Raum-Ersteller darf Änderungen speichern")
                     if rev <= int(cur["rev"]):
                         raise VaultConflictError(
                             {
@@ -8310,11 +8326,13 @@ class SocialStore:
                                 "ciphertext": cur["ciphertext"],
                                 "updatedAt": int(cur["updated_at"]),
                                 "lastPubId": cur["last_pub_id"] or "",
+                                "writePolicy": cur_policy,
                             }
                         )
+                    next_policy = req_policy if (is_owner and req_policy) else cur_policy
                     conn.execute(
-                        "UPDATE social_rooms SET rev = ?, ciphertext = ?, updated_at = ?, last_pub_id = ? WHERE room_id = ?",
-                        (rev, ciphertext, updated_at, pub_id, clean_rid),
+                        "UPDATE social_rooms SET rev = ?, ciphertext = ?, updated_at = ?, last_pub_id = ?, write_policy = ? WHERE room_id = ?",
+                        (rev, ciphertext, updated_at, pub_id, next_policy, clean_rid),
                     )
                     conn.commit()
                     return {
@@ -8324,18 +8342,20 @@ class SocialStore:
                         "ciphertext": ciphertext,
                         "updatedAt": updated_at,
                         "lastPubId": pub_id,
+                        "writePolicy": next_policy,
                     }
                 if rev != 1:
                     raise LookupError("Raum existiert nicht mehr (wurde rotiert oder beendet)")
                 tot_r = int(conn.execute("SELECT COUNT(*) FROM social_rooms").fetchone()[0])
                 if tot_r >= 20_000:
                     raise ValueError("Raum-Kapazität erreicht")
+                init_policy = req_policy or "anyone"
                 conn.execute(
                     """
-                    INSERT INTO social_rooms (room_id, owner_pub_id, owner_pub_key, token_hash, rev, ciphertext, updated_at, last_pub_id)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO social_rooms (room_id, owner_pub_id, owner_pub_key, token_hash, rev, ciphertext, updated_at, last_pub_id, write_policy)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (clean_rid, pub_id, pub_key, tok_hash, rev, ciphertext, updated_at, pub_id),
+                    (clean_rid, pub_id, pub_key, tok_hash, rev, ciphertext, updated_at, pub_id, init_policy),
                 )
                 conn.commit()
                 return {
@@ -8345,6 +8365,7 @@ class SocialStore:
                     "ciphertext": ciphertext,
                     "updatedAt": updated_at,
                     "lastPubId": pub_id,
+                    "writePolicy": init_policy,
                 }
 
     def delete_room(self, room_id: str, owner_pub_id: str) -> int:
@@ -9301,7 +9322,13 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     return
                 if since_rev > 0 and int(room.get("rev") or 0) <= since_rev:
                     self._send_json(
-                        {"ok": True, "unchanged": True, "rev": int(room.get("rev") or 1), "ownerPubId": room.get("ownerPubId") or ""},
+                        {
+                            "ok": True,
+                            "unchanged": True,
+                            "rev": int(room.get("rev") or 1),
+                            "ownerPubId": room.get("ownerPubId") or "",
+                            "writePolicy": room.get("writePolicy") or "anyone",
+                        },
                         cors=True,
                     )
                     return
@@ -9677,6 +9704,13 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     self._send_json({"ok": False, "conflict": True, "room": conf.remote}, status=HTTPStatus.CONFLICT, cors=True)
                 except LookupError as exc:
                     self._send_json({"ok": False, "revoked": True, "error": str(exc)}, status=HTTPStatus.GONE, cors=True)
+                except PermissionError as exc:
+                    msg_txt = str(exc)
+                    self._send_json(
+                        {"ok": False, "readOnly": ("Nur lesen" in msg_txt), "error": msg_txt},
+                        status=HTTPStatus.FORBIDDEN,
+                        cors=True,
+                    )
                 return
             if parsed.path == "/api/social/post":
                 post = self._get_social_store().create_post(body)

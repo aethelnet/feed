@@ -2969,6 +2969,7 @@
         roomId: cleanId,
         rev: Number(data.rev || sinceRev || 1),
         ownerPubId: data.ownerPubId || "",
+        writePolicy: data.writePolicy === "owner" ? "owner" : "anyone",
       };
     }
     if (!resp.ok || !data.ok || !data.room?.ciphertext) {
@@ -2982,11 +2983,12 @@
       rev: Number(data.room.rev || 1),
       updatedAt: Number(data.room.updatedAt || 0),
       lastPubId: data.room.lastPubId || "",
+      writePolicy: data.room.writePolicy === "owner" ? "owner" : "anyone",
       data: decrypted,
     };
   }
 
-  async function pushSharedRoom(roomId, roomKey, snapshotObj, { expectedRev = 0 } = {}) {
+  async function pushSharedRoom(roomId, roomKey, snapshotObj, { expectedRev = 0, writePolicy = "" } = {}) {
     if (!prefs.enabled) return { ok: false, disabled: true };
     const base = getRelayBase();
     if (!base) return { ok: false, error: "No relay" };
@@ -3003,14 +3005,19 @@
     const msg = ["feed-room-v1", cleanId, String(nextRev), ctHash, String(updatedAt), id.pubKey].join("\n");
     const sig = await signMessage(privKey, msg);
     const roomToken = await deriveRoomToken(cleanId, roomKey);
+    const payload = { roomId: cleanId, roomToken, rev: nextRev, ciphertext, updatedAt, pubKey: id.pubKey, sig };
+    if (writePolicy === "owner" || writePolicy === "anyone") payload.writePolicy = writePolicy;
     const resp = await fetch(`${base}/api/social/room`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ roomId: cleanId, roomToken, rev: nextRev, ciphertext, updatedAt, pubKey: id.pubKey, sig }),
+      body: JSON.stringify(payload),
     });
     const data = await resp.json().catch(() => ({}));
     if (resp.status === 410 || data.revoked) {
       return { ok: false, revoked: true, error: data.error || T("Raum wurde rotiert oder beendet", "Room was rotated or ended") };
+    }
+    if (resp.status === 403 && data.readOnly) {
+      return { ok: false, readOnly: true, error: data.error || T("Nur lesen: nur der Ersteller darf diesen Raum ändern", "Read-only: only the room owner can save changes") };
     }
     if (resp.status === 409 && data.conflict && data.room) {
       let remoteData = null;
@@ -3022,6 +3029,7 @@
         conflict: true,
         remoteRev: Number(data.room.rev || nextRev),
         ownerPubId: data.room.ownerPubId || "",
+        writePolicy: data.room.writePolicy === "owner" ? "owner" : "anyone",
         remoteData,
       };
     }
@@ -3032,6 +3040,7 @@
       ok: true,
       roomId: cleanId,
       ownerPubId: data.room?.ownerPubId || id.pubId,
+      writePolicy: data.room?.writePolicy === "owner" ? "owner" : "anyone",
       rev: nextRev,
       updatedAt,
     };
@@ -3065,10 +3074,10 @@
     return { ok: true, deleted: Number(data.deleted || 0) };
   }
 
-  async function rotateSharedRoom(oldRoomId, snapshotObj) {
+  async function rotateSharedRoom(oldRoomId, snapshotObj, { writePolicy = "anyone" } = {}) {
     // Atomic two-phase rotation: create & upload fresh room FIRST, then revoke old room on relay!
     const nextCreds = createRoomCredentials();
-    const pushed = await pushSharedRoom(nextCreds.roomId, nextCreds.roomKey, snapshotObj, { expectedRev: 0 });
+    const pushed = await pushSharedRoom(nextCreds.roomId, nextCreds.roomKey, snapshotObj, { expectedRev: 0, writePolicy });
     if (!pushed || !pushed.ok) {
       throw new Error(pushed?.error || T("Neuer Raum-Key konnte nicht aktiviert werden", "Could not activate new room key"));
     }
@@ -3078,6 +3087,7 @@
       roomId: nextCreds.roomId,
       roomKey: nextCreds.roomKey,
       ownerPubId: pushed.ownerPubId,
+      writePolicy: pushed.writePolicy || writePolicy,
       rev: pushed.rev,
       shareUrl: buildRoomShareLink(nextCreds.roomId, nextCreds.roomKey),
       oldDeleted: !!delRes.ok,

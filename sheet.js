@@ -5533,6 +5533,39 @@
       sheetState.viewMode = "write";
       renderSheet();
     },
+    syncDocFromCard(card) {
+      if (!card || !card.id) return false;
+      const docId = card.sheetDocId || "";
+      let existing = docId ? sheetState.docs.find((d) => d.id === docId) : null;
+      if (!existing) existing = sheetState.docs.find((d) => d.publishedCardId === card.id) || null;
+      if (!existing) return false;
+      const out = [];
+      for (const b of Array.isArray(card.blocks) ? card.blocks : []) {
+        if (!b || typeof b !== "object") continue;
+        if (b.type === "heading" && (b.text || "").trim()) {
+          out.push({ id: uid("blk"), type: "heading", level: Number(b.level || 2), html: esc(b.text) });
+        } else if (b.type === "image" && (b.imageUrl || b.url)) {
+          out.push({ id: uid("blk"), type: "image", url: String(b.imageUrl || b.url), caption: String(b.caption || "") });
+        } else if (b.type === "formula" && (b.tex || "").trim()) {
+          out.push({ id: uid("blk"), type: "math", tex: String(b.tex), caption: String(b.note || "") });
+        } else if (b.type === "quote" && (b.text || "").trim()) {
+          out.push({ id: uid("blk"), type: "callout", html: esc(b.text) });
+        } else if (b.type === "text" && (b.text || "").trim()) {
+          out.push({ id: uid("blk"), type: "text", html: esc(b.text).replace(/\n/g, "<br />") });
+        }
+      }
+      if (!out.length) {
+        out.push({ id: uid("blk"), type: "text", html: esc(String(card.body || "").trim()).replace(/\n/g, "<br />") });
+      }
+      existing.title = String(card.title || existing.title || "");
+      existing.tags = Array.isArray(card.tags) ? card.tags.slice(0, 8) : existing.tags;
+      existing.blocks = out;
+      existing.publishedCardId = card.id;
+      existing.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0));
+      persistSheets({ skipVaultPush: true });
+      if (sheetState.activeId === existing.id) renderSheet();
+      return true;
+    },
     citeCard(card) { citeCardIntoActiveSheet(card); },
     citeCardInNewSheet(card) {
       if (!card) return;

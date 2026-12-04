@@ -387,11 +387,14 @@ class SecurityV138Tests(unittest.TestCase):
         good_tok = hashlib.sha256(b"room-secret-good").hexdigest()
         bad_tok = hashlib.sha256(b"room-secret-bad").hexdigest()
 
-        def post_room(kp, rev, ct, tok, nonce):
+        def post_room(kp, rev, ct, tok, nonce, write_policy=None):
             ct_hash = hashlib.sha256(ct.encode("utf-8")).hexdigest()
             msg = fs.build_social_room_payload(room_id=room_id, rev=rev, ciphertext_hash=ct_hash, updated_at=now, pub_key=kp[1])
             sig = sign_p256(kp[0], msg, nonce)
-            body = json.dumps({"roomId": room_id, "roomToken": tok, "rev": rev, "ciphertext": ct, "updatedAt": now, "pubKey": kp[1], "sig": sig}).encode("utf-8")
+            payload_obj = {"roomId": room_id, "roomToken": tok, "rev": rev, "ciphertext": ct, "updatedAt": now, "pubKey": kp[1], "sig": sig}
+            if write_policy:
+                payload_obj["writePolicy"] = write_policy
+            body = json.dumps(payload_obj).encode("utf-8")
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             conn.request("POST", "/api/social/room", body=body, headers={"Content-Type": "application/json"})
             resp = conn.getresponse()
@@ -449,7 +452,22 @@ class SecurityV138Tests(unittest.TestCase):
         self.assertEqual(r_same.status, 200)
         self.assertTrue(d_same.get("unchanged"))
         self.assertEqual(d_same.get("rev"), 2)
+        self.assertEqual(d_same.get("writePolicy"), "anyone")
         self.assertNotIn("room", d_same)
+
+        # 5c. v181: Owner Alice switches room to writePolicy='owner' (Nur lesen) -> Bob blocked with 403 readOnly=True even if trying to override!
+        st_ro, d_ro = post_room(alice, 3, "FEED_ROOM_V1:iv3.ct3", good_tok, 0x8109, write_policy="owner")
+        self.assertEqual(st_ro, 201)
+        self.assertEqual(d_ro["room"]["writePolicy"], "owner")
+        st_b_ro, d_b_ro = post_room(bob, 4, "FEED_ROOM_V1:iv4.ct4", good_tok, 0x810A, write_policy="anyone")
+        self.assertEqual(st_b_ro, 403)
+        self.assertTrue(d_b_ro.get("readOnly"))
+        # Owner switches back to 'anyone' -> Bob can write again!
+        st_open, d_open = post_room(alice, 4, "FEED_ROOM_V1:iv4b.ct4b", good_tok, 0x810B, write_policy="anyone")
+        self.assertEqual(st_open, 201)
+        self.assertEqual(d_open["room"]["writePolicy"], "anyone")
+        st_b_ok2, _ = post_room(bob, 5, "FEED_ROOM_V1:iv5.ct5", good_tok, 0x810C)
+        self.assertEqual(st_b_ok2, 201)
 
         # 6. Owner Alice deletes room with valid X-Feed-Room-Delete -> 200; subsequent GET -> 404 revoked; stale rev>1 POST -> 410 Gone
         adel_msg = fs.build_social_room_delete_payload(ts=now, room_id=room_id, pub_key=alice[1])

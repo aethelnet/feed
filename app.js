@@ -1377,6 +1377,8 @@
     repairFormLinkId: null, // Active inline link-repair form inside unfolded Reader!
     addSourceFormCardId: null, // Active "+ Quelle / Link" distill form in Reader
     readerShowBack: false, // Unified Card Back ("Rezept dieser Karte") toggle inside unfolded/modal Reader
+    readerShowHistory: false, // Causal version history & conflict resolution drawer inside Reader
+    readerPreviewRevId: null, // Currently expanded historical revision inside Reader history drawer
     addSourceLoading: false,
     sourcePrefsBySpace: (() => {
       try {
@@ -6543,6 +6545,8 @@
         isHorizon: isWeitwinkel && base._eval.isHorizonGuest,
         isDeep: false,
         e2eeOverlay: !!(base.visibility === "e2ee" && (base.isCollage || base.isUserLocal)),
+        conflictHeads: Array.isArray(base.conflictHeads) ? base.conflictHeads : [],
+        revisionCount: Array.isArray(base.revisions) ? base.revisions.length : 0,
       };
     });
     // Build quiet Zahnlücken placeholder tiles anchored to their immediate neighbor's sharpest passage!
@@ -11824,7 +11828,7 @@
         const badge = sp.isUserSpace
           ? `<span class="tbadge">${sp.gridLock ? T("Portfolio · Fix", "Portfolio · Lock") : T("Portfolio", "Portfolio")}</span>`
           : sp.sharedRoom && !sp.sharedRoom.revoked
-          ? `<span class="tbadge is-room" title="${T("Gemeinsamer E2EE-Live-Raum aktiv", "Shared E2EE live room active")}">● ${T("Raum", "Room")}</span>`
+          ? `<span class="tbadge is-room" title="${isRoomReadOnlyForMe(sp) ? T("Gemeinsamer Live-Raum (Nur lesen)", "Shared live room (Read-only)") : T("Gemeinsamer E2EE-Live-Raum aktiv", "Shared E2EE live room active")}">● ${isRoomReadOnlyForMe(sp) ? T("Raum · Lesen", "Room · Read") : T("Raum", "Room")}</span>`
           : sp.collectionOnly
           ? `<span class="tbadge">${T("Sammlung", "Collection")}${curCnt ? ` · ${curCnt}` : ""}</span>`
           : sp.mode === "fixed"
@@ -11933,6 +11937,8 @@
             typeof roomIncMap[sp.id] === "boolean"
               ? roomIncMap[sp.id]
               : (counts.pubCount === 0 && counts.privCount > 0);
+          const roomPolMap = (state.spaceRoomWritePolicy ||= {});
+          const prePol = roomPolMap[sp.id] === "owner" ? "owner" : "anyone";
           const roomStartCount = roomIncPriv ? counts.pubCount + counts.privCount : counts.pubCount;
           const roomPrivChkHtml = counts.privCount
             ? `<label class="sp-chk-lbl"><input type="checkbox" data-sp-room-inc-priv="${esc(sp.id)}" ${roomIncPriv ? "checked" : ""} /><span>${T(`Bestehende eigene Notizen in diesem Fach mitnehmen (+${counts.privCount})`, `Include existing own notes in this bay (+${counts.privCount})`)}</span></label>`
@@ -11940,11 +11946,15 @@
           roomSectionHtml = `
             <div class="sp-subtray-sec">
               <div class="sp-subtray-lbl">${T("GEMEINSAMER LIVE-RAUM (E2EE)", "SHARED LIVE ROOM (E2EE)")}</div>
+              <div class="seg-switch sp-room-policy-seg" role="group" aria-label="${T("Schreibrecht im Live-Raum", "Live room write access")}">
+                <button type="button" class="seg-btn ${prePol === "anyone" ? "active" : ""}" data-sp-room-policy="${esc(sp.id)}" data-policy="anyone" title="${T("Jeder mit dem Zugangs-Link darf Karten erstellen &amp; bearbeiten (mit Verlauf &amp; Konfliktschutz)", "Anyone with the invite link can create &amp; edit cards (with history &amp; conflict protection)")}">${T("Alle bearbeiten", "Anyone edits")}</button>
+                <button type="button" class="seg-btn ${prePol === "owner" ? "active" : ""}" data-sp-room-policy="${esc(sp.id)}" data-policy="owner" title="${T("Nur du darfst im Live-Raum speichern — Gäste lesen live mit und können lokal ablegen", "Only you can save changes to the room — guests read live and can branch locally")}">${T("Nur lesen", "Read-only")}</button>
+              </div>
               ${roomPrivChkHtml}
               <div class="sp-subtray-row">
                 <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-start="${esc(sp.id)}" title="${T("Eigenen AES-256-GCM Raum-Key erzeugen und Zugangs-Link kopieren", "Generate dedicated AES-256-GCM room key and copy invite link")}">${T(`Live-Raum starten (${roomStartCount})`, `Start live room (${roomStartCount})`)}</button>
               </div>
-              <div class="sp-subtray-hint">${T("Eigener Raum-Key (getrennt von deiner ID). Neu erstellte, bearbeitete, verschobene &amp; gelöschte Karten syncen live.", "Dedicated room key (separate from your ID). Added, edited, moved &amp; deleted cards sync live.")}</div>
+              <div class="sp-subtray-hint">${T("Eigener Raum-Key (getrennt von deiner ID). Jede Änderung speichert einen Verlauf — Offline- &amp; Kurier-Konflikte gehen nie verloren.", "Dedicated room key (separate from your ID). Every edit keeps version history — offline &amp; courier conflicts are never lost.")}</div>
             </div>`;
         } else if (rm.revoked) {
           roomSectionHtml = `
@@ -11956,16 +11966,26 @@
               </div>
             </div>`;
         } else {
+          const curPol = rm.writePolicy === "owner" ? "owner" : "anyone";
+          const policyCtrlHtml = isRoomOwner
+            ? `<div class="seg-switch sp-room-policy-seg" role="group" aria-label="${T("Schreibrecht im Live-Raum", "Live room write access")}">
+                 <button type="button" class="seg-btn ${curPol === "anyone" ? "active" : ""}" data-sp-room-policy="${esc(sp.id)}" data-policy="anyone">${T("Alle bearbeiten", "Anyone edits")}</button>
+                 <button type="button" class="seg-btn ${curPol === "owner" ? "active" : ""}" data-sp-room-policy="${esc(sp.id)}" data-policy="owner">${T("Nur lesen", "Read-only")}</button>
+               </div>`
+            : curPol === "owner"
+            ? `<div class="sp-subtray-hint" style="color:var(--ink);font-weight:500;">${T("Modus: Nur lesen (nur der Ersteller speichert im Raum — deine lokalen Änderungen bleiben privat bei dir).", "Mode: Read-only (only the creator writes to the room — your local edits stay private on your device).")}</div>`
+            : "";
           roomSectionHtml = `
             <div class="sp-subtray-sec">
-              <div class="sp-subtray-lbl">● ${T(`LIVE-RAUM AKTIV (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Ersteller" : ""})`, `LIVE ROOM ACTIVE (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Owner" : ""})`)}</div>
+              <div class="sp-subtray-lbl">● ${T(`LIVE-RAUM AKTIV (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Ersteller" : ""}${curPol === "owner" ? " · Nur lesen" : ""})`, `LIVE ROOM ACTIVE (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Owner" : ""}${curPol === "owner" ? " · Read-only" : ""})`)}</div>
+              ${policyCtrlHtml}
               <div class="sp-subtray-row">
                 <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-copy="${esc(sp.id)}" title="${T("Geheimen #room=-Zugangs-Link für Freunde kopieren", "Copy secret #room= invite link for friends")}">${T("Zugangs-Link", "Invite link")}</button>
                 <button type="button" class="sp-mini-btn" data-sp-room-sync="${esc(sp.id)}" title="${T("Jetzt mit dem Live-Raum abgleichen", "Sync with live room now")}">${T("Sync", "Sync")}</button>
                 ${isRoomOwner ? `<button type="button" class="sp-mini-btn" data-sp-room-rotate="${esc(sp.id)}" title="${T("Neuen Raum-Key erzeugen, alten Zugang am Relay löschen und frischen Link kopieren", "Generate fresh room key, revoke old room on relay, and copy fresh link")}">${T("Key rotieren", "Rotate key")}</button>` : ""}
                 ${isRoomOwner ? `<button type="button" class="sp-mini-btn is-danger" data-sp-room-end="${esc(sp.id)}" title="${T("Live-Raum am Relay beenden (lokale Kopie bleibt)", "End live room on relay (local copy stays)")}">${T("Beenden", "End")}</button>` : `<button type="button" class="sp-mini-btn" data-sp-room-leave="${esc(sp.id)}" title="${T("Live-Raum verlassen (lokale Kopie bleibt)", "Leave live room (local copy stays)")}">${T("Verlassen", "Leave")}</button>`}
               </div>
-              <div class="sp-subtray-hint">${isRoomOwner ? T("Zu viele Randoms drin? „Key rotieren“ löscht den alten Link am Relay und gibt dir einen frischen nur für deine Homies.", "Too many randoms? \"Rotate key\" revokes the old link on the relay and gives you a fresh link for your friends.") : T("Synchronisiert Ende-zu-Ende-verschlüsselt. Nur der Ersteller kann den Raum-Key rotieren.", "Syncs end-to-end encrypted. Only the creator can rotate the room key.")}</div>
+              <div class="sp-subtray-hint">${isRoomOwner ? T("Zu viele Randoms drin? „Key rotieren“ löscht den alten Link am Relay und gibt dir einen frischen nur für deine Homies.", "Too many randoms? \"Rotate key\" revokes the old link on the relay and gives you a fresh link for your friends.") : T("Synchronisiert Ende-zu-Ende-verschlüsselt mit Verlauf &amp; Konfliktschutz. Nur der Ersteller kann den Raum-Key rotieren.", "Syncs end-to-end encrypted with history &amp; conflict protection. Only the creator can rotate the room key.")}</div>
             </div>`;
         }
         shareTrayHtml = `<div class="sp-subtray" data-sp-tray="share">
@@ -14121,6 +14141,7 @@
           ${stackIdxBadge}
           ${islandPillHtml}
           ${anchorBannerHtml}
+          ${Array.isArray(t.conflictHeads) && t.conflictHeads.length ? `<button type="button" class="t-conflict-banner" data-open-conflict="${esc(t.uid)}" title="${T("Parallele Offline-Bearbeitung erkannt — klicken zum Vergleichen &amp; Lösen", "Concurrent offline edit detected — click to compare &amp; resolve")}">⑂ ${T(`Konflikt · ${t.conflictHeads.length + 1} Stände`, `Conflict · ${t.conflictHeads.length + 1} versions`)}</button>` : ""}
           ${stampHtml}
           ${heroMediaHtml}
           <div class="t-vinner">
@@ -18453,6 +18474,20 @@
       if (sp) exportSpaceBundleJson(sp, { includePrivate: !!(state.spaceExportIncludePrivate && state.spaceExportIncludePrivate[sp.id]) });
       return;
     }
+    const rmPol = e.target.closest("[data-sp-room-policy]");
+    if (rmPol) {
+      const sp = state.spaces.find((s) => s.id === rmPol.dataset.spRoomPolicy);
+      const nextPol = rmPol.dataset.policy === "owner" ? "owner" : "anyone";
+      if (sp) {
+        if (sp.sharedRoom && !sp.sharedRoom.revoked) {
+          setSharedRoomWritePolicy(sp, nextPol);
+        } else {
+          (state.spaceRoomWritePolicy ||= {})[sp.id] = nextPol;
+          renderSpacesOverview();
+        }
+      }
+      return;
+    }
     const rmStart = e.target.closest("[data-sp-room-start]");
     if (rmStart) {
       const sp = state.spaces.find((s) => s.id === rmStart.dataset.spRoomStart);
@@ -18463,7 +18498,8 @@
           typeof roomIncMap[sp.id] === "boolean"
             ? roomIncMap[sp.id]
             : (counts.pubCount === 0 && counts.privCount > 0);
-        startSharedRoom(sp, { includeExistingPrivate });
+        const writePolicy = state.spaceRoomWritePolicy && state.spaceRoomWritePolicy[sp.id] === "owner" ? "owner" : "anyone";
+        startSharedRoom(sp, { includeExistingPrivate, writePolicy });
       }
       return;
     }
@@ -19505,6 +19541,13 @@
       const uid = spacePickBtn.dataset.spacePickUid;
       if (state.cardSpacePickerUid === uid) closeCardSpacePopover();
       else openCardSpacePopover(uid, spacePickBtn);
+      return;
+    }
+    const openConfBtn = e.target.closest("[data-open-conflict]");
+    if (openConfBtn) {
+      e.stopPropagation();
+      const tile = state.currentTiles.find((t) => t.uid === openConfBtn.dataset.openConflict);
+      if (tile) openCardReader(tile, { openHistory: true });
       return;
     }
     const openBtn = e.target.closest("[data-open-uid]");
@@ -23451,7 +23494,7 @@
     }
   }
 
-  function openCardReader(tile, { isBack = false } = {}) {
+  function openCardReader(tile, { isBack = false, openHistory = false } = {}) {
     cancelHoldLift();
     if (state.labyrinthDrag) {
       state.labyrinthDrag = null;
@@ -23479,6 +23522,8 @@
     state.modalReplyCustomPassage = null;
     state.editingMarginaliaId = null;
     state.readerShowBack = false;
+    state.readerShowHistory = !!openHistory;
+    state.readerPreviewRevId = null;
     if (state.modal) {
       state.modal = null;
       $("#card-modal-backdrop").classList.add("hidden");
@@ -23498,6 +23543,10 @@
       visibility: base.visibility || tile.visibility || (base.pool === "freunde" ? "e2ee" : "public"),
       provenance: tile.provenance || base.provenance || null,
       archiveUrl: tile.archiveUrl || base.archiveUrl || null,
+      revisions: Array.isArray(base.revisions) ? base.revisions : [],
+      revId: base.revId || "",
+      revDepth: Number(base.revDepth || 1),
+      conflictHeads: Array.isArray(base.conflictHeads) ? base.conflictHeads : [],
     };
     if (nextBaseId && prevOpenId !== nextBaseId) {
       state.readerViewMode = computeDefaultReaderViewMode(merged, activeSpace());
@@ -24543,6 +24592,122 @@
         ? `<div class="cm-back-strip"><button type="button" class="cm-back-link" id="btn-cm-back" title="${esc(T(`Zurück zu „${prevHistCard?.title || "vorheriger Karte"}“ (Backspace)`, `Back to "${prevHistCard?.title || "previous card"}" (Backspace)`))}">← ${T("Zurück zu", "Back to")} „${esc(backLabel)}“</button></div>`
         : "";
 
+      const liveCard = DATA.cards.find((x) => x && x.id === (c.baseId || c.id)) || c;
+      const cardRevs = Array.isArray(liveCard.revisions) ? liveCard.revisions : [];
+      const activeConflicts = (Array.isArray(liveCard.conflictHeads) ? liveCard.conflictHeads : []).filter((rid) =>
+        cardRevs.some((r) => r && r.revId === rid)
+      );
+      const hasHistoryUi = cardRevs.length > 1 || activeConflicts.length > 0;
+      const historyBtnHtml = hasHistoryUi
+        ? activeConflicts.length > 0
+          ? `<button type="button" class="btn sm cm-hist-btn is-conflict ${state.readerShowHistory ? "is-on" : ""}" id="btn-cm-history" title="${T("Parallele Stände vergleichen &amp; Konflikt lösen", "Compare concurrent versions &amp; resolve conflict")}">⑂ ${T(`Konflikt (${activeConflicts.length + 1})`, `Conflict (${activeConflicts.length + 1})`)}</button>`
+          : `<button type="button" class="btn ghost sm cm-hist-btn ${state.readerShowHistory ? "is-on" : ""}" id="btn-cm-history" title="${T("Änderungsverlauf dieses Blatts öffnen", "Open version history of this card")}">↺ ${T(`Verlauf (${cardRevs.length})`, `History (${cardRevs.length})`)}</button>`
+        : "";
+
+      const buildHistoryDrawerHtml = () => {
+        if (!hasHistoryUi) return "";
+        if (!state.readerShowHistory) {
+          if (!activeConflicts.length) return "";
+          return `<div class="cm-conflict-strip">
+            <span><strong>⑂ ${T("Parallele Bearbeitung gesichert", "Concurrent edit preserved")}</strong> · ${T(`${activeConflicts.length + 1} Stände im Verlauf — nichts ging verloren.`, `${activeConflicts.length + 1} versions saved in history — nothing was lost.`)}</span>
+            <button type="button" class="btn sm" id="btn-cm-open-history">${T("Vergleichen &amp; lösen", "Compare &amp; resolve")}</button>
+          </div>`;
+        }
+        const curRev = cardRevs.find((r) => r && r.revId === liveCard.revId) || cardRevs[cardRevs.length - 1];
+        const extractRevPreviewTxt = (rv) => {
+          if (!rv) return "";
+          const blkTxts = (Array.isArray(rv.blocks) ? rv.blocks : [])
+            .map((b) => String(b?.text || b?.caption || b?.tex || "").trim())
+            .filter(Boolean);
+          const raw = blkTxts.length ? blkTxts.join("\n\n") : String(rv.body || "").trim();
+          return raw || T("(Kein Text)", "(No text)");
+        };
+        let conflictSectionHtml = "";
+        if (activeConflicts.length > 0) {
+          const rivalBlocks = activeConflicts
+            .map((rid) => {
+              const rv = cardRevs.find((r) => r && r.revId === rid);
+              if (!rv) return "";
+              return `<div class="cm-hist-diff-card is-rival">
+                <div class="cm-hist-diff-head">
+                  <span class="mono sm"><strong>${T("Paralleler Stand", "Concurrent branch")}</strong> · v${Number(rv.depth || 1)} · ${esc(rv.by || T("Unbekannt", "Unknown"))} · ${esc(formatRevTime(rv.at))}</span>
+                </div>
+                <div class="cm-hist-diff-title">${esc(rv.title || T("Ohne Titel", "Untitled"))}</div>
+                <pre class="cm-hist-diff-body">${esc(extractRevPreviewTxt(rv).slice(0, 1200))}</pre>
+                <div class="cm-hist-diff-acts">
+                  <button type="button" class="btn primary sm" data-hist-restore="${esc(liveCard.id)}" data-rev-id="${esc(rv.revId)}">${T("Diesen Stand übernehmen", "Use this version")}</button>
+                  <button type="button" class="btn ghost sm" data-hist-fork="${esc(liveCard.id)}" data-rev-id="${esc(rv.revId)}" title="${T("Diesen Stand als eigene zweite Karte danebenlegen und Konflikt lösen", "Save this version as a separate sibling card and resolve conflict")}">${T("Als Kopie danebenlegen", "Keep both (copy)")}</button>
+                </div>
+              </div>`;
+            })
+            .join("");
+          conflictSectionHtml = `
+            <div class="cm-hist-conflict-box">
+              <div class="cm-hist-sec-lbl">⑂ ${T("KONFLIKT-VERGLEICH (OFFLINE / KURIER / LIVE-RAUM)", "CONFLICT COMPARISON (OFFLINE / COURIER / LIVE ROOM)")}</div>
+              <div class="cm-hist-hint">${T("Beide Seiten wurden unabhängig bearbeitet. Wähle einen Stand oder lege die zweite Variante daneben — jede Entscheidung erzeugt einen sauberen Merge-Stand.", "Both sides were edited independently. Pick one version or save the rival as a sibling card — every choice records a clean merge revision.")}</div>
+              <div class="cm-hist-diff-grid">
+                <div class="cm-hist-diff-card is-current">
+                  <div class="cm-hist-diff-head">
+                    <span class="mono sm"><strong>${T("Aktueller Stand", "Current version")}</strong> · v${Number(curRev?.depth || liveCard.revDepth || 1)} · ${esc(curRev?.by || T("Du", "You"))} · ${esc(formatRevTime(curRev?.at || liveCard.updatedAt))}</span>
+                  </div>
+                  <div class="cm-hist-diff-title">${esc(curRev?.title || liveCard.title || T("Ohne Titel", "Untitled"))}</div>
+                  <pre class="cm-hist-diff-body">${esc(extractRevPreviewTxt(curRev || liveCard).slice(0, 1200))}</pre>
+                  <div class="cm-hist-diff-acts">
+                    <button type="button" class="btn sm" data-hist-keep-cur="${esc(liveCard.id)}">${T("Aktuellen Stand bestätigen", "Keep current &amp; resolve")}</button>
+                  </div>
+                </div>
+                ${rivalBlocks}
+              </div>
+            </div>`;
+        }
+        const revRowsHtml = [...cardRevs]
+          .sort((a, b) => Number(b.depth || 0) - Number(a.depth || 0) || Number(b.at || 0) - Number(a.at || 0))
+          .map((rv) => {
+            const isHead = rv.revId === liveCard.revId;
+            const isConf = activeConflicts.includes(rv.revId);
+            const isPrev = state.readerPreviewRevId === rv.revId;
+            const kindLbl = isHead
+              ? T("Aktuell", "Current")
+              : isConf
+              ? T("Konflikt", "Conflict")
+              : rv.kind === "merge"
+              ? "Merge"
+              : rv.kind === "restore"
+              ? T("Wiederhergestellt", "Restored")
+              : rv.kind === "seed"
+              ? T("Start", "Initial")
+              : T("Edit", "Edit");
+            const prevHtml = isPrev
+              ? `<div class="cm-hist-preview"><div class="cm-hist-diff-title">${esc(rv.title || "")}</div><pre class="cm-hist-diff-body">${esc(extractRevPreviewTxt(rv).slice(0, 1400))}</pre></div>`
+              : "";
+            return `<div class="cm-hist-row ${isHead ? "is-head" : ""} ${isConf ? "is-conf" : ""}">
+              <div class="cm-hist-row-main">
+                <div class="cm-hist-row-top">
+                  <span class="mono sm"><strong>v${Number(rv.depth || 1)}</strong> · ${esc(kindLbl)}</span>
+                  <span class="mono sm muted">${esc(rv.by || T("Lokal", "Local"))} · ${esc(formatRevTime(rv.at))}</span>
+                </div>
+                <div class="cm-hist-row-title">${esc(shortLabel(rv.title || T("Ohne Titel", "Untitled"), 56))}</div>
+                <div class="cm-hist-row-snip muted sm">${esc(shortLabel(String(rv.body || "").replace(/\s+/g, " "), 96))}</div>
+              </div>
+              <div class="cm-hist-row-acts">
+                <button type="button" class="btn ghost sm" data-hist-preview="${esc(rv.revId)}">${isPrev ? T("Zuklappen", "Hide") : T("Ansehen", "Inspect")}</button>
+                ${!isHead ? `<button type="button" class="btn ghost sm" data-hist-restore="${esc(liveCard.id)}" data-rev-id="${esc(rv.revId)}">${T("Wiederherstellen", "Restore")}</button>` : ""}
+              </div>
+              ${prevHtml}
+            </div>`;
+          })
+          .join("");
+        return `<div class="cm-history-panel" data-cm-history-panel="1">
+          <div class="cm-hist-head">
+            <span class="mono sm"><strong>${T(`VERSIONSVERLAUF (${cardRevs.length})`, `VERSION HISTORY (${cardRevs.length})`)}</strong></span>
+            <button type="button" class="btn ghost sm" id="btn-cm-close-history">${T("Schließen", "Close")}</button>
+          </div>
+          ${conflictSectionHtml}
+          <div class="cm-hist-list">${revRowsHtml}</div>
+        </div>`;
+      };
+      const historyDrawerHtml = buildHistoryDrawerHtml();
+
       return `
       ${backStripHtml}
       <div class="cm-head">
@@ -24554,6 +24719,7 @@
         </div>
         <div class="cm-head-acts">
           ${topDistillBtnHtml}
+          ${historyBtnHtml}
           ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="${T("Direkt als Zelle in deine Fokus-Karte einbinden", "Absorb directly into your focus card")}">${T("↑ Einbinden", "↑ Absorb")}</button>` : ""}
           <button type="button" class="btn ghost sm ${isSavedNow ? "is-on" : ""}" id="btn-cm-save-gal" title="${T("Dauerhaft merken", "Save permanently")}">${isSavedNow ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
           <button type="button" class="btn ghost sm ${isPinnedNow ? "is-on" : ""}" id="btn-cm-pin" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${isPinnedNow ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
@@ -24579,7 +24745,7 @@
         </div>
       </div>
       ${signalBarHtml}
-      ${isUnfolded ? `<div class="uf-scroll">${bodyContent}</div>` : bodyContent}
+      ${isUnfolded ? `<div class="uf-scroll">${historyDrawerHtml}${bodyContent}</div>` : `${historyDrawerHtml}${bodyContent}`}
       <div class="cm-foot">
         <div class="t-tags">${(c.tags || []).map((tg) => `<button type="button" class="t-tag" data-explore-tag="${esc(tg)}" title="${esc(T(`In #${tg} eintauchen (Karten & Netz-Suche)`, `Explore #${tg} (cards & web search)`))}">#${esc(tg)}</button>`).join("")}</div>
         <div class="cm-foot-acts">
@@ -24847,11 +25013,12 @@
       }
     }
     const curSp = activeSpace();
-    if (curSp && curSp.sharedRoom && !curSp.sharedRoom.revoked) {
+    if (curSp && curSp.sharedRoom && !curSp.sharedRoom.revoked && !isRoomReadOnlyForMe(curSp)) {
       saved.roomShared = true;
       saved.dugForSpaceId = saved.dugForSpaceId || curSp.id;
       saved.dugForSpaceIds = Array.from(new Set([curSp.id, ...(saved.dugForSpaceIds || [])]));
     }
+    captureCardRevision(saved, { prevCard, kind: prevCard ? "edit" : "seed", forceNew: true });
     DATA.cards.forEach((c) => { delete c._pinnedTop; });
     if (existingIdx >= 0) DATA.cards[existingIdx] = saved;
     else DATA.cards.unshift(saved);
@@ -26440,6 +26607,7 @@
       }
       const targetNote = DATA.cards.find((x) => x.id === rid);
       if (targetNote) {
+        ensureCardBaseRevision(targetNote);
         targetNote.body = nextBody;
         const hashTags = extractInlineHashtags(nextBody);
         targetNote.tags = Array.from(new Set([...hashTags, ...(targetNote.tags || [])])).slice(0, 6);
@@ -26448,6 +26616,7 @@
           if (tb) tb.text = nextBody;
         }
         targetNote.updatedAt = Math.max(Date.now(), Number(targetNote.updatedAt || 0) + 1);
+        captureCardRevision(targetNote, { kind: "edit", forceNew: true });
         if (ENG.saveLocalCard) await ENG.saveLocalCard(targetNote);
         if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(targetNote);
       }
@@ -26526,6 +26695,48 @@
           ta.focus();
         }
       }, 40);
+      return true;
+    }
+    if (e.target.closest("#btn-cm-history")) {
+      state.readerShowHistory = !state.readerShowHistory;
+      state.readerPreviewRevId = null;
+      rerenderSelf();
+      return true;
+    }
+    if (e.target.closest("#btn-cm-open-history")) {
+      state.readerShowHistory = true;
+      rerenderSelf();
+      return true;
+    }
+    if (e.target.closest("#btn-cm-close-history")) {
+      state.readerShowHistory = false;
+      state.readerPreviewRevId = null;
+      rerenderSelf();
+      return true;
+    }
+    const prevRevBtn = e.target.closest("[data-hist-preview]");
+    if (prevRevBtn) {
+      const rid = prevRevBtn.dataset.histPreview;
+      state.readerPreviewRevId = state.readerPreviewRevId === rid ? null : rid;
+      rerenderSelf();
+      return true;
+    }
+    const restRevBtn = e.target.closest("[data-hist-restore]");
+    if (restRevBtn) {
+      await restoreCardRevision(restRevBtn.dataset.histRestore, restRevBtn.dataset.revId, { resolveAllConflicts: true });
+      rerenderSelf();
+      return true;
+    }
+    const keepCurBtn = e.target.closest("[data-hist-keep-cur]");
+    if (keepCurBtn) {
+      await resolveCardConflictKeepCurrent(keepCurBtn.dataset.histKeepCur);
+      rerenderSelf();
+      return true;
+    }
+    const forkRevBtn = e.target.closest("[data-hist-fork]");
+    if (forkRevBtn) {
+      await forkRevisionAsSiblingCard(forkRevBtn.dataset.histFork, forkRevBtn.dataset.revId);
+      rerenderSelf();
       return true;
     }
     if (e.target.closest("#btn-cm-save-gal")) {
@@ -26708,7 +26919,7 @@
         recordDeletedCardTombstone(id);
         if (idx >= 0) DATA.cards.splice(idx, 1);
         await ENG.deleteLocalCard(id);
-        if (typeof notifyRoomsForCardDelete === "function") notifyRoomsForCardDelete(id);
+        if (typeof notifyRoomsForCardDelete === "function") notifyRoomsForCardDelete(id, oldCard);
       }
       closeCardModal();
       renderGrid();
@@ -30229,7 +30440,8 @@
       }
     }
 
-    // 2. Merge local cards (Notes, Map Notes, Photo Pins, Local Sheets) by newest timestamp
+    // 2. Merge local cards (Notes, Map Notes, Photo Pins, Local Sheets) via causal 3-way Revision DAG (zero silent overwrites!)
+    let vaultConflicts = 0;
     if (Array.isArray(remote.localCards)) {
       for (const rc of remote.localCards) {
         if (!rc || !rc.id) continue;
@@ -30237,25 +30449,40 @@
         if (localTb.cards[rc.id] && localTb.cards[rc.id] >= rTs) continue;
         const idx = DATA.cards.findIndex((x) => x && x.id === rc.id);
         if (idx < 0) {
-          DATA.cards.unshift(rc);
-          if (rc.geo && window.FeedMapLens?.normalizeGeo) {
-            _cardGeoOverrides[rc.id] = window.FeedMapLens.normalizeGeo(rc.geo);
+          const seeded = JSON.parse(JSON.stringify(rc));
+          ensureCardBaseRevision(seeded);
+          markCardRevisionsSynced(seeded);
+          DATA.cards.unshift(seeded);
+          if (seeded.geo && window.FeedMapLens?.normalizeGeo) {
+            _cardGeoOverrides[seeded.id] = window.FeedMapLens.normalizeGeo(seeded.geo);
           }
-          await ENG.saveLocalCard(rc).catch(() => {});
+          await ENG.saveLocalCard(seeded).catch(() => {});
           changed = true;
         } else {
           const lc = DATA.cards[idx];
-          const lTs = Number(lc.updatedAt || lc.createdAt || 0);
-          if (rTs > lTs || (rc.geo && !lc.geo) || (rc.relayPostId && !lc.relayPostId)) {
-            DATA.cards[idx] = { ...lc, ...rc };
-            if (rc.geo && window.FeedMapLens?.normalizeGeo) {
-              _cardGeoOverrides[rc.id] = window.FeedMapLens.normalizeGeo(rc.geo);
+          const mRes = mergeCardVersions(lc, rc);
+          if (mRes.changed) {
+            DATA.cards[idx] = mRes.card;
+            if (mRes.card.geo && window.FeedMapLens?.normalizeGeo) {
+              _cardGeoOverrides[mRes.card.id] = window.FeedMapLens.normalizeGeo(mRes.card.geo);
             }
-            await ENG.saveLocalCard(DATA.cards[idx]).catch(() => {});
+            if (mRes.card.sheetDocId && (mRes.fastForwarded || mRes.conflictDetected) && window.FEED_SHEET?.syncDocFromCard) {
+              window.FEED_SHEET.syncDocFromCard(mRes.card);
+            }
+            if (mRes.conflictDetected) vaultConflicts += 1;
+            await ENG.saveLocalCard(mRes.card).catch(() => {});
             changed = true;
           }
         }
       }
+    }
+    if (vaultConflicts > 0) {
+      toast(
+        T(
+          `Geräte-Sync: ${vaultConflicts} ${vaultConflicts === 1 ? "Blatt hatte" : "Blätter hatten"} parallele Änderungen — beide Stände im Verlauf gesichert`,
+          `Device sync: ${vaultConflicts} ${vaultConflicts === 1 ? "card had" : "cards had"} concurrent edits — both versions kept in history`
+        )
+      );
     }
 
     // 3. Merge geo overrides
@@ -30939,6 +31166,7 @@
       card.roomShared = true;
     }
     card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
+    ensureCardBaseRevision(card);
     const idx = DATA.cards.findIndex((c) => c.id === card.id);
     if (idx >= 0) DATA.cards[idx] = card;
     else DATA.cards.unshift(card);
@@ -31322,6 +31550,631 @@
     return card.visibility !== "e2ee";
   }
 
+  /* ==================== v181: CAUSAL REVISION DAG & OFFLINE/COURIER CONFLICT ENGINE ==================== */
+  function fnv64Hex(input) {
+    const s = String(input || "");
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s.charCodeAt(i);
+      h1 ^= ch;
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 ^= (ch + (i & 255));
+      h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+    }
+    return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+  }
+
+  function getLocalRevActor() {
+    try {
+      const id = window.FEED_SOCIAL?.getIdentitySync?.();
+      const prof = window.FEED_SOCIAL?.getProfileSync?.();
+      const name = String(prof?.name || "").trim();
+      const pubId = String(id?.pubId || "").trim().toLowerCase();
+      return {
+        by: name || (pubId ? pubId.slice(0, 8) : T("Du", "You")),
+        byPubId: pubId,
+      };
+    } catch {
+      return { by: T("Du", "You"), byPubId: "" };
+    }
+  }
+
+  function sanitizeBlocksForRev(blocks) {
+    if (!Array.isArray(blocks)) return [];
+    const out = [];
+    for (const b of blocks) {
+      if (!b || typeof b !== "object") continue;
+      const cl = JSON.parse(JSON.stringify(b));
+      if (typeof cl.imageUrl === "string" && cl.imageUrl.startsWith("data:") && cl.imageUrl.length > 42000) {
+        cl.imageUrl = "";
+      }
+      if (typeof cl.url === "string" && cl.url.startsWith("data:") && cl.url.length > 42000) {
+        cl.url = "";
+      }
+      out.push(cl);
+    }
+    return out;
+  }
+
+  function sanitizeLayoutForRev(layout) {
+    if (!layout || typeof layout !== "object") return null;
+    try {
+      const cl = JSON.parse(JSON.stringify(layout));
+      const stripNode = (node) => {
+        if (!node || typeof node !== "object") return;
+        if (typeof node.imageUrl === "string" && node.imageUrl.startsWith("data:") && node.imageUrl.length > 42000) {
+          node.imageUrl = "";
+        }
+        if (Array.isArray(node.children)) node.children.forEach(stripNode);
+        if (node.a) stripNode(node.a);
+        if (node.b) stripNode(node.b);
+      };
+      if (cl.root) stripNode(cl.root);
+      if (Array.isArray(cl.panes)) cl.panes.forEach(stripNode);
+      return cl;
+    } catch {
+      return null;
+    }
+  }
+
+  function extractCardRevPayload(card) {
+    if (!card || typeof card !== "object") {
+      return { title: "", body: "", sheetBodyHtml: "", tags: [], blocks: [], layout: null };
+    }
+    return {
+      title: String(card.title || "").trim(),
+      body: String(card.body || "").trim(),
+      sheetBodyHtml: card.sheetBodyHtml ? String(card.sheetBodyHtml).slice(0, 90000) : "",
+      tags: Array.isArray(card.tags) ? card.tags.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 16) : [],
+      blocks: sanitizeBlocksForRev(card.blocks),
+      layout: card.layout ? sanitizeLayoutForRev(card.layout) : null,
+    };
+  }
+
+  function revContentHash(payload) {
+    return fnv64Hex(
+      JSON.stringify({
+        t: payload.title || "",
+        b: payload.body || "",
+        h: payload.sheetBodyHtml || "",
+        g: payload.tags || [],
+        k: payload.blocks || [],
+        l: payload.layout || null,
+      })
+    );
+  }
+
+  function applyRevPayloadToCard(card, rev) {
+    if (!card || !rev) return;
+    card.title = String(rev.title || card.title || "");
+    card.body = String(rev.body || "");
+    if (typeof rev.sheetBodyHtml === "string") {
+      if (rev.sheetBodyHtml) card.sheetBodyHtml = rev.sheetBodyHtml;
+      else if (card.sheetBodyHtml) card.sheetBodyHtml = "";
+    }
+    if (Array.isArray(rev.tags)) card.tags = [...rev.tags];
+    if (Array.isArray(rev.blocks) && rev.blocks.length) {
+      card.blocks = JSON.parse(JSON.stringify(rev.blocks));
+    } else if (Array.isArray(rev.blocks) && !rev.layout) {
+      card.blocks = [];
+    }
+    if (rev.layout && typeof rev.layout === "object") {
+      card.layout = JSON.parse(JSON.stringify(rev.layout));
+    } else if (rev.layout === null && card.layout && !card.sheetDocId) {
+      // Keep non-null layout only if rev had one
+      card.layout = null;
+    }
+    card.cid = makeCid((card.id || "") + card.title + (card.body || ""));
+  }
+
+  function buildRevMap(revisions) {
+    const map = new Map();
+    for (const r of Array.isArray(revisions) ? revisions : []) {
+      if (r && r.revId) map.set(r.revId, r);
+    }
+    return map;
+  }
+
+  function isRevAncestor(ancestorId, descId, revMap) {
+    if (!ancestorId || !descId) return false;
+    if (ancestorId === descId) return true;
+    const seen = new Set();
+    const stack = [descId];
+    while (stack.length) {
+      const curId = stack.pop();
+      if (!curId || seen.has(curId)) continue;
+      seen.add(curId);
+      const node = revMap.get(curId);
+      if (!node || !Array.isArray(node.parents)) continue;
+      for (const p of node.parents) {
+        if (p === ancestorId) return true;
+        if (p && !seen.has(p)) stack.push(p);
+      }
+    }
+    return false;
+  }
+
+  function pruneCardRevisions(card, maxRevs = 20) {
+    if (!card || !Array.isArray(card.revisions) || card.revisions.length <= maxRevs) return;
+    const pinned = new Set();
+    if (card.revId) pinned.add(card.revId);
+    for (const ch of Array.isArray(card.conflictHeads) ? card.conflictHeads : []) {
+      if (ch) pinned.add(ch);
+    }
+    // Always preserve oldest root/seed revision(s) so offline causal ancestry never breaks
+    const roots = card.revisions.filter((r) => r && (!Array.isArray(r.parents) || r.parents.length === 0));
+    if (roots.length) pinned.add(roots[0].revId);
+    const revMap = buildRevMap(card.revisions);
+    // Keep immediate parents of head & conflict heads
+    for (const pid of Array.from(pinned)) {
+      const n = revMap.get(pid);
+      if (n && Array.isArray(n.parents)) {
+        for (const p of n.parents) if (p) pinned.add(p);
+      }
+    }
+    const sorted = [...card.revisions]
+      .filter((r) => r && r.revId)
+      .sort((a, b) => Number(b.at || 0) - Number(a.at || 0) || Number(b.depth || 0) - Number(a.depth || 0));
+    const kept = [];
+    const keptIds = new Set();
+    for (const r of sorted) {
+      if (pinned.has(r.revId) && !keptIds.has(r.revId)) {
+        kept.push(r);
+        keptIds.add(r.revId);
+      }
+    }
+    for (const r of sorted) {
+      if (kept.length >= maxRevs) break;
+      if (!keptIds.has(r.revId)) {
+        kept.push(r);
+        keptIds.add(r.revId);
+      }
+    }
+    kept.sort((a, b) => Number(a.depth || 0) - Number(b.depth || 0) || Number(a.at || 0) - Number(b.at || 0));
+    card.revisions = kept;
+  }
+
+  function ensureCardBaseRevision(card) {
+    if (!card || typeof card !== "object") return card;
+    if (Array.isArray(card.revisions) && card.revisions.length && card.revId) {
+      const head = card.revisions.find((r) => r && r.revId === card.revId) || card.revisions[card.revisions.length - 1];
+      if (head) {
+        card.revId = head.revId;
+        card.revDepth = Math.max(1, Number(card.revDepth || head.depth || 1));
+        if (!Array.isArray(card.conflictHeads)) card.conflictHeads = [];
+        return card;
+      }
+    }
+    const payload = extractCardRevPayload(card);
+    const ch = revContentHash(payload);
+    // Deterministic legacy seed ID: identical pre-v181 cards across offline devices share the EXACT same root revId!
+    const seedId = `r0-${ch}`;
+    const seedRev = {
+      revId: seedId,
+      parents: [],
+      depth: 1,
+      at: Number(card.updatedAt || card.createdAt || Date.now()),
+      by: cleanCardSourceName(card.author || "") || T("Lokal", "Local"),
+      byPubId: "",
+      kind: "seed",
+      synced: true,
+      contentHash: ch,
+      ...payload,
+    };
+    card.revisions = [seedRev];
+    card.revId = seedId;
+    card.revDepth = 1;
+    card.conflictHeads = Array.isArray(card.conflictHeads) ? card.conflictHeads : [];
+    return card;
+  }
+
+  function captureCardRevision(card, { prevCard = null, kind = "edit", extraParents = [], forceNew = false, clearConflicts = false } = {}) {
+    if (!card || typeof card !== "object") return false;
+    const actor = getLocalRevActor();
+    const now = Date.now();
+    // Inherit causal lineage from prevCard (ensuring pre-edit state is captured as parent!)
+    if (prevCard && prevCard !== card) {
+      ensureCardBaseRevision(prevCard);
+      if (!Array.isArray(card.revisions) || !card.revisions.length) {
+        card.revisions = JSON.parse(JSON.stringify(prevCard.revisions || []));
+        card.revId = prevCard.revId;
+        card.revDepth = Number(prevCard.revDepth || 1);
+        card.conflictHeads = Array.isArray(prevCard.conflictHeads) ? [...prevCard.conflictHeads] : [];
+      }
+    }
+    const payload = extractCardRevPayload(card);
+    const ch = revContentHash(payload);
+    if (!Array.isArray(card.revisions) || !card.revisions.length || !card.revId) {
+      const rootId = `r-${fnv64Hex(`${ch}|root|${actor.byPubId}|${now}`)}`;
+      card.revisions = [
+        {
+          revId: rootId,
+          parents: [],
+          depth: 1,
+          at: now,
+          by: actor.by,
+          byPubId: actor.byPubId,
+          kind: "seed",
+          synced: false,
+          contentHash: ch,
+          ...payload,
+        },
+      ];
+      card.revId = rootId;
+      card.revDepth = 1;
+      card.conflictHeads = [];
+      return true;
+    }
+    const revMap = buildRevMap(card.revisions);
+    const headRev = revMap.get(card.revId) || card.revisions[card.revisions.length - 1];
+    const cleanExtra = (Array.isArray(extraParents) ? extraParents : []).filter((p) => p && p !== headRev?.revId);
+    if (!forceNew && !clearConflicts && cleanExtra.length === 0 && headRev && headRev.contentHash === ch) {
+      return false;
+    }
+    const hasChild = card.revisions.some((r) => r && Array.isArray(r.parents) && r.parents.includes(headRev?.revId));
+    const canAmendDraft =
+      kind === "edit" &&
+      !forceNew &&
+      !clearConflicts &&
+      cleanExtra.length === 0 &&
+      headRev &&
+      headRev.kind === "edit" &&
+      !headRev.synced &&
+      headRev.byPubId === actor.byPubId &&
+      !hasChild &&
+      now - Number(headRev.at || 0) < 25_000;
+    if (canAmendDraft) {
+      const nextId = `r-${fnv64Hex(`${ch}|${(headRev.parents || []).join(",")}|${actor.byPubId}|${headRev.depth}|${headRev.at}`)}`;
+      Object.assign(headRev, payload, { contentHash: ch, at: now, revId: nextId, by: actor.by });
+      card.revId = nextId;
+      card.revDepth = Number(headRev.depth || 1);
+      return true;
+    }
+    const parents = Array.from(new Set([headRev?.revId, ...cleanExtra].filter(Boolean)));
+    let maxParentDepth = 0;
+    for (const pid of parents) {
+      const pn = revMap.get(pid);
+      if (pn) maxParentDepth = Math.max(maxParentDepth, Number(pn.depth || 1));
+    }
+    const depth = Math.max(Number(card.revDepth || 1), maxParentDepth) + 1;
+    const revId = `r-${fnv64Hex(`${ch}|${parents.join(",")}|${actor.byPubId}|${depth}|${now}`)}`;
+    const nextRev = {
+      revId,
+      parents,
+      depth,
+      at: now,
+      by: actor.by,
+      byPubId: actor.byPubId,
+      kind,
+      synced: false,
+      contentHash: ch,
+      ...payload,
+    };
+    card.revisions.push(nextRev);
+    card.revId = revId;
+    card.revDepth = depth;
+    if (clearConflicts) {
+      card.conflictHeads = [];
+    } else if (Array.isArray(card.conflictHeads) && card.conflictHeads.length) {
+      const updatedMap = buildRevMap(card.revisions);
+      card.conflictHeads = card.conflictHeads.filter((cid) => cid && cid !== revId && !isRevAncestor(cid, revId, updatedMap));
+    }
+    pruneCardRevisions(card, 20);
+    return true;
+  }
+
+  function markCardRevisionsSynced(card) {
+    if (!card || !Array.isArray(card.revisions)) return;
+    for (const r of card.revisions) {
+      if (r) r.synced = true;
+    }
+  }
+
+  function mergeCardVersions(localCard, remoteCard, { spId = "" } = {}) {
+    if (!remoteCard || !remoteCard.id) return { card: localCard, changed: false, conflictDetected: false, fastForwarded: false };
+    const rClone = JSON.parse(JSON.stringify(remoteCard));
+    ensureCardBaseRevision(rClone);
+    markCardRevisionsSynced(rClone);
+    if (!localCard) {
+      if (spId) {
+        rClone.originSpaceId = rClone.originSpaceId || spId;
+        rClone.spaceId = rClone.spaceId || spId;
+        rClone.dugForSpaceId = rClone.dugForSpaceId || spId;
+        rClone.dugForSpaceIds = Array.from(new Set([spId, ...(Array.isArray(rClone.dugForSpaceIds) ? rClone.dugForSpaceIds : [])]));
+      }
+      return { card: rClone, changed: true, conflictDetected: (rClone.conflictHeads || []).length > 0, fastForwarded: true };
+    }
+
+    ensureCardBaseRevision(localCard);
+    const lHeadId = localCard.revId;
+    const rHeadId = rClone.revId;
+
+    // Union all revision nodes by revId (preserving full causal DAG from both sides!)
+    const revMap = new Map();
+    for (const r of localCard.revisions || []) {
+      if (r && r.revId) revMap.set(r.revId, JSON.parse(JSON.stringify(r)));
+    }
+    let addedRevs = false;
+    for (const r of rClone.revisions || []) {
+      if (!r || !r.revId) continue;
+      if (!revMap.has(r.revId)) {
+        revMap.set(r.revId, { ...JSON.parse(JSON.stringify(r)), synced: true });
+        addedRevs = true;
+      } else {
+        revMap.get(r.revId).synced = true;
+      }
+    }
+    const lHead = revMap.get(lHeadId);
+    const rHead = revMap.get(rHeadId);
+    const mergedRevs = Array.from(revMap.values()).sort(
+      (a, b) => Number(a.depth || 0) - Number(b.depth || 0) || Number(a.at || 0) - Number(b.at || 0)
+    );
+
+    const prevDugIds = Array.isArray(localCard.dugForSpaceIds) ? localCard.dugForSpaceIds : [];
+    const nextDugIds = spId ? Array.from(new Set([spId, ...prevDugIds])) : prevDugIds;
+    const rawConflictUnion = Array.from(
+      new Set([...(Array.isArray(localCard.conflictHeads) ? localCard.conflictHeads : []), ...(Array.isArray(rClone.conflictHeads) ? rClone.conflictHeads : [])])
+    ).filter((id) => id && revMap.has(id));
+
+    const sameContent = !!(lHead && rHead && lHead.contentHash && lHead.contentHash === rHead.contentHash);
+    const remoteFastForwards = lHeadId !== rHeadId && isRevAncestor(lHeadId, rHeadId, revMap);
+    const localFastForwards = lHeadId !== rHeadId && isRevAncestor(rHeadId, lHeadId, revMap);
+
+    let winnerSide = "local";
+    let conflictDetected = false;
+    let fastForwarded = false;
+    let nextConflictHeads = [];
+
+    if (lHeadId === rHeadId || sameContent) {
+      // Identical content (pick deeper/newer head ID deterministically so DAG converges cleanly)
+      const rDepth = Number(rHead?.depth || rClone.revDepth || 1);
+      const lDepth = Number(lHead?.depth || localCard.revDepth || 1);
+      winnerSide = rDepth > lDepth ? "remote" : "local";
+      const winId = winnerSide === "remote" ? rHeadId : lHeadId;
+      nextConflictHeads = rawConflictUnion.filter((cid) => cid !== winId && !isRevAncestor(cid, winId, revMap));
+    } else if (remoteFastForwards) {
+      winnerSide = "remote";
+      fastForwarded = true;
+      nextConflictHeads = rawConflictUnion.filter((cid) => cid !== rHeadId && !isRevAncestor(cid, rHeadId, revMap));
+    } else if (localFastForwards) {
+      winnerSide = "local";
+      nextConflictHeads = rawConflictUnion.filter((cid) => cid !== lHeadId && !isRevAncestor(cid, lHeadId, revMap));
+    } else {
+      // TRUE CONCURRENT DIVERGENCE (e.g. offline festival / village courier edit on both sides!)
+      // Deterministic tie-break: (depth, updatedAt, revId) -> every device converges to the EXACT same head & preserves rival!
+      const lDepth = Number(lHead?.depth || localCard.revDepth || 1);
+      const rDepth = Number(rHead?.depth || rClone.revDepth || 1);
+      const lAt = Number(lHead?.at || localCard.updatedAt || 0);
+      const rAt = Number(rHead?.at || rClone.updatedAt || 0);
+      const remoteWins =
+        rDepth !== lDepth
+          ? rDepth > lDepth
+          : rAt !== lAt
+          ? rAt > lAt
+          : String(rHeadId) > String(lHeadId);
+      winnerSide = remoteWins ? "remote" : "local";
+      const winId = remoteWins ? rHeadId : lHeadId;
+      const loseId = remoteWins ? lHeadId : rHeadId;
+      const allCandConflicts = Array.from(new Set([loseId, ...rawConflictUnion]));
+      nextConflictHeads = allCandConflicts.filter((cid) => cid && cid !== winId && !isRevAncestor(cid, winId, revMap));
+      conflictDetected = nextConflictHeads.includes(loseId);
+    }
+
+    const baseMerged = winnerSide === "remote"
+      ? {
+          ...localCard,
+          ...rClone,
+          originSpaceId: localCard.originSpaceId || spId || rClone.originSpaceId,
+          spaceId: localCard.spaceId || spId || rClone.spaceId,
+          dugForSpaceId: localCard.dugForSpaceId || spId || rClone.dugForSpaceId,
+          dugForSpaceIds: nextDugIds,
+          geo: rClone.geo || localCard.geo,
+          relayPostId: rClone.relayPostId || localCard.relayPostId,
+          roomShared: !!(localCard.roomShared || rClone.roomShared),
+        }
+      : {
+          ...localCard,
+          dugForSpaceIds: nextDugIds,
+          geo: localCard.geo || rClone.geo,
+          relayPostId: localCard.relayPostId || rClone.relayPostId,
+          roomShared: !!(localCard.roomShared || rClone.roomShared),
+        };
+
+    const winRevId = winnerSide === "remote" ? rHeadId : lHeadId;
+    const winRev = revMap.get(winRevId);
+    baseMerged.revId = winRevId;
+    baseMerged.revDepth = Math.max(1, Number(winRev?.depth || baseMerged.revDepth || 1));
+    baseMerged.revisions = mergedRevs;
+    baseMerged.conflictHeads = nextConflictHeads;
+    if (winnerSide === "remote") {
+      baseMerged.updatedAt = Math.max(Date.now(), Number(rClone.updatedAt || 0), Number(localCard.updatedAt || 0) + 1);
+    }
+    pruneCardRevisions(baseMerged, 20);
+
+    const prevConfKey = (localCard.conflictHeads || []).join(",");
+    const nextConfKey = (baseMerged.conflictHeads || []).join(",");
+    const dugChanged = nextDugIds.length !== prevDugIds.length;
+    const changed =
+      winnerSide === "remote" ||
+      addedRevs ||
+      prevConfKey !== nextConfKey ||
+      dugChanged ||
+      Boolean(baseMerged.roomShared) !== Boolean(localCard.roomShared);
+
+    return { card: baseMerged, changed, conflictDetected, fastForwarded };
+  }
+
+  function isCardNewerThanTombstone(card, tb) {
+    if (!card || !tb) return false;
+    const revMap = buildRevMap(card.revisions || []);
+    if (tb.baseRevId && card.revId) {
+      if (card.revId === tb.baseRevId) return false;
+      if (isRevAncestor(tb.baseRevId, card.revId, revMap)) return true;
+    }
+    if (tb.baseDepth && Number(card.revDepth || 1) > Number(tb.baseDepth || 1)) return true;
+    if (!tb.baseRevId && Number(card.updatedAt || 0) > Number(tb.at || 0) + 3000) return true;
+    return false;
+  }
+
+  function normalizeRoomTombstones(sp) {
+    const out = {};
+    if (sp && sp.roomTombstones && typeof sp.roomTombstones === "object") {
+      for (const [cid, tb] of Object.entries(sp.roomTombstones)) {
+        if (!cid || !tb || typeof tb !== "object") continue;
+        out[cid] = {
+          at: Number(tb.at || 0),
+          by: String(tb.by || ""),
+          baseRevId: String(tb.baseRevId || ""),
+          baseDepth: Number(tb.baseDepth || 0),
+        };
+      }
+    }
+    for (const cid of Array.isArray(sp?.roomRemovedCardIds) ? sp.roomRemovedCardIds : []) {
+      if (cid && !out[cid]) {
+        out[cid] = { at: 0, by: "", baseRevId: "", baseDepth: 0 };
+      }
+    }
+    return out;
+  }
+
+  function formatRevTime(ts) {
+    const d = new Date(Number(ts || Date.now()));
+    if (Number.isNaN(d.getTime())) return "";
+    const diffMin = Math.floor((Date.now() - d.getTime()) / 60000);
+    if (diffMin < 1) return T("gerade eben", "just now");
+    if (diffMin < 60) return T(`vor ${diffMin} Min.`, `${diffMin}m ago`);
+    return d.toLocaleString(I18N.isEn() ? "en-US" : "de-DE", {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  async function restoreCardRevision(cardId, targetRevId, { resolveAllConflicts = true } = {}) {
+    const card = DATA.cards.find((c) => c && c.id === cardId);
+    if (!card) return false;
+    ensureCardBaseRevision(card);
+    const targetRev = (card.revisions || []).find((r) => r && r.revId === targetRevId);
+    if (!targetRev) return false;
+    const extraParents = resolveAllConflicts
+      ? Array.from(new Set([targetRevId, ...(card.conflictHeads || [])]))
+      : [targetRevId];
+    applyRevPayloadToCard(card, targetRev);
+    card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 2000);
+    captureCardRevision(card, {
+      kind: resolveAllConflicts && (card.conflictHeads || []).length ? "merge" : "restore",
+      extraParents,
+      forceNew: true,
+      clearConflicts: resolveAllConflicts,
+    });
+    if (card.sheetDocId && window.FEED_SHEET?.syncDocFromCard) {
+      window.FEED_SHEET.syncDocFromCard(card);
+    }
+    await ENG.saveLocalCard(card).catch(() => {});
+    scheduleDeviceVaultPush();
+    if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
+    if (state.unfoldedCard && state.unfoldedCard.baseId === card.id) state.unfoldedCard.card = card;
+    if (state.modal && state.modal.card && state.modal.card.id === card.id) state.modal.card = card;
+    state.readerPreviewRevId = null;
+    renderGrid();
+    if (state.modal && state.modal.mode === "read") renderCardModal();
+    toast(
+      resolveAllConflicts
+        ? T(`Stand v${targetRev.depth || 1} übernommen & Konflikt gelöst`, `Restored v${targetRev.depth || 1} & resolved conflict`)
+        : T(`Stand v${targetRev.depth || 1} wiederhergestellt`, `Restored version v${targetRev.depth || 1}`)
+    );
+    return true;
+  }
+
+  async function resolveCardConflictKeepCurrent(cardId) {
+    const card = DATA.cards.find((c) => c && c.id === cardId);
+    if (!card || !Array.isArray(card.conflictHeads) || !card.conflictHeads.length) return false;
+    ensureCardBaseRevision(card);
+    const conflictParents = [...card.conflictHeads];
+    card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 2000);
+    captureCardRevision(card, {
+      kind: "merge",
+      extraParents: conflictParents,
+      forceNew: true,
+      clearConflicts: true,
+    });
+    await ENG.saveLocalCard(card).catch(() => {});
+    scheduleDeviceVaultPush();
+    if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
+    if (state.unfoldedCard && state.unfoldedCard.baseId === card.id) state.unfoldedCard.card = card;
+    if (state.modal && state.modal.card && state.modal.card.id === card.id) state.modal.card = card;
+    state.readerPreviewRevId = null;
+    renderGrid();
+    if (state.modal && state.modal.mode === "read") renderCardModal();
+    toast(T("Aktuellen Stand bestätigt — Konflikt gelöst (altes Blatt bleibt im Verlauf)", "Kept current version — conflict resolved (rival preserved in history)"));
+    return true;
+  }
+
+  async function forkRevisionAsSiblingCard(cardId, rivalRevId) {
+    const orig = DATA.cards.find((c) => c && c.id === cardId);
+    if (!orig) return null;
+    ensureCardBaseRevision(orig);
+    const rival = (orig.revisions || []).find((r) => r && r.revId === rivalRevId);
+    if (!rival) return null;
+    const sp = activeSpace();
+    const forkId = `fork-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const clone = JSON.parse(JSON.stringify(orig));
+    clone.id = forkId;
+    clone.sheetDocId = null;
+    clone.relayPostId = null;
+    clone.revisions = [];
+    clone.revId = "";
+    clone.revDepth = 0;
+    clone.conflictHeads = [];
+    clone.forkedFrom = { id: orig.id, author: rival.by || orig.author || "", title: orig.title || "" };
+    applyRevPayloadToCard(clone, rival);
+    clone.title = `${String(rival.title || orig.title || T("Karte", "Card")).trim()} (${T("Variante", "Branch")})`;
+    clone.createdAt = Date.now();
+    clone.updatedAt = Date.now();
+    clone.originSpaceId = sp?.id || orig.originSpaceId;
+    clone.spaceId = sp?.id || orig.spaceId;
+    clone.dugForSpaceId = sp?.id || orig.dugForSpaceId;
+    clone.dugForSpaceIds = Array.from(new Set([sp?.id, ...(orig.dugForSpaceIds || [])].filter(Boolean)));
+    clone.roomShared = !!(orig.roomShared || (sp && sp.sharedRoom && !sp.sharedRoom.revoked));
+    captureCardRevision(clone, { kind: "seed", forceNew: true });
+    DATA.cards.unshift(clone);
+    if (sp) {
+      sp.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
+      if (!sp.curatedCardIds.includes(clone.id)) sp.curatedCardIds.unshift(clone.id);
+      persistSpacesLocal();
+    }
+    await ENG.saveLocalCard(clone).catch(() => {});
+    // Also mark rival resolved on original card so conflict badge clears cleanly!
+    if (Array.isArray(orig.conflictHeads) && orig.conflictHeads.includes(rivalRevId)) {
+      orig.updatedAt = Math.max(Date.now(), Number(orig.updatedAt || 0) + 1500);
+      captureCardRevision(orig, {
+        kind: "merge",
+        extraParents: [rivalRevId],
+        forceNew: true,
+        clearConflicts: orig.conflictHeads.length <= 1,
+      });
+      await ENG.saveLocalCard(orig).catch(() => {});
+      if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(orig, sp);
+    }
+    if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(clone, sp);
+    scheduleDeviceVaultPush();
+    renderGrid();
+    if (state.modal && state.modal.mode === "read") renderCardModal();
+    toast(T(`Variante „${shortLabel(clone.title, 34)}“ als eigene Karte danebengelegt`, `Saved branch "${shortLabel(clone.title, 34)}" as a sibling card`));
+    return clone;
+  }
+
+  function isRoomReadOnlyForMe(sp) {
+    if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked) return false;
+    if (sp.sharedRoom.writePolicy !== "owner") return false;
+    const myPub = window.FEED_SOCIAL?.getIdentitySync?.()?.pubId || "";
+    const ownerPub = String(sp.sharedRoom.ownerPubId || "").trim();
+    if (!ownerPub) return false;
+    return !myPub || myPub !== ownerPub;
+  }
+
   function sanitizeCardForPublicShare(card) {
     const clone = JSON.parse(JSON.stringify(card));
     if (clone.stripStyleForPublic) {
@@ -31365,19 +32218,35 @@
   }
 
   async function exportSpaceBundleJson(sp = activeSpace(), { includePrivate = false } = {}) {
+    if (!sp) return;
+    if (!sp.syncId) {
+      sp.syncId = sp.sharedRoom?.roomId || `sync-${fnv64Hex(`${sp.id}|${sp.name}|${Date.now()}`)}`;
+      persistSpacesLocal();
+    }
     const pins = activePins(sp);
     const spaceCandidates = collectSpaceCandidateCards(sp);
     const shareableCards = [];
+    const shareableIds = new Set();
     let skippedPrivate = 0;
     for (const c of spaceCandidates) {
-      if (isCardShareablePublicly(c)) {
-        shareableCards.push(sanitizeCardForPublicShare(c));
-      } else if (includePrivate && c.visibility !== "e2ee") {
-        shareableCards.push(sanitizeCardForPublicShare(c));
+      if (isCardShareablePublicly(c) || (includePrivate && c.visibility !== "e2ee")) {
+        ensureCardBaseRevision(c);
+        markCardRevisionsSynced(c);
+        if (!isBuiltInDemoCard(c)) ENG.saveLocalCard(c).catch(() => {});
+        const clean = sanitizeCardForPublicShare(c);
+        shareableCards.push(clean);
+        shareableIds.add(clean.id);
       } else {
         skippedPrivate += 1;
       }
     }
+    const pm = spacePlacements(sp);
+    const placements = {};
+    for (const [cid, pos] of Object.entries(pm || {})) {
+      if (!shareableIds.has(cid) || !pos || typeof pos.gx !== "number" || typeof pos.gy !== "number") continue;
+      placements[cid] = { gx: pos.gx, gy: pos.gy, updatedAt: Number(pos.updatedAt || Date.now()) };
+    }
+    const tombstones = normalizeRoomTombstones(sp);
     const blobs = await collectBlobsForExport(shareableCards, [], 4_000_000, 14_000_000);
     const isHomeDeskExp = sp.id === "mein-tisch" || (state.spaces[0] && sp.id === state.spaces[0].id);
     const activeRssUrls = sp.collectionOnly
@@ -31393,11 +32262,17 @@
           .slice(0, 8);
     const payload = {
       schema: "feed-space-bundle-v1",
+      bundleFormat: 2,
+      syncId: sp.syncId,
+      roomId: sp.sharedRoom && !sp.sharedRoom.revoked ? sp.sharedRoom.roomId : "",
       exportedAt: new Date().toISOString(),
       recipe: decodeRecipe(encodeRecipe(sp)),
       activeAdapters: (state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) ? state.coreLoop.activeAdapters : []),
       rssUrls: sp.liveOnly ? activeRssUrls : [],
-      pinnedCardIds: pins.filter((p) => shareableCards.some((c) => c.id === p.baseId)).map((p) => p.baseId),
+      pinnedCardIds: pins.filter((p) => shareableIds.has(p.baseId)).map((p) => p.baseId),
+      placements,
+      tombstones,
+      removedCardIds: Object.keys(tombstones).slice(-120),
       cards: shareableCards,
       blobs,
     };
@@ -31409,11 +32284,11 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
     const privNote = includePrivate
-      ? T(" (inkl. eigener Notizen)", " (incl. own notes)")
+      ? T(" (inkl. eigener Notizen & Verlauf)", " (incl. own notes & history)")
       : skippedPrivate
         ? T(` · ${skippedPrivate} private lokal behalten`, ` · ${skippedPrivate} private kept local`)
         : "";
-    toast(T(`Fach-Paket „${sp.name}“ exportiert (${shareableCards.length} Karten${privNote})`, `Bay bundle "${sp.name}" exported (${shareableCards.length} cards${privNote})`));
+    toast(T(`Kurier-Paket „${sp.name}“ exportiert (${shareableCards.length} Karten${privNote})`, `Courier bundle "${sp.name}" exported (${shareableCards.length} cards${privNote})`));
   }
 
   /* ==================== v178: E2EE SHARED LIVE BAY ROOMS (#room=<id>:<key> + KEY ROTATION) ==================== */
@@ -31422,6 +32297,9 @@
 
   function buildSharedRoomSnapshot(sp) {
     if (!sp) return null;
+    if (!sp.syncId) {
+      sp.syncId = sp.sharedRoom?.roomId || `sync-${fnv64Hex(`${sp.id}|${sp.name}|${Date.now()}`)}`;
+    }
     const pins = activePins(sp);
     const candidates = collectSpaceCandidateCards(sp)
       .slice()
@@ -31436,10 +32314,17 @@
     let approxBytes = 0;
     for (const c of candidates) {
       if (!isCardShareablePublicly(c) && !c.roomShared) continue;
+      ensureCardBaseRevision(c);
+      markCardRevisionsSynced(c);
       const clean = sanitizeCardForPublicShare(c);
       clean.roomShared = true;
-      const rawJson = JSON.stringify(clean);
-      if (approxBytes + rawJson.length > 780_000) continue;
+      pruneCardRevisions(clean, 12);
+      let rawJson = JSON.stringify(clean);
+      if (approxBytes + rawJson.length > 780_000) {
+        pruneCardRevisions(clean, 4);
+        rawJson = JSON.stringify(clean);
+        if (approxBytes + rawJson.length > 780_000) continue;
+      }
       approxBytes += rawJson.length;
       sharedCards.push(clean);
       sharedIds.add(clean.id);
@@ -31451,30 +32336,42 @@
       if (!sharedIds.has(cid) || !pos || typeof pos.gx !== "number" || typeof pos.gy !== "number") continue;
       placements[cid] = { gx: pos.gx, gy: pos.gy, updatedAt: Number(pos.updatedAt || Date.now()) };
     }
+    const tombstones = normalizeRoomTombstones(sp);
     return {
       schema: "feed-shared-room-v1",
+      syncId: sp.syncId,
       updatedAt: Date.now(),
       recipeUpdatedAt: Number(sp.lastUsedAt || Date.now()),
       recipe: decodeRecipe(encodeRecipe(sp)),
       activeAdapters: (state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) ? state.coreLoop.activeAdapters : []).slice(0, 6),
       pinnedCardIds: pins.filter((p) => sharedIds.has(p.baseId)).map((p) => p.baseId).slice(0, 60),
-      removedCardIds: Array.isArray(sp.roomRemovedCardIds) ? sp.roomRemovedCardIds.slice(-120) : [],
+      tombstones,
+      removedCardIds: Object.keys(tombstones).slice(-120),
       placements,
       cards: sharedCards,
     };
   }
 
-  function notifyRoomsForCardDelete(cardId) {
+  function notifyRoomsForCardDelete(cardId, deletedCard = null) {
     if (!cardId) return;
+    const actor = getLocalRevActor();
     let dirty = false;
     for (const sp of state.spaces || []) {
       if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked) continue;
+      if (isRoomReadOnlyForMe(sp)) continue;
       const wasIn =
         (Array.isArray(sp.curatedCardIds) && sp.curatedCardIds.includes(cardId)) ||
         sp.id === state.activeSpaceId;
       if (!wasIn) continue;
       sp.curatedCardIds = (sp.curatedCardIds || []).filter((id) => id !== cardId);
-      sp.roomRemovedCardIds = Array.from(new Set([...(Array.isArray(sp.roomRemovedCardIds) ? sp.roomRemovedCardIds : []), cardId])).slice(-120);
+      sp.roomTombstones = normalizeRoomTombstones(sp);
+      sp.roomTombstones[cardId] = {
+        at: Date.now(),
+        by: actor.by,
+        baseRevId: String(deletedCard?.revId || ""),
+        baseDepth: Number(deletedCard?.revDepth || 1),
+      };
+      sp.roomRemovedCardIds = Object.keys(sp.roomTombstones).slice(-120);
       const pm = spacePlacements(sp);
       if (pm && pm[cardId]) {
         delete pm[cardId];
@@ -31492,6 +32389,7 @@
     const cur = activeSpace();
     for (const sp of state.spaces || []) {
       if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked) continue;
+      if (isRoomReadOnlyForMe(sp)) continue;
       const inCurated = Array.isArray(sp.curatedCardIds) && sp.curatedCardIds.includes(card.id);
       const inDug = card.dugForSpaceId === sp.id || (Array.isArray(card.dugForSpaceIds) && card.dugForSpaceIds.includes(sp.id));
       const inOrigin = card.originSpaceId === sp.id || card.spaceId === sp.id;
@@ -31510,16 +32408,47 @@
         sp.curatedCardIds.unshift(card.id);
         spacesDirty = true;
       }
+      if (sp.roomTombstones && sp.roomTombstones[card.id]) {
+        delete sp.roomTombstones[card.id];
+        sp.roomRemovedCardIds = Object.keys(sp.roomTombstones).slice(-120);
+        spacesDirty = true;
+      }
       scheduleSharedRoomPush(sp);
     }
     if (spacesDirty) persistSpacesLocal();
   }
 
-  async function mergeSharedRoomSnapshot(sp, remote, { rev = 1, ownerPubId = "" } = {}) {
+  async function mergeSharedRoomSnapshot(sp, remote, { rev = 1, ownerPubId = "", writePolicy = "" } = {}) {
     if (!sp || !remote || typeof remote !== "object") return false;
     let changed = false;
-    const removedSet = new Set([...(Array.isArray(sp.roomRemovedCardIds) ? sp.roomRemovedCardIds : []), ...(Array.isArray(remote.removedCardIds) ? remote.removedCardIds : [])]);
-    sp.roomRemovedCardIds = Array.from(removedSet).slice(-120);
+    let newConflictCount = 0;
+    let resurrectedCount = 0;
+    if (remote.syncId && !sp.syncId) {
+      sp.syncId = String(remote.syncId).slice(0, 64);
+      changed = true;
+    }
+
+    // Merge causal tombstones (newest tombstone per cardId wins; edit-beats-stale-delete checked per card below!)
+    const tombstones = normalizeRoomTombstones(sp);
+    if (remote.tombstones && typeof remote.tombstones === "object") {
+      for (const [cid, rtb] of Object.entries(remote.tombstones)) {
+        if (!cid || !rtb || typeof rtb !== "object") continue;
+        const ltb = tombstones[cid];
+        if (!ltb || Number(rtb.at || 0) >= Number(ltb.at || 0)) {
+          tombstones[cid] = {
+            at: Number(rtb.at || 0),
+            by: String(rtb.by || ""),
+            baseRevId: String(rtb.baseRevId || ""),
+            baseDepth: Number(rtb.baseDepth || 0),
+          };
+        }
+      }
+    }
+    for (const remId of Array.isArray(remote.removedCardIds) ? remote.removedCardIds : []) {
+      if (remId && !tombstones[remId]) {
+        tombstones[remId] = { at: Number(remote.updatedAt || 0), by: "", baseRevId: "", baseDepth: 0 };
+      }
+    }
 
     // 1. Merge recipe name, tags & digs non-destructively
     if (remote.recipe && typeof remote.recipe === "object") {
@@ -31556,74 +32485,91 @@
       }
     }
 
-    // 2. Merge cards (newer updatedAt wins; respect removedSet)
-    const curatedSet = new Set((sp.curatedCardIds || []).filter((id) => !removedSet.has(id)));
+    // 2. Merge cards via 3-way Causal Revision DAG (zero silent overwrites; edit beats stale delete!)
+    const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
     for (const rc of Array.isArray(remote.cards) ? remote.cards : []) {
-      if (!rc || !rc.id || removedSet.has(rc.id)) continue;
+      if (!rc || !rc.id) continue;
+      const tb = tombstones[rc.id];
+      if (tb) {
+        if (isCardNewerThanTombstone(rc, tb)) {
+          delete tombstones[rc.id];
+          resurrectedCount += 1;
+        } else {
+          continue;
+        }
+      }
       const existing = DATA.cards.find((c) => c && c.id === rc.id);
-      const rUpd = Number(rc.updatedAt || 0);
-      const lUpd = Number(existing?.updatedAt || 0);
-      if (!existing || rUpd > lUpd) {
-        const prevDugIds = Array.isArray(existing?.dugForSpaceIds) ? existing.dugForSpaceIds : [];
-        const merged = {
-          ...(existing || {}),
-          ...rc,
-          roomShared: true,
-          originSpaceId: existing?.originSpaceId || sp.id,
-          spaceId: existing?.spaceId || sp.id,
-          dugForSpaceId: existing?.dugForSpaceId || sp.id,
-          dugForSpaceIds: Array.from(new Set([sp.id, ...prevDugIds])),
-        };
-        const idx = DATA.cards.findIndex((c) => c && c.id === merged.id);
-        if (idx >= 0) DATA.cards[idx] = merged;
-        else DATA.cards.unshift(merged);
-        if (state.unfoldedCard && state.unfoldedCard.baseId === merged.id) {
-          state.unfoldedCard.card = merged;
+      const mRes = mergeCardVersions(existing, rc, { spId: sp.id });
+      const merged = mRes.card;
+      if (merged) {
+        merged.roomShared = true;
+        if (mRes.changed || !existing) {
+          const idx = DATA.cards.findIndex((c) => c && c.id === merged.id);
+          if (idx >= 0) DATA.cards[idx] = merged;
+          else DATA.cards.unshift(merged);
+          if (state.unfoldedCard && state.unfoldedCard.baseId === merged.id) {
+            state.unfoldedCard.card = merged;
+          }
+          if (state.modal && state.modal.mode === "read" && state.modal.card && state.modal.card.id === merged.id) {
+            state.modal.card = merged;
+          }
+          if (merged.sheetDocId && (mRes.fastForwarded || mRes.conflictDetected) && window.FEED_SHEET?.syncDocFromCard) {
+            window.FEED_SHEET.syncDocFromCard(merged);
+          }
+          await ENG.saveLocalCard(merged).catch(() => {});
+          changed = true;
         }
-        if (state.modal && state.modal.mode === "read" && state.modal.card && state.modal.card.id === merged.id) {
-          state.modal.card = merged;
-        }
-        await ENG.saveLocalCard(merged).catch(() => {});
+        if (mRes.conflictDetected) newConflictCount += 1;
+        curatedSet.add(merged.id);
+      }
+    }
+
+    // 2b. Apply causal tombstones cleanly (NEVER delete a local card edited causally beyond the tombstone!)
+    const activeRemovedIds = new Set();
+    const pmDelRef = spacePlacements(sp);
+    let pmDel = false;
+    for (const [remId, tb] of Object.entries(tombstones)) {
+      const idx = DATA.cards.findIndex((c) => c && c.id === remId);
+      if (idx >= 0 && isCardNewerThanTombstone(DATA.cards[idx], tb)) {
+        // Local card was edited after the delete -> keep local edit, clear stale tombstone!
+        delete tombstones[remId];
+        curatedSet.add(remId);
+        resurrectedCount += 1;
         changed = true;
-      } else {
-        const prevDugIds = Array.isArray(existing.dugForSpaceIds) ? existing.dugForSpaceIds : [];
-        if (!prevDugIds.includes(sp.id)) {
-          existing.dugForSpaceIds = [...prevDugIds, sp.id];
-          existing.roomShared = true;
-          await ENG.saveLocalCard(existing).catch(() => {});
+        continue;
+      }
+      activeRemovedIds.add(remId);
+      curatedSet.delete(remId);
+      if (pmDelRef && pmDelRef[remId]) {
+        delete pmDelRef[remId];
+        pmDel = true;
+        changed = true;
+      }
+      if (idx >= 0) {
+        const target = DATA.cards[idx];
+        const usedElsewhere = state.spaces.some((other) => other && other.id !== sp.id && Array.isArray(other.curatedCardIds) && other.curatedCardIds.includes(remId));
+        if (target.roomShared && !usedElsewhere) {
+          DATA.cards.splice(idx, 1);
+          if (ENG.deleteLocalCard) ENG.deleteLocalCard(remId).catch(() => {});
           changed = true;
         }
       }
-      curatedSet.add(rc.id);
     }
+    if (pmDel) ENG.saveSpacePlacements({ spaceId: sp.id, positions: pmDelRef, updatedAt: Date.now() });
+
+    // Trim tombstones cleanly to last 120
+    const tbKeys = Object.keys(tombstones);
+    if (tbKeys.length > 120) {
+      tbKeys.sort((a, b) => Number(tombstones[b].at || 0) - Number(tombstones[a].at || 0));
+      for (const dropK of tbKeys.slice(120)) delete tombstones[dropK];
+    }
+    sp.roomTombstones = tombstones;
+    sp.roomRemovedCardIds = Object.keys(tombstones).slice(-120);
+
     const nextCur = Array.from(curatedSet);
     if (nextCur.length !== (sp.curatedCardIds || []).length || nextCur.some((id, i) => id !== (sp.curatedCardIds || [])[i])) {
       sp.curatedCardIds = nextCur;
       changed = true;
-    }
-
-    // 2b. Apply remote card deletions cleanly inside this room
-    if (removedSet.size) {
-      const pm = spacePlacements(sp);
-      let pmDel = false;
-      for (const remId of removedSet) {
-        if (pm && pm[remId]) {
-          delete pm[remId];
-          pmDel = true;
-          changed = true;
-        }
-        const idx = DATA.cards.findIndex((c) => c && c.id === remId);
-        if (idx >= 0) {
-          const target = DATA.cards[idx];
-          const usedElsewhere = state.spaces.some((other) => other && other.id !== sp.id && Array.isArray(other.curatedCardIds) && other.curatedCardIds.includes(remId));
-          if (target.roomShared && !usedElsewhere) {
-            DATA.cards.splice(idx, 1);
-            if (ENG.deleteLocalCard) ENG.deleteLocalCard(remId).catch(() => {});
-            changed = true;
-          }
-        }
-      }
-      if (pmDel) ENG.saveSpacePlacements({ spaceId: sp.id, positions: pm, updatedAt: Date.now() });
     }
 
     // 2c. Sync 2D desk placements (newest card move wins)
@@ -31631,7 +32577,7 @@
       const pm = spacePlacements(sp);
       let pmChanged = false;
       for (const [cid, rPos] of Object.entries(remote.placements)) {
-        if (!cid || removedSet.has(cid) || !rPos || typeof rPos.gx !== "number" || typeof rPos.gy !== "number") continue;
+        if (!cid || activeRemovedIds.has(cid) || !rPos || typeof rPos.gx !== "number" || typeof rPos.gy !== "number") continue;
         const lPos = pm[cid];
         const rTs = Number(rPos.updatedAt || 0);
         const lTs = Number(lPos?.updatedAt || 0);
@@ -31650,11 +32596,11 @@
 
     // 3. Union pins (excluding removed cards)
     if (Array.isArray(remote.pinnedCardIds) && remote.pinnedCardIds.length) {
-      const curPins = (state.pinsBySpace[sp.id] || []).filter((p) => p && !removedSet.has(p.baseId));
+      const curPins = (state.pinsBySpace[sp.id] || []).filter((p) => p && !activeRemovedIds.has(p.baseId));
       const pinIds = new Set(curPins.map((p) => p.baseId));
       let pinsChanged = curPins.length !== (state.pinsBySpace[sp.id] || []).length;
       for (const cid of remote.pinnedCardIds) {
-        if (cid && !removedSet.has(cid) && !pinIds.has(cid)) {
+        if (cid && !activeRemovedIds.has(cid) && !pinIds.has(cid)) {
           curPins.push({ uid: cid, baseId: cid, at: Date.now() });
           pinIds.add(cid);
           pinsChanged = true;
@@ -31670,6 +32616,7 @@
     if (sp.sharedRoom) {
       sp.sharedRoom.rev = Math.max(Number(sp.sharedRoom.rev || 0), Number(rev || 1));
       if (ownerPubId) sp.sharedRoom.ownerPubId = ownerPubId;
+      if (writePolicy === "owner" || writePolicy === "anyone") sp.sharedRoom.writePolicy = writePolicy;
       sp.sharedRoom.revoked = false;
       sp.sharedRoom.lastSyncAt = Date.now();
     }
@@ -31682,10 +32629,25 @@
         renderCardModal();
       }
     }
+    if (newConflictCount > 0) {
+      toast(
+        T(
+          `Konflikt gesichert (${newConflictCount} ${newConflictCount === 1 ? "Blatt" : "Blätter"} parallel bearbeitet) — beide Stände im Verlauf erhalten`,
+          `Conflict preserved (${newConflictCount} ${newConflictCount === 1 ? "card" : "cards"} edited concurrently) — both versions saved in history`
+        )
+      );
+    } else if (resurrectedCount > 0) {
+      toast(
+        T(
+          `Offline-Bearbeitung gegen älteres Löschen bewahrt (${resurrectedCount} ${resurrectedCount === 1 ? "Karte" : "Karten"})`,
+          `Preserved newer offline edit against older deletion (${resurrectedCount})`
+        )
+      );
+    }
     return changed;
   }
 
-  async function syncSharedRoom(sp, { push = true, pull = true, silent = false } = {}) {
+  async function syncSharedRoom(sp, { push = true, pull = true, silent = false, writePolicyOverride = "" } = {}) {
     const S = window.FEED_SOCIAL;
     if (!S || !sp || !sp.sharedRoom || sp.sharedRoom.revoked) return { ok: false };
     const { roomId, roomKey } = sp.sharedRoom;
@@ -31709,22 +32671,54 @@
         if (res && res.ok && res.unchanged) {
           sp.sharedRoom.lastSyncAt = Date.now();
           if (res.ownerPubId && !sp.sharedRoom.ownerPubId) sp.sharedRoom.ownerPubId = res.ownerPubId;
+          if (res.writePolicy && res.writePolicy !== sp.sharedRoom.writePolicy) {
+            sp.sharedRoom.writePolicy = res.writePolicy;
+            persistSpacesLocal();
+            renderSpacePills();
+            if (state.spacesDrawerOpen) renderSpacesOverview();
+          }
         } else if (res && res.ok && res.data) {
           if (res.rev > Number(sp.sharedRoom.rev || 0) || !sp.sharedRoom.lastSyncAt) {
-            pulledChanges = await mergeSharedRoomSnapshot(sp, res.data, { rev: res.rev, ownerPubId: res.ownerPubId });
+            pulledChanges = await mergeSharedRoomSnapshot(sp, res.data, {
+              rev: res.rev,
+              ownerPubId: res.ownerPubId,
+              writePolicy: res.writePolicy || "",
+            });
           } else {
             sp.sharedRoom.lastSyncAt = Date.now();
             if (res.ownerPubId && !sp.sharedRoom.ownerPubId) sp.sharedRoom.ownerPubId = res.ownerPubId;
+            if (res.writePolicy) sp.sharedRoom.writePolicy = res.writePolicy;
           }
         }
       }
-      if (push) {
+      if (push && !isRoomReadOnlyForMe(sp)) {
         const snap = buildSharedRoomSnapshot(sp);
-        let pRes = await S.pushSharedRoom(roomId, roomKey, snap, { expectedRev: Number(sp.sharedRoom.rev || 0) });
+        const polArg = writePolicyOverride || (sp.sharedRoom.writePolicy === "owner" ? "owner" : "");
+        let pRes = await S.pushSharedRoom(roomId, roomKey, snap, {
+          expectedRev: Number(sp.sharedRoom.rev || 0),
+          writePolicy: polArg,
+        });
         if (pRes && pRes.conflict && pRes.remoteData) {
-          await mergeSharedRoomSnapshot(sp, pRes.remoteData, { rev: pRes.remoteRev, ownerPubId: pRes.ownerPubId });
-          const mergedSnap = buildSharedRoomSnapshot(sp);
-          pRes = await S.pushSharedRoom(roomId, roomKey, mergedSnap, { expectedRev: Number(pRes.remoteRev || sp.sharedRoom.rev || 1) });
+          await mergeSharedRoomSnapshot(sp, pRes.remoteData, {
+            rev: pRes.remoteRev,
+            ownerPubId: pRes.ownerPubId,
+            writePolicy: pRes.writePolicy || "",
+          });
+          if (!isRoomReadOnlyForMe(sp)) {
+            const mergedSnap = buildSharedRoomSnapshot(sp);
+            pRes = await S.pushSharedRoom(roomId, roomKey, mergedSnap, {
+              expectedRev: Number(pRes.remoteRev || sp.sharedRoom.rev || 1),
+              writePolicy: polArg,
+            });
+          }
+        }
+        if (pRes && pRes.readOnly) {
+          sp.sharedRoom.writePolicy = "owner";
+          persistSpacesLocal();
+          renderSpacePills();
+          if (state.spacesDrawerOpen) renderSpacesOverview();
+          if (!silent) toast(T(`„${sp.name}“ ist auf „Nur lesen“ gestellt — Änderungen bleiben lokal`, `"${sp.name}" is read-only — your edits stay local`));
+          return { ok: false, readOnly: true };
         }
         if (pRes && pRes.revoked) {
           sp.sharedRoom.revoked = true;
@@ -31737,6 +32731,7 @@
         if (pRes && pRes.ok) {
           sp.sharedRoom.rev = pRes.rev;
           if (pRes.ownerPubId) sp.sharedRoom.ownerPubId = pRes.ownerPubId;
+          if (pRes.writePolicy) sp.sharedRoom.writePolicy = pRes.writePolicy;
           sp.sharedRoom.lastSyncAt = Date.now();
           persistSpacesLocal();
           if (state.spacesDrawerOpen) renderSpacesOverview();
@@ -31755,7 +32750,7 @@
   }
 
   function scheduleSharedRoomPush(sp) {
-    if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked) return;
+    if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked || isRoomReadOnlyForMe(sp)) return;
     const key = sp.id;
     if (_roomPushTimers.has(key)) clearTimeout(_roomPushTimers.get(key));
     _roomPushTimers.set(
@@ -31763,11 +32758,29 @@
       setTimeout(() => {
         _roomPushTimers.delete(key);
         const cur = state.spaces.find((s) => s && s.id === key);
-        if (cur && cur.sharedRoom && !cur.sharedRoom.revoked) {
+        if (cur && cur.sharedRoom && !cur.sharedRoom.revoked && !isRoomReadOnlyForMe(cur)) {
           syncSharedRoom(cur, { push: true, pull: false, silent: true }).catch(() => {});
         }
       }, 700)
     );
+  }
+
+  async function setSharedRoomWritePolicy(sp, nextPolicy) {
+    if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked) return;
+    const cleanPol = nextPolicy === "owner" ? "owner" : "anyone";
+    if (sp.sharedRoom.writePolicy === cleanPol) return;
+    sp.sharedRoom.writePolicy = cleanPol;
+    persistSpacesLocal();
+    renderSpacePills();
+    renderSpacesOverview();
+    const res = await syncSharedRoom(sp, { push: true, pull: true, silent: true, writePolicyOverride: cleanPol });
+    if (res && res.ok) {
+      toast(
+        cleanPol === "owner"
+          ? T(`„${sp.name}“ ist jetzt „Nur lesen“ (nur du kannst im Raum speichern)`, `"${sp.name}" is now read-only (only you can save changes to the room)`)
+          : T(`„${sp.name}“ ist wieder offen — alle im Raum dürfen bearbeiten`, `"${sp.name}" is open — anyone in the room can edit`)
+      );
+    }
   }
 
   async function copySharedRoomInviteLink(sp) {
@@ -31798,7 +32811,7 @@
     return url;
   }
 
-  async function startSharedRoom(sp, { includeExistingPrivate = false } = {}) {
+  async function startSharedRoom(sp, { includeExistingPrivate = false, writePolicy = "anyone" } = {}) {
     const S = window.FEED_SOCIAL;
     if (!S || !sp || sp.isPersonalDesk) return null;
     try {
@@ -31806,6 +32819,7 @@
       if (includeExistingPrivate) {
         for (const c of collectSpaceCandidateCards(sp)) {
           if (c && !isCardShareablePublicly(c) && c.visibility !== "e2ee") {
+            ensureCardBaseRevision(c);
             c.roomShared = true;
             c.updatedAt = Math.max(Date.now(), Number(c.updatedAt || 0) + 1);
             await ENG.saveLocalCard(c).catch(() => {});
@@ -31813,13 +32827,16 @@
         }
       }
       const creds = S.createRoomCredentials();
+      const cleanPol = writePolicy === "owner" ? "owner" : "anyone";
+      if (!sp.syncId) sp.syncId = creds.roomId;
       const snap = buildSharedRoomSnapshot(sp);
-      const pushed = await S.pushSharedRoom(creds.roomId, creds.roomKey, snap, { expectedRev: 0 });
+      const pushed = await S.pushSharedRoom(creds.roomId, creds.roomKey, snap, { expectedRev: 0, writePolicy: cleanPol });
       if (!pushed || !pushed.ok) throw new Error(pushed?.error || "Relay error");
       sp.sharedRoom = {
         roomId: creds.roomId,
         roomKey: creds.roomKey,
         ownerPubId: pushed.ownerPubId || id.pubId,
+        writePolicy: pushed.writePolicy || cleanPol,
         rev: pushed.rev,
         revoked: false,
         lastSyncAt: Date.now(),
@@ -31855,27 +32872,36 @@
         toast(pulled?.revoked ? T("Dieser Live-Raum-Link wurde rotiert oder beendet", "This live room link was rotated or ended") : T(`Raum konnte nicht geladen werden: ${pulled?.error || "Fehler"}`, `Could not load room: ${pulled?.error || "error"}`));
         return null;
       }
-      let sp = state.spaces.find((s) => s && s.sharedRoom && s.sharedRoom.roomId === parsed.roomId);
+      let sp =
+        state.spaces.find((s) => s && s.sharedRoom && s.sharedRoom.roomId === parsed.roomId) ||
+        (pulled.data.syncId ? state.spaces.find((s) => s && s.syncId === pulled.data.syncId) : null);
       if (!sp) {
         const rec = pulled.data.recipe || { name: T("Live-Raum", "Live Room") };
         const baseName = String(rec.name || T("Live-Raum", "Live Room")).trim().slice(0, 42);
         const dup = state.spaces.some((s) => s && String(s.name || "").trim().toLowerCase() === baseName.toLowerCase());
         sp = importRecipeObject(rec, dup ? T(" (Raum)", " (Room)") : "");
       }
+      if (pulled.data.syncId && !sp.syncId) sp.syncId = String(pulled.data.syncId).slice(0, 64);
       sp.pinnedHome = true;
       sp.sharedRoom = {
         roomId: parsed.roomId,
         roomKey: parsed.roomKey,
         ownerPubId: pulled.ownerPubId || "",
+        writePolicy: pulled.writePolicy === "owner" ? "owner" : "anyone",
         rev: pulled.rev || 1,
         revoked: false,
         lastSyncAt: Date.now(),
       };
-      await mergeSharedRoomSnapshot(sp, pulled.data, { rev: pulled.rev, ownerPubId: pulled.ownerPubId });
+      await mergeSharedRoomSnapshot(sp, pulled.data, {
+        rev: pulled.rev,
+        ownerPubId: pulled.ownerPubId,
+        writePolicy: pulled.writePolicy || "anyone",
+      });
       selectSpaceById(sp.id);
       renderSpacePills();
       if (state.spacesDrawerOpen) setSpacesDrawerOpen(false);
-      toast(T(`Live-Raum „${sp.name}“ beigetreten (E2EE · ${(pulled.data.cards || []).length} Karten)!`, `Joined live room "${sp.name}" (E2EE · ${(pulled.data.cards || []).length} cards)!`));
+      const roSuffix = sp.sharedRoom.writePolicy === "owner" && isRoomReadOnlyForMe(sp) ? T(" · Nur lesen", " · Read-only") : "";
+      toast(T(`Live-Raum „${sp.name}“ beigetreten (E2EE · ${(pulled.data.cards || []).length} Karten${roSuffix})!`, `Joined live room "${sp.name}" (E2EE · ${(pulled.data.cards || []).length} cards${roSuffix})!`));
       return sp;
     } catch (err) {
       toast(T(`Raum-Beitritt fehlgeschlagen: ${err.message || err}`, `Room join failed: ${err.message || err}`));
@@ -31892,12 +32918,14 @@
         await syncSharedRoom(sp, { push: false, pull: true, silent: true }).catch(() => {});
       }
       const oldRoomId = sp.sharedRoom.roomId;
+      const keepPolicy = sp.sharedRoom.writePolicy === "owner" ? "owner" : "anyone";
       const snap = buildSharedRoomSnapshot(sp);
-      const rot = await S.rotateSharedRoom(oldRoomId, snap);
+      const rot = await S.rotateSharedRoom(oldRoomId, snap, { writePolicy: keepPolicy });
       sp.sharedRoom = {
         roomId: rot.roomId,
         roomKey: rot.roomKey,
         ownerPubId: rot.ownerPubId,
+        writePolicy: rot.writePolicy || keepPolicy,
         rev: rot.rev,
         revoked: false,
         lastSyncAt: Date.now(),
@@ -31979,32 +33007,161 @@
           : (Array.isArray(obj.rssUrls) ? obj.rssUrls : []),
       };
       const baseName = String(recipeObj.name || "Fach").trim().slice(0, 42);
-      const dupExists = state.spaces.some((s) => s && String(s.name || "").trim().toLowerCase() === baseName.toLowerCase());
-      const sp = importRecipeObject(recipeObj, dupExists ? T(" (Import)", " (Imported)") : "");
-      sp.pinnedHome = true;
-      const addedIds = [];
+      const incomingIds = new Set((Array.isArray(obj.cards) ? obj.cards : []).map((c) => c && c.id).filter(Boolean));
+      // Smart Courier Match: if we already hold this bay (by syncId, roomId, or same name + shared card lineage), MERGE instead of duplicating!
+      let targetSp =
+        (obj.syncId ? state.spaces.find((s) => s && !s.isPersonalDesk && s.syncId === obj.syncId) : null) ||
+        (obj.roomId ? state.spaces.find((s) => s && s.sharedRoom && s.sharedRoom.roomId === obj.roomId) : null) ||
+        state.spaces.find(
+          (s) =>
+            s &&
+            !s.isPersonalDesk &&
+            String(s.name || "").trim().toLowerCase() === baseName.toLowerCase() &&
+            incomingIds.size > 0 &&
+            (Array.isArray(s.curatedCardIds) && s.curatedCardIds.some((id) => incomingIds.has(id)))
+        ) ||
+        null;
+
+      const isCourierMerge = !!targetSp;
+      if (!targetSp) {
+        const dupExists = state.spaces.some((s) => s && String(s.name || "").trim().toLowerCase() === baseName.toLowerCase());
+        targetSp = importRecipeObject(recipeObj, dupExists ? T(" (Import)", " (Imported)") : "");
+      }
+      if (obj.syncId && !targetSp.syncId) targetSp.syncId = String(obj.syncId).slice(0, 64);
+      targetSp.pinnedHome = true;
+
+      // Merge recipe tags & digs non-destructively on courier merge
+      if (isCourierMerge) {
+        if (Array.isArray(recipeObj.tagGroups) && recipeObj.tagGroups.length) {
+          const localGroups = Array.isArray(targetSp.tagGroups) && targetSp.tagGroups.length ? targetSp.tagGroups : [{ name: "Fokus", tags: {} }];
+          for (const rg of recipeObj.tagGroups) {
+            for (const [tk, tv] of Object.entries(rg.tags || {})) {
+              if (!(tk in localGroups[0].tags)) {
+                localGroups[0].tags[tk] = clamp(Number(tv || 0), -1.5, 1.5);
+              }
+            }
+          }
+          targetSp.tagGroups = localGroups;
+        }
+        if (Array.isArray(recipeObj.digs) && recipeObj.digs.length) {
+          const seenQ = new Set((targetSp.digs || []).map((d) => String(d?.query || "").toLowerCase()));
+          targetSp.digs = Array.isArray(targetSp.digs) ? targetSp.digs : [];
+          for (const rd of recipeObj.digs) {
+            const q = String(rd?.query || "").trim();
+            if (q && !seenQ.has(q.toLowerCase())) {
+              targetSp.digs.push({ query: q, count: Number(rd.count || 0), at: Number(rd.at || Date.now()) });
+              seenQ.add(q.toLowerCase());
+            }
+          }
+        }
+      }
+
+      // Causal tombstone union (respects offline edits against stale deletions!)
+      const tombstones = normalizeRoomTombstones(targetSp);
+      if (obj.tombstones && typeof obj.tombstones === "object") {
+        for (const [cid, rtb] of Object.entries(obj.tombstones)) {
+          if (!cid || !rtb || typeof rtb !== "object") continue;
+          const ltb = tombstones[cid];
+          if (!ltb || Number(rtb.at || 0) >= Number(ltb.at || 0)) {
+            tombstones[cid] = {
+              at: Number(rtb.at || 0),
+              by: String(rtb.by || ""),
+              baseRevId: String(rtb.baseRevId || ""),
+              baseDepth: Number(rtb.baseDepth || 0),
+            };
+          }
+        }
+      }
+
+      const curatedSet = new Set(Array.isArray(targetSp.curatedCardIds) ? targetSp.curatedCardIds : []);
+      let addedCount = 0;
+      let updatedCount = 0;
+      let conflictCount = 0;
+      const mergedIds = [];
+
       for (const rawCard of obj.cards || []) {
         if (!rawCard || !rawCard.id) continue;
-        const prevDugIds = Array.isArray(rawCard.dugForSpaceIds) ? rawCard.dugForSpaceIds : [];
-        const card = {
-          ...rawCard,
-          dugForSpaceId: sp.id,
-          dugForSpaceIds: Array.from(new Set([sp.id, ...prevDugIds])),
-        };
-        await upsertPersistedCard(card, false);
-        addedIds.push(card.id);
+        const tb = tombstones[rawCard.id];
+        if (tb) {
+          if (isCardNewerThanTombstone(rawCard, tb)) delete tombstones[rawCard.id];
+          else continue;
+        }
+        const existing = DATA.cards.find((c) => c && c.id === rawCard.id);
+        const mRes = mergeCardVersions(existing, rawCard, { spId: targetSp.id });
+        const card = mRes.card;
+        if (!card) continue;
+        if (targetSp.sharedRoom && !targetSp.sharedRoom.revoked) card.roomShared = true;
+        if (!existing) {
+          DATA.cards.unshift(card);
+          addedCount += 1;
+          await ENG.saveLocalCard(card).catch(() => {});
+        } else if (mRes.changed) {
+          const idx = DATA.cards.findIndex((c) => c && c.id === card.id);
+          if (idx >= 0) DATA.cards[idx] = card;
+          else DATA.cards.unshift(card);
+          if (card.sheetDocId && (mRes.fastForwarded || mRes.conflictDetected) && window.FEED_SHEET?.syncDocFromCard) {
+            window.FEED_SHEET.syncDocFromCard(card);
+          }
+          await ENG.saveLocalCard(card).catch(() => {});
+          if (mRes.conflictDetected) conflictCount += 1;
+          else updatedCount += 1;
+        }
+        curatedSet.add(card.id);
+        mergedIds.push(card.id);
       }
-      if (addedIds.length) {
-        sp.curatedCardIds = Array.from(new Set([...addedIds, ...(sp.curatedCardIds || [])]));
+
+      // Apply remaining tombstones safely (edit-beats-stale-delete!)
+      const activeRemoved = new Set();
+      for (const [remId, tb] of Object.entries(tombstones)) {
+        const idx = DATA.cards.findIndex((c) => c && c.id === remId);
+        if (idx >= 0 && isCardNewerThanTombstone(DATA.cards[idx], tb)) {
+          delete tombstones[remId];
+          curatedSet.add(remId);
+          continue;
+        }
+        activeRemoved.add(remId);
+        curatedSet.delete(remId);
+        if (isCourierMerge && idx >= 0) {
+          const usedElsewhere = state.spaces.some((other) => other && other.id !== targetSp.id && Array.isArray(other.curatedCardIds) && other.curatedCardIds.includes(remId));
+          if (!usedElsewhere) {
+            DATA.cards.splice(idx, 1);
+            if (ENG.deleteLocalCard) ENG.deleteLocalCard(remId).catch(() => {});
+          }
+        }
       }
+      targetSp.roomTombstones = tombstones;
+      targetSp.roomRemovedCardIds = Object.keys(tombstones).slice(-120);
+      targetSp.curatedCardIds = Array.from(curatedSet);
+
+      // Merge 2D desk placements (newest move wins)
+      if (obj.placements && typeof obj.placements === "object") {
+        const pm = spacePlacements(targetSp);
+        let pmChanged = false;
+        for (const [cid, rPos] of Object.entries(obj.placements)) {
+          if (!cid || activeRemoved.has(cid) || !rPos || typeof rPos.gx !== "number" || typeof rPos.gy !== "number") continue;
+          const lPos = pm[cid];
+          const rTs = Number(rPos.updatedAt || 0);
+          const lTs = Number(lPos?.updatedAt || 0);
+          if (!lPos || rTs > lTs) {
+            pm[cid] = { gx: rPos.gx, gy: rPos.gy, nudged: false, updatedAt: rTs || Date.now() };
+            pmChanged = true;
+          }
+        }
+        if (pmChanged) ENG.saveSpacePlacements({ spaceId: targetSp.id, positions: pm, updatedAt: Date.now() });
+      }
+
       if (Array.isArray(obj.pinnedCardIds) && obj.pinnedCardIds.length) {
-        const addedSet = new Set(addedIds);
-        const restoredPins = obj.pinnedCardIds
-          .map((cid) => String(cid || "").trim())
-          .filter((cid) => cid && (addedSet.has(cid) || DATA.cards.some((c) => c && c.id === cid)))
-          .map((cid) => ({ uid: cid, baseId: cid, at: Date.now() }));
-        if (restoredPins.length) {
-          state.pinsBySpace[sp.id] = restoredPins;
+        const curPins = (state.pinsBySpace[targetSp.id] || []).filter((p) => p && !activeRemoved.has(p.baseId));
+        const pinIds = new Set(curPins.map((p) => p.baseId));
+        for (const rawCid of obj.pinnedCardIds) {
+          const cid = String(rawCid || "").trim();
+          if (cid && !activeRemoved.has(cid) && !pinIds.has(cid) && DATA.cards.some((c) => c && c.id === cid)) {
+            curPins.push({ uid: cid, baseId: cid, at: Date.now() });
+            pinIds.add(cid);
+          }
+        }
+        if (curPins.length) {
+          state.pinsBySpace[targetSp.id] = curPins;
           persistPinsLocal({ skipVaultPush: true });
         }
       }
@@ -32013,11 +33170,23 @@
         state.coreLoop.activeAdapters = obj.activeAdapters.filter((id) => CORE_ADAPTER_DEFS.some((d) => d.id === id));
         persistCoreLoopState();
       }
-      selectSpaceById(sp.id);
+      if (targetSp.sharedRoom && !targetSp.sharedRoom.revoked && !isRoomReadOnlyForMe(targetSp)) {
+        scheduleSharedRoomPush(targetSp);
+      }
+      selectSpaceById(targetSp.id);
       renderSpacePills();
       setSpacesDrawerOpen(false);
       if (typeof scheduleDeviceVaultPush === "function") scheduleDeviceVaultPush();
-      toast(T(`Fach „${sp.name}“ importiert (${addedIds.length} Karten)!`, `Bay "${sp.name}" imported (${addedIds.length} cards)!`));
+      if (isCourierMerge) {
+        const parts = [];
+        if (addedCount) parts.push(T(`${addedCount} neu`, `${addedCount} new`));
+        if (updatedCount) parts.push(T(`${updatedCount} aktualisiert`, `${updatedCount} updated`));
+        if (conflictCount) parts.push(T(`${conflictCount} Konflikt${conflictCount === 1 ? "" : "e"} gesichert`, `${conflictCount} conflict${conflictCount === 1 ? "" : "s"} preserved`));
+        const summary = parts.length ? parts.join(" · ") : T("bereits aktuell", "already up to date");
+        toast(T(`Kurier-Paket in „${targetSp.name}“ zusammengeführt (${summary})`, `Courier bundle merged into "${targetSp.name}" (${summary})`));
+      } else {
+        toast(T(`Kurier-Paket „${targetSp.name}“ importiert (${mergedIds.length} Karten)!`, `Courier bundle "${targetSp.name}" imported (${mergedIds.length} cards)!`));
+      }
     } catch (err) {
       toast(`Fach-Import fehlgeschlagen: ${err.message || err}`);
     }
@@ -33903,6 +35072,7 @@
     }
     const saveNow = () => {
       card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
+      captureCardRevision(card, { kind: "edit", forceNew: false });
       if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
       ENG.saveLocalCard(card).catch(() => {});
       scheduleDeviceVaultPush();
@@ -34550,6 +35720,7 @@
       <article class="tile is-bsp-tile is-user-card${t.isAnchorTile ? " is-anchor-tile" : ""}${forkInfo ? " is-remix-tile" : ""} typo-${typoKey} rules-${rulesKey}${isEditing ? " is-in-place-edit" : ""}${pinned ? " is-pinned-stone" : ""}${t.isParted ? " is-parted" : ""}${t.isDilationFocus ? " is-dilation-focus" : ""}${state.flyPulseBaseId === t.baseId ? " is-fly-target" : ""}${stackCls}${islandCls}${fontCls}" style="${bgVar}${inkVar}${accVar}${stackZ}width:${dims.w}px;height:${dims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-span-x="${t.spanX || 1}" data-span-y="${t.spanY || 1}" data-base-id="${esc(t.baseId)}" data-ip-tile="${esc(t.baseId)}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
         ${stackIdxBadge}
         ${islandPillHtml}
+        ${Array.isArray(base.conflictHeads) && base.conflictHeads.length ? `<button type="button" class="t-conflict-banner" data-open-conflict="${esc(t.uid)}" title="${T("Parallele Offline-Bearbeitung erkannt — klicken zum Vergleichen &amp; Lösen", "Concurrent offline edit detected — click to compare &amp; resolve")}">⑂ ${T(`Konflikt · ${base.conflictHeads.length + 1} Stände`, `Conflict · ${base.conflictHeads.length + 1} versions`)}</button>` : ""}
         ${microBarHtml}
         ${stylePopHtml}
         ${remixBarHtml}
@@ -34778,6 +35949,7 @@
   function enterInPlaceEdit(cardId, paneId = null, opts = {}) {
     const card = DATA.cards.find((c) => c.id === cardId);
     if (!card || !card.layout || !card.layout.root) return;
+    ensureCardBaseRevision(card);
     state.unfoldedCard = null;
     state.editingTileId = cardId;
     const leaves = bspCollectLeaves(card.layout.root);
@@ -34964,7 +36136,7 @@
     persistSpacesLocal();
     ENG.saveSpacePlacements({ spaceId: sp.id, positions: spacePlacements(sp), updatedAt: Date.now() });
     if (ENG.deleteLocalCard) ENG.deleteLocalCard(cardId).catch(() => {});
-    if (typeof notifyRoomsForCardDelete === "function") notifyRoomsForCardDelete(cardId);
+    if (typeof notifyRoomsForCardDelete === "function") notifyRoomsForCardDelete(cardId, oldCard);
     renderPinRail();
     renderGrid(null, { animateLabyrinth: true });
     if (state.spacesDrawerOpen) renderSpacesOverview();
@@ -37083,10 +38255,14 @@
     if (sp.isPersonalDesk) {
       text = T("Archiv · Nur Eigene", "Archive · Own only");
     } else if (sp.collectionOnly) {
-      text = isRoom ? T("● Raum · Sammlung", "● Room · Collection") : T("Sammlung · 0% Zulauf", "Collection · 0% feed");
+      text = isRoom
+        ? (isRoomReadOnlyForMe(sp) ? T("● Raum · Nur lesen", "● Room · Read-only") : T("● Raum · Sammlung", "● Room · Collection"))
+        : T("Sammlung · 0% Zulauf", "Collection · 0% feed");
       hasActive = isRoom;
     } else {
-      text = isRoom ? `${T("● Raum", "● Room")} · ${defShort}` : `${T("Live-Feed", "Live Feed")} · ${defShort}`;
+      text = isRoom
+        ? (isRoomReadOnlyForMe(sp) ? T("● Raum · Nur lesen", "● Room · Read-only") : `${T("● Raum", "● Room")} · ${defShort}`)
+        : `${T("Live-Feed", "Live Feed")} · ${defShort}`;
       hasActive = isRoom || rad !== 3 || pins.length > 0;
     }
     lbl.textContent = text;
@@ -39170,9 +40346,11 @@
         if (!card || !tag) return;
         card.tags = Array.isArray(card.tags) ? card.tags : [];
         if (!card.tags.includes(tag)) {
+          if (card.isUserLocal) ensureCardBaseRevision(card);
           card.tags.push(tag);
           if (card.isUserLocal) {
             card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
+            captureCardRevision(card, { kind: "edit" });
             ENG.saveLocalCard(card).catch(() => {});
             if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
           } else {
@@ -39186,8 +40364,10 @@
       removeTagFromCard: (cardId, tag) => {
         const card = DATA.cards.find((c) => c.id === cardId);
         if (!card || !card.isUserLocal || !Array.isArray(card.tags)) return;
+        ensureCardBaseRevision(card);
         card.tags = card.tags.filter((t) => t !== tag);
         card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
+        captureCardRevision(card, { kind: "edit" });
         ENG.saveLocalCard(card).catch(() => {});
         if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
       },
@@ -39288,8 +40468,10 @@
             createdAt: Date.now(),
             updatedAt: Date.now(),
           };
+          captureCardRevision(card, { kind: "seed", forceNew: true });
           DATA.cards.unshift(card);
         } else {
+          const prevSheetSnap = JSON.parse(JSON.stringify(card));
           // v68 fix: If this card originated as an In-Place BSP tile, clear its stale BSP layout so the updated Sheet content actually displays on the Feed desk!
           if (card.layout && card.layout.root) {
             card._prevBspLayout = card.layout;
@@ -39316,6 +40498,7 @@
           else delete card.geo;
           card.artifact = `${replyTo ? T("Antwort-Blatt", "Reply Sheet") : T("Blatt", "Sheet")}${provenance.length ? ` · ${provenance.length} ${T("Quellen", "sources")}` : ""}`;
           card.updatedAt = Date.now();
+          captureCardRevision(card, { prevCard: prevSheetSnap, kind: "edit" });
         }
         sp.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
         if (!sp.curatedCardIds.includes(card.id)) sp.curatedCardIds.unshift(card.id);
