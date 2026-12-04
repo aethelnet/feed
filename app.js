@@ -12007,22 +12007,16 @@
         const bundleStatsTxt = counts.privCount
           ? T(`${counts.pubCount} öffentl. · ${counts.privCount} private Notizen lokal`, `${counts.pubCount} public · ${counts.privCount} private notes local`)
           : T(`${counts.pubCount} Karten bereit`, `${counts.pubCount} cards ready`);
-        const privCheckboxHtml = counts.privCount
-          ? `<label class="sp-chk-lbl"><input type="checkbox" data-sp-inc-priv="${esc(sp.id)}" ${incPriv ? "checked" : ""} /><span>${T(`Eigene Notizen mit einpacken (+${counts.privCount})`, `Include own private notes (+${counts.privCount})`)}</span></label>`
+        const sharedPrivSectionHtml = counts.privCount
+          ? `<div class="sp-subtray-sec">
+              <label class="sp-chk-lbl"><input type="checkbox" data-sp-inc-priv="${esc(sp.id)}" ${incPriv ? "checked" : ""} /><span>${T(`Private Notizen einschließen (+${counts.privCount})`, `Include private notes (+${counts.privCount})`)}</span></label>
+              <div class="sp-subtray-hint">${esc(bundleStatsTxt)}</div>
+            </div>`
           : "";
         let roomSectionHtml = "";
         if (!rm) {
-          const roomIncMap = (state.spaceRoomIncludePrivate ||= {});
-          const roomIncPriv =
-            typeof roomIncMap[sp.id] === "boolean"
-              ? roomIncMap[sp.id]
-              : (counts.pubCount === 0 && counts.privCount > 0);
           const roomPolMap = (state.spaceRoomWritePolicy ||= {});
           const prePol = roomPolMap[sp.id] === "owner" ? "owner" : "anyone";
-          const roomStartCount = roomIncPriv ? counts.pubCount + counts.privCount : counts.pubCount;
-          const roomPrivChkHtml = counts.privCount
-            ? `<label class="sp-chk-lbl"><input type="checkbox" data-sp-room-inc-priv="${esc(sp.id)}" ${roomIncPriv ? "checked" : ""} /><span>${T(`Bestehende eigene Notizen in diesem Fach mitnehmen (+${counts.privCount})`, `Include existing own notes in this bay (+${counts.privCount})`)}</span></label>`
-            : "";
           roomSectionHtml = `
             <div class="sp-subtray-sec">
               <div class="sp-subtray-lbl">${T("GEMEINSAMER LIVE-RAUM (E2EE)", "SHARED LIVE ROOM (E2EE)")}</div>
@@ -12030,9 +12024,8 @@
                 <button type="button" class="seg-btn ${prePol === "anyone" ? "active" : ""}" data-sp-room-policy="${esc(sp.id)}" data-policy="anyone" title="${T("Jeder mit dem Zugangs-Link darf Karten erstellen &amp; bearbeiten (mit Verlauf &amp; Konfliktschutz)", "Anyone with the invite link can create &amp; edit cards (with history &amp; conflict protection)")}">${T("Alle bearbeiten", "Anyone edits")}</button>
                 <button type="button" class="seg-btn ${prePol === "owner" ? "active" : ""}" data-sp-room-policy="${esc(sp.id)}" data-policy="owner" title="${T("Nur du darfst im Live-Raum speichern — Gäste lesen live mit und können lokal ablegen", "Only you can save changes to the room — guests read live and can branch locally")}">${T("Nur lesen", "Read-only")}</button>
               </div>
-              ${roomPrivChkHtml}
               <div class="sp-subtray-row">
-                <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-start="${esc(sp.id)}" title="${T("Eigenen AES-256-GCM Raum-Key erzeugen und Zugangs-Link kopieren", "Generate dedicated AES-256-GCM room key and copy invite link")}">${T(`Live-Raum starten (${roomStartCount})`, `Start live room (${roomStartCount})`)}</button>
+                <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-start="${esc(sp.id)}" title="${T("Eigenen AES-256-GCM Raum-Key erzeugen und Zugangs-Link kopieren", "Generate dedicated AES-256-GCM room key and copy invite link")}">${T(`Live-Raum starten (${bundleTotal})`, `Start live room (${bundleTotal})`)}</button>
               </div>
               <div class="sp-subtray-hint">${T("Eigener Raum-Key (getrennt von deiner ID). Jede Änderung speichert einen Verlauf — Offline- &amp; Kurier-Konflikte gehen nie verloren.", "Dedicated room key (separate from your ID). Every edit keeps version history — offline &amp; courier conflicts are never lost.")}</div>
             </div>`;
@@ -12069,14 +12062,14 @@
             </div>`;
         }
         shareTrayHtml = `<div class="sp-subtray" data-sp-tray="share">
+            ${sharedPrivSectionHtml}
             <div class="sp-subtray-sec">
               <div class="sp-subtray-lbl">${T("KOPIE WEITERGEBEN", "SHARE A COPY")}</div>
               <div class="sp-subtray-row">
                 <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Rezept-Link (#recipe=…) kopieren — nur Tags, Quellen &amp; Suchbegriffe", "Copy recipe link (#recipe=…) — tags, sources &amp; searches only")}">${T("Rezept-Link", "Recipe link")}</button>
                 <button type="button" class="sp-mini-btn" data-sp-export="${esc(sp.id)}" title="${T("Offline-Paket (.feed-space.json) inkl. Rezept, Karten &amp; Pins herunterladen", "Download offline bundle (.feed-space.json) incl. recipe, cards &amp; pins")}">${T(`Paket ↓ (${bundleTotal})`, `Bundle ↓ (${bundleTotal})`)}</button>
               </div>
-              <div class="sp-subtray-hint">${esc(bundleStatsTxt)}</div>
-              ${privCheckboxHtml}
+              ${counts.privCount ? "" : `<div class="sp-subtray-hint">${esc(bundleStatsTxt)}</div>`}
             </div>
             ${roomSectionHtml}
           </div>`;
@@ -18626,12 +18619,7 @@
     if (rmStart) {
       const sp = state.spaces.find((s) => s.id === rmStart.dataset.spRoomStart);
       if (sp) {
-        const counts = countSpaceExportCards(sp);
-        const roomIncMap = (state.spaceRoomIncludePrivate ||= {});
-        const includeExistingPrivate =
-          typeof roomIncMap[sp.id] === "boolean"
-            ? roomIncMap[sp.id]
-            : (counts.pubCount === 0 && counts.privCount > 0);
+        const includeExistingPrivate = !!(state.spaceExportIncludePrivate && state.spaceExportIncludePrivate[sp.id]);
         const writePolicy = state.spaceRoomWritePolicy && state.spaceRoomWritePolicy[sp.id] === "owner" ? "owner" : "anyone";
         startSharedRoom(sp, { includeExistingPrivate, writePolicy });
       }
@@ -18705,13 +18693,6 @@
     if (chk) {
       state.spaceExportIncludePrivate ||= {};
       state.spaceExportIncludePrivate[chk.dataset.spIncPriv] = !!chk.checked;
-      renderSpacesOverview();
-      return;
-    }
-    const rmChk = e.target.closest("[data-sp-room-inc-priv]");
-    if (rmChk) {
-      state.spaceRoomIncludePrivate ||= {};
-      state.spaceRoomIncludePrivate[rmChk.dataset.spRoomIncPriv] = !!rmChk.checked;
       renderSpacesOverview();
     }
   });
