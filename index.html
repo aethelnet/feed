@@ -164,7 +164,7 @@
     <div class="paper-lang-row">
       <div class="rd-row-between">
         <span class="mono sm muted" id="paper-lang-lbl" style="letter-spacing:0.06em;">SPRACHE</span>
-        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v175</span>
+        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v176</span>
       </div>
       <div class="lang-switch" role="group" aria-label="Language / Sprache">
         <button type="button" class="lang-btn" data-set-lang="de" title="Deutsch">DE</button>
@@ -513,13 +513,17 @@
       <div style="display:flex;gap:6px;margin-bottom:8px;">
         <input type="text" id="sp-search-inp" class="tag-add-inp" placeholder="Fächer filtern…" style="flex:1;" />
       </div>
-      <form id="sp-quick-create-form" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+      <form id="sp-quick-create-form" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;">
         <input type="text" id="sp-new-name-inp" class="tag-add-inp" placeholder="Neues Fach oder Sammlung…" style="flex:1;min-width:130px;" required />
         <select id="sp-new-kind" class="sp-kind-select" title="Sammlung (nur handverlesene Karten) oder Live-Feed">
           <option value="collection">Sammlung</option>
           <option value="feed">Live-Feed</option>
         </select>
         <button type="submit" class="btn primary sm">+ Anlegen</button>
+      </form>
+      <form id="sp-import-recipe-form" style="display:flex;gap:6px;align-items:center;">
+        <input type="text" id="sp-import-recipe-inp" class="tag-add-inp" placeholder="Geteilten #recipe=-Link einfügen…" style="flex:1;min-width:130px;" autocomplete="off" />
+        <button type="submit" class="btn ghost sm" id="btn-sp-import-recipe" title="Geteiltes Fach über #recipe=-Link oder URL importieren">Importieren</button>
       </form>
     </div>
     <div class="rd-section" style="border-bottom:none;">

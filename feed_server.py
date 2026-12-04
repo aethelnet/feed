@@ -41,7 +41,7 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-APP_VERSION = "0.175.0"
+APP_VERSION = "0.176.0"
 ROOT_DIR = Path(__file__).resolve().parent
 
 

@@ -11869,7 +11869,8 @@
             <button type="button" class="sp-mini-btn ${sp.pinnedHome ? "is-pinned" : ""}" data-sp-pin-home="${esc(sp.id)}" title="${sp.pinnedHome ? T("Aus Home-Leiste lösen", "Unpin from top bar") : T("In Home-Leiste anpinnen", "Pin to top bar")}">${sp.pinnedHome ? "Home ✓" : "+ Home"}</button>
             ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-edit="${esc(sp.id)}" title="${T("Fach umbenennen, Farbe & Rezept bearbeiten", "Rename bay, edit color & recipe")}">✎</button>` : ""}
             ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="${T("Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten", "Switch between fixed collection (0% incoming feed) and live feed")}">${sp.collectionOnly ? T("Live-Feed", "Live Feed") : T("Sammlung", "Collection")}</button>` : ""}
-            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Als Sammlung / Rezept-Link teilen", "Share as collection / recipe link")}">${T("Teilen", "Share")}</button>` : ""}
+            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Rezept-Link (#recipe=…) kopieren", "Copy recipe link (#recipe=…)")}">${T("Link", "Link")}</button>` : ""}
+            ${!sp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-export="${esc(sp.id)}" title="${T("Fach inkl. öffentlicher Karten, Pins &amp; Rezept als Paket (.feed-space.json) herunterladen", "Download bay incl. public cards, pins &amp; recipe as bundle (.feed-space.json)")}">${T("Paket ↓", "Bundle ↓")}</button>` : ""}
             ${!isAct && !sp.isPersonalDesk && !curSp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="${T(`Karten &amp; Themen aus „${esc(sp.name)}“ (+35 %) ins aktuell geöffnete Fach „${esc(curSp.name)}“ mischen`, `Blend cards &amp; topics from "${esc(sp.name)}" (+35%) into the currently open bay "${esc(curSp.name)}"`)}">${T(`+ in „${esc(shortLabel(curSp.name, 10))}“`, `+ into "${esc(shortLabel(curSp.name, 10))}"`)}</button>` : ""}
             ${!isDefault && state.spaces.length > 1 ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="${T("Fach entfernen", "Remove bay")}">×</button>` : ""}
           </div>
@@ -18112,12 +18113,11 @@
     if (open) renderRecipeDrawer();
   }
 
-  async function shareActiveRecipe() {
-    const sp = activeSpace();
+  async function shareSpaceRecipe(sp = activeSpace()) {
+    if (!sp) return;
     const tok = await encodeRecipeCompactAsync(sp);
     const hash = `#recipe=${tok}`;
     const url = `${location.origin}${location.pathname}${hash}`;
-    history.replaceState(null, "", hash);
     let copied = false;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -18136,7 +18136,63 @@
         ta.remove();
       } catch {}
     }
-    toast(copied ? `Rezept-Link für „${sp.name}“ kopiert!` : `Rezept-URL in Adresszeile gesetzt (#recipe=…)`);
+    if (!copied) {
+      history.replaceState(null, "", hash);
+    }
+    toast(
+      copied
+        ? T(
+            `Rezept-Link für „${sp.name}“ kopiert! (Für alle Karten inkl. Bilder: Paket ↓)`,
+            `Recipe link for "${sp.name}" copied! (For all cards & images: Bundle ↓)`
+          )
+        : T("Rezept-URL in Adresszeile gesetzt (#recipe=…)", "Recipe URL placed in address bar (#recipe=…)")
+    );
+  }
+
+  async function shareActiveRecipe() {
+    return shareSpaceRecipe(activeSpace());
+  }
+
+  async function importRecipeTokenOrUrl(raw, { fromUrlHash = false } = {}) {
+    const clean = String(raw || "").trim();
+    if (!clean) return null;
+    try {
+      const rec = await decodeRecipeAsync(clean);
+      const baseName = String(rec.name || "Fach").trim().slice(0, 42);
+      const dupExists = state.spaces.some((s) => s && String(s.name || "").trim().toLowerCase() === baseName.toLowerCase());
+      const sp = importRecipeObject(rec, dupExists ? T(" (Geteilt)", " (Shared)") : "");
+      sp.pinnedHome = true;
+      persistSpacesLocal();
+      if (fromUrlHash && location.hash && location.hash.startsWith("#recipe=")) {
+        try {
+          history.replaceState(null, "", location.pathname + location.search);
+        } catch {}
+      }
+      selectSpaceById(sp.id);
+      renderSpacePills();
+      if (state.spacesDrawerOpen) setSpacesDrawerOpen(false);
+      renderGrid();
+      if (typeof scheduleDeviceVaultPush === "function") scheduleDeviceVaultPush();
+
+      // If this shared live bay carries dig queries and has 0 local cards yet on a fresh browser, auto-dig the primary query!
+      const localCardIds = new Set(DATA.cards.map((c) => c && c.id).filter(Boolean));
+      const hasCuratedLocally = (sp.curatedCardIds || []).some((id) => localCardIds.has(id));
+      const firstDig = Array.isArray(sp.digs) && sp.digs.length ? String(sp.digs[0]?.query || "").trim() : "";
+      if (!sp.collectionOnly && !hasCuratedLocally && firstDig && state.localCompanionOnline) {
+        toast(T(`Geteiltes Fach „${sp.name}“ geladen — grabe „${firstDig}“…`, `Shared bay "${sp.name}" loaded — digging "${firstDig}"…`));
+        setTimeout(() => {
+          if (state.activeSpaceId === sp.id) {
+            digWithAdapters({ customQuery: firstDig }).catch(() => {});
+          }
+        }, 180);
+      } else {
+        toast(T(`Geteiltes Fach „${sp.name}“ geladen!`, `Shared bay "${sp.name}" loaded!`));
+      }
+      return sp;
+    } catch (err) {
+      toast(T(`Rezept-Link ungültig: ${err.message || err}`, `Invalid recipe link: ${err.message || err}`));
+      return null;
+    }
   }
 
   // ==================== EVENT WIRING ====================
@@ -18229,6 +18285,12 @@
     if (shareBtn) {
       const sp = state.spaces.find((s) => s.id === shareBtn.dataset.spShare);
       if (sp) shareSpaceRecipe(sp);
+      return;
+    }
+    const expBtn = e.target.closest("[data-sp-export]");
+    if (expBtn) {
+      const sp = state.spaces.find((s) => s.id === expBtn.dataset.spExport);
+      if (sp) exportSpaceBundleJson(sp);
       return;
     }
     const blendBtn = e.target.closest("[data-sp-blend]");
@@ -18526,6 +18588,14 @@
     const f = e.target.files && e.target.files[0];
     if (f) importSpaceBundleJson(f);
     e.target.value = "";
+  });
+  $("#sp-import-recipe-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const inp = $("#sp-import-recipe-inp");
+    const raw = String((inp && inp.value) || "").trim();
+    if (!raw) return;
+    const sp = await importRecipeTokenOrUrl(raw, { fromUrlHash: false });
+    if (sp && inp) inp.value = "";
   });
 
   function setSocialRadius(rawVal, recordUndo = false) {
@@ -30923,7 +30993,8 @@
     const pinSet = new Set(pins.map((p) => p.baseId));
     const spaceCandidates = DATA.cards.filter((c) => {
       if (isBuiltInDemoCard(c)) return false;
-      return curatedSet.has(c.id) || pinSet.has(c.id) || c.dugForSpaceId === sp.id || (sp.liveOnly && (c.isRssItem || c.isWebDistilled || c.isLiveAdapter));
+      const inDugList = Array.isArray(c.dugForSpaceIds) && c.dugForSpaceIds.includes(sp.id);
+      return curatedSet.has(c.id) || pinSet.has(c.id) || c.dugForSpaceId === sp.id || inDugList || (sp.liveOnly && (c.isRssItem || c.isWebDistilled || c.isLiveAdapter));
     });
     const shareableCards = [];
     let skippedPrivate = 0;
@@ -30970,25 +31041,52 @@
         throw new Error("Kein gültiges Feed Fach-Paket (.feed-space.json)");
       }
       await restoreBlobsFromImport(obj.blobs);
-      const sp = importRecipeObject(obj.recipe, " (Import)");
+      const recipeObj = {
+        ...obj.recipe,
+        rssUrls: Array.isArray(obj.recipe.rssUrls) && obj.recipe.rssUrls.length
+          ? obj.recipe.rssUrls
+          : (Array.isArray(obj.rssUrls) ? obj.rssUrls : []),
+      };
+      const baseName = String(recipeObj.name || "Fach").trim().slice(0, 42);
+      const dupExists = state.spaces.some((s) => s && String(s.name || "").trim().toLowerCase() === baseName.toLowerCase());
+      const sp = importRecipeObject(recipeObj, dupExists ? T(" (Import)", " (Imported)") : "");
+      sp.pinnedHome = true;
       const addedIds = [];
       for (const rawCard of obj.cards || []) {
         if (!rawCard || !rawCard.id) continue;
-        const card = { ...rawCard, dugForSpaceId: sp.id };
+        const prevDugIds = Array.isArray(rawCard.dugForSpaceIds) ? rawCard.dugForSpaceIds : [];
+        const card = {
+          ...rawCard,
+          dugForSpaceId: sp.id,
+          dugForSpaceIds: Array.from(new Set([sp.id, ...prevDugIds])),
+        };
         await upsertPersistedCard(card, false);
         addedIds.push(card.id);
       }
       if (addedIds.length) {
         sp.curatedCardIds = Array.from(new Set([...addedIds, ...(sp.curatedCardIds || [])]));
-        persistSpacesLocal();
       }
+      if (Array.isArray(obj.pinnedCardIds) && obj.pinnedCardIds.length) {
+        const addedSet = new Set(addedIds);
+        const restoredPins = obj.pinnedCardIds
+          .map((cid) => String(cid || "").trim())
+          .filter((cid) => cid && (addedSet.has(cid) || DATA.cards.some((c) => c && c.id === cid)))
+          .map((cid) => ({ uid: cid, baseId: cid, at: Date.now() }));
+        if (restoredPins.length) {
+          state.pinsBySpace[sp.id] = restoredPins;
+          persistPinsLocal({ skipVaultPush: true });
+        }
+      }
+      persistSpacesLocal();
       if (Array.isArray(obj.activeAdapters) && obj.activeAdapters.length) {
         state.coreLoop.activeAdapters = obj.activeAdapters.filter((id) => CORE_ADAPTER_DEFS.some((d) => d.id === id));
         persistCoreLoopState();
       }
       selectSpaceById(sp.id);
+      renderSpacePills();
       setSpacesDrawerOpen(false);
-      toast(`Fach „${sp.name}“ importiert (${addedIds.length} Karten)!`);
+      if (typeof scheduleDeviceVaultPush === "function") scheduleDeviceVaultPush();
+      toast(T(`Fach „${sp.name}“ importiert (${addedIds.length} Karten)!`, `Bay "${sp.name}" imported (${addedIds.length} cards)!`));
     } catch (err) {
       toast(`Fach-Import fehlgeschlagen: ${err.message || err}`);
     }
@@ -32500,26 +32598,9 @@
     });
   }
 
-  // Boot: load shared #recipe=... or #composite=... + hydrate persistent local IndexedDB cards, trail & Galerie!
+  // Boot & live hashchange: load shared #recipe=... or #composite=... cleanly (scrubbing #recipe= after import!)
   if (location.hash && location.hash.startsWith("#recipe=")) {
-    const bootHash = location.hash;
-    if (bootHash.startsWith("#recipe=z.")) {
-      decodeRecipeAsync(bootHash)
-        .then((rec) => {
-          const sp = importRecipeObject(rec, " (Geteilt)");
-          state.activeSpaceId = sp.id;
-          renderSpacePills();
-          renderGrid();
-          toast(`Geteiltes Rezept „${sp.name}“ geladen!`);
-        })
-        .catch(() => {});
-    } else {
-      try {
-        const sp = importRecipeObject(decodeRecipe(bootHash), " (Geteilt)");
-        state.activeSpaceId = sp.id;
-        toast(`Geteiltes Rezept „${sp.name}“ geladen!`);
-      } catch {}
-    }
+    importRecipeTokenOrUrl(location.hash, { fromUrlHash: true }).catch(() => {});
   } else if (location.hash && location.hash.startsWith("#composite=")) {
     try {
       const parsed = decodeCompositeOrRecipeToken(location.hash);
@@ -32539,6 +32620,11 @@
       }
     } catch {}
   }
+  window.addEventListener("hashchange", () => {
+    if (location.hash && location.hash.startsWith("#recipe=")) {
+      importRecipeTokenOrUrl(location.hash, { fromUrlHash: true }).catch(() => {});
+    }
+  });
 
   // ==================== V19: RÄUMLICHER 2D-TISCH + IN-PLACE BSP TILING + ECK-REGAL ====================
   let _bspSeq = 1;

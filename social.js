@@ -1708,7 +1708,41 @@
   }
 
   async function filterAndVerifyPosts(rawPosts) {
-    const myId = getIdentitySync()?.pubId || "";
+    const myIdentity = getIdentitySync();
+    const myId = myIdentity?.pubId || "";
+    const isDefaultFeedName = (n) => !n || /^Feed-[a-f0-9]{4}$/i.test(String(n).trim());
+    // Build a lookup of each pubId's latest known custom display name so renamed profiles don't show stale "Feed-xxxx" on older posts!
+    const latestCustomNameByPub = {};
+    const latestCustomTsByPub = {};
+    if (myId && myIdentity?.name && !isDefaultFeedName(myIdentity.name)) {
+      latestCustomNameByPub[myId] = String(myIdentity.name).trim();
+      latestCustomTsByPub[myId] = Number.MAX_SAFE_INTEGER;
+    }
+    for (const [pid, v] of Object.entries(prefs.vouches || {})) {
+      if (v && v.name && !isDefaultFeedName(v.name) && !latestCustomNameByPub[pid]) {
+        latestCustomNameByPub[pid] = String(v.name).trim();
+      }
+    }
+    for (const [pid, f] of Object.entries(prefs.following || {})) {
+      if (f && f.name && !isDefaultFeedName(f.name) && !latestCustomNameByPub[pid]) {
+        latestCustomNameByPub[pid] = String(f.name).trim();
+      }
+    }
+    for (const [pid, nd] of Object.entries((wotCache && wotCache.nodes) || {})) {
+      if (nd && nd.name && !isDefaultFeedName(nd.name) && !latestCustomNameByPub[pid]) {
+        latestCustomNameByPub[pid] = String(nd.name).trim();
+      }
+    }
+    for (const rp of rawPosts || []) {
+      if (!rp || !rp.pubId || rp.burner || rp.nameMasked) continue;
+      const nm = String(rp.authorName || "").trim();
+      if (isDefaultFeedName(nm)) continue;
+      const ts = Number(rp.createdAt || 0);
+      if (ts >= (latestCustomTsByPub[rp.pubId] || 0)) {
+        latestCustomNameByPub[rp.pubId] = nm;
+        latestCustomTsByPub[rp.pubId] = ts;
+      }
+    }
     const visible = [];
     let hiddenBurners = 0;
     let hiddenOutside = 0;
@@ -1783,9 +1817,13 @@
         }
       }
 
+      const resolvedAuthor =
+        !p.burner && isDefaultFeedName(p.authorName) && latestCustomNameByPub[p.pubId]
+          ? latestCustomNameByPub[p.pubId]
+          : p.authorName;
       const displayAuthor = p.nameMasked
         ? formatShortId(p.pubId)
-        : p.authorName || formatShortId(p.pubId);
+        : resolvedAuthor || formatShortId(p.pubId);
 
       const decryptedP = await maybeDecryptPost({
         ...p,
