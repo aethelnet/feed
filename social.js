@@ -2673,6 +2673,21 @@
     return { pubId: parsed.pubId, name: parsed.name };
   }
 
+  async function fetchWithTimeout(url, opts = {}, timeoutMs = 12000) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      return await fetch(url, ctrl ? { ...opts, signal: ctrl.signal } : opts);
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error(T("Zeitüberschreitung (Netzwerk)", "Network timeout"));
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async function pullEncryptedVault() {
     if (!prefs.enabled) return { ok: false, disabled: true };
     const base = getRelayBase();
@@ -2681,7 +2696,14 @@
     if (!id) return { ok: false, noIdentity: true };
     const headers = await getAuthHeaders();
     if (!headers["X-Feed-Auth"]) return { ok: false, error: "Auth unavailable" };
-    const resp = await fetch(`${base}/api/social/vault`, { headers });
+    let resp;
+    try {
+      resp = await fetchWithTimeout(`${base}/api/social/vault`, { headers }, 12000);
+    } catch (err) {
+      const msg = String(err?.message || err || "Network error");
+      saveVaultMeta({ lastError: msg });
+      return { ok: false, error: msg };
+    }
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.ok) {
       const msg = data.error || `HTTP ${resp.status}`;
@@ -2689,6 +2711,7 @@
       return { ok: false, error: msg };
     }
     if (!data.vault || !data.vault.ciphertext) {
+      saveVaultMeta({ lastError: "" });
       return { ok: true, empty: true, rev: 0, data: null };
     }
     const decrypted = await decryptVaultJson(data.vault.ciphertext, id);
@@ -2707,16 +2730,29 @@
     const updatedAt = Math.floor(Date.now() / 1000);
     const ciphertext = await encryptVaultJson(snapshotObj, id);
     if (ciphertext.length > 1_750_000) {
-      throw new Error(T("Sync-Vault zu groß (>1,7 MB)", "Sync vault too large (>1.7 MB)"));
+      const msg = T("Sync-Vault zu groß (>1,7 MB)", "Sync vault too large (>1.7 MB)");
+      saveVaultMeta({ lastError: msg });
+      throw new Error(msg);
     }
     const ctHash = await sha256Hex(ciphertext);
     const msg = ["feed-vault-v1", String(nextRev), ctHash, String(updatedAt), id.pubKey].join("\n");
     const sig = await signMessage(privKey, msg);
-    const resp = await fetch(`${base}/api/social/vault`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rev: nextRev, ciphertext, updatedAt, pubKey: id.pubKey, sig }),
-    });
+    let resp;
+    try {
+      resp = await fetchWithTimeout(
+        `${base}/api/social/vault`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rev: nextRev, ciphertext, updatedAt, pubKey: id.pubKey, sig }),
+        },
+        18000
+      );
+    } catch (err) {
+      const errMsg = String(err?.message || err || "Network error");
+      saveVaultMeta({ lastError: errMsg });
+      throw new Error(errMsg);
+    }
     const data = await resp.json().catch(() => ({}));
     if (resp.status === 409 && data.conflict && data.vault) {
       let remoteData = null;
@@ -2977,9 +3013,16 @@
     const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
     const tok = await deriveRoomToken(cleanId, roomKey);
     const revQ = Number(sinceRev) > 0 ? `&sinceRev=${Math.floor(Number(sinceRev))}` : "";
-    const resp = await fetch(`${base}/api/social/room?id=${encodeURIComponent(cleanId)}${revQ}`, {
-      headers: { "X-Feed-Room-Token": tok },
-    });
+    let resp;
+    try {
+      resp = await fetchWithTimeout(
+        `${base}/api/social/room?id=${encodeURIComponent(cleanId)}${revQ}`,
+        { headers: { "X-Feed-Room-Token": tok } },
+        12000
+      );
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || "Network error") };
+    }
     const data = await resp.json().catch(() => ({}));
     if (resp.status === 404 || data.revoked) {
       return { ok: false, revoked: true, error: data.error || T("Raum beendet oder Schlüssel rotiert", "Room ended or key rotated") };
@@ -3029,11 +3072,15 @@
     const roomToken = await deriveRoomToken(cleanId, roomKey);
     const payload = { roomId: cleanId, roomToken, rev: nextRev, ciphertext, updatedAt, pubKey: id.pubKey, sig };
     if (writePolicy === "owner" || writePolicy === "anyone") payload.writePolicy = writePolicy;
-    const resp = await fetch(`${base}/api/social/room`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const resp = await fetchWithTimeout(
+      `${base}/api/social/room`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      18000
+    );
     const data = await resp.json().catch(() => ({}));
     if (resp.status === 410 || data.revoked) {
       return { ok: false, revoked: true, error: data.error || T("Raum wurde rotiert oder beendet", "Room was rotated or ended") };

@@ -1353,11 +1353,11 @@
       return defaults;
     }
   }
-  function persistSpacesLocal() {
+  function persistSpacesLocal({ skipVaultPush = false } = {}) {
     try {
       localStorage.setItem(SPACES_STORAGE_KEY, JSON.stringify(state.spaces));
     } catch {}
-    if (typeof scheduleDeviceVaultPush === "function") scheduleDeviceVaultPush();
+    if (!skipVaultPush && typeof scheduleDeviceVaultPush === "function") scheduleDeviceVaultPush();
   }
 
   const savedRoomStylesInit = loadRoomStylesLocal();
@@ -9287,7 +9287,16 @@
     if (!card.tags.some((x) => String(x).toLowerCase() === clean)) {
       card.tags.push(clean);
       if (card.isUserLocal && card.layout) syncBspCardSummary(card, true);
-      else ENG.saveLocalCard(card);
+      else {
+        if (card.isUserLocal) {
+          ensureCardBaseRevision(card);
+          card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
+          captureCardRevision(card, { kind: "edit" });
+        }
+        ENG.saveLocalCard(card);
+        if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
+        if (typeof scheduleDeviceVaultPush === "function") scheduleDeviceVaultPush();
+      }
     }
     return true;
   }
@@ -9298,7 +9307,16 @@
     if (!card || !Array.isArray(card.tags)) return false;
     card.tags = card.tags.filter((x) => String(x).toLowerCase() !== norm);
     if (card.isUserLocal && card.layout) syncBspCardSummary(card, true);
-    else ENG.saveLocalCard(card);
+    else {
+      if (card.isUserLocal) {
+        ensureCardBaseRevision(card);
+        card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
+        captureCardRevision(card, { kind: "edit" });
+      }
+      ENG.saveLocalCard(card);
+      if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
+      if (typeof scheduleDeviceVaultPush === "function") scheduleDeviceVaultPush();
+    }
     return true;
   }
 
@@ -12027,7 +12045,9 @@
       const curCnt = (sp.curatedCardIds || []).length;
       const isAct = sp.id === state.activeSpaceId;
       const roomMeta = sp.sharedRoom && !sp.sharedRoom.revoked
-        ? ` · ● ${T("Raum", "Room")}`
+        ? sp.sharedRoom.dirty
+          ? ` · ● ${T("Raum · ausstehend", "Room · pending")}`
+          : ` · ● ${T("Raum", "Room")}`
         : sp.sharedRoom && sp.sharedRoom.revoked
           ? ` · ${T("Raum beendet", "Room ended")}`
           : "";
@@ -12090,9 +12110,13 @@
             : curPol === "owner"
             ? `<div class="sp-subtray-hint" style="color:var(--ink);font-weight:500;">${T("Modus: Nur lesen (nur der Ersteller speichert im Raum — deine lokalen Änderungen bleiben privat bei dir).", "Mode: Read-only (only the creator writes to the room — your local edits stay private on your device).")}</div>`
             : "";
+          const roomDirtySuffix = rm.dirty ? T(" · ungesendet", " · pending") : "";
+          const roomErrHtml = rm.lastError
+            ? `<div class="sp-subtray-hint" style="color:#b44;font-weight:500;">${esc(T(`Sync-Hinweis: ${rm.lastError}`, `Sync notice: ${rm.lastError}`))}</div>`
+            : "";
           roomSectionHtml = `
             <div class="sp-subtray-sec">
-              <div class="sp-subtray-lbl">● ${T(`LIVE-RAUM AKTIV (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Ersteller" : ""}${curPol === "owner" ? " · Nur lesen" : ""})`, `LIVE ROOM ACTIVE (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Owner" : ""}${curPol === "owner" ? " · Read-only" : ""})`)}</div>
+              <div class="sp-subtray-lbl">● ${T(`LIVE-RAUM AKTIV (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Ersteller" : ""}${curPol === "owner" ? " · Nur lesen" : ""}${roomDirtySuffix})`, `LIVE ROOM ACTIVE (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Owner" : ""}${curPol === "owner" ? " · Read-only" : ""}${roomDirtySuffix})`)}</div>
               ${policyCtrlHtml}
               <div class="sp-subtray-row">
                 <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-copy="${esc(sp.id)}" title="${T("Geheimen #room=-Zugangs-Link für Freunde kopieren", "Copy secret #room= invite link for friends")}">${T("Zugangs-Link", "Invite link")}</button>
@@ -12100,6 +12124,7 @@
                 ${isRoomOwner ? `<button type="button" class="sp-mini-btn" data-sp-room-rotate="${esc(sp.id)}" title="${T("Neuen Raum-Key erzeugen, alten Zugang am Relay löschen und frischen Link kopieren", "Generate fresh room key, revoke old room on relay, and copy fresh link")}">${T("Key rotieren", "Rotate key")}</button>` : ""}
                 ${isRoomOwner ? `<button type="button" class="sp-mini-btn is-danger" data-sp-room-end="${esc(sp.id)}" title="${T("Live-Raum am Relay beenden (lokale Kopie bleibt)", "End live room on relay (local copy stays)")}">${T("Beenden", "End")}</button>` : `<button type="button" class="sp-mini-btn" data-sp-room-leave="${esc(sp.id)}" title="${T("Live-Raum verlassen (lokale Kopie bleibt)", "Leave live room (local copy stays)")}">${T("Verlassen", "Leave")}</button>`}
               </div>
+              ${roomErrHtml}
               <div class="sp-subtray-hint">${isRoomOwner ? T("Zu viele Randoms drin? „Key rotieren“ löscht den alten Link am Relay und gibt dir einen frischen nur für deine Homies.", "Too many randoms? \"Rotate key\" revokes the old link on the relay and gives you a fresh link for your friends.") : T("Synchronisiert Ende-zu-Ende-verschlüsselt mit Verlauf &amp; Konfliktschutz. Nur der Ersteller kann den Raum-Key rotieren.", "Syncs end-to-end encrypted with history &amp; conflict protection. Only the creator can rotate the room key.")}</div>
             </div>`;
         }
@@ -21187,7 +21212,7 @@
           }
         } else if (act === "sync-now") {
           await syncSocialFeedCards({ force: true });
-          if (S?.getVaultMeta?.().enabled) await syncDeviceVault({ push: false, pull: true, silent: true }).catch(() => {});
+          if (S?.getVaultMeta?.().enabled) await syncDeviceVault({ push: isDeviceVaultDirty(), pull: true, silent: true }).catch(() => {});
           refreshMapLensIfOpen(true);
           toast(T("Karte aktualisiert", "Map refreshed"));
         }
@@ -27199,6 +27224,7 @@
         captureCardRevision(targetNote, { kind: "edit", forceNew: true });
         if (ENG.saveLocalCard) await ENG.saveLocalCard(targetNote);
         if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(targetNote);
+        if (typeof scheduleDeviceVaultPush === "function") scheduleDeviceVaultPush();
       }
       state.editingMarginaliaId = null;
       rerenderSelf();
@@ -29717,7 +29743,7 @@
     refreshSocialWotLive({ force: false });
     syncSocialFeedCards({ force: false }).catch(() => {});
     if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
-      syncDeviceVault({ push: false, pull: true, silent: true }).catch(() => {});
+      syncDeviceVault({ push: isDeviceVaultDirty(), pull: true, silent: true }).catch(() => {});
     }
   });
   document.addEventListener("visibilitychange", () => {
@@ -29725,7 +29751,7 @@
       refreshSocialWotLive({ force: false });
       syncSocialFeedCards({ force: false }).catch(() => {});
       if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
-        syncDeviceVault({ push: false, pull: true, silent: true }).catch(() => {});
+        syncDeviceVault({ push: isDeviceVaultDirty(), pull: true, silent: true }).catch(() => {});
       }
     }
   });
@@ -29734,7 +29760,7 @@
       refreshSocialWotLive({ force: false });
       syncSocialFeedCards({ force: false }).catch(() => {});
       if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
-        syncDeviceVault({ push: false, pull: true, silent: true }).catch(() => {});
+        syncDeviceVault({ push: isDeviceVaultDirty(), pull: true, silent: true }).catch(() => {});
       }
     }
   }, 25000);
@@ -30433,10 +30459,13 @@
       : "";
 
     const vMeta = typeof S.getVaultMeta === "function" ? S.getVaultMeta() : { enabled: false, rev: 0, lastSyncAt: 0 };
+    const vDirty = isDeviceVaultDirty();
     const vStatusTxt = vMeta.enabled
-      ? vMeta.lastSyncAt
-        ? `${T("E2E-Sync ✓", "E2E Sync ✓")} · v${vMeta.rev || 1} · ${formatSocialAge(Math.floor(vMeta.lastSyncAt / 1000))}`
-        : T("E2E-Sync aktiv", "E2E Sync on")
+      ? vDirty
+        ? `${T("E2E-Sync · ausstehend", "E2E Sync · pending")}${vMeta.rev ? ` · v${vMeta.rev}` : ""}`
+        : vMeta.lastSyncAt
+          ? `${T("E2E-Sync ✓", "E2E Sync ✓")} · v${vMeta.rev || 1} · ${formatSocialAge(Math.floor(vMeta.lastSyncAt / 1000))}`
+          : T("E2E-Sync aktiv", "E2E Sync on")
       : T("Aus", "Off");
     const pendingPairHtml = vaultUiState.pendingPair
       ? `<div class="soc-pair-confirm-card">
@@ -30977,13 +31006,119 @@
     }
   }
 
-  /* ==================== v167: ENCRYPTED MULTI-DEVICE VAULT SYNC (CRDT MERGE + TOMBSTONES) ==================== */
+  /* ==================== v167–v199: ENCRYPTED MULTI-DEVICE VAULT SYNC (CRDT MERGE + OFFLINE DIRTY QUEUE + TOMBSTONES) ==================== */
   const VAULT_TOMBSTONE_KEY = "feed_vault_tombstones_v1";
+  const VAULT_DIRTY_KEY = "feed_vault_dirty_v1";
   const vaultUiState = { pairQr: null, pairQrTimer: null, pendingPair: null, pendingRaw: "", confirmMode: null };
+  let _localIdbHydrated = false;
   let _vaultSyncInFlight = false;
   let _vaultPushPending = false;
   let _vaultLastPullAt = 0;
+  let _vaultLastDirtyRetryAt = 0;
+  let _vaultAutoHealAt = 0;
   let _vaultPushTimer = null;
+  const _utf8Encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+
+  function utf8ByteLength(str) {
+    const s = String(str || "");
+    if (_utf8Encoder) {
+      try {
+        return _utf8Encoder.encode(s).length;
+      } catch {}
+    }
+    return s.length * 2;
+  }
+
+  function loadVaultDirtyState() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(VAULT_DIRTY_KEY) || "{}");
+      return {
+        dirty: !!raw.dirty,
+        seq: Math.max(0, Number(raw.seq || 0)),
+        updatedAt: Math.max(0, Number(raw.updatedAt || 0)),
+      };
+    } catch {
+      return { dirty: false, seq: 0, updatedAt: 0 };
+    }
+  }
+
+  function saveVaultDirtyState(st) {
+    try {
+      localStorage.setItem(
+        VAULT_DIRTY_KEY,
+        JSON.stringify({
+          dirty: !!st.dirty,
+          seq: Math.max(0, Number(st.seq || 0)),
+          updatedAt: Math.max(0, Number(st.updatedAt || Date.now())),
+        })
+      );
+    } catch {}
+  }
+
+  function isDeviceVaultDirty() {
+    return !!loadVaultDirtyState().dirty;
+  }
+
+  function markDeviceVaultDirty() {
+    const cur = loadVaultDirtyState();
+    const next = { dirty: true, seq: cur.seq + 1, updatedAt: Date.now() };
+    saveVaultDirtyState(next);
+    return next.seq;
+  }
+
+  function clearDeviceVaultDirtyIfSeq(pushedSeq) {
+    const cur = loadVaultDirtyState();
+    if (cur.dirty && cur.seq === Number(pushedSeq || 0)) {
+      saveVaultDirtyState({ dirty: false, seq: cur.seq, updatedAt: Date.now() });
+      return true;
+    }
+    return false;
+  }
+
+  function stripLargeHtmlDataImages(html, maxDataImgLen = 120000) {
+    const raw = String(html || "");
+    if (!raw || !raw.includes("data:image/")) return raw;
+    return raw.replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi, (m) =>
+      maxDataImgLen <= 0 || m.length > maxDataImgLen ? "" : m
+    );
+  }
+
+  function trimBlocksDataImages(blocks, maxDataImgLen = 140000) {
+    if (!Array.isArray(blocks)) return blocks;
+    return blocks.map((b) => {
+      if (!b || typeof b !== "object") return b;
+      let copy = null;
+      if (typeof b.imageUrl === "string" && b.imageUrl.startsWith("data:image/") && (maxDataImgLen <= 0 || b.imageUrl.length > maxDataImgLen)) {
+        copy = { ...b, imageUrl: "" };
+      }
+      if (typeof b.url === "string" && b.url.startsWith("data:image/") && (maxDataImgLen <= 0 || b.url.length > maxDataImgLen)) {
+        copy = { ...(copy || b), url: "" };
+      }
+      return copy || b;
+    });
+  }
+
+  function compactCardRevisionsForWire(card, { maxRevs = 24, maxDataImgLen = 100000, stripOlderSheetHtml = true } = {}) {
+    if (!card || !Array.isArray(card.revisions) || !card.revisions.length) return;
+    if (typeof pruneCardRevisions === "function") pruneCardRevisions(card, maxRevs);
+    const keepFullHtml = new Set([card.revId, ...(Array.isArray(card.conflictHeads) ? card.conflictHeads : [])].filter(Boolean));
+    card.revisions = card.revisions.map((r) => {
+      if (!r || typeof r !== "object") return r;
+      const rc = { ...r };
+      const isHead = keepFullHtml.has(rc.revId);
+      if (typeof rc.sheetBodyHtml === "string" && rc.sheetBodyHtml) {
+        if (stripOlderSheetHtml && !isHead) {
+          rc.sheetBodyHtml = "";
+        } else if (rc.sheetBodyHtml.includes("data:image/")) {
+          rc.sheetBodyHtml = stripLargeHtmlDataImages(rc.sheetBodyHtml, maxDataImgLen);
+        }
+      }
+      if (Array.isArray(rc.blocks)) {
+        rc.blocks = trimBlocksDataImages(rc.blocks, isHead ? maxDataImgLen : Math.min(maxDataImgLen, 24000));
+      }
+      return rc;
+    });
+  }
 
   function loadVaultTombstones() {
     try {
@@ -31021,7 +31156,7 @@
     saveVaultTombstones(tb);
   }
 
-  function trimCardForVault(card, maxDataImgLen = 180000) {
+  function trimCardForVault(card, { maxDataImgLen = 140000, maxRevs = 24, stripCardSheetHtml = false } = {}) {
     const c = { ...card };
     delete c._eval;
     delete c._sm;
@@ -31029,17 +31164,23 @@
     delete c._aff;
     delete c._isCuratedInSpace;
     delete c.rawSocialPost;
-    // Bound inline base64 data URLs so the encrypted vault never overflows 1.7 MB
-    if (typeof c.coverImage === "string" && c.coverImage.startsWith("data:image/") && c.coverImage.length > maxDataImgLen) {
+    // Bound inline base64 data URLs & historical revision HTML so the encrypted vault never overflows 1.75 MB
+    if (typeof c.coverImage === "string" && c.coverImage.startsWith("data:image/") && (maxDataImgLen <= 0 || c.coverImage.length > maxDataImgLen)) {
       delete c.coverImage;
     }
+    if (typeof c.sheetBodyHtml === "string" && c.sheetBodyHtml) {
+      if (stripCardSheetHtml) {
+        c.sheetBodyHtml = "";
+      } else if (c.sheetBodyHtml.includes("data:image/")) {
+        c.sheetBodyHtml = stripLargeHtmlDataImages(c.sheetBodyHtml, maxDataImgLen);
+      }
+    }
     if (Array.isArray(c.blocks)) {
-      c.blocks = c.blocks.map((b) => {
-        if (b && typeof b.imageUrl === "string" && b.imageUrl.startsWith("data:image/") && b.imageUrl.length > maxDataImgLen) {
-          return { ...b, imageUrl: "" };
-        }
-        return b;
-      });
+      c.blocks = trimBlocksDataImages(c.blocks, maxDataImgLen);
+    }
+    if (Array.isArray(c.revisions) && c.revisions.length) {
+      c.revisions = c.revisions.map((r) => (r && typeof r === "object" ? { ...r } : r));
+      compactCardRevisionsForWire(c, { maxRevs, maxDataImgLen: Math.min(maxDataImgLen, 80000), stripOlderSheetHtml: true });
     }
     return c;
   }
@@ -31047,14 +31188,17 @@
   function trimSheetBlockImages(node, maxDataImgLen) {
     if (!node || typeof node !== "object") return node;
     const out = { ...node };
-    if (typeof out.imageUrl === "string" && out.imageUrl.startsWith("data:image/") && out.imageUrl.length > maxDataImgLen) {
+    if (typeof out.imageUrl === "string" && out.imageUrl.startsWith("data:image/") && (maxDataImgLen <= 0 || out.imageUrl.length > maxDataImgLen)) {
       out.imageUrl = "";
     }
-    if (out.type === "image" && typeof out.url === "string" && out.url.startsWith("data:image/") && out.url.length > maxDataImgLen) {
+    if (out.type === "image" && typeof out.url === "string" && out.url.startsWith("data:image/") && (maxDataImgLen <= 0 || out.url.length > maxDataImgLen)) {
       out.url = "";
     }
-    if (typeof out.originImageUrl === "string" && out.originImageUrl.startsWith("data:image/") && out.originImageUrl.length > maxDataImgLen) {
+    if (typeof out.originImageUrl === "string" && out.originImageUrl.startsWith("data:image/") && (maxDataImgLen <= 0 || out.originImageUrl.length > maxDataImgLen)) {
       out.originImageUrl = "";
+    }
+    if (typeof out.html === "string" && out.html.includes("data:image/")) {
+      out.html = stripLargeHtmlDataImages(out.html, maxDataImgLen);
     }
     if (Array.isArray(out.blocks)) out.blocks = out.blocks.map((b) => trimSheetBlockImages(b, maxDataImgLen));
     if (Array.isArray(out.columns)) out.columns = out.columns.map((c) => trimSheetBlockImages(c, maxDataImgLen));
@@ -31062,7 +31206,7 @@
     return out;
   }
 
-  function trimSheetDocForVault(doc, maxDataImgLen = 180000) {
+  function trimSheetDocForVault(doc, maxDataImgLen = 140000) {
     if (!doc || typeof doc !== "object") return doc;
     const out = { ...doc };
     if (Array.isArray(out.blocks)) {
@@ -31071,24 +31215,44 @@
     return out;
   }
 
-  function buildDeviceVaultSnapshot(maxDataImgLen = 180000) {
+  function buildDeviceVaultSnapshot(stage = 0) {
+    const stages = [
+      { maxDataImgLen: 140000, maxRevs: 24, stripCardSheetHtml: false },
+      { maxDataImgLen: 36000, maxRevs: 10, stripCardSheetHtml: false },
+      { maxDataImgLen: 0, maxRevs: 6, stripCardSheetHtml: false },
+      { maxDataImgLen: 0, maxRevs: 4, stripCardSheetHtml: true },
+    ];
+    const cfg = stages[Math.min(stages.length - 1, Math.max(0, Number(stage || 0)))];
     const S = window.FEED_SOCIAL;
     const tb = loadVaultTombstones();
     const localCards = (DATA.cards || [])
       .filter((c) => c && (c.isUserLocal || c.isForgeDoc || c.sheetDocId) && !c.isStarterGuide && !tb.cards[c.id])
       .slice(0, 120)
-      .map((c) => trimCardForVault(c, maxDataImgLen));
+      .map((c) => trimCardForVault(c, cfg));
     const spaces = (state.spaces || [])
       .filter((s) => s && !s.isUserSpace)
       .slice(0, 32)
-      .map((s) => ({ ...s }));
+      .map((s) => {
+        const copy = { ...s };
+        // NEVER leak device-local Live Room sync state (dirty, dirtySeq, rev, lastSyncAt, lastError) into the paired Device Vault!
+        if (copy.sharedRoom && typeof copy.sharedRoom === "object") {
+          copy.sharedRoom = {
+            roomId: String(copy.sharedRoom.roomId || ""),
+            roomKey: String(copy.sharedRoom.roomKey || ""),
+            ownerPubId: String(copy.sharedRoom.ownerPubId || ""),
+            writePolicy: copy.sharedRoom.writePolicy === "owner" ? "owner" : "anyone",
+            revoked: !!copy.sharedRoom.revoked,
+          };
+        }
+        return copy;
+      });
     const rawSheets = window.FEED_SHEET && typeof window.FEED_SHEET.exportDocs === "function"
       ? window.FEED_SHEET.exportDocs()
       : [];
     const sheetDocs = rawSheets
       .filter((d) => d && d.id && !(tb.sheets[d.id] && Number(tb.sheets[d.id]) >= Number(d.updatedAt || 0)))
       .slice(0, 80)
-      .map((d) => trimSheetDocForVault(d, maxDataImgLen));
+      .map((d) => trimSheetDocForVault(d, cfg.maxDataImgLen));
     const compactPlacements = {};
     for (const sp of spaces) {
       const pm = state.placementsBySpace && state.placementsBySpace[sp.id];
@@ -31128,11 +31292,12 @@
       placementsBySpace: compactPlacements,
       tombstones: tb,
     };
-    // Safety valve: if many pasted images push JSON near the 1.7 MB encrypted cap, re-trim inline data images tighter
-    if (maxDataImgLen > 45000) {
+    // Progressive UTF-8 byte budget so AES-GCM + base64url ciphertext ALWAYS stays safely below the 1.75 MB cap!
+    if (stage < stages.length - 1) {
       try {
-        if (JSON.stringify(snap).length > 1_150_000) {
-          return buildDeviceVaultSnapshot(40000);
+        const bytes = utf8ByteLength(JSON.stringify(snap));
+        if (bytes > 1_180_000) {
+          return buildDeviceVaultSnapshot(stage + 1);
         }
       } catch {}
     }
@@ -31140,8 +31305,9 @@
   }
 
   async function mergeDeviceVaultSnapshot(remote) {
-    if (!remote || remote.schema !== "feed-vault-snap-v1") return false;
+    if (!remote || remote.schema !== "feed-vault-snap-v1") return { changed: false, localAhead: false };
     let changed = false;
+    let localAhead = false;
     const localTb = loadVaultTombstones();
     const remTb = remote.tombstones || { cards: {}, sheets: {} };
     for (const [cid, ts] of Object.entries(remTb.cards || {})) {
@@ -31167,9 +31333,13 @@
 
     // 2. Merge local cards (Notes, Map Notes, Photo Pins, Local Sheets) via causal 3-way Revision DAG (zero silent overwrites!)
     let vaultConflicts = 0;
+    const remoteCardIds = new Set();
+    const protectedSheetDocIds = new Set();
+    const roomConflictCardIds = new Set();
     if (Array.isArray(remote.localCards)) {
       for (const rc of remote.localCards) {
         if (!rc || !rc.id) continue;
+        remoteCardIds.add(rc.id);
         const rTs = Number(rc.updatedAt || rc.createdAt || 0);
         if (localTb.cards[rc.id] && localTb.cards[rc.id] >= rTs) continue;
         const idx = DATA.cards.findIndex((x) => x && x.id === rc.id);
@@ -31186,6 +31356,10 @@
         } else {
           const lc = DATA.cards[idx];
           const mRes = mergeCardVersions(lc, rc);
+          if (mRes.localAhead) {
+            localAhead = true;
+            if (mRes.card?.sheetDocId) protectedSheetDocIds.add(mRes.card.sheetDocId);
+          }
           if (mRes.changed) {
             DATA.cards[idx] = mRes.card;
             if (mRes.card.geo && window.FeedMapLens?.normalizeGeo) {
@@ -31193,10 +31367,23 @@
             }
             if (mRes.card.sheetDocId && (mRes.fastForwarded || mRes.conflictDetected) && window.FEED_SHEET?.syncDocFromCard) {
               window.FEED_SHEET.syncDocFromCard(mRes.card);
+              protectedSheetDocIds.add(mRes.card.sheetDocId);
             }
-            if (mRes.conflictDetected) vaultConflicts += 1;
+            if (mRes.conflictDetected) {
+              vaultConflicts += 1;
+              roomConflictCardIds.add(mRes.card.id);
+            }
             await ENG.saveLocalCard(mRes.card).catch(() => {});
             changed = true;
+          }
+        }
+      }
+      // Detect any eligible local card created offline that is still missing from the remote Device Vault
+      if (remote.localCards.length < 115) {
+        for (const lc of DATA.cards || []) {
+          if (lc && (lc.isUserLocal || lc.isForgeDoc || lc.sheetDocId) && !lc.isStarterGuide && !localTb.cards[lc.id] && !remoteCardIds.has(lc.id)) {
+            localAhead = true;
+            break;
           }
         }
       }
@@ -31227,14 +31414,29 @@
       try { localStorage.setItem(CARD_GEO_KEY, JSON.stringify(_cardGeoOverrides)); } catch {}
     }
 
-    // 4. Merge spaces (union of bays + curatedCardIds minus deleted)
+    // 4. Merge spaces (union of bays + curatedCardIds minus deleted; NEVER wipe device-local sharedRoom dirty/rev/lastSyncAt!)
     if (Array.isArray(remote.spaces)) {
       for (const rsp of remote.spaces) {
         if (!rsp || !rsp.id || rsp.isUserSpace) continue;
         const lsp = state.spaces.find((s) => s && s.id === rsp.id);
         if (!lsp) {
           const cleanedCur = (rsp.curatedCardIds || []).filter((id) => !localTb.cards[id]);
-          state.spaces.push({ ...rsp, curatedCardIds: cleanedCur });
+          const nextSp = { ...rsp, curatedCardIds: cleanedCur };
+          if (nextSp.sharedRoom && typeof nextSp.sharedRoom === "object" && nextSp.sharedRoom.roomId && nextSp.sharedRoom.roomKey) {
+            nextSp.sharedRoom = {
+              roomId: String(nextSp.sharedRoom.roomId),
+              roomKey: String(nextSp.sharedRoom.roomKey),
+              ownerPubId: String(nextSp.sharedRoom.ownerPubId || ""),
+              writePolicy: nextSp.sharedRoom.writePolicy === "owner" ? "owner" : "anyone",
+              rev: 0,
+              revoked: !!nextSp.sharedRoom.revoked,
+              lastSyncAt: 0,
+              dirty: false,
+              dirtySeq: 0,
+              lastError: "",
+            };
+          }
+          state.spaces.push(nextSp);
           changed = true;
         } else {
           const unionCur = Array.from(new Set([...(lsp.curatedCardIds || []), ...(rsp.curatedCardIds || [])])).filter((id) => !localTb.cards[id]);
@@ -31242,19 +31444,48 @@
             lsp.curatedCardIds = unionCur;
             changed = true;
           }
+          // Merge Live Room membership independently of lastUsedAt & NEVER overwrite local rev / lastSyncAt / dirty / dirtySeq!
+          if (rsp.sharedRoom && typeof rsp.sharedRoom === "object" && rsp.sharedRoom.roomId && rsp.sharedRoom.roomKey) {
+            if (!lsp.sharedRoom || rsp.sharedRoom.roomId !== lsp.sharedRoom.roomId) {
+              lsp.sharedRoom = {
+                roomId: String(rsp.sharedRoom.roomId),
+                roomKey: String(rsp.sharedRoom.roomKey),
+                ownerPubId: String(rsp.sharedRoom.ownerPubId || ""),
+                writePolicy: rsp.sharedRoom.writePolicy === "owner" ? "owner" : "anyone",
+                rev: 0,
+                revoked: !!rsp.sharedRoom.revoked,
+                lastSyncAt: 0,
+                dirty: false,
+                dirtySeq: 0,
+                lastError: "",
+              };
+              changed = true;
+            } else {
+              if (rsp.sharedRoom.ownerPubId && !lsp.sharedRoom.ownerPubId) {
+                lsp.sharedRoom.ownerPubId = String(rsp.sharedRoom.ownerPubId);
+                changed = true;
+              }
+              if (
+                Number(rsp.lastUsedAt || 0) > Number(lsp.lastUsedAt || 0) &&
+                (rsp.sharedRoom.writePolicy === "owner" || rsp.sharedRoom.writePolicy === "anyone") &&
+                lsp.sharedRoom.writePolicy !== rsp.sharedRoom.writePolicy
+              ) {
+                lsp.sharedRoom.writePolicy = rsp.sharedRoom.writePolicy;
+                changed = true;
+              }
+              if (rsp.sharedRoom.revoked && !lsp.sharedRoom.revoked) {
+                lsp.sharedRoom.revoked = true;
+                lsp.sharedRoom.dirty = false;
+                changed = true;
+              }
+            }
+          }
           if (Number(rsp.lastUsedAt || 0) > Number(lsp.lastUsedAt || 0)) {
             if (rsp.name) lsp.name = rsp.name;
             if (rsp.color) lsp.color = rsp.color;
             if (typeof rsp.socialRadius === "number") lsp.socialRadius = rsp.socialRadius;
             if (typeof rsp.pinnedHome === "boolean") lsp.pinnedHome = rsp.pinnedHome;
             if (!lsp.isPersonalDesk && typeof rsp.collectionOnly === "boolean") lsp.collectionOnly = rsp.collectionOnly;
-            if (rsp.sharedRoom && typeof rsp.sharedRoom === "object") {
-              const lRev = Number(lsp.sharedRoom?.rev || 0);
-              const rRev = Number(rsp.sharedRoom?.rev || 0);
-              if (!lsp.sharedRoom || rsp.sharedRoom.roomId !== lsp.sharedRoom.roomId || rRev >= lRev) {
-                lsp.sharedRoom = { ...rsp.sharedRoom };
-              }
-            }
             if (Array.isArray(rsp.tagGroups)) lsp.tagGroups = rsp.tagGroups;
             if (Array.isArray(rsp.sources)) lsp.sources = rsp.sources;
             if (rsp.roomStyle && typeof rsp.roomStyle === "object") lsp.roomStyle = rsp.roomStyle;
@@ -31272,7 +31503,16 @@
       }
     }
 
-    // 5. Merge Sheet documents by newest updatedAt + apply deletion tombstones (zero zombie resurrection!)
+    // Propagate any newly-created Vault conflict merges into active Live Rooms so all room members receive both branches
+    if (roomConflictCardIds.size > 0 && typeof scheduleSharedRoomPush === "function") {
+      for (const sp of state.spaces || []) {
+        if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked || isRoomReadOnlyForMe(sp)) continue;
+        const hasHit = (sp.curatedCardIds || []).some((cid) => roomConflictCardIds.has(cid));
+        if (hasHit) scheduleSharedRoomPush(sp);
+      }
+    }
+
+    // 5. Merge Sheet documents by newest updatedAt + apply deletion tombstones (protecting causally-ahead DAG cards!)
     if (window.FEED_SHEET && typeof window.FEED_SHEET.exportDocs === "function" && typeof window.FEED_SHEET.importDocs === "function") {
       const localDocs = window.FEED_SHEET.exportDocs() || [];
       const byId = new Map();
@@ -31287,14 +31527,27 @@
         byId.set(ld.id, ld);
       }
       if (Array.isArray(remote.sheetDocs)) {
+        const remoteSheetIds = new Set();
         for (const rd of remote.sheetDocs) {
           if (!rd || !rd.id) continue;
+          remoteSheetIds.add(rd.id);
           const delTs = Number(localTb.sheets[rd.id] || 0);
           if (delTs && delTs >= Number(rd.updatedAt || 0)) continue;
+          if (protectedSheetDocIds.has(rd.id) && byId.has(rd.id)) continue;
           const ld = byId.get(rd.id);
           if (!ld || Number(rd.updatedAt || 0) > Number(ld.updatedAt || 0)) {
             byId.set(rd.id, rd);
             sheetChanged = true;
+          } else if (Number(ld.updatedAt || 0) > Number(rd.updatedAt || 0)) {
+            localAhead = true;
+          }
+        }
+        if (remote.sheetDocs.length < 75) {
+          for (const ld of byId.values()) {
+            if (ld && ld.id && !remoteSheetIds.has(ld.id) && !(localTb.sheets[ld.id] && Number(localTb.sheets[ld.id]) >= Number(ld.updatedAt || 0))) {
+              localAhead = true;
+              break;
+            }
           }
         }
       }
@@ -31406,21 +31659,39 @@
       }
       if (state.kreisDrawerOpen) renderSocialSourcesSection();
     }
-    return changed;
+    return { changed, localAhead };
+  }
+
+  function markVaultLocalCardsSynced() {
+    for (const c of DATA.cards || []) {
+      if (!c || !(c.isUserLocal || c.isForgeDoc || c.sheetDocId) || c.isStarterGuide) continue;
+      const hadUnsynced = Array.isArray(c.revisions) && c.revisions.some((r) => r && !r.synced);
+      if (hadUnsynced) {
+        markCardRevisionsSynced(c);
+        ENG.saveLocalCard(c).catch(() => {});
+      }
+    }
   }
 
   async function syncDeviceVault({ push = true, pull = true, silent = false } = {}) {
     const S = window.FEED_SOCIAL;
     if (!S || typeof S.pullEncryptedVault !== "function" || typeof S.pushEncryptedVault !== "function") return null;
     if (!S.getPrefs().enabled || !S.getRelayBase()) return null;
+    const dirtyBefore = loadVaultDirtyState();
+    let shouldPush = !!(push || dirtyBefore.dirty);
+    if (!_localIdbHydrated) {
+      if (shouldPush) _vaultPushPending = true;
+      return null;
+    }
     if (_vaultSyncInFlight) {
-      if (push) _vaultPushPending = true;
+      if (shouldPush) _vaultPushPending = true;
       return null;
     }
     const now = Date.now();
-    if (!push && silent && now - _vaultLastPullAt < 15000) return null;
+    if (!shouldPush && silent && now - _vaultLastPullAt < 15000) return null;
     _vaultSyncInFlight = true;
     if (pull) _vaultLastPullAt = now;
+    if (shouldPush) _vaultLastDirtyRetryAt = now;
     try {
       let mergedAny = false;
       let expectedRev = S.getVaultMeta().rev || 0;
@@ -31431,20 +31702,40 @@
         }
         if (res && res.ok && !res.empty && res.data) {
           expectedRev = Math.max(expectedRev, Number(res.rev || 0));
-          mergedAny = await mergeDeviceVaultSnapshot(res.data);
+          const mOut = await mergeDeviceVaultSnapshot(res.data);
+          mergedAny = !!(mOut && mOut.changed);
+          // Auto-heal: if this device holds causally-newer edits than the remote Vault, automatically push them up!
+          if (mOut && mOut.localAhead && (shouldPush || now - _vaultAutoHealAt > 15000)) {
+            shouldPush = true;
+            _vaultAutoHealAt = now;
+          }
         }
       }
-      if (push) {
-        const snap = buildDeviceVaultSnapshot();
-        const pRes = await S.pushEncryptedVault(snap, { expectedRev });
-        if (pRes && pRes.conflict && pRes.remoteData) {
-          await mergeDeviceVaultSnapshot(pRes.remoteData);
-          const snap2 = buildDeviceVaultSnapshot();
-          const pRes2 = await S.pushEncryptedVault(snap2, { expectedRev: pRes.remoteRev });
-          if (pRes2 && pRes2.conflict && pRes2.remoteData) {
-            await mergeDeviceVaultSnapshot(pRes2.remoteData);
-            _vaultPushPending = true;
+      if (shouldPush) {
+        let pushedOk = false;
+        let lastConflict = false;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const dirtySeqAtPush = loadVaultDirtyState().seq;
+          const snap = buildDeviceVaultSnapshot();
+          const pRes = await S.pushEncryptedVault(snap, { expectedRev });
+          if (pRes && pRes.ok) {
+            pushedOk = true;
+            lastConflict = false;
+            markVaultLocalCardsSynced();
+            clearDeviceVaultDirtyIfSeq(dirtySeqAtPush);
+            break;
           }
+          if (pRes && pRes.conflict && pRes.remoteData) {
+            lastConflict = true;
+            expectedRev = Math.max(expectedRev, Number(pRes.remoteRev || expectedRev));
+            const mConf = await mergeDeviceVaultSnapshot(pRes.remoteData);
+            if (mConf && mConf.changed) mergedAny = true;
+            continue;
+          }
+          break;
+        }
+        if (!pushedOk && lastConflict) {
+          _vaultPushPending = true;
         }
       }
       if (state.kreisDrawerOpen) renderSocialSourcesSection();
@@ -31458,6 +31749,7 @@
       }
       return { ok: true, mergedAny };
     } catch (err) {
+      if (state.kreisDrawerOpen) renderSocialSourcesSection();
       if (!silent) {
         toast(T(`Geräte-Sync fehlgeschlagen: ${err.message || err}`, `Device sync failed: ${err.message || err}`));
       }
@@ -31471,12 +31763,23 @@
     }
   }
 
+  function flushDirtyDeviceVault({ force = false } = {}) {
+    const S = window.FEED_SOCIAL;
+    if (!S || !S.getVaultMeta?.().enabled || !S.getPrefs().enabled) return;
+    if (!isDeviceVaultDirty()) return;
+    const now = Date.now();
+    if (!force && now - _vaultLastDirtyRetryAt < 5000) return;
+    syncDeviceVault({ push: true, pull: true, silent: true }).catch(() => {});
+  }
+
   function scheduleDeviceVaultPush() {
     const S = window.FEED_SOCIAL;
     if (!S || !S.getVaultMeta?.().enabled || !S.getPrefs().enabled) return;
+    // Mark dirty persistently immediately so offline edits survive Flugmodus & reload!
+    markDeviceVaultDirty();
     clearTimeout(_vaultPushTimer);
     _vaultPushTimer = setTimeout(() => {
-      syncDeviceVault({ push: true, pull: false, silent: true }).catch(() => {});
+      syncDeviceVault({ push: true, pull: true, silent: true }).catch(() => {});
     }, 2200);
   }
 
@@ -31897,6 +32200,7 @@
     else DATA.cards.unshift(card);
     await ENG.saveLocalCard(card);
     if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card, sp);
+    if (typeof scheduleDeviceVaultPush === "function") scheduleDeviceVaultPush();
     if (focusOnGrid) {
       state.diveStack = [];
       state.floorZ = 0;
@@ -32649,6 +32953,7 @@
     let winnerSide = "local";
     let conflictDetected = false;
     let fastForwarded = false;
+    let localAhead = false;
     let nextConflictHeads = [];
 
     if (lHeadId === rHeadId || sameContent) {
@@ -32658,13 +32963,17 @@
       winnerSide = rDepth > lDepth ? "remote" : "local";
       const winId = winnerSide === "remote" ? rHeadId : lHeadId;
       nextConflictHeads = rawConflictUnion.filter((cid) => cid !== winId && !isRevAncestor(cid, winId, revMap));
+      const localResolvedRemoteConflict = (rClone.conflictHeads || []).some((cid) => cid && !nextConflictHeads.includes(cid));
+      localAhead = localResolvedRemoteConflict;
     } else if (remoteFastForwards) {
       winnerSide = "remote";
       fastForwarded = true;
       nextConflictHeads = rawConflictUnion.filter((cid) => cid !== rHeadId && !isRevAncestor(cid, rHeadId, revMap));
+      localAhead = false;
     } else if (localFastForwards) {
       winnerSide = "local";
       nextConflictHeads = rawConflictUnion.filter((cid) => cid !== lHeadId && !isRevAncestor(cid, lHeadId, revMap));
+      localAhead = true;
     } else {
       // TRUE CONCURRENT DIVERGENCE (e.g. offline festival / village courier edit on both sides!)
       // Deterministic tie-break: (depth, updatedAt, revId) -> every device converges to the EXACT same head & preserves rival!
@@ -32683,7 +32992,11 @@
       const loseId = remoteWins ? lHeadId : rHeadId;
       const allCandConflicts = Array.from(new Set([loseId, ...rawConflictUnion]));
       nextConflictHeads = allCandConflicts.filter((cid) => cid && cid !== winId && !isRevAncestor(cid, winId, revMap));
-      conflictDetected = nextConflictHeads.includes(loseId);
+      const localHadLose = Array.isArray(localCard.conflictHeads) && localCard.conflictHeads.includes(loseId);
+      const remoteHadLose = Array.isArray(rClone.conflictHeads) && rClone.conflictHeads.includes(loseId);
+      const remoteHasLocalHead = Array.isArray(rClone.revisions) && rClone.revisions.some((r) => r && r.revId === lHeadId);
+      conflictDetected = nextConflictHeads.includes(loseId) && !localHadLose;
+      localAhead = !remoteHasLocalHead || (nextConflictHeads.includes(loseId) && !remoteHadLose);
     }
 
     const baseMerged = winnerSide === "remote"
@@ -32727,7 +33040,7 @@
       dugChanged ||
       Boolean(baseMerged.roomShared) !== Boolean(localCard.roomShared);
 
-    return { card: baseMerged, changed, conflictDetected, fastForwarded };
+    return { card: baseMerged, changed, conflictDetected, fastForwarded, localAhead };
   }
 
   function isCardNewerThanTombstone(card, tb) {
@@ -33016,9 +33329,11 @@
     toast(T(`Kurier-Paket „${sp.name}“ exportiert (${shareableCards.length} Karten${privNote})`, `Courier bundle "${sp.name}" exported (${shareableCards.length} cards${privNote})`));
   }
 
-  /* ==================== v178: E2EE SHARED LIVE BAY ROOMS (#room=<id>:<key> + KEY ROTATION) ==================== */
+  /* ==================== v178–v199: E2EE SHARED LIVE BAY ROOMS (#room=<id>:<key> + KEY ROTATION + OFFLINE AUTO-HEAL) ==================== */
   const _roomPushTimers = new Map();
   const _roomSyncBusy = new Set();
+  const _roomFullResyncedIds = new Set();
+  const _roomAutoHealAt = new Map();
 
   function buildSharedRoomSnapshot(sp) {
     if (!sp) return null;
@@ -33037,20 +33352,35 @@
     const sharedCards = [];
     const sharedIds = new Set();
     let approxBytes = 0;
+    const roomByteBudget = 760_000;
     for (const c of candidates) {
       if (!isCardShareablePublicly(c) && !c.roomShared) continue;
       ensureCardBaseRevision(c);
       markCardRevisionsSynced(c);
       const clean = sanitizeCardForPublicShare(c);
       clean.roomShared = true;
-      pruneCardRevisions(clean, 24);
-      let rawJson = JSON.stringify(clean);
-      if (approxBytes + rawJson.length > 780_000) {
-        pruneCardRevisions(clean, 6);
-        rawJson = JSON.stringify(clean);
-        if (approxBytes + rawJson.length > 780_000) continue;
+      if (typeof clean.coverImage === "string" && clean.coverImage.startsWith("data:image/") && clean.coverImage.length > 100000) {
+        delete clean.coverImage;
       }
-      approxBytes += rawJson.length;
+      if (typeof clean.sheetBodyHtml === "string" && clean.sheetBodyHtml.includes("data:image/")) {
+        clean.sheetBodyHtml = stripLargeHtmlDataImages(clean.sheetBodyHtml, 90000);
+      }
+      if (Array.isArray(clean.blocks)) {
+        clean.blocks = trimBlocksDataImages(clean.blocks, 100000);
+      }
+      compactCardRevisionsForWire(clean, { maxRevs: 24, maxDataImgLen: 60000, stripOlderSheetHtml: true });
+      let cardBytes = utf8ByteLength(JSON.stringify(clean));
+      if (approxBytes + cardBytes > roomByteBudget) {
+        compactCardRevisionsForWire(clean, { maxRevs: 6, maxDataImgLen: 0, stripOlderSheetHtml: true });
+        if (typeof clean.coverImage === "string" && clean.coverImage.startsWith("data:image/")) delete clean.coverImage;
+        if (typeof clean.sheetBodyHtml === "string" && clean.sheetBodyHtml.includes("data:image/")) {
+          clean.sheetBodyHtml = stripLargeHtmlDataImages(clean.sheetBodyHtml, 0);
+        }
+        if (Array.isArray(clean.blocks)) clean.blocks = trimBlocksDataImages(clean.blocks, 0);
+        cardBytes = utf8ByteLength(JSON.stringify(clean));
+        if (approxBytes + cardBytes > roomByteBudget) continue;
+      }
+      approxBytes += cardBytes;
       sharedCards.push(clean);
       sharedIds.add(clean.id);
       if (sharedCards.length >= 90) break;
@@ -33144,8 +33474,9 @@
   }
 
   async function mergeSharedRoomSnapshot(sp, remote, { rev = 1, ownerPubId = "", writePolicy = "" } = {}) {
-    if (!sp || !remote || typeof remote !== "object") return false;
+    if (!sp || !remote || typeof remote !== "object") return { changed: false, localAhead: false };
     let changed = false;
+    let localAhead = false;
     let newConflictCount = 0;
     let resurrectedCount = 0;
     if (remote.syncId && !sp.syncId) {
@@ -33212,8 +33543,11 @@
 
     // 2. Merge cards via 3-way Causal Revision DAG (zero silent overwrites; edit beats stale delete!)
     const curatedSet = new Set(Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : []);
-    for (const rc of Array.isArray(remote.cards) ? remote.cards : []) {
+    const remoteRoomCardIds = new Set();
+    const remoteCardsArr = Array.isArray(remote.cards) ? remote.cards : [];
+    for (const rc of remoteCardsArr) {
       if (!rc || !rc.id) continue;
+      remoteRoomCardIds.add(rc.id);
       const tb = tombstones[rc.id];
       if (tb) {
         if (isCardNewerThanTombstone(rc, tb)) {
@@ -33225,6 +33559,7 @@
       }
       const existing = DATA.cards.find((c) => c && c.id === rc.id);
       const mRes = mergeCardVersions(existing, rc, { spId: sp.id });
+      if (mRes.localAhead) localAhead = true;
       const merged = mRes.card;
       if (merged) {
         merged.roomShared = true;
@@ -33246,6 +33581,16 @@
         }
         if (mRes.conflictDetected) newConflictCount += 1;
         curatedSet.add(merged.id);
+      }
+    }
+    // Detect local roomShared cards created offline that haven't been pushed to this room yet
+    if (remoteCardsArr.length < 85 && !isRoomReadOnlyForMe(sp)) {
+      for (const lc of collectSpaceCandidateCards(sp)) {
+        if (!lc || !lc.id || !lc.roomShared || tombstones[lc.id]) continue;
+        if (!remoteRoomCardIds.has(lc.id)) {
+          localAhead = true;
+          break;
+        }
       }
     }
 
@@ -33338,14 +33683,16 @@
       }
     }
 
+    if (resurrectedCount > 0) localAhead = true;
     if (sp.sharedRoom) {
       sp.sharedRoom.rev = Math.max(Number(sp.sharedRoom.rev || 0), Number(rev || 1));
       if (ownerPubId) sp.sharedRoom.ownerPubId = ownerPubId;
       if (writePolicy === "owner" || writePolicy === "anyone") sp.sharedRoom.writePolicy = writePolicy;
       sp.sharedRoom.revoked = false;
       sp.sharedRoom.lastSyncAt = Date.now();
+      sp.sharedRoom.lastError = "";
     }
-    persistSpacesLocal();
+    persistSpacesLocal({ skipVaultPush: !changed });
     if (changed) {
       renderSpacePills();
       if (state.activeSpaceId === sp.id) renderGrid();
@@ -33369,21 +33716,24 @@
         )
       );
     }
-    return changed;
+    return { changed, localAhead };
   }
 
   async function syncSharedRoom(sp, { push = true, pull = true, silent = false, writePolicyOverride = "" } = {}) {
     const S = window.FEED_SOCIAL;
     if (!S || !sp || !sp.sharedRoom || sp.sharedRoom.revoked) return { ok: false };
+    if (!_localIdbHydrated) return { ok: false, pendingHydration: true };
     const { roomId, roomKey } = sp.sharedRoom;
     if (!roomId || !roomKey) return { ok: false };
     if (_roomSyncBusy.has(roomId)) return { ok: false, busy: true };
     _roomSyncBusy.add(roomId);
     try {
       let pulledChanges = false;
-      // Always do a lightweight sinceRev check before pushing so alternating edits merge cleanly with zero 409 conflicts!
-      if (pull || push) {
-        const curRev = sp.sharedRoom.lastSyncAt ? Number(sp.sharedRoom.rev || 0) : 0;
+      let shouldPush = !!(push || sp.sharedRoom.dirty);
+      const forceFullResync = !_roomFullResyncedIds.has(roomId);
+      // Always pull first (with one-time sinceRev=0 resync per session so previously-desynced devices self-heal cleanly!)
+      if (pull || shouldPush) {
+        const curRev = !forceFullResync && sp.sharedRoom.lastSyncAt ? Number(sp.sharedRoom.rev || 0) : 0;
         const res = await S.pullSharedRoom(roomId, roomKey, { sinceRev: curRev });
         if (res && res.disabled) {
           return { ok: false, disabled: true };
@@ -33391,28 +33741,44 @@
         if (res && res.revoked) {
           sp.sharedRoom.revoked = true;
           sp.sharedRoom.dirty = false;
-          persistSpacesLocal();
+          sp.sharedRoom.lastError = "";
+          persistSpacesLocal({ skipVaultPush: true });
           renderSpacePills();
           if (state.spacesDrawerOpen) renderSpacesOverview();
           if (!silent) toast(T(`Zugang zu „${sp.name}“ wurde rotiert oder beendet`, `Access to "${sp.name}" was rotated or ended`));
           return { ok: false, revoked: true };
         }
-        if (res && res.ok && res.unchanged) {
+        if (!res || !res.ok) {
+          const errTxt = String(res?.error || T("Netzwerk nicht erreichbar", "Network unreachable"));
+          sp.sharedRoom.lastError = errTxt;
+          if (state.spacesDrawerOpen) renderSpacesOverview();
+          if (!silent) toast(T(`Raum-Sync fehlgeschlagen: ${errTxt}`, `Room sync failed: ${errTxt}`));
+          return { ok: false, error: errTxt };
+        }
+        sp.sharedRoom.lastError = "";
+        if (res.unchanged) {
           sp.sharedRoom.lastSyncAt = Date.now();
           if (res.ownerPubId && !sp.sharedRoom.ownerPubId) sp.sharedRoom.ownerPubId = res.ownerPubId;
           if (res.writePolicy && res.writePolicy !== sp.sharedRoom.writePolicy) {
             sp.sharedRoom.writePolicy = res.writePolicy;
-            persistSpacesLocal();
+            persistSpacesLocal({ skipVaultPush: true });
             renderSpacePills();
             if (state.spacesDrawerOpen) renderSpacesOverview();
           }
-        } else if (res && res.ok && res.data) {
-          if (res.rev > Number(sp.sharedRoom.rev || 0) || !sp.sharedRoom.lastSyncAt) {
-            pulledChanges = await mergeSharedRoomSnapshot(sp, res.data, {
+        } else if (res.data) {
+          _roomFullResyncedIds.add(roomId);
+          if (res.rev > Number(sp.sharedRoom.rev || 0) || !sp.sharedRoom.lastSyncAt || forceFullResync) {
+            const mOut = await mergeSharedRoomSnapshot(sp, res.data, {
               rev: res.rev,
               ownerPubId: res.ownerPubId,
               writePolicy: res.writePolicy || "",
             });
+            pulledChanges = !!(mOut && mOut.changed);
+            const now = Date.now();
+            if (mOut && mOut.localAhead && !isRoomReadOnlyForMe(sp) && (shouldPush || now - (_roomAutoHealAt.get(roomId) || 0) > 15000)) {
+              shouldPush = true;
+              _roomAutoHealAt.set(roomId, now);
+            }
           } else {
             sp.sharedRoom.lastSyncAt = Date.now();
             if (res.ownerPubId && !sp.sharedRoom.ownerPubId) sp.sharedRoom.ownerPubId = res.ownerPubId;
@@ -33420,56 +33786,60 @@
           }
         }
       }
-      if (push && !isRoomReadOnlyForMe(sp)) {
-        const dirtySeqAtPush = Number(sp.sharedRoom.dirtySeq || 0);
-        const snap = buildSharedRoomSnapshot(sp);
+      if (shouldPush && !isRoomReadOnlyForMe(sp)) {
         const polArg = writePolicyOverride || (sp.sharedRoom.writePolicy === "owner" ? "owner" : "");
-        let pRes = await S.pushSharedRoom(roomId, roomKey, snap, {
-          expectedRev: Number(sp.sharedRoom.rev || 0),
-          writePolicy: polArg,
-        });
-        if (pRes && pRes.conflict && pRes.remoteData) {
-          await mergeSharedRoomSnapshot(sp, pRes.remoteData, {
-            rev: pRes.remoteRev,
-            ownerPubId: pRes.ownerPubId,
-            writePolicy: pRes.writePolicy || "",
+        let pRes = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const dirtySeqAtPush = Number(sp.sharedRoom.dirtySeq || 0);
+          const snap = buildSharedRoomSnapshot(sp);
+          pRes = await S.pushSharedRoom(roomId, roomKey, snap, {
+            expectedRev: Number(sp.sharedRoom.rev || 0),
+            writePolicy: polArg,
           });
-          if (!isRoomReadOnlyForMe(sp)) {
-            const mergedSnap = buildSharedRoomSnapshot(sp);
-            pRes = await S.pushSharedRoom(roomId, roomKey, mergedSnap, {
-              expectedRev: Number(pRes.remoteRev || sp.sharedRoom.rev || 1),
-              writePolicy: polArg,
+          if (pRes && pRes.conflict && pRes.remoteData) {
+            const mConf = await mergeSharedRoomSnapshot(sp, pRes.remoteData, {
+              rev: pRes.remoteRev,
+              ownerPubId: pRes.ownerPubId,
+              writePolicy: pRes.writePolicy || "",
             });
+            if (mConf && mConf.changed) pulledChanges = true;
+            if (isRoomReadOnlyForMe(sp)) break;
+            continue;
           }
-        }
-        if (pRes && pRes.readOnly) {
-          sp.sharedRoom.writePolicy = "owner";
-          sp.sharedRoom.dirty = false;
-          persistSpacesLocal();
-          renderSpacePills();
-          if (state.spacesDrawerOpen) renderSpacesOverview();
-          if (!silent) toast(T(`„${sp.name}“ ist auf „Nur lesen“ gestellt — Änderungen bleiben lokal`, `"${sp.name}" is read-only — your edits stay local`));
-          return { ok: false, readOnly: true };
-        }
-        if (pRes && pRes.revoked) {
-          sp.sharedRoom.revoked = true;
-          sp.sharedRoom.dirty = false;
-          persistSpacesLocal();
-          renderSpacePills();
-          if (state.spacesDrawerOpen) renderSpacesOverview();
-          if (!silent) toast(T(`Zugang zu „${sp.name}“ wurde rotiert oder beendet`, `Access to "${sp.name}" was rotated or ended`));
-          return { ok: false, revoked: true };
-        }
-        if (pRes && pRes.ok) {
-          sp.sharedRoom.rev = pRes.rev;
-          if (pRes.ownerPubId) sp.sharedRoom.ownerPubId = pRes.ownerPubId;
-          if (pRes.writePolicy) sp.sharedRoom.writePolicy = pRes.writePolicy;
-          sp.sharedRoom.lastSyncAt = Date.now();
-          if (Number(sp.sharedRoom.dirtySeq || 0) === dirtySeqAtPush) {
+          if (pRes && pRes.readOnly) {
+            sp.sharedRoom.writePolicy = "owner";
             sp.sharedRoom.dirty = false;
+            sp.sharedRoom.lastError = "";
+            persistSpacesLocal({ skipVaultPush: true });
+            renderSpacePills();
+            if (state.spacesDrawerOpen) renderSpacesOverview();
+            if (!silent) toast(T(`„${sp.name}“ ist auf „Nur lesen“ gestellt — Änderungen bleiben lokal`, `"${sp.name}" is read-only — your edits stay local`));
+            return { ok: false, readOnly: true };
           }
-          persistSpacesLocal();
-          if (state.spacesDrawerOpen) renderSpacesOverview();
+          if (pRes && pRes.revoked) {
+            sp.sharedRoom.revoked = true;
+            sp.sharedRoom.dirty = false;
+            sp.sharedRoom.lastError = "";
+            persistSpacesLocal({ skipVaultPush: true });
+            renderSpacePills();
+            if (state.spacesDrawerOpen) renderSpacesOverview();
+            if (!silent) toast(T(`Zugang zu „${sp.name}“ wurde rotiert oder beendet`, `Access to "${sp.name}" was rotated or ended`));
+            return { ok: false, revoked: true };
+          }
+          if (pRes && pRes.ok) {
+            sp.sharedRoom.rev = pRes.rev;
+            if (pRes.ownerPubId) sp.sharedRoom.ownerPubId = pRes.ownerPubId;
+            if (pRes.writePolicy) sp.sharedRoom.writePolicy = pRes.writePolicy;
+            sp.sharedRoom.lastSyncAt = Date.now();
+            sp.sharedRoom.lastError = "";
+            if (Number(sp.sharedRoom.dirtySeq || 0) === dirtySeqAtPush) {
+              sp.sharedRoom.dirty = false;
+            }
+            persistSpacesLocal({ skipVaultPush: true });
+            if (state.spacesDrawerOpen) renderSpacesOverview();
+            break;
+          }
+          break;
         }
       }
       if (!silent) {
@@ -33477,8 +33847,11 @@
       }
       return { ok: true, pulledChanges };
     } catch (err) {
-      if (!silent) toast(T(`Raum-Sync fehlgeschlagen: ${err.message || err}`, `Room sync failed: ${err.message || err}`));
-      return { ok: false, error: String(err?.message || err) };
+      const errTxt = String(err?.message || err);
+      if (sp.sharedRoom) sp.sharedRoom.lastError = errTxt;
+      if (state.spacesDrawerOpen) renderSpacesOverview();
+      if (!silent) toast(T(`Raum-Sync fehlgeschlagen: ${errTxt}`, `Room sync failed: ${errTxt}`));
+      return { ok: false, error: errTxt };
     } finally {
       _roomSyncBusy.delete(roomId);
     }
@@ -33489,7 +33862,8 @@
     // Mark dirty immediately & persist so edits made offline auto-push on reconnect or reload!
     sp.sharedRoom.dirty = true;
     sp.sharedRoom.dirtySeq = Number(sp.sharedRoom.dirtySeq || 0) + 1;
-    persistSpacesLocal();
+    persistSpacesLocal({ skipVaultPush: true });
+    if (state.spacesDrawerOpen) renderSpacesOverview();
     const key = sp.id;
     if (_roomPushTimers.has(key)) clearTimeout(_roomPushTimers.get(key));
     _roomPushTimers.set(
@@ -33498,7 +33872,7 @@
         _roomPushTimers.delete(key);
         const cur = state.spaces.find((s) => s && s.id === key);
         if (cur && cur.sharedRoom && !cur.sharedRoom.revoked && !isRoomReadOnlyForMe(cur)) {
-          syncSharedRoom(cur, { push: true, pull: false, silent: true }).catch(() => {});
+          syncSharedRoom(cur, { push: true, pull: true, silent: true }).catch(() => {});
         }
       }, 700)
     );
@@ -33579,7 +33953,11 @@
         rev: pushed.rev,
         revoked: false,
         lastSyncAt: Date.now(),
+        dirty: false,
+        dirtySeq: 0,
+        lastError: "",
       };
+      _roomFullResyncedIds.add(creds.roomId);
       sp.pinnedHome = true;
       persistSpacesLocal();
       renderSpacePills();
@@ -33630,7 +34008,11 @@
         rev: pulled.rev || 1,
         revoked: false,
         lastSyncAt: Date.now(),
+        dirty: false,
+        dirtySeq: 0,
+        lastError: "",
       };
+      _roomFullResyncedIds.add(parsed.roomId);
       await mergeSharedRoomSnapshot(sp, pulled.data, {
         rev: pulled.rev,
         ownerPubId: pulled.ownerPubId,
@@ -33668,7 +34050,11 @@
         rev: rot.rev,
         revoked: false,
         lastSyncAt: Date.now(),
+        dirty: false,
+        dirtySeq: 0,
+        lastError: "",
       };
+      _roomFullResyncedIds.add(rot.roomId);
       persistSpacesLocal();
       renderSpacePills();
       renderSpacesOverview();
@@ -33714,7 +34100,7 @@
     toast(T(`Live-Raum „${sp.name}“ verlassen (lokale Kopie bleibt)`, `Left live room "${sp.name}" (local copy kept)`));
   }
 
-  // Ultra-lightweight live-room refresh every 4s (55-byte sinceRev check) + immediate push/pull on reconnect & focus!
+  // Ultra-lightweight live-room refresh every 4s (55-byte sinceRev check) + immediate push/pull on reconnect & focus (incl. mobile radio/DNS retry & Device Vault dirty flush)!
   const flushDirtySharedRooms = () => {
     for (const sp of state.spaces || []) {
       if (sp && sp.sharedRoom && !sp.sharedRoom.revoked && sp.sharedRoom.dirty && !isRoomReadOnlyForMe(sp)) {
@@ -33724,27 +34110,48 @@
   };
   const pullActiveSharedRoomQuiet = () => {
     if (document.hidden) return;
+    flushDirtySharedRooms();
+    flushDirtyDeviceVault();
     const sp = activeSpace();
     if (sp && sp.sharedRoom && !sp.sharedRoom.revoked) {
       const shouldPush = !!(sp.sharedRoom.dirty && !isRoomReadOnlyForMe(sp));
       syncSharedRoom(sp, { push: shouldPush, pull: true, silent: true }).catch(() => {});
     }
   };
+  const bootResyncAllSharedRooms = () => {
+    for (const sp of state.spaces || []) {
+      if (sp && sp.sharedRoom && !sp.sharedRoom.revoked) {
+        const shouldPush = !!(sp.sharedRoom.dirty && !isRoomReadOnlyForMe(sp));
+        syncSharedRoom(sp, { push: shouldPush, pull: true, silent: true }).catch(() => {});
+      }
+    }
+  };
+  let _onlineRetryTimer = null;
   setInterval(pullActiveSharedRoomQuiet, 4000);
-  setTimeout(flushDirtySharedRooms, 2200);
+  setTimeout(bootResyncAllSharedRooms, 1400);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       flushDirtySharedRooms();
+      flushDirtyDeviceVault({ force: true });
       pullActiveSharedRoomQuiet();
     }
   });
   window.addEventListener("focus", () => {
     flushDirtySharedRooms();
+    flushDirtyDeviceVault({ force: true });
     pullActiveSharedRoomQuiet();
   });
   window.addEventListener("online", () => {
     flushDirtySharedRooms();
+    flushDirtyDeviceVault({ force: true });
     pullActiveSharedRoomQuiet();
+    // Mobile phones often fire "online" 1–3s before DNS/TLS sockets stabilize after Airplane Mode — schedule one follow-up flush!
+    clearTimeout(_onlineRetryTimer);
+    _onlineRetryTimer = setTimeout(() => {
+      flushDirtySharedRooms();
+      flushDirtyDeviceVault({ force: true });
+      pullActiveSharedRoomQuiet();
+    }, 2500);
   });
 
   async function importSpaceBundleJson(file) {
@@ -41477,6 +41884,7 @@
             captureCardRevision(card, { kind: "edit" });
             ENG.saveLocalCard(card).catch(() => {});
             if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
+            scheduleDeviceVaultPush();
           } else {
             const stMap = (state.spatialTagsByCard[card.id] ||= {});
             stMap[tag] = Math.max(0.8, Number(stMap[tag] || 0));
@@ -41494,6 +41902,7 @@
         captureCardRevision(card, { kind: "edit" });
         ENG.saveLocalCard(card).catch(() => {});
         if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
+        scheduleDeviceVaultPush();
       },
       openCardInFeed: (cardId) => {
         jumpToCardInContext(cardId);
@@ -43598,7 +44007,7 @@
   } catch {}
   syncSocialFeedCards();
   if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
-    setTimeout(() => syncDeviceVault({ push: false, pull: true, silent: true }).catch(() => {}), 600);
+    setTimeout(() => syncDeviceVault({ push: isDeviceVaultDirty(), pull: true, silent: true }).catch(() => {}), 600);
   }
 
   async function handleP2PCodePayload(raw) {
@@ -43774,6 +44183,7 @@
         for (const c of savedCards || []) {
           try { await ENG.deleteLocalCard(c.id); } catch {}
         }
+        _localIdbHydrated = true;
         renderGrid();
         return;
       }
@@ -43817,12 +44227,22 @@
         }
       }
       for (const c of DATA.cards) hydrateCardSavedEditions(c);
+      _localIdbHydrated = true;
       renderGrid();
       renderMediaDock();
       const bootSp = activeSpace();
       if (bootSp && bootSp.isUserSpace && bootSp.ownerPubId) {
         openUserSpace(bootSp.ownerPubId, { silent: true, stayInMode: true });
       }
+      // Run initial Vault & Live Room sync ONLY AFTER IndexedDB local cards finished hydrating (zero boot race!)
+      if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
+        syncDeviceVault({ push: isDeviceVaultDirty() || _vaultPushPending, pull: true, silent: true }).catch(() => {});
+      }
+      if (typeof bootResyncAllSharedRooms === "function") {
+        bootResyncAllSharedRooms();
+      }
     }
-  );
+  ).catch(() => {
+    _localIdbHydrated = true;
+  });
 })();

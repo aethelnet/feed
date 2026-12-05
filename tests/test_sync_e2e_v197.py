@@ -81,6 +81,68 @@ class SyncE2EV197Tests(unittest.TestCase):
             srv.server_close()
             tmp.cleanup()
 
+    def test_paired_vault_and_live_room_offline_desync_v199(self) -> None:
+        if not shutil.which("node"):
+            self.skipTest("node binary required for browser crypto/sync harness")
+
+        tmp = tempfile.TemporaryDirectory()
+        db_path = Path(tmp.name) / "social_v199.sqlite3"
+        store = fs.SocialStore(db_path)
+        handler_cls = type(
+            "SyncV199Handler",
+            (fs.FeedRequestHandler,),
+            {
+                "allow_local_test": True,
+                "trust_proxy": False,
+                "public_relay": True,
+                "no_access_log": True,
+                "social_store": store,
+            },
+        )
+        srv = fs.HardenedFeedHTTPServer(("127.0.0.1", 0), handler_cls)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            res = subprocess.run(
+                [
+                    "node",
+                    str(ROOT / "tests" / "paired_offline_sync_v199.mjs"),
+                    "--relay-url",
+                    f"http://127.0.0.1:{port}",
+                ],
+                cwd=str(ROOT),
+                capture_output=True,
+                text=True,
+                timeout=35,
+                check=False,
+            )
+            self.assertEqual(
+                res.returncode,
+                0,
+                f"Paired offline sync v199 harness failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+            )
+            for idx in range(1, 7):
+                self.assertIn(f"PASS {idx}/6", res.stdout)
+
+            # Verify zero plaintext leaks in BOTH social_vaults and social_rooms!
+            conn = sqlite3.connect(db_path)
+            try:
+                vault_rows = conn.execute("SELECT ciphertext, rev FROM social_vaults").fetchall()
+                room_rows = conn.execute("SELECT ciphertext, rev FROM social_rooms").fetchall()
+            finally:
+                conn.close()
+            self.assertEqual(len(vault_rows), 1)
+            self.assertEqual(len(room_rows), 1)
+            for ct, _rev in vault_rows + room_rows:
+                self.assertNotIn("Offline-Edit vom Handy", str(ct))
+                self.assertNotIn("Pre-v199 Gestrandeter Edit", str(ct))
+                self.assertNotIn("Phone Offline Branch B", str(ct))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            tmp.cleanup()
+
 
 if __name__ == "__main__":
     unittest.main()
