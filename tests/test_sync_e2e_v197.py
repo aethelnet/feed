@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -231,6 +232,142 @@ console.log("V203_SNIPPET_STYLE_OK:", clean);
 """
         res = subprocess.run(["node", "-e", js_code], cwd=ROOT, capture_output=True, text=True, check=True)
         self.assertIn("V203_SNIPPET_STYLE_OK", res.stdout)
+
+    def test_relay_e2ee_auto_ttl_v204(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="feed-ttl-v204-")
+        try:
+            db_path = Path(tmp.name) / "social.sqlite3"
+            store = fs.SocialStore(db_path, e2ee_ttl_days=14, room_ttl_days=90, vault_ttl_days=180)
+            now = int(time.time())
+            # Insert a public post (expires_at=0), an E2EE post with 14d TTL, a legacy E2EE post >14d old, and rooms/vaults
+            with store._connect() as conn:
+                conn.execute(
+                    "INSERT INTO social_posts (id, kind, author_name, pub_id, pub_key, title, body_text, created_at, sig, expires_at) "
+                    "VALUES ('pub1', 'sheet', 'Alice', 'aaaaaaaaaaaa', 'pk', 'Public Zine', 'hello', ?, 's1', 0)",
+                    (now - 60 * 86400,),
+                )
+                conn.execute(
+                    "INSERT INTO social_posts (id, kind, author_name, pub_id, pub_key, title, body_text, created_at, sig, expires_at) "
+                    "VALUES ('e2ee_exp', 'sheet', 'Alice', 'aaaaaaaaaaaa', 'pk', '', 'FEED_E2EE_V1:abc', ?, 's2', ?)",
+                    (now - 20 * 86400, now - 6 * 86400),
+                )
+                conn.execute(
+                    "INSERT INTO social_posts (id, kind, author_name, pub_id, pub_key, title, body_text, created_at, sig, expires_at) "
+                    "VALUES ('e2ee_leg', 'sheet', 'Alice', 'aaaaaaaaaaaa', 'pk', '', 'FEED_E2EE_V1:old', ?, 's3', 0)",
+                    (now - 15 * 86400,),
+                )
+                conn.execute(
+                    "INSERT INTO social_posts (id, kind, author_name, pub_id, pub_key, title, body_text, created_at, sig, expires_at) "
+                    "VALUES ('e2ee_fresh', 'sheet', 'Alice', 'aaaaaaaaaaaa', 'pk', '', 'FEED_E2EE_V1:new', ?, 's4', ?)",
+                    (now - 86400, now + 13 * 86400),
+                )
+                conn.execute(
+                    "INSERT INTO social_rooms (room_id, owner_pub_id, owner_pub_key, token_hash, rev, ciphertext, updated_at) "
+                    "VALUES ('room_old', 'aaaaaaaaaaaa', 'pk', 'th', 1, 'ct', ?)",
+                    (now - 95 * 86400,),
+                )
+                conn.execute(
+                    "INSERT INTO social_rooms (room_id, owner_pub_id, owner_pub_key, token_hash, rev, ciphertext, updated_at) "
+                    "VALUES ('room_ok', 'aaaaaaaaaaaa', 'pk', 'th', 1, 'ct', ?)",
+                    (now - 10 * 86400,),
+                )
+                conn.execute(
+                    "INSERT INTO social_vaults (pub_id, pub_key, rev, ciphertext, updated_at, sig) "
+                    "VALUES ('bbbbbbbbbbbb', 'pk', 1, 'ct', ?, 's')",
+                    (now - 200 * 86400,),
+                )
+                conn.execute(
+                    "INSERT INTO social_vaults (pub_id, pub_key, rev, ciphertext, updated_at, sig) "
+                    "VALUES ('cccccccccccc', 'pk', 1, 'ct', ?, 's')",
+                    (now - 5 * 86400,),
+                )
+            purged = store.purge_expired(now_ts=now)
+            self.assertEqual(purged["posts"], 2)
+            self.assertEqual(purged["rooms"], 1)
+            self.assertEqual(purged["vaults"], 1)
+            with store._connect() as conn:
+                post_ids = {r["id"] for r in conn.execute("SELECT id FROM social_posts").fetchall()}
+                room_ids = {r["room_id"] for r in conn.execute("SELECT room_id FROM social_rooms").fetchall()}
+                vault_ids = {r["pub_id"] for r in conn.execute("SELECT pub_id FROM social_vaults").fetchall()}
+            self.assertEqual(post_ids, {"pub1", "e2ee_fresh"})
+            self.assertEqual(room_ids, {"room_ok"})
+            self.assertEqual(vault_ids, {"cccccccccccc"})
+        finally:
+            tmp.cleanup()
+
+    def test_device_passphrase_lock_v204(self) -> None:
+        js_code = r"""
+const fs = require("fs");
+const { webcrypto } = require("crypto");
+const store = new Map();
+global.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k),
+  get length() { return store.size; },
+  key: (i) => Array.from(store.keys())[i] || null,
+};
+global.window = {
+  crypto: webcrypto,
+  location: { protocol: "https:", origin: "https://feed.aethelburg.network" },
+};
+if (!global.crypto) global.crypto = webcrypto;
+global.atob = (b) => Buffer.from(b, "base64").toString("binary");
+global.btoa = (s) => Buffer.from(s, "binary").toString("base64");
+
+eval(fs.readFileSync("social.js", "utf8"));
+const S = global.window.FEED_SOCIAL;
+
+(async () => {
+  const id0 = await S.ensureIdentity();
+  S.followPerson({ pubId: "1234567890ab", name: "Secret Contact Name" });
+  if (!store.get("feed_social_identity_v1")?.includes("jwkPrivate")) {
+    throw new Error("Expected plaintext key before enabling lock");
+  }
+  await S.enableDevicePassphraseLock("teh-test-pass-2026");
+  if (!S.hasDevicePassphraseLock() || S.isDeviceLocked()) {
+    throw new Error("Expected lock active and unlocked right after enabling");
+  }
+  // Zero plaintext private keys or contact names allowed in localStorage!
+  const allStorageText = Array.from(store.entries()).map(([k, v]) => k + ":" + v).join("\n");
+  if (allStorageText.includes("jwkPrivate") || allStorageText.includes("encJwkPrivate") || allStorageText.includes("Secret Contact Name")) {
+    throw new Error("Plaintext secret leaked to localStorage!");
+  }
+  // Lock device -> RAM cleared, ensureIdentity refuses overwrite!
+  S.lockDeviceNow();
+  if (!S.isDeviceLocked() || S.getIdentitySync() !== null) {
+    throw new Error("Expected device locked & identity cleared from RAM");
+  }
+  let blockedOverwrite = false;
+  try { await S.ensureIdentity(); } catch (e) { blockedOverwrite = String(e.message) === "DEVICE_LOCKED"; }
+  if (!blockedOverwrite) throw new Error("ensureIdentity must refuse overwrite while locked");
+  // Wrong passphrase must fail
+  let wrongFailed = false;
+  try { await S.unlockDeviceWithPassphrase("wrong-pass"); } catch { wrongFailed = true; }
+  if (!wrongFailed || !S.isDeviceLocked()) throw new Error("Wrong passphrase must fail and stay locked");
+  // Correct passphrase decrypts identical pubId & contacts
+  const uRes = await S.unlockDeviceWithPassphrase("teh-test-pass-2026");
+  if (!uRes.ok || uRes.pubId !== id0.pubId || S.isDeviceLocked()) {
+    throw new Error("Unlock returned wrong pubId or remained locked");
+  }
+  const prefsAfter = S.getPrefs();
+  if (prefsAfter.following["1234567890ab"]?.name !== "Secret Contact Name") {
+    throw new Error("Encrypted contact not restored on unlock");
+  }
+  // Disabling lock with wrong passphrase must fail
+  let disWrongFailed = false;
+  try { await S.disableDevicePassphraseLock("nope"); } catch { disWrongFailed = true; }
+  if (!disWrongFailed || !S.hasDevicePassphraseLock()) throw new Error("Disable lock must verify passphrase");
+  // Disabling lock with right passphrase cleanly removes lock
+  await S.disableDevicePassphraseLock("teh-test-pass-2026");
+  if (S.hasDevicePassphraseLock() || !store.get("feed_social_identity_v1")?.includes(id0.pubId)) {
+    throw new Error("Disable lock failed to restore identity");
+  }
+  console.log("V204_DEVICE_LOCK_OK:", id0.pubId);
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        res = subprocess.run(["node", "-e", js_code], cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertIn("V204_DEVICE_LOCK_OK", res.stdout)
 
 
 if __name__ == "__main__":

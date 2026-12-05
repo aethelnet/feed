@@ -6,6 +6,98 @@
 
   const ID_KEY = "feed_social_identity_v1";
   const PREFS_KEY = "feed_social_prefs_v1";
+  const LOCK_KEY = "feed_device_lock_v1";
+  const LOCK_PBKDF2_ITERS = 210000;
+
+  // In-RAM only device passphrase-lock state (private keys & contacts never touch plaintext localStorage while enabled!)
+  let _lockAesKey = null;
+  let _lockSaltB64 = "";
+  let _lockPersistChain = Promise.resolve();
+  let _ramP2PPosts = null;
+  let _ramP2PProfiles = null;
+  let _ramP2POutbox = null;
+
+  function hasDevicePassphraseLock() {
+    try {
+      return Boolean(localStorage.getItem(LOCK_KEY));
+    } catch {
+      return false;
+    }
+  }
+
+  function isDeviceLocked() {
+    return hasDevicePassphraseLock() && !_lockAesKey;
+  }
+
+  async function deriveDeviceLockKey(passphrase, saltBytes, iterations = LOCK_PBKDF2_ITERS) {
+    if (!window.crypto?.subtle) {
+      throw new Error(T("WebCrypto nicht verfügbar (HTTPS erforderlich)", "WebCrypto unavailable (HTTPS required)"));
+    }
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(String(passphrase || "")),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+    return await crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt: saltBytes,
+        iterations: Math.max(100000, Number(iterations || LOCK_PBKDF2_ITERS)),
+        hash: "SHA-256",
+      },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  function purgePlaintextLockedKeys() {
+    try {
+      for (const k of [ID_KEY, PREFS_KEY, PEER_ENC_KEYS_KEY, P2P_POSTS_KEY, P2P_PROFILES_KEY, P2P_OUTBOX_KEY]) {
+        localStorage.removeItem(k);
+      }
+    } catch {}
+  }
+
+  function scheduleEncryptedLockPersist() {
+    if (!_lockAesKey || !_lockSaltB64 || !window.crypto?.subtle) return Promise.resolve();
+    const keyRef = _lockAesKey;
+    const saltRef = _lockSaltB64;
+    const snapshot = {
+      v: 1,
+      identity: cachedIdentity || null,
+      prefs: { ...prefs },
+      peerEncKeys: { ...peerEncKeysCache },
+      p2pPosts: Array.isArray(_ramP2PPosts) ? _ramP2PPosts.slice(0, 300) : [],
+      p2pProfiles: _ramP2PProfiles && typeof _ramP2PProfiles === "object" ? { ..._ramP2PProfiles } : {},
+      p2pOutbox: Array.isArray(_ramP2POutbox) ? _ramP2POutbox.slice(0, 60) : [],
+      savedAt: Date.now(),
+    };
+    _lockPersistChain = _lockPersistChain
+      .catch(() => {})
+      .then(async () => {
+        if (_lockAesKey !== keyRef) return;
+        const iv = crypto.getRandomValues(new Uint8Array(12));
+        const pt = encodePaddedE2eeJson(snapshot, 4096, 1_500_000);
+        const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, keyRef, pt));
+        const env = {
+          v: 1,
+          kdf: "PBKDF2-SHA256",
+          iter: LOCK_PBKDF2_ITERS,
+          salt: saltRef,
+          iv: b64uEncode(iv),
+          ct: b64uEncode(ct),
+        };
+        try {
+          localStorage.setItem(LOCK_KEY, JSON.stringify(env));
+        } catch {}
+        purgePlaintextLockedKeys();
+      });
+    return _lockPersistChain;
+  }
 
   const T = (de, en) => (window.FEED_I18N ? window.FEED_I18N.t(de, en) : de);
 
@@ -110,6 +202,7 @@
   }
 
   function loadPrefs() {
+    if (hasDevicePassphraseLock()) return defaultPrefs();
     try {
       const raw = localStorage.getItem(PREFS_KEY);
       if (!raw) return defaultPrefs();
@@ -134,6 +227,10 @@
 
   let prefs = loadPrefs();
   function savePrefs() {
+    if (hasDevicePassphraseLock()) {
+      if (_lockAesKey) scheduleEncryptedLockPersist();
+      return;
+    }
     try {
       localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
     } catch {}
@@ -154,6 +251,7 @@
   let wotCache = { root: "", nodes: {}, myVouches: [], mutualIds: [], incomingRequests: [], fetchedAt: 0 };
 
   function loadStoredIdentity() {
+    if (hasDevicePassphraseLock()) return cachedIdentity || null;
     try {
       const raw = localStorage.getItem(ID_KEY);
       if (!raw) return null;
@@ -166,6 +264,10 @@
   function saveStoredIdentity(obj) {
     cachedIdentity = obj;
     cachedAuthToken = null;
+    if (hasDevicePassphraseLock()) {
+      if (_lockAesKey) scheduleEncryptedLockPersist();
+      return;
+    }
     try {
       localStorage.setItem(ID_KEY, JSON.stringify(obj));
     } catch {}
@@ -191,6 +293,9 @@
   }
 
   async function ensureIdentity() {
+    if (isDeviceLocked()) {
+      throw new Error("DEVICE_LOCKED");
+    }
     if (cachedIdentity && cachedIdentity.encPubKey && cachedIdentity.encJwkPrivate) return cachedIdentity;
     const stored = loadStoredIdentity();
     if (stored) {
@@ -228,6 +333,7 @@
   const P2P_OUTBOX_KEY = "feed_p2p_outbox_v1";
 
   let peerEncKeysCache = (() => {
+    if (hasDevicePassphraseLock()) return {};
     try {
       const raw = JSON.parse(localStorage.getItem(PEER_ENC_KEYS_KEY) || "{}");
       return raw && typeof raw === "object" ? raw : {};
@@ -242,7 +348,11 @@
     if (pid.length < 8 || ek.length < 60) return false;
     if (peerEncKeysCache[pid] === ek) return true;
     peerEncKeysCache[pid] = ek;
-    try { localStorage.setItem(PEER_ENC_KEYS_KEY, JSON.stringify(peerEncKeysCache)); } catch {}
+    if (hasDevicePassphraseLock()) {
+      if (_lockAesKey) scheduleEncryptedLockPersist();
+    } else {
+      try { localStorage.setItem(PEER_ENC_KEYS_KEY, JSON.stringify(peerEncKeysCache)); } catch {}
+    }
     return true;
   }
 
@@ -511,6 +621,9 @@
   }
 
   function loadLocalWirePosts() {
+    if (hasDevicePassphraseLock()) {
+      return Array.isArray(_ramP2PPosts) ? [..._ramP2PPosts] : [];
+    }
     try {
       const raw = JSON.parse(localStorage.getItem(P2P_POSTS_KEY) || "[]");
       return Array.isArray(raw) ? raw : [];
@@ -520,8 +633,14 @@
   }
 
   function persistLocalWirePosts(list) {
+    const clean = (list || []).slice(0, 300);
+    if (hasDevicePassphraseLock()) {
+      _ramP2PPosts = clean;
+      if (_lockAesKey) scheduleEncryptedLockPersist();
+      return;
+    }
     try {
-      localStorage.setItem(P2P_POSTS_KEY, JSON.stringify((list || []).slice(0, 300)));
+      localStorage.setItem(P2P_POSTS_KEY, JSON.stringify(clean));
     } catch {}
   }
 
@@ -576,6 +695,9 @@
   }
 
   function loadLocalP2PProfiles() {
+    if (hasDevicePassphraseLock()) {
+      return _ramP2PProfiles && typeof _ramP2PProfiles === "object" ? { ..._ramP2PProfiles } : {};
+    }
     try {
       const raw = JSON.parse(localStorage.getItem(P2P_PROFILES_KEY) || "{}");
       return raw && typeof raw === "object" ? raw : {};
@@ -604,7 +726,12 @@
       updatedAt: Number(prof.updatedAt || prev.updatedAt || Math.floor(Date.now() / 1000)),
     };
     map[cleanId] = next;
-    try { localStorage.setItem(P2P_PROFILES_KEY, JSON.stringify(map)); } catch {}
+    if (hasDevicePassphraseLock()) {
+      _ramP2PProfiles = map;
+      if (_lockAesKey) scheduleEncryptedLockPersist();
+    } else {
+      try { localStorage.setItem(P2P_PROFILES_KEY, JSON.stringify(map)); } catch {}
+    }
     return next;
   }
 
@@ -656,6 +783,9 @@
   }
 
   function loadOfflineOutbox() {
+    if (hasDevicePassphraseLock()) {
+      return Array.isArray(_ramP2POutbox) ? [..._ramP2POutbox] : [];
+    }
     try {
       const raw = JSON.parse(localStorage.getItem(P2P_OUTBOX_KEY) || "[]");
       return Array.isArray(raw) ? raw : [];
@@ -665,8 +795,14 @@
   }
 
   function persistOfflineOutbox(list) {
+    const clean = (list || []).slice(0, 60);
+    if (hasDevicePassphraseLock()) {
+      _ramP2POutbox = clean;
+      if (_lockAesKey) scheduleEncryptedLockPersist();
+      return;
+    }
     try {
-      localStorage.setItem(P2P_OUTBOX_KEY, JSON.stringify((list || []).slice(0, 60)));
+      localStorage.setItem(P2P_OUTBOX_KEY, JSON.stringify(clean));
     } catch {}
   }
 
@@ -821,6 +957,7 @@
   }
 
   function getIdentitySync() {
+    if (isDeviceLocked()) return null;
     if (!cachedIdentity) cachedIdentity = loadStoredIdentity();
     return cachedIdentity;
   }
@@ -2013,6 +2150,9 @@
         const data = await resp.json().catch(() => ({}));
         if (resp.ok && data.ok && Array.isArray(data.posts)) {
           relayOk = true;
+          if (typeof data.e2eeTtlDays === "number" && data.e2eeTtlDays >= 0) {
+            lastFeedSyncDiag.e2eeTtlDays = data.e2eeTtlDays;
+          }
           relayPosts = data.posts;
           for (const rp of relayPosts) {
             if (rp && !rp.burner && (await verifyPostSignature(rp))) {
@@ -2059,6 +2199,7 @@
       hiddenOutside: res.hiddenOutside || 0,
       hiddenMuted: res.hiddenMuted || 0,
       invalidSigs: res.invalidSigs || 0,
+      e2eeTtlDays: typeof lastFeedSyncDiag.e2eeTtlDays === "number" ? lastFeedSyncDiag.e2eeTtlDays : 14,
       error: fetchError,
       at: Date.now(),
     };
@@ -2884,7 +3025,122 @@
     return { ...pair, textFile, filename: `feed-recovery-${pair.pubId.slice(0, 8)}.txt` };
   }
 
+  async function enableDevicePassphraseLock(passphrase) {
+    const pass = String(passphrase || "");
+    if (pass.length < 6) {
+      throw new Error(T("Passphrase muss mindestens 6 Zeichen lang sein", "Passphrase must be at least 6 characters"));
+    }
+    if (!window.crypto?.subtle) {
+      throw new Error(T("WebCrypto nicht verfügbar (HTTPS erforderlich)", "WebCrypto unavailable (HTTPS required)"));
+    }
+    const id = await ensureIdentity();
+    // Snapshot existing local P2P stores into RAM BEFORE deleting plaintext keys!
+    if (!Array.isArray(_ramP2PPosts)) _ramP2PPosts = loadLocalWirePosts();
+    if (!_ramP2PProfiles || typeof _ramP2PProfiles !== "object") _ramP2PProfiles = loadLocalP2PProfiles();
+    if (!Array.isArray(_ramP2POutbox)) _ramP2POutbox = loadOfflineOutbox();
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const aesKey = await deriveDeviceLockKey(pass, salt, LOCK_PBKDF2_ITERS);
+    cachedIdentity = id;
+    _lockAesKey = aesKey;
+    _lockSaltB64 = b64uEncode(salt);
+    await scheduleEncryptedLockPersist();
+    return { ok: true, pubId: id.pubId };
+  }
+
+  async function unlockDeviceWithPassphrase(passphrase) {
+    const pass = String(passphrase || "");
+    if (!pass) throw new Error(T("Bitte Passphrase eingeben", "Please enter passphrase"));
+    let env = null;
+    try {
+      env = JSON.parse(localStorage.getItem(LOCK_KEY) || "null");
+    } catch {}
+    if (!env || !env.salt || !env.iv || !env.ct) {
+      throw new Error(T("Kein verschlüsselter Geräteschutz gefunden", "No encrypted device lock found"));
+    }
+    const salt = b64uDecode(env.salt);
+    const iv = b64uDecode(env.iv);
+    const ct = b64uDecode(env.ct);
+    const aesKey = await deriveDeviceLockKey(pass, salt, env.iter || LOCK_PBKDF2_ITERS);
+    let plainBytes;
+    try {
+      plainBytes = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, aesKey, ct));
+    } catch {
+      throw new Error(T("Falsche Passphrase", "Wrong passphrase"));
+    }
+    const bundle = JSON.parse(new TextDecoder().decode(plainBytes).trim());
+    _lockAesKey = aesKey;
+    _lockSaltB64 = String(env.salt);
+    cachedIdentity = bundle.identity && bundle.identity.pubKey && bundle.identity.jwkPrivate ? bundle.identity : null;
+    cachedAuthToken = null;
+    prefs = {
+      ...defaultPrefs(),
+      ...(bundle.prefs && typeof bundle.prefs === "object" ? bundle.prefs : {}),
+      readFilter: normalizeReadFilter(bundle.prefs?.readFilter),
+      defaultNameVis: normalizeVis(bundle.prefs?.defaultNameVis),
+      defaultContentVis: normalizeVis(bundle.prefs?.defaultContentVis),
+      defaultMediaVis: normalizeVis(bundle.prefs?.defaultMediaVis),
+      following: bundle.prefs?.following && typeof bundle.prefs.following === "object" ? bundle.prefs.following : {},
+      vouches: bundle.prefs?.vouches && typeof bundle.prefs.vouches === "object" ? bundle.prefs.vouches : {},
+      groups: normalizeFriendGroups(bundle.prefs?.groups),
+      muted: bundle.prefs?.muted && typeof bundle.prefs.muted === "object" ? bundle.prefs.muted : {},
+      dismissedRequests: bundle.prefs?.dismissedRequests && typeof bundle.prefs.dismissedRequests === "object" ? bundle.prefs.dismissedRequests : {},
+    };
+    peerEncKeysCache = bundle.peerEncKeys && typeof bundle.peerEncKeys === "object" ? bundle.peerEncKeys : {};
+    _ramP2PPosts = Array.isArray(bundle.p2pPosts) ? bundle.p2pPosts : [];
+    _ramP2PProfiles = bundle.p2pProfiles && typeof bundle.p2pProfiles === "object" ? bundle.p2pProfiles : {};
+    _ramP2POutbox = Array.isArray(bundle.p2pOutbox) ? bundle.p2pOutbox : [];
+    purgePlaintextLockedKeys();
+    return { ok: true, pubId: cachedIdentity?.pubId || "" };
+  }
+
+  function lockDeviceNow() {
+    _lockAesKey = null;
+    _lockSaltB64 = "";
+    cachedIdentity = null;
+    cachedAuthToken = null;
+    peerEncKeysCache = {};
+    prefs = defaultPrefs();
+    _ramP2PPosts = [];
+    _ramP2PProfiles = {};
+    _ramP2POutbox = [];
+    threadCache.clear();
+    wotCache = { root: "", nodes: {}, myVouches: [], mutualIds: [], incomingRequests: [], fetchedAt: 0 };
+    return true;
+  }
+
+  async function disableDevicePassphraseLock(currentPassphrase) {
+    if (!hasDevicePassphraseLock()) return { ok: true };
+    // Always verify passphrase cryptographically before downgrading lock to plaintext localStorage!
+    await unlockDeviceWithPassphrase(currentPassphrase);
+    const idSnap = cachedIdentity;
+    const prefsSnap = { ...prefs };
+    const peerSnap = { ...peerEncKeysCache };
+    const postsSnap = Array.isArray(_ramP2PPosts) ? _ramP2PPosts.slice(0, 300) : [];
+    const profSnap = _ramP2PProfiles && typeof _ramP2PProfiles === "object" ? { ..._ramP2PProfiles } : {};
+    const outboxSnap = Array.isArray(_ramP2POutbox) ? _ramP2POutbox.slice(0, 60) : [];
+    _lockAesKey = null;
+    _lockSaltB64 = "";
+    _ramP2PPosts = null;
+    _ramP2PProfiles = null;
+    _ramP2POutbox = null;
+    try { localStorage.removeItem(LOCK_KEY); } catch {}
+    if (idSnap) {
+      try { localStorage.setItem(ID_KEY, JSON.stringify(idSnap)); } catch {}
+    }
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefsSnap)); } catch {}
+    try { localStorage.setItem(PEER_ENC_KEYS_KEY, JSON.stringify(peerSnap)); } catch {}
+    try { localStorage.setItem(P2P_POSTS_KEY, JSON.stringify(postsSnap)); } catch {}
+    try { localStorage.setItem(P2P_PROFILES_KEY, JSON.stringify(profSnap)); } catch {}
+    try { localStorage.setItem(P2P_OUTBOX_KEY, JSON.stringify(outboxSnap)); } catch {}
+    return { ok: true };
+  }
+
   function wipeAllLocalSocialStorage() {
+    _lockAesKey = null;
+    _lockSaltB64 = "";
+    _ramP2PPosts = null;
+    _ramP2PProfiles = null;
+    _ramP2POutbox = null;
     cachedIdentity = null;
     cachedAuthToken = null;
     peerEncKeysCache = {};
@@ -2893,7 +3149,7 @@
     threadCache.clear();
     wotCache = { root: "", nodes: {}, myVouches: [], mutualIds: [], incomingRequests: [], fetchedAt: 0 };
     try {
-      for (const k of [ID_KEY, PREFS_KEY, VAULT_META_KEY, PEER_ENC_KEYS_KEY, P2P_POSTS_KEY, P2P_PROFILES_KEY, P2P_OUTBOX_KEY, "feed_social_profile_v1"]) {
+      for (const k of [LOCK_KEY, ID_KEY, PREFS_KEY, VAULT_META_KEY, PEER_ENC_KEYS_KEY, P2P_POSTS_KEY, P2P_PROFILES_KEY, P2P_OUTBOX_KEY, "feed_social_profile_v1"]) {
         localStorage.removeItem(k);
       }
     } catch {}
@@ -3315,6 +3571,12 @@
     deleteEncryptedVault,
     buildVaultDeleteHeaders,
     wipeAllLocalSocialStorage,
+    hasDevicePassphraseLock,
+    isDeviceLocked,
+    enableDevicePassphraseLock,
+    unlockDeviceWithPassphrase,
+    lockDeviceNow,
+    disableDevicePassphraseLock,
     disconnectDeviceIdentity,
     rotateIdentityAndVault,
     createRoomCredentials,

@@ -7510,11 +7510,23 @@ def verify_viewer_auth_header(raw_header: str | None) -> str | None:
 
 
 class SocialStore:
-    def __init__(self, db_path: Path):
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        e2ee_ttl_days: int = 14,
+        room_ttl_days: int = 90,
+        vault_ttl_days: int = 180,
+    ):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.e2ee_ttl_days = max(0, int(e2ee_ttl_days))
+        self.room_ttl_days = max(0, int(room_ttl_days))
+        self.vault_ttl_days = max(0, int(vault_ttl_days))
+        self._last_purge_ts = 0.0
         self._lock = threading.Lock()
         self._init_db()
+        self.purge_expired()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10)
@@ -7571,6 +7583,7 @@ class SocialStore:
                     ("html_full_hash", "TEXT NOT NULL DEFAULT ''"),
                     ("html_text_hash", "TEXT NOT NULL DEFAULT ''"),
                     ("geo_json", "TEXT NOT NULL DEFAULT ''"),
+                    ("expires_at", "INTEGER NOT NULL DEFAULT 0"),
                 ]
                 for col, ddl in migrations:
                     if col not in existing_cols:
@@ -7578,6 +7591,7 @@ class SocialStore:
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_social_target ON social_posts(target_url, created_at DESC)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_social_pub ON social_posts(pub_id, created_at DESC)")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_social_time ON social_posts(created_at DESC)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_social_expires ON social_posts(expires_at)")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS social_vouches (
@@ -7648,6 +7662,55 @@ class SocialStore:
                 if "write_policy" not in room_cols:
                     conn.execute("ALTER TABLE social_rooms ADD COLUMN write_policy TEXT NOT NULL DEFAULT 'anyone'")
 
+    def _purge_expired_unlocked(self, conn: sqlite3.Connection, now_ts: int) -> dict:
+        """Purge expired E2EE posts & abandoned ciphertexts; PRAGMA secure_delete=ON zeroes freed pages."""
+        e2ee_sec = self.e2ee_ttl_days * 86400
+        room_sec = self.room_ttl_days * 86400
+        vault_sec = self.vault_ttl_days * 86400
+        del_posts = conn.execute(
+            "DELETE FROM social_posts WHERE expires_at > 0 AND expires_at <= ?",
+            (now_ts,),
+        ).rowcount or 0
+        if e2ee_sec > 0:
+            del_posts += (
+                conn.execute(
+                    "DELETE FROM social_posts WHERE expires_at = 0 AND body_text LIKE 'FEED_E2EE_V1:%' AND created_at > 0 AND created_at <= ?",
+                    (now_ts - e2ee_sec,),
+                ).rowcount
+                or 0
+            )
+        del_rooms = 0
+        if room_sec > 0:
+            del_rooms = (
+                conn.execute(
+                    "DELETE FROM social_rooms WHERE updated_at > 0 AND updated_at <= ?",
+                    (now_ts - room_sec,),
+                ).rowcount
+                or 0
+            )
+        del_vaults = 0
+        if vault_sec > 0:
+            del_vaults = (
+                conn.execute(
+                    "DELETE FROM social_vaults WHERE updated_at > 0 AND updated_at <= ?",
+                    (now_ts - vault_sec,),
+                ).rowcount
+                or 0
+            )
+        self._last_purge_ts = float(now_ts)
+        return {"posts": int(del_posts), "rooms": int(del_rooms), "vaults": int(del_vaults)}
+
+    def purge_expired(self, now_ts: int | None = None) -> dict:
+        ts = int(now_ts if now_ts is not None else time.time())
+        with self._lock:
+            with self._connect() as conn:
+                return self._purge_expired_unlocked(conn, ts)
+
+    def _maybe_purge_unlocked(self, conn: sqlite3.Connection) -> None:
+        now_f = time.time()
+        if (now_f - self._last_purge_ts) >= 600.0:
+            self._purge_expired_unlocked(conn, int(now_f))
+
     @staticmethod
     def _row_to_dict(row: sqlite3.Row) -> dict:
         try:
@@ -7677,6 +7740,7 @@ class SocialStore:
             "tags": tags if isinstance(tags, list) else [],
             **({"geo": geo_val} if geo_val else {}),
             "createdAt": int(row["created_at"]),
+            "expiresAt": int(row["expires_at"]) if "expires_at" in row.keys() and row["expires_at"] else 0,
             "sig": row["sig"],
             "sigVersion": int(row["sig_version"] or 1),
             "nameSalt": row["name_salt"] or "",
@@ -7837,9 +7901,28 @@ class SocialStore:
                         geo_json = json.dumps(gclean, ensure_ascii=False, separators=(",", ":"))
                 except Exception:
                     geo_json = ""
+        is_e2ee_post = str(body_text or "").startswith("FEED_E2EE_V1:")
+        raw_ttl = payload.get("ttlSec")
+        req_ttl = 0
+        if raw_ttl is not None and str(raw_ttl).strip() != "":
+            try:
+                req_ttl = int(raw_ttl)
+            except (TypeError, ValueError):
+                req_ttl = 0
+        e2ee_default_ttl = self.e2ee_ttl_days * 86400
+        if is_e2ee_post:
+            max_e2ee_ttl = max(e2ee_default_ttl, 30 * 86400) if e2ee_default_ttl > 0 else 30 * 86400
+            if req_ttl > 0:
+                eff_ttl = max(300, min(max_e2ee_ttl, req_ttl))
+            else:
+                eff_ttl = e2ee_default_ttl
+        else:
+            eff_ttl = max(300, min(365 * 86400, req_ttl)) if req_ttl > 0 else 0
+        expires_at = (created_at + eff_ttl) if eff_ttl > 0 else 0
         post_id = hashlib.sha256(f"{pub_id}:{sig}".encode("utf-8")).hexdigest()[:16]
         with self._lock:
             with self._connect() as conn:
+                self._maybe_purge_unlocked(conn)
                 exists_row = conn.execute("SELECT 1 FROM social_posts WHERE id = ?", (post_id,)).fetchone()
                 if not exists_row:
                     pub_cnt = int(conn.execute("SELECT COUNT(*) FROM social_posts WHERE pub_id = ?", (pub_id,)).fetchone()[0])
@@ -7853,15 +7936,15 @@ class SocialStore:
                     INSERT OR REPLACE INTO social_posts
                     (id, kind, target_url, author_name, pub_id, pub_key, burner, title, body_text, body_html,
                      tags_json, created_at, sig, sig_version, name_salt, name_hash, name_visibility, content_visibility,
-                     media_visibility, body_html_text, html_full_hash, html_text_hash, geo_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     media_visibility, body_html_text, html_full_hash, html_text_hash, geo_json, expires_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         post_id, kind, target_url, author_name, pub_id, pub_key,
                         1 if burner else 0, title, body_text, body_html,
                         json.dumps(clean_tags, ensure_ascii=False), created_at, sig,
                         sig_version, name_salt, name_hash, name_vis, content_vis,
-                        media_vis, body_html_text, html_full_hash, html_text_hash, geo_json,
+                        media_vis, body_html_text, html_full_hash, html_text_hash, geo_json, expires_at,
                     ),
                 )
                 row = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()
@@ -8641,10 +8724,12 @@ class SocialStore:
         lim = max(1, min(120, int(limit)))
         with self._lock:
             with self._connect() as conn:
+                self._maybe_purge_unlocked(conn)
+                now_ts = int(time.time())
                 prow = conn.execute("SELECT * FROM social_profiles WHERE pub_id = ?", (clean_id,)).fetchone()
                 post_rows = conn.execute(
-                    "SELECT * FROM social_posts WHERE pub_id = ? AND burner = 0 ORDER BY created_at DESC LIMIT ?",
-                    (clean_id, lim),
+                    "SELECT * FROM social_posts WHERE pub_id = ? AND burner = 0 AND (expires_at = 0 OR expires_at > ?) ORDER BY created_at DESC LIMIT ?",
+                    (clean_id, now_ts, lim),
                 ).fetchall()
                 adj, names = self._load_vouch_graph_unlocked(conn)
 
@@ -8777,15 +8862,17 @@ class SocialStore:
         lim = max(1, min(100, int(limit)))
         with self._lock:
             with self._connect() as conn:
+                self._maybe_purge_unlocked(conn)
+                now_ts = int(time.time())
                 if include_burners:
                     rows = conn.execute(
-                        "SELECT * FROM social_posts WHERE target_url = ? ORDER BY created_at DESC LIMIT ?",
-                        (canon, lim),
+                        "SELECT * FROM social_posts WHERE target_url = ? AND (expires_at = 0 OR expires_at > ?) ORDER BY created_at DESC LIMIT ?",
+                        (canon, now_ts, lim),
                     ).fetchall()
                 else:
                     rows = conn.execute(
-                        "SELECT * FROM social_posts WHERE target_url = ? AND burner = 0 ORDER BY created_at DESC LIMIT ?",
-                        (canon, lim),
+                        "SELECT * FROM social_posts WHERE target_url = ? AND burner = 0 AND (expires_at = 0 OR expires_at > ?) ORDER BY created_at DESC LIMIT ?",
+                        (canon, now_ts, lim),
                     ).fetchall()
                 raw = [self._row_to_dict(r) for r in rows]
                 return self._apply_gates_and_wot(raw, viewer_pub_id, conn)
@@ -8801,8 +8888,9 @@ class SocialStore:
         lim = max(1, min(100, int(limit)))
         clean_authors = [re.sub(r"[^a-f0-9]", "", a.lower()) for a in (authors or []) if a]
         clean_authors = [a for a in clean_authors if len(a) >= 8][:60]
-        where = []
-        params: list = []
+        now_ts = int(time.time())
+        where = ["(expires_at = 0 OR expires_at > ?)"]
+        params: list = [now_ts]
         if not include_burners:
             where.append("burner = 0")
         if clean_authors:
@@ -8816,6 +8904,7 @@ class SocialStore:
         params.append(lim)
         with self._lock:
             with self._connect() as conn:
+                self._maybe_purge_unlocked(conn)
                 rows = conn.execute(sql, params).fetchall()
                 raw = [self._row_to_dict(r) for r in rows]
                 return self._apply_gates_and_wot(raw, viewer_pub_id, conn)
@@ -9473,8 +9562,12 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             inc_b = (qs.get("include_burners") or ["1"])[0].strip() != "0"
             lim = int((qs.get("limit") or ["40"])[0] or 40)
             viewer_id = verify_viewer_auth_header(self.headers.get("X-Feed-Auth"))
-            posts = self._get_social_store().list_feed(authors=authors, include_burners=inc_b, limit=lim, viewer_pub_id=viewer_id)
-            self._send_json({"ok": True, "viewerPubId": viewer_id, "posts": posts}, cors=True)
+            store = self._get_social_store()
+            posts = store.list_feed(authors=authors, include_burners=inc_b, limit=lim, viewer_pub_id=viewer_id)
+            self._send_json(
+                {"ok": True, "viewerPubId": viewer_id, "e2eeTtlDays": store.e2ee_ttl_days, "posts": posts},
+                cors=True,
+            )
             return
         if parsed.path == "/api/social/vault":
             if not self._check_rate(API_RATE_LIMITER):
@@ -10534,11 +10627,19 @@ def main():
     ap.add_argument("--no-access-log", action="store_true", help="Suppress HTTP request logging completely")
     ap.add_argument("--outbound-proxy", default="", help="Optional outbound HTTP proxy URL for server-side fetches (or set FEED_PROXY)")
     ap.add_argument("--verbose-logs", action="store_true", help="Include IP/query details in stderr logs (off by default for GDPR)")
+    ap.add_argument("--e2ee-ttl-days", type=int, default=int(os.environ.get("FEED_E2EE_TTL_DAYS", "14")), help="Auto-purge E2EE ciphertexts from relay after N days (0=disable, default 14)")
+    ap.add_argument("--room-ttl-days", type=int, default=int(os.environ.get("FEED_ROOM_TTL_DAYS", "90")), help="Auto-purge untouched E2EE live rooms after N days (0=disable, default 90)")
+    ap.add_argument("--vault-ttl-days", type=int, default=int(os.environ.get("FEED_VAULT_TTL_DAYS", "180")), help="Auto-purge untouched E2EE device vaults after N days (0=disable, default 180)")
     ap.add_argument("--admin-delete-post", default="", help="Local operator moderation: delete one social post by ID and exit")
     ap.add_argument("--admin-purge-pub", default="", help="Local operator moderation: purge all posts/vouches/profile for a pubId and exit")
     args = ap.parse_args()
 
-    store = SocialStore(Path(args.social_db))
+    store = SocialStore(
+        Path(args.social_db),
+        e2ee_ttl_days=args.e2ee_ttl_days,
+        room_ttl_days=args.room_ttl_days,
+        vault_ttl_days=args.vault_ttl_days,
+    )
     if args.admin_delete_post:
         n = store.admin_delete_post(args.admin_delete_post)
         print(json.dumps({"ok": True, "action": "admin_delete_post", "postId": args.admin_delete_post, "deleted": n}))

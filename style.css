@@ -21370,3 +21370,92 @@ body.mode-foto .tile.is-sheet-tile:not(.is-unfolded) .t-vinner {
   flex-direction: column;
   padding: 13px 16px 11px 16px;
 }
+
+/* ==================== v204: DEVICE PASSPHRASE LOCK & INSTANT PANIC WIPE ==================== */
+body.is-device-locked .topbar,
+body.is-device-locked #viewport,
+body.is-device-locked #sheet-workspace,
+body.is-device-locked #hud,
+body.is-device-locked .drawer,
+body.is-device-locked .card-modal-backdrop,
+body.is-device-locked .gallery-lightbox,
+body.is-device-locked .qs-overlay:not(#privacy-modal) {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.device-lock-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: var(--bg, #ffffff);
+  color: var(--text, #0a0a0a);
+}
+.device-lock-overlay.hidden {
+  display: none !important;
+}
+.device-lock-card {
+  width: 100%;
+  max-width: 400px;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--border-strong, #969696);
+  padding: 22px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.device-lock-kicker {
+  letter-spacing: 0.08em;
+  opacity: 0.65;
+}
+.device-lock-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.2;
+}
+.device-lock-sub {
+  margin: 0;
+  line-height: 1.45;
+}
+.device-lock-form {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+.device-lock-form .soc-inp {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.device-lock-err {
+  font-size: 12px;
+  color: #b82828;
+  border: 1px solid rgba(184, 40, 40, 0.35);
+  background: rgba(184, 40, 40, 0.06);
+  padding: 6px 8px;
+}
+.device-lock-err.hidden {
+  display: none;
+}
+.device-lock-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, #d6d6d6);
+  flex-wrap: wrap;
+}
+.btn.is-panic-armed,
+button.is-panic-armed {
+  background: #b82828 !important;
+  color: #ffffff !important;
+  border-color: #b82828 !important;
+  font-weight: 700;
+}
+#privacy-modal {
+  z-index: 9600;
+}

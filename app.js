@@ -30676,6 +30676,64 @@
         })()}
       </div>
 
+      ${(() => {
+        const hasLock = typeof S.hasDevicePassphraseLock === "function" && S.hasDevicePassphraseLock();
+        const diag = typeof S.getLastFeedSyncDiag === "function" ? S.getLastFeedSyncDiag() : null;
+        const ttlDays = typeof diag?.e2eeTtlDays === "number" ? diag.e2eeTtlDays : 14;
+        const ttlTxt = ttlDays > 0
+          ? T(`Relay löscht E2EE-Chiffretexte automatisch nach ${ttlDays} Tagen.`, `Relay auto-purges E2EE ciphertexts after ${ttlDays} days.`)
+          : T("Relay-TTL derzeit deaktiviert.", "Relay TTL currently disabled.");
+        const lockPanel =
+          deviceLockUiState.mode === "enable"
+            ? `<div class="soc-p2p-consent-box" style="margin-top:6px;">
+                 <div class="soc-row-between">
+                   <span class="mono sm"><strong>${T("PASSPHRASE-SPERRE AKTIVIEREN", "ENABLE PASSPHRASE LOCK")}</strong></span>
+                   <button type="button" class="soc-micro-btn" id="btn-soc-lock-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
+                 </div>
+                 <div class="muted sm">${T("Verschlüsselt deinen privaten P-256-Schlüssel & deine Kontakte lokal (PBKDF2-SHA256, 210.000 Runden + AES-256-GCM). Schlüssel bleiben entsperrt nur im RAM. Merke dir die Passphrase — es gibt kein Zurücksetzen.", "Encrypts your private P-256 key & contacts locally (PBKDF2-SHA256, 210,000 iterations + AES-256-GCM). Keys live in RAM only while unlocked. Remember your passphrase — it cannot be reset.")}</div>
+                 <div style="display:flex;flex-direction:column;gap:5px;margin-top:5px;">
+                   <input type="password" id="inp-soc-lock-p1" class="soc-inp" placeholder="${esc(T("Passphrase (mind. 6 Zeichen)…", "Passphrase (min. 6 chars)…"))}" autocomplete="new-password" />
+                   <input type="password" id="inp-soc-lock-p2" class="soc-inp" placeholder="${esc(T("Passphrase wiederholen…", "Repeat passphrase…"))}" autocomplete="new-password" />
+                 </div>
+                 <div class="soc-btn-row" style="margin-top:6px;">
+                   <button type="button" class="btn primary sm" id="btn-soc-lock-enable-go">${T("Verschlüsseln & aktivieren", "Encrypt & enable")}</button>
+                   <button type="button" class="btn ghost sm" id="btn-soc-lock-cancel">${T("Abbrechen", "Cancel")}</button>
+                 </div>
+               </div>`
+            : deviceLockUiState.mode === "disable"
+              ? `<div class="soc-p2p-consent-box" style="margin-top:6px;">
+                   <div class="soc-row-between">
+                     <span class="mono sm"><strong>${T("PASSPHRASE ENTFERNEN", "REMOVE PASSPHRASE")}</strong></span>
+                     <button type="button" class="soc-micro-btn" id="btn-soc-lock-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
+                   </div>
+                   <div class="muted sm">${T("Gib deine aktuelle Passphrase ein, um die lokale Verschlüsselung aufzuheben.", "Enter your current passphrase to disable local passphrase encryption.")}</div>
+                   <div class="soc-inline-form" style="margin-top:5px;">
+                     <input type="password" id="inp-soc-lock-cur" class="soc-inp" placeholder="${esc(T("Aktuelle Passphrase…", "Current passphrase…"))}" autocomplete="current-password" />
+                     <button type="button" class="btn primary sm" id="btn-soc-lock-disable-go">${T("Entfernen", "Remove")}</button>
+                   </div>
+                 </div>`
+              : "";
+        return `
+      <div class="soc-sub-blk" id="soc-device-security-blk">
+        <div class="soc-row-between">
+          <span class="mono sm">${T("GERÄTESCHUTZ & SICHERHEIT", "DEVICE PROTECTION & SECURITY")}</span>
+          <span class="soc-badge mono ${hasLock ? "is-fol" : ""}">${hasLock ? T("PBKDF2 · Aktiv", "PBKDF2 · Active") : T("Optional", "Optional")}</span>
+        </div>
+        <div class="muted sm">${esc(ttlTxt)}</div>
+        <div class="soc-btn-row" style="flex-wrap:wrap;margin-top:4px;">
+          ${
+            hasLock
+              ? `<button type="button" class="btn primary sm" id="btn-soc-lock-now" title="${esc(T("Sofort sperren — Schlüssel aus RAM löschen (Alt+Shift+L)", "Lock immediately — clear keys from RAM (Alt+Shift+L)"))}">${T("Jetzt sperren", "Lock Now")}</button>
+                 <button type="button" class="btn ghost sm" id="btn-soc-lock-disable-open">${T("Passphrase entfernen", "Remove Passphrase")}</button>`
+              : `<button type="button" class="btn sm" id="btn-soc-lock-enable-open" title="${esc(T("Private Schlüssel & Kontakte im Browser mit Passphrase verschlüsseln", "Encrypt private keys & contacts in browser with passphrase"))}">${T("Passphrase setzen", "Set Passphrase")}</button>`
+          }
+          <button type="button" class="btn ghost sm danger-txt${deviceLockUiState.panicArmed ? " is-panic-armed" : ""}" id="btn-soc-panic-wipe" title="${esc(T("Löscht alle lokalen Schlüssel, Blätter, Fächer und Datenbanken sofort — ohne Rückfrage beim 2. Klick", "Wipes all local keys, sheets, bays and databases immediately — no prompt on 2nd click"))}">${deviceLockUiState.panicArmed ? T("JETZT ALLES LÖSCHEN (2. Klick)", "WIPE EVERYTHING NOW") : T("Notfall-Löschung (1 Sek.)", "Emergency Wipe (1s)")}</button>
+          <button type="button" class="btn ghost sm" id="btn-soc-threat-model">${T("Sicherheitsmodell & Grenzen", "Security Model & Limits")}</button>
+        </div>
+        ${lockPanel}
+      </div>`;
+      })()}
+
       <div class="soc-sub-blk">
         <div class="soc-row-between">
           <span class="mono sm">${T("FREUNDE & GRUPPEN", "FRIENDS & GROUPS")} (${peerList.length})</span>
@@ -31876,7 +31934,7 @@
 
   async function syncDeviceVault({ push = true, pull = true, silent = false } = {}) {
     const S = window.FEED_SOCIAL;
-    if (!S || typeof S.pullEncryptedVault !== "function" || typeof S.pushEncryptedVault !== "function") return null;
+    if (!S || S.isDeviceLocked?.() || typeof S.pullEncryptedVault !== "function" || typeof S.pushEncryptedVault !== "function") return null;
     if (!S.getPrefs().enabled || !S.getRelayBase()) return null;
     const dirtyBefore = loadVaultDirtyState();
     let shouldPush = !!(push || dirtyBefore.dirty);
@@ -31990,6 +32048,7 @@
   async function syncSocialFeedCards({ force = false } = {}) {
     if (!window.FEED_SOCIAL) return;
     const S = window.FEED_SOCIAL;
+    if (S.isDeviceLocked?.()) return;
     const prefs = S.getPrefs();
     if (!prefs.enabled) return;
     const now = Date.now();
@@ -34341,6 +34400,7 @@
     }
   };
   const bootResyncAllSharedRooms = () => {
+    if (window.FEED_SOCIAL?.isDeviceLocked?.()) return;
     for (const sp of state.spaces || []) {
       if (sp && sp.sharedRoom && !sp.sharedRoom.revoked) {
         const shouldPush = !!(sp.sharedRoom.dirty && !isRoomReadOnlyForMe(sp));
@@ -35367,25 +35427,190 @@
   $("#privacy-modal")?.addEventListener("click", (e) => {
     if (e.target.id === "privacy-modal") $("#privacy-modal").classList.add("hidden");
   });
-  $("#btn-src-wipe-local")?.addEventListener("click", async () => {
-    if (!confirm("Alle lokal in diesem Browser gespeicherten Karten, Fächer, Feeds, Stapel und Einstellungen unwiderruflich löschen?")) return;
+  const deviceLockUiState = { mode: null, panicArmed: false, panicTimer: null };
+
+  function openThreatModelModal() {
+    const modal = $("#privacy-modal");
+    if (!modal) return;
+    modal.classList.remove("hidden");
+    const sec = $("#privacy-threat-model");
+    if (sec) setTimeout(() => sec.scrollIntoView({ behavior: "smooth", block: "start" }), 40);
+  }
+
+  function updateTopLockButtonVisibility() {
+    const btn = $("#btn-top-lock");
+    if (!btn) return;
+    const hasLock = !!window.FEED_SOCIAL?.hasDevicePassphraseLock?.();
+    const locked = !!window.FEED_SOCIAL?.isDeviceLocked?.();
+    btn.classList.toggle("hidden", !hasLock || locked);
+    btn.textContent = T("Sperren", "Lock");
+  }
+
+  function renderDeviceLockOverlayState() {
+    const ov = $("#device-lock-overlay");
+    if (!ov) return;
+    const locked = !!window.FEED_SOCIAL?.isDeviceLocked?.();
+    document.body.classList.toggle("is-device-locked", locked);
+    ov.classList.toggle("hidden", !locked);
+    updateTopLockButtonVisibility();
+    if (locked) {
+      const ttl = $("#device-lock-title");
+      const sub = $("#device-lock-sub");
+      const inp = $("#inp-device-unlock-pass");
+      const go = $("#btn-device-unlock-go");
+      const pw = $("#btn-lock-panic-wipe");
+      const ti = $("#btn-lock-threat-info");
+      if (ttl) ttl.textContent = T("Gerät gesperrt", "Device Locked");
+      if (sub) sub.textContent = T("Schlüssel und Kontakte sind mit deiner Passphrase lokal verschlüsselt (PBKDF2-SHA256 · 210.000 Runden).", "Keys and contacts are locally encrypted with your passphrase (PBKDF2-SHA256 · 210,000 iterations).");
+      if (inp) inp.placeholder = T("Passphrase eingeben…", "Enter passphrase…");
+      if (go) go.textContent = T("Entsperren", "Unlock");
+      if (pw && pw.dataset.armed !== "1") pw.textContent = T("Notfall-Löschung (1 Sek.)", "Emergency Wipe (1s)");
+      if (ti) ti.textContent = T("Sicherheitsmodell & Grenzen", "Security Model & Limits");
+      setTimeout(() => { try { inp?.focus(); } catch {} }, 40);
+    }
+  }
+
+  function lockFeedDeviceImmediately() {
+    const S = window.FEED_SOCIAL;
+    if (!S || !S.hasDevicePassphraseLock?.()) return false;
+    try { clearTimeout(_vaultPushTimer); } catch {}
+    try { window.FEED_P2P?.stop?.(); } catch {}
+    S.lockDeviceNow();
+    // Clear sensitive decrypted social posts from RAM immediately!
+    for (let i = DATA.cards.length - 1; i >= 0; i--) {
+      if (DATA.cards[i]?.isSocialRelayPost || DATA.cards[i]?.socialE2ee) DATA.cards.splice(i, 1);
+    }
+    state.unfoldedCard = null;
+    state.kreisDrawerOpen = false;
+    $("#kreis-drawer")?.classList.add("hidden");
+    const errEl = $("#device-lock-err");
+    if (errEl) { errEl.textContent = ""; errEl.classList.add("hidden"); }
+    const inp = $("#inp-device-unlock-pass");
+    if (inp) inp.value = "";
+    renderDeviceLockOverlayState();
+    return true;
+  }
+
+  async function panicWipeDeviceNow({ showNotice = false } = {}) {
+    // 1. Immediately conceal UI & clear timers/RAM so zero content lingers on screen during async IDB wipe
+    document.body.classList.add("is-device-locked");
+    try { clearTimeout(_vaultPushTimer); } catch {}
+    try { clearTimeout(deviceLockUiState.panicTimer); } catch {}
+    try { window.FEED_P2P?.stop?.(); } catch {}
+    try { DATA.cards.length = 0; } catch {}
+    try { state.spaces = []; } catch {}
+    try { window.FEED_SOCIAL?.wipeAllLocalSocialStorage?.(); } catch {}
+    // 2. Wipe ALL feed_* keys in localStorage & entire sessionStorage
     try {
-      for (const k of Object.keys(localStorage)) {
-        if (k.startsWith("feed_")) localStorage.removeItem(k);
+      const lsKeys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith("feed_")) lsKeys.push(k);
+      }
+      for (const k of lsKeys) localStorage.removeItem(k);
+    } catch {}
+    try { sessionStorage.clear(); } catch {}
+    // 3. Wipe real IndexedDB vault (feed_local_vault_v1) + legacy DB name
+    try {
+      if (typeof ENG.wipeAllLocalVaults === "function") {
+        await ENG.wipeAllLocalVaults();
       }
     } catch {}
     try {
       if (window.indexedDB && typeof indexedDB.deleteDatabase === "function") {
         await new Promise((res) => {
-          const req = indexedDB.deleteDatabase("feed_local_first_v1");
-          req.onsuccess = req.onerror = req.onblocked = () => res();
-          setTimeout(res, 600);
+          let done = false;
+          const fin = () => { if (!done) { done = true; res(); } };
+          setTimeout(fin, 500);
+          try {
+            const req = indexedDB.deleteDatabase("feed_local_first_v1");
+            req.onsuccess = req.onerror = req.onblocked = fin;
+          } catch { fin(); }
         });
       }
     } catch {}
-    toast("Alle lokalen Browser-Daten gelöscht — lade neu…");
-    setTimeout(() => location.reload(), 350);
+    if (showNotice) {
+      try { sessionStorage.setItem("feed_wiped_notice_v1", "1"); } catch {}
+    }
+    // 4. Scrub any sensitive URL fragments (#room=<id>.<key>, #u=...) from address bar & history, then hard reload
+    try { history.replaceState(null, "", location.pathname); } catch {}
+    window.location.replace(location.pathname);
+  }
+
+  $("#btn-top-lock")?.addEventListener("click", () => {
+    lockFeedDeviceImmediately();
   });
+
+  $("#btn-lock-threat-info")?.addEventListener("click", () => {
+    openThreatModelModal();
+  });
+
+  $("#btn-lock-panic-wipe")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (btn.dataset.armed !== "1") {
+      btn.dataset.armed = "1";
+      btn.classList.add("is-panic-armed");
+      btn.textContent = T("JETZT ALLES LÖSCHEN (2. Klick)", "WIPE EVERYTHING NOW");
+      clearTimeout(deviceLockUiState.panicTimer);
+      deviceLockUiState.panicTimer = setTimeout(() => {
+        btn.dataset.armed = "0";
+        btn.classList.remove("is-panic-armed");
+        btn.textContent = T("Notfall-Löschung (1 Sek.)", "Emergency Wipe (1s)");
+      }, 5000);
+      return;
+    }
+    await panicWipeDeviceNow({ showNotice: false });
+  });
+
+  $("#device-lock-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const S = window.FEED_SOCIAL;
+    const inp = $("#inp-device-unlock-pass");
+    const errEl = $("#device-lock-err");
+    const goBtn = $("#btn-device-unlock-go");
+    const pass = inp ? inp.value : "";
+    if (!S || !pass) return;
+    if (goBtn) goBtn.disabled = true;
+    if (errEl) { errEl.textContent = ""; errEl.classList.add("hidden"); }
+    try {
+      await S.unlockDeviceWithPassphrase(pass);
+      if (inp) inp.value = "";
+      renderDeviceLockOverlayState();
+      renderSocialSourcesSection();
+      renderGrid();
+      if (window.FEED_P2P && S.getPrefs().enabled) window.FEED_P2P.start();
+      syncSocialFeedCards({ force: true }).catch(() => {});
+      if (S.getVaultMeta?.().enabled) {
+        syncDeviceVault({ push: isDeviceVaultDirty() || _vaultPushPending, pull: true, silent: true }).catch(() => {});
+      }
+      if (typeof bootResyncAllSharedRooms === "function") bootResyncAllSharedRooms();
+      toast(T("Entsperrt — Schlüssel sicher im RAM aktiv", "Unlocked — keys active in RAM only"));
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err?.message || T("Falsche Passphrase", "Wrong passphrase");
+        errEl.classList.remove("hidden");
+      }
+      try { inp?.select(); } catch {}
+    } finally {
+      if (goBtn) goBtn.disabled = false;
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.altKey && e.shiftKey && String(e.key || "").toLowerCase() === "l") {
+      if (window.FEED_SOCIAL?.hasDevicePassphraseLock?.() && !window.FEED_SOCIAL?.isDeviceLocked?.()) {
+        e.preventDefault();
+        lockFeedDeviceImmediately();
+      }
+    }
+  });
+
+  $("#btn-src-wipe-local")?.addEventListener("click", async () => {
+    if (!confirm(T("Alle lokal in diesem Browser gespeicherten Karten, Fächer, Feeds, Schlüssel, Stapel und Einstellungen unwiderruflich löschen?", "Permanently wipe all locally stored cards, bays, feeds, keys, stacks, and settings in this browser?"))) return;
+    await panicWipeDeviceNow({ showNotice: true });
+  });
+  // Immediately enforce device lock overlay synchronously at boot before any cards flash on screen
+  renderDeviceLockOverlayState();
   $("#src-restore-file")?.addEventListener("change", (e) => {
     const f = e.target.files && e.target.files[0];
     if (f) importFullBackupJson(f);
@@ -42530,29 +42755,7 @@
       clearTimeout(_vaultPushTimer);
       try {
         if (wipeLocal) {
-          // v175 Complete local wipe: purge ALL feed_* localStorage/sessionStorage keys + ALL IndexedDB stores + hard clean reload (zero secrets in RAM!)
-          if (typeof S.wipeAllLocalSocialStorage === "function") S.wipeAllLocalSocialStorage();
-          try {
-            const lsKeys = [];
-            for (let i = 0; i < localStorage.length; i++) {
-              const k = localStorage.key(i);
-              if (k && k.startsWith("feed_")) lsKeys.push(k);
-            }
-            for (const k of lsKeys) localStorage.removeItem(k);
-          } catch {}
-          try {
-            const ssKeys = [];
-            for (let i = 0; i < sessionStorage.length; i++) {
-              const k = sessionStorage.key(i);
-              if (k && k.startsWith("feed_")) ssKeys.push(k);
-            }
-            for (const k of ssKeys) sessionStorage.removeItem(k);
-          } catch {}
-          if (typeof ENG.wipeAllLocalVaults === "function") {
-            await ENG.wipeAllLocalVaults();
-          }
-          try { sessionStorage.setItem("feed_wiped_notice_v1", "1"); } catch {}
-          window.location.replace(location.pathname + location.search);
+          await panicWipeDeviceNow({ showNotice: true });
           return;
         }
         const res = await S.disconnectDeviceIdentity();
@@ -42566,6 +42769,86 @@
       } catch (err) {
         toast(T(`Abmelden fehlgeschlagen: ${err.message || err}`, `Sign out failed: ${err.message || err}`));
       }
+      return;
+    }
+    if (e.target.closest("#btn-soc-threat-model")) {
+      openThreatModelModal();
+      return;
+    }
+    if (e.target.closest("#btn-soc-lock-enable-open")) {
+      deviceLockUiState.mode = "enable";
+      renderSocialSourcesSection();
+      setTimeout(() => $("#inp-soc-lock-p1")?.focus(), 40);
+      return;
+    }
+    if (e.target.closest("#btn-soc-lock-disable-open")) {
+      deviceLockUiState.mode = "disable";
+      renderSocialSourcesSection();
+      setTimeout(() => $("#inp-soc-lock-cur")?.focus(), 40);
+      return;
+    }
+    if (e.target.closest("#btn-soc-lock-cancel")) {
+      deviceLockUiState.mode = null;
+      renderSocialSourcesSection();
+      return;
+    }
+    if (e.target.closest("#btn-soc-lock-enable-go")) {
+      const p1 = $("#inp-soc-lock-p1")?.value || "";
+      const p2 = $("#inp-soc-lock-p2")?.value || "";
+      if (p1.length < 6) {
+        toast(T("Passphrase muss mindestens 6 Zeichen lang sein", "Passphrase must be at least 6 characters"));
+        return;
+      }
+      if (p1 !== p2) {
+        toast(T("Passphrasen stimmen nicht überein", "Passphrases do not match"));
+        return;
+      }
+      const btn = e.target.closest("#btn-soc-lock-enable-go");
+      if (btn) btn.disabled = true;
+      try {
+        await S.enableDevicePassphraseLock(p1);
+        deviceLockUiState.mode = null;
+        updateTopLockButtonVisibility();
+        renderSocialSourcesSection();
+        toast(T("Geräteschutz aktiv — Schlüssel & Kontakte verschlüsselt (PBKDF2 210k + AES-256-GCM)", "Device lock enabled — keys & contacts encrypted (PBKDF2 210k + AES-256-GCM)"));
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        toast(err?.message || String(err));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-lock-disable-go")) {
+      const cur = $("#inp-soc-lock-cur")?.value || "";
+      const btn = e.target.closest("#btn-soc-lock-disable-go");
+      if (btn) btn.disabled = true;
+      try {
+        await S.disableDevicePassphraseLock(cur);
+        deviceLockUiState.mode = null;
+        updateTopLockButtonVisibility();
+        renderSocialSourcesSection();
+        toast(T("Passphrase-Sperre entfernt", "Passphrase lock removed"));
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        toast(err?.message || T("Falsche Passphrase", "Wrong passphrase"));
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-lock-now")) {
+      lockFeedDeviceImmediately();
+      return;
+    }
+    if (e.target.closest("#btn-soc-panic-wipe")) {
+      if (!deviceLockUiState.panicArmed) {
+        deviceLockUiState.panicArmed = true;
+        renderSocialSourcesSection();
+        clearTimeout(deviceLockUiState.panicTimer);
+        deviceLockUiState.panicTimer = setTimeout(() => {
+          deviceLockUiState.panicArmed = false;
+          if (state.kreisDrawerOpen) renderSocialSourcesSection();
+        }, 5000);
+        return;
+      }
+      await panicWipeDeviceNow({ showNotice: false });
       return;
     }
     if (e.target.closest("#btn-soc-toggle-enabled")) {
@@ -44501,6 +44784,10 @@
       }
       for (const c of DATA.cards) hydrateCardSavedEditions(c);
       _localIdbHydrated = true;
+      renderDeviceLockOverlayState();
+      if (window.FEED_SOCIAL?.isDeviceLocked?.()) {
+        return;
+      }
       renderGrid();
       renderMediaDock();
       const bootSp = activeSpace();

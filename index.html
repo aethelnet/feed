@@ -30,6 +30,7 @@
     <button type="button" class="btn ghost sm spaces-all-btn" id="btn-spaces-overview" title="Alle Fächer &amp; Sammlungen verwalten">Fächer (<span class="count-pill" id="spaces-total-count">0</span>)</button>
 
     <div class="top-actions">
+      <button type="button" class="btn ghost sm hidden" id="btn-top-lock" title="Gerät sofort sperren — Schlüssel aus dem Arbeitsspeicher löschen (Alt+Shift+L)">Sperren</button>
       <button type="button" class="btn ghost sm" id="btn-kreis-open" title="Kreis — Freunde, Anfragen, Bürgschaften &amp; Identität"><span id="kreis-btn-lbl">Kreis</span><span id="kreis-req-badge" class="mono sm"></span></button>
       <button type="button" class="btn sm" id="btn-edit-active" title="RSS/Atom-Feeds, Web-Links &amp; Archiv-Quellen verwalten">Quellen</button>
       <button type="button" class="btn ghost sm top-fmt-btn" id="btn-format-pop-toggle" aria-expanded="false" aria-label="Format wählen" title="Format wählen: Alle, Foto, Bild, Audio, Video, Text, Paper, Forum">
@@ -164,7 +165,7 @@
     <div class="paper-lang-row">
       <div class="rd-row-between">
         <span class="mono sm muted" id="paper-lang-lbl" style="letter-spacing:0.06em;">SPRACHE</span>
-        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v203</span>
+        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v204</span>
       </div>
       <div class="lang-switch" role="group" aria-label="Language / Sprache">
         <button type="button" class="lang-btn" data-set-lang="de" title="Deutsch">DE</button>
@@ -827,10 +828,41 @@
           <p><strong>3. Optionales Social-Relay, E2E-Verschlüsselung &amp; Lokales WLAN-P2P:</strong> Erst wenn du aktiv ein Blatt/eine Karte ins Portfolio teilst, dein Profil (Anzeigename, Bio, Kartenrücken, Grid-Lock, öffentlicher ECDH-Schlüssel) speicherst, Freundschafts-Vouches vergibst oder einen Co-Watch-Raum startest, werden diese kryptografisch signierten Daten (ohne Account, E-Mail oder Passwort) auf dem Relay-Server in SQLite gespeichert, damit deine Kontakte dein Portfolio abrufen können (Art. 6 Abs. 1 lit. b/f DSGVO). Beiträge mit Sichtbarkeit <strong><code>Freunde ↔</code></strong> werden ab <code>v1.1</code> direkt im Browser <strong>Ende-zu-Ende verschlüsselt (ECDH P-256 + HKDF-SHA256 + AES-256-GCM)</strong> — der Relay-Server sieht davon nur Chiffretext. Ergänzend verbindet Feed gegenseitige Freunde im selben WLAN optional direkt per WebRTC DataChannel (ohne externe STUN-Server; flüchtiges Signaling nur im RAM, 0 Bytes auf Festplatte) oder 100 % offline via QR-Code / signiertes <code>.feed.json</code>-Paket. Du kannst eigene Beiträge jederzeit signiert in der App löschen oder die vollständige Entfernung deiner <code>pubId</code> per E-Mail anfordern.</p>
           <p><strong>4. Deine Rechte (Art. 15–20 DSGVO):</strong> Auskunft, Berichtigung, Löschung und Datenübertragbarkeit — jederzeit lokal über <em>Quellen → Backup ↓</em> bzw. <em>Quellen → Daten löschen</em> sowie für Relay-Daten per E-Mail an <a href="mailto:nika.hrlyn@gmail.com">nika.hrlyn@gmail.com</a>.</p>
         </section>
+        <section id="privacy-threat-model">
+          <h4>Sicherheitsmodell &amp; ehrliche Grenzen (Threat Model)</h4>
+          <p><strong>Was Feed schützt:</strong> Keine Accounts, keine E-Mail, keine Telefonnummer. <code>Freunde ↔</code>-Beiträge, Live-Räume und der Geräte-Vault werden im Browser Ende-zu-Ende verschlüsselt (<code>ECDH P-256 + HKDF-SHA256 + AES-256-GCM</code>) inkl. Block-Padding; das Relay läuft ohne Disk-Access-Logs (<code>--no-access-log</code>), mit <code>PRAGMA secure_delete=ON</code> und löscht E2EE-Chiffretexte standardmäßig nach <strong>14 Tagen</strong> automatisch (TTL). Unter <em>Kreis → Geräteschutz</em> kannst du optional eine <strong>Passphrase-Sperre</strong> (<code>PBKDF2-SHA256</code>, 210.000 Runden + <code>AES-256-GCM</code>, Schlüssel nur im RAM) und eine <strong>Notfall-Löschung</strong> aktivieren.</p>
+          <p><strong>Was Feed ausdrücklich NICHT garantiert:</strong></p>
+          <ul style="margin:4px 0 8px 18px;padding:0;">
+            <li><strong>Kein unabhängiges Kryptografie-Audit &amp; kein Forward Secrecy (kein Double Ratchet):</strong> Feed nutzt statische P-256-Schlüssel. Wird ein Gerät oder ungeschützter Schlüssel später beschlagnahmt, können zuvor aufgezeichnete E2EE-Chiffretexte nachträglich entschlüsselt werden.</li>
+            <li><strong>Sozialgraph-Metadaten am öffentlichen Relay:</strong> Bürgschaften (<code>social_vouches</code>, also welche <code>pubId</code> für welche bürgt) und Zeitstempel liegen im Relay-SQLite. Bei Server-Beschlagnahme ist das Verbindungsnetz sichtbar, auch wenn Inhalte verschlüsselt sind.</li>
+            <li><strong>Domain-Sperrung (DPI/SNI):</strong> Eine einzelne öffentliche Relay-Domain kann von staatlicher Zensur gesperrt werden. Nutze ggf. unter <em>Kreis → Erweitert → Relay-Adresse</em> einen eigenen/Community-Relay oder signierte Offline-Pakete (<code>.feed.json</code>).</li>
+            <li><strong>Hochrisiko-Hinweis:</strong> Für lebensgefährliche Koordination unter feindlicher staatlicher Überwachung verlasse dich <strong>nicht</strong> allein auf Feed — nutze unabhängig auditierte Werkzeuge wie <strong>Tor Browser</strong>, <strong>Signal</strong> (mit verschwindenden Nachrichten &amp; Registrierungssperre) oder <strong>Briar</strong>.</li>
+          </ul>
+          <p dir="rtl" lang="fa" style="margin-top:6px;"><strong>مدل امنیتی و محدودیت‌ها (فارسی):</strong> فید بدون حساب کاربری، ایمیل یا شماره تلفن کار می‌کند و پیام‌های «دوستان ↔»، اتاق‌های زنده و همگام‌سازی دستگاه را در مرورگر رمزگذاری سرتاسری (AES-256-GCM) می‌کند؛ سرور نیز بسته‌های رمزگذاری‌شده را پس از ۱۴ روز به‌طور خودکار پاک می‌کند. با این حال فید هنوز ممیزی امنیتی مستقل نشده، Forward Secrecy ندارد و گراف ارتباطی (vouches) روی سرور قابل مشاهده است. برای هماهنگی‌های پرخطر و حیاتی، به تنهایی به فید تکیه نکنید و از ابزارهای ممیزی‌شده مانند <strong>Tor Browser</strong>، <strong>Signal</strong> یا <strong>Briar</strong> استفاده کنید.</p>
+          <p dir="rtl" lang="ar" style="margin-top:4px;"><strong>النموذج الأمني والحدود (العربية):</strong> يعمل Feed بلا حساب أو بريد أو رقم هاتف، ويُشفّر منشورات «الأصدقاء ↔» والغرف الحية ومزامنة الأجهزة طرفياً داخل المتصفح (AES-256-GCM)، مع حذف تلقائي للنصوص المشفّرة على الخادم بعد 14 يوماً. لكنه غير مُدقّق أمنياً بشكل مستقل، ولا يدعم السرية الأمامية (Forward Secrecy)، كما يظل مخطط التزكيات (vouches) ظاهراً على الخادم. للتنسيق عالي الخطورة لا تعتمد على Feed وحده — استخدم أدوات مدققة مثل <strong>Tor Browser</strong> أو <strong>Signal</strong> أو <strong>Briar</strong>.</p>
+        </section>
         <section>
           <h4>Privacy &amp; Legal Summary (English)</h4>
-          <p><strong>Local-first by design:</strong> Zero cookies, zero analytics, zero accounts, zero external font CDNs. Your private bays, cards, notes, subscriptions, and private keys stay strictly in your browser. The stateless companion proxy fetches public RSS feeds and media server-side without logging client IPs or URLs to disk. Only content you explicitly publish to the optional Social Relay (signed Portfolio posts, display name, card-back, friend vouches, or Co-Watch rooms) is stored in the relay SQLite database so peers can fetch it. Starting with <code>v1.1</code>, <strong><code>Friends ↔</code> posts are end-to-end encrypted client-side (ECDH P-256 + HKDF-SHA256 + AES-256-GCM)</strong> so the relay only stores ciphertext; mutual peers on the same Wi-Fi can also sync directly via local WebRTC DataChannels (zero external STUN servers, RAM-only ephemeral signaling) or 100% offline via QR handshake and signed <code>.feed.json</code> bundles. Delete posts anytime in-app, wipe local data under <em>Sources</em>, or email <a href="mailto:nika.hrlyn@gmail.com">nika.hrlyn@gmail.com</a> for relay deletion or content takedown notices.</p>
+          <p><strong>Local-first by design:</strong> Zero cookies, zero analytics, zero accounts, zero external font CDNs. Your private bays, cards, notes, subscriptions, and private keys stay strictly in your browser. The stateless companion proxy fetches public RSS feeds and media server-side without logging client IPs or URLs to disk. Only content you explicitly publish to the optional Social Relay (signed Portfolio posts, display name, card-back, friend vouches, or Co-Watch rooms) is stored in the relay SQLite database so peers can fetch it. <strong><code>Friends ↔</code> posts, Live Rooms &amp; Device Vault are end-to-end encrypted client-side (ECDH P-256 + HKDF-SHA256 + AES-256-GCM)</strong> with block-size padding, <code>PRAGMA secure_delete=ON</code>, and automatic 14-day relay TTL on E2EE posts. <strong>Honest Threat Model:</strong> Feed is not independently audited, has no Forward Secrecy (static P-256 keys), and public relays store the <code>pubId → pubId</code> vouch graph. For high-risk activist coordination under hostile state surveillance, do not rely on Feed alone — use independently audited tools such as <strong>Tor Browser</strong>, <strong>Signal</strong>, or <strong>Briar</strong>. Delete posts anytime in-app, enable optional passphrase lock &amp; panic wipe under <em>Circle</em>, wipe local data under <em>Sources</em>, or email <a href="mailto:nika.hrlyn@gmail.com">nika.hrlyn@gmail.com</a> for relay deletion or content takedown notices.</p>
         </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- v204: Full-Screen Device Passphrase Lock Overlay (WebCrypto PBKDF2-SHA256 210k + AES-256-GCM + Instant Panic Wipe) -->
+  <div id="device-lock-overlay" class="device-lock-overlay hidden" role="dialog" aria-modal="true" aria-label="Gerät gesperrt / Device Locked">
+    <div class="device-lock-card">
+      <div class="device-lock-kicker mono sm">FEED · DEVICE LOCK · AES-256-GCM</div>
+      <h2 class="device-lock-title" id="device-lock-title">Gerät gesperrt</h2>
+      <p class="device-lock-sub muted sm" id="device-lock-sub">Schlüssel und Kontakte sind mit deiner Passphrase lokal verschlüsselt (PBKDF2-SHA256 · 210.000 Runden).</p>
+      <form id="device-lock-form" class="device-lock-form" autocomplete="off">
+        <input type="password" id="inp-device-unlock-pass" class="soc-inp" placeholder="Passphrase eingeben…" autocomplete="current-password" />
+        <button type="submit" class="btn primary" id="btn-device-unlock-go">Entsperren</button>
+      </form>
+      <div id="device-lock-err" class="device-lock-err hidden" role="alert"></div>
+      <div class="device-lock-foot">
+        <button type="button" class="btn ghost sm danger-txt" id="btn-lock-panic-wipe" data-armed="0" title="Löscht sofort alle lokalen Schlüssel, Blätter, Fächer und Datenbanken auf diesem Gerät">Notfall-Löschung (1 Sek.)</button>
+        <button type="button" class="btn ghost sm" id="btn-lock-threat-info">Sicherheitsmodell</button>
       </div>
     </div>
   </div>

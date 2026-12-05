@@ -782,6 +782,7 @@
   }
 
   function start() {
+    if (window.FEED_SOCIAL?.isDeviceLocked?.()) return;
     if (running) return;
     running = true;
     pollOnce();
