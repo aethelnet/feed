@@ -31818,14 +31818,28 @@
           }
         }
         if (localOwnerCard) {
+          let ownerUpdated = false;
+          const pVis = p.burner
+            ? "anon"
+            : p.contentVisibility === "all"
+              ? "public"
+              : p.contentVisibility === "mutual"
+                ? "e2ee"
+                : "friends";
+          if (localOwnerCard.visibility !== pVis || localOwnerCard.socialContentVis !== (p.contentVisibility || "all")) {
+            localOwnerCard.visibility = pVis;
+            localOwnerCard.socialContentVis = p.contentVisibility || "all";
+            ownerUpdated = true;
+          }
           const pGeo = p.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(p.geo) : null;
           if (pGeo && (!localOwnerCard.geo || Number(pGeo.ts || 0) > Number(localOwnerCard.geo.ts || 0))) {
             localOwnerCard.geo = pGeo;
             _cardGeoOverrides[localOwnerCard.id] = pGeo;
             try { localStorage.setItem(CARD_GEO_KEY, JSON.stringify(_cardGeoOverrides)); } catch {}
-            ENG.saveLocalCard(localOwnerCard).catch(() => {});
+            ownerUpdated = true;
             changed = true;
           }
+          if (ownerUpdated) ENG.saveLocalCard(localOwnerCard).catch(() => {});
           const dupIdx = DATA.cards.findIndex((x) => x && x.id === `soc-${p.id}`);
           if (dupIdx >= 0) {
             DATA.cards.splice(dupIdx, 1);
@@ -34161,6 +34175,10 @@
       if (!obj || typeof obj !== "object") throw new Error("Ungültige Datei");
       if (["feed-local-backup-v1", "feed-local-backup-v2", "feed-local-backup-v3"].includes(obj.schema)) {
         await importFullBackupJson(file);
+        return;
+      }
+      if (obj.schema === "feed-offline-bundle-v1" && window.FEED_SOCIAL?.importOfflineBundle) {
+        await importOfflineSocialBundleObject(obj);
         return;
       }
       if (obj.schema !== "feed-space-bundle-v1" || !obj.recipe) {
@@ -41931,10 +41949,16 @@
           if (loc) {
             if (meta.revoked) {
               delete loc.relayPostId;
+              delete loc.socialContentVis;
               loc.visibility = "local";
+              loc.meta = loc.replyTo ? T("Antwort-Blatt · lokal", "Reply sheet · local") : T("Blatt · lokal", "Sheet · local");
               ENG.saveLocalCard(loc).catch(() => {});
             } else if (meta.postId) {
               loc.relayPostId = meta.postId;
+              const cVis = String(meta.contentVis || loc.socialContentVis || "all");
+              loc.socialContentVis = cVis;
+              loc.visibility = cVis === "all" ? "public" : cVis === "mutual" ? "e2ee" : "friends";
+              loc.meta = `${loc.replyTo ? T("Antwort-Blatt", "Reply sheet") : T("Blatt", "Sheet")} · ${ENG.visibilityShort(loc.visibility)}`;
               ENG.saveLocalCard(loc).catch(() => {});
               const dupIdx = DATA.cards.findIndex((c) => c && c.id === `soc-${meta.postId}`);
               if (dupIdx >= 0) DATA.cards.splice(dupIdx, 1);
@@ -41955,7 +41979,7 @@
         }
         syncSocialFeedCards({ force: true }).catch(() => {});
       },
-      publishSheetCard: ({ existingCardId, sheetDocId, spaceId, title, body, tags, blocks, provenance, sheetBodyHtml, cardStyle = null, geo = null, replyTo, silent = false, stayInSheet = false }) => {
+      publishSheetCard: ({ existingCardId, sheetDocId, spaceId, title, body, tags, blocks, provenance, sheetBodyHtml, cardStyle = null, geo = null, relayPostId = "", contentVis = "", replyTo, silent = false, stayInSheet = false }) => {
         let card = existingCardId ? DATA.cards.find((c) => c.id === existingCardId) : null;
         if (!card && sheetDocId) {
           card = DATA.cards.find((c) => c.sheetDocId === sheetDocId) || null;
@@ -41969,8 +41993,16 @@
         const isNew = !card;
         const firstImgBlk = Array.isArray(blocks) ? blocks.find((b) => b && b.type === "image" && b.imageUrl) : null;
         const normCs = cardStyle ? normalizeCardStyle(cardStyle) : null;
+        const mappedSheetVis = contentVis
+          ? contentVis === "all"
+            ? "public"
+            : contentVis === "mutual"
+              ? "e2ee"
+              : "friends"
+          : "";
         if (!card) {
           const id = `sheet-card-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+          const initVis = mappedSheetVis || "local";
           card = {
             id,
             cid: makeCid(id + title),
@@ -41982,9 +42014,11 @@
             sheetBodyHtml: sheetBodyHtml || "",
             replyTo: replyTo || null,
             pool: "freunde",
-            visibility: "local",
+            visibility: initVis,
+            ...(relayPostId ? { relayPostId } : {}),
+            ...(contentVis ? { socialContentVis: contentVis } : {}),
             author: replyTo ? T("Du · Antwort-Blatt", "You · Reply Sheet") : T("Du · Blatt", "You · Sheet"),
-            meta: replyTo ? T(`Antwort-Blatt · lokal`, `Reply sheet · local`) : T("Blatt · lokal", "Sheet · local"),
+            meta: `${replyTo ? T("Antwort-Blatt", "Reply sheet") : T("Blatt", "Sheet")} · ${initVis === "local" ? T("lokal", "local") : ENG.visibilityShort(initVis)}`,
             cluster: sp.name,
             color: (normCs && normCs.accent) || sp.color || "#368470",
             cardStyle: normCs,
@@ -42011,6 +42045,12 @@
             card.layout = null;
           }
           card.sheetDocId = sheetDocId;
+          if (relayPostId) card.relayPostId = relayPostId;
+          if (mappedSheetVis) {
+            card.visibility = mappedSheetVis;
+            card.socialContentVis = contentVis;
+            card.meta = `${replyTo ? T("Antwort-Blatt", "Reply sheet") : T("Blatt", "Sheet")} · ${ENG.visibilityShort(mappedSheetVis)}`;
+          }
           if (!card.originSpaceId) card.originSpaceId = sp.id;
           card.spaceId = card.originSpaceId;
           card.isCollage = provenance.length > 0;
@@ -42499,7 +42539,15 @@
         a.download = `feed-offline-${new Date().toISOString().slice(0, 10)}.feed.json`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-        toast(T(`Signiertes Offline-Paket geladen (${(bundle.posts || []).length} Beiträge)`, `Downloaded signed offline bundle (${(bundle.posts || []).length} posts)`));
+        const postCount = (bundle.posts || []).length;
+        toast(
+          postCount > 0
+            ? T(`Signiertes Offline-Paket geladen (${postCount} Beiträge)`, `Downloaded signed offline bundle (${postCount} posts)`)
+            : T(
+                "Offline-Paket geladen (0 signierte Beiträge — nur über „Teilen“ veröffentlichte Beiträge landen hier; für Fächer nutze Fächer → Teilen → Paket ↓)",
+                "Downloaded offline bundle (0 signed posts — only published social posts are included; for bays use Bays → Share → Bundle ↓)"
+              )
+        );
       } catch (err) {
         toast(err.message || String(err));
       }
@@ -42816,6 +42864,32 @@
     toast(card.channel ? T(`Freundesgruppe: ${card.channel}`, `Friend group: ${card.channel}`) : T("Alle Freunde (1. Grad)", "All friends (1st deg)"));
   });
 
+  async function importOfflineSocialBundleObject(parsed) {
+    const S = window.FEED_SOCIAL;
+    if (!S || typeof S.importOfflineBundle !== "function") return null;
+    const res = await S.importOfflineBundle(parsed);
+    renderSocialSourcesSection();
+    await syncSocialFeedCards({ force: true });
+    refreshMapLensIfOpen(true);
+    const curSp = activeSpace();
+    if (curSp && curSp.isUserSpace && curSp.ownerPubId) {
+      await openUserSpace(curSp.ownerPubId, { silent: true, keepActiveSpace: true, stayInMode: true });
+    }
+    const impPosts = Number(res.importedPosts ?? res.imported ?? 0);
+    const impProfs = Number(res.importedProfiles ?? res.profiles ?? 0);
+    const rejSigs = Number(res.rejectedSigs || 0);
+    const rejNote = rejSigs
+      ? T(` · ${rejSigs} ungültige Signatur${rejSigs === 1 ? "" : "en"} abgewiesen`, ` · ${rejSigs} invalid signature${rejSigs === 1 ? "" : "s"} rejected`)
+      : "";
+    toast(
+      T(
+        `Offline-Paket importiert: ${impPosts} signierte Beiträge (${impProfs} Profil${impProfs === 1 ? "" : "e"})${rejNote}`,
+        `Imported offline bundle: ${impPosts} signed posts (${impProfs} profile${impProfs === 1 ? "" : "s"})${rejNote}`
+      )
+    );
+    return res;
+  }
+
   $("#kreis-drawer-body")?.addEventListener("change", async (e) => {
     if (!window.FEED_SOCIAL) return;
     const S = window.FEED_SOCIAL;
@@ -42831,25 +42905,11 @@
       try {
         const txt = await file.text();
         const parsed = JSON.parse(txt);
-        const res = await S.importOfflineBundle(parsed);
-        renderSocialSourcesSection();
-        syncSocialFeedCards();
-        const curSp = activeSpace();
-        if (curSp && curSp.isUserSpace && curSp.ownerPubId) {
-          await openUserSpace(curSp.ownerPubId, { silent: true, keepActiveSpace: true, stayInMode: true });
+        if (parsed && parsed.schema === "feed-space-bundle-v1") {
+          await importSpaceBundleJson(file);
+          return;
         }
-        const impPosts = Number(res.importedPosts ?? res.imported ?? 0);
-        const impProfs = Number(res.importedProfiles ?? res.profiles ?? 0);
-        const rejSigs = Number(res.rejectedSigs || 0);
-        const rejNote = rejSigs
-          ? T(` · ${rejSigs} ungültige Signatur${rejSigs === 1 ? "" : "en"} abgewiesen`, ` · ${rejSigs} invalid signature${rejSigs === 1 ? "" : "s"} rejected`)
-          : "";
-        toast(
-          T(
-            `Offline-Paket importiert: ${impPosts} signierte Beiträge (${impProfs} Profil${impProfs === 1 ? "" : "e"})${rejNote}`,
-            `Imported offline bundle: ${impPosts} signed posts (${impProfs} profile${impProfs === 1 ? "" : "s"})${rejNote}`
-          )
-        );
+        await importOfflineSocialBundleObject(parsed);
       } catch (err) {
         toast(T(`Offline-Paket ungültig: ${err.message || err}`, `Invalid offline bundle: ${err.message || err}`));
       }

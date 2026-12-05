@@ -1950,7 +1950,7 @@
         const params = new URLSearchParams({ limit: "50" });
         if (rf !== "all") params.set("include_burners", "0");
         const headers = await getAuthHeaders();
-        const resp = await fetch(`${base}/api/social/feed?${params.toString()}`, { headers });
+        const resp = await fetchWithTimeout(`${base}/api/social/feed?${params.toString()}`, { headers }, 8000);
         const data = await resp.json().catch(() => ({}));
         if (resp.ok && data.ok && Array.isArray(data.posts)) {
           relayOk = true;

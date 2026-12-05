@@ -1347,6 +1347,7 @@
           sheetDocId: doc.id,
           postId: posted.id,
           prevPostId: prevPostId && prevPostId !== posted.id ? prevPostId : "",
+          contentVis: cVis,
         });
         if (!silent) {
           sheetState.bridge?.toast?.(T("Geteiltes Blatt live aktualisiert", "Shared sheet updated live"));
@@ -5666,6 +5667,7 @@
                 sheetDocId: doc.id,
                 postId: posted.id,
                 prevPostId: prevPostId && prevPostId !== posted.id ? prevPostId : "",
+                contentVis: cVis,
               });
             }
             renderSheet();
@@ -6272,6 +6274,8 @@
       sheetBodyHtml,
       cardStyle,
       geo: doc.geo || null,
+      relayPostId: doc.portfolioPub?.postId || "",
+      contentVis: doc.portfolioPub?.contentVis || "",
       silent,
       stayInSheet,
       replyTo: doc.replyTo
