@@ -254,6 +254,7 @@ function createPeerSandbox(name, { online = false, relayUrl = "" } = {}) {
     P,
     setOnline(flag) { isOnline = !!flag; },
     getLocalWirePosts() { return S.getLocalWirePosts(); },
+    storage: sandbox.localStorage,
     closeAll() { P.stop(); },
   };
 }
@@ -506,6 +507,37 @@ async function runAll() {
     assert.equal(pull3.data.cards[0].revisions.length, 2);
 
     console.log("PASS 4/4: Shared Live Room (#room=) E2EE sync + concurrent offline conflict merge");
+  }
+
+  // =========================================================================
+  // SCENARIO 5: STALE TRAVELLER PROTECTION (older wire post NEVER overwrites newer!)
+  // =========================================================================
+  {
+    const villageA = createPeerSandbox("villageA", { online: false, relayUrl: RELAY_URL });
+    const villageB = createPeerSandbox("villageB", { online: false, relayUrl: RELAY_URL });
+    await villageA.S.ensureIdentity();
+    await villageB.S.ensureIdentity();
+
+    await villageA.S.postToRelay({
+      kind: "sheet",
+      title: "Ältere Nachricht (Tag 1)",
+      bodyText: "Alter Stand vom Brunnen",
+      tags: ["dorf"],
+      contentVisibility: "all",
+    });
+    const oldWire = villageA.getLocalWirePosts()[0];
+    assert.ok(oldWire && oldWire.sig, "Old wire post signed");
+
+    // Dorf B already holds a strictly newer revision of the exact same post ID
+    const bPostsBefore = JSON.parse(villageB.storage.getItem("feed_p2p_posts_v1") || "[]");
+    bPostsBefore.push({ ...oldWire, title: "Neuerer Stand lokal", createdAt: Number(oldWire.createdAt) + 5000 });
+    villageB.storage.setItem("feed_p2p_posts_v1", JSON.stringify(bPostsBefore));
+
+    // A stale traveller delivers oldWire 3 days later -> MUST NOT overwrite newer local copy!
+    await villageB.S.ingestP2PPost(oldWire, { transport: "bundle-file" });
+    const kept = villageB.getLocalWirePosts().find((p) => p.id === oldWire.id);
+    assert.equal(kept.title, "Neuerer Stand lokal", "Stale traveller packet must NEVER overwrite newer local post with same id");
+    console.log("PASS 5/5: Stale traveller post blocked from overwriting newer post");
   }
 }
 

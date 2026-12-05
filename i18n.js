@@ -2157,6 +2157,8 @@
         if (c.id === "starter-welcome") {
           c.cluster = t("Start", "Start");
           c.author = t("Feed · Leitfaden", "Feed · Guide");
+          c.meta = t("Leerer Tisch · Schritt für Schritt", "Empty Desk · Step by Step");
+          c.badge = t("Start", "Start");
           c.title = t("Dein leerer Tisch — baue deinen Feed selbst", "Your Empty Desk — Build Your Own Feed");
           c.body = t(
             "Drei ruhige Räume: „Mein Tisch“ ist dein offener Feed (RSS, Web & eigene Kacheln) · „Archiv“ sammelt privat nur deine eigenen Blätter & Funde (0 % Zulauf) · „Kreis“ ist dein geteiltes Portfolio für Freunde.",
@@ -2221,6 +2223,17 @@
     const clean = normalizeLang(next) || "en";
     currentLang = clean;
     try { localStorage.setItem(STORAGE_KEY, clean); } catch {}
+    // Strip ?lang=... from URL so a later reload honors the user's new language choice instead of flipping back!
+    try {
+      if (typeof location !== "undefined" && typeof history !== "undefined" && location.search) {
+        const qs = new URLSearchParams(location.search);
+        if (qs.has("lang")) {
+          qs.delete("lang");
+          const rest = qs.toString();
+          history.replaceState(null, "", `${location.pathname}${rest ? `?${rest}` : ""}${location.hash || ""}`);
+        }
+      }
+    } catch {}
     applyStaticDom();
     if (typeof onChanged === "function") onChanged(clean);
   }

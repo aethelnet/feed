@@ -515,6 +515,13 @@
   function upsertLocalWirePost(wirePost, { replaceSig = null } = {}) {
     if (!wirePost || !wirePost.sig) return;
     const cur = loadLocalWirePosts();
+    // Stale-traveller guard: never let an older courier/bundle copy overwrite a strictly newer signed revision of the same post ID!
+    if (!replaceSig && wirePost.id) {
+      const existingSameId = cur.find((x) => x && x.id === wirePost.id);
+      if (existingSameId && Number(existingSameId.createdAt || 0) > Number(wirePost.createdAt || 0)) {
+        return;
+      }
+    }
     const filtered = cur.filter(
       (x) => x && x.sig !== wirePost.sig && x.id !== wirePost.id && (!replaceSig || x.sig !== replaceSig)
     );

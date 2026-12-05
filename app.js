@@ -32420,7 +32420,7 @@
     return false;
   }
 
-  function pruneCardRevisions(card, maxRevs = 20) {
+  function pruneCardRevisions(card, maxRevs = 60) {
     if (!card || !Array.isArray(card.revisions) || card.revisions.length <= maxRevs) return;
     const pinned = new Set();
     if (card.revId) pinned.add(card.revId);
@@ -32585,7 +32585,7 @@
       const updatedMap = buildRevMap(card.revisions);
       card.conflictHeads = card.conflictHeads.filter((cid) => cid && cid !== revId && !isRevAncestor(cid, revId, updatedMap));
     }
-    pruneCardRevisions(card, 20);
+    pruneCardRevisions(card, 60);
     return true;
   }
 
@@ -32715,7 +32715,7 @@
     if (winnerSide === "remote") {
       baseMerged.updatedAt = Math.max(Date.now(), Number(rClone.updatedAt || 0), Number(localCard.updatedAt || 0) + 1);
     }
-    pruneCardRevisions(baseMerged, 20);
+    pruneCardRevisions(baseMerged, 60);
 
     const prevConfKey = (localCard.conflictHeads || []).join(",");
     const nextConfKey = (baseMerged.conflictHeads || []).join(",");
@@ -33043,10 +33043,10 @@
       markCardRevisionsSynced(c);
       const clean = sanitizeCardForPublicShare(c);
       clean.roomShared = true;
-      pruneCardRevisions(clean, 12);
+      pruneCardRevisions(clean, 24);
       let rawJson = JSON.stringify(clean);
       if (approxBytes + rawJson.length > 780_000) {
-        pruneCardRevisions(clean, 4);
+        pruneCardRevisions(clean, 6);
         rawJson = JSON.stringify(clean);
         if (approxBytes + rawJson.length > 780_000) continue;
       }
@@ -41286,20 +41286,36 @@
     if (langBtn) {
       e.stopPropagation();
       I18N.setLang(langBtn.dataset.setLang, () => {
+        // Rebuild starter-welcome completely (incl. blocks, meta & badge) so switching e.g. AR -> DE leaves zero stale script!
+        const freshStarter = buildFreshStarterCards()[0];
+        if (freshStarter && Array.isArray(DATA.cards)) {
+          const sIdx = DATA.cards.findIndex((c) => c && c.id === "starter-welcome");
+          if (sIdx >= 0) DATA.cards[sIdx] = { ...DATA.cards[sIdx], ...freshStarter };
+        }
         I18N.localizeData(DATA, state.spaces);
+        persistSpacesLocal();
+        syncTopFormatButton();
+        if (state.formatPopOpen) renderFormatPopover();
         renderSpacePills();
         renderPaperPopover();
         renderSocialRadiusBar();
         renderShelfPopover();
         renderSocialSourcesSection();
         renderUserSpaceBar();
+        renderPinRail();
+        renderMediaDock();
+        renderAudioNowBar();
         if (state.sourcesDrawerOpen) renderSourcesDrawer();
         if (state.spacesDrawerOpen) renderSpacesOverview();
         if (state.drawerOpen) renderRecipeDrawer();
         if (state.traceDrawerOpen) renderTraceDrawer();
         if (state.quickSearchOpen) renderQuickSearch();
-        if (state.appMode === "sheet" && window.FEED_SHEET) window.FEED_SHEET.render();
+        if (state.trailOpen) renderTrailPopover();
+        if (state.mapMode) refreshMapLensIfOpen(true);
+        if (window.FEED_SHEET && typeof window.FEED_SHEET.render === "function") window.FEED_SHEET.render();
         renderGrid();
+        if (state.modal && state.modal.mode === "read") renderCardModal();
+        updateHudNow();
         toast(I18N.getLangToast ? I18N.getLangToast() : T("Sprache: Deutsch", "Language: English"));
       });
     }
