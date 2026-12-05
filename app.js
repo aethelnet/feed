@@ -19071,15 +19071,15 @@
       }
       return;
     }
-    if (raw.includes("#card-recipe=")) {
-      const frag = "#" + raw.split("#").slice(1).join("#");
-      const ok = openCardRecipeFromHash(frag, { fromUrlHash: false });
+    if (raw.includes("#card-recipe=") || raw.includes("card-recipe=")) {
+      const frag = raw.includes("#") ? "#" + raw.split("#").slice(1).join("#") : raw;
+      const ok = await openCardRecipeFromHash(frag, { fromUrlHash: false });
       if (ok) {
         if (inp) inp.value = "";
         $("#sp-import-panel")?.classList.add("hidden");
         setSpacesDrawerOpen(false);
       } else {
-        toast(T("Karten-Link ungültig", "Invalid card link"));
+        toast(T("Karten-Link ungültig oder abgeschnitten", "Card link invalid or truncated"));
       }
       return;
     }
@@ -40253,23 +40253,75 @@
     toast("Artifact auf deinen Tisch gelegt");
   });
 
-  function sanitizeCardForRecipeShare(card) {
+  function unwrapShareableMediaUrl(raw) {
+    const s = String(raw || "").trim();
+    if (!s || s.startsWith("data:") || s.startsWith("blob:") || s.includes("/api/local-media/")) return "";
+    if (s.includes("/api/proxy/img") || s.includes("/api/proxy/audio")) {
+      try {
+        const u = new URL(s, typeof location !== "undefined" && location.origin ? location.origin : "https://example.invalid");
+        const inner = u.searchParams.get("url") || "";
+        return /^https?:\/\//i.test(inner) ? inner : "";
+      } catch {
+        return "";
+      }
+    }
+    return /^https?:\/\//i.test(s) ? s : "";
+  }
+
+  function sanitizeCardForRecipeShare(card, { maxBlocks = 6, maxText = 420, maxBody = 320, maxLinks = 4 } = {}) {
     if (!card) return null;
     const safeBlocks = (Array.isArray(card.blocks) ? card.blocks : [])
       .filter((b) => b && !b.blobCid && !(b.audioUrl && String(b.audioUrl).includes("/api/local-media/")) && !(b.videoUrl && String(b.videoUrl).includes("/api/local-media/")))
-      .slice(0, 6)
+      .slice(0, maxBlocks)
       .map((b) => {
-        if (b.type === "text") return { type: "text", text: String(b.text || "").slice(0, 420) };
-        if (b.type === "image" && b.imageUrl && !String(b.imageUrl).startsWith("data:")) return { type: "image", imageUrl: b.imageUrl, caption: String(b.caption || "").slice(0, 80) };
-        if (b.type === "audio" && b.audioUrl) return { type: "audio", label: String(b.label || "").slice(0, 64), audioUrl: b.audioUrl, adapterId: b.adapterId || "", sourceUrl: b.sourceUrl || "", durationSec: Number(b.durationSec || 0) };
-        if (b.type === "video" && (b.videoUrl || b.embedUrl)) return { type: "video", provider: b.provider || "native", videoId: b.videoId || "", videoUrl: b.videoUrl || "", embedUrl: b.embedUrl || "", posterUrl: b.posterUrl || "", label: String(b.label || "").slice(0, 64), durationSec: Number(b.durationSec || 0), subtitles: Array.isArray(b.subtitles) ? b.subtitles.slice(0, 3) : [] };
-        if (b.type === "quote") return { type: "quote", text: String(b.text || "").slice(0, 220), cite: String(b.cite || "").slice(0, 60) };
+        if (b.type === "text") {
+          const txt = String(b.text || "").trim().slice(0, maxText);
+          return txt ? { type: "text", text: txt } : null;
+        }
+        if (b.type === "image") {
+          const imgU = unwrapShareableMediaUrl(b.imageUrl);
+          return imgU ? { type: "image", imageUrl: imgU, caption: String(b.caption || "").slice(0, 80) } : null;
+        }
+        if (b.type === "audio") {
+          const audU = unwrapShareableMediaUrl(b.audioUrl);
+          const srcU = unwrapShareableMediaUrl(b.sourceUrl);
+          const archId = String(b.archiveIdentifier || "").trim().slice(0, 120);
+          if (!audU && !archId) return null;
+          return {
+            type: "audio",
+            label: String(b.label || "").slice(0, 64),
+            audioUrl: audU,
+            archiveIdentifier: archId,
+            adapterId: b.adapterId || "",
+            sourceUrl: srcU,
+            durationSec: Number(b.durationSec || 0),
+          };
+        }
+        if (b.type === "video") {
+          const vidU = unwrapShareableMediaUrl(b.videoUrl);
+          const embU = unwrapShareableMediaUrl(b.embedUrl);
+          if (!vidU && !embU) return null;
+          return {
+            type: "video",
+            provider: b.provider || "native",
+            videoId: b.videoId || "",
+            videoUrl: vidU,
+            embedUrl: embU,
+            posterUrl: unwrapShareableMediaUrl(b.posterUrl),
+            label: String(b.label || "").slice(0, 64),
+            durationSec: Number(b.durationSec || 0),
+          };
+        }
+        if (b.type === "quote") {
+          const qTxt = String(b.text || "").trim().slice(0, Math.min(220, maxText));
+          return qTxt ? { type: "quote", text: qTxt, cite: String(b.cite || "").slice(0, 60) } : null;
+        }
         return null;
       })
       .filter(Boolean);
     const links = (Array.isArray(card.outgoingLinks) ? card.outgoingLinks : [])
       .filter((l) => l && l.url && /^https?:\/\//i.test(l.url))
-      .slice(0, 4)
+      .slice(0, maxLinks)
       .map((l) => ({ id: l.id || "lnk", label: String(l.label || "").slice(0, 64), url: l.url, status: "ok" }));
     return {
       title: String(card.title || T("Rezept-Karte", "Recipe Card")).slice(0, 120),
@@ -40277,12 +40329,140 @@
       cluster: String(card.cluster || card.author || "Rezept").slice(0, 48),
       color: card.color || "#368470",
       format: card.format || "text",
-      body: String(card.body || "").slice(0, 320),
-      coverImage: card.coverImage && !String(card.coverImage).startsWith("data:") ? card.coverImage : "",
+      body: String(card.body || "").slice(0, maxBody),
+      coverImage: unwrapShareableMediaUrl(card.coverImage),
       tags: (Array.isArray(card.tags) ? card.tags : []).slice(0, 8),
       outgoingLinks: links,
-      blocks: safeBlocks.length ? safeBlocks : [{ type: "text", text: String(card.body || card.title || "").slice(0, 320) }],
+      blocks: safeBlocks.length ? safeBlocks : [{ type: "text", text: String(card.body || card.title || "").slice(0, maxBody) }],
     };
+  }
+
+  function compactCardForRecipeShare(c) {
+    if (!c) return null;
+    const o = { t: c.title || "" };
+    if (c.author) o.a = c.author;
+    if (c.cluster && c.cluster !== c.author) o.cl = c.cluster;
+    if (c.color && c.color !== "#368470") o.c = c.color;
+    if (c.format && c.format !== "text") o.f = c.format;
+    if (c.body) o.b = c.body;
+    if (c.coverImage) o.im = c.coverImage;
+    if (Array.isArray(c.tags) && c.tags.length) o.tg = c.tags;
+    if (Array.isArray(c.outgoingLinks) && c.outgoingLinks.length) {
+      o.lk = c.outgoingLinks.map((l) => (l.label ? [l.url, l.label] : [l.url]));
+    }
+    if (Array.isArray(c.blocks) && c.blocks.length) {
+      const bl = c.blocks
+        .map((b) => {
+          if (b.type === "text") return b.text === c.body && c.blocks.length === 1 ? null : { y: "t", x: b.text };
+          if (b.type === "image") return { y: "i", u: b.imageUrl, ...(b.caption ? { p: b.caption } : {}) };
+          if (b.type === "audio") {
+            return {
+              y: "a",
+              ...(b.label ? { l: b.label } : {}),
+              ...(b.audioUrl ? { u: b.audioUrl } : {}),
+              ...(b.archiveIdentifier ? { ar: b.archiveIdentifier } : {}),
+              ...(b.adapterId ? { ad: b.adapterId } : {}),
+              ...(b.sourceUrl ? { su: b.sourceUrl } : {}),
+              ...(b.durationSec ? { d: Math.round(Number(b.durationSec)) } : {}),
+            };
+          }
+          if (b.type === "video") {
+            return {
+              y: "v",
+              ...(b.provider && b.provider !== "native" ? { pr: b.provider } : {}),
+              ...(b.videoId ? { id: b.videoId } : {}),
+              ...(b.videoUrl ? { u: b.videoUrl } : {}),
+              ...(b.embedUrl ? { e: b.embedUrl } : {}),
+              ...(b.posterUrl ? { po: b.posterUrl } : {}),
+              ...(b.label ? { l: b.label } : {}),
+              ...(b.durationSec ? { d: Math.round(Number(b.durationSec)) } : {}),
+            };
+          }
+          if (b.type === "quote") return { y: "q", x: b.text, ...(b.cite ? { ci: b.cite } : {}) };
+          return null;
+        })
+        .filter(Boolean);
+      if (bl.length) o.bl = bl;
+    }
+    return o;
+  }
+
+  function expandCompactCardFromRecipeShare(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    if (raw.title !== undefined) return raw; // v1 legacy object
+    const body = String(raw.b || "");
+    const blocks = Array.isArray(raw.bl) && raw.bl.length
+      ? raw.bl
+          .map((b) => {
+            if (!b) return null;
+            if (b.y === "t") return { type: "text", text: String(b.x || "") };
+            if (b.y === "i" && b.u) return { type: "image", imageUrl: String(b.u), caption: String(b.p || "") };
+            if (b.y === "a" && (b.u || b.ar)) {
+              return {
+                type: "audio",
+                label: String(b.l || ""),
+                audioUrl: String(b.u || ""),
+                archiveIdentifier: String(b.ar || ""),
+                adapterId: String(b.ad || ""),
+                sourceUrl: String(b.su || ""),
+                durationSec: Number(b.d || 0),
+              };
+            }
+            if (b.y === "v" && (b.u || b.e)) {
+              return {
+                type: "video",
+                provider: String(b.pr || "native"),
+                videoId: String(b.id || ""),
+                videoUrl: String(b.u || ""),
+                embedUrl: String(b.e || ""),
+                posterUrl: String(b.po || ""),
+                label: String(b.l || ""),
+                durationSec: Number(b.d || 0),
+              };
+            }
+            if (b.y === "q") return { type: "quote", text: String(b.x || ""), cite: String(b.ci || "") };
+            return null;
+          })
+          .filter(Boolean)
+      : body || raw.t
+        ? [{ type: "text", text: body || String(raw.t || "") }]
+        : [];
+    const outgoingLinks = Array.isArray(raw.lk)
+      ? raw.lk
+          .filter((x) => Array.isArray(x) && x[0])
+          .map((x, i) => ({ id: `lnk-${i}`, url: String(x[0]), label: String(x[1] || ""), status: "ok" }))
+      : [];
+    return {
+      title: String(raw.t || T("Rezept-Karte", "Recipe Card")),
+      author: String(raw.a || raw.cl || "Feed"),
+      cluster: String(raw.cl || raw.a || "Rezept"),
+      color: String(raw.c || "#368470"),
+      format: String(raw.f || "text"),
+      body,
+      coverImage: String(raw.im || ""),
+      tags: Array.isArray(raw.tg) ? raw.tg : [],
+      outgoingLinks,
+      blocks,
+    };
+  }
+
+  function expandCompactCardRecipePayload(obj) {
+    if (!obj || typeof obj !== "object") return null;
+    if (obj.v === 2 && obj.c) {
+      const r = obj.r || {};
+      return {
+        v: 2,
+        from: String(obj.f || ""),
+        cover: expandCompactCardFromRecipeShare(obj.c),
+        recipe: {
+          tags: r.t && typeof r.t === "object" ? r.t : {},
+          adapters: Array.isArray(r.a) ? r.a : [],
+          rssUrl: String(r.u || ""),
+        },
+        subCards: Array.isArray(obj.s) ? obj.s.map(expandCompactCardFromRecipeShare).filter(Boolean) : [],
+      };
+    }
+    return obj;
   }
 
   function encodeCardRecipePayload(payload) {
@@ -40292,25 +40472,68 @@
     return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
 
+  async function encodeCardRecipeTokenAsync(payload) {
+    const rawJson = JSON.stringify(payload);
+    const rawBytes = new TextEncoder().encode(rawJson);
+    let plainBin = "";
+    rawBytes.forEach((b) => (plainBin += String.fromCharCode(b)));
+    const plain = btoa(plainBin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    if (typeof CompressionStream === "undefined") return plain;
+    try {
+      const cs = new CompressionStream("deflate-raw");
+      const w = cs.writable.getWriter();
+      w.write(rawBytes);
+      w.close();
+      const compBuf = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+      let cbin = "";
+      compBuf.forEach((b) => (cbin += String.fromCharCode(b)));
+      const zTok = "z." + btoa(cbin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      return zTok.length < plain.length ? zTok : plain;
+    } catch {
+      return plain;
+    }
+  }
+
   function decodeCardRecipeHash(rawHash) {
-    const m = String(rawHash || "").match(/#card-recipe=([A-Za-z0-9_-]+)/);
+    const m = String(rawHash || "").match(/[#?&]card-recipe=([A-Za-z0-9_.-]+)/);
     if (!m) return null;
     const tok = m[1];
+    if (tok.startsWith("z.")) return null;
     const pad = tok.length % 4 ? "=".repeat(4 - (tok.length % 4)) : "";
     const bin = atob(tok.replace(/-/g, "+").replace(/_/g, "/") + pad);
     const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
-    return JSON.parse(new TextDecoder().decode(bytes));
+    return expandCompactCardRecipePayload(JSON.parse(new TextDecoder().decode(bytes)));
+  }
+
+  async function decodeCardRecipeHashAsync(rawHash) {
+    const m = String(rawHash || "").match(/[#?&]card-recipe=([A-Za-z0-9_.-]+)/);
+    if (!m) return null;
+    const tok = m[1];
+    if (tok.startsWith("z.")) {
+      if (typeof DecompressionStream === "undefined") return null;
+      const b64 = tok.slice(2);
+      const pad = b64.length % 4 ? "=".repeat(4 - (b64.length % 4)) : "";
+      const bin = atob(b64.replace(/-/g, "+").replace(/_/g, "/") + pad);
+      const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+      const ds = new DecompressionStream("deflate-raw");
+      const w = ds.writable.getWriter();
+      w.write(bytes);
+      w.close();
+      const outText = await new Response(ds.readable).text();
+      return expandCompactCardRecipePayload(JSON.parse(outText));
+    }
+    return decodeCardRecipeHash(rawHash);
   }
 
   async function shareCardAsIsolatedRecipe(baseId) {
     const sp = activeSpace();
     const card = DATA.cards.find((c) => c.id === baseId) || state.currentTiles.find((t) => t.baseId === baseId);
     if (!card) return null;
-    const cover = sanitizeCardForRecipeShare(card);
-    if (!cover) return null;
+    const coverFull = sanitizeCardForRecipeShare(card);
+    if (!coverFull) return null;
     const spTags = flattenedTags(sp);
     const recTags = {};
-    for (const tg of cover.tags || []) {
+    for (const tg of coverFull.tags || []) {
       const k = String(tg || "").trim();
       if (!k) continue;
       recTags[k] = Number.isFinite(spTags[k]) ? clamp(spTags[k], 0.4, 1.5) : 1.0;
@@ -40319,7 +40542,7 @@
     const directChildren = DATA.cards.filter((c) => c && c.isDepthChildOf === card.id).slice(0, 4);
     let subPool = directChildren;
     if (subPool.length < 3) {
-      const coverTagSet = new Set((cover.tags || []).map((x) => String(x).toLowerCase()));
+      const coverTagSet = new Set((coverFull.tags || []).map((x) => String(x).toLowerCase()));
       const related = state.currentTiles
         .filter((t) => t && !t.isToothGap && !t.isClearing && t.baseId !== card.id && !subPool.some((s) => s.id === t.baseId))
         .map((t) => {
@@ -40333,35 +40556,80 @@
         .map((x) => x.base);
       subPool = [...subPool, ...related];
     }
-    const subCards = subPool.map((sc) => sanitizeCardForRecipeShare(sc)).filter(Boolean).slice(0, 4);
-    const payload = {
-      v: 1,
-      from: (window.FEED_SOCIAL?.getIdentitySync?.()?.name) || T("Freund", "Friend"),
-      cover,
-      recipe: {
-        tags: recTags,
-        adapters: activeSpaceAdapters(sp).slice(0, 5),
-        rssUrl: card.rssFeedUrl && /^https?:\/\//i.test(card.rssFeedUrl) ? card.rssFeedUrl : "",
-      },
-      subCards,
-    };
-    const hash = `#card-recipe=${encodeCardRecipePayload(payload)}`;
+
+    const fromName = (window.FEED_SOCIAL?.getIdentitySync?.()?.name) || T("Freund", "Friend");
+    const recCompact = {};
+    if (Object.keys(recTags).length) recCompact.t = recTags;
+    const recAdapters = activeSpaceAdapters(sp).slice(0, 5);
+    if (recAdapters.length) recCompact.a = recAdapters;
+    if (card.rssFeedUrl && /^https?:\/\//i.test(card.rssFeedUrl)) recCompact.u = card.rssFeedUrl;
+
+    const urlBase = `${location.origin}${location.pathname}#card-recipe=`;
+    const WHATSAPP_SAFE_MAX = 1750;
+    const tiers = [
+      { subLimit: 4, coverOpts: { maxBlocks: 5, maxText: 320, maxBody: 260, maxLinks: 3 }, subOpts: { maxBlocks: 2, maxText: 140, maxBody: 140, maxLinks: 1 } },
+      { subLimit: 2, coverOpts: { maxBlocks: 4, maxText: 260, maxBody: 220, maxLinks: 2 }, subOpts: { maxBlocks: 1, maxText: 120, maxBody: 120, maxLinks: 1 } },
+      { subLimit: 1, coverOpts: { maxBlocks: 3, maxText: 220, maxBody: 180, maxLinks: 2 }, subOpts: { maxBlocks: 1, maxText: 100, maxBody: 100, maxLinks: 1 } },
+      { subLimit: 0, coverOpts: { maxBlocks: 4, maxText: 260, maxBody: 220, maxLinks: 2 }, subOpts: {} },
+      { subLimit: 0, coverOpts: { maxBlocks: 2, maxText: 160, maxBody: 140, maxLinks: 1 }, subOpts: {} },
+      { subLimit: 0, coverOpts: { maxBlocks: 1, maxText: 110, maxBody: 100, maxLinks: 1 }, subOpts: {} },
+    ];
+
+    let chosenToken = "";
+    let chosenPayload = null;
+    let chosenSubsCount = 0;
+    for (const tier of tiers) {
+      const cov = sanitizeCardForRecipeShare(card, tier.coverOpts);
+      const subs = tier.subLimit > 0
+        ? subPool.slice(0, tier.subLimit).map((sc) => sanitizeCardForRecipeShare(sc, tier.subOpts)).filter(Boolean)
+        : [];
+      const compactPayload = {
+        v: 2,
+        ...(fromName ? { f: fromName } : {}),
+        c: compactCardForRecipeShare(cov),
+        ...(Object.keys(recCompact).length ? { r: recCompact } : {}),
+        ...(subs.length ? { s: subs.map(compactCardForRecipeShare).filter(Boolean) } : {}),
+      };
+      const tok = await encodeCardRecipeTokenAsync(compactPayload);
+      chosenToken = tok;
+      chosenPayload = compactPayload;
+      chosenSubsCount = subs.length;
+      if (urlBase.length + tok.length <= WHATSAPP_SAFE_MAX) break;
+    }
+
+    const hash = `#card-recipe=${chosenToken}`;
     const fullUrl = `${location.origin}${location.pathname}${hash}`;
     let copied = false;
     try {
       await navigator.clipboard?.writeText(fullUrl);
       copied = true;
     } catch {}
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = fullUrl;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        ta.remove();
+      } catch {}
+    }
+    const layerNote = chosenSubsCount > 0
+      ? T(`${chosenSubsCount} Schichten · ${fullUrl.length} Z.`, `${chosenSubsCount} layers · ${fullUrl.length} chars`)
+      : T(`kompakt · ${fullUrl.length} Z.`, `compact · ${fullUrl.length} chars`);
     toast(
       copied
-        ? T(`Rezept-Karte „${shortLabel(cover.title, 26)}“ kopiert (${subCards.length} Schichten dahinter)`, `Recipe card “${shortLabel(cover.title, 26)}” copied (${subCards.length} layers behind)`)
-        : T("Rezept-Karten-Link erstellt", "Recipe card link created")
+        ? T(`Karten-Link „${shortLabel(coverFull.title, 24)}“ kopiert (${layerNote})`, `Card link “${shortLabel(coverFull.title, 24)}” copied (${layerNote})`)
+        : T(`Karten-Link erstellt (${layerNote})`, `Card link created (${layerNote})`)
     );
-    return { hash, fullUrl, payload };
+    return { hash, fullUrl, payload: chosenPayload };
   }
 
-  function openCardRecipeFromHash(rawHash, { fromUrlHash = true } = {}) {
-    const obj = decodeCardRecipeHash(rawHash);
+  async function openCardRecipeFromHash(rawHash, { fromUrlHash = true } = {}) {
+    const obj = await decodeCardRecipeHashAsync(rawHash);
     if (!obj || !obj.cover || !obj.cover.title) return false;
     const coverId = `cr-cover-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const coverCard = {
@@ -40428,6 +40696,10 @@
     // Open calmly directly in the in-place Reader WITHOUT spawning a clutter bay in state.spaces!
     if (state.appMode !== "feed") setAppMode("feed");
     openCardReader(coverCard);
+    state.cam.x = state.target.x;
+    state.cam.y = state.target.y;
+    state.zoom = state.targetZoom = 1.0;
+    state.vel.x = state.vel.y = 0;
     toast(T(`Geteilte Karte „${shortLabel(coverCard.title, 26)}“ geöffnet`, `Opened shared card “${shortLabel(coverCard.title, 26)}”`));
     return true;
   }
@@ -40849,10 +41121,22 @@
   });
 
   function checkArtifactHashOpen() {
-    if (location.hash && location.hash.startsWith("#card-recipe=")) {
-      try {
-        openCardRecipeFromHash(location.hash);
-      } catch {}
+    const rawHashOrSearch =
+      location.hash && location.hash.startsWith("#card-recipe=")
+        ? location.hash
+        : location.search && location.search.includes("card-recipe=")
+          ? location.search
+          : "";
+    if (rawHashOrSearch) {
+      openCardRecipeFromHash(rawHashOrSearch)
+        .then((ok) => {
+          if (!ok) {
+            toast(T("Geteilter Karten-Link war unvollständig/abgeschnitten — bitte neu teilen", "Shared card link was truncated — please re-share"));
+          }
+        })
+        .catch(() => {
+          toast(T("Geteilter Karten-Link war unvollständig/abgeschnitten — bitte neu teilen", "Shared card link was truncated — please re-share"));
+        });
     } else if (location.hash && location.hash.startsWith("#cowatch=")) {
       const rid = decodeURIComponent(location.hash.slice("#cowatch=".length)).replace(/[^a-z0-9_-]/gi, "").slice(0, 24);
       if (rid) joinCoWatchRoom(rid);
