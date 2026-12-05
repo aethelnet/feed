@@ -8353,8 +8353,8 @@
     }
 
     // V81C: Show a calm live-loading card while /api/adapters/context-dive fetches fresh results
-    // instead of polluting a clean Space with old cards from other Spaces!
-    if (!isClosedCol && base._ctxDepthLoading && !coreItems.length) {
+    // even when 1-3 local neighbors already exist so the user always sees zoom-triggered search is running!
+    if (!isClosedCol && base._ctxDepthLoading && coreItems.length < 4) {
       const searchSummary = [
         ...(anchorLens && anchorLens.anchors ? anchorLens.anchors : []),
         ...((anchorLens && anchorLens.includeTags) || []).map((x) => `#${x}`),
@@ -10976,7 +10976,16 @@
 
     base._ctxDepthSigByZ = { ...(base._ctxDepthSigByZ || {}), [depthKey]: specSig };
     base._ctxDepthLoading = true;
-    if (state.floorZ < 0 || state.dilationLevel > 0) renderGrid();
+    const ctxSummary = [
+      ...(lens.anchors || []),
+      ...effectiveInclude.map((t) => `#${t}`),
+    ].slice(0, 4).join(" · ") || base.title || "";
+    if (state.floorZ < 0 || state.dilationLevel > 0) {
+      renderGrid();
+      if (ctxSummary) {
+        toast(T(`Kontext-Suche beim Reinzoomen: ${shortLabel(ctxSummary, 44)}…`, `Zoom context search: ${shortLabel(ctxSummary, 44)}…`));
+      }
+    }
     const depthNum = Math.max(1, Math.min(4, Math.abs(Number(depthZ || -1))));
     const excludeIds = [
       base.id,
@@ -23362,7 +23371,7 @@
     if (!/^https?:\/\//i.test(s)) return null;
     try {
       const u = new URL(s);
-      const host = u.hostname.replace(/^www\./, "").toLowerCase();
+      const host = u.hostname.replace(/^(?:www|m|mobile)\./i, "").toLowerCase();
       const parts = u.pathname.split("/").filter(Boolean);
       // YouTube / YouTube Music / Shorts / youtu.be
       let ytId = "";
