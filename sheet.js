@@ -6278,14 +6278,20 @@
 
     const sheetBodyHtml = renderSheetBodyHtml(doc, true);
     const normSt = normalizeSheetStyle(doc.sheetStyle);
+    const sheetTpl = normalizeSheetTemplate(doc.template);
     const cardStyle =
-      normSt.bg || normSt.ink || normSt.accent || normSt.bgImage || normSt.font !== "modern"
+      normSt.bg || normSt.ink || normSt.accent || normSt.bgImage || normSt.font !== "modern" || sheetTpl !== "editorial" || normSt.density !== "normal"
         ? {
             font: normSt.font || "modern",
             bg: normSt.bg || "",
-            ink: normSt.ink || "",
+            ink: normSt.ink || (normSt.bg ? sheetAutoContrastInk(normSt.bg) : ""),
             accent: normSt.accent || "",
             bgImageUrl: normSt.bgImage || "",
+            hasExplicitBg: !!normSt.bg,
+            hasExplicitAccent: !!normSt.accent,
+            sheetTpl,
+            sheetDensity: normSt.density || "normal",
+            ...(sheetTpl === "zine" ? { border: "zine" } : {}),
           }
         : null;
     const cardId = sheetState.bridge.publishSheetCard({

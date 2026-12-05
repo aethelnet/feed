@@ -10010,11 +10010,14 @@
   }
 
   function buildTileCustomCssVars(cs) {
-    const parts = [
-      `--cs-bg:${cs.bg}`,
-      `--cs-ink:${cs.ink}`,
-      `--cs-accent:${cs.accent}`,
-    ];
+    const parts = [];
+    if (cs.hasExplicitBg !== false) {
+      parts.push(`--cs-bg:${cs.bg}`);
+      parts.push(`--cs-ink:${cs.ink}`);
+    }
+    if (cs.hasExplicitAccent !== false) {
+      parts.push(`--cs-accent:${cs.accent}`);
+    }
     if (cs.radius !== null && cs.radius !== undefined && cs.tileMode !== "mosaic") {
       parts.push(`border-radius:${clamp(Number(cs.radius), 0, 28)}px`);
     }
@@ -10026,7 +10029,7 @@
     if (bgV) parts.push(bgV);
     const safe = sanitizeSafeCss(cs.customCss);
     if (safe) parts.push(safe);
-    return parts.join(";") + ";";
+    return parts.length ? parts.join(";") + ";" : "";
   }
 
   function buildBlockCadRender(b) {
@@ -10149,6 +10152,10 @@
       customFontCid: typeof raw.customFontCid === "string" && raw.customFontCid ? raw.customFontCid : null,
       customFontFamily: typeof raw.customFontFamily === "string" && SAFE_FONT_FAM_RE.test(raw.customFontFamily) ? raw.customFontFamily : "",
       customFontLabel: typeof raw.customFontLabel === "string" ? raw.customFontLabel.slice(0, 24) : "",
+      hasExplicitBg: raw.hasExplicitBg === false ? false : true,
+      hasExplicitAccent: raw.hasExplicitAccent === false ? false : true,
+      sheetTpl: ["editorial", "tufte", "zine"].includes(raw.sheetTpl) ? raw.sheetTpl : "",
+      sheetDensity: ["compact", "normal", "airy"].includes(raw.sheetDensity) ? raw.sheetDensity : "",
     };
   }
 
@@ -10759,7 +10766,11 @@
     const base = DATA.cards.find((x) => x.id === (c.baseId || c.id));
     const vis = c.visibility || (base && base.visibility) || "public";
     const stripped = !!(c.stripStyleForPublic || (base && base.stripStyleForPublic));
-    const rawStyle = c.cardStyle || (base && base.cardStyle) || null;
+    const rawStyle =
+      c.cardStyle ||
+      (base && base.cardStyle) ||
+      extractSheetStyleFromSocialHtml(c.sheetBodyHtml || (base && base.sheetBodyHtml) || "") ||
+      null;
     if (!rawStyle) return null;
     if (vis === "public" && stripped) return null;
     return normalizeCardStyle(rawStyle);
@@ -12794,7 +12805,11 @@
       `;
     }
 
-    const bodyStr = String(t.body || "").trim();
+    const rawBodyInit = String(t.body || "").trim();
+    const bodyStr =
+      (t.sheetBodyHtml || t.isSocialRelayPost || t.sheetDocId || /!\[[^\]]*\]\((?:data:|blob:)/i.test(rawBodyInit))
+        ? stripSheetMarkdownForSnippet(rawBodyInit, t.title || "")
+        : rawBodyInit;
     const titleStr = String(t.title || "").trim();
     let host = "";
     const origUrl = Array.isArray(t.outgoingLinks) && t.outgoingLinks[0] && t.outgoingLinks[0].url;
@@ -13678,6 +13693,13 @@
           state.unfoldedCard.card = mergedCard;
           state.unfoldedCard.uid = t.uid;
           const cs = effectiveCardStyle(mergedCard);
+          const ufRawSheet = typeof mergedCard.sheetBodyHtml === "string" ? mergedCard.sheetBodyHtml.trim() : "";
+          const ufSheetTpl = ufRawSheet
+            ? (cs && cs.sheetTpl) || (ufRawSheet.includes("sh-tpl-tufte") ? "tufte" : ufRawSheet.includes("sh-tpl-zine") ? "zine" : "editorial")
+            : "";
+          const ufSheetCls = ufRawSheet
+            ? ` is-sheet-tile${ufSheetTpl && ufSheetTpl !== "editorial" ? ` is-sheet-${ufSheetTpl}` : ""}${cs && cs.hasExplicitBg !== false ? " has-sheet-paper" : ""}`
+            : "";
           const ufStyleCls = cs ? `has-custom-style pat-${cs.pattern} bdr-${cs.border} f-${cs.font} ${bgImageCls(cs)}` : "";
           const ufStyleVars = cs ? buildTileCustomCssVars(cs) : "";
           const dockCls = t.isForgeDocked ? ` is-forge-docked dock-${t.dockSide || "right"}` : "";
@@ -13701,7 +13723,7 @@
               </div>`
             : "";
           return `
-          <article class="tile is-unfolded${dockCls} ${ufStyleCls}" style="--card-col:${esc(t.color)};${esc(ufStyleVars)}width:${cardDims.w}px;height:${cardDims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}">
+          <article class="tile is-unfolded${dockCls}${ufSheetCls} ${ufStyleCls}" style="--card-col:${esc(t.color)};${esc(ufStyleVars)}width:${cardDims.w}px;height:${cardDims.h}px;left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}">
             ${dockStripHtml}
             ${sharedStripHtml}
             ${buildReaderInnerHtml(mergedCard, sp, tw, true)}
@@ -14018,7 +14040,15 @@
         const visMeta = detectTileDefaultVisual(t);
         const hMeta = buildCardHeadlineMeta(t);
         const compLayout = t.layout && Array.isArray(t.layout.panes) && (t.layout.panes.length > 1 || (t.layout.cols || 1) > 1 || (t.layout.rows || 1) > 1) ? t.layout : null;
-        const isHeroImage = !compLayout && visMeta.kind === "image" && visMeta.blk;
+        const rawSheetHtml = !compLayout && !t.isUnfolded && typeof t.sheetBodyHtml === "string" ? t.sheetBodyHtml.trim() : "";
+        const hasSheetPreview = Boolean(rawSheetHtml && !t.isInterstitial && !(t.socialE2ee && !t.socialE2eeDecrypted));
+        const sheetTpl = hasSheetPreview
+          ? (cs && cs.sheetTpl) || (rawSheetHtml.includes("sh-tpl-tufte") ? "tufte" : rawSheetHtml.includes("sh-tpl-zine") ? "zine" : "editorial")
+          : "";
+        const sheetTileCls = hasSheetPreview
+          ? ` is-sheet-tile${sheetTpl && sheetTpl !== "editorial" ? ` is-sheet-${sheetTpl}` : ""}${cs && cs.hasExplicitBg !== false ? " has-sheet-paper" : ""}`
+          : "";
+        const isHeroImage = !compLayout && !hasSheetPreview && visMeta.kind === "image" && visMeta.blk;
         const mediaImgs = [];
         if (isHeroImage) {
           const primaryUrl = visMeta.blk.imageUrl || (visMeta.blk.blobCid ? state.blobUrls[visMeta.blk.blobCid] : null);
@@ -14040,7 +14070,7 @@
             }
           }
         }
-        const isAudioWithCover = !compLayout && visMeta.kind === "audio" && !!visMeta.coverUrl;
+        const isAudioWithCover = !compLayout && !hasSheetPreview && visMeta.kind === "audio" && !!visMeta.coverUrl;
         let heroMediaHtml = "";
         const mediaBadgeHtml = visMeta?.isVideoPoster
           ? `<span class="t-media-badge is-video mono">${visMeta.isAudioEmbed ? "♪" : "▶"} ${esc(visMeta.providerTag || "VIDEO")}${visMeta.durationSec ? ` · ${ENG.fmtTime(visMeta.durationSec)}` : ""}</span>`
@@ -14051,10 +14081,10 @@
             : "";
         let singleHeroImgUrl = null;
         let singleHeroVisEl = "";
-        const isVideoCardTile = !compLayout && !!(visMeta?.isVideoPoster || visMeta?.kind === "video-facade");
+        const isVideoCardTile = !compLayout && !hasSheetPreview && !!(visMeta?.isVideoPoster || visMeta?.kind === "video-facade");
         if (compLayout) {
           heroMediaHtml = `<div class="t-comp-stage-wrap" data-open-uid="${esc(t.uid)}">${renderCompositionStageHtml(compLayout, cs || t.cardStyle, { mode: "mini", cardUid: t.uid })}</div>`;
-        } else if (visMeta.kind === "video-facade") {
+        } else if (!hasSheetPreview && visMeta.kind === "video-facade") {
           heroMediaHtml = `<div class="t-hero-media is-video-facade-tile" data-open-uid="${esc(t.uid)}"><span class="t-vf-glyph mono">${visMeta.isAudioEmbed ? "♪" : "▶"}</span>${mediaBadgeHtml}</div>`;
         } else if (isAudioWithCover) {
           // Square 1:1 uncropped record-sleeve header lives cleanly inside .t-vinner so 1:1 album covers are NEVER cropped into landscape!
@@ -14134,9 +14164,11 @@
           rawBodyClean.length > 0 &&
           (rawBodyClean.toLowerCase() === String(t.author || "").trim().toLowerCase() ||
             rawBodyClean.toLowerCase() === String(t.meta || "").trim().toLowerCase());
-        const cleanMidHtml = compLayout || isHeroImage ? "" : renderTileMidHtml(t, hMeta.label);
+        const cleanMidHtml = compLayout || isHeroImage || hasSheetPreview ? "" : renderTileMidHtml(t, hMeta.label);
         const mainBodyHtml = compLayout
           ? ""
+          : hasSheetPreview
+          ? `<div class="t-sheet-preview" data-open-uid="${esc(t.uid)}"><div class="t-sheet-mini-page cm-sheet-body">${rawSheetHtml}</div></div>`
           : isHeroImage
           ? isDupVideoAuthorBody || !rawBodyClean
             ? ""
@@ -14176,7 +14208,9 @@
         let useCoverHead = false;
         let isBookCoverHead = false;
         if (!compLayout && !t.isUnfolded) {
-          if (isVideoCardTile) {
+          if (hasSheetPreview) {
+            edCls = " ed-sheet-preview";
+          } else if (isVideoCardTile) {
             edCls = " ed-framed";
           } else if (isHeroImage) {
             isBookCoverHead =
@@ -14307,7 +14341,7 @@
             </div>`
           : "";
         return `
-        <article class="${cls}${mediaCls}${arCls}${edCls}${deckStackCls}${islandCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
+        <article class="${cls}${sheetTileCls}${mediaCls}${arCls}${edCls}${deckStackCls}${islandCls}${bloomCls}${t.isParted ? " is-parted" : ""}${trace.myReplies.length ? " has-user-comment" : ""}" style="${csVars}${bloomVars}${arStyle}${stackZ}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%)${stackRot}${stackScale};" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-sub-tier="${sub.tier}"${islandAttrs}${t.isStackCard ? ` data-stack-idx="${t.stackIdx}"` : ""}>
           ${stackIdxBadge}
           ${islandPillHtml}
           ${anchorBannerHtml}
@@ -30757,6 +30791,48 @@
     return "";
   }
 
+  function stripSheetMarkdownForSnippet(md, title = "") {
+    let s = String(md || "").replace(/\r\n?/g, "\n").trim();
+    if (!s) return "";
+    // Drop appended footnote/references footer
+    s = s.replace(/\n---\n+##\s*(?:References|Quellen)\b[\s\S]*$/i, "");
+    // Strip markdown images completely (especially raw data:image/... and blob:... URIs!)
+    s = s.replace(/!\[[^\]]*\]\([^)]*\)/g, " ");
+    // Strip any stray raw data:image/ or blob: tokens
+    s = s.replace(/\b(?:data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+|blob:https?:\/\/\S+)/gi, " ");
+    // Unwrap markdown links [label](url) -> label
+    s = s.replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:)[^)]+\)/gi, "$1");
+    // Remove footnote references [^1]
+    s = s.replace(/\[\^\d+\]/g, "");
+    const titleNorm = String(title || "").trim().toLowerCase();
+    const lines = s.split("\n");
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      let ln = lines[i].trim();
+      if (!ln) continue;
+      if (/^---+$/.test(ln)) continue;
+      // Drop leading duplicate "# Title" heading
+      if (out.length === 0 && /^#{1,3}\s+/.test(ln)) {
+        const strippedH = ln.replace(/^#{1,3}\s+/, "").trim();
+        if (!titleNorm || strippedH.toLowerCase() === titleNorm) continue;
+        ln = strippedH;
+      } else {
+        ln = ln.replace(/^#{1,6}\s+/, "");
+      }
+      // Drop pure hashtag metadata line at top
+      if (out.length === 0 && /^(?:#[a-z0-9äöüß_-]+\s*)+$/i.test(ln)) continue;
+      ln = ln
+        .replace(/^>\s?/, "")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/__([^_]+)__/g, "$1")
+        .replace(/\*([^*\n]+)\*/g, "$1")
+        .replace(/`([^`\n]+)`/g, "$1")
+        .trim();
+      if (ln) out.push(ln);
+    }
+    return out.join(" · ").replace(/\s+/g, " ").trim().slice(0, 260);
+  }
+
   function extractSheetStyleFromSocialHtml(htmlStr) {
     const raw = String(htmlStr || "");
     if (!raw || raw.indexOf("data-sh-style=") === -1) return null;
@@ -30769,15 +30845,26 @@
         if (eq <= 0) continue;
         kv[part.slice(0, eq).trim().toLowerCase()] = part.slice(eq + 1).trim();
       }
-      const out = {};
+      const out = {
+        hasExplicitBg: false,
+        hasExplicitAccent: false,
+      };
       if (/^#[0-9a-f]{6}$/i.test(kv.bg || "")) {
         out.bg = kv.bg;
         out.ink = /^#[0-9a-f]{6}$/i.test(kv.ink || "") ? kv.ink : isDarkHex(kv.bg) ? "#f2f1ec" : "#1a1a1a";
+        out.hasExplicitBg = true;
       }
-      if (/^#[0-9a-f]{6}$/i.test(kv.accent || "")) out.accent = kv.accent;
+      if (/^#[0-9a-f]{6}$/i.test(kv.accent || "")) {
+        out.accent = kv.accent;
+        out.hasExplicitAccent = true;
+      }
       if (["editorial", "modern", "mono", "poster"].includes(kv.font)) out.font = kv.font;
-      if (kv.tpl === "zine") out.border = "zine";
-      if (!Object.keys(out).length) return null;
+      if (["editorial", "tufte", "zine"].includes(kv.tpl)) {
+        out.sheetTpl = kv.tpl;
+        if (kv.tpl === "zine") out.border = "zine";
+      }
+      if (["compact", "normal", "airy"].includes(kv.dens)) out.sheetDensity = kv.dens;
+      if (!out.hasExplicitBg && !out.hasExplicitAccent && !out.font && !out.sheetTpl && !out.sheetDensity) return null;
       return normalizeCardStyle(out);
     } catch {
       return null;
@@ -31996,13 +32083,13 @@
             }
             updated = true;
           }
-          const nextTitle = p.title || (p.bodyText || "").slice(0, 72) || existing.title;
+          const nextTitle = p.title || stripSheetMarkdownForSnippet(p.bodyText || "", "").slice(0, 72) || existing.title;
           if (nextTitle && nextTitle !== existing.title) {
             existing.title = nextTitle;
             updated = true;
           }
-          const nextBody = (p.bodyText || "").slice(0, 240);
-          if (nextBody && nextBody !== existing.body) {
+          const nextBody = stripSheetMarkdownForSnippet(p.bodyText || "", nextTitle).slice(0, 240);
+          if (nextBody !== existing.body) {
             existing.body = nextBody;
             updated = true;
           }
@@ -32050,8 +32137,8 @@
           cluster: p.degree === 1 ? T("1. Grad", "1st deg") : p.degree === 2 ? T("2. Grad", "2nd deg") : p.degree === 3 ? T("3. Grad", "3rd deg") : localTag ? T("Direkt · Lokal", "Direct · Local") : T("Relay", "Relay"),
           color: (extractedStyle && extractedStyle.accent) || "#368470",
           ...(extractedStyle ? { cardStyle: extractedStyle, publicCardStyle: extractedStyle } : {}),
-          title: p.title || (p.bodyText || "").slice(0, 72) || T("Öffentliches Blatt", "Public Sheet"),
-          body: (p.bodyText || "").slice(0, 240),
+          title: p.title || stripSheetMarkdownForSnippet(p.bodyText || "", "").slice(0, 72) || T("Öffentliches Blatt", "Public Sheet"),
+          body: stripSheetMarkdownForSnippet(p.bodyText || "", p.title || "").slice(0, 240),
           sheetBodyHtml: safeHtml,
           ...(coverImg ? { coverImage: coverImg } : {}),
           ...(mediaFmt ? { format: mediaFmt } : {}),
@@ -36515,7 +36602,8 @@
       ? `<button type="button" class="btn primary sm" data-cm-ctx-sharpen="${esc(cid)}">↻ ${T("Tiefe neu laden", "Refresh Depth")}</button>`
       : `<button type="button" class="btn sm" data-ip-ctx-dive="${esc(cid)}">↓ ${T("Reinzoomen", "Dive In")}</button>`;
     const chipCount = anchors.length + pausedAnchors.length + inc.length + exc.length + ghosts.length;
-    const compactMobile = (window.innerWidth || 1280) <= 720 && state.ctxLensExpandedCardId !== cid;
+    const isSheetReader = !!(card && card.sheetBodyHtml);
+    const compactMobile = ((window.innerWidth || 1280) <= 720 || isSheetReader) && state.ctxLensExpandedCardId !== cid;
     return `
       <section class="cm-ctx-lens${compactMobile ? " is-collapsed" : ""}" data-cm-ctx-card="${esc(cid)}">
         <div class="cm-ctx-lens-head">
@@ -43387,9 +43475,11 @@
           const e2eeTag = p.e2ee ? (p.e2eeDecrypted ? T("E2E ✓", "E2E ✓") : T("E2E 🔒", "E2E 🔒")) : "";
           const localTag = p.transport === "p2p-local" || p.transport === "offline-bundle" ? T("Direkt · Lokal", "Direct · Local") : "";
           const badgeTxt = [e2eeTag, localTag].filter(Boolean).join(" · ");
-          const usCoverImg = extractFirstSafeImgFromHtml(p.bodyHtml || "");
+          const usSafeHtml = S.sanitizeSocialHtml ? S.sanitizeSocialHtml(p.bodyHtml || "") : (p.bodyHtml || "");
+          const usCoverImg = extractFirstSafeImgFromHtml(usSafeHtml);
           const usNormGeo = p.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(p.geo) : null;
-          const usStyle = extractSheetStyleFromSocialHtml(p.bodyHtml || "");
+          const usStyle = extractSheetStyleFromSocialHtml(usSafeHtml);
+          const usCleanBody = stripSheetMarkdownForSnippet(p.bodyText || "", p.title || "").slice(0, 260);
           const cardObj = {
             id: cid,
             cid: `blake3:${p.id}`,
@@ -43408,15 +43498,15 @@
             visibility: p.contentVisibility && p.contentVisibility !== "all" ? "friends" : "public",
             author: p.displayAuthor || displayName,
             initials: String(p.displayAuthor || displayName).slice(0, 2).toUpperCase(),
-            color: (usStyle && usStyle.accent) || "#2b7a68",
+            color: (usStyle && usStyle.hasExplicitAccent !== false && usStyle.accent) || "#2b7a68",
             ...(usStyle ? { cardStyle: usStyle, publicCardStyle: usStyle } : {}),
             cluster: displayName,
             meta: `${formatSocialAge(p.createdAt)}${visTag}${badgeTxt ? ` · ${badgeTxt}` : ""}`,
             badge: badgeTxt,
             badgeCls: p.e2ee ? "e2ee" : localTag ? "deep" : "",
-            title: p.title || (p.bodyText || "").slice(0, 72) || T("Blatt", "Sheet"),
-            body: (p.bodyText || "").slice(0, 260),
-            sheetBodyHtml: p.bodyHtml || "",
+            title: p.title || usCleanBody.slice(0, 72) || T("Blatt", "Sheet"),
+            body: usCleanBody,
+            sheetBodyHtml: usSafeHtml,
             ...(usCoverImg ? { coverImage: usCoverImg } : {}),
             archiveUrl: p.targetUrl && /^https?:\/\//i.test(p.targetUrl) ? p.targetUrl : "",
             tags: Array.isArray(p.tags) && p.tags.length ? p.tags : ["portfolio"],

@@ -8113,7 +8113,7 @@ body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-vhead
 
 /* ==================== V28: FULL-APP VANILLA PURITY SWEEP (ZERO PILLS, ZERO FOREIGN NEON CARDS, SHARP PAPER SHEETS) ==================== */
 /* 1. Neutralize foreign custom-styled cards (neon terminal, dark purple, thick zine stamps) in Vanilla, Light & Foto unless custom Ausgabe-Stil lens is active! */
-body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile):not(.is-sheet-tile) {
   --text: #0a0a0a;
   --text-2: #1c1c1c;
   --muted: #4a4a4a;
@@ -8132,7 +8132,7 @@ body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
   box-shadow: none !important;
   font-family: var(--grotesk) !important;
 }
-body.mode-light:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
+body.mode-light:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile):not(.is-sheet-tile) {
   --text: #121413;
   --text-2: #222624;
   --muted: #4c514d;
@@ -8144,7 +8144,7 @@ body.mode-light:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
   --accent: #121413;
   --card-col: #121413;
 }
-body.dark:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
+body.dark:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile):not(.is-sheet-tile) {
   --text: #f5f5f5;
   --text-2: #dcdcdc;
   --muted: #a6a6a6;
@@ -8156,7 +8156,7 @@ body.dark:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) {
   --accent: #f5f5f5;
   --card-col: #f5f5f5;
 }
-body:not(.dlens-custom) .tile.has-custom-style.is-unfolded:not(.is-bsp-tile) {
+body:not(.dlens-custom) .tile.has-custom-style.is-unfolded:not(.is-bsp-tile):not(.is-sheet-tile) {
   border-color: var(--border-strong) !important;
   box-shadow: 0 14px 38px rgba(0, 0, 0, 0.1) !important;
 }
@@ -8164,20 +8164,20 @@ body:not(.dlens-custom) .tile.has-custom-style.is-interstitial:not(.is-bsp-tile)
   border-style: dashed !important;
   border-color: var(--border-strong) !important;
 }
-body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded):hover {
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile):not(.is-unfolded):not(.is-sheet-tile):hover {
   border-style: solid !important;
   border-color: var(--text) !important;
 }
-body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) .tile-stamp-wrap {
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile):not(.is-sheet-tile) .tile-stamp-wrap {
   display: none !important;
 }
-body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) .t-vhead {
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile):not(.is-sheet-tile) .t-vhead {
   padding-right: 0 !important;
 }
-body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile)::before {
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile):not(.is-sheet-tile)::before {
   display: none !important;
 }
-body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile) .t-title {
+body:not(.dlens-custom) .tile.has-custom-style:not(.is-bsp-tile):not(.is-sheet-tile) .t-title {
   text-transform: none !important;
   letter-spacing: -0.015em !important;
   font-family: var(--grotesk) !important;
@@ -21130,4 +21130,243 @@ body .sh-page.sh-tpl-zine .sh-page-head .sh-doc-title-inp,
   display: flex;
   gap: 6px;
   margin-top: 6px;
+}
+
+/* ==================== v203: LIVE MINIATURE SHEET PREVIEW ON 2D DESK TILES & READER ==================== */
+.cm-sheet-body .sh-tpl-body:not(.sh-tpl-tufte) {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.cm-sheet-body .sh-tpl-body[data-sh-style*="dens=compact"] {
+  gap: 8px;
+  line-height: 1.44;
+}
+.cm-sheet-body .sh-tpl-body.sh-tpl-tufte[data-sh-style*="dens=compact"] {
+  row-gap: 8px;
+}
+.cm-sheet-body .sh-tpl-body[data-sh-style*="dens=airy"] {
+  gap: 20px;
+  line-height: 1.76;
+}
+.cm-sheet-body .sh-tpl-body.sh-tpl-tufte[data-sh-style*="dens=airy"] {
+  row-gap: 20px;
+}
+
+/* Preserve authored Sheet paper, ink, accent & typography across both 2D Desk tiles and unfolded Reader (still obeying accessibility Reader Overrides!) */
+body:not(.ro-no-colors) .tile.is-sheet-tile.has-custom-style.has-sheet-paper {
+  --surface: var(--cs-bg);
+  --surface-2: color-mix(in srgb, var(--cs-ink) 7%, var(--cs-bg));
+  --bg: var(--cs-bg);
+  --text: var(--cs-ink);
+  --text-2: color-mix(in srgb, var(--cs-ink) 86%, var(--cs-bg));
+  --muted: color-mix(in srgb, var(--cs-ink) 62%, var(--cs-bg));
+  --border: color-mix(in srgb, var(--cs-ink) 18%, var(--cs-bg));
+  --border-strong: color-mix(in srgb, var(--cs-ink) 38%, var(--cs-bg));
+  --sheet-tile-fade: var(--cs-bg);
+  background-color: var(--cs-bg) !important;
+  color: var(--cs-ink) !important;
+  border-color: var(--border) !important;
+}
+body:not(.ro-no-colors) .tile.is-sheet-tile.has-custom-style {
+  --sh-accent: var(--cs-accent, var(--text));
+  border-radius: 0 !important;
+}
+body:not(.ro-no-colors) .tile.is-sheet-tile.has-custom-style .t-title,
+body:not(.ro-no-colors) .tile.is-sheet-tile.has-custom-style .cm-title {
+  color: var(--cs-accent, var(--cs-ink, var(--text)));
+}
+body:not(.ro-no-colors) .tile.is-sheet-tile.has-custom-style .t-vdot {
+  background: var(--cs-accent, var(--cs-ink, var(--text))) !important;
+  opacity: 0.78;
+}
+body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-editorial,
+body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-editorial .t-title,
+body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-editorial .cm-title,
+body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-editorial .cm-sheet-body {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif !important;
+}
+body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-mono,
+body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-mono .t-title,
+body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-mono .cm-title,
+body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-mono .cm-sheet-body {
+  font-family: var(--mono) !important;
+}
+body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-poster .t-title,
+body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-poster .cm-title {
+  font-family: var(--grotesk) !important;
+  letter-spacing: -0.03em;
+  font-weight: 800;
+}
+
+/* Zine visual cue on closed tile + unfolded Reader */
+.tile.is-sheet-tile.is-sheet-zine:not(.is-unfolded) .t-title {
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border-top: 2px solid var(--sh-accent, var(--text));
+  padding-top: 5px;
+  line-height: 1.12;
+}
+.tile.is-sheet-tile.is-sheet-zine.is-unfolded .cm-title {
+  text-transform: uppercase;
+  letter-spacing: 0.025em;
+  border-top: 3px solid var(--sh-accent, var(--text));
+  border-bottom: 2px solid var(--text);
+  padding: 10px 0 8px;
+}
+
+/* Closed 2D Desk Tile — Live Miniature Sheet Page Stage */
+.tile.is-sheet-tile:not(.is-unfolded) .t-vinner {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-preview {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 96px;
+  overflow: hidden;
+  cursor: pointer;
+  margin-top: 2px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-preview::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 28px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--sheet-tile-fade, var(--surface)));
+  z-index: 2;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 156.25%;
+  transform: scale(0.64);
+  transform-origin: top left;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  font-size: 16.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page p {
+  margin: 0;
+  word-break: break-word;
+}
+.cm-sheet-body blockquote:not(.sh-quote-text) {
+  margin: 0;
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid var(--sh-accent, var(--border-strong));
+  color: var(--text-2);
+  white-space: pre-line;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-rd-sub {
+  font-size: 14px;
+  margin: 0;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-rd-h {
+  margin: 3px 0 0;
+  font-size: 1.18em;
+  line-height: 1.22;
+  color: var(--sh-accent, var(--text));
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-row-view {
+  display: grid;
+  gap: 10px;
+  align-items: start;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-col-view {
+  min-width: 0;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-tpl-body.sh-tpl-tufte {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 130px;
+  column-gap: 14px;
+  row-gap: 10px;
+  align-items: start;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-tpl-body.sh-tpl-tufte > .sh-tufte-item.is-tufte-margin {
+  font-size: 13px;
+  line-height: 1.42;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-img-figure {
+  margin: 0;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-img-figure img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-img-stage.is-framed {
+  max-height: 220px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-img-stage.is-framed img {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: cover;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-fig-cap {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-quote-box {
+  margin: 0;
+  padding: 9px 11px;
+  font-size: 14px;
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-clip-title a {
+  color: var(--sh-accent, var(--text));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-clip-audio {
+  padding: 6px 8px;
+  gap: 7px;
+  margin-top: 6px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-callout-box {
+  margin: 0;
+  padding: 9px 11px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-table-wrap {
+  overflow: hidden;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-table {
+  font-size: 13px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-table th,
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-table td {
+  padding: 4px 6px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-list-view {
+  margin: 0;
+  padding-left: 18px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-blk-hr {
+  margin: 4px 0;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-eq-figure {
+  margin: 0;
+  padding: 6px 8px;
+}
+/* Ensure Photo mode also displays Sheet tiles cleanly */
+body.mode-foto .tile.is-sheet-tile:not(.is-unfolded) .t-vinner {
+  display: flex;
+  flex-direction: column;
+  padding: 13px 16px 11px 16px;
 }

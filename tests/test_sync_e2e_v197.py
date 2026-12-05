@@ -174,6 +174,64 @@ class SyncE2EV197Tests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=f"Expected rejection for {bad}"):
                 fs.validate_safe_social_html(bad)
 
+    def test_sheet_tile_snippet_and_style_v203(self) -> None:
+        # Execute real stripSheetMarkdownForSnippet & extractSheetStyleFromSocialHtml from app.js in Node
+        js_code = r"""
+const fs = require("fs");
+const src = fs.readFileSync("app.js", "utf8");
+function extractFn(name) {
+  const idx = src.indexOf("function " + name + "(");
+  if (idx < 0) throw new Error("Missing " + name);
+  let depth = 0, started = false, end = idx;
+  for (let i = idx; i < src.length; i++) {
+    if (src[i] === "{") { depth++; started = true; }
+    else if (src[i] === "}") { depth--; if (started && depth === 0) { end = i + 1; break; } }
+  }
+  return src.slice(idx, end);
+}
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const SAFE_FONT_FAM_RE = /^[A-Za-z0-9 _-]{1,40}$/;
+const BASE_CLEAN_STYLE = { bg: "#ffffff", ink: "#111111", accent: "#222222", pattern: "none", border: "clean", font: "modern", tileMode: "card" };
+eval(extractFn("isDarkHex"));
+eval(extractFn("normalizeCardStyle"));
+eval(extractFn("stripSheetMarkdownForSnippet"));
+eval(extractFn("extractSheetStyleFromSocialHtml"));
+
+const rawMd = `# Test
+#tag1 #tag2
+
+Test
+Check
+
+![img1](data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA)
+![img2](blob:https://feed.aethelburg.network/abc-123)
+> **YUNGMORPHEUS**[^1]
+
+---
+
+## References
+[^1]: **Du · Privat**`;
+const clean = stripSheetMarkdownForSnippet(rawMd, "Test");
+if (clean.includes("data:image/") || clean.includes("blob:") || clean.includes("## References") || clean.includes("[^1]") || clean.startsWith("# Test")) {
+  throw new Error("Markdown leaked into snippet: " + clean);
+}
+if (!clean.includes("Check") || !clean.includes("YUNGMORPHEUS")) {
+  throw new Error("Real content stripped unexpectedly: " + clean);
+}
+
+const stFontOnly = extractSheetStyleFromSocialHtml('<div class="sh-tpl-body sh-tpl-tufte" data-sh-style="tpl=tufte;font=editorial">x</div>');
+if (!stFontOnly || stFontOnly.hasExplicitBg !== false || stFontOnly.sheetTpl !== "tufte" || stFontOnly.font !== "editorial") {
+  throw new Error("Font-only style misparsed: " + JSON.stringify(stFontOnly));
+}
+const stFull = extractSheetStyleFromSocialHtml('<div class="sh-tpl-body sh-tpl-zine" data-sh-style="tpl=zine;font=mono;dens=compact;bg=#f5efe2;ink=#1a1815;accent=#b84a27">x</div>');
+if (!stFull || stFull.hasExplicitBg !== true || stFull.hasExplicitAccent !== true || stFull.bg !== "#f5efe2" || stFull.accent !== "#b84a27" || stFull.sheetTpl !== "zine" || stFull.sheetDensity !== "compact") {
+  throw new Error("Full style misparsed: " + JSON.stringify(stFull));
+}
+console.log("V203_SNIPPET_STYLE_OK:", clean);
+"""
+        res = subprocess.run(["node", "-e", js_code], cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertIn("V203_SNIPPET_STYLE_OK", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
