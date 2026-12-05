@@ -131,6 +131,7 @@ class SyncE2EV197Tests(unittest.TestCase):
             )
             for idx in range(1, 7):
                 self.assertIn(f"PASS {idx}/6", res.stdout)
+            self.assertIn("PASS 7/7", res.stdout)
 
             # Verify zero plaintext leaks in BOTH social_vaults and social_rooms!
             conn = sqlite3.connect(db_path)
@@ -149,6 +150,29 @@ class SyncE2EV197Tests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
             tmp.cleanup()
+
+    def test_sheet_layout_social_html_validator_v202(self) -> None:
+        # Allowed rich sheet layout: Tufte/Zine style token, tables, image pins & focal crop
+        safe_html = (
+            '<div class="sh-tpl-body sh-tpl-zine" data-sh-style="tpl=zine;font=editorial;bg=#1b1a18;ink=#f2f1ec;accent=#c47a4a">'
+            '<div class="sh-row-view" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr);">'
+            '<div><table><thead><tr><th>Spalte</th></tr></thead><tbody><tr><td>Wert</td></tr></tbody></table></div>'
+            '<div class="sh-img-stage">'
+            '<img src="https://example.com/a.jpg" style="object-position:50.0% 35.0%;transform:scale(1.40);transform-origin:50.0% 35.0%" />'
+            '<button type="button" class="sh-img-pin" data-sh-pin-idx="0" style="left:42.50%;top:18.25%;">1</button>'
+            '</div></div></div>'
+        )
+        fs.validate_safe_social_html(safe_html)
+
+        # Must still reject arbitrary CSS / url() / javascript: payloads!
+        for bad in (
+            '<div style="background:url(https://evil.test/x.png)">x</div>',
+            '<button style="left:10%;color:red">1</button>',
+            '<img src="https://example.com/a.jpg" style="object-position:50% 50%;behavior:url(x)" />',
+            '<div data-sh-style="bg=url(javascript:alert(1))">x</div>',
+        ):
+            with self.assertRaises(ValueError, msg=f"Expected rejection for {bad}"):
+                fs.validate_safe_social_html(bad)
 
 
 if __name__ == "__main__":

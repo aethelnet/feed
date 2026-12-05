@@ -222,6 +222,7 @@ function createDevice(name, { online = true } = {}) {
       markDeviceVaultDirty,
       loadVaultDirtyState,
       saveVaultDirtyState,
+      recordDeletedSpaceTombstone,
       buildDeviceVaultSnapshot,
       mergeDeviceVaultSnapshot,
       syncDeviceVault,
@@ -540,6 +541,35 @@ async function run() {
     const bigRoomPush = await laptop.API.syncSharedRoom(lapSp, { push: true, pull: true, silent: true });
     assert.equal(bigRoomPush.ok, true, "Bloated Live Room pushes cleanly to real feed_server.py without hitting 1.18 MB cap");
     console.log("PASS 6/6: Vault & Live Room UTF-8 byte budget auto-compacts huge revisions/images safely");
+
+    // ========== TEST 7 (v202): Deleted Bay Tombstone Prevents Zombie Resurrection Across Paired Devices ==========
+    laptop.state.spaces.push({
+      id: "musik-zone",
+      name: "Musik Zone",
+      color: "#8e5ea2",
+      pinnedHome: true,
+      curatedCardIds: [],
+      lastUsedAt: Date.now() - 5000,
+    });
+    await laptop.API.syncDeviceVault({ push: true, pull: true, silent: true });
+    phone.API.resetRoomResyncTracker();
+    await phone.API.syncDeviceVault({ push: false, pull: true, silent: true });
+    assert.ok(phone.state.spaces.some((s) => s.id === "musik-zone"), "Phone synced Musik Zone before deletion");
+
+    // Laptop deletes Musik Zone + records space tombstone
+    laptop.state.spaces = laptop.state.spaces.filter((s) => s.id !== "musik-zone");
+    laptop.API.recordDeletedSpaceTombstone("musik-zone");
+    await laptop.API.syncDeviceVault({ push: true, pull: true, silent: true });
+
+    // Phone pulls Vault -> Musik Zone deleted on Phone too & NOT resurrected on Laptop!
+    phone.API.resetRoomResyncTracker();
+    await phone.API.syncDeviceVault({ push: false, pull: true, silent: true });
+    assert.ok(!phone.state.spaces.some((s) => s.id === "musik-zone"), "Space tombstone deletes bay on paired Phone");
+    await phone.API.syncDeviceVault({ push: true, pull: true, silent: true });
+    laptop.API.resetRoomResyncTracker();
+    await laptop.API.syncDeviceVault({ push: false, pull: true, silent: true });
+    assert.ok(!laptop.state.spaces.some((s) => s.id === "musik-zone"), "Deleted bay NEVER resurrects as zombie");
+    console.log("PASS 7/7: Deleted bay tombstone propagates cleanly with zero zombie resurrection");
   } finally {
     laptop.cleanup();
     phone.cleanup();

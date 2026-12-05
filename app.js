@@ -5612,6 +5612,9 @@
           body: c.body || "",
           blocks: c.blocks || null,
           sheetBodyHtml: c.sheetBodyHtml || "",
+          coverImage: c.coverImage || null,
+          cardStyle: c.cardStyle || null,
+          publicCardStyle: c.publicCardStyle || c.cardStyle || null,
           archiveUrl: c.archiveUrl || "",
           tags: Array.isArray(c.tags) ? c.tags : [],
           score: 1,
@@ -11992,7 +11995,7 @@
     autoDockRunningMediaFromHost();
     if (state.threadFocus) closeThreadFocus();
     sp.lastUsedAt = Date.now();
-    persistSpacesLocal();
+    persistSpacesLocal({ skipVaultPush: true });
     state.unfoldedCard = null;
     state.openDeckFocus = null;
     hideSelectionPopover();
@@ -12056,7 +12059,9 @@
         : sp.collectionOnly
           ? T(`Sammlung · ${curCnt}`, `Collection · ${curCnt}`)
           : `${sp.mode === "fixed" ? T("Fix", "Fixed") : T("Adaptiv", "Adaptive")}${curCnt ? ` · ${curCnt}` : ""}`) + roomMeta;
-      const isDefault = !!sp.isPersonalDesk || DATA.defaultSpaces.some((d) => d.id === sp.id);
+      const isSystemBay = !!sp.isPersonalDesk || sp.id === "mein-tisch";
+      const nonPersonalCount = state.spaces.filter((s) => s && !s.isPersonalDesk).length;
+      const canDeleteBay = !isSystemBay && nonPersonalCount > 1;
       const exp = state.spacesExpandedPanel && state.spacesExpandedPanel.id === sp.id ? state.spacesExpandedPanel.kind : "";
       let shareTrayHtml = "";
       if (!sp.isPersonalDesk && exp === "share") {
@@ -12148,7 +12153,7 @@
                 <button type="button" class="sp-mini-btn" data-sp-edit="${esc(sp.id)}" title="${T("Fach umbenennen, Farbe &amp; Rezept bearbeiten", "Rename bay, edit color &amp; recipe")}">✎ ${T("Bearbeiten", "Edit")}</button>
                 <button type="button" class="sp-mini-btn" data-sp-toggle-kind="${esc(sp.id)}" title="${T("Zwischen fester Sammlung (0% Fremd-Zulauf) und Live-Feed umschalten", "Switch between fixed collection (0% incoming feed) and live feed")}">${sp.collectionOnly ? T("→ Live-Feed", "→ Live Feed") : T("→ Sammlung", "→ Collection")}</button>
                 ${!isAct && !curSp.isPersonalDesk ? `<button type="button" class="sp-mini-btn" data-sp-blend="${esc(sp.id)}" title="${T(`Karten &amp; Themen aus „${esc(sp.name)}“ (+35 %) ins aktuell geöffnete Fach „${esc(curSp.name)}“ mischen`, `Blend cards &amp; topics from "${esc(sp.name)}" (+35%) into the currently open bay "${esc(curSp.name)}"`)}">${T(`+ in „${esc(shortLabel(curSp.name, 10))}“`, `+ into "${esc(shortLabel(curSp.name, 10))}"`)}</button>` : ""}
-                ${!isDefault && state.spaces.length > 1 ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="${T("Fach entfernen", "Remove bay")}">× ${T("Löschen", "Delete")}</button>` : ""}
+                ${canDeleteBay ? `<button type="button" class="sp-mini-btn is-danger" data-sp-del="${esc(sp.id)}" title="${T("Fach entfernen", "Remove bay")}">× ${T("Löschen", "Delete")}</button>` : ""}
               </div>
             </div>`
           : "";
@@ -12211,7 +12216,7 @@
       }
     }
     sp.lastUsedAt = Date.now();
-    persistSpacesLocal();
+    persistSpacesLocal({ skipVaultPush: true });
     if (sp.sharedRoom && !sp.sharedRoom.revoked) {
       if (card.isUserLocal || card.isForgeDoc) card.roomShared = true;
       scheduleSharedRoomPush(sp);
@@ -13813,7 +13818,7 @@
           const lensCover = extractCardCoverUrl(t);
           return `
           <article class="${cls} lens-audio${lensCover ? " has-lens-cover" : ""}" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="audio" data-sub-tier="${sub.tier}">
-            ${lensCover ? `<div class="lens-audio-cover" data-open-uid="${esc(t.uid)}"><img src="${esc(lensCover)}" alt="${esc(capTitle)}" loading="lazy" data-img-fb="lens-cover" /></div>` : ""}
+            ${lensCover ? `<div class="lens-audio-cover" data-open-uid="${esc(t.uid)}"><img src="${esc(lensCover)}" alt="${esc(capTitle)}" loading="lazy" decoding="async" data-img-fb="lens-cover" /></div>` : ""}
             <div class="lens-wave-deck" data-wf-time-host="${esc(t.baseId)}::0">
               ${renderInteractiveWaveformHtml({
                 cardId: t.baseId,
@@ -18802,12 +18807,21 @@
     const delBtn = e.target.closest("[data-sp-del]");
     if (delBtn && state.spaces.length > 1) {
       const id = delBtn.dataset.spDel;
+      const doomed = state.spaces.find((s) => s && s.id === id);
+      if (!doomed || doomed.isPersonalDesk || doomed.id === "mein-tisch") return;
       state.spaces = state.spaces.filter((s) => s.id !== id);
-      if (state.activeSpaceId === id) state.activeSpaceId = state.spaces[0].id;
+      if (state.pinsBySpace && state.pinsBySpace[id]) delete state.pinsBySpace[id];
+      if (state.placementsBySpace && state.placementsBySpace[id]) delete state.placementsBySpace[id];
+      if (typeof recordDeletedSpaceTombstone === "function") recordDeletedSpaceTombstone(id);
+      if (state.activeSpaceId === id) {
+        const fallback = state.spaces.find((s) => s && !s.isPersonalDesk) || state.spaces[0];
+        if (fallback) state.activeSpaceId = fallback.id;
+      }
       persistSpacesLocal();
       renderSpacePills();
       renderSpacesOverview();
       renderGrid();
+      toast(T(`Fach „${doomed.name}“ gelöscht`, `Deleted bay "${doomed.name}"`));
     }
   });
 
@@ -19931,7 +19945,7 @@
     }
     if (!sp) return;
     sp.lastUsedAt = Date.now();
-    persistSpacesLocal();
+    persistSpacesLocal({ skipVaultPush: true });
     if (sp.sharedRoom && !sp.sharedRoom.revoked && typeof scheduleSharedRoomPush === "function") {
       scheduleSharedRoomPush(sp);
     }
@@ -30743,6 +30757,33 @@
     return "";
   }
 
+  function extractSheetStyleFromSocialHtml(htmlStr) {
+    const raw = String(htmlStr || "");
+    if (!raw || raw.indexOf("data-sh-style=") === -1) return null;
+    try {
+      const m = raw.match(/\bdata-sh-style=["']([a-z0-9#;=_-]{1,160})["']/i);
+      if (!m || !m[1]) return null;
+      const kv = {};
+      for (const part of m[1].split(";")) {
+        const eq = part.indexOf("=");
+        if (eq <= 0) continue;
+        kv[part.slice(0, eq).trim().toLowerCase()] = part.slice(eq + 1).trim();
+      }
+      const out = {};
+      if (/^#[0-9a-f]{6}$/i.test(kv.bg || "")) {
+        out.bg = kv.bg;
+        out.ink = /^#[0-9a-f]{6}$/i.test(kv.ink || "") ? kv.ink : isDarkHex(kv.bg) ? "#f2f1ec" : "#1a1a1a";
+      }
+      if (/^#[0-9a-f]{6}$/i.test(kv.accent || "")) out.accent = kv.accent;
+      if (["editorial", "modern", "mono", "poster"].includes(kv.font)) out.font = kv.font;
+      if (kv.tpl === "zine") out.border = "zine";
+      if (!Object.keys(out).length) return null;
+      return normalizeCardStyle(out);
+    } catch {
+      return null;
+    }
+  }
+
   function mediaBlockFromPublicUrl(rawUrl, fallbackTitle = "") {
     try {
       const u = new URL(String(rawUrl || "").trim());
@@ -30937,8 +30978,22 @@
         htmlParts.push(`<p>${esc(title)}</p>`);
       }
     }
+    let bodyHtml = htmlParts.join("\n");
+    if (!card.sheetBodyHtml && !card.stripStyleForPublic && card.cardStyle && typeof card.cardStyle === "object") {
+      const cs = normalizeCardStyle(card.cardStyle);
+      const spairs = [];
+      if (cs.font && cs.font !== "modern") spairs.push(`font=${cs.font}`);
+      if (cs.bg && cs.bg.toLowerCase() !== BASE_CLEAN_STYLE.bg.toLowerCase()) {
+        spairs.push(`bg=${cs.bg}`);
+        spairs.push(`ink=${cs.ink || (isDarkHex(cs.bg) ? "#f2f1ec" : "#1a1a1a")}`);
+      }
+      if (cs.accent && cs.accent.toLowerCase() !== BASE_CLEAN_STYLE.accent.toLowerCase()) spairs.push(`accent=${cs.accent}`);
+      if (cs.border === "zine") spairs.push("tpl=zine");
+      if (spairs.length) {
+        bodyHtml = `<div class="sh-tpl-body" data-sh-style="${esc(spairs.join(";"))}">${bodyHtml}</div>`;
+      }
+    }
     const bodyText = (lines.join("\n\n") || bodyStr || title).slice(0, 7500);
-    const bodyHtml = htmlParts.join("\n");
     const tags = Array.isArray(card.tags) ? card.tags.filter(Boolean).slice(0, 8) : [];
     const geo = getCardGeo(card);
     return { title, bodyText, bodyHtml, tags, geo };
@@ -31156,9 +31211,10 @@
       return {
         cards: raw && raw.cards && typeof raw.cards === "object" ? raw.cards : {},
         sheets: raw && raw.sheets && typeof raw.sheets === "object" ? raw.sheets : {},
+        spaces: raw && raw.spaces && typeof raw.spaces === "object" ? raw.spaces : {},
       };
     } catch {
-      return { cards: {}, sheets: {} };
+      return { cards: {}, sheets: {}, spaces: {} };
     }
   }
 
@@ -31168,7 +31224,10 @@
         const entries = Object.entries(obj || {}).sort((a, b) => Number(b[1] || 0) - Number(a[1] || 0)).slice(0, 300);
         return Object.fromEntries(entries);
       };
-      localStorage.setItem(VAULT_TOMBSTONE_KEY, JSON.stringify({ cards: trim(tb.cards), sheets: trim(tb.sheets) }));
+      localStorage.setItem(
+        VAULT_TOMBSTONE_KEY,
+        JSON.stringify({ cards: trim(tb.cards), sheets: trim(tb.sheets), spaces: trim(tb.spaces) })
+      );
     } catch {}
   }
 
@@ -31183,6 +31242,13 @@
     if (!sheetId) return;
     const tb = loadVaultTombstones();
     tb.sheets[String(sheetId)] = Date.now();
+    saveVaultTombstones(tb);
+  }
+
+  function recordDeletedSpaceTombstone(spaceId) {
+    if (!spaceId) return;
+    const tb = loadVaultTombstones();
+    tb.spaces[String(spaceId)] = Date.now();
     saveVaultTombstones(tb);
   }
 
@@ -31260,7 +31326,7 @@
       .slice(0, 120)
       .map((c) => trimCardForVault(c, cfg));
     const spaces = (state.spaces || [])
-      .filter((s) => s && !s.isUserSpace)
+      .filter((s) => s && !s.isUserSpace && !(tb.spaces && tb.spaces[s.id] && Number(tb.spaces[s.id]) >= Number(s.lastUsedAt || 0)))
       .slice(0, 32)
       .map((s) => {
         const copy = { ...s };
@@ -31339,12 +31405,15 @@
     let changed = false;
     let localAhead = false;
     const localTb = loadVaultTombstones();
-    const remTb = remote.tombstones || { cards: {}, sheets: {} };
+    const remTb = remote.tombstones || { cards: {}, sheets: {}, spaces: {} };
     for (const [cid, ts] of Object.entries(remTb.cards || {})) {
       if (Number(ts || 0) > Number(localTb.cards[cid] || 0)) localTb.cards[cid] = Number(ts || 0);
     }
     for (const [sid, ts] of Object.entries(remTb.sheets || {})) {
       if (Number(ts || 0) > Number(localTb.sheets[sid] || 0)) localTb.sheets[sid] = Number(ts || 0);
+    }
+    for (const [spid, ts] of Object.entries(remTb.spaces || {})) {
+      if (Number(ts || 0) > Number(localTb.spaces[spid] || 0)) localTb.spaces[spid] = Number(ts || 0);
     }
     saveVaultTombstones(localTb);
 
@@ -31444,10 +31513,25 @@
       try { localStorage.setItem(CARD_GEO_KEY, JSON.stringify(_cardGeoOverrides)); } catch {}
     }
 
-    // 4. Merge spaces (union of bays + curatedCardIds minus deleted; NEVER wipe device-local sharedRoom dirty/rev/lastSyncAt!)
+    // 4. Merge spaces (apply space deletion tombstones + union bays & curatedCardIds; NEVER resurrect deleted bays or wipe local sharedRoom state!)
+    for (let i = state.spaces.length - 1; i >= 0; i--) {
+      const sp = state.spaces[i];
+      if (!sp || sp.isPersonalDesk || sp.id === "mein-tisch" || sp.isUserSpace) continue;
+      const delTs = Number(localTb.spaces[sp.id] || 0);
+      if (delTs && delTs >= Number(sp.lastUsedAt || 0) && state.spaces.filter((s) => s && !s.isPersonalDesk).length > 1) {
+        state.spaces.splice(i, 1);
+        if (state.activeSpaceId === sp.id) {
+          const fb = state.spaces.find((s) => s && !s.isPersonalDesk) || state.spaces[0];
+          if (fb) state.activeSpaceId = fb.id;
+        }
+        changed = true;
+      }
+    }
     if (Array.isArray(remote.spaces)) {
       for (const rsp of remote.spaces) {
         if (!rsp || !rsp.id || rsp.isUserSpace) continue;
+        const delSpTs = Number(localTb.spaces[rsp.id] || 0);
+        if (delSpTs && delSpTs >= Number(rsp.lastUsedAt || 0) && !rsp.isPersonalDesk && rsp.id !== "mein-tisch") continue;
         const lsp = state.spaces.find((s) => s && s.id === rsp.id);
         if (!lsp) {
           const cleanedCur = (rsp.curatedCardIds || []).filter((id) => !localTb.cards[id]);
@@ -31881,6 +31965,7 @@
         const normGeo = p.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(p.geo) : null;
         const safeHtml = p.safeHtml || "";
         const coverImg = extractFirstSafeImgFromHtml(safeHtml);
+        const extractedStyle = extractSheetStyleFromSocialHtml(safeHtml);
         const mediaBlocks = extractSafeMediaBlocksFromRelayPost(safeHtml, p.bodyText, p.targetUrl, p.title || "");
         const cardBlocks = [...mediaBlocks, ...(p.bodyText ? [{ type: "text", text: p.bodyText }] : [])];
         const mediaFmt = mediaBlocks.some((b) => b.type === "audio" || b.isAudioEmbed)
@@ -31904,6 +31989,11 @@
             existing.sheetBodyHtml = safeHtml;
             existing.blocks = cardBlocks;
             if (mediaFmt) existing.format = mediaFmt;
+            if (extractedStyle) {
+              existing.cardStyle = extractedStyle;
+              existing.publicCardStyle = extractedStyle;
+              if (extractedStyle.accent) existing.color = extractedStyle.accent;
+            }
             updated = true;
           }
           const nextTitle = p.title || (p.bodyText || "").slice(0, 72) || existing.title;
@@ -31958,7 +32048,8 @@
           badge: extraMeta,
           badgeCls: p.e2ee ? "e2ee" : localTag ? "deep" : "",
           cluster: p.degree === 1 ? T("1. Grad", "1st deg") : p.degree === 2 ? T("2. Grad", "2nd deg") : p.degree === 3 ? T("3. Grad", "3rd deg") : localTag ? T("Direkt · Lokal", "Direct · Local") : T("Relay", "Relay"),
-          color: "#368470",
+          color: (extractedStyle && extractedStyle.accent) || "#368470",
+          ...(extractedStyle ? { cardStyle: extractedStyle, publicCardStyle: extractedStyle } : {}),
           title: p.title || (p.bodyText || "").slice(0, 72) || T("Öffentliches Blatt", "Public Sheet"),
           body: (p.bodyText || "").slice(0, 240),
           sheetBodyHtml: safeHtml,
@@ -35772,7 +35863,7 @@
         if (p.kind === "image") {
           const url = p.imageUrl || (p.blobCid ? state.blobUrls[p.blobCid] : null);
           inner = url
-            ? `<img class="comp-img" src="${esc(url)}" alt="${esc(p.text || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />`
+            ? `<img class="comp-img" src="${esc(url)}" alt="${esc(p.text || "")}" loading="lazy" decoding="async" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />`
             : `<div class="muted sm" style="margin:auto;opacity:0.45;">Bild</div>`;
         } else if (p.kind === "audio") {
           const playKey = `comp::${opts.cardUid || "c"}::${p.id}`;
@@ -36100,7 +36191,7 @@
           : `<button type="button" class="comp-img-ref" data-ip-open-origin="${esc(p.originBaseId)}" title="Original-Karte öffnen (${esc(p.originAuthor || p.originTitle || "Quelle")})">${esc(shortLabel(p.originAuthor || "Quelle", 16))} ↗</button>`
         : "";
       return url
-        ? `<div class="comp-img-wrap"><img class="comp-img" src="${esc(url)}" alt="${esc(p.text || p.originTitle || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />${refHtml}</div>`
+        ? `<div class="comp-img-wrap"><img class="comp-img" src="${esc(url)}" alt="${esc(p.text || p.originTitle || "")}" loading="lazy" decoding="async" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />${refHtml}</div>`
         : `<div class="muted sm" style="margin:auto;opacity:0.4;">Bild</div>`;
     }
     if (p.kind === "audio") {
@@ -36623,7 +36714,7 @@
             const url = p.imageUrl || (imgCid ? state.blobUrls[imgCid] : null);
             innerHtml = url
               ? `<div class="fe-pane-img-wrap">
-                   <img src="${esc(url)}" alt="${esc(p.text || "")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />
+                   <img src="${esc(url)}" alt="${esc(p.text || "")}" loading="lazy" decoding="async" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />
                    <button type="button" class="fe-pane-img-chip" data-ip-pick-img="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">Tauschen</button>
                  </div>`
               : `<button type="button" class="fe-pane-media-empty" data-ip-pick-img="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">
@@ -36646,7 +36737,7 @@
             const embPoster = p.audioPosterUrl || p.originImageUrl || p.imageUrl || "";
             innerHtml = hasAudEmb
               ? `<div class="fe-pane-video-wrap is-audio-embed">
-                   ${embPoster ? `<img class="comp-vid-poster" src="${esc(embPoster)}" alt="${esc(p.audioLabel || embProv)}" data-img-fb="hide" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.audioLabel || embProv, 48))}</span></div>`}
+                   ${embPoster ? `<img class="comp-vid-poster" src="${esc(embPoster)}" alt="${esc(p.audioLabel || embProv)}" loading="lazy" decoding="async" data-img-fb="hide" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.audioLabel || embProv, 48))}</span></div>`}
                    <span class="cm-facade-prov mono">${esc(embProv)}</span>
                    <button type="button" class="cm-facade-play comp-vid-play mono" data-ip-play-pane="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">♪ ${T("Anhören", "Listen")}</button>
                    <div class="fe-pane-video-edit-bar">
@@ -36675,7 +36766,7 @@
             const provTag = formatMediaProviderTag(p.videoProvider, !!nativeSrc, nativeSrc);
             innerHtml = hasVid
               ? `<div class="fe-pane-video-wrap">
-                   ${poster ? `<img class="comp-vid-poster" src="${esc(poster)}" alt="${esc(p.videoLabel || "Video")}" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" data-img-fb="hide" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.videoLabel || provTag, 48))}</span></div>`}
+                   ${poster ? `<img class="comp-vid-poster" src="${esc(poster)}" alt="${esc(p.videoLabel || "Video")}" loading="lazy" decoding="async" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" data-img-fb="hide" />` : `<div class="comp-vid-blank"><span class="comp-vid-blank-lbl">${esc(shortLabel(p.videoLabel || provTag, 48))}</span></div>`}
                    <span class="cm-facade-prov mono">${esc(provTag)}</span>
                    <div class="fe-pane-video-edit-bar">
                      <button type="button" class="fe-pane-img-chip" data-ip-pick-video="${esc(p.id)}" data-ip-card="${esc(t.baseId)}">${T("Datei", "File")}</button>
@@ -43298,6 +43389,7 @@
           const badgeTxt = [e2eeTag, localTag].filter(Boolean).join(" · ");
           const usCoverImg = extractFirstSafeImgFromHtml(p.bodyHtml || "");
           const usNormGeo = p.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(p.geo) : null;
+          const usStyle = extractSheetStyleFromSocialHtml(p.bodyHtml || "");
           const cardObj = {
             id: cid,
             cid: `blake3:${p.id}`,
@@ -43316,7 +43408,8 @@
             visibility: p.contentVisibility && p.contentVisibility !== "all" ? "friends" : "public",
             author: p.displayAuthor || displayName,
             initials: String(p.displayAuthor || displayName).slice(0, 2).toUpperCase(),
-            color: "#2b7a68",
+            color: (usStyle && usStyle.accent) || "#2b7a68",
+            ...(usStyle ? { cardStyle: usStyle, publicCardStyle: usStyle } : {}),
             cluster: displayName,
             meta: `${formatSocialAge(p.createdAt)}${visTag}${badgeTxt ? ` · ${badgeTxt}` : ""}`,
             badge: badgeTxt,
@@ -43380,7 +43473,7 @@
           }
         }
       }
-      persistSpacesLocal();
+      persistSpacesLocal({ skipVaultPush: true });
       if (!stayInMode && state.appMode === "sheet") setAppMode("feed");
       if (!keepActiveSpace) {
         state.activeSpaceId = spId;

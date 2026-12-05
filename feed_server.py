@@ -7082,10 +7082,29 @@ SOCIAL_ALLOWED_HTML_TAGS = {
     "p", "br", "strong", "b", "em", "i", "u", "s", "code", "a", "ul", "ol", "li",
     "blockquote", "aside", "figure", "figcaption", "h2", "h3", "h4", "hr", "div", "span", "img",
     "audio", "sup", "sub", "button",
+    "table", "thead", "tbody", "tfoot", "tr", "th", "td",
     "math", "mrow", "mi", "mn", "mo", "mfrac", "msup", "msub", "msubsup", "msqrt", "mroot",
     "mover", "munder", "munderover", "mtable", "mtr", "mtd", "mtext", "mpadded", "mstyle",
 }
 _SAFE_IMG_DATA_RE = re.compile(r"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$", re.I)
+_SAFE_GRID_STYLE_RE = re.compile(r"^grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,12};?$")
+_SAFE_PIN_STYLE_RE = re.compile(r"^left\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s*;\s*top\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s*;?$")
+_SAFE_IMG_FOCUS_STYLE_RE = re.compile(
+    r"^(?:object-position\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s+\d{1,3}(?:\.\d{1,2})?%\s*;?\s*)?"
+    r"(?:transform\s*:\s*scale\(\d(?:\.\d{1,2})?\)\s*;\s*transform-origin\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s+\d{1,3}(?:\.\d{1,2})?%\s*;?)?$"
+)
+_SAFE_SH_STYLE_DATA_RE = re.compile(r"^[a-z0-9#;=_-]{1,160}$", re.I)
+
+
+def _is_safe_social_style(val: str) -> bool:
+    s = (val or "").strip()
+    if not s:
+        return False
+    return bool(
+        _SAFE_GRID_STYLE_RE.fullmatch(s)
+        or _SAFE_PIN_STYLE_RE.fullmatch(s)
+        or _SAFE_IMG_FOCUS_STYLE_RE.fullmatch(s)
+    )
 
 
 class _SocialHtmlValidator(HTMLParser):
@@ -7105,9 +7124,12 @@ class _SocialHtmlValidator(HTMLParser):
                 self.unsafe_reason = f"Unzulässiges Attribut {kl}"
                 return
             if kl == "style":
-                # Allow strictly grid-template-columns on sh-row-view; reject everything else!
-                if not re.fullmatch(r"grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,12};?", val):
+                if not _is_safe_social_style(val):
                     self.unsafe_reason = "Unzulässiges style-Attribut"
+                    return
+            if kl == "data-sh-style" and val:
+                if not _SAFE_SH_STYLE_DATA_RE.fullmatch(val):
+                    self.unsafe_reason = "Unzulässiges Blatt-Stil-Attribut"
                     return
             if kl == "href" and val:
                 if not (re.match(r"^https?://", val, re.I) or val.startswith("#")):

@@ -1822,6 +1822,7 @@
     const eqState = { n: 0 };
     const qState = { n: 0 };
     const tpl = normalizeSheetTemplate(doc.template);
+    const st = normalizeSheetStyle(doc.sheetStyle);
     const parts = [];
     if (doc.subtitle && forReader) {
       parts.push(`<p class="sh-rd-sub">${esc(doc.subtitle)}</p>`);
@@ -1831,8 +1832,18 @@
       if (html) parts.push(html);
     }
     const bodyInner = parts.join("\n");
-    if (tpl === "editorial") return bodyInner;
-    return `<div class="sh-tpl-body sh-tpl-${tpl}">${bodyInner}</div>`;
+    const stylePairs = [];
+    if (tpl !== "editorial") stylePairs.push(`tpl=${tpl}`);
+    if (st.font && st.font !== "modern") stylePairs.push(`font=${st.font}`);
+    if (st.density && st.density !== "normal") stylePairs.push(`dens=${st.density}`);
+    if (st.bg) {
+      stylePairs.push(`bg=${st.bg}`);
+      stylePairs.push(`ink=${sheetAutoContrastInk(st.bg)}`);
+    }
+    if (st.accent) stylePairs.push(`accent=${st.accent}`);
+    const styleToken = stylePairs.join(";");
+    if (tpl === "editorial" && !styleToken) return bodyInner;
+    return `<div class="sh-tpl-body sh-tpl-${tpl}"${styleToken ? ` data-sh-style="${esc(styleToken)}"` : ""}>${bodyInner}</div>`;
   }
 
   function buildSheetMarkdown(doc) {

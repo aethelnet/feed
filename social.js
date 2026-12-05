@@ -1107,16 +1107,25 @@
     "P", "BR", "STRONG", "B", "EM", "I", "U", "S", "CODE", "A", "UL", "OL", "LI",
     "BLOCKQUOTE", "ASIDE", "FIGURE", "FIGCAPTION", "H2", "H3", "H4", "HR", "DIV", "SPAN", "IMG",
     "AUDIO", "SUP", "SUB", "BUTTON",
+    "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TH", "TD",
     "MATH", "MROW", "MI", "MN", "MO", "MFRAC", "MSUP", "MSUB", "MSUBSUP", "MSQRT", "MROOT",
     "MOVER", "MUNDER", "MUNDEROVER", "MTABLE", "MTR", "MTD", "MTEXT", "MPADDED", "MSTYLE",
   ]);
   const SAFE_IMG_DATA_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
   const SAFE_GRID_STYLE_RE = /^grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,12};?$/;
+  const SAFE_PIN_STYLE_RE = /^left\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s*;\s*top\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s*;?$/;
+  const SAFE_IMG_FOCUS_STYLE_RE = /^(?:object-position\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s+\d{1,3}(?:\.\d{1,2})?%\s*;?\s*)?(?:transform\s*:\s*scale\(\d(?:\.\d{1,2})?\)\s*;\s*transform-origin\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s+\d{1,3}(?:\.\d{1,2})?%\s*;?)?$/;
+  const SAFE_SH_STYLE_DATA_RE = /^[a-z0-9#;=_-]{1,160}$/i;
+  const isSafeSocialStyle = (v) => {
+    const s = String(v || "").trim();
+    return !!s && (SAFE_GRID_STYLE_RE.test(s) || SAFE_PIN_STYLE_RE.test(s) || SAFE_IMG_FOCUS_STYLE_RE.test(s));
+  };
   const SAFE_HTTPS_DATA_ATTRS = new Set(["data-sh-audio-url", "data-sh-audio-embed", "data-sh-audio-source"]);
   const SAFE_TEXT_ATTRS = new Set([
     "class", "id", "alt", "title", "target", "rel", "type",
     "data-jump-origin-id", "data-jump-origin-url",
     "data-sh-play-audio", "data-sh-audio-label", "data-sh-audio-provider", "data-sh-archive-id", "data-sh-audio-dur",
+    "data-sh-style", "data-sh-pin-idx", "data-sh-pin-id",
     "display", "mathvariant",
   ]);
 
@@ -1152,7 +1161,9 @@
             if (k.startsWith("on") || k === "srcdoc" || k === "formaction" || k === "autoplay") {
               ch.removeAttribute(attr.name);
             } else if (k === "style") {
-              if (!SAFE_GRID_STYLE_RE.test(v)) ch.removeAttribute(attr.name);
+              if (!isSafeSocialStyle(v)) ch.removeAttribute(attr.name);
+            } else if (k === "data-sh-style") {
+              if (!SAFE_SH_STYLE_DATA_RE.test(v)) ch.removeAttribute(attr.name);
             } else if (k === "href") {
               if (!/^https?:\/\//i.test(v) && !v.startsWith("#")) ch.removeAttribute(attr.name);
               else {
