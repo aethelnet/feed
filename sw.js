@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Niklas Herlyn
 /* Feed Offline-First Service Worker (instant Cache-First app shell; zero hang when WAN is unplugged) */
-const CACHE_NAME = "feed-shell-v200";
+const CACHE_NAME = "feed-shell-v201";
 const SHELL_ASSETS = [
   "./",
   "./index.html",

@@ -539,6 +539,29 @@ async function runAll() {
     assert.equal(kept.title, "Neuerer Stand lokal", "Stale traveller packet must NEVER overwrite newer local post with same id");
     console.log("PASS 5/5: Stale traveller post blocked from overwriting newer post");
   }
+
+  // =========================================================================
+  // SCENARIO 6 (v201): E2EE SIZE-BUCKETING PADDING (Traffic-Analysis Resistance)
+  // =========================================================================
+  {
+    const idA = await alice.S.ensureIdentity();
+    const recips = { [idA.pubId]: idA.encPubKey };
+    const envShort = await alice.S.encryptEnvelopeV1({ title: "A", bodyText: "ok" }, recips);
+    const envMedium = await alice.S.encryptEnvelopeV1(
+      { title: "Longer Secret Title", bodyText: "This is a much longer confidential note with details about tomorrow." },
+      recips
+    );
+    const ctShort = JSON.parse(envShort.slice("FEED_E2EE_V1:".length)).ct;
+    const ctMedium = JSON.parse(envMedium.slice("FEED_E2EE_V1:".length)).ct;
+    assert.equal(ctShort.length, ctMedium.length, "E2EE envelope ciphertexts in same 2 KB bucket must have identical byte length");
+    const decShort = await alice.S.decryptEnvelopeV1(envShort);
+    const decMedium = await alice.S.decryptEnvelopeV1(envMedium);
+    assert.equal(decShort.ok, true);
+    assert.equal(decMedium.ok, true);
+    assert.equal(decShort.payload.bodyText, "ok");
+    assert.equal(decMedium.payload.title, "Longer Secret Title");
+    console.log("PASS 6/6: E2EE block-size padding hides message length & decrypts cleanly");
+  }
 }
 
 runAll().catch((err) => {

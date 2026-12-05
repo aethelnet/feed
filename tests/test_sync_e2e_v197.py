@@ -63,6 +63,13 @@ class SyncE2EV197Tests(unittest.TestCase):
             self.assertIn("PASS 2/4", res.stdout)
             self.assertIn("PASS 3/4", res.stdout)
             self.assertIn("PASS 4/4", res.stdout)
+            self.assertIn("PASS 5/5", res.stdout)
+            self.assertIn("PASS 6/6", res.stdout)
+
+            # Verify PRAGMA secure_delete=ON on SocialStore connections (v201 forensic wipe)
+            with store._connect() as sconn:
+                sec_del = sconn.execute("PRAGMA secure_delete").fetchone()[0]
+            self.assertEqual(int(sec_del), 1, "SQLite secure_delete must be ON")
 
             # Zero-knowledge relay verification: room SQLite table must hold ONLY ciphertext (never plaintext!)
             conn = sqlite3.connect(db_path)

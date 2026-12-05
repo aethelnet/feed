@@ -18841,36 +18841,50 @@
         const cVis = sprefs.defaultContentVis && sprefs.defaultContentVis !== "private" ? sprefs.defaultContentVis : "all";
         const mVis = sprefs.defaultMediaVis === "same" || !sprefs.defaultMediaVis ? cVis : sprefs.defaultMediaVis;
         const nVis = sprefs.defaultNameVis || "all";
-        const title = String(base.title || "").trim().slice(0, 140) || T("Geteilte Karte", "Shared card");
-        const rawTextParts = [];
-        if (base.body) rawTextParts.push(String(base.body));
-        else if (base.summary) rawTextParts.push(String(base.summary));
-        else if (base.excerpt) rawTextParts.push(String(base.excerpt));
-        if (Array.isArray(base.blocks) && !rawTextParts.length) {
-          for (const b of base.blocks) {
-            if (b && b.text) rawTextParts.push(String(b.text));
-          }
-        }
+        const prevPortPid = String(base.portfolioPostId || base.relayPostId || "");
+        let title = String(base.title || "").trim().slice(0, 140) || T("Geteilte Karte", "Shared card");
+        let bodyText = "";
+        let bodyHtml = "";
+        let tags = Array.isArray(base.tags) ? base.tags.slice(0, 8) : [];
+        let geo = null;
         const safeUrl = base.url && /^https?:\/\//i.test(String(base.url)) ? String(base.url) : "";
-        if (safeUrl && !rawTextParts.join("\n").includes(safeUrl)) {
-          rawTextParts.push(safeUrl);
-        }
-        const bodyText = (rawTextParts.join("\n\n").trim() || title).slice(0, 7500);
-        let bodyHtml = base.sheetBodyHtml ? String(base.sheetBodyHtml) : "";
-        if (!bodyHtml) {
-          const htmlParts = [];
-          const imgUrl = String(base.image || base.heroImage || "").trim();
-          if (/^https?:\/\//i.test(imgUrl)) {
-            htmlParts.push(`<figure><img src="${esc(imgUrl)}" alt="${esc(title)}" /></figure>`);
+        if (base.isUserLocal && typeof buildRelayPayloadFromLocalCard === "function") {
+          const built = buildRelayPayloadFromLocalCard(base);
+          title = built.title || title;
+          bodyText = built.bodyText;
+          bodyHtml = built.bodyHtml;
+          tags = built.tags;
+          geo = built.geo;
+        } else {
+          const rawTextParts = [];
+          if (base.body) rawTextParts.push(String(base.body));
+          else if (base.summary) rawTextParts.push(String(base.summary));
+          else if (base.excerpt) rawTextParts.push(String(base.excerpt));
+          if (Array.isArray(base.blocks) && !rawTextParts.length) {
+            for (const b of base.blocks) {
+              if (b && b.text) rawTextParts.push(String(b.text));
+            }
           }
-          const paraTxt = String(base.body || base.summary || base.excerpt || "").trim();
-          if (paraTxt) {
-            htmlParts.push(`<p>${esc(paraTxt).replace(/\n+/g, "</p><p>")}</p>`);
+          if (safeUrl && !rawTextParts.join("\n").includes(safeUrl)) {
+            rawTextParts.push(safeUrl);
           }
-          if (safeUrl) {
-            htmlParts.push(`<p><a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(safeUrl)}</a></p>`);
+          bodyText = (rawTextParts.join("\n\n").trim() || title).slice(0, 7500);
+          bodyHtml = base.sheetBodyHtml ? String(base.sheetBodyHtml) : "";
+          if (!bodyHtml) {
+            const htmlParts = [];
+            const imgUrl = String(base.coverImage || base.image || base.heroImage || "").trim();
+            if (/^(?:https?:\/\/|data:image\/|blob:)/i.test(imgUrl)) {
+              htmlParts.push(`<figure class="sh-img-figure"><img src="${esc(imgUrl)}" alt="${esc(title)}" /></figure>`);
+            }
+            const paraTxt = String(base.body || base.summary || base.excerpt || "").trim();
+            if (paraTxt) {
+              htmlParts.push(`<p>${esc(paraTxt).replace(/\n+/g, "</p><p>")}</p>`);
+            }
+            if (safeUrl) {
+              htmlParts.push(`<p><a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${esc(safeUrl)}</a></p>`);
+            }
+            bodyHtml = htmlParts.join("");
           }
-          bodyHtml = htmlParts.join("");
         }
         const posted = await S.postToRelay({
           kind: "sheet",
@@ -18878,14 +18892,25 @@
           title,
           bodyText,
           bodyHtml,
-          tags: Array.isArray(base.tags) ? base.tags.slice(0, 8) : [],
+          tags,
           burner: false,
           nameVisibility: nVis,
           contentVisibility: cVis,
           mediaVisibility: mVis,
+          ...(geo ? { geo, geoVisibility: cVis === "all" ? "all" : "mutual" } : {}),
         });
+        if (prevPortPid && prevPortPid !== posted.id && typeof S.deleteFromRelay === "function") {
+          await S.deleteFromRelay(prevPortPid).catch(() => {});
+          const oldDupIdx = DATA.cards.findIndex((c) => c && c.id === `soc-${prevPortPid}`);
+          if (oldDupIdx >= 0) DATA.cards.splice(oldDupIdx, 1);
+        }
         base.portfolioPostId = posted.id;
-        if (base.isUserLocal) upsertPersistedCard(base, false).catch(() => {});
+        base.relayPostId = posted.id;
+        base.socialContentVis = cVis;
+        if (base.isUserLocal) {
+          base.visibility = cVis === "all" ? "public" : cVis === "mutual" ? "e2ee" : "friends";
+          upsertPersistedCard(base, false).catch(() => {});
+        }
         closeCardSpacePopover();
         if (posted.pubId) {
           await openUserSpace(posted.pubId, { silent: true, keepActiveSpace: true }).catch(() => {});
@@ -30857,14 +30882,19 @@
     const pushImg = (src, cap = "") => {
       const s = String(src || "").trim();
       if (!s || seenImgs.has(s)) return;
-      if (!/^https?:\/\//i.test(s) && !/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(s)) return;
+      if (!/^https?:\/\//i.test(s) && !/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(s) && !/^blob:/i.test(s)) return;
       seenImgs.add(s);
       htmlParts.push(`<figure class="sh-img-figure"><img src="${esc(s)}" alt="${esc(cap || title)}" />${cap ? `<figcaption>${esc(cap)}</figcaption>` : ""}</figure>`);
     };
     if (card.sheetBodyHtml) {
       htmlParts.push(card.sheetBodyHtml);
     } else {
-      if (card.coverImage) pushImg(card.coverImage, "");
+      const coverSrc =
+        card.coverImage ||
+        (card.imageBlobCid && state.blobUrls[card.imageBlobCid]) ||
+        (card.blobCid && state.blobUrls[card.blobCid]) ||
+        "";
+      if (coverSrc) pushImg(coverSrc, "");
       if (card.layout && card.layout.root) {
         try {
           for (const lf of bspCollectLeaves(card.layout.root)) {
@@ -30873,13 +30903,13 @@
               const t = String(lf.text).trim();
               lines.push(t);
               htmlParts.push(`<p>${esc(t).replace(/\n/g, "<br/>")}</p>`);
-            } else if (lf.kind === "image" && (lf.imageUrl || (lf.imageBlobCid && state.blobUrls[lf.imageBlobCid]))) {
-              pushImg(lf.imageUrl || state.blobUrls[lf.imageBlobCid], lf.caption || "");
+            } else if (lf.kind === "image" && (lf.imageUrl || (lf.imageBlobCid && state.blobUrls[lf.imageBlobCid]) || (lf.blobCid && state.blobUrls[lf.blobCid]))) {
+              pushImg(lf.imageUrl || state.blobUrls[lf.imageBlobCid] || state.blobUrls[lf.blobCid], lf.caption || "");
             }
           }
         } catch {}
       }
-      if (!lines.length && !seenImgs.size) {
+      if (!(card.layout && card.layout.root)) {
         for (const b of blks) {
           if (!b) continue;
           if (b.type === "text" && b.text && String(b.text).trim()) {
@@ -30893,8 +30923,8 @@
           } else if (b.type === "code" && b.code && String(b.code).trim()) {
             lines.push(String(b.code).trim());
             htmlParts.push(`<pre><code>${esc(String(b.code).trim())}</code></pre>`);
-          } else if ((b.type === "image" || b.type === "linked-photo") && (b.imageUrl || (b.blobCid && state.blobUrls[b.blobCid]))) {
-            pushImg(b.imageUrl || state.blobUrls[b.blobCid], b.caption || "");
+          } else if ((b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.url || (b.blobCid && state.blobUrls[b.blobCid]) || (b.imageBlobCid && state.blobUrls[b.imageBlobCid]))) {
+            pushImg(b.imageUrl || b.url || state.blobUrls[b.blobCid] || state.blobUrls[b.imageBlobCid], b.caption || "");
           }
         }
       }

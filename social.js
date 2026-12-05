@@ -373,14 +373,27 @@
     );
   }
 
-  async function encryptEnvelopeV1(plainObj, recipientsMap) {
+  function encodePaddedE2eeJson(plainObj, blockBytes = 2048, maxPaddedBytes = 64000) {
+    const raw = new TextEncoder().encode(JSON.stringify(plainObj));
+    if (!blockBytes || blockBytes < 64 || raw.length >= maxPaddedBytes) return raw;
+    const target = Math.min(maxPaddedBytes, Math.ceil((raw.length + 1) / blockBytes) * blockBytes);
+    if (target <= raw.length) return raw;
+    // Trailing ASCII spaces are 100% valid RFC 8259 JSON (backwards-compatible with every old & new client!)
+    const padded = new Uint8Array(target);
+    padded.set(raw, 0);
+    padded.fill(0x20, raw.length);
+    return padded;
+  }
+
+  async function encryptEnvelopeV1(plainObj, recipientsMap, { padBlockBytes = 2048 } = {}) {
     if (!window.crypto?.subtle) throw new Error("WebCrypto unavailable");
     const recEntries = Object.entries(recipientsMap || {}).filter(([pid, ek]) => pid && ek && ek.length >= 60);
     if (!recEntries.length) throw new Error("No E2EE recipients with encPubKey");
     const cekRaw = crypto.getRandomValues(new Uint8Array(32));
     const cekKey = await crypto.subtle.importKey("raw", cekRaw, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ptBytes = new TextEncoder().encode(JSON.stringify(plainObj));
+    const maxPad = padBlockBytes <= 512 ? 4096 : 64000;
+    const ptBytes = encodePaddedE2eeJson(plainObj, padBlockBytes, maxPad);
     const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, cekKey, ptBytes);
 
     const ephemKp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
@@ -1222,24 +1235,28 @@
   }
 
   async function compressDataImageUrl(dataUrl, maxChars) {
-    if (!dataUrl || dataUrl.length <= maxChars || typeof document === "undefined") return dataUrl;
+    const raw = String(dataUrl || "").trim();
+    const isBlob = /^blob:/i.test(raw);
+    if (!raw || (!isBlob && raw.length <= maxChars) || typeof document === "undefined") return raw;
     try {
       const img = await new Promise((resolve, reject) => {
         const el = new Image();
         el.onload = () => resolve(el);
         el.onerror = reject;
-        el.src = dataUrl;
+        el.src = raw;
       });
       const w0 = img.naturalWidth || img.width || 1;
       const h0 = img.naturalHeight || img.height || 1;
-      let best = dataUrl;
+      let best = isBlob ? "" : raw;
       for (const [maxDim, q] of [
+        [960, 0.78],
         [720, 0.68],
         [560, 0.56],
         [420, 0.46],
         [320, 0.38],
         [240, 0.32],
         [180, 0.28],
+        [160, 0.22],
       ]) {
         const sc = Math.min(1, maxDim / Math.max(w0, h0));
         const cw = Math.max(1, Math.round(w0 * sc));
@@ -1251,12 +1268,41 @@
         if (!ctx) break;
         ctx.drawImage(img, 0, 0, cw, ch);
         const out = c.toDataURL("image/jpeg", q);
-        if (out.length < best.length) best = out;
+        if (!best || out.length < best.length) best = out;
         if (best.length <= maxChars) return best;
       }
       return best;
     } catch {
-      return dataUrl;
+      return isBlob ? "" : raw;
+    }
+  }
+
+  async function inlineBlobImagesInHtml(htmlStr, maxTotalChars = 70000) {
+    const raw = String(htmlStr || "");
+    if (!raw || !raw.includes("blob:") || typeof document === "undefined") return raw;
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(`<div>${raw}</div>`, "text/html");
+      const root = doc.body.firstElementChild;
+      if (!root) return raw;
+      const blobImgs = Array.from(root.querySelectorAll("img")).filter((im) =>
+        /^blob:/i.test(String(im.getAttribute("src") || "").trim())
+      );
+      if (!blobImgs.length) return raw;
+      const avail = Math.max(12000, maxTotalChars - Math.min(raw.length, 12000) - 2000);
+      const perBudget = Math.max(8000, Math.floor(avail / blobImgs.length));
+      for (const im of blobImgs) {
+        const src = String(im.getAttribute("src") || "").trim();
+        const dataUri = await compressDataImageUrl(src, perBudget);
+        if (dataUri && /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(dataUri)) {
+          im.setAttribute("src", dataUri);
+        } else {
+          im.remove();
+        }
+      }
+      return root.innerHTML;
+    } catch {
+      return raw;
     }
   }
 
@@ -1269,7 +1315,7 @@
       const root = doc.body.firstElementChild;
       if (!root) return raw;
       const imgs = Array.from(root.querySelectorAll("img")).filter((im) =>
-        /^data:image\/(?:png|jpeg|jpg|webp);base64,/i.test(String(im.getAttribute("src") || ""))
+        /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(String(im.getAttribute("src") || ""))
       );
       if (!imgs.length) return raw;
       const textOverhead = raw.length - imgs.reduce((s, im) => s + String(im.getAttribute("src") || "").length, 0);
@@ -1323,17 +1369,19 @@
     const canonTarget = canonicalizeTargetUrl(targetUrl);
     const stripLocalMediaUrls = (s) =>
       String(s || "").replace(/\/api\/local-media\/stream\?id=[a-f0-9]+/gi, "#local-media-omitted");
-    const rawSanitizedHtml = bodyHtml ? stripLocalMediaUrls(sanitizeSocialHtml(bodyHtml)) : "";
-    const origHtml = rawSanitizedHtml ? await shrinkHtmlDataImagesForRelay(rawSanitizedHtml, 70000) : "";
+    const nameVis = signer.burner ? "all" : normalizeVis(nameVisibility || prefs.defaultNameVis);
+    const contentVis = signer.burner ? "all" : normalizeVis(contentVisibility || prefs.defaultContentVis);
+    const mediaVis = signer.burner ? "all" : normalizeVis(mediaVisibility || prefs.defaultMediaVis);
+    const htmlImgBudget = !signer.burner && contentVis === "mutual" ? 56000 : 70000;
+    const withInlinedBlobs = bodyHtml ? await inlineBlobImagesInHtml(bodyHtml, htmlImgBudget) : "";
+    const rawSanitizedHtml = withInlinedBlobs ? stripLocalMediaUrls(sanitizeSocialHtml(withInlinedBlobs)) : "";
+    const origHtml = rawSanitizedHtml ? await shrinkHtmlDataImagesForRelay(rawSanitizedHtml, htmlImgBudget) : "";
     const origText = stripLocalMediaUrls(String(bodyText || "").trim().slice(0, 8000));
     const origTitle = String(title || "").trim().slice(0, 180);
     const origTags = Array.isArray(tags) ? tags.slice(0, 8) : [];
     const normGeoVis = geoVisibility === "off" ? "off" : geoVisibility === "all" ? "all" : "mutual";
     const origGeo = normGeoVis !== "off" && geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(geo) : null;
     const createdAt = Math.floor(Date.now() / 1000);
-    const nameVis = signer.burner ? "all" : normalizeVis(nameVisibility || prefs.defaultNameVis);
-    const contentVis = signer.burner ? "all" : normalizeVis(contentVisibility || prefs.defaultContentVis);
-    const mediaVis = signer.burner ? "all" : normalizeVis(mediaVisibility || prefs.defaultMediaVis);
 
     // Client-side E2E Encryption (ECDH P-256 + HKDF-SHA256 + AES-256-GCM) for Mutual Friends (`mutual`)!
     // v175 STRICT FAIL-CLOSED: NEVER silently downgrade mutual E2EE to plaintext on any error!
@@ -1384,7 +1432,7 @@
       try {
         const recipients = getMutualEncKeys();
         if (Object.keys(recipients).length >= 1) {
-          const encGeo = await encryptEnvelopeV1({ geo: origGeo }, recipients);
+          const encGeo = await encryptEnvelopeV1({ geo: origGeo }, recipients, { padBlockBytes: 256 });
           cleanGeo = { enc: encGeo };
         } else {
           cleanGeo = null;
@@ -2566,7 +2614,7 @@
   async function encryptVaultJson(obj, idObj) {
     const key = await deriveVaultAesKey(idObj);
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const pt = new TextEncoder().encode(JSON.stringify(obj));
+    const pt = encodePaddedE2eeJson(obj, 8192, 1_240_000);
     const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, pt));
     return `${VAULT_PREFIX}${b64uEncode(iv)}:${b64uEncode(ct)}`;
   }
@@ -2985,7 +3033,7 @@
     const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
     const aesKey = await deriveRoomAesKey(cleanId, roomKey);
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const pt = new TextEncoder().encode(JSON.stringify(obj));
+    const pt = encodePaddedE2eeJson(obj, 4096, 820_000);
     const aad = new TextEncoder().encode(`feed-room-v1:${cleanId}`);
     const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, aesKey, pt);
     return `${ROOM_PREFIX}${b64uEncode(iv)}.${b64uEncode(new Uint8Array(ctBuf))}`;

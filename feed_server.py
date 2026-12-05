@@ -7499,6 +7499,8 @@ class SocialStore:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
+        # Physically zero freed pages on DELETE/UPDATE so deleted posts, rotated rooms & purged vaults leave zero SQLite remnants
+        conn.execute("PRAGMA secure_delete=ON")
         return conn
 
     def _init_db(self) -> None:
@@ -9857,7 +9859,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/cowatch/create":
             if not self._check_rate(COWATCH_CREATE_LIMITER):
                 return
-        elif parsed.path in ("/api/social/signal", "/api/social/vault", "/api/social/room"):
+        elif parsed.path in ("/api/social/signal", "/api/social/vault", "/api/social/room", "/api/social/delete", "/api/social/visibility"):
             if not self._check_rate(API_RATE_LIMITER):
                 return
         elif not self._check_rate(SOCIAL_POST_LIMITER if is_social_post else API_RATE_LIMITER):

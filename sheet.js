@@ -1330,7 +1330,7 @@
       });
       if (posted && posted.id) {
         if (prevPostId && prevPostId !== posted.id && typeof S.deleteFromRelay === "function") {
-          S.deleteFromRelay(prevPostId).catch(() => {});
+          await S.deleteFromRelay(prevPostId).catch(() => {});
         }
         doc.portfolioPub = {
           postId: posted.id,
@@ -5617,6 +5617,13 @@
         }
         const sendBtn = document.getElementById("btn-sh-relay-send");
         if (sendBtn) sendBtn.disabled = true;
+        // Cancel any pending auto-sync timer & lock _relaySyncInFlight so manual "Update live" never races background sync!
+        const pendingSyncT = _relaySyncTimers.get(doc.id);
+        if (pendingSyncT) {
+          clearTimeout(pendingSyncT);
+          _relaySyncTimers.delete(doc.id);
+        }
+        _relaySyncInFlight.add(doc.id);
         const prevPostId = !sheetState.relayBurner && doc.portfolioPub?.postId ? String(doc.portfolioPub.postId) : "";
         let targetUrl = "";
         if (doc.replyTo?.baseId) {
@@ -5646,11 +5653,11 @@
           geo: gVis === "off" ? null : doc.geo || null,
           geoVisibility: sheetState.relayBurner ? (gVis === "off" ? "off" : "all") : gVis,
         })
-          .then((posted) => {
+          .then(async (posted) => {
             sheetState.relayBarOpen = false;
             if (!posted.burner) {
               if (prevPostId && prevPostId !== posted.id && typeof S.deleteFromRelay === "function") {
-                S.deleteFromRelay(prevPostId).catch(() => {});
+                await S.deleteFromRelay(prevPostId).catch(() => {});
               }
               doc.portfolioPub = {
                 postId: posted.id || "",
@@ -5701,6 +5708,14 @@
           .catch((err) => {
             if (sendBtn) sendBtn.disabled = false;
             sheetState.bridge?.toast?.(T(`Relay-Senden fehlgeschlagen: ${err.message || err}`, `Relay publish failed: ${err.message || err}`));
+          })
+          .finally(() => {
+            _relaySyncInFlight.delete(doc.id);
+            if (_relaySyncQueued.has(doc.id)) {
+              _relaySyncQueued.delete(doc.id);
+              const latest = sheetState.docs.find((d) => d && d.id === doc.id);
+              if (latest && latest.portfolioPub?.postId) scheduleLinkedRelaySync(latest);
+            }
           });
         return;
       }
