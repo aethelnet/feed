@@ -1961,7 +1961,7 @@
       ? `background-color:${st.bg || "#151517"}; background-image:linear-gradient(rgba(12,12,15,${exportDim}),rgba(12,12,15,${exportDim})),url("${st.bgImage.replace(/"/g, "%22").replace(/\)/g, "%29")}"); background-size:cover; background-position:center;`
       : `background: var(--surface);`;
     return `<!doctype html>
-<html lang="${window.FEED_I18N ? window.FEED_I18N.getLang() : "de"}">
+<html lang="${window.FEED_I18N ? window.FEED_I18N.getLang() : "de"}" dir="${window.FEED_I18N && window.FEED_I18N.isRtl && window.FEED_I18N.isRtl() ? "rtl" : "ltr"}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
