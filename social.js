@@ -608,6 +608,7 @@
       bodyHtml: String(wirePost.bodyHtml || ""),
       bodyHtmlText: String(wirePost.bodyHtmlText || ""),
       tags: Array.isArray(wirePost.tags) ? wirePost.tags.slice(0, 8) : [],
+      ...(wirePost.geo && typeof wirePost.geo === "object" ? { geo: wirePost.geo } : {}),
       createdAt: Number(wirePost.createdAt || 0),
       sig: String(wirePost.sig || ""),
       sigVersion: Number(wirePost.sigVersion || 3),
@@ -749,10 +750,18 @@
     };
   }
 
-  async function exportOfflineBundle({ includePeers = true } = {}) {
+  function isAllowedForOfflineBundle(wp) {
+    // Blind-safe: carry public ("all") posts and client-side E2EE envelopes; never export plaintext restricted relay posts!
+    if (!wp || typeof wp !== "object") return false;
+    if (String(wp.bodyText || "").trim().startsWith(E2EE_PREFIX)) return true;
+    return normalizeVis(wp.contentVisibility) === "all";
+  }
+
+  async function exportOfflineBundle({ includePeers = true, blindSafe = true } = {}) {
     const myProf = await buildSignedLocalProfile();
     const allWire = loadLocalWirePosts();
-    const posts = includePeers ? allWire : allWire.filter((p) => p && p.pubId === myProf.pubId);
+    const scoped = includePeers ? allWire : allWire.filter((p) => p && p.pubId === myProf.pubId);
+    const posts = blindSafe ? scoped.filter(isAllowedForOfflineBundle) : scoped;
     const profiles = [myProf];
     if (includePeers) {
       for (const p of Object.values(loadLocalP2PProfiles())) {
@@ -782,7 +791,13 @@
       if (ok) importedPosts++;
       else rejectedSigs++;
     }
-    return { importedProfiles, importedPosts, rejectedSigs };
+    return {
+      importedProfiles,
+      importedPosts,
+      rejectedSigs,
+      profiles: importedProfiles,
+      imported: importedPosts,
+    };
   }
 
   function getIdentitySync() {

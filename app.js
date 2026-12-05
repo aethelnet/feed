@@ -33385,8 +33385,12 @@
       if (pull || push) {
         const curRev = sp.sharedRoom.lastSyncAt ? Number(sp.sharedRoom.rev || 0) : 0;
         const res = await S.pullSharedRoom(roomId, roomKey, { sinceRev: curRev });
+        if (res && res.disabled) {
+          return { ok: false, disabled: true };
+        }
         if (res && res.revoked) {
           sp.sharedRoom.revoked = true;
+          sp.sharedRoom.dirty = false;
           persistSpacesLocal();
           renderSpacePills();
           if (state.spacesDrawerOpen) renderSpacesOverview();
@@ -33417,6 +33421,7 @@
         }
       }
       if (push && !isRoomReadOnlyForMe(sp)) {
+        const dirtySeqAtPush = Number(sp.sharedRoom.dirtySeq || 0);
         const snap = buildSharedRoomSnapshot(sp);
         const polArg = writePolicyOverride || (sp.sharedRoom.writePolicy === "owner" ? "owner" : "");
         let pRes = await S.pushSharedRoom(roomId, roomKey, snap, {
@@ -33439,6 +33444,7 @@
         }
         if (pRes && pRes.readOnly) {
           sp.sharedRoom.writePolicy = "owner";
+          sp.sharedRoom.dirty = false;
           persistSpacesLocal();
           renderSpacePills();
           if (state.spacesDrawerOpen) renderSpacesOverview();
@@ -33447,6 +33453,7 @@
         }
         if (pRes && pRes.revoked) {
           sp.sharedRoom.revoked = true;
+          sp.sharedRoom.dirty = false;
           persistSpacesLocal();
           renderSpacePills();
           if (state.spacesDrawerOpen) renderSpacesOverview();
@@ -33458,6 +33465,9 @@
           if (pRes.ownerPubId) sp.sharedRoom.ownerPubId = pRes.ownerPubId;
           if (pRes.writePolicy) sp.sharedRoom.writePolicy = pRes.writePolicy;
           sp.sharedRoom.lastSyncAt = Date.now();
+          if (Number(sp.sharedRoom.dirtySeq || 0) === dirtySeqAtPush) {
+            sp.sharedRoom.dirty = false;
+          }
           persistSpacesLocal();
           if (state.spacesDrawerOpen) renderSpacesOverview();
         }
@@ -33476,6 +33486,10 @@
 
   function scheduleSharedRoomPush(sp) {
     if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked || isRoomReadOnlyForMe(sp)) return;
+    // Mark dirty immediately & persist so edits made offline auto-push on reconnect or reload!
+    sp.sharedRoom.dirty = true;
+    sp.sharedRoom.dirtySeq = Number(sp.sharedRoom.dirtySeq || 0) + 1;
+    persistSpacesLocal();
     const key = sp.id;
     if (_roomPushTimers.has(key)) clearTimeout(_roomPushTimers.get(key));
     _roomPushTimers.set(
@@ -33700,17 +33714,38 @@
     toast(T(`Live-Raum „${sp.name}“ verlassen (lokale Kopie bleibt)`, `Left live room "${sp.name}" (local copy kept)`));
   }
 
-  // Ultra-lightweight live-room refresh every 4s (55-byte sinceRev check) + immediate pull on tab/window focus!
+  // Ultra-lightweight live-room refresh every 4s (55-byte sinceRev check) + immediate push/pull on reconnect & focus!
+  const flushDirtySharedRooms = () => {
+    for (const sp of state.spaces || []) {
+      if (sp && sp.sharedRoom && !sp.sharedRoom.revoked && sp.sharedRoom.dirty && !isRoomReadOnlyForMe(sp)) {
+        syncSharedRoom(sp, { push: true, pull: true, silent: true }).catch(() => {});
+      }
+    }
+  };
   const pullActiveSharedRoomQuiet = () => {
     if (document.hidden) return;
     const sp = activeSpace();
     if (sp && sp.sharedRoom && !sp.sharedRoom.revoked) {
-      syncSharedRoom(sp, { push: false, pull: true, silent: true }).catch(() => {});
+      const shouldPush = !!(sp.sharedRoom.dirty && !isRoomReadOnlyForMe(sp));
+      syncSharedRoom(sp, { push: shouldPush, pull: true, silent: true }).catch(() => {});
     }
   };
   setInterval(pullActiveSharedRoomQuiet, 4000);
-  document.addEventListener("visibilitychange", pullActiveSharedRoomQuiet);
-  window.addEventListener("focus", pullActiveSharedRoomQuiet);
+  setTimeout(flushDirtySharedRooms, 2200);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      flushDirtySharedRooms();
+      pullActiveSharedRoomQuiet();
+    }
+  });
+  window.addEventListener("focus", () => {
+    flushDirtySharedRooms();
+    pullActiveSharedRoomQuiet();
+  });
+  window.addEventListener("online", () => {
+    flushDirtySharedRooms();
+    pullActiveSharedRoomQuiet();
+  });
 
   async function importSpaceBundleJson(file) {
     try {
@@ -42378,10 +42413,16 @@
         if (curSp && curSp.isUserSpace && curSp.ownerPubId) {
           await openUserSpace(curSp.ownerPubId, { silent: true, keepActiveSpace: true, stayInMode: true });
         }
+        const impPosts = Number(res.importedPosts ?? res.imported ?? 0);
+        const impProfs = Number(res.importedProfiles ?? res.profiles ?? 0);
+        const rejSigs = Number(res.rejectedSigs || 0);
+        const rejNote = rejSigs
+          ? T(` · ${rejSigs} ungültige Signatur${rejSigs === 1 ? "" : "en"} abgewiesen`, ` · ${rejSigs} invalid signature${rejSigs === 1 ? "" : "s"} rejected`)
+          : "";
         toast(
           T(
-            `Offline-Paket importiert: ${res.imported} signierte Beiträge (${res.profiles} Profil${res.profiles === 1 ? "" : "e"})`,
-            `Imported offline bundle: ${res.imported} signed posts (${res.profiles} profile${res.profiles === 1 ? "" : "s"})`
+            `Offline-Paket importiert: ${impPosts} signierte Beiträge (${impProfs} Profil${impProfs === 1 ? "" : "e"})${rejNote}`,
+            `Imported offline bundle: ${impPosts} signed posts (${impProfs} profile${impProfs === 1 ? "" : "s"})${rejNote}`
           )
         );
       } catch (err) {
