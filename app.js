@@ -40256,7 +40256,7 @@
   function unwrapShareableMediaUrl(raw) {
     const s = String(raw || "").trim();
     if (!s || s.startsWith("data:") || s.startsWith("blob:") || s.includes("/api/local-media/")) return "";
-    if (s.includes("/api/proxy/img") || s.includes("/api/proxy/audio")) {
+    if (s.includes("/api/proxy/")) {
       try {
         const u = new URL(s, typeof location !== "undefined" && location.origin ? location.origin : "https://example.invalid");
         const inner = u.searchParams.get("url") || "";
@@ -40631,6 +40631,17 @@
   async function openCardRecipeFromHash(rawHash, { fromUrlHash = true } = {}) {
     const obj = await decodeCardRecipeHashAsync(rawHash);
     if (!obj || !obj.cover || !obj.cover.title) return false;
+    const proxySharedBlocks = (blks) =>
+      (Array.isArray(blks) ? blks : []).map((b) => {
+        if (!b || typeof b !== "object") return b;
+        if (b.type === "image" && b.imageUrl) {
+          return { ...b, imageUrl: proxyImageUrlIfExternal(b.imageUrl) };
+        }
+        if (b.type === "video" && b.posterUrl) {
+          return { ...b, posterUrl: proxyImageUrlIfExternal(b.posterUrl) };
+        }
+        return b;
+      });
     const coverId = `cr-cover-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const coverCard = {
       id: coverId,
@@ -40647,10 +40658,10 @@
       format: obj.cover.format || "text",
       title: obj.cover.title,
       body: obj.cover.body || "",
-      coverImage: obj.cover.coverImage || null,
+      coverImage: obj.cover.coverImage ? proxyImageUrlIfExternal(obj.cover.coverImage) : null,
       tags: Array.isArray(obj.cover.tags) ? obj.cover.tags : [],
       outgoingLinks: Array.isArray(obj.cover.outgoingLinks) ? obj.cover.outgoingLinks : [],
-      blocks: Array.isArray(obj.cover.blocks) && obj.cover.blocks.length ? obj.cover.blocks : [{ type: "text", text: obj.cover.body || "" }],
+      blocks: Array.isArray(obj.cover.blocks) && obj.cover.blocks.length ? proxySharedBlocks(obj.cover.blocks) : [{ type: "text", text: obj.cover.body || "" }],
       minutesAgo: 1,
       visibility: "public",
       calmFriendly: true,
@@ -40675,10 +40686,10 @@
         format: sc.format || "text",
         title: sc.title,
         body: sc.body || "",
-        coverImage: sc.coverImage || null,
+        coverImage: sc.coverImage ? proxyImageUrlIfExternal(sc.coverImage) : null,
         tags: Array.isArray(sc.tags) ? sc.tags : [],
         outgoingLinks: Array.isArray(sc.outgoingLinks) ? sc.outgoingLinks : [],
-        blocks: Array.isArray(sc.blocks) && sc.blocks.length ? sc.blocks : [{ type: "text", text: sc.body || "" }],
+        blocks: Array.isArray(sc.blocks) && sc.blocks.length ? proxySharedBlocks(sc.blocks) : [{ type: "text", text: sc.body || "" }],
         minutesAgo: 10 + idx * 5,
         visibility: "public",
         calmFriendly: true,
