@@ -1249,7 +1249,7 @@
     "MOVER", "MUNDER", "MUNDEROVER", "MTABLE", "MTR", "MTD", "MTEXT", "MPADDED", "MSTYLE",
   ]);
   const SAFE_IMG_DATA_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
-  const SAFE_GRID_STYLE_RE = /^grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,12};?$/;
+  const SAFE_GRID_STYLE_RE = /^(?:grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,12}|grid-template-rows\s*:\s*(?:minmax\(min-content,\s*\d+fr\)\s*){1,12});?$/;
   const SAFE_PIN_STYLE_RE = /^left\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s*;\s*top\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s*;?$/;
   const SAFE_IMG_FOCUS_STYLE_RE = /^(?:object-position\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s+\d{1,3}(?:\.\d{1,2})?%\s*;?\s*)?(?:transform\s*:\s*scale\(\d(?:\.\d{1,2})?\)\s*;\s*transform-origin\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s+\d{1,3}(?:\.\d{1,2})?%\s*;?)?$/;
   const SAFE_SH_STYLE_DATA_RE = /^[a-z0-9#;=_-]{1,160}$/i;

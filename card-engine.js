@@ -1770,7 +1770,7 @@
   const SILENT_WAV_DATA_URI = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
   async function togglePlayAudio(key, block, onStateChange = null) {
-    if (activeAudio && activeAudio.key === key) {
+    if (activeAudio && activeAudio.key === key && !(block && block.forceRestart)) {
       stopAudio(true, false, false);
       return false;
     }
@@ -1817,17 +1817,29 @@
         if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
         if (r.ok && j && j.ok && (j.audioUrl || j.directAudioUrl)) {
           // Privacy-first: ALWAYS store proxied audioUrl; NEVER silently flip bypassProxy without explicit user consent!
-          streamUrl = j.audioUrl || j.directAudioUrl;
+          let pickedTrack = null;
+          if (Array.isArray(j.tracks) && j.tracks.length) {
+            blk.albumTracks = j.tracks;
+            if (Number.isInteger(blk.bandcampTrackIdx) && j.tracks[blk.bandcampTrackIdx]) {
+              pickedTrack = j.tracks[blk.bandcampTrackIdx];
+            } else if (blk.label) {
+              const lowLbl = String(blk.label).trim().toLowerCase();
+              pickedTrack = j.tracks.find((tr) => tr && String(tr.title || "").trim().toLowerCase() === lowLbl) || null;
+            }
+          }
+          streamUrl = (pickedTrack && (pickedTrack.audioUrl || pickedTrack.directAudioUrl)) || j.audioUrl || j.directAudioUrl;
           blk.audioUrl = streamUrl;
-          if (j.durationSec) {
-            blk.durationSec = Number(j.durationSec);
+          const pickedDur = Number((pickedTrack && pickedTrack.durationSec) || j.durationSec || 0);
+          if (pickedDur > 0) {
+            blk.durationSec = pickedDur;
             rawDur = blk.durationSec;
             hasKnownDur = rawDur > 0;
             dur = hasKnownDur ? rawDur : 60;
             endSec = hasKnownDur ? Math.min(dur, Math.max(startSec + 1, rawEnd > 0 ? rawEnd : dur)) : Number.POSITIVE_INFINITY;
           }
-          if (j.label) blk.resolvedTrackLabel = String(j.label);
-          if (Array.isArray(j.tracks) && j.tracks.length) blk.albumTracks = j.tracks;
+          if (pickedTrack && pickedTrack.title) blk.resolvedTrackLabel = String(pickedTrack.title);
+          else if (j.label) blk.resolvedTrackLabel = String(j.label);
+          if (Array.isArray(j.tags) && j.tags.length) blk.resolvedTags = j.tags.slice(0, 8);
         } else if (j && (j.streamDisabled || j.reason === "streaming_disabled")) {
           blk.audioRefreshReason = "streaming_disabled";
           blk.audioRefreshError = String(j.error || "");
@@ -1911,6 +1923,7 @@
       let paused = false;
       let stopped = false;
       let retriedRefresh = false;
+      let healingInFlight = false;
 
       const isStale = () => stopped || myGen !== playGeneration;
 
@@ -1976,13 +1989,14 @@
       };
 
       const trySelfHealAudio = async () => {
-        if (isStale()) return;
+        if (isStale() || healingInFlight) return;
         if (retriedRefresh) {
           emitAudioFailureEvent();
           if (!isStale()) stopAudio(true, false);
           return;
         }
         retriedRefresh = true;
+        healingInFlight = true;
         if (blk.adapterId === "audius" && blk.trackId) {
           try {
             const r = await fetch(`/api/adapters/audio-refresh?adapter=audius&id=${encodeURIComponent(blk.trackId)}`);
@@ -1992,7 +2006,10 @@
             if (r.ok && j && j.ok && j.audioUrl) {
               blk.audioUrl = j.audioUrl;
               el.src = j.audioUrl;
-              el.currentTime = initialSec;
+              if (!isLive && initialSec > 0) {
+                try { el.currentTime = initialSec; } catch {}
+              }
+              healingInFlight = false;
               el.play().catch(() => { if (!isStale()) stopAudio(true, false); });
               return;
             }
@@ -2006,14 +2023,26 @@
             const j = await r.json();
             if (isStale()) return;
             if (r.ok && j && j.ok && (j.audioUrl || j.directAudioUrl)) {
+              // Match the exact track inside a multi-track Bandcamp album so refreshing Track N never resets to Track 1!
+              let pickedTrack = null;
+              if (Array.isArray(j.tracks) && j.tracks.length) {
+                if (Number.isInteger(blk.bandcampTrackIdx) && j.tracks[blk.bandcampTrackIdx]) {
+                  pickedTrack = j.tracks[blk.bandcampTrackIdx];
+                } else if (blk.label) {
+                  const lowLbl = String(blk.label).trim().toLowerCase();
+                  pickedTrack = j.tracks.find((tr) => tr && String(tr.title || "").trim().toLowerCase() === lowLbl) || null;
+                }
+              }
+              const freshDirect = String((pickedTrack && pickedTrack.directAudioUrl) || j.directAudioUrl || "");
+              const freshProxy = String((pickedTrack && pickedTrack.audioUrl) || j.audioUrl || "");
               // Privacy-first: ONLY use directAudioUrl if user explicitly opted into bypassProxy === true!
-              if (j.directAudioUrl && /^https?:\/\//i.test(String(j.directAudioUrl))) {
-                rawDirectForOptIn = String(j.directAudioUrl);
+              if (freshDirect && /^https?:\/\//i.test(freshDirect)) {
+                rawDirectForOptIn = freshDirect;
                 canBypassProxy = Boolean(rawDirectForOptIn) && !isHttpsMixedDirect;
               }
-              const useDirect = Boolean(blk.bypassProxy === true && j.directAudioUrl);
-              const nextSrc = useDirect ? j.directAudioUrl : (j.audioUrl || `/api/proxy/audio?url=${encodeURIComponent(j.directAudioUrl)}`);
-              blk.audioUrl = j.audioUrl || nextSrc;
+              const useDirect = Boolean(blk.bypassProxy === true && freshDirect);
+              const nextSrc = useDirect ? freshDirect : (freshProxy || `/api/proxy/audio?url=${encodeURIComponent(freshDirect)}`);
+              blk.audioUrl = freshProxy || nextSrc;
               usingProxy = !useDirect && nextSrc.startsWith("/api/proxy/audio?");
               if (activeAudio && activeAudio.key === key) {
                 activeAudio.usingProxy = usingProxy;
@@ -2023,15 +2052,18 @@
               if (usingProxy) el.crossOrigin = "anonymous";
               else el.removeAttribute("crossorigin");
               el.src = nextSrc;
-              el.currentTime = initialSec;
+              if (!isLive && initialSec > 0) {
+                try { el.currentTime = initialSec; } catch {}
+              }
+              healingInFlight = false;
               el.play().catch(() => {
                 if (isStale()) return;
-                if (usingProxy && (j.directAudioUrl || blk.audioEmbedUrl)) {
+                if (usingProxy && (freshDirect || blk.audioEmbedUrl)) {
                   window.dispatchEvent(
                     new CustomEvent("feed-audio-proxy-failed", {
                       detail: {
                         key,
-                        directUrl: j.directAudioUrl || rawDirectForOptIn,
+                        directUrl: freshDirect || rawDirectForOptIn,
                         embedUrl: blk.audioEmbedUrl || "",
                         provider: "bandcamp",
                       },
@@ -2050,6 +2082,7 @@
           } catch {}
           if (isStale()) return;
         }
+        healingInFlight = false;
         emitAudioFailureEvent();
         if (!isStale()) stopAudio(true, false);
       };

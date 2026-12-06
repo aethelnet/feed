@@ -71,7 +71,7 @@ IMAGE_FETCH_TIMEOUT = 7
 _IMAGE_PROXY_CACHE: dict[str, tuple[float, str, bytes]] = {}
 _IMAGE_PROXY_CACHE_LOCK = threading.Lock()
 _IMAGE_PROXY_CACHE_TTL_SEC = 600.0
-_IMAGE_PROXY_CACHE_MAX_BYTES = 524_288
+_IMAGE_PROXY_CACHE_MAX_BYTES = 1_500_000
 
 # Strict public static asset allowlist — never expose .git/, feed_server.py, tests/, or dotfiles!
 ALLOWED_STATIC_FILES = {
@@ -3984,9 +3984,16 @@ def _adapter_bandcamp(query: str, limit: int, keys: dict, *, allow_local_test: b
             artist = clean_ws(str(it.get("band_name") or it.get("name") or "Bandcamp"))[:54]
             art_id = it.get("art_id")
             img_id = it.get("img_id")
+            direct_img = str(it.get("img") or "").strip()
+            if direct_img.startswith("//"):
+                direct_img = "https:" + direct_img
             cover_raw = (
                 f"https://f4.bcbits.com/img/a{art_id}_10.jpg" if art_id
-                else (f"https://f4.bcbits.com/img/{str(img_id).zfill(10)}_10.jpg" if img_id else "")
+                else (
+                    direct_img
+                    if re.match(r"^https?://", direct_img, re.I)
+                    else (f"https://f4.bcbits.com/img/{str(img_id).zfill(10)}_10.jpg" if img_id else "")
+                )
             )
             cover = proxy_image_url(cover_raw) if cover_raw else ""
             raw_tag_list = it.get("tag_names") if isinstance(it.get("tag_names"), list) else []
@@ -3995,30 +4002,35 @@ def _adapter_bandcamp(query: str, limit: int, keys: dict, *, allow_local_test: b
             bc_type = str(it.get("type") or "").strip().lower()
             bc_id = str(it.get("id") or "").strip()
             bc_band_id = str(it.get("band_id") or "").strip()
+            is_playable_release = bc_type in ("a", "t")
             bc_embed = (
                 f"https://bandcamp.com/EmbeddedPlayer/{'album' if bc_type == 'a' else 'track'}={bc_id}/size=large/bgcol=ffffff/linkcol=181816/tracklist=false/artwork=small/transparent=true/"
-                if bc_type in ("a", "t") and bc_id.isdigit()
+                if is_playable_release and bc_id.isdigit()
                 else ""
             )
             cid = make_cid(f"bandcamp:{item_url}")
-            blocks: list[dict] = [
-                {
-                    "type": "audio",
-                    "label": f"{artist} — {title}"[:64],
-                    "audioUrl": None,
-                    **({"audioEmbedUrl": bc_embed, "audioProvider": "bandcamp"} if bc_embed else {}),
-                    **({"bandcampBandId": bc_band_id} if bc_band_id.isdigit() else {}),
-                    **({"bandcampTralbumId": bc_id, "bandcampTralbumType": bc_type} if bc_type in ("a", "t") and bc_id.isdigit() else {}),
-                    "adapterId": "bandcamp",
-                    "sourceUrl": item_url,
-                    "durationSec": 0,
-                    "startSec": 0,
-                    "endSec": 0,
-                }
-            ]
+            blocks: list[dict] = []
+            if is_playable_release:
+                blocks.append(
+                    {
+                        "type": "audio",
+                        "label": f"{artist} — {title}"[:64],
+                        "audioUrl": None,
+                        **({"audioEmbedUrl": bc_embed, "audioProvider": "bandcamp"} if bc_embed else {}),
+                        **({"bandcampBandId": bc_band_id} if bc_band_id.isdigit() else {}),
+                        **({"bandcampTralbumId": bc_id, "bandcampTralbumType": bc_type} if bc_id.isdigit() else {}),
+                        "adapterId": "bandcamp",
+                        "sourceUrl": item_url,
+                        "durationSec": 0,
+                        "startSec": 0,
+                        "endSec": 0,
+                    }
+                )
             if cover:
                 blocks.append({"type": "image", "imageUrl": cover, "caption": f"Bandcamp · {artist}"})
-            sub_desc = " · ".join(x for x in [artist, loc, ", ".join(str(t) for t in raw_tag_list[:4])] if x) or "Bandcamp Release"
+            sub_desc = " · ".join(x for x in [artist, loc, ", ".join(str(t) for t in raw_tag_list[:4])] if x) or (
+                "Bandcamp Release" if is_playable_release else "Bandcamp Artist / Label"
+            )
             blocks.append({"type": "text", "text": sub_desc})
             cards.append({
                 "id": f"ad-bc-{cid.split(':')[1]}",
@@ -4026,14 +4038,18 @@ def _adapter_bandcamp(query: str, limit: int, keys: dict, *, allow_local_test: b
                 "pool": "adapter",
                 "adapterId": "bandcamp",
                 "isLiveAdapter": True,
-                "format": "audio",
+                "format": "audio" if is_playable_release else ("image" if cover else "text"),
                 "cluster": "Bandcamp",
                 "author": artist,
                 "initials": "BC",
                 "color": "#2b7a68",
                 "title": title,
                 "body": sub_desc[:180],
-                "meta": f"Bandcamp{f' · {loc}' if loc else ''}",
+                "meta": (
+                    f"Bandcamp{f' · {loc}' if loc else ''}"
+                    if is_playable_release
+                    else f"Bandcamp · Profil{f' · {loc}' if loc else ''}"
+                ),
                 "tags": tags,
                 "minutesAgo": 12,
                 "visibility": "public",
@@ -7112,7 +7128,10 @@ SOCIAL_ALLOWED_HTML_TAGS = {
     "mover", "munder", "munderover", "mtable", "mtr", "mtd", "mtext", "mpadded", "mstyle",
 }
 _SAFE_IMG_DATA_RE = re.compile(r"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$", re.I)
-_SAFE_GRID_STYLE_RE = re.compile(r"^grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,12};?$")
+_SAFE_GRID_STYLE_RE = re.compile(
+    r"^(?:grid-template-columns\s*:\s*(?:minmax\(0,\s*\d+fr\)\s*){1,12}"
+    r"|grid-template-rows\s*:\s*(?:minmax\(min-content,\s*\d+fr\)\s*){1,12});?$"
+)
 _SAFE_PIN_STYLE_RE = re.compile(r"^left\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s*;\s*top\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s*;?$")
 _SAFE_IMG_FOCUS_STYLE_RE = re.compile(
     r"^(?:object-position\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s+\d{1,3}(?:\.\d{1,2})?%\s*;?\s*)?"

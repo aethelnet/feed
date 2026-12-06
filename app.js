@@ -42,7 +42,9 @@
       const mode = img.dataset && img.dataset.imgFb;
       if (!mode) return;
       if (mode === "hero" || mode === "hero-duo" || mode === "lens-img") {
-        img.closest(".t-hero-media")?.classList.remove("is-img-loading");
+        const m = img.closest(".t-hero-media");
+        m?.classList.remove("is-img-loading", "is-broken");
+        img.closest(".tile")?.classList.remove("is-hero-broken");
         if (img.naturalWidth > 20 && img.naturalHeight > 20) {
           const tileEl = img.closest(".tile[data-base-id]");
           const bid = tileEl && tileEl.dataset && tileEl.dataset.baseId;
@@ -80,26 +82,38 @@
         img.style.display = "none";
       } else if (mode === "dim") {
         img.style.opacity = "0.25";
-      } else if (mode === "lens-cover") {
-        if (img.parentElement) img.parentElement.style.display = "none";
-        img.closest(".tile")?.classList.remove("has-lens-cover");
+      } else if (mode === "lens-cover" || mode === "hero" || mode === "hero-duo") {
+        const rawSrc = img.getAttribute("src") || "";
+        if (rawSrc.startsWith("/api/proxy/image?") && img.dataset.imgRetried !== "1") {
+          img.dataset.imgRetried = "1";
+          const sep = rawSrc.includes("?") ? "&" : "?";
+          const retryUrl = `${rawSrc.replace(/([?&])_r=\d+(&|$)/, "$1").replace(/[?&]$/, "")}${sep}_r=${Date.now()}`;
+          setTimeout(() => {
+            if (img.isConnected) img.setAttribute("src", retryUrl);
+          }, 850 + Math.floor(Math.random() * 650));
+          return;
+        }
+        if (mode === "lens-cover") {
+          if (img.parentElement) img.parentElement.style.display = "none";
+          img.closest(".tile")?.classList.remove("has-lens-cover");
+        } else if (mode === "hero") {
+          const m = img.closest(".t-hero-media");
+          m?.classList.remove("is-img-loading");
+          m?.classList.add("is-broken");
+          img.closest(".tile")?.classList.add("is-hero-broken");
+        } else if (mode === "hero-duo") {
+          img.dataset.imgErr = "1";
+          img.style.display = "none";
+          const m = img.closest(".t-hero-media");
+          if (m && [...m.querySelectorAll("img")].every((i) => i.dataset.imgErr === "1")) {
+            m.classList.remove("is-img-loading");
+            m.classList.add("is-broken");
+            m.closest(".tile")?.classList.add("is-hero-broken");
+          }
+        }
       } else if (mode === "lens-img") {
         img.style.display = "none";
         img.closest(".tile")?.classList.add("is-hero-broken");
-      } else if (mode === "hero") {
-        const m = img.closest(".t-hero-media");
-        m?.classList.remove("is-img-loading");
-        m?.classList.add("is-broken");
-        img.closest(".tile")?.classList.add("is-hero-broken");
-      } else if (mode === "hero-duo") {
-        img.dataset.imgErr = "1";
-        img.style.display = "none";
-        const m = img.closest(".t-hero-media");
-        if (m && [...m.querySelectorAll("img")].every((i) => i.dataset.imgErr === "1")) {
-          m.classList.remove("is-img-loading");
-          m.classList.add("is-broken");
-          m.closest(".tile")?.classList.add("is-hero-broken");
-        }
       } else if (mode === "facade") {
         img.style.display = "none";
         img.closest(".cm-media-facade")?.classList.add("is-poster-broken");
@@ -1488,6 +1502,7 @@
             adaptersBySpace: raw.adaptersBySpace && typeof raw.adaptersBySpace === "object" ? raw.adaptersBySpace : {},
             keys: raw.keys && typeof raw.keys === "object" ? { discogs: "", freesound: "", youtube: "", ...raw.keys } : { discogs: "", freesound: "", youtube: "" },
             dismissedBySpace: raw.dismissedBySpace && typeof raw.dismissedBySpace === "object" ? raw.dismissedBySpace : {},
+            dismissedMetaById: raw.dismissedMetaById && typeof raw.dismissedMetaById === "object" ? raw.dismissedMetaById : {},
             negSignalsBySpace: raw.negSignalsBySpace && typeof raw.negSignalsBySpace === "object" ? raw.negSignalsBySpace : {},
           };
         }
@@ -1497,6 +1512,7 @@
         adaptersBySpace: {},
         keys: { discogs: "", freesound: "", youtube: "" },
         dismissedBySpace: {},
+        dismissedMetaById: {},
         negSignalsBySpace: {},
       };
     })(),
@@ -4462,13 +4478,62 @@
   function dismissCardAndLearn(card, sp = activeSpace()) {
     if (!card || !sp) return;
     const cid = card.baseId || card.id;
+    const rawId = card.id && card.id !== cid ? card.id : null;
     const list = (state.coreLoop.dismissedBySpace[sp.id] ||= []);
-    if (!list.includes(cid)) list.push(cid);
+    if (cid && !list.includes(cid)) list.push(cid);
+    if (rawId && !list.includes(rawId)) list.push(rawId);
+    if (cid) {
+      const metaMap = (state.coreLoop.dismissedMetaById ||= {});
+      metaMap[cid] = {
+        title: String(card.title || "").trim().slice(0, 90),
+        author: String(cleanCardSourceName(card.author || card.cluster || "")).trim().slice(0, 48),
+        at: Date.now(),
+      };
+    }
 
-    // Unpin if pinned
+    // Unpin if pinned and persist immediately
     const pins = activePins(sp);
-    const pIdx = pins.findIndex((p) => p.baseId === cid);
-    if (pIdx >= 0) pins.splice(pIdx, 1);
+    const prevPinLen = pins.length;
+    for (let i = pins.length - 1; i >= 0; i--) {
+      if (pins[i] && (pins[i].baseId === cid || (rawId && pins[i].baseId === rawId))) {
+        pins.splice(i, 1);
+      }
+    }
+    if (pins.length !== prevPinLen) persistPinsLocal();
+
+    // Remove from explicit space curation so dismissed cards cannot linger in curated/focused views
+    if (Array.isArray(sp.curatedCardIds)) {
+      const nextCur = sp.curatedCardIds.filter((id) => id !== cid && (!rawId || id !== rawId));
+      if (nextCur.length !== sp.curatedCardIds.length) {
+        sp.curatedCardIds = nextCur;
+        persistSpacesLocal();
+      }
+    }
+
+    // Remove from manual stacks, finished decks, peeled cards, and open deck focus for this space
+    const isDismissedId = (id) => id === cid || (rawId && id === rawId);
+    if (state.manualStacksBySpace && Array.isArray(state.manualStacksBySpace[sp.id])) {
+      const prevStacks = state.manualStacksBySpace[sp.id];
+      const nextStacks = prevStacks
+        .map((ms) => ({ ...ms, ids: (ms.ids || []).filter((id) => !isDismissedId(id)) }))
+        .filter((ms) => ms.ids.length >= 2);
+      if (JSON.stringify(nextStacks) !== JSON.stringify(prevStacks)) {
+        state.manualStacksBySpace[sp.id] = nextStacks;
+        persistManualStacksLocal();
+      }
+    }
+    if (state.finishedDecksBySpace && Array.isArray(state.finishedDecksBySpace[sp.id])) {
+      state.finishedDecksBySpace[sp.id] = state.finishedDecksBySpace[sp.id]
+        .map((fd) => ({ ...fd, ids: (fd.ids || []).filter((id) => !isDismissedId(id)) }))
+        .filter((fd) => fd.ids.length > 0);
+    }
+    if (state.peeledCardsBySpace && Array.isArray(state.peeledCardsBySpace[sp.id])) {
+      state.peeledCardsBySpace[sp.id] = state.peeledCardsBySpace[sp.id].filter((id) => !isDismissedId(id));
+    }
+    if (state.openDeckFocus && state.openDeckFocus.spaceId === sp.id && Array.isArray(state.openDeckFocus.ids)) {
+      state.openDeckFocus.ids = state.openDeckFocus.ids.filter((id) => !isDismissedId(id));
+      if (!state.openDeckFocus.ids.length) state.openDeckFocus = null;
+    }
 
     // Record negative terms delta (excluding terms strongly pinned in active seed)
     const seedProf = computeSpaceSeedProfile(sp);
@@ -4484,12 +4549,17 @@
       if (learned >= 4) break;
     }
     persistCoreLoopState();
-    if (state.modal && (state.modal.card?.id === cid || state.modal.card?.baseId === cid)) closeCardModal();
-    if (state.unfoldedCard && state.unfoldedCard.baseId === cid) state.unfoldedCard = null;
+    if (state.flippedCardId && isDismissedId(state.flippedCardId)) state.flippedCardId = null;
+    if (state.modal && (isDismissedId(state.modal.card?.id) || isDismissedId(state.modal.card?.baseId))) closeCardModal();
+    if (state.unfoldedCard && (isDismissedId(state.unfoldedCard.baseId) || isDismissedId(state.unfoldedCard.card?.id))) {
+      state.unfoldedCard = null;
+      document.body.classList.remove("has-unfolded-card");
+    }
     renderPinRail();
     renderGrid();
+    if (state.drawerOpen) renderRecipeDrawer();
     if (state.sourcesDrawerOpen) renderSourcesDrawer();
-    toast("Ausgeblendet — Signal im lokalen Space-Profil gelernt");
+    toast("Ausgeblendet — im Fach-Rezept jederzeit rückholbar");
   }
 
   async function digWithAdapters({ customQuery = "", adaptersOverride = null } = {}) {
@@ -8049,6 +8119,7 @@
     const isClosedCol = isClosedCollectionSpace(sp);
     const spCuratedSet = new Set(Array.isArray(sp && sp.curatedCardIds) ? sp.curatedCardIds : []);
     const spPinnedSet = new Set(activePins(sp).map((p) => p.baseId));
+    const spDismissedSet = new Set((state.coreLoop && state.coreLoop.dismissedBySpace && state.coreLoop.dismissedBySpace[sp.id]) || []);
     const items = [];
     const seenTitles = new Set();
 
@@ -8057,6 +8128,21 @@
       seenTitles.add(obj.title);
       items.push(obj);
     };
+    const mediaFieldsOf = (src) =>
+      src
+        ? {
+            format: src.format || null,
+            aspectRatio: src.aspectRatio || (src.layout && src.layout.aspectRatio) || null,
+            blocks: Array.isArray(src.blocks) ? src.blocks : null,
+            coverImage: src.coverImage || null,
+            mediaImages: Array.isArray(src.mediaImages) ? src.mediaImages : null,
+            outgoingLinks: Array.isArray(src.outgoingLinks) ? src.outgoingLinks : null,
+            adapterId: src.adapterId || null,
+            isLiveAdapter: !!src.isLiveAdapter,
+            sheetBodyHtml: src.sheetBodyHtml || "",
+            cardStyle: src.cardStyle || null,
+          }
+        : {};
 
     // SPECIAL CASE: Zooming INTO a Collage Post unfolds its full Cryptographic Provenance Graph on the 2D Grid!
     const provList = anchor.provenance && anchor.provenance.length ? anchor.provenance : null;
@@ -8091,6 +8177,7 @@
       provList.forEach((p, idx) => {
         const srcCard = DATA.cards.find((c) => c.id === p.originBaseId);
         pushItem({
+          ...mediaFieldsOf(srcCard),
           baseId: p.originBaseId,
           cid: p.originCid,
           cluster: p.originCluster || (srcCard && srcCard.cluster) || anchor.cluster,
@@ -8208,6 +8295,7 @@
       nearBridges.forEach(({ c }, idx) => {
         const s = takeSlot(idx === 0 ? 1 : 0);
         outTiles.push({
+          ...mediaFieldsOf(c),
           baseId: c.id,
           uid: `prov::${depthZ}::n${idx}::${c.id}`,
           cid: c.cid || makeCid(c.id + c.title),
@@ -8234,6 +8322,7 @@
         const s = takeSlot(idx === 0 ? 2 : 1);
         const nativeSp = findNativeSpaceForCard(c, sp);
         outTiles.push({
+          ...mediaFieldsOf(c),
           baseId: c.id,
           uid: `prov::${depthZ}::f${idx}::${c.id}`,
           cid: c.cid || makeCid(c.id + c.title),
@@ -8319,12 +8408,14 @@
       for (const item of curatedAtZ) {
         if (anchorExcludeTags.length && cardHitsExcludeTagsClient(item, anchorExcludeTags)) continue;
         const itemBaseId = item.baseId || item.id || base.id;
+        if (spDismissedSet.has(itemBaseId) && !spPinnedSet.has(itemBaseId)) continue;
         // Option B (v184): Closed Sammlung stays 100% sealed in depth — never show uncollected external live bridges/stubs!
         if (isClosedCol && isExternalLiveDepthItem(item) && !spCuratedSet.has(itemBaseId) && !spPinnedSet.has(itemBaseId)) continue;
         const isFreshExternal = !isClosedCol && isExternalLiveDepthItem(item) && !spCuratedSet.has(itemBaseId) && !spPinnedSet.has(itemBaseId);
         const rawBadge = item.bridgeReason || item.badge || item.cluster || "Brücke";
         const displayBadge = isFreshExternal && !/^neu\b/i.test(String(rawBadge || "")) ? `${T("Neu", "New")} · ${rawBadge}` : rawBadge;
         pushUnique(coreItems, {
+          ...mediaFieldsOf(item),
           baseId: itemBaseId,
           cid: item.cid || makeCid(itemBaseId + (item.title || "")),
           cluster: item.cluster || anchor.cluster,
@@ -8337,12 +8428,7 @@
           title: item.title,
           body: item.body,
           artifact: item.artifact || item.bridgeReason || "",
-          blocks: item.blocks || null,
-          coverImage: item.coverImage || null,
-          outgoingLinks: item.outgoingLinks || null,
           canLookupAudio: !!item.canLookupAudio,
-          adapterId: item.adapterId || null,
-          isLiveAdapter: !!item.isLiveAdapter,
           bridgeKind: item.bridgeKind || null,
           bridgeReason: item.bridgeReason || null,
           archiveUrl: item.archiveUrl || null,
@@ -8386,8 +8472,9 @@
     if (nextFloorCurated && nextFloorCurated.length) {
       const nxt = nextFloorCurated[0];
       const nxtId = (nxt && (nxt.baseId || nxt.id)) || "";
-      if (!isClosedCol || !isExternalLiveDepthItem(nxt) || spCuratedSet.has(nxtId) || spPinnedSet.has(nxtId)) {
+      if (!(spDismissedSet.has(nxtId) && !spPinnedSet.has(nxtId)) && (!isClosedCol || !isExternalLiveDepthItem(nxt) || spCuratedSet.has(nxtId) || spPinnedSet.has(nxtId))) {
         pushUnique(coreItems, {
+          ...mediaFieldsOf(nxt),
           baseId: nxt.baseId || nxt.id || base.id,
           cluster: nxt.cluster || anchor.cluster,
           color: nxt.color || anchor.color,
@@ -8415,6 +8502,7 @@
     const spSources = Array.isArray(sp.sources) ? sp.sources : [];
     const isCardAllowedInThisSpaceDepth = (c) => {
       if (!c || c.id === anchor.baseId || c.id === base.id || visitedInStack.has(c.id)) return false;
+      if (spDismissedSet.has(c.id) && !spPinnedSet.has(c.id)) return false;
       if (isCardFromMutedFeed(c)) return false;
       if (anchorExcludeTags.length && cardHitsExcludeTagsClient(c, anchorExcludeTags)) return false;
       if (isClosedCol) {
@@ -8467,7 +8555,17 @@
       if (coreItems.length >= coreCap && curatedAtZ && curatedAtZ.length) break;
       if (!curatedAtZ && coreItems.length >= coreCap) break;
       const d = depthLevel === 1 && sameCl && c.depthFloors && c.depthFloors["-1"] && c.depthFloors["-1"][0];
+      const mediaSrc = d
+        ? {
+            ...c,
+            ...d,
+            blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks : c.blocks,
+            coverImage: d.coverImage || c.coverImage,
+            mediaImages: Array.isArray(d.mediaImages) && d.mediaImages.length ? d.mediaImages : c.mediaImages,
+          }
+        : c;
       pushUnique(coreItems, {
+        ...mediaFieldsOf(mediaSrc),
         baseId: c.id,
         cid: c.cid || makeCid(c.id + c.title),
         cluster: c.cluster,
@@ -8503,6 +8601,7 @@
       const nativeSp = findNativeSpaceForCard(c, sp);
       const isCross = nativeSp.id !== sp.id;
       pushUnique(nearItems, {
+        ...mediaFieldsOf(c),
         baseId: c.id,
         cid: c.cid || makeCid(c.id + c.title),
         cluster: c.cluster,
@@ -8535,6 +8634,7 @@
       const nativeSp = findNativeSpaceForCard(c, sp);
       if (nativeSp.id !== sp.id) continue;
       pushUnique(farItems, {
+        ...mediaFieldsOf(c),
         baseId: c.id,
         cid: c.cid || makeCid(c.id + c.title),
         cluster: c.cluster,
@@ -10155,7 +10255,13 @@
       hasExplicitBg: raw.hasExplicitBg === false ? false : true,
       hasExplicitAccent: raw.hasExplicitAccent === false ? false : true,
       sheetTpl: ["editorial", "tufte", "zine"].includes(raw.sheetTpl) ? raw.sheetTpl : "",
-      sheetDensity: ["compact", "normal", "airy"].includes(raw.sheetDensity) ? raw.sheetDensity : "",
+      sheetDensity: ["compact", "normal", "airy", "calm"].includes(raw.sheetDensity)
+        ? raw.sheetDensity === "calm"
+          ? "airy"
+          : raw.sheetDensity
+        : "",
+      sheetCols: Number.isFinite(Number(raw.sheetCols)) ? clamp(Math.round(Number(raw.sheetCols)), 1, 6) : 1,
+      sheetTileView: raw.sheetTileView === "cover" ? "cover" : "sheet",
     };
   }
 
@@ -12835,20 +12941,87 @@
     return `<p class="t-body is-editorial-body">${esc(bodyStr)}</p>`;
   }
 
-  function unfoldedCardDims() {
+  function detectSheetLayoutMeta(card, rawHtml = "", cs = null) {
+    const html = String(rawHtml || (card && card.sheetBodyHtml) || "");
+    const tpl =
+      (cs && cs.sheetTpl) ||
+      (html.includes("sh-tpl-tufte") ? "tufte" : html.includes("sh-tpl-zine") ? "zine" : "editorial");
+    let cols = cs && Number(cs.sheetCols) >= 2 ? Number(cs.sheetCols) : 1;
+    if (cols < 2 && html) {
+      const rowRe = /grid-template-columns\s*:\s*([^;"']+)/gi;
+      let m;
+      while ((m = rowRe.exec(html))) {
+        const cnt = (m[1].match(/minmax\(/g) || []).length;
+        if (cnt > cols) cols = cnt;
+      }
+    }
+    cols = clamp(cols, 1, 6);
+    const isWide = cols >= 2 || tpl === "tufte";
+    const tileView = (cs && cs.sheetTileView === "cover") || html.includes("tile=cover") ? "cover" : "sheet";
+    return { cols, tpl, isWide, tileView };
+  }
+
+  function renderSheetCoverTileHtml(t, rawSheetHtml, sheetMeta) {
+    let coverImg = "";
+    if (Array.isArray(t.blocks)) {
+      const imgBlk = t.blocks.find((b) => b && (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid));
+      if (imgBlk) coverImg = imgBlk.imageUrl || (imgBlk.blobCid ? state.blobUrls[imgBlk.blobCid] || "" : "");
+    }
+    if (!coverImg && rawSheetHtml) {
+      const im = rawSheetHtml.match(/<img\b[^>]*\bsrc=["']([^"']+)["']/i);
+      if (im && im[1] && (/^https?:\/\//i.test(im[1]) || /^data:image\//i.test(im[1]) || /^blob:/i.test(im[1]))) {
+        coverImg = im[1];
+      }
+    }
+    const leadRaw = stripSheetMarkdownForSnippet(t.body || "", t.title || "");
+    let leadTxt = leadRaw;
+    if (!leadTxt && Array.isArray(t.blocks)) {
+      const tb = t.blocks.find((b) => b && (b.type === "text" || b.type === "quote") && String(b.text || "").trim());
+      if (tb) leadTxt = stripSheetMarkdownForSnippet(tb.text, t.title || "");
+    }
+    const hasAudio = Array.isArray(t.blocks) && t.blocks.some((b) => b && b.type === "audio");
+    const citeCount = Array.isArray(t.provenance) ? t.provenance.length : 0;
+    const metaParts = [];
+    if (sheetMeta.tpl === "tufte") metaParts.push("Tufte");
+    else if (sheetMeta.tpl === "zine") metaParts.push("Zine");
+    else metaParts.push(T("Bogen", "Sheet"));
+    if (sheetMeta.cols >= 2) metaParts.push(`${sheetMeta.cols} ${T("Spalten", "cols")}`);
+    if (citeCount > 0) metaParts.push(`${citeCount} ${citeCount === 1 ? T("Quelle", "source") : T("Quellen", "sources")}`);
+    if (hasAudio) metaParts.push("♪");
+    return `
+      <div class="t-sheet-cover${coverImg ? " has-img" : ""}" data-open-uid="${esc(t.uid)}">
+        ${coverImg ? `<div class="t-sheet-cover-img"><img src="${esc(coverImg)}" alt="${esc(t.title || "")}" loading="lazy" decoding="async" /></div>` : ""}
+        ${leadTxt ? `<p class="t-sheet-cover-lead">${esc(leadTxt)}</p>` : ""}
+        <div class="t-sheet-cover-meta mono">${esc(metaParts.join(" · "))}</div>
+      </div>`;
+  }
+
+  function unfoldedCardDims(tile = null) {
     const cw = cellW();
     const ch = cellH();
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 800;
     const maxAvailH = Math.max(240, Math.round(vh - 104));
+    const base = tile ? DATA.cards.find((c) => c.id === (tile.baseId || tile.id)) || tile : null;
+    const rawSheet = base && typeof base.sheetBodyHtml === "string" ? base.sheetBodyHtml.trim() : "";
+    const sheetMeta = rawSheet ? detectSheetLayoutMeta(base, rawSheet, effectiveCardStyle(base)) : null;
     let w;
     let h;
     if (vw <= 720 || vh <= 520) {
       w = Math.max(280, Math.round(Math.min(vw - 12, 720)));
       h = Math.min(maxAvailH, Math.max(240, Math.round(vh - 122)));
     } else if (vw <= 1024) {
-      w = Math.min(vw - 40, 700);
+      w = Math.min(vw - 36, sheetMeta && sheetMeta.isWide ? 820 : 700);
       h = Math.min(maxAvailH, Math.max(360, Math.min(vh - 136, 900)));
+    } else if (sheetMeta && sheetMeta.cols >= 3) {
+      w = Math.min(vw - 64, 1020);
+      h = Math.min(maxAvailH, Math.max(ch * 2 - 22, 680), vh - 120, 760);
+    } else if (sheetMeta && sheetMeta.isWide) {
+      w = Math.min(vw - 72, 860);
+      h = Math.min(maxAvailH, Math.max(ch * 2 - 22, 660), vh - 128, 740);
+    } else if (sheetMeta) {
+      w = Math.min(Math.max(cw * 2 - 26, 680), vw - 64, 720);
+      h = Math.min(maxAvailH, Math.max(ch * 2 - 22, 640), vh - 136, 700);
     } else {
       w = Math.min(cw * 2 - 26, vw - 64, 650);
       h = Math.min(maxAvailH, ch * 2 - 22, vh - 156, 620);
@@ -13059,7 +13232,7 @@
       }
     } else if (unfoldedTile) {
       unfoldedTile.isUnfolded = true;
-      const d = unfoldedCardDims();
+      const d = unfoldedCardDims(unfoldedTile);
       cardDims = d;
       const isQuarterMode =
         state.dilationLevel === -2 ||
@@ -13694,11 +13867,10 @@
           state.unfoldedCard.uid = t.uid;
           const cs = effectiveCardStyle(mergedCard);
           const ufRawSheet = typeof mergedCard.sheetBodyHtml === "string" ? mergedCard.sheetBodyHtml.trim() : "";
-          const ufSheetTpl = ufRawSheet
-            ? (cs && cs.sheetTpl) || (ufRawSheet.includes("sh-tpl-tufte") ? "tufte" : ufRawSheet.includes("sh-tpl-zine") ? "zine" : "editorial")
-            : "";
+          const ufSheetMeta = ufRawSheet ? detectSheetLayoutMeta(mergedCard, ufRawSheet, cs) : null;
+          const ufSheetTpl = ufSheetMeta ? ufSheetMeta.tpl : "";
           const ufSheetCls = ufRawSheet
-            ? ` is-sheet-tile${ufSheetTpl && ufSheetTpl !== "editorial" ? ` is-sheet-${ufSheetTpl}` : ""}${cs && cs.hasExplicitBg !== false ? " has-sheet-paper" : ""}`
+            ? ` is-sheet-tile${ufSheetTpl && ufSheetTpl !== "editorial" ? ` is-sheet-${ufSheetTpl}` : ""}${ufSheetMeta && ufSheetMeta.isWide ? " is-sheet-wide" : ""}${cs && cs.hasExplicitBg !== false ? " has-sheet-paper" : ""}`
             : "";
           const ufStyleCls = cs ? `has-custom-style pat-${cs.pattern} bdr-${cs.border} f-${cs.font} ${bgImageCls(cs)}` : "";
           const ufStyleVars = cs ? buildTileCustomCssVars(cs) : "";
@@ -13840,7 +14012,7 @@
           const lensCover = extractCardCoverUrl(t);
           return `
           <article class="${cls} lens-audio${lensCover ? " has-lens-cover" : ""}" style="${csVars}--card-col:${esc(cs ? cs.accent : t.color)};left:${t.wx}px;top:${t.wy}px;transform:translate(-50%,-50%);" data-uid="${esc(t.uid)}" data-gx="${t.gx}" data-gy="${t.gy}" data-cluster="${esc(t.cluster)}" data-base-id="${esc(t.baseId)}" data-lens="audio" data-sub-tier="${sub.tier}">
-            ${lensCover ? `<div class="lens-audio-cover" data-open-uid="${esc(t.uid)}"><img src="${esc(lensCover)}" alt="${esc(capTitle)}" loading="lazy" decoding="async" data-img-fb="lens-cover" /></div>` : ""}
+            ${lensCover ? `<div class="lens-audio-cover" data-open-uid="${esc(t.uid)}"><img src="${esc(lensCover)}" alt="${esc(capTitle)}" decoding="async" data-img-fb="lens-cover" /></div>` : ""}
             <div class="lens-wave-deck" data-wf-time-host="${esc(t.baseId)}::0">
               ${renderInteractiveWaveformHtml({
                 cardId: t.baseId,
@@ -14042,11 +14214,11 @@
         const compLayout = t.layout && Array.isArray(t.layout.panes) && (t.layout.panes.length > 1 || (t.layout.cols || 1) > 1 || (t.layout.rows || 1) > 1) ? t.layout : null;
         const rawSheetHtml = !compLayout && !t.isUnfolded && typeof t.sheetBodyHtml === "string" ? t.sheetBodyHtml.trim() : "";
         const hasSheetPreview = Boolean(rawSheetHtml && !t.isInterstitial && !(t.socialE2ee && !t.socialE2eeDecrypted));
-        const sheetTpl = hasSheetPreview
-          ? (cs && cs.sheetTpl) || (rawSheetHtml.includes("sh-tpl-tufte") ? "tufte" : rawSheetHtml.includes("sh-tpl-zine") ? "zine" : "editorial")
-          : "";
+        const sheetMeta = hasSheetPreview ? detectSheetLayoutMeta(t, rawSheetHtml, cs) : null;
+        const sheetTpl = sheetMeta ? sheetMeta.tpl : "";
+        const isSheetCoverTile = Boolean(sheetMeta && sheetMeta.tileView === "cover");
         const sheetTileCls = hasSheetPreview
-          ? ` is-sheet-tile${sheetTpl && sheetTpl !== "editorial" ? ` is-sheet-${sheetTpl}` : ""}${cs && cs.hasExplicitBg !== false ? " has-sheet-paper" : ""}`
+          ? ` is-sheet-tile${sheetTpl && sheetTpl !== "editorial" ? ` is-sheet-${sheetTpl}` : ""}${isSheetCoverTile ? " is-sheet-cover" : ""}${sheetMeta && sheetMeta.isWide ? " is-sheet-wide" : ""}${cs && cs.hasExplicitBg !== false ? " has-sheet-paper" : ""}`
           : "";
         const isHeroImage = !compLayout && !hasSheetPreview && visMeta.kind === "image" && visMeta.blk;
         const mediaImgs = [];
@@ -14092,14 +14264,14 @@
         } else if (isHeroImage && mediaImgs.length >= 2 && !isVideoCardTile) {
           const galBadge = mediaBadgeHtml || `<span class="t-media-badge mono">1 / ${mediaImgs.length}</span>`;
           heroMediaHtml = `<div class="t-hero-media is-duo is-img-loading" data-open-uid="${esc(t.uid)}">
-            <img src="${esc(mediaImgs[0])}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero-duo" />
-            <img src="${esc(mediaImgs[1])}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero-duo" />
+            <img src="${esc(mediaImgs[0])}" alt="${esc(t.title)}" decoding="async" data-img-fb="hero-duo" />
+            <img src="${esc(mediaImgs[1])}" alt="${esc(t.title)}" decoding="async" data-img-fb="hero-duo" />
             ${galBadge}
           </div>`;
         } else if (isHeroImage) {
           singleHeroImgUrl = mediaImgs[0] || null;
           singleHeroVisEl = singleHeroImgUrl
-            ? `<img src="${esc(singleHeroImgUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero" />`
+            ? `<img src="${esc(singleHeroImgUrl)}" alt="${esc(t.title)}" decoding="async" data-img-fb="hero" />`
             : ENG.renderBuiltInScene(visMeta.blk.svgScene || "canal");
           heroMediaHtml = `<div class="t-hero-media${singleHeroImgUrl ? " is-img-loading" : ""}" data-open-uid="${esc(t.uid)}">${singleHeroVisEl}${mediaBadgeHtml}</div>`;
         }
@@ -14138,7 +14310,7 @@
         const vHeadHtml = `
           <div class="t-vhead">
             <span class="t-vsrc">
-              <span class="t-vdot" style="background:${esc(cs ? cs.accent : t.color)}"></span>
+              <span class="t-vdot" style="background:${esc(cs && cs.hasExplicitAccent !== false ? cs.accent : t.color)}"></span>
               ${
                 cardExtUrl
                   ? `<a class="t-vsrc-lbl t-vsrc-link" href="${esc(cardExtUrl)}" target="_blank" rel="noopener noreferrer" title="Originalquelle im neuen Tab öffnen (${esc(cardExtUrl)})">${esc(hMeta.label)} ↗</a>`
@@ -14149,7 +14321,7 @@
             <span class="t-vstate">
               ${isAudioPlayingThis ? `<span class="t-vpill is-playing" title="${T("Spielt gerade", "Now playing")}">♪ ${T("Läuft", "Playing")}</span>` : ""}
               ${tileEpiPillHtml}
-              ${hasVideoBlk && !visMeta?.isVideoPoster ? `<span class="t-vpill is-vid">${visMeta?.isAudioEmbed ? "♪ Audio" : "▶ Video"}</span>` : ""}
+              ${hasVideoBlk && !visMeta?.isVideoPoster && !isAudioWithCover ? `<span class="t-vpill is-vid">${visMeta?.isAudioEmbed ? "♪ Audio" : "▶ Video"}</span>` : ""}
               ${pinned ? `<span class="t-vpill is-pin">${T("Gepinnt", "Pinned")}</span>` : ""}
               ${saved ? `<span class="t-vpill is-saved" title="${T("Dauerhaft gemerkt", "Saved")}">${T("Gemerkt ✓", "Saved ✓")}</span>` : ""}
               ${!isAudioPlayingThis && mediaHeardBadge ? mediaHeardBadge : !pinned && !saved && seen ? `<span class="t-vpill">${T("Gesehen", "Seen")}</span>` : ""}
@@ -14165,10 +14337,33 @@
           (rawBodyClean.toLowerCase() === String(t.author || "").trim().toLowerCase() ||
             rawBodyClean.toLowerCase() === String(t.meta || "").trim().toLowerCase());
         const cleanMidHtml = compLayout || isHeroImage || hasSheetPreview ? "" : renderTileMidHtml(t, hMeta.label);
+        let sheetPreviewHtml = "";
+        if (hasSheetPreview && sheetMeta) {
+          if (isSheetCoverTile) {
+            sheetPreviewHtml = renderSheetCoverTileHtml(t, rawSheetHtml, sheetMeta);
+          } else {
+            const tileBoxW =
+              t.aspectRatio && CARD_ASPECTS[t.aspectRatio]
+                ? isMobile()
+                  ? CARD_ASPECTS[t.aspectRatio].mw
+                  : CARD_ASPECTS[t.aspectRatio].dw
+                : tileW();
+            const innerW = Math.max(180, tileBoxW - 32);
+            const virtW =
+              sheetMeta.cols >= 3
+                ? Math.min(960, sheetMeta.cols * 260)
+                : sheetMeta.isWide
+                  ? 690
+                  : 490;
+            const miniScale = clamp(innerW / virtW, 0.28, 0.64);
+            const miniW = (100 / miniScale).toFixed(2);
+            sheetPreviewHtml = `<div class="t-sheet-preview${sheetMeta.isWide ? " is-wide-sheet" : ""}" data-open-uid="${esc(t.uid)}" style="--sh-mini-scale:${miniScale.toFixed(3)};--sh-mini-w:${miniW}%;"><div class="t-sheet-mini-page cm-sheet-body">${rawSheetHtml}</div></div>`;
+          }
+        }
         const mainBodyHtml = compLayout
           ? ""
           : hasSheetPreview
-          ? `<div class="t-sheet-preview" data-open-uid="${esc(t.uid)}"><div class="t-sheet-mini-page cm-sheet-body">${rawSheetHtml}</div></div>`
+          ? sheetPreviewHtml
           : isHeroImage
           ? isDupVideoAuthorBody || !rawBodyClean
             ? ""
@@ -14320,7 +14515,7 @@
         const audioSleeveHeadHtml = isAudioWithCover
           ? `<div class="t-audio-sleeve-row">
               <div class="t-hero-media is-audio-cover is-img-loading" data-open-uid="${esc(t.uid)}">
-                <img src="${esc(visMeta.coverUrl)}" alt="${esc(t.title)}" loading="lazy" decoding="async" data-img-fb="hero" />
+                <img src="${esc(visMeta.coverUrl)}" alt="${esc(t.title)}" decoding="async" data-img-fb="hero" />
               </div>
               <div class="t-audio-sleeve-meta">
                 <h3 class="t-title" data-open-uid="${esc(t.uid)}" title="Klicken zum vollständigen Lesen${t.isUserLocal ? " & Bearbeiten" : ""}">${esc(t.title)}</h3>
@@ -14439,6 +14634,9 @@
       }
     }
     $("#grid-tiles").innerHTML = atomicOrbitsHtml + tilesHtml + frontierHtml;
+    $("#grid-tiles").querySelectorAll(".t-hero-media.is-img-loading img[src]").forEach((im) => {
+      if (im.complete && im.naturalWidth > 0) im.closest(".t-hero-media")?.classList.remove("is-img-loading");
+    });
     rebuildTileDomCache();
     updateViewportCulling(true);
     if (state.shelfOpen) renderShelfPopover();
@@ -15500,6 +15698,9 @@
       if (src) {
         im.setAttribute("src", src);
         im.removeAttribute("data-lazy-src");
+        if (im.complete && im.naturalWidth > 0) {
+          im.closest(".t-hero-media")?.classList.remove("is-img-loading", "is-broken");
+        }
       }
     }
     it.hasLazyImgs = false;
@@ -17946,11 +18147,14 @@
 
     const totalVis = Number(audit.totalVisible || 0);
     const supCount = Number(audit.suppressedCount || 0);
+    const rawDismissed = Array.isArray(state.coreLoop?.dismissedBySpace?.[sp.id]) ? state.coreLoop.dismissedBySpace[sp.id] : [];
+    const dismissedIds = Array.from(new Set(rawDismissed.filter(Boolean))).reverse();
+    const totalHidden = supCount + dismissedIds.length;
     if (auditSum) {
       const parts = [
         `${totalVis} ${totalVis === 1 ? T("Karte", "card") : T("Karten", "cards")}`,
       ];
-      if (supCount > 0) parts.push(`${supCount} ${T("ausgeblendet", "hidden")}`);
+      if (totalHidden > 0) parts.push(`${totalHidden} ${T("ausgeblendet", "hidden")}`);
       else if (audit.isWeitwinkel) parts.push(`${T("Weitwinkel", "Wide")} ${audit.weightScale} %`);
       else parts.push(`${T("Rezept", "Recipe")} ${audit.weightScale} %`);
       auditSum.textContent = parts.join(" · ");
@@ -18078,6 +18282,30 @@
               <span class="rd-audit-chip is-neg">${supCount} ${T("raus durch", "hidden by")} ${byList || T("Filter", "filters")}</span>
               <button type="button" class="rd-audit-chip is-btn" data-audit-clear-excludes="1" title="${T("Alle Negativ-Tags & stummen Quellen in diesem Fach wieder einblenden", "Restore all excluded tags & muted sources in this bay")}">${T("Alle zeigen", "Show all")}</button>
             </div>
+          </div>`);
+      }
+
+      // Line 2b: Manually dismissed cards in this bay — 1-click restore in case of accidental dismiss!
+      if (dismissedIds.length > 0) {
+        const metaMap = (state.coreLoop && state.coreLoop.dismissedMetaById) || {};
+        const dChips = dismissedIds.slice(0, 12).map((did) => {
+          const found = DATA.cards.find((x) => x && (x.id === did || x.baseId === did));
+          const m = metaMap[did] || null;
+          const ttl = (found && found.title) || (m && m.title) || did;
+          const auth = (found && cleanCardSourceName(found.author || found.cluster || "")) || (m && m.author) || "";
+          const fullTip = `${ttl}${auth ? ` · ${auth}` : ""} — ${T("Klick holt Karte zurück aufs Brett", "Click to restore card to desk")}`;
+          return `<button type="button" class="rd-audit-chip is-btn" data-audit-restore-card="${esc(did)}" title="${esc(fullTip)}"><span>${esc(shortLabel(ttl, 26))}</span><span class="rd-audit-chip-x" aria-hidden="true">↺</span></button>`;
+        });
+        if (dismissedIds.length > 12) {
+          dChips.push(`<span class="rd-audit-chip muted">+${dismissedIds.length - 12}</span>`);
+        }
+        dChips.push(
+          `<button type="button" class="rd-audit-chip is-btn" data-audit-restore-all="1" title="${T("Alle manuell ausgeblendeten Karten in diesem Fach wiederherstellen", "Restore all manually dismissed cards in this bay")}">${T("Alle zurückholen", "Restore all")} (${dismissedIds.length})</button>`
+        );
+        rows.push(`
+          <div class="rd-audit-line">
+            <span class="rd-audit-k">${T("Weggelegt", "Dismissed")}</span>
+            <div class="rd-audit-chips">${dChips.join("")}</div>
           </div>`);
       }
 
@@ -19373,7 +19601,7 @@
     }
     if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
     const isDirectActionBtn = !!e.target.closest(
-      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag], [data-deck-open]"
+      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag], [data-deck-open], [data-play-tile], [data-back-dismiss], [data-back-tag], [data-back-src]"
     );
     if (moved || (!isDirectActionBtn && Date.now() < (state.suppressClickUntil || 0))) return;
     if (state.unfoldedCard && e.target.isConnected && !e.target.closest(".tile")) {
@@ -19392,7 +19620,7 @@
     }
     if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
     const isDirectActionBtn = !!e.target.closest(
-      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag], [data-deck-open]"
+      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag], [data-deck-open], [data-play-tile], [data-back-dismiss], [data-back-tag], [data-back-src]"
     );
     if (moved || (!isDirectActionBtn && Date.now() < (state.suppressClickUntil || 0))) return;
     const jumpOrigin = e.target.closest("[data-jump-origin-id]");
@@ -19666,7 +19894,10 @@
     const backDismissBtn = e.target.closest("[data-back-dismiss]");
     if (backDismissBtn) {
       e.stopPropagation();
-      const orig = DATA.cards.find((c) => c.id === backDismissBtn.dataset.backDismiss);
+      const dismissId = backDismissBtn.dataset.backDismiss;
+      const orig =
+        DATA.cards.find((c) => c.id === dismissId) ||
+        (state.currentTiles || []).find((t) => (t.baseId || t.id) === dismissId);
       if (orig) {
         flipCardOnTable(null, false);
         dismissCardAndLearn(orig, activeSpace());
@@ -20705,6 +20936,28 @@
         renderSourcesDrawer();
         renderGrid(null, { animateLabyrinth: true });
         toast(T("Alle Negativ-Filter & stummen Quellen in diesem Fach wieder eingeblendet", "Restored all excluded tags & muted sources in this bay"));
+      }
+      return;
+    }
+    const restoreCardBtn = e.target.closest("[data-audit-restore-card]");
+    if (restoreCardBtn) {
+      const did = String(restoreCardBtn.dataset.auditRestoreCard || "").trim();
+      if (did && state.coreLoop?.dismissedBySpace && Array.isArray(state.coreLoop.dismissedBySpace[sp.id])) {
+        state.coreLoop.dismissedBySpace[sp.id] = state.coreLoop.dismissedBySpace[sp.id].filter((x) => x !== did);
+        persistCoreLoopState();
+        renderGrid(null, { animateLabyrinth: true });
+        renderRecipeAuditAndRadar(sp);
+        toast(T("Karte wieder eingeblendet", "Card restored to desk"));
+      }
+      return;
+    }
+    if (e.target.closest("[data-audit-restore-all]")) {
+      if (state.coreLoop?.dismissedBySpace && Array.isArray(state.coreLoop.dismissedBySpace[sp.id]) && state.coreLoop.dismissedBySpace[sp.id].length) {
+        state.coreLoop.dismissedBySpace[sp.id] = [];
+        persistCoreLoopState();
+        renderGrid(null, { animateLabyrinth: true });
+        renderRecipeAuditAndRadar(sp);
+        toast(T("Alle ausgeblendeten Karten in diesem Fach wiederhergestellt", "All dismissed cards restored in this bay"));
       }
       return;
     }
@@ -22759,6 +23012,7 @@
       const provEl = host.querySelector(".md-prov");
       if (provEl) provEl.textContent = dm.provider || "Media";
       if (speedBtn) {
+        speedBtn.classList.toggle("hidden", !!dm.isAudioEmbed);
         speedBtn.textContent = `${curRate}×`;
         speedBtn.classList.toggle("is-on", curRate !== 1);
       }
@@ -22823,10 +23077,69 @@
         stageWrap.classList.toggle("is-collapsed", !showStage);
       }
       host.classList.toggle("is-theater", !!(canTheater && dm.theater));
-      host.classList.remove("is-native-audio", "is-resume-dock", "hidden");
+      host.classList.remove("is-native-audio", "is-resume-dock", "is-direct-consent", "hidden");
       document.body.classList.add("has-media-dock");
       syncDockedMediaGeometry();
       ensureMediaGeometryLoop();
+      return;
+    }
+
+    // Mode B3: Explicit Privacy Consent Bar before any Direct (non-proxied) Audio/Embed load that exposes user IP!
+    // Checked BEFORE Mode B so clicking Mixcloud/SoundCloud (or a Bandcamp direct fallback) while native audio is playing ALWAYS surfaces the prompt immediately!
+    if (state.directMediaPrompt && state.directMediaPrompt.cardId) {
+      const dp = state.directMediaPrompt;
+      const prov = dp.provider || T("Anbieter", "Provider");
+      const isStreamDisabled = dp.reason === "stream-disabled";
+      const isBandcampEmbed = Boolean(dp.preferEmbed && (/bandcamp/i.test(prov) || /bandcamp\.com\/EmbeddedPlayer\//i.test(dp.embedUrl || "")));
+      const warnTxt =
+        isStreamDisabled
+          ? T(
+              `Kostenloses Streaming ist für dieses Release auf ${prov} vom Artist deaktiviert (Kauf-Release). Du kannst privat nach einem alternativen Stream suchen oder das Original direkt öffnen.`,
+              `Free streaming is disabled by the artist for this release on ${prov} (purchase-only). You can search privately for an alternative stream or open the original.`
+            )
+          : dp.reason === "proxy-blocked"
+            ? T(
+                `${prov} konnte über den Server-Proxy nicht geladen werden (Bot-Schutz oder Timeout beim Anbieter). Direkt-Wiedergabe legt deine IP gegenüber ${prov} offen.${isBandcampEmbed ? " Im eingebetteten Bandcamp-Player muss anschließend ▶ geklickt werden." : ""}`,
+                `${prov} failed via the server proxy (anti-bot or provider timeout). Direct playback exposes your IP to ${prov}.${isBandcampEmbed ? " You will need to tap ▶ inside the Bandcamp widget." : ""}`
+              )
+            : T(
+                `${prov} läuft nur als externer Player ohne Server-Proxy — ab Klick sieht ${prov} deine IP.${isBandcampEmbed ? " Danach ▶ im Bandcamp-Player tippen." : ""}`,
+                `${prov} only runs as a direct external player without proxy — on click ${prov} sees your IP.${isBandcampEmbed ? " Then tap ▶ inside the Bandcamp widget." : ""}`
+              );
+      const extHtml = dp.extUrl && /^https?:\/\//i.test(dp.extUrl)
+        ? `<a class="btn ghost sm" href="${esc(dp.extUrl)}" target="_blank" rel="noopener noreferrer">${T("Original ↗", "Original ↗")}</a>`
+        : "";
+      const primaryActHtml = isStreamDisabled
+        ? `<button type="button" class="btn primary sm" id="btn-direct-consent-match">♪ ${T("Privat suchen", "Find audio")}</button>`
+        : `<button type="button" class="btn primary sm" id="btn-direct-consent-go">${T(`Direkt laden (${prov} sieht IP)`, `Load directly (${prov} sees IP)`)}</button>`;
+      host.dataset.mdMode = "direct-consent";
+      host.classList.remove("is-theater", "is-in-card", "is-resume-dock", "hidden");
+      host.style.left = "";
+      host.style.top = "";
+      host.style.height = "";
+      host.style.width = window.innerWidth > 720 ? "520px" : "";
+      host.classList.add("is-native-audio", "is-direct-consent");
+      host.innerHTML = `
+        <div class="md-audio-shell md-consent-shell">
+          <div class="md-bar" id="md-drag-bar">
+            <div class="md-left">
+              <span class="md-prov mono sm">${esc(prov)}</span>
+              <span class="md-title">${esc(shortLabel(dp.title || prov, 34))}</span>
+            </div>
+            <div class="md-acts">
+              <button type="button" class="btn ghost icon sm" id="btn-direct-consent-close" title="${T("Abbrechen (keine Verbindung zu Dritten)", "Cancel (zero third-party contact)")}">×</button>
+            </div>
+          </div>
+          <div class="md-consent-body">
+            <div class="md-consent-warn">${esc(warnTxt)}</div>
+            <div class="md-consent-acts">
+              ${primaryActHtml}
+              ${extHtml}
+              <button type="button" class="btn ghost sm" id="btn-direct-consent-cancel">${isStreamDisabled ? T("Schließen", "Close") : T("Abbrechen", "Cancel")}</button>
+            </div>
+          </div>
+        </div>`;
+      document.body.classList.add("has-media-dock");
       return;
     }
 
@@ -22860,7 +23173,7 @@
         : "";
       const volVal = st.muted ? 0 : (Number.isFinite(Number(st.volume)) ? Number(st.volume) : state.mediaPrefs.volume);
       host.dataset.mdMode = "audio";
-      host.classList.remove("is-theater", "is-in-card", "is-resume-dock", "hidden");
+      host.classList.remove("is-theater", "is-in-card", "is-resume-dock", "is-direct-consent", "hidden");
       host.style.left = "";
       host.style.top = "";
       host.style.height = "";
@@ -22940,7 +23253,7 @@
         : "";
       const hasCard = DATA.cards.some((x) => x.id === res.cardId);
       host.dataset.mdMode = "resume";
-      host.classList.remove("is-theater", "is-in-card", "is-resume-dock", "hidden");
+      host.classList.remove("is-theater", "is-in-card", "is-resume-dock", "is-direct-consent", "hidden");
       host.style.left = "";
       host.style.top = "";
       host.style.height = "";
@@ -22960,64 +23273,6 @@
               <button type="button" class="btn primary sm" id="btn-anb-resume" title="${T("Wiedergabe an gespeicherter Stelle fortsetzen", "Resume playback from saved position")}">&#x25B8; ${T("Fortsetzen", "Resume")}</button>
               ${extHtml}
               <button type="button" class="btn ghost icon sm" id="btn-anb-resume-close" title="${T("Verwerfen", "Dismiss")}">×</button>
-            </div>
-          </div>
-        </div>`;
-      document.body.classList.add("has-media-dock");
-      return;
-    }
-
-    // Mode B3: Explicit Privacy Consent Bar before any Direct (non-proxied) Audio/Embed load that exposes user IP!
-    if (state.directMediaPrompt && state.directMediaPrompt.cardId) {
-      const dp = state.directMediaPrompt;
-      const prov = dp.provider || T("Anbieter", "Provider");
-      const isStreamDisabled = dp.reason === "stream-disabled";
-      const isBandcampEmbed = Boolean(dp.preferEmbed && (/bandcamp/i.test(prov) || /bandcamp\.com\/EmbeddedPlayer\//i.test(dp.embedUrl || "")));
-      const warnTxt =
-        isStreamDisabled
-          ? T(
-              `Kostenloses Streaming ist für dieses Release auf ${prov} vom Artist deaktiviert (Kauf-Release). Du kannst privat nach einem alternativen Stream suchen oder das Original direkt öffnen.`,
-              `Free streaming is disabled by the artist for this release on ${prov} (purchase-only). You can search privately for an alternative stream or open the original.`
-            )
-          : dp.reason === "proxy-blocked"
-            ? T(
-                `${prov} konnte über den Server-Proxy nicht geladen werden (Bot-Schutz oder Timeout beim Anbieter). Direkt-Wiedergabe legt deine IP gegenüber ${prov} offen.${isBandcampEmbed ? " Im eingebetteten Bandcamp-Player muss anschließend ▶ geklickt werden." : ""}`,
-                `${prov} failed via the server proxy (anti-bot or provider timeout). Direct playback exposes your IP to ${prov}.${isBandcampEmbed ? " You will need to tap ▶ inside the Bandcamp widget." : ""}`
-              )
-            : T(
-                `${prov} läuft nur als externer Player ohne Server-Proxy — ab Klick sieht ${prov} deine IP.${isBandcampEmbed ? " Danach ▶ im Bandcamp-Player tippen." : ""}`,
-                `${prov} only runs as a direct external player without proxy — on click ${prov} sees your IP.${isBandcampEmbed ? " Then tap ▶ inside the Bandcamp widget." : ""}`
-              );
-      const extHtml = dp.extUrl && /^https?:\/\//i.test(dp.extUrl)
-        ? `<a class="btn ghost sm" href="${esc(dp.extUrl)}" target="_blank" rel="noopener noreferrer">${T("Original ↗", "Original ↗")}</a>`
-        : "";
-      const primaryActHtml = isStreamDisabled
-        ? `<button type="button" class="btn primary sm" id="btn-direct-consent-match">♪ ${T("Privat suchen", "Find audio")}</button>`
-        : `<button type="button" class="btn primary sm" id="btn-direct-consent-go">${T(`Direkt laden (${prov} sieht IP)`, `Load directly (${prov} sees IP)`)}</button>`;
-      host.dataset.mdMode = "direct-consent";
-      host.classList.remove("is-theater", "is-in-card", "is-resume-dock", "hidden");
-      host.style.left = "";
-      host.style.top = "";
-      host.style.height = "";
-      host.style.width = window.innerWidth > 720 ? "520px" : "";
-      host.classList.add("is-native-audio", "is-direct-consent");
-      host.innerHTML = `
-        <div class="md-audio-shell md-consent-shell">
-          <div class="md-bar" id="md-drag-bar">
-            <div class="md-left">
-              <span class="md-prov mono sm">${esc(prov)}</span>
-              <span class="md-title">${esc(shortLabel(dp.title || prov, 34))}</span>
-            </div>
-            <div class="md-acts">
-              <button type="button" class="btn ghost icon sm" id="btn-direct-consent-close" title="${T("Abbrechen (keine Verbindung zu Dritten)", "Cancel (zero third-party contact)")}">×</button>
-            </div>
-          </div>
-          <div class="md-consent-body">
-            <div class="md-consent-warn">${esc(warnTxt)}</div>
-            <div class="md-consent-acts">
-              ${primaryActHtml}
-              ${extHtml}
-              <button type="button" class="btn ghost sm" id="btn-direct-consent-cancel">${isStreamDisabled ? T("Schließen", "Close") : T("Abbrechen", "Cancel")}</button>
             </div>
           </div>
         </div>`;
@@ -23263,6 +23518,7 @@
         startCardAudioPlayback(curCard, bi, {
           bypassProxyOverride: nextBypass,
           resumeSecOverride: curSec,
+          forceRestart: true,
           silent: true,
         });
         toast(
@@ -28342,7 +28598,7 @@
     }
   }
 
-  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false, silent = false, resumeSecOverride = null, bypassProxyOverride = null, directUrlOverride = "", allowDirectConsent = false } = {}) {
+  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false, silent = false, resumeSecOverride = null, bypassProxyOverride = null, directUrlOverride = "", allowDirectConsent = false, forceRestart = false } = {}) {
     if (!card) return false;
     state.directMediaPrompt = null;
     pauseAllNativeVideos();
@@ -28517,6 +28773,7 @@
       ...(previewMs ? { previewMs } : {}),
       ...(resumeSec !== undefined ? { resumeSec } : {}),
       ...(bypassProxyOverride !== null ? { bypassProxy: !!bypassProxyOverride } : {}),
+      ...(forceRestart ? { forceRestart: true } : {}),
     };
     Promise.resolve(ENG.togglePlayAudio(key, blkToPlay)).then((started) => {
       if (!started) {
@@ -28576,7 +28833,8 @@
             state.audioNow.title = `${blkToPlay.resolvedTrackLabel} · ${albumTitle}`;
           }
         }
-        // Hydrate full Bandcamp album tracklist into card blocks so ⏮/⏭ and Reader play every track natively!
+        // Hydrate full Bandcamp album tracklist & authentic genre tags into card blocks so ⏮/⏭, Reader & Card Back work seamlessly!
+        let cardMutated = false;
         if (
           Array.isArray(blkToPlay.albumTracks) &&
           blkToPlay.albumTracks.length > 1 &&
@@ -28584,7 +28842,8 @@
           base.blocks.filter((b) => b && b.type === "audio").length === 1 &&
           entry.rawIdx >= 0
         ) {
-          const extraTracks = blkToPlay.albumTracks.slice(1).map((tr) => ({
+          if (entry.block) entry.block.bandcampTrackIdx = 0;
+          const extraTracks = blkToPlay.albumTracks.slice(1).map((tr, trIdx) => ({
             type: "audio",
             label: tr.title || "Track",
             audioUrl: tr.audioUrl || null,
@@ -28595,19 +28854,47 @@
             bandcampBandId: entry.block?.bandcampBandId || null,
             bandcampTralbumId: entry.block?.bandcampTralbumId || null,
             bandcampTralbumType: entry.block?.bandcampTralbumType || null,
+            bandcampTrackIdx: trIdx + 1,
             durationSec: Number(tr.durationSec || 0),
             startSec: 0,
             endSec: Number(tr.durationSec || 0),
           }));
           base.blocks.splice(entry.rawIdx + 1, 0, ...extraTracks);
           state.audioNow.next = findNextAudioTarget(base, safeIdx);
+          cardMutated = true;
+        }
+        if (Array.isArray(blkToPlay.resolvedTags) && blkToPlay.resolvedTags.length) {
+          const prevTags = Array.isArray(base.tags) ? base.tags : [];
+          const lowPrev = new Set(prevTags.map((t) => String(t || "").toLowerCase()));
+          const mergedTags = [...prevTags];
+          for (const rt of blkToPlay.resolvedTags) {
+            const clean = String(rt || "").trim().toLowerCase();
+            if (clean && !lowPrev.has(clean)) {
+              lowPrev.add(clean);
+              mergedTags.push(clean);
+            }
+          }
+          if (mergedTags.length !== prevTags.length) {
+            base.tags = mergedTags.slice(0, 8);
+            if (base.signals && base.signals.text) base.signals.text.terms = [...base.tags];
+            cardMutated = true;
+          }
+        }
+        if (cardMutated) {
+          ENG.saveLocalCard?.(base)?.catch?.(() => {});
+          if (
+            (state.unfoldedCard && (state.unfoldedCard.baseId === base.id || state.unfoldedCard.card?.id === base.id)) ||
+            (state.modal && state.modal.card?.id === base.id)
+          ) {
+            refreshActiveReader();
+          }
         }
         state.audioResume = null;
         persistLastAudioSnapshot(state.audioNow, resumeSec || 0, Number(entry.block?.durationSec || 0), true);
         renderAudioNowBar();
       }
     });
-    if (ENG.updateMediaSession) {
+    if (ENG.updateMediaSession && state.audioNow) {
       ENG.updateMediaSession({
         title: state.audioNow.title,
         artist: state.audioNow.author || "Feed",
@@ -28734,7 +29021,17 @@
     } else if (commitStart) {
       const base = DATA.cards.find((x) => x.id === scrubCtx.cardId);
       if (base) {
-        startCardAudioPlayback(base, scrubCtx.blockIdx, { resumeSecOverride: targetSec });
+        const isEmbedOnlyAudio =
+          !getPlayableAudioBlocksForCard(base).length &&
+          Array.isArray(base.blocks) &&
+          base.blocks.some((b) => isAudioEmbedBlock(b) && b.embedUrl);
+        if (isEmbedOnlyAudio && state.dockedMedia && state.dockedMedia.isAudioEmbed && state.dockedMedia.cardId === base.id) {
+          state.dockedMedia.expanded = true;
+          renderMediaDock();
+          toast(T(`Spulen direkt im ${state.dockedMedia.provider || "Externen"}-Player unten`, `Scrub directly inside the ${state.dockedMedia.provider || "external"} player below`));
+        } else {
+          startCardAudioPlayback(base, scrubCtx.blockIdx, { resumeSecOverride: targetSec });
+        }
       }
     }
   }
@@ -29039,14 +29336,15 @@
         return u.toString();
       }
       if (h === "player-widget.mixcloud.com" && u.pathname.startsWith("/widget/iframe")) {
+        const isDark = document.body.classList.contains("dark") || document.body.classList.contains("paper-dark");
         u.searchParams.set("mini", "1");
         u.searchParams.set("hide_cover", "1");
-        u.searchParams.set("light", document.body.classList.contains("paper-dark") ? "0" : "1");
+        u.searchParams.set("light", isDark ? "0" : "1");
         if (autoplay) u.searchParams.set("autoplay", "1");
         return u.toString();
       }
       if ((h === "bandcamp.com" || h === "www.bandcamp.com") && u.pathname.startsWith("/EmbeddedPlayer/")) {
-        const isDark = document.body.classList.contains("paper-dark");
+        const isDark = document.body.classList.contains("dark") || document.body.classList.contains("paper-dark");
         let p = u.pathname;
         const bg = isDark ? "181816" : "ffffff";
         const lc = isDark ? "e8e6e1" : "181816";
@@ -31115,8 +31413,12 @@
         out.sheetTpl = kv.tpl;
         if (kv.tpl === "zine") out.border = "zine";
       }
-      if (["compact", "normal", "airy"].includes(kv.dens)) out.sheetDensity = kv.dens;
-      if (!out.hasExplicitBg && !out.hasExplicitAccent && !out.font && !out.sheetTpl && !out.sheetDensity) return null;
+      if (["compact", "normal", "airy", "calm"].includes(kv.dens)) {
+        out.sheetDensity = kv.dens === "calm" ? "airy" : kv.dens;
+      }
+      if (/^[2-6]$/.test(kv.cols || "")) out.sheetCols = Number(kv.cols);
+      if (kv.tile === "cover") out.sheetTileView = "cover";
+      if (!out.hasExplicitBg && !out.hasExplicitAccent && !out.font && !out.sheetTpl && !out.sheetDensity && !out.sheetCols && !out.sheetTileView) return null;
       return normalizeCardStyle(out);
     } catch {
       return null;

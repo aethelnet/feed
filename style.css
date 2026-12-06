@@ -7938,7 +7938,8 @@ body.dark.mode-foto {
   --border: #2c312e;
   --border-strong: #4d5551;
 }
-body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) {
+body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken),
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) {
   border-color: color-mix(in srgb, var(--border) 55%, transparent);
   background: var(--surface);
   position: absolute;
@@ -7996,22 +7997,22 @@ body.mode-foto .tile.is-v-image:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero
   -webkit-line-clamp: unset;
 }
 /* Non-photo cards recede into quiet empty paper slots in Foto mode (whisper title only on hover!) */
-body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot),
+body.mode-foto .tile:not(.is-v-image):not(.has-audio-cover):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot),
 body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) {
   background: transparent;
   border-color: color-mix(in srgb, var(--border) 36%, transparent);
 }
-body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-vinner,
+body.mode-foto .tile:not(.is-v-image):not(.has-audio-cover):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-vinner,
 body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-vinner {
   opacity: 0;
   transition: opacity 0.16s ease;
 }
-body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot):hover .t-vinner,
+body.mode-foto .tile:not(.is-v-image):not(.has-audio-cover):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot):hover .t-vinner,
 body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded):hover .t-vinner {
   opacity: 0.72;
 }
-body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-body,
-body.mode-foto .tile:not(.is-v-image):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-vhead,
+body.mode-foto .tile:not(.is-v-image):not(.has-audio-cover):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-body,
+body.mode-foto .tile:not(.is-v-image):not(.has-audio-cover):not(.is-bsp-tile):not(.is-unfolded):not(.is-quiet-empty-slot) .t-vhead,
 body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-body,
 body.mode-foto .tile.is-hero-broken:not(.is-bsp-tile):not(.is-unfolded) .t-vhead {
   display: none !important;
@@ -11934,10 +11935,19 @@ body .sh-page-head .sh-doc-sub-inp,
   gap: 18px;
   align-items: start;
 }
+.sh-row-grid.has-colstack,
+.sh-row-view.has-colstack {
+  align-items: stretch;
+}
 .sh-col {
   min-width: 0;
   border: 1px solid transparent;
   padding: 4px 6px;
+}
+.sh-col.has-colstack,
+.sh-col-view.has-colstack {
+  display: flex;
+  flex-direction: column;
 }
 .sh-page:not(.is-preview) .sh-col {
   border-color: var(--border);
@@ -11947,6 +11957,7 @@ body .sh-page-head .sh-doc-sub-inp,
 }
 .sh-col-mini {
   display: flex;
+  flex-wrap: wrap;
   gap: 2px;
   margin-bottom: 6px;
   opacity: 0;
@@ -12003,6 +12014,11 @@ body .sh-page-head .sh-doc-sub-inp,
   .sh-row-grid,
   .sh-row-view {
     grid-template-columns: 1fr !important;
+  }
+  .sh-colstack-grid.is-view,
+  .sh-colstack-view {
+    grid-template-rows: none !important;
+    height: auto;
   }
   .sh-col-splitter {
     display: none !important;
@@ -12404,6 +12420,41 @@ body.sh-is-resizing * {
 .sh-drop-bottom { box-shadow: inset 0 -3px 0 0 var(--text) !important; }
 .sh-drop-left { box-shadow: inset 3px 0 0 0 var(--text) !important; }
 .sh-drop-right { box-shadow: inset -3px 0 0 0 var(--text) !important; }
+.sh-drop-top[data-sh-drop-hint]::after,
+.sh-drop-bottom[data-sh-drop-hint]::after,
+.sh-drop-left[data-sh-drop-hint]::after,
+.sh-drop-right[data-sh-drop-hint]::after {
+  content: attr(data-sh-drop-hint);
+  position: absolute;
+  z-index: 25;
+  pointer-events: none;
+  padding: 2px 6px;
+  background: var(--text);
+  color: var(--surface);
+  font: 500 10.5px/1.25 var(--mono);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.sh-drop-top[data-sh-drop-hint]::after {
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.sh-drop-bottom[data-sh-drop-hint]::after {
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.sh-drop-left[data-sh-drop-hint]::after {
+  left: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.sh-drop-right[data-sh-drop-hint]::after {
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+}
 
 /* ==================== v60 SOCIAL LAYER (0PX SWISS EDITORIAL) ==================== */
 .cm-social-sec {
@@ -13279,6 +13330,25 @@ body.sh-is-resizing * {
   display: flex;
   flex-direction: column;
 }
+.sh-colstack-ctrl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px 4px;
+  margin-bottom: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  opacity: 0.72;
+  transition: opacity 0.12s ease, border-color 0.12s ease;
+}
+.sh-col.has-colstack:hover > .sh-colstack-ctrl,
+.sh-col.has-colstack:focus-within > .sh-colstack-ctrl,
+.sh-stack-pane.is-container:hover > .sh-colstack-ctrl,
+.sh-stack-pane.is-container:focus-within > .sh-colstack-ctrl {
+  opacity: 1;
+  border-color: var(--border-strong);
+}
 .sh-colstack-grid {
   display: grid;
   flex: 1;
@@ -13286,8 +13356,9 @@ body.sh-is-resizing * {
   gap: 0;
 }
 .sh-colstack-grid.is-view {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  flex: 1;
+  height: 100%;
   gap: 14px;
   min-height: 0;
 }
@@ -13370,12 +13441,16 @@ body.sh-is-resizing-v * {
 
 /* 1:1 Reader / Export Nested Colstack View */
 .sh-colstack-view {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  flex: 1;
+  height: 100%;
   gap: 14px;
 }
 .sh-stack-slot {
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 .sh-stack-slot > :first-child { margin-top: 0; }
 .sh-stack-slot > :last-child { margin-bottom: 0; }
@@ -19632,33 +19707,67 @@ body:not(.mode-foto) .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded) .
   text-wrap: pretty;
 }
 
-/* Preserve full-frame Foto Mode cleanly for .ed-cover-head cards */
-body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-vinner {
+/* Preserve full-frame Foto Mode cleanly for .ed-cover-head & .has-audio-cover (Bandcamp/album sleeve) cards */
+body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-vinner,
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-vinner {
   flex: 1 1 0 !important;
   padding: 0;
+  gap: 0;
   opacity: 1;
 }
-body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-cover-head-row {
+body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-cover-head-row,
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-audio-sleeve-row {
   flex: 1 1 0;
   min-height: 0;
   flex-direction: column;
   gap: 0;
   width: 100%;
 }
-body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media {
+body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media,
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media.is-audio-cover {
   flex: 1 1 0 !important;
   width: 100% !important;
   height: auto !important;
   min-height: 0 !important;
   max-height: none !important;
+  aspect-ratio: auto !important;
   border: none !important;
   background: var(--surface) !important;
   padding: 12px 12px 4px !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
-body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-cover-head-meta {
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media.is-audio-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain !important;
+  transform: none !important;
+}
+body.mode-foto .tile.ed-cover-head:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-cover-head-meta,
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-audio-sleeve-meta {
   flex: 0 0 auto;
   width: 100%;
   padding: 2px 12px 9px;
+}
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-title {
+  font-size: 10.5px;
+  font-weight: 450;
+  line-height: 1.25;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+  -webkit-line-clamp: unset;
+}
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-vhead,
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-audio-sleeve-tag,
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-audio-notes,
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-audio-tags,
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-audio-strip,
+body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-foot {
+  display: none !important;
 }
 body.mode-foto .tile .t-card-quiet-tags {
   display: none !important;
@@ -21164,11 +21273,13 @@ body .sh-page.sh-tpl-zine .sh-page-head .sh-doc-title-inp,
 .cm-sheet-body .sh-tpl-body.sh-tpl-tufte[data-sh-style*="dens=compact"] {
   row-gap: 8px;
 }
-.cm-sheet-body .sh-tpl-body[data-sh-style*="dens=airy"] {
+.cm-sheet-body .sh-tpl-body[data-sh-style*="dens=airy"],
+.cm-sheet-body .sh-tpl-body[data-sh-style*="dens=calm"] {
   gap: 20px;
   line-height: 1.76;
 }
-.cm-sheet-body .sh-tpl-body.sh-tpl-tufte[data-sh-style*="dens=airy"] {
+.cm-sheet-body .sh-tpl-body.sh-tpl-tufte[data-sh-style*="dens=airy"],
+.cm-sheet-body .sh-tpl-body.sh-tpl-tufte[data-sh-style*="dens=calm"] {
   row-gap: 20px;
 }
 
@@ -21265,8 +21376,8 @@ body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-poster .cm-title {
   position: absolute;
   top: 0;
   left: 0;
-  width: 156.25%;
-  transform: scale(0.64);
+  width: var(--sh-mini-w, 156.25%);
+  transform: scale(var(--sh-mini-scale, 0.64));
   transform-origin: top left;
   pointer-events: none;
   display: flex;
@@ -21299,18 +21410,32 @@ body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-poster .cm-title {
 }
 .tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-row-view {
   display: grid;
-  gap: 10px;
+  gap: 12px;
   align-items: start;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-row-view.has-colstack {
+  align-items: stretch;
 }
 .tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-col-view {
   min-width: 0;
 }
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-col-view.has-colstack {
+  display: flex;
+  flex-direction: column;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-colstack-view {
+  gap: 10px;
+}
 .tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-tpl-body.sh-tpl-tufte {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 130px;
-  column-gap: 14px;
+  grid-template-columns: minmax(0, 1fr) 180px;
+  column-gap: 18px;
   row-gap: 10px;
   align-items: start;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-preview.is-wide-sheet .sh-tpl-body.sh-tpl-tufte {
+  grid-template-columns: minmax(0, 1fr) 210px;
+  column-gap: 22px;
 }
 .tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-tpl-body.sh-tpl-tufte > .sh-tufte-item.is-tufte-margin {
   font-size: 13px;
@@ -21382,6 +21507,51 @@ body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-poster .cm-title {
 .tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-eq-figure {
   margin: 0;
   padding: 6px 8px;
+}
+/* Optional Editorial Deckblatt (Cover) Tile Mode for Sheets */
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-cover {
+  flex: 1 1 0;
+  min-height: 80px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  cursor: pointer;
+  margin-top: 2px;
+  overflow: hidden;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-img {
+  flex: 0 1 112px;
+  min-height: 64px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-img img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-lead {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--text-2);
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-cover.has-img .t-sheet-cover-lead {
+  -webkit-line-clamp: 2;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-meta {
+  margin-top: auto;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--muted);
 }
 /* Ensure Photo mode also displays Sheet tiles cleanly */
 body.mode-foto .tile.is-sheet-tile:not(.is-unfolded) .t-vinner {

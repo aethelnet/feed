@@ -495,6 +495,10 @@
     return parts.join(" ");
   }
 
+  function buildViewStackTemplate(heights) {
+    return heights.map((h) => `minmax(min-content,${h}fr)`).join(" ");
+  }
+
   function makeBlockByType(kind) {
     if (kind === "heading") return { id: uid("blk"), type: "heading", level: 2, html: "" };
     if (kind === "list") return { id: uid("blk"), type: "list", ordered: false, items: [""] };
@@ -840,7 +844,8 @@
     const accent = /^#[a-f0-9]{6}$/i.test(String(raw.accent || "").trim()) ? String(raw.accent).trim() : "";
     const explicitInk = /^#[a-f0-9]{6}$/i.test(String(raw.ink || "").trim()) ? String(raw.ink).trim() : "";
     const ink = explicitInk || (bgImage ? "#f5f4ef" : bg ? sheetAutoContrastInk(bg) : "");
-    return { font, density, bg, bgImage, bgDim, accent, ink };
+    const tileView = raw.tileView === "cover" ? "cover" : "sheet";
+    return { font, density, bg, bgImage, bgDim, accent, ink, tileView };
   }
 
   function isCircleActiveForSheet() {
@@ -1800,13 +1805,28 @@
     let inner = "";
     if (node.type === "row" && Array.isArray(node.cols) && node.cols.length >= 2) {
       const widths = normalizeRowWidths(node.widths, node.cols.length, node.ratio);
-      const renderedCols = node.cols.map((col) => renderNodeExportHtml(col, eqState, qState, forReader, tpl, false));
-      if (!renderedCols.some(Boolean)) return "";
-      inner = `<div class="sh-row-view" style="grid-template-columns:${buildViewRowTemplate(widths)};">${renderedCols.map((c) => `<div class="sh-col-view">${c}</div>`).join("")}</div>`;
+      const renderedCols = node.cols.map((col) => ({
+        html: renderNodeExportHtml(col, eqState, qState, forReader, tpl, false),
+        isStack: !!(col && col.type === "colstack" && Array.isArray(col.items) && col.items.length >= 2),
+      }));
+      if (!renderedCols.some((c) => c.html)) return "";
+      const rowHasStack = renderedCols.some((c) => c.isStack && c.html);
+      inner = `<div class="sh-row-view${rowHasStack ? " has-colstack" : ""}" style="grid-template-columns:${buildViewRowTemplate(widths)};">${renderedCols
+        .map((c) => `<div class="sh-col-view${c.isStack && c.html ? " has-colstack" : ""}">${c.html}</div>`)
+        .join("")}</div>`;
     } else if (node.type === "colstack" && Array.isArray(node.items) && node.items.length >= 2) {
-      const renderedItems = node.items.map((it) => renderNodeExportHtml(it, eqState, qState, forReader, tpl, false)).filter(Boolean);
-      if (!renderedItems.length) return "";
-      inner = `<div class="sh-colstack-view">${renderedItems.map((c) => `<div class="sh-stack-slot">${c}</div>`).join("")}</div>`;
+      const heights = normalizeStackHeights(node.heights, node.items.length);
+      const kept = [];
+      node.items.forEach((it, si) => {
+        const html = renderNodeExportHtml(it, eqState, qState, forReader, tpl, false);
+        if (html) kept.push({ html, height: heights[si] || 6 });
+      });
+      if (!kept.length) return "";
+      const stackStyle =
+        kept.length >= 2
+          ? ` style="grid-template-rows:${buildViewStackTemplate(kept.map((k) => k.height))};"`
+          : "";
+      inner = `<div class="sh-colstack-view"${stackStyle}>${kept.map((k) => `<div class="sh-stack-slot">${k.html}</div>`).join("")}</div>`;
     } else {
       inner = renderLeafExportHtml(node, eqState, qState, forReader);
     }
@@ -1832,15 +1852,18 @@
       if (html) parts.push(html);
     }
     const bodyInner = parts.join("\n");
+    const hCols = Math.max(1, Math.min(6, maxHorizontalCols(doc.blocks)));
     const stylePairs = [];
     if (tpl !== "editorial") stylePairs.push(`tpl=${tpl}`);
     if (st.font && st.font !== "modern") stylePairs.push(`font=${st.font}`);
     if (st.density && st.density !== "normal") stylePairs.push(`dens=${st.density}`);
     if (st.bg) {
       stylePairs.push(`bg=${st.bg}`);
-      stylePairs.push(`ink=${sheetAutoContrastInk(st.bg)}`);
+      stylePairs.push(`ink=${st.ink || sheetAutoContrastInk(st.bg)}`);
     }
     if (st.accent) stylePairs.push(`accent=${st.accent}`);
+    if (hCols >= 2) stylePairs.push(`cols=${hCols}`);
+    if (st.tileView === "cover") stylePairs.push("tile=cover");
     const styleToken = stylePairs.join(";");
     if (tpl === "editorial" && !styleToken) return bodyInner;
     return `<div class="sh-tpl-body sh-tpl-${tpl}"${styleToken ? ` data-sh-style="${esc(styleToken)}"` : ""}>${bodyInner}</div>`;
@@ -1999,10 +2022,13 @@
   hr { border: 0; border-top: 1px solid var(--border); margin: 28px 0; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; padding: 1px 4px; border: 1px solid var(--border); }
   .sh-row-view { display: grid; gap: 20px; align-items: start; margin: 20px 0; }
+  .sh-row-view.has-colstack { align-items: stretch; }
   .sh-col-view { min-width: 0; }
+  .sh-col-view.has-colstack { display: flex; flex-direction: column; }
   .sh-col-view > :first-child { margin-top: 0; }
   .sh-col-view > :last-child { margin-bottom: 0; }
-  .sh-colstack-view { display: flex; flex-direction: column; gap: 16px; }
+  .sh-colstack-view { display: grid; gap: 16px; flex: 1; height: 100%; }
+  .sh-stack-slot { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
   .sh-stack-slot > :first-child { margin-top: 0; }
   .sh-stack-slot > :last-child { margin-bottom: 0; }
   .callout { margin: 20px 0; padding: 14px 16px; border: 1px solid var(--border); border-left: 2px solid var(--text); }
@@ -2060,7 +2086,7 @@
   .bib { margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--border); font-size: 13.5px; }
   .bib ol { list-style: none; padding: 0; margin: 10px 0 0; display: flex; flex-direction: column; gap: 8px; }
   @media (max-width: 760px) { .sh-tpl-body.sh-tpl-tufte { grid-template-columns: 1fr; } .sh-tpl-body.sh-tpl-tufte > .sh-tufte-item, .sh-tpl-body.sh-tpl-tufte > .sh-tufte-item.is-tufte-margin, .sh-tpl-body.sh-tpl-tufte > .sh-tufte-item.is-tufte-wide { grid-column: 1; } }
-  @media (max-width: 640px) { .sh-row-view { grid-template-columns: 1fr !important; } }
+  @media (max-width: 640px) { .sh-row-view { grid-template-columns: 1fr !important; } .sh-colstack-view { grid-template-rows: none !important; height: auto; } }
   @media print { main { padding: 0; max-width: none; } }
 </style>
 </head>
@@ -2373,6 +2399,71 @@
       const th = loc.parent.heights[loc.idx];
       loc.parent.heights[loc.idx] = loc.parent.heights[nextIdx];
       loc.parent.heights[nextIdx] = th;
+    }
+    touchDoc(doc);
+    return true;
+  }
+
+  function movePaneInParent(doc, bid, delta) {
+    const step = delta < 0 ? -1 : 1;
+    const loc = findBlockLoc(doc, bid);
+    if (!loc || !loc.list || loc.list.length < 2) return false;
+    const to = loc.idx + step;
+    if (to < 0 || to >= loc.list.length) return false;
+    const tmp = loc.list[loc.idx];
+    loc.list[loc.idx] = loc.list[to];
+    loc.list[to] = tmp;
+    if (loc.parentType === "row" && Array.isArray(loc.parent.widths) && loc.parent.widths.length === loc.list.length) {
+      const tw = loc.parent.widths[loc.idx];
+      loc.parent.widths[loc.idx] = loc.parent.widths[to];
+      loc.parent.widths[to] = tw;
+      loc.parent.ratio = loc.list.length === 2 ? Math.round((loc.parent.widths[0] / (loc.parent.widths[0] + loc.parent.widths[1])) * 100) / 100 : 0.5;
+    } else if (loc.parentType === "colstack" && Array.isArray(loc.parent.heights) && loc.parent.heights.length === loc.list.length) {
+      const th = loc.parent.heights[loc.idx];
+      loc.parent.heights[loc.idx] = loc.parent.heights[to];
+      loc.parent.heights[to] = th;
+    }
+    touchDoc(doc);
+    return true;
+  }
+
+  function liftPaneOutToRoot(doc, bid) {
+    const loc = findBlockLoc(doc, bid);
+    if (!loc || loc.parentType === "root") return false;
+    const topIdx = Math.max(0, Number(loc.rowIdx || 0));
+    const detached = detachBlockById(doc, bid);
+    if (!detached) return false;
+    const insertAt = Math.min(doc.blocks.length, topIdx + 1);
+    doc.blocks.splice(insertAt, 0, detached);
+    healTree(doc);
+    sheetState.activeBlockId = detached.type === "row" ? detached.cols[0].id : detached.id;
+    touchDoc(doc);
+    return true;
+  }
+
+  function addPaneToColstack(doc, stackId) {
+    const stack = findBlockLoc(doc, stackId)?.block;
+    if (!stack || stack.type !== "colstack" || !Array.isArray(stack.items) || stack.items.length >= 12) return null;
+    const nb = makeBlockByType("text");
+    stack.items.push(nb);
+    const n = stack.items.length;
+    stack.heights = n <= 4 ? defaultStackHeights(n) : normalizeStackHeights([...(stack.heights || []), 4], n);
+    sheetState.activeBlockId = nb.id;
+    touchDoc(doc);
+    return nb.id;
+  }
+
+  function rotateColstack(doc, stackId) {
+    const stack = findBlockLoc(doc, stackId)?.block;
+    if (!stack || stack.type !== "colstack" || !Array.isArray(stack.items) || stack.items.length < 2) return false;
+    const h = normalizeStackHeights(stack.heights, stack.items.length);
+    if (stack.items.length === 2) {
+      stack.items.reverse();
+      stack.heights = h.slice().reverse();
+    } else {
+      stack.items.push(stack.items.shift());
+      h.push(h.shift());
+      stack.heights = h;
     }
     touchDoc(doc);
     return true;
@@ -3631,7 +3722,7 @@
     return "";
   }
 
-  function renderPaneMicroBar(blk, parentId, idxInParent, parentType, doc) {
+  function renderPaneMicroBar(blk, parentId, idxInParent, parentType, doc, siblingCount = 2) {
     const curK = blk.type === "heading" ? `h${blk.level || 2}` : blk.type === "list" ? (blk.ordered ? "ol" : "ul") : blk.type;
     const isTextLike = ["text", "heading", "list", "callout", "math", "image"].includes(blk.type);
     const kindBtns = isTextLike
@@ -3647,20 +3738,26 @@
         ? `data-sh-row-rm-col="${esc(parentId)}::${idxInParent}"`
         : `data-sh-del-blk="${esc(blk.id)}"`;
     const isMoveOpen = sheetState.moveBlkId === blk.id;
+    const reorderBtns =
+      parentType === "colstack"
+        ? `<button type="button" class="sh-blk-btn" data-sh-pane-move="${esc(blk.id)}::-1" ${idxInParent <= 0 ? "disabled" : ""} title="${T("In Spalte nach oben", "Move up in column")}">↑</button>
+           <button type="button" class="sh-blk-btn" data-sh-pane-move="${esc(blk.id)}::1" ${idxInParent >= siblingCount - 1 ? "disabled" : ""} title="${T("In Spalte nach unten", "Move down in column")}">↓</button>`
+        : `<button type="button" class="sh-blk-btn" data-sh-swap-pane="${esc(blk.id)}" title="${T("Mit Nachbarspalte tauschen", "Swap with sibling column")}">⇄</button>`;
     return `<div class="sh-col-mini ${isMoveOpen ? "is-move-open" : ""}">
          <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(blk.id)}" title="${T("Kachel ziehen (links/rechts/oben/unten einrasten oder links auf ein anderes Blatt legen)", "Drag pane (snap or drop onto another sheet)")}">⋮⋮</span>
          ${kindBtns}
          <span class="sh-mini-sep"></span>
          ${blk.type !== "divider" ? `<button type="button" class="sh-blk-btn" data-sh-split-v="${esc(blk.id)}" title="${T("Vertikal teilen (links | rechts)", "Split side-by-side (left | right)")}">|</button>` : ""}
          <button type="button" class="sh-blk-btn" data-sh-split-h="${esc(blk.id)}" title="${T("Horizontal teilen (oben / unten)", "Split top / bottom")}">—</button>
-         <button type="button" class="sh-blk-btn" data-sh-swap-pane="${esc(blk.id)}" title="${T("Mit Nachbar-Kachel tauschen", "Swap with sibling pane")}">⇄</button>
+         ${reorderBtns}
+         <button type="button" class="sh-blk-btn" data-sh-pane-lift="${esc(blk.id)}" title="${T("Aus Spalte auf volle Blattbreite heben", "Lift out of column to full sheet width")}">↗</button>
          <button type="button" class="sh-blk-btn ${isMoveOpen ? "active" : ""}" data-sh-move-blk-toggle="${esc(blk.id)}" title="${T("Block in anderes Blatt verschieben oder kopieren", "Move or copy block to another sheet")}">→</button>
          <button type="button" class="sh-blk-btn is-del" style="margin-left:auto;" ${rmAttr} title="${T("Kachel schließen", "Close pane")}">×</button>
          ${doc ? renderMoveToSheetPop(blk.id, doc) : ""}
        </div>`;
   }
 
-  function renderNestedNodeHtml(node, parentId, idxInParent, parentType, doc, cites, eqCounter, isPreview, depth = 1) {
+  function renderNestedNodeHtml(node, parentId, idxInParent, parentType, doc, cites, eqCounter, isPreview, depth = 1, siblingCount = 2) {
     if (!node) return "";
     // Nested horizontal split (row) inside a colstack or column!
     if (node.type === "row" && Array.isArray(node.cols) && node.cols.length >= 2) {
@@ -3669,6 +3766,38 @@
     // Nested vertical stack (colstack) inside a row column!
     if (node.type === "colstack" && Array.isArray(node.items) && node.items.length >= 2) {
       const heights = normalizeStackHeights(node.heights, node.items.length);
+      const nItems = node.items.length;
+      const curKey = heights.join(",");
+      const stackPresets =
+        nItems === 2
+          ? [
+              ["4,8", "1:2"],
+              ["6,6", "1:1"],
+              ["8,4", "2:1"],
+            ]
+          : nItems === 3
+            ? [
+                ["4,4,4", "1:1:1"],
+                ["6,3,3", "2:1:1"],
+                ["3,6,3", "1:2:1"],
+                ["3,3,6", "1:1:2"],
+              ]
+            : nItems === 4
+              ? [["3,3,3,3", "1:1:1:1"]]
+              : [];
+      const stackCtrl = !isPreview
+        ? `<div class="sh-colstack-ctrl">
+             <span class="sh-blk-kind mono" style="padding:0 2px;">${nItems}—</span>
+             ${stackPresets
+               .map(
+                 ([hStr, lbl]) =>
+                   `<button type="button" class="sh-blk-btn ${curKey === hStr ? "active" : ""}" data-sh-stack-heights="${esc(node.id)}::${hStr}" title="${T(`Vertikales Höhenverhältnis ${lbl}`, `Vertical height ratio ${lbl}`)}">${lbl}</button>`
+               )
+               .join("")}
+             ${nItems < 12 ? `<button type="button" class="sh-blk-btn" data-sh-stack-add="${esc(node.id)}" title="${T("Weitere Kachel darunter in dieser Spalte anbauen", "Add another pane below in this column")}">+—</button>` : ""}
+             <button type="button" class="sh-blk-btn" data-sh-stack-swap="${esc(node.id)}" title="${T("Ebenen in Spalte drehen / tauschen", "Swap / rotate vertical panes")}">⇅</button>
+           </div>`
+        : "";
       const pieces = [];
       node.items.forEach((item, si) => {
         if (!isPreview && si > 0) {
@@ -3679,15 +3808,17 @@
         const isContainer = item.type === "row" || item.type === "colstack";
         pieces.push(
           `<div class="sh-stack-pane ${isContainer ? "is-container" : ""}" data-sh-block="${esc(item.id)}" data-sh-stack-parent="${esc(node.id)}" data-sh-stack-idx="${si}">
-             ${isContainer ? renderNestedNodeHtml(item, node.id, si, "colstack", doc, cites, eqCounter, isPreview, depth + 1) : `${!isPreview ? renderPaneMicroBar(item, node.id, si, "colstack", doc) : ""}${renderLeafInnerHtml(item, cites, eqCounter, isPreview)}`}
+             ${isContainer ? renderNestedNodeHtml(item, node.id, si, "colstack", doc, cites, eqCounter, isPreview, depth + 1, nItems) : `${!isPreview ? renderPaneMicroBar(item, node.id, si, "colstack", doc, nItems) : ""}${renderLeafInnerHtml(item, cites, eqCounter, isPreview)}`}
            </div>`
         );
       });
-      const tpl = isPreview ? "" : `style="grid-template-rows:${buildWriteStackTemplate(heights)};"`;
-      return `<div class="sh-colstack-grid ${isPreview ? "is-view" : "is-write"}" data-sh-colstack-grid="${esc(node.id)}" data-sh-block="${esc(node.id)}" ${tpl}>${pieces.join("")}</div>`;
+      const tpl = isPreview
+        ? `style="grid-template-rows:${buildViewStackTemplate(heights)};"`
+        : `style="grid-template-rows:${buildWriteStackTemplate(heights)};"`;
+      return `${stackCtrl}<div class="sh-colstack-grid ${isPreview ? "is-view" : "is-write"}" data-sh-colstack-grid="${esc(node.id)}" data-sh-block="${esc(node.id)}" ${tpl}>${pieces.join("")}</div>`;
     }
     // Leaf block directly inside a column or stack!
-    return `${!isPreview ? renderPaneMicroBar(node, parentId, idxInParent, parentType, doc) : ""}${renderLeafInnerHtml(node, cites, eqCounter, isPreview)}`;
+    return `${!isPreview ? renderPaneMicroBar(node, parentId, idxInParent, parentType, doc, siblingCount) : ""}${renderLeafInnerHtml(node, cites, eqCounter, isPreview)}`;
   }
 
   function renderRowContainerHtml(b, idx, total, doc, cites, eqCounter, isPreview, depth = 0) {
@@ -3745,16 +3876,19 @@
       : "";
 
     const gridPieces = [];
+    let rowHasColstack = false;
     b.cols.forEach((colNode, ci) => {
       if (!isPreview && ci > 0) {
         gridPieces.push(
           `<div class="sh-col-splitter" data-sh-splitter="${esc(b.id)}::${ci - 1}" title="${T("Haarlinie ziehen, um Spaltenbreite einzurasten", "Drag hairline to resize columns")}"><span class="sh-splitter-line"></span><span class="sh-splitter-tip mono">${esc(formatPairFraction(widths[ci - 1], widths[ci]))}</span></div>`
         );
       }
+      const isColstack = colNode.type === "colstack" && Array.isArray(colNode.items) && colNode.items.length >= 2;
+      if (isColstack) rowHasColstack = true;
       const isNestedContainer = colNode.type === "row" || colNode.type === "colstack";
       gridPieces.push(`
-          <div class="sh-col ${isNestedContainer ? "is-container" : ""}" data-sh-block="${esc(colNode.id)}" data-sh-col-parent="${esc(b.id)}" data-sh-col-idx="${ci}">
-            ${renderNestedNodeHtml(colNode, b.id, ci, "row", doc, cites, eqCounter, isPreview, depth + 1)}
+          <div class="sh-col ${isNestedContainer ? "is-container" : ""}${isColstack ? " has-colstack" : ""}" data-sh-block="${esc(colNode.id)}" data-sh-col-parent="${esc(b.id)}" data-sh-col-idx="${ci}">
+            ${renderNestedNodeHtml(colNode, b.id, ci, "row", doc, cites, eqCounter, isPreview, depth + 1, nCols)}
           </div>`);
     });
 
@@ -3763,7 +3897,7 @@
     return `
       <div class="sh-blk kind-row ${depth > 0 ? "is-nested-row" : ""}${rowTufteCls}" data-sh-block="${esc(b.id)}">
         ${rowCtrl}
-        <div class="sh-row-grid ${isPreview ? "is-view" : "is-write"}" data-sh-row-grid="${esc(b.id)}" style="grid-template-columns:${gridTpl};">${gridPieces.join("")}</div>
+        <div class="sh-row-grid ${isPreview ? "is-view" : "is-write"}${rowHasColstack ? " has-colstack" : ""}" data-sh-row-grid="${esc(b.id)}" style="grid-template-columns:${gridTpl};">${gridPieces.join("")}</div>
       </div>`;
   }
 
@@ -3942,6 +4076,7 @@
       docTpl !== "editorial" ||
       docStyle.font !== "modern" ||
       docStyle.density !== "normal" ||
+      docStyle.tileView !== "sheet" ||
       !!docStyle.bg ||
       !!docStyle.bgImage ||
       !!docStyle.accent ||
@@ -3978,6 +4113,13 @@
                <button type="button" class="sh-tb-btn ${docStyle.density === "calm" ? "active" : ""}" data-sh-st-dens="calm">${T("Ruhig", "Airy")}</button>
                <button type="button" class="sh-tb-btn ${docStyle.density === "normal" ? "active" : ""}" data-sh-st-dens="normal">${T("Normal", "Normal")}</button>
                <button type="button" class="sh-tb-btn ${docStyle.density === "compact" ? "active" : ""}" data-sh-st-dens="compact">${T("Dicht", "Compact")}</button>
+             </div>
+           </div>
+           <div class="sh-style-grp">
+             <span class="mono sm muted">${T("Kachel", "Tile")}</span>
+             <div class="sh-mode-seg">
+               <button type="button" class="sh-tb-btn ${docStyle.tileView !== "cover" ? "active" : ""}" data-sh-st-tile="sheet" title="${T("1:1 Miniatur des gesamten Blatt-Layouts direkt auf der Feed-Kachel", "1:1 miniature facsimile of your full sheet layout on the Feed tile")}">${T("Bogen 1:1", "Sheet 1:1")}</button>
+               <button type="button" class="sh-tb-btn ${docStyle.tileView === "cover" ? "active" : ""}" data-sh-st-tile="cover" title="${T("Ruhiges redaktionelles Deckblatt auf dem Tisch — Klick öffnet das volle 1:1-Blatt", "Calm editorial cover card on the desk — click opens the full 1:1 sheet")}">${T("Deckblatt", "Cover")}</button>
              </div>
            </div>
            <div class="sh-style-grp">
@@ -5117,6 +5259,46 @@
         if (swapPaneWithSibling(doc, swapPaneBtn.dataset.shSwapPane)) renderSheet();
         return;
       }
+      const paneMoveBtn = e.target.closest("[data-sh-pane-move]");
+      if (paneMoveBtn) {
+        const [bid, dStr] = String(paneMoveBtn.dataset.shPaneMove || "").split("::");
+        if (bid && movePaneInParent(doc, bid, Number(dStr) || 1)) renderSheet();
+        return;
+      }
+      const paneLiftBtn = e.target.closest("[data-sh-pane-lift]");
+      if (paneLiftBtn) {
+        const bid = paneLiftBtn.dataset.shPaneLift;
+        if (bid && liftPaneOutToRoot(doc, bid)) {
+          renderSheet();
+          scrollBlockIntoView(bid);
+          sheetState.bridge?.toast?.(T("Block auf volle Blattbreite gehoben", "Block lifted to full sheet width"));
+        }
+        return;
+      }
+      const stackHeightsBtn = e.target.closest("[data-sh-stack-heights]");
+      if (stackHeightsBtn) {
+        const [sid, hStr] = String(stackHeightsBtn.dataset.shStackHeights || "").split("::");
+        const stack = findBlockLoc(doc, sid)?.block;
+        if (stack && stack.type === "colstack" && Array.isArray(stack.items)) {
+          const parsed = hStr.split(",").map((x) => Number(x));
+          stack.heights = normalizeStackHeights(parsed, stack.items.length);
+          touchDoc(doc);
+          renderSheet();
+        }
+        return;
+      }
+      const stackAddBtn = e.target.closest("[data-sh-stack-add]");
+      if (stackAddBtn) {
+        const newId = addPaneToColstack(doc, stackAddBtn.dataset.shStackAdd);
+        renderSheet();
+        if (newId) focusBlockEditable(newId, false);
+        return;
+      }
+      const stackSwapBtn = e.target.closest("[data-sh-stack-swap]");
+      if (stackSwapBtn) {
+        if (rotateColstack(doc, stackSwapBtn.dataset.shStackSwap)) renderSheet();
+        return;
+      }
       const widthsBtn = e.target.closest("[data-sh-row-widths]");
       if (widthsBtn) {
         const [rid, wStr] = widthsBtn.dataset.shRowWidths.split("::");
@@ -5337,6 +5519,14 @@
         renderSheet();
         return;
       }
+      const stTileBtn = e.target.closest("[data-sh-st-tile]");
+      if (stTileBtn) {
+        const cur = normalizeSheetStyle(doc.sheetStyle);
+        doc.sheetStyle = { ...cur, tileView: stTileBtn.dataset.shStTile === "cover" ? "cover" : "sheet" };
+        touchDoc(doc);
+        renderSheet();
+        return;
+      }
       const stBgBtn = e.target.closest("[data-sh-st-bg]");
       if (stBgBtn) {
         const cur = normalizeSheetStyle(doc.sheetStyle);
@@ -5511,7 +5701,7 @@
       }
       if (e.target.closest("#btn-sh-style-reset")) {
         doc.template = "editorial";
-        doc.sheetStyle = { font: "modern", density: "normal", bg: "", bgImage: "", bgDim: 0, accent: "", ink: "" };
+        doc.sheetStyle = { font: "modern", density: "normal", bg: "", bgImage: "", bgDim: 0, accent: "", ink: "", tileView: "sheet" };
         touchDoc(doc);
         renderSheet();
         return;
@@ -5895,6 +6085,7 @@
     function clearDropIndicator() {
       if (activeDropEl) {
         activeDropEl.classList.remove("sh-drop-top", "sh-drop-bottom", "sh-drop-left", "sh-drop-right");
+        delete activeDropEl.dataset.shDropHint;
         activeDropEl = null;
         activeDropZone = null;
       }
@@ -6004,11 +6195,31 @@
       if (allowSide && relX < 0.26) zone = "left";
       else if (allowSide && relX > 0.74) zone = "right";
 
+      const isInsideCol = loc && (loc.parentType === "row" || loc.parentType === "colstack") && loc.block.type !== "row";
+      const isTopRow = loc && loc.parentType === "root" && loc.block.type === "row";
+      const dropHint =
+        zone === "left"
+          ? T("← Spalte links", "← Column left")
+          : zone === "right"
+            ? T("→ Spalte rechts", "→ Column right")
+            : isInsideCol
+              ? zone === "top"
+                ? T("↑ In Spalte darüber stapeln", "↑ Stack above in column")
+                : T("↓ In Spalte darunter stapeln", "↓ Stack below in column")
+              : isTopRow
+                ? zone === "top"
+                  ? T("↑ Ganze Breite über Zeile", "↑ Full width above row")
+                  : T("↓ Ganze Breite unter Zeile", "↓ Full width below row")
+                : zone === "top"
+                  ? T("↑ Darüber einfügen", "↑ Insert above")
+                  : T("↓ Darunter einfügen", "↓ Insert below");
+
       if (activeDropEl !== targetEl || activeDropZone !== zone) {
         clearDropIndicator();
         activeDropEl = targetEl;
         activeDropZone = zone;
         targetEl.classList.add(`sh-drop-${zone}`);
+        targetEl.dataset.shDropHint = dropHint;
       }
     });
 
@@ -6279,8 +6490,17 @@
     const sheetBodyHtml = renderSheetBodyHtml(doc, true);
     const normSt = normalizeSheetStyle(doc.sheetStyle);
     const sheetTpl = normalizeSheetTemplate(doc.template);
+    const sheetCols = Math.max(1, Math.min(6, maxHorizontalCols(doc.blocks)));
     const cardStyle =
-      normSt.bg || normSt.ink || normSt.accent || normSt.bgImage || normSt.font !== "modern" || sheetTpl !== "editorial" || normSt.density !== "normal"
+      normSt.bg ||
+      normSt.ink ||
+      normSt.accent ||
+      normSt.bgImage ||
+      normSt.font !== "modern" ||
+      sheetTpl !== "editorial" ||
+      normSt.density !== "normal" ||
+      normSt.tileView !== "sheet" ||
+      sheetCols >= 2
         ? {
             font: normSt.font || "modern",
             bg: normSt.bg || "",
@@ -6291,6 +6511,8 @@
             hasExplicitAccent: !!normSt.accent,
             sheetTpl,
             sheetDensity: normSt.density || "normal",
+            sheetCols,
+            sheetTileView: normSt.tileView || "sheet",
             ...(sheetTpl === "zine" ? { border: "zine" } : {}),
           }
         : null;

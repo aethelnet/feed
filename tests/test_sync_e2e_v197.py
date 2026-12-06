@@ -369,6 +369,168 @@ const S = global.window.FEED_SOCIAL;
         res = subprocess.run(["node", "-e", js_code], cwd=ROOT, capture_output=True, text=True, check=True)
         self.assertIn("V204_DEVICE_LOCK_OK", res.stdout)
 
+    def test_sheet_vertical_grid_and_card_translation_v206(self) -> None:
+        # 1. Server sanitizer allows vertical colstack grid-template-rows + cols/tile tokens, rejects unsafe CSS
+        safe_html = (
+            '<div class="sh-tpl-body sh-tpl-tufte" data-sh-style="tpl=tufte;dens=calm;cols=2;tile=cover">'
+            '<div class="sh-row-view has-colstack" style="grid-template-columns:minmax(0,4fr) minmax(0,8fr);">'
+            '<div class="sh-col-view"><p>Links</p></div>'
+            '<div class="sh-col-view has-colstack">'
+            '<div class="sh-colstack-view" style="grid-template-rows:minmax(min-content,4fr) minmax(min-content,8fr);">'
+            '<div class="sh-stack-slot"><p>Oben</p></div>'
+            '<div class="sh-stack-slot"><p>Unten</p></div>'
+            '</div></div></div></div>'
+        )
+        fs.validate_safe_social_html(safe_html)
+
+        for bad in (
+            '<div style="grid-template-rows:minmax(min-content,4fr);background:url(https://evil.test/x.png)">x</div>',
+            '<div style="grid-template-rows:expression(alert(1))">x</div>',
+            '<div style="grid-template-rows:minmax(0,4fr) minmax(0,8fr)">x</div>',
+            '<div style="grid-template-rows:100px 200px">x</div>',
+        ):
+            with self.assertRaises(ValueError, msg=f"Expected rejection for {bad}"):
+                fs.validate_safe_social_html(bad)
+
+        # 2. Client app.js style/layout extraction + sheet.js vertical helpers + social.js regex
+        js_code = r"""
+const fs = require("fs");
+const appSrc = fs.readFileSync("app.js", "utf8");
+const sheetSrc = fs.readFileSync("sheet.js", "utf8");
+const socialSrc = fs.readFileSync("social.js", "utf8");
+
+function extractFn(src, name) {
+  const idx = src.indexOf("function " + name + "(");
+  if (idx < 0) throw new Error("Missing " + name);
+  let depth = 0, started = false, end = idx;
+  for (let i = idx; i < src.length; i++) {
+    if (src[i] === "{") { depth++; started = true; }
+    else if (src[i] === "}") { depth--; if (started && depth === 0) { end = i + 1; break; } }
+  }
+  return src.slice(idx, end);
+}
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const SAFE_FONT_FAM_RE = /^[A-Za-z0-9 _-]{1,40}$/;
+const BASE_CLEAN_STYLE = { bg: "#ffffff", ink: "#111111", accent: "#222222", pattern: "none", border: "clean", font: "modern", tileMode: "card" };
+eval(extractFn(appSrc, "isDarkHex"));
+eval(extractFn(appSrc, "normalizeCardStyle"));
+eval(extractFn(appSrc, "extractSheetStyleFromSocialHtml"));
+eval(extractFn(appSrc, "detectSheetLayoutMeta"));
+
+// Parse dens=calm, cols=3, tile=cover
+const st = extractSheetStyleFromSocialHtml('<div class="sh-tpl-body sh-tpl-editorial" data-sh-style="dens=calm;cols=3;tile=cover">x</div>');
+if (!st || st.sheetDensity !== "airy" || st.sheetCols !== 3 || st.sheetTileView !== "cover" || st.hasExplicitBg !== false) {
+  throw new Error("v206 style extraction failed: " + JSON.stringify(st));
+}
+// Retroactive multi-column inference for legacy sheets without cols= token
+const legacyMeta = detectSheetLayoutMeta(null, '<div class="sh-row-view" style="grid-template-columns:minmax(0,3fr) minmax(0,6fr) minmax(0,3fr);"></div>', null);
+if (legacyMeta.cols !== 3 || !legacyMeta.isWide || legacyMeta.tileView !== "sheet") {
+  throw new Error("Legacy column inference failed: " + JSON.stringify(legacyMeta));
+}
+// Verify social.js SAFE_GRID_STYLE_RE parity
+const mRe = socialSrc.match(/const SAFE_GRID_STYLE_RE = (\/.*\/);/);
+if (!mRe) throw new Error("Missing SAFE_GRID_STYLE_RE in social.js");
+const socialGridRe = eval(mRe[1]);
+if (!socialGridRe.test("grid-template-rows:minmax(min-content,4fr) minmax(min-content,8fr);")) {
+  throw new Error("social.js rejected valid colstack grid-template-rows");
+}
+if (socialGridRe.test("grid-template-rows:minmax(min-content,4fr);color:red")) {
+  throw new Error("social.js accepted injected property");
+}
+// Verify sheet.js buildViewStackTemplate + vertical rearrangement helpers
+const sheetState = { activeBlockId: null };
+const T = (de) => de;
+const uid = (p) => p + "_" + Math.random().toString(36).slice(2, 7);
+const touchDoc = () => {};
+const isBlockEmpty = () => false;
+eval(extractFn(sheetSrc, "defaultRowWidths"));
+eval(extractFn(sheetSrc, "normalizeRowWidths"));
+eval(extractFn(sheetSrc, "defaultStackHeights"));
+eval(extractFn(sheetSrc, "normalizeStackHeights"));
+eval(extractFn(sheetSrc, "buildViewStackTemplate"));
+eval(extractFn(sheetSrc, "makeBlockByType"));
+eval(extractFn(sheetSrc, "findBlockLoc"));
+eval(extractFn(sheetSrc, "healNode"));
+eval(extractFn(sheetSrc, "healTree"));
+eval(extractFn(sheetSrc, "detachBlockById"));
+eval(extractFn(sheetSrc, "movePaneInParent"));
+eval(extractFn(sheetSrc, "liftPaneOutToRoot"));
+eval(extractFn(sheetSrc, "rotateColstack"));
+eval(extractFn(sheetSrc, "addPaneToColstack"));
+
+if (buildViewStackTemplate([4, 8]) !== "minmax(min-content,4fr) minmax(min-content,8fr)") {
+  throw new Error("Unexpected buildViewStackTemplate output");
+}
+const doc = {
+  blocks: [
+    {
+      id: "row1", type: "row", ratio: 0.5, widths: [6, 6],
+      cols: [
+        { id: "a", type: "text", html: "Left" },
+        { id: "stk1", type: "colstack", heights: [4, 8], items: [{ id: "b", type: "text", html: "Top" }, { id: "c", type: "text", html: "Bot" }] },
+      ],
+    },
+  ],
+};
+// Move 'c' up inside colstack -> swaps items & heights
+if (!movePaneInParent(doc, "c", -1)) throw new Error("movePaneInParent failed");
+if (doc.blocks[0].cols[1].items.map((x) => x.id).join(",") !== "c,b" || doc.blocks[0].cols[1].heights.join(",") !== "8,4") {
+  throw new Error("movePaneInParent state mismatch: " + JSON.stringify(doc.blocks[0].cols[1]));
+}
+// Rotate colstack back -> b,c & 4,8
+if (!rotateColstack(doc, "stk1") || doc.blocks[0].cols[1].items.map((x) => x.id).join(",") !== "b,c") {
+  throw new Error("rotateColstack failed");
+}
+// Add pane -> 3 items
+const addedId = addPaneToColstack(doc, "stk1");
+if (!addedId || doc.blocks[0].cols[1].items.length !== 3) throw new Error("addPaneToColstack failed");
+// Lift added pane out to root -> sits right below row1 at index 1, stk1 retains 2 items
+if (!liftPaneOutToRoot(doc, addedId)) throw new Error("liftPaneOutToRoot failed");
+if (doc.blocks.length !== 2 || doc.blocks[1].id !== addedId || doc.blocks[0].cols[1].items.length !== 2) {
+  throw new Error("liftPaneOutToRoot state mismatch: " + JSON.stringify(doc.blocks));
+}
+console.log("V206_SHEET_VERTICAL_AND_CARD_OK");
+"""
+        res = subprocess.run(["node", "-e", js_code], cwd=ROOT, capture_output=True, text=True, check=True)
+        self.assertIn("V206_SHEET_VERTICAL_AND_CARD_OK", res.stdout)
+
+    def test_bandcamp_cover_preservation_and_foto_mode_v206(self) -> None:
+        import json
+
+        # 1. Bandcamp fuzzysearch falls back to direct `img` field when `art_id` is absent
+        fake_json = json.dumps({
+            "results": [
+                {
+                    "type": "t",
+                    "id": 998877,
+                    "band_id": 112233,
+                    "name": "Tape Study",
+                    "band_name": "Klangwerk",
+                    "url": "https://klangwerk.bandcamp.com/track/tape-study",
+                    "img": "https://f4.bcbits.com/img/0012345678_10.jpg",
+                    "tag_names": ["ambient", "dub"],
+                }
+            ]
+        }).encode("utf-8")
+        orig_fetch = fs.fetch_url_bytes
+        try:
+            fs.fetch_url_bytes = lambda url, **kw: (fake_json, "application/json", url)
+            cards = fs._adapter_bandcamp("klangwerk", 5, {})
+        finally:
+            fs.fetch_url_bytes = orig_fetch
+        self.assertEqual(len(cards), 1)
+        self.assertIn("0012345678_10.jpg", cards[0]["coverImage"])
+        self.assertGreaterEqual(fs._IMAGE_PROXY_CACHE_MAX_BYTES, 1_000_000)
+
+        # 2. Deep cluster tiles preserve coverImage/blocks & Foto mode shows .has-audio-cover sleeves
+        app_src = (ROOT / "app.js").read_text(encoding="utf-8")
+        css_src = (ROOT / "style.css").read_text(encoding="utf-8")
+        self.assertIn("const mediaFieldsOf = (src) =>", app_src)
+        self.assertGreaterEqual(app_src.count("...mediaFieldsOf("), 7)
+        self.assertIn("body.mode-foto .tile:not(.is-v-image):not(.has-audio-cover)", css_src)
+        self.assertIn("body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media.is-audio-cover", css_src)
+
 
 if __name__ == "__main__":
     unittest.main()
