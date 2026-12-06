@@ -9163,6 +9163,7 @@ body[data-floor-depth="3"] .compass-edge-labels {
 }
 .cb-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 5px;
   flex-shrink: 0;
   padding-top: 2px;
@@ -17520,6 +17521,24 @@ body:has(.tile.is-unfolded) .compass-edge-labels {
   }
   .md-resize-grip {
     display: none;
+  }
+  .media-dock:not(.is-in-card),
+  .media-dock.is-corner-br:not(.is-in-card),
+  .media-dock.is-corner-bl:not(.is-in-card),
+  .media-dock.is-corner-tr:not(.is-in-card),
+  .media-dock.is-corner-tl:not(.is-in-card) {
+    left: 6px !important;
+    right: 6px !important;
+    bottom: calc(52px + env(safe-area-inset-bottom, 0px)) !important;
+    top: auto !important;
+    width: auto !important;
+    max-width: calc(100vw - 12px) !important;
+  }
+  .media-dock:not(.is-in-card):not(.is-theater) .md-bar,
+  .media-dock:not(.is-in-card):not(.is-theater) .md-subbar,
+  .media-dock:not(.is-in-card):not(.is-theater) .md-audio-ctrl {
+    padding-left: 8px;
+    padding-right: 8px;
   }
   .media-dock.is-mobile-top:not(.is-in-card) {
     top: calc(48px + env(safe-area-inset-top, 0px)) !important;

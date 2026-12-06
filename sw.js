@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Niklas Herlyn
 /* Feed Offline-First Service Worker (instant Cache-First app shell; zero hang when WAN is unplugged) */
-const CACHE_NAME = "feed-shell-v206";
-const SHELL_ASSETS = [
+const CACHE_NAME = "feed-shell-v207";
+const CRITICAL_SHELL_ASSETS = [
   "./",
   "./index.html",
   "./style.css",
@@ -16,6 +16,8 @@ const SHELL_ASSETS = [
   "./map-lens.js",
   "./app.js",
   "./manifest.webmanifest",
+];
+const OPTIONAL_SHELL_ASSETS = [
   "./icon.svg",
   "./icon-180.png",
   "./icon-192.png",
@@ -23,24 +25,59 @@ const SHELL_ASSETS = [
   "./icon-maskable-512.png",
 ];
 
+async function fetchWithTimeout(req, timeoutMs = 10000) {
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    return await fetch(req, ctrl ? { signal: ctrl.signal } : undefined);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function cacheAssetWithRetry(cache, asset, { timeoutMs = 12000, retries = 1 } = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetchWithTimeout(new Request(asset, { cache: "reload" }), timeoutMs);
+      if (res && res.ok) {
+        await cache.put(asset, res);
+        return true;
+      }
+      lastErr = new Error(`HTTP ${res ? res.status : 0} for ${asset}`);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error(`Failed to cache ${asset}`);
+}
+
+async function cacheInBatches(cache, assets, { concurrency = 4, required = true } = {}) {
+  for (let i = 0; i < assets.length; i += concurrency) {
+    const batch = assets.slice(i, i + concurrency);
+    if (required) {
+      await Promise.all(batch.map((asset) => cacheAssetWithRetry(cache, asset, { timeoutMs: 12000, retries: 1 })));
+    } else {
+      await Promise.all(
+        batch.map((asset) =>
+          cacheAssetWithRetry(cache, asset, { timeoutMs: 8000, retries: 0 }).catch(() => {})
+        )
+      );
+    }
+  }
+}
+
 self.addEventListener("install", (event) => {
+  // Atomic install: NEVER activate or evict the working previous cache if style.css/app.js/index.html failed!
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) =>
-        Promise.all(
-          SHELL_ASSETS.map((asset) =>
-            fetch(new Request(asset, { cache: "reload" }))
-              .then((res) => {
-                if (res && res.ok) return cache.put(asset, res);
-              })
-              .catch(() => {})
-          )
-        )
-      )
-      .catch(() => {})
+      .then(async (cache) => {
+        await cacheInBatches(cache, CRITICAL_SHELL_ASSETS, { concurrency: 4, required: true });
+        await cacheInBatches(cache, OPTIONAL_SHELL_ASSETS, { concurrency: 4, required: false });
+        await self.skipWaiting();
+      })
   );
-  self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
@@ -51,16 +88,6 @@ self.addEventListener("activate", (event) => {
   );
   self.clients.claim();
 });
-
-async function fetchWithTimeout(req, timeoutMs = 2500) {
-  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
-  try {
-    return await fetch(req, ctrl ? { signal: ctrl.signal } : undefined);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
 
 async function matchShellNavigation(cache) {
   return (await cache.match("./index.html")) || (await cache.match("./"));
@@ -83,13 +110,13 @@ self.addEventListener("fetch", (event) => {
         const cachedNav = await matchShellNavigation(cache);
         if (cachedNav) return cachedNav;
         try {
-          const netRes = await fetchWithTimeout(req, 3000);
+          const netRes = await fetchWithTimeout(req, 8000);
           if (netRes && netRes.ok) {
             cache.put("./index.html", netRes.clone()).catch(() => {});
           }
           return netRes;
         } catch {
-          return (await matchShellNavigation(cache)) || Response.error();
+          return (await matchShellNavigation(cache)) || (await caches.match("./index.html")) || Response.error();
         }
       }
 
@@ -97,15 +124,16 @@ self.addEventListener("fetch", (event) => {
       const cached = await cache.match(req, { ignoreSearch: true });
       if (cached) return cached;
 
-      // 3. Cache miss -> short-timeout network fetch + cache populate
+      // 3. Cache miss -> resilient network fetch + cache populate (fallback to any cached copy before failing)
       try {
-        const netRes = await fetchWithTimeout(req, 3500);
+        const netRes = await fetchWithTimeout(req, 10000);
         if (netRes && netRes.ok) {
           cache.put(req, netRes.clone()).catch(() => {});
         }
         return netRes;
       } catch {
-        return Response.error();
+        const anyCached = await caches.match(req, { ignoreSearch: true });
+        return anyCached || Response.error();
       }
     })()
   );

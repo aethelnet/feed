@@ -1809,6 +1809,31 @@
       streamUrl = await getBlobUrl(blk.blobCid);
       if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
     }
+    if (!streamUrl && blk.adapterId === "audius" && (blk.trackId || blk.sourceUrl)) {
+      try {
+        const qp = new URLSearchParams({ adapter: "audius" });
+        if (blk.trackId) qp.set("id", String(blk.trackId));
+        if (blk.sourceUrl) qp.set("url", String(blk.sourceUrl));
+        const r = await fetch(`/api/adapters/audio-refresh?${qp.toString()}`);
+        if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
+        const j = await r.json();
+        if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
+        if (r.ok && j && j.ok && j.audioUrl) {
+          streamUrl = j.audioUrl;
+          blk.audioUrl = streamUrl;
+          if (j.trackId) blk.trackId = String(j.trackId);
+          const pickedDur = Number(j.durationSec || 0);
+          if (pickedDur > 0) {
+            blk.durationSec = pickedDur;
+            rawDur = blk.durationSec;
+            hasKnownDur = rawDur > 0;
+            dur = hasKnownDur ? rawDur : 60;
+            endSec = hasKnownDur ? Math.min(dur, Math.max(startSec + 1, rawEnd > 0 ? rawEnd : dur)) : Number.POSITIVE_INFINITY;
+          }
+        }
+      } catch {}
+      if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
+    }
     if (!streamUrl && blk.adapterId === "bandcamp" && (blk.sourceUrl || (blk.bandcampBandId && blk.bandcampTralbumId))) {
       try {
         const r = await fetch(buildBandcampRefreshUrl(blk));
@@ -1997,9 +2022,12 @@
         }
         retriedRefresh = true;
         healingInFlight = true;
-        if (blk.adapterId === "audius" && blk.trackId) {
+        if (blk.adapterId === "audius" && (blk.trackId || blk.sourceUrl)) {
           try {
-            const r = await fetch(`/api/adapters/audio-refresh?adapter=audius&id=${encodeURIComponent(blk.trackId)}`);
+            const qp = new URLSearchParams({ adapter: "audius" });
+            if (blk.trackId) qp.set("id", String(blk.trackId));
+            if (blk.sourceUrl) qp.set("url", String(blk.sourceUrl));
+            const r = await fetch(`/api/adapters/audio-refresh?${qp.toString()}`);
             if (isStale()) return;
             const j = await r.json();
             if (isStale()) return;

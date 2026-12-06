@@ -14349,13 +14349,12 @@
                   : CARD_ASPECTS[t.aspectRatio].dw
                 : tileW();
             const innerW = Math.max(180, tileBoxW - 32);
-            const virtW =
+            const miniScale =
               sheetMeta.cols >= 3
-                ? Math.min(960, sheetMeta.cols * 260)
+                ? clamp(innerW / (sheetMeta.cols * 200), 0.44, 0.56)
                 : sheetMeta.isWide
-                  ? 690
-                  : 490;
-            const miniScale = clamp(innerW / virtW, 0.28, 0.64);
+                  ? 0.56
+                  : 0.64;
             const miniW = (100 / miniScale).toFixed(2);
             sheetPreviewHtml = `<div class="t-sheet-preview${sheetMeta.isWide ? " is-wide-sheet" : ""}" data-open-uid="${esc(t.uid)}" style="--sh-mini-scale:${miniScale.toFixed(3)};--sh-mini-w:${miniW}%;"><div class="t-sheet-mini-page cm-sheet-body">${rawSheetHtml}</div></div>`;
           }
@@ -26836,6 +26835,7 @@
       const aEmbed = (shAudioBtn.dataset.shAudioEmbed || "").trim();
       const archId = (shAudioBtn.dataset.shArchiveId || "").trim();
       const aProv = (shAudioBtn.dataset.shAudioProvider || "").trim();
+      const aSource = (shAudioBtn.dataset.shAudioSource || "").trim();
       const originCid = (shAudioBtn.dataset.shAudioCardId || "").trim();
       const blobCid = (shAudioBtn.dataset.shAudioBlobCid || "").trim();
       const lbl = (shAudioBtn.dataset.shAudioLabel || c.title || "Audio").trim();
@@ -26905,8 +26905,26 @@
           return true;
         }
       }
+      if (aSource) {
+        const srcBlk = mediaBlockFromPublicUrl(aSource, lbl, dur, aProv);
+        if (srcBlk) {
+          const srcCard = {
+            ...c,
+            blocks: [srcBlk],
+          };
+          if (startCardAudioPlayback(srcCard, 0, { keyOverride: key })) {
+            shAudioBtn.classList.add("is-playing");
+            shAudioBtn.textContent = "■";
+            return true;
+          }
+        }
+      }
       // 2. Direct fallback (with blob URL hydration + audio proxy for external URLs)
       const resolvedUrl = (blobCid && state.blobUrls[blobCid]) || (aUrl ? (typeof proxyAudioUrl === "function" ? proxyAudioUrl(aUrl) : aUrl) : null);
+      if (!resolvedUrl) {
+        toast(T("Keine abspielbare Audio-Quelle für diesen Clip gefunden", "No playable audio source found for this clip"));
+        return true;
+      }
       registerExternalAudioNow({ key, card: originCard || c, label: lbl });
       ENG.playAudioSlice({ key, audioUrl: resolvedUrl, startSec: 0, endSec: dur, synthPreset: "tape" }, () => {
         const on = ENG.isAudioPlaying(key);
@@ -29141,10 +29159,26 @@
   });
 
   function renderAudioNowBar() {
-    const activeAudioCardId = ENG.isAudioPlaying() && state.audioNow ? state.audioNow.cardId : null;
+    const isPlayingNow = ENG.isAudioPlaying();
+    const activeAudioCardId = isPlayingNow && state.audioNow ? state.audioNow.cardId : null;
+    const activeAudioKey = isPlayingNow ? (ENG.getActiveAudioKey?.() || state.audioNow?.key || "") : "";
+    const activeBlockIdx = isPlayingNow && state.audioNow ? Number(state.audioNow.blockIdx) : -1;
     document.querySelectorAll("#grid-tiles .tile").forEach((el) => {
       const isAct = !!activeAudioCardId && el.dataset.baseId === activeAudioCardId;
       el.classList.toggle("is-audio-active", isAct);
+    });
+    document.querySelectorAll(".tile.is-unfolded [data-sh-play-audio], #card-modal [data-sh-play-audio]").forEach((btn) => {
+      const bKey = btn.dataset.shPlayAudio || "";
+      const bIdx = Number(btn.dataset.shAudioIdx);
+      const hostTile = btn.closest(".tile.is-unfolded");
+      const hostCid = hostTile ? hostTile.dataset.baseId : (state.modal?.card?.baseId || state.modal?.card?.id || "");
+      const on =
+        isPlayingNow &&
+        ((bKey && bKey === activeAudioKey) ||
+          (!!activeAudioCardId && hostCid === activeAudioCardId && Number.isInteger(bIdx) && bIdx === activeBlockIdx));
+      btn.classList.toggle("is-playing", on);
+      btn.textContent = on ? "■" : "▶";
+      btn.closest(".sh-clip-audio")?.classList.toggle("is-playing", on);
     });
     renderMediaDock();
   }
@@ -31425,11 +31459,47 @@
     }
   }
 
-  function mediaBlockFromPublicUrl(rawUrl, fallbackTitle = "") {
+  function mediaBlockFromPublicUrl(rawUrl, fallbackTitle = "", fallbackDur = 0, hintProvider = "") {
     try {
       const u = new URL(String(rawUrl || "").trim());
       if (u.protocol !== "https:") return null;
       const h = u.hostname.toLowerCase();
+      const dur = Math.max(0, Number(fallbackDur || 0));
+      const prov = String(hintProvider || "").trim().toLowerCase();
+      // Bandcamp album / track (native proxied resolution via /api/adapters/audio-refresh!)
+      if (
+        (h.endsWith(".bandcamp.com") || prov === "bandcamp") &&
+        /^\/(?:album|track)\/[^/]+/i.test(u.pathname)
+      ) {
+        return {
+          type: "audio",
+          adapterId: "bandcamp",
+          audioProvider: "bandcamp",
+          audioUrl: null,
+          sourceUrl: u.href,
+          label: fallbackTitle || "Bandcamp",
+          durationSec: dur,
+          startSec: 0,
+          endSec: dur,
+        };
+      }
+      // Audius track (native proxied resolution via /api/adapters/audio-refresh!)
+      if (
+        (h === "audius.co" || h === "www.audius.co" || prov === "audius") &&
+        u.pathname.split("/").filter(Boolean).length >= 2
+      ) {
+        return {
+          type: "audio",
+          adapterId: "audius",
+          audioProvider: "audius",
+          audioUrl: null,
+          sourceUrl: u.href,
+          label: fallbackTitle || "Audius",
+          durationSec: dur,
+          startSec: 0,
+          endSec: dur,
+        };
+      }
       // YouTube (privacy-enhanced nocookie embed!)
       if (h === "youtu.be" || h.endsWith("youtube.com")) {
         let vid = "";
@@ -31504,7 +31574,7 @@
     const seenKeys = new Set();
     const pushUnique = (blk) => {
       if (!blk) return;
-      const k = blk.audioUrl || blk.embedUrl || blk.archiveIdentifier || "";
+      const k = blk.audioUrl || blk.embedUrl || blk.archiveIdentifier || blk.sourceUrl || "";
       if (!k || seenKeys.has(k)) return;
       seenKeys.add(k);
       out.push(blk);
@@ -31528,7 +31598,7 @@
           } else if (archId) {
             pushUnique({ type: "audio", archiveIdentifier: archId, sourceUrl: aSrc || "", label: lbl, durationSec: dur });
           } else if (aSrc) {
-            pushUnique(mediaBlockFromPublicUrl(aSrc, lbl));
+            pushUnique(mediaBlockFromPublicUrl(aSrc, lbl, dur, aProv));
           }
         });
         doc.querySelectorAll("audio[src]").forEach((el) => {

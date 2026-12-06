@@ -5000,14 +5000,35 @@ def refresh_adapter_audio_url(
     aid = (adapter or "").strip().lower()
     if aid == "audius":
         tid = re.sub(r"[^a-zA-Z0-9_-]+", "", (track_id or "").strip())
+        tr: dict = {}
+        if not tid and source_url and re.match(r"^https?://(?:www\.)?audius\.co/", source_url.strip(), re.I):
+            r_raw, r_ctype, _ = fetch_url_bytes(
+                f"https://api.audius.co/v1/resolve?url={urllib.parse.quote(source_url.strip(), safe='')}",
+                allow_local_test=allow_local_test,
+            )
+            r_payload = json.loads(decode_bytes(r_raw, r_ctype))
+            r_data = r_payload.get("data") if isinstance(r_payload, dict) else None
+            if isinstance(r_data, list) and r_data:
+                r_data = r_data[0]
+            if isinstance(r_data, dict):
+                tr = r_data
+                tid = re.sub(r"[^a-zA-Z0-9_-]+", "", str(r_data.get("id") or "").strip())
         if not tid:
             raise ValueError("Audius Track-ID fehlt")
-        raw, ctype, _ = fetch_url_bytes(f"https://api.audius.co/v1/tracks/{tid}", allow_local_test=allow_local_test)
-        payload = json.loads(decode_bytes(raw, ctype))
-        tr = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
+        if not tr:
+            raw, ctype, _ = fetch_url_bytes(f"https://api.audius.co/v1/tracks/{tid}", allow_local_test=allow_local_test)
+            payload = json.loads(decode_bytes(raw, ctype))
+            tr = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
         dur = max(15, int(tr.get("duration") or 180))
         stream_raw = f"https://api.audius.co/v1/tracks/{urllib.parse.quote(tid, safe='')}/stream"
-        return {"ok": True, "adapter": "audius", "trackId": tid, "audioUrl": proxy_audio_url(stream_raw), "durationSec": dur}
+        return {
+            "ok": True,
+            "adapter": "audius",
+            "trackId": tid,
+            "audioUrl": proxy_audio_url(stream_raw),
+            "durationSec": dur,
+            "label": clean_ws(str(tr.get("title") or ""))[:90],
+        }
     if aid == "bandcamp":
         disabled_res: dict | None = None
         # 1. Preferred path: Bandcamp public JSON tralbum_details (works on both VPS & localhost!)
