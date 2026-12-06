@@ -1828,6 +1828,9 @@
           }
           if (j.label) blk.resolvedTrackLabel = String(j.label);
           if (Array.isArray(j.tracks) && j.tracks.length) blk.albumTracks = j.tracks;
+        } else if (j && (j.streamDisabled || j.reason === "streaming_disabled")) {
+          blk.audioRefreshReason = "streaming_disabled";
+          blk.audioRefreshError = String(j.error || "");
         }
       } catch {}
       if (myGen !== playGeneration) { liveAudioElements.delete(preEl); return false; }
@@ -1870,7 +1873,7 @@
         effectiveUrl = rawDirectFromProxy;
         usingProxy = false;
       }
-      const rawDirectForOptIn = rawDirectFromProxy || (/^https?:\/\//i.test(streamUrl) ? streamUrl : "");
+      let rawDirectForOptIn = rawDirectFromProxy || (/^https?:\/\//i.test(streamUrl) ? streamUrl : "");
       const isHttpsMixedDirect = Boolean(
         typeof window !== "undefined" &&
         window.location &&
@@ -1892,7 +1895,7 @@
         );
         return false;
       }
-      const canBypassProxy = Boolean(rawDirectForOptIn) && !isHttpsMixedDirect;
+      let canBypassProxy = Boolean(rawDirectForOptIn) && !isHttpsMixedDirect;
       const el = preEl;
       if (effectiveUrl.startsWith("/") || effectiveUrl.startsWith("blob:")) el.crossOrigin = "anonymous";
       else el.removeAttribute("crossorigin");
@@ -2004,11 +2007,21 @@
             if (isStale()) return;
             if (r.ok && j && j.ok && (j.audioUrl || j.directAudioUrl)) {
               // Privacy-first: ONLY use directAudioUrl if user explicitly opted into bypassProxy === true!
+              if (j.directAudioUrl && /^https?:\/\//i.test(String(j.directAudioUrl))) {
+                rawDirectForOptIn = String(j.directAudioUrl);
+                canBypassProxy = Boolean(rawDirectForOptIn) && !isHttpsMixedDirect;
+              }
               const useDirect = Boolean(blk.bypassProxy === true && j.directAudioUrl);
               const nextSrc = useDirect ? j.directAudioUrl : (j.audioUrl || `/api/proxy/audio?url=${encodeURIComponent(j.directAudioUrl)}`);
               blk.audioUrl = j.audioUrl || nextSrc;
               usingProxy = !useDirect && nextSrc.startsWith("/api/proxy/audio?");
-              if (activeAudio && activeAudio.key === key) activeAudio.usingProxy = usingProxy;
+              if (activeAudio && activeAudio.key === key) {
+                activeAudio.usingProxy = usingProxy;
+                activeAudio.canBypassProxy = canBypassProxy;
+                activeAudio.directUrl = rawDirectForOptIn || activeAudio.directUrl;
+              }
+              if (usingProxy) el.crossOrigin = "anonymous";
+              else el.removeAttribute("crossorigin");
               el.src = nextSrc;
               el.currentTime = initialSec;
               el.play().catch(() => {
@@ -2024,10 +2037,15 @@
                       },
                     })
                   );
+                } else {
+                  emitAudioFailureEvent();
                 }
                 stopAudio(true, false);
               });
               return;
+            } else if (j && (j.streamDisabled || j.reason === "streaming_disabled")) {
+              blk.audioRefreshReason = "streaming_disabled";
+              blk.audioRefreshError = String(j.error || "");
             }
           } catch {}
           if (isStale()) return;
@@ -2154,7 +2172,15 @@
     if (typeof onStateChange === "function") {
       try { onStateChange({ playing: false, key, unavailable: true }); } catch {}
     }
-    window.dispatchEvent(new CustomEvent("feed-audio-unavailable", { detail: { key } }));
+    window.dispatchEvent(
+      new CustomEvent("feed-audio-unavailable", {
+        detail: {
+          key,
+          reason: blk.audioRefreshReason || "",
+          error: blk.audioRefreshError || "",
+        },
+      })
+    );
     return false;
   }
 

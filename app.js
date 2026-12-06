@@ -22810,7 +22810,16 @@
         stageWrap.appendChild(dm.el);
       }
       if (stageWrap) {
+        const embSrcCheck = String(dm.embedUrl || dm.el?.src || "");
+        const isTallAudioEmbed = Boolean(
+          dm.isAudioEmbed &&
+          (
+            (/bandcamp\.com\/EmbeddedPlayer\//i.test(embSrcCheck) && !/\/size=small\b/i.test(embSrcCheck)) ||
+            /w\.soundcloud\.com\/player\//i.test(embSrcCheck)
+          )
+        );
         stageWrap.classList.toggle("is-audio-embed", !!dm.isAudioEmbed);
+        stageWrap.classList.toggle("is-tall-audio-embed", isTallAudioEmbed);
         stageWrap.classList.toggle("is-collapsed", !showStage);
       }
       host.classList.toggle("is-theater", !!(canTheater && dm.theater));
@@ -22962,19 +22971,29 @@
     if (state.directMediaPrompt && state.directMediaPrompt.cardId) {
       const dp = state.directMediaPrompt;
       const prov = dp.provider || T("Anbieter", "Provider");
+      const isStreamDisabled = dp.reason === "stream-disabled";
+      const isBandcampEmbed = Boolean(dp.preferEmbed && (/bandcamp/i.test(prov) || /bandcamp\.com\/EmbeddedPlayer\//i.test(dp.embedUrl || "")));
       const warnTxt =
-        dp.reason === "proxy-blocked"
+        isStreamDisabled
           ? T(
-              `${prov} konnte über den Server-Proxy nicht geladen werden (Bot-Schutz oder Timeout beim Anbieter). Direkt-Wiedergabe legt deine IP gegenüber ${prov} offen.`,
-              `${prov} failed via the server proxy (anti-bot or provider timeout). Direct playback exposes your IP to ${prov}.`
+              `Kostenloses Streaming ist für dieses Release auf ${prov} vom Artist deaktiviert (Kauf-Release). Du kannst privat nach einem alternativen Stream suchen oder das Original direkt öffnen.`,
+              `Free streaming is disabled by the artist for this release on ${prov} (purchase-only). You can search privately for an alternative stream or open the original.`
             )
-          : T(
-              `${prov} läuft nur als externer Player ohne Server-Proxy — ab Klick sieht ${prov} deine IP.`,
-              `${prov} only runs as a direct external player without proxy — on click ${prov} sees your IP.`
-            );
+          : dp.reason === "proxy-blocked"
+            ? T(
+                `${prov} konnte über den Server-Proxy nicht geladen werden (Bot-Schutz oder Timeout beim Anbieter). Direkt-Wiedergabe legt deine IP gegenüber ${prov} offen.${isBandcampEmbed ? " Im eingebetteten Bandcamp-Player muss anschließend ▶ geklickt werden." : ""}`,
+                `${prov} failed via the server proxy (anti-bot or provider timeout). Direct playback exposes your IP to ${prov}.${isBandcampEmbed ? " You will need to tap ▶ inside the Bandcamp widget." : ""}`
+              )
+            : T(
+                `${prov} läuft nur als externer Player ohne Server-Proxy — ab Klick sieht ${prov} deine IP.${isBandcampEmbed ? " Danach ▶ im Bandcamp-Player tippen." : ""}`,
+                `${prov} only runs as a direct external player without proxy — on click ${prov} sees your IP.${isBandcampEmbed ? " Then tap ▶ inside the Bandcamp widget." : ""}`
+              );
       const extHtml = dp.extUrl && /^https?:\/\//i.test(dp.extUrl)
         ? `<a class="btn ghost sm" href="${esc(dp.extUrl)}" target="_blank" rel="noopener noreferrer">${T("Original ↗", "Original ↗")}</a>`
         : "";
+      const primaryActHtml = isStreamDisabled
+        ? `<button type="button" class="btn primary sm" id="btn-direct-consent-match">♪ ${T("Privat suchen", "Find audio")}</button>`
+        : `<button type="button" class="btn primary sm" id="btn-direct-consent-go">${T(`Direkt laden (${prov} sieht IP)`, `Load directly (${prov} sees IP)`)}</button>`;
       host.dataset.mdMode = "direct-consent";
       host.classList.remove("is-theater", "is-in-card", "is-resume-dock", "hidden");
       host.style.left = "";
@@ -22996,9 +23015,9 @@
           <div class="md-consent-body">
             <div class="md-consent-warn">${esc(warnTxt)}</div>
             <div class="md-consent-acts">
-              <button type="button" class="btn primary sm" id="btn-direct-consent-go">${T(`Direkt laden (${prov} sieht IP)`, `Load directly (${prov} sees IP)`)}</button>
+              ${primaryActHtml}
               ${extHtml}
-              <button type="button" class="btn ghost sm" id="btn-direct-consent-cancel">${T("Abbrechen", "Cancel")}</button>
+              <button type="button" class="btn ghost sm" id="btn-direct-consent-cancel">${isStreamDisabled ? T("Schließen", "Close") : T("Abbrechen", "Cancel")}</button>
             </div>
           </div>
         </div>`;
@@ -23266,6 +23285,14 @@
       renderMediaDock();
       return;
     }
+    if (e.target.closest("#btn-direct-consent-match") && state.directMediaPrompt) {
+      const dp = state.directMediaPrompt;
+      state.directMediaPrompt = null;
+      renderMediaDock();
+      toast(T("Suche privaten Alternativ-Stream (Lokal / Audius / Archiv)…", "Searching private alternative stream (Local / Audius / Archive)…"));
+      matchAudioForCard(dp.cardId);
+      return;
+    }
     if (e.target.closest("#btn-direct-consent-go") && state.directMediaPrompt) {
       const dp = state.directMediaPrompt;
       state.directMediaPrompt = null;
@@ -23275,6 +23302,7 @@
         return;
       }
       if (dp.preferEmbed && dp.embedUrl && isSafeVideoEmbedUrl(dp.embedUrl)) {
+        const isBc = /bandcamp\.com\/EmbeddedPlayer\//i.test(dp.embedUrl);
         mountEmbedInOmniPlayer(targetCard, dp.embedUrl, {
           provider: dp.provider || "Audio",
           isAudioEmbed: true,
@@ -23282,13 +23310,19 @@
           blockIdx: Number(dp.blockIdx || 0),
           videoId: dp.videoId || "",
         });
-        toast(T(`${dp.provider || "Externer Player"} direkt geladen (IP sichtbar)`, `${dp.provider || "External player"} loaded directly (IP visible)`));
+        toast(
+          isBc
+            ? T(`${dp.provider || "Bandcamp"}-Player geladen (IP sichtbar) — zum Starten ▶ im Player tippen`, `${dp.provider || "Bandcamp"} player loaded (IP visible) — tap ▶ inside player to start`)
+            : T(`${dp.provider || "Externer Player"} direkt geladen (IP sichtbar)`, `${dp.provider || "External player"} loaded directly (IP visible)`)
+        );
       } else {
         startCardAudioPlayback(targetCard, Number(dp.blockIdx || 0), {
           bypassProxyOverride: true,
+          directUrlOverride: dp.directUrl || "",
           allowDirectConsent: true,
           silent: false,
         });
+        toast(T(`${dp.provider || "Audio"} startet direkt (IP sichtbar)`, `${dp.provider || "Audio"} starting directly (IP visible)`));
       }
       return;
     }
@@ -25087,7 +25121,7 @@
                   ? Number(state.audioNow.blockIdx || 0)
                   : -1;
               let sheetRenderedHtml = String(c.sheetBodyHtml || "");
-              if (sheetRenderedHtml.includes("sh-clip-audio") && typeof DOMParser !== "undefined") {
+              if ((sheetRenderedHtml.includes("sh-clip-audio") || sheetRenderedHtml.includes("<img")) && typeof DOMParser !== "undefined") {
                 try {
                   const doc = new DOMParser().parseFromString(`<div>${sheetRenderedHtml}</div>`, "text/html");
                   const root = doc.body && doc.body.firstElementChild;
@@ -25118,6 +25152,33 @@
                       } else {
                         const existingQ = row.querySelector("[data-sh-queue-audio]");
                         if (existingQ) existingQ.setAttribute("data-sh-audio-idx", String(rIdx));
+                      }
+                    });
+                    const sheetCardId = c.baseId || c.id;
+                    const sheetImgs = root.querySelectorAll("img[src]");
+                    sheetImgs.forEach((im) => {
+                      if (im.closest("a[href], button, .sh-clip-audio, .sh-cite-card") || im.classList.contains("cm-facade-poster")) return;
+                      const src = (im.getAttribute("src") || "").trim();
+                      if (!src) return;
+                      const fIdx = Math.max(0, findCardGalleryFrameIndex(c, src, imgFrames));
+                      im.setAttribute("data-open-lightbox", sheetCardId);
+                      im.setAttribute("data-lb-idx", String(fIdx));
+                      if (!im.getAttribute("title")) {
+                        im.setAttribute("title", T("Ruhige Galerie-Ansicht öffnen (Taste G)", "Open calm gallery lightbox (key G)"));
+                      }
+                      const fig = im.closest("figure.sh-img-figure");
+                      if (fig && !fig.querySelector(".sh-img-gal-bar")) {
+                        const bar = doc.createElement("div");
+                        bar.className = "cm-img-bar sh-img-gal-bar";
+                        const gBtn = doc.createElement("button");
+                        gBtn.type = "button";
+                        gBtn.className = "cm-fmt-btn";
+                        gBtn.setAttribute("data-open-lightbox", sheetCardId);
+                        gBtn.setAttribute("data-lb-idx", String(fIdx));
+                        gBtn.title = T("Ruhige Galerie-Ansicht öffnen (Taste G)", "Open calm gallery lightbox (key G)");
+                        gBtn.textContent = `⤢ ${T("Galerie", "Gallery")}`;
+                        bar.appendChild(gBtn);
+                        fig.appendChild(bar);
                       }
                     });
                     sheetRenderedHtml = root.innerHTML;
@@ -26848,11 +26909,24 @@
     }
     const lbOpenBtn = e.target.closest("[data-open-lightbox]");
     if (lbOpenBtn) {
-      const cid = lbOpenBtn.dataset.openLightbox || c.id;
+      const cid = lbOpenBtn.dataset.openLightbox || c.baseId || c.id;
       const fIdx = Number(lbOpenBtn.dataset.lbIdx || 0) || 0;
       const targetC = DATA.cards.find((x) => x.id === cid) || c;
       openGalleryLightbox(targetC, fIdx);
       return true;
+    }
+    if (!e.target.closest("a[href], button, .sh-img-pin")) {
+      const directImg =
+        e.target.closest(".cm-sheet-body img, .cm-comp-stage img.comp-img") ||
+        (e.target.closest(".cm-sheet-body .sh-img-stage")
+          ? e.target.closest(".cm-sheet-body .sh-img-stage").querySelector("img[src]")
+          : null);
+      if (directImg && !directImg.classList.contains("cm-facade-poster") && !directImg.closest(".sh-clip-audio, .sh-cite-card")) {
+        const targetC = DATA.cards.find((x) => x.id === (c.baseId || c.id)) || c;
+        const src = (directImg.getAttribute("src") || directImg.currentSrc || directImg.src || "").trim();
+        const fIdx = findCardGalleryFrameIndex(targetC, src);
+        if (openGalleryLightbox(targetC, Math.max(0, fIdx))) return true;
+      }
     }
     const vidActBtn = e.target.closest("[data-vid-act]");
     if (vidActBtn) {
@@ -28268,7 +28342,7 @@
     }
   }
 
-  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false, silent = false, resumeSecOverride = null, bypassProxyOverride = null, allowDirectConsent = false } = {}) {
+  function startCardAudioPlayback(card, blockIdx = 0, { keyOverride = null, previewMs = null, isBack = false, fromStart = false, silent = false, resumeSecOverride = null, bypassProxyOverride = null, directUrlOverride = "", allowDirectConsent = false } = {}) {
     if (!card) return false;
     state.directMediaPrompt = null;
     pauseAllNativeVideos();
@@ -28301,7 +28375,12 @@
         });
         renderGrid();
         if (!silent) {
-          toast(T(`${provLbl} direkt geladen (IP sichtbar)`, `${provLbl} loaded directly (IP visible)`));
+          const isBc = /bandcamp\.com\/EmbeddedPlayer\//i.test(emb.embedUrl || "");
+          toast(
+            isBc
+              ? T(`${provLbl}-Player geladen (IP sichtbar) — zum Starten ▶ im Player tippen`, `${provLbl} player loaded (IP visible) — tap ▶ inside player to start`)
+              : T(`${provLbl} direkt geladen (IP sichtbar)`, `${provLbl} loaded directly (IP visible)`)
+          );
         }
         return true;
       }
@@ -28358,7 +28437,14 @@
         pinnedToCorner: true,
         blockIdx: safeIdx,
       });
-      if (!silent) toast(T(`${provLbl} direkt geladen (IP sichtbar)`, `${provLbl} loaded directly (IP visible)`));
+      if (!silent) {
+        const isBc = /bandcamp\.com\/EmbeddedPlayer\//i.test(entry.block.audioEmbedUrl || "");
+        toast(
+          isBc
+            ? T(`${provLbl}-Player geladen (IP sichtbar) — zum Starten ▶ im Player tippen`, `${provLbl} player loaded (IP visible) — tap ▶ inside player to start`)
+            : T(`${provLbl} direkt geladen (IP sichtbar)`, `${provLbl} loaded directly (IP visible)`)
+        );
+      }
       return true;
     }
     const deskTile = (state.currentTiles || []).find((t) => (t.baseId || t.id) === base.id);
@@ -28404,7 +28490,11 @@
       startSec: Number(entry.block?.startSec || 0),
       endSec: Number(entry.block?.endSec || 0),
       isLiveStream: !!entry.block?.isLiveStream,
-      ...(entry.block?.bypassProxy !== undefined ? { bypassProxy: !!entry.block.bypassProxy } : {}),
+      ...(bypassProxyOverride !== null
+        ? { bypassProxy: !!bypassProxyOverride }
+        : entry.block?.bypassProxy !== undefined
+          ? { bypassProxy: !!entry.block.bypassProxy }
+          : {}),
     };
     state.audioNow = {
       key,
@@ -28423,6 +28513,7 @@
     };
     const blkToPlay = {
       ...entry.block,
+      ...(directUrlOverride && bypassProxyOverride ? { audioUrl: directUrlOverride } : {}),
       ...(previewMs ? { previewMs } : {}),
       ...(resumeSec !== undefined ? { resumeSec } : {}),
       ...(bypassProxyOverride !== null ? { bypassProxy: !!bypassProxyOverride } : {}),
@@ -28432,6 +28523,17 @@
         if (!wasSameKey && state.audioNow && state.audioNow.key === key) {
           state.audioNow = null;
           renderAudioNowBar();
+          if (blkToPlay.audioRefreshReason === "streaming_disabled") {
+            const provLbl = formatMediaProviderTag(entry.block?.audioProvider || entry.block?.adapterId || "bandcamp", false, "") || "BANDCAMP";
+            openDirectMediaConsentPrompt(base, {
+              blockIdx: safeIdx,
+              provider: provLbl,
+              embedUrl: "",
+              preferEmbed: false,
+              reason: "stream-disabled",
+            });
+            return;
+          }
           // Privacy-First: NEVER silently mount Bandcamp/external iframe without consent! Ask user explicitly in the dock!
           if (entry.block?.audioEmbedUrl && isSafeVideoEmbedUrl(entry.block.audioEmbedUrl)) {
             const provLbl = formatMediaProviderTag(entry.block.audioProvider || entry.block.adapterId || "", false, "");
@@ -28452,8 +28554,12 @@
       }
       if (state.audioNow && state.audioNow.key === key) {
         if (blkToPlay.audioUrl && entry.block) {
-          entry.block.audioUrl = blkToPlay.audioUrl;
-          state.audioNow.fallbackBlock.audioUrl = blkToPlay.audioUrl;
+          const safeProxied =
+            blkToPlay.audioUrl.startsWith("/") || blkToPlay.audioUrl.startsWith("blob:")
+              ? blkToPlay.audioUrl
+              : proxyMediaUrlIfExternal(blkToPlay.audioUrl, !!entry.block.isLiveStream) || blkToPlay.audioUrl;
+          entry.block.audioUrl = safeProxied;
+          state.audioNow.fallbackBlock.audioUrl = safeProxied;
         }
         if (blkToPlay.durationSec && entry.block) {
           entry.block.durationSec = blkToPlay.durationSec;
@@ -28842,7 +28948,9 @@
     const provLbl = formatMediaProviderTag(provRaw, false, "") || provRaw || "Audio";
     if (!base || (!dUrl && !embUrl)) return;
     // Privacy-First: show explicit opt-in bar in dock so user knowingly chooses whether to expose IP to provider!
-    const useEmbed = Boolean(embUrl && isSafeVideoEmbedUrl(embUrl) && String(provRaw).toLowerCase() === "bandcamp");
+    // Prefer direct native HTML5 <audio> playback whenever a direct stream URL exists (instant playback + full controls);
+    // fall back to provider embed iframe only when no direct stream URL is available.
+    const useEmbed = Boolean(!dUrl && embUrl && isSafeVideoEmbedUrl(embUrl));
     openDirectMediaConsentPrompt(base, {
       blockIdx: Number(cur.blockIdx || 0),
       provider: provLbl,
@@ -28860,6 +28968,27 @@
     const prov = formatMediaProviderTag(provRaw, false, "") || provRaw || "Audio";
     const reason = String(det.reason || "");
     const code = Number(det.errCode || 0);
+    // If the user already explicitly consented to direct playback for this card and direct HTML5 <audio> still failed,
+    // gracefully fall back to the provider's embed widget (e.g. Bandcamp EmbeddedPlayer) when available.
+    const embFallback = cur?.fallbackBlock?.audioEmbedUrl || "";
+    if (cur?.cardId && cur.fallbackBlock?.bypassProxy === true && embFallback && isSafeVideoEmbedUrl(embFallback)) {
+      const base = DATA.cards.find((x) => x && x.id === cur.cardId);
+      if (base) {
+        mountEmbedInOmniPlayer(base, embFallback, {
+          provider: prov,
+          isAudioEmbed: true,
+          pinnedToCorner: true,
+          blockIdx: Number(cur.blockIdx || 0),
+        });
+        toast(
+          T(
+            `${prov} Direkt-Stream blockiert — externer Player geladen (zum Starten ▶ im Player tippen)`,
+            `${prov} direct stream blocked — external player loaded (tap ▶ inside player to start)`
+          )
+        );
+        return;
+      }
+    }
     if (reason === "mixed-content" || reason === "proxy-http-unreachable") {
       toast(T(`${prov} sendet nur unverschlüsseltes HTTP und antwortet am Proxy gerade nicht — Original ↗ prüfen`, `${prov} only serves plain HTTP and is unreachable via proxy right now — check Original ↗`));
     } else if (reason === "unsupported-or-blocked" || code === 4) {
@@ -28917,6 +29046,13 @@
         return u.toString();
       }
       if ((h === "bandcamp.com" || h === "www.bandcamp.com") && u.pathname.startsWith("/EmbeddedPlayer/")) {
+        const isDark = document.body.classList.contains("paper-dark");
+        let p = u.pathname;
+        const bg = isDark ? "181816" : "ffffff";
+        const lc = isDark ? "e8e6e1" : "181816";
+        p = p.replace(/\/bgcol=[0-9a-f]{3,6}\b/i, `/bgcol=${bg}`);
+        p = p.replace(/\/linkcol=[0-9a-f]{3,6}\b/i, `/linkcol=${lc}`);
+        u.pathname = p;
         return u.toString();
       }
       if (h === "w.soundcloud.com" && u.pathname.startsWith("/player/")) {
@@ -29071,29 +29207,81 @@
     }
   }, true);
 
+  function isSafeGalleryImgUrl(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return false;
+    return (
+      /^https?:\/\//i.test(s) ||
+      s.startsWith("/") ||
+      s.startsWith("blob:") ||
+      /^data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,[A-Za-z0-9+/=]+$/i.test(s)
+    );
+  }
+
+  function findCardGalleryFrameIndex(card, rawSrc, precomputedFrames = null) {
+    const frames = Array.isArray(precomputedFrames) ? precomputedFrames : getCardGalleryFrames(card);
+    if (!frames.length) return -1;
+    const target = String(rawSrc || "").trim();
+    if (!target) return 0;
+    const idxExact = frames.findIndex((f) => f && f.imageUrl && f.imageUrl === target);
+    if (idxExact >= 0) return idxExact;
+    const normTarget = proxyImageUrlIfExternal(target) || target;
+    const idxNorm = frames.findIndex((f) => f && f.imageUrl && (proxyImageUrlIfExternal(f.imageUrl) || f.imageUrl) === normTarget);
+    return idxNorm >= 0 ? idxNorm : 0;
+  }
+
   function getCardGalleryFrames(card) {
     if (!card) return [];
     const base = DATA.cards.find((x) => x.id === (card.baseId || card.id)) || card;
     const frames = [];
     const seen = new Set();
-    const pushFrame = (url, caption, svgScene = null) => {
-      const key = url || svgScene || "";
+    const pushFrame = (url, caption, svgScene = null, blobCid = null) => {
+      const cleanUrl = url && isSafeGalleryImgUrl(url) ? String(url).trim() : "";
+      const key = cleanUrl || svgScene || "";
       if (!key || seen.has(key)) return;
       seen.add(key);
-      frames.push({ imageUrl: url || null, svgScene: svgScene || null, caption: caption || "" });
+      frames.push({ imageUrl: cleanUrl || null, blobCid: blobCid || null, svgScene: svgScene || null, caption: caption || "" });
     };
     for (const b of base.blocks || []) {
       if (!b) continue;
       if (b.type === "gallery" && Array.isArray(b.items)) {
         for (const it of b.items) {
           if (!it) continue;
-          const u = it.imageUrl || (it.blobCid ? state.blobUrls[it.blobCid] : null);
-          pushFrame(u, it.caption || base.title || "", it.svgScene);
+          const bCid = it.imageBlobCid || it.blobCid || null;
+          const u = it.imageUrl || it.url || (bCid ? state.blobUrls[bCid] : null);
+          pushFrame(u, it.caption || base.title || "", it.svgScene, bCid);
         }
       } else if (b.type === "image" || b.type === "linked-photo") {
-        const u = b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] : null);
-        pushFrame(u, b.caption || base.title || "", b.svgScene);
+        const bCid = b.imageBlobCid || b.blobCid || null;
+        const u = b.imageUrl || b.url || (bCid ? state.blobUrls[bCid] : null);
+        pushFrame(u, b.caption || base.title || "", b.svgScene, bCid);
       }
+    }
+    if (base.layout && base.layout.root) {
+      try {
+        for (const lf of bspCollectLeavesInReadingOrder(base.layout.root)) {
+          if (!lf || lf.kind !== "image") continue;
+          const bCid = lf.imageBlobCid || lf.blobCid || null;
+          const u = lf.imageUrl || (bCid ? state.blobUrls[bCid] : null);
+          pushFrame(u, lf.caption || lf.text || lf.originTitle || base.title || "", null, bCid);
+        }
+      } catch {}
+    }
+    if (typeof base.sheetBodyHtml === "string" && base.sheetBodyHtml.includes("<img") && typeof DOMParser !== "undefined") {
+      try {
+        const doc = new DOMParser().parseFromString(`<div>${base.sheetBodyHtml}</div>`, "text/html");
+        const root = doc.body && doc.body.firstElementChild;
+        if (root) {
+          root.querySelectorAll("img[src]").forEach((im) => {
+            if (im.classList.contains("cm-facade-poster") || im.closest(".sh-clip-audio, .sh-cite-card")) return;
+            const src = (im.getAttribute("src") || "").trim();
+            if (!isSafeGalleryImgUrl(src)) return;
+            const figCap = im.closest("figure")?.querySelector("figcaption")?.textContent?.trim() || "";
+            const cap = figCap || (im.getAttribute("alt") || "").trim() || base.title || "";
+            pushFrame(src, cap);
+          });
+        }
+      } catch {}
     }
     for (const entry of base.mediaImages || []) {
       const u = extractMediaImageUrl(entry);
@@ -29179,6 +29367,7 @@
     }
     state.lightbox = {
       cardId: base.id,
+      cardRef: base,
       frameIdx: clamp(Number(frameIdx || 0), 0, frames.length - 1),
       history: hist.slice(-30),
       photosOnly: prev ? prev.photosOnly !== false : true,
@@ -29212,7 +29401,7 @@
   function stepGalleryLightbox(delta = 1) {
     const lb = state.lightbox;
     if (!lb) return;
-    const curCard = DATA.cards.find((x) => x.id === lb.cardId);
+    const curCard = DATA.cards.find((x) => x.id === lb.cardId) || lb.cardRef;
     const frames = getCardGalleryFrames(curCard);
     const nextIdx = lb.frameIdx + delta;
     if (nextIdx >= 0 && nextIdx < frames.length) {
@@ -29244,7 +29433,7 @@
     const lb = state.lightbox;
     if (!host) return;
     if (!lb) { host.classList.add("hidden"); host.innerHTML = ""; return; }
-    const card = DATA.cards.find((x) => x.id === lb.cardId);
+    const card = DATA.cards.find((x) => x.id === lb.cardId) || lb.cardRef;
     const frames = getCardGalleryFrames(card);
     if (!card || !frames.length) { closeGalleryLightbox(); return; }
     const idx = clamp(lb.frameIdx, 0, frames.length - 1);
@@ -29255,12 +29444,16 @@
     const isSaved = !!state.savedByBaseId[card.id];
     const hasBack = Array.isArray(lb.history) && lb.history.length > 0;
     const deskCards = getLightboxDeskCards(lb.photosOnly !== false);
-    const stageMedia = cur.imageUrl
-      ? `<img class="glb-img" src="${esc(cur.imageUrl)}" alt="${esc(cur.caption || card.title || "")}" />`
+    const curImgSrc = cur.imageUrl ? (proxyImageUrlIfExternal(cur.imageUrl) || cur.imageUrl) : "";
+    const stageMedia = curImgSrc
+      ? `<img class="glb-img" src="${esc(curImgSrc)}" alt="${esc(cur.caption || card.title || "")}" />`
       : `<div class="glb-svg">${ENG.renderBuiltInScene(cur.svgScene || "canal")}</div>`;
     const thumbsHtml = frames.length >= 2
       ? `<div class="glb-strip">${frames
-          .map((f, i) => `<button type="button" class="glb-thumb ${i === idx ? "is-active" : ""}" data-glb-pick="${i}">${f.imageUrl ? `<img src="${esc(f.imageUrl)}" alt="" loading="lazy" />` : `<span class="mono">${i + 1}</span>`}</button>`)
+          .map((f, i) => {
+            const fSrc = f.imageUrl ? (proxyImageUrlIfExternal(f.imageUrl) || f.imageUrl) : "";
+            return `<button type="button" class="glb-thumb ${i === idx ? "is-active" : ""}" data-glb-pick="${i}">${fSrc ? `<img src="${esc(fSrc)}" alt="" loading="lazy" />` : `<span class="mono">${i + 1}</span>`}</button>`;
+          })
           .join("")}</div>`
       : "";
     const gridSheetHtml = lb.gridMode
@@ -29269,8 +29462,9 @@
             .map((dc) => {
               const df = getCardGalleryFrames(dc);
               const f0 = df[0] || {};
+              const f0Src = f0.imageUrl ? (proxyImageUrlIfExternal(f0.imageUrl) || f0.imageUrl) : "";
               return `<button type="button" class="glb-contact-cell ${dc.id === card.id ? "is-active" : ""}" data-glb-card="${esc(dc.id)}" title="${esc(dc.title || "")}">
-                ${f0.imageUrl ? `<img src="${esc(f0.imageUrl)}" alt="" loading="lazy" />` : `<div class="glb-svg">${ENG.renderBuiltInScene(f0.svgScene || "canal")}</div>`}
+                ${f0Src ? `<img src="${esc(f0Src)}" alt="" loading="lazy" />` : `<div class="glb-svg">${ENG.renderBuiltInScene(f0.svgScene || "canal")}</div>`}
                 <span class="glb-contact-lbl mono">${esc(shortLabel(dc.title || dc.author || "", 32))}${df.length > 1 ? ` · ${df.length}` : ""}</span>
               </button>`;
             })
@@ -44520,6 +44714,24 @@
     if (go) { followThreadFocusIndex(Number(go.dataset.tfGo)); return; }
     const c = state.threadFocus?.card;
     if (!c) return;
+    const tfLbBtn = e.target.closest("[data-open-lightbox]");
+    if (tfLbBtn) {
+      const fIdx = Number(tfLbBtn.dataset.lbIdx || 0) || 0;
+      openGalleryLightbox(c, fIdx);
+      return;
+    }
+    if (!e.target.closest("a[href], button, .sh-img-pin")) {
+      const tfImg =
+        e.target.closest(".cm-sheet-body img") ||
+        (e.target.closest(".cm-sheet-body .sh-img-stage")
+          ? e.target.closest(".cm-sheet-body .sh-img-stage").querySelector("img[src]")
+          : null);
+      if (tfImg && !tfImg.classList.contains("cm-facade-poster") && !tfImg.closest(".sh-clip-audio, .sh-cite-card")) {
+        const src = (tfImg.getAttribute("src") || tfImg.currentSrc || tfImg.src || "").trim();
+        const fIdx = findCardGalleryFrameIndex(c, src);
+        if (openGalleryLightbox(c, Math.max(0, fIdx))) return;
+      }
+    }
     if (e.target.closest("#btn-tf-save")) { toggleSaveGallery(c); renderThreadFocus(); return; }
     if (e.target.closest("#btn-tf-pin")) { togglePinTile(c); renderThreadFocus(); return; }
     if (e.target.closest("#btn-tf-reader")) {

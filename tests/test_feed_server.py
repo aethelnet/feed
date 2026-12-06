@@ -2847,6 +2847,88 @@ class ContextPortalAndGraphDiveTests(unittest.TestCase):
         book_heads = [b["text"] for b in book_blocks if b["text"].startswith("**") and b["text"].endswith("**")]
         self.assertEqual(book_heads, ["**CHAPTER I**", "**KAPITEL 2**"])
 
+    def test_v205_bandcamp_stream_disabled_and_direct_playback_contract(self):
+        """v205: Bandcamp stream-disabled releases return structured streamDisabled instead of false proxy error; direct audio & 120px embed height are wired cleanly."""
+        import html
+        fs = self.fs
+        seen_urls = []
+        fake_disabled_tralbum = json.dumps({
+            "title": "BLACK SCHEMATA",
+            "is_purchasable": True,
+            "tracks": [
+                {"title": "BudaSection", "duration": 87.2, "is_streamable": False, "streaming_url": None},
+                {"title": "Peace&Love", "duration": 94.0, "is_streamable": False, "streaming_url": None},
+            ],
+        }).encode("utf-8")
+        fake_disabled_html = (
+            '<html><body><script data-tralbum="'
+            + html.escape(json.dumps({
+                "artist": "YUNGMORPHEUS",
+                "current": {"title": "BLACK SCHEMATA"},
+                "trackinfo": [
+                    {"title": "BudaSection", "duration": 87.2, "file": None, "streaming": None},
+                ],
+            }), quote=True)
+            + '"></script></body></html>'
+        ).encode("utf-8")
+        orig_fetch = fs.fetch_url_bytes
+        try:
+            def _mock_fetch(url, *args, **kwargs):
+                seen_urls.append(url)
+                if "bandcamp.com/api/mobile/24/tralbum_details" in url:
+                    return fake_disabled_tralbum, "application/json", url
+                if "yungmorpheus.bandcamp.com/album/black-schemata" in url:
+                    return fake_disabled_html, "text/html; charset=utf-8", url
+                if "bandcamp.com/api/fuzzysearch/2/app_autocomplete" in url:
+                    return b'{"results": []}', "application/json", url
+                return orig_fetch(url, *args, **kwargs)
+            fs.fetch_url_bytes = _mock_fetch
+
+            # 1. With band_id + tralbum_id: resolves streamDisabled in 1 JSON call (zero wasted HTML scrape!)
+            res = fs.refresh_adapter_audio_url(
+                "bandcamp",
+                source_url="https://yungmorpheus.bandcamp.com/album/black-schemata",
+                band_id="2160706534",
+                tralbum_id="2844317623",
+                tralbum_type="a",
+            )
+            self.assertFalse(res["ok"])
+            self.assertTrue(res.get("streamDisabled"))
+            self.assertEqual(res.get("reason"), "streaming_disabled")
+            self.assertEqual(res.get("trackCount"), 2)
+            self.assertEqual(len(seen_urls), 1)
+
+            # 2. Pasted Bandcamp URL without IDs: HTML data-tralbum also detects streamDisabled cleanly
+            seen_urls.clear()
+            res_html = fs.refresh_adapter_audio_url(
+                "bandcamp",
+                source_url="https://yungmorpheus.bandcamp.com/album/black-schemata",
+            )
+            self.assertFalse(res_html["ok"])
+            self.assertTrue(res_html.get("streamDisabled"))
+            self.assertEqual(res_html.get("reason"), "streaming_disabled")
+            self.assertEqual(res_html.get("trackCount"), 1)
+        finally:
+            fs.fetch_url_bytes = orig_fetch
+
+        # 3. Frontend contracts: direct HTML5 playback preferred when directUrl exists, 120px Bandcamp embed height, honest stream-disabled flow
+        root = Path(__file__).resolve().parent.parent
+        app_js = (root / "app.js").read_text(encoding="utf-8")
+        style_css = (root / "style.css").read_text(encoding="utf-8")
+        ce_js = (root / "card-engine.js").read_text(encoding="utf-8")
+        self.assertIn("const useEmbed = Boolean(!dUrl && embUrl && isSafeVideoEmbedUrl(embUrl));", app_js)
+        self.assertIn('reason: "stream-disabled"', app_js)
+        self.assertIn("is-tall-audio-embed", app_js)
+        self.assertIn(".md-stage.is-audio-embed.is-tall-audio-embed iframe", style_css)
+        self.assertIn(".media-dock .md-stage.is-audio-embed.is-tall-audio-embed iframe", style_css)
+        self.assertIn('blk.audioRefreshReason = "streaming_disabled"', ce_js)
+        # 4. Inline uploaded images in public Sheet/Note cards & BSP layouts must open Gallery Lightbox
+        self.assertIn("function findCardGalleryFrameIndex(", app_js)
+        self.assertIn('typeof base.sheetBodyHtml === "string" && base.sheetBodyHtml.includes("<img")', app_js)
+        self.assertIn(".cm-sheet-body img, .cm-comp-stage img.comp-img", app_js)
+        self.assertIn("sh-img-gal-bar", app_js)
+        self.assertIn(".cm-sheet-body .sh-img-figure img", style_css)
+
 
 if __name__ == "__main__":
     unittest.main()

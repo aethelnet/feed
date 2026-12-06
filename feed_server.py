@@ -1237,7 +1237,7 @@ def _extract_json_ld_objects(html_text: str) -> list[dict]:
 
 def extract_bandcamp_metadata(html_text: str, url: str) -> dict:
     """Extract authentic Bandcamp tags, artist, cover, and embedded track stream URLs (data-tralbum / JSON-LD)."""
-    out: dict = {"artist": "", "title": "", "tags": [], "tracks": [], "cover": ""}
+    out: dict = {"artist": "", "title": "", "tags": [], "tracks": [], "trackCount": 0, "cover": ""}
     seen_tags: set[str] = set()
 
     def add_tag(raw_t: str):
@@ -1259,9 +1259,9 @@ def extract_bandcamp_metadata(html_text: str, url: str) -> dict:
                 out["artist"] = clean_ws(str(tr.get("artist") or ""))[:60]
                 cur = tr.get("current") if isinstance(tr.get("current"), dict) else {}
                 out["title"] = clean_ws(str(cur.get("title") or ""))[:140]
-                for ti in (tr.get("trackinfo") or [])[:6]:
-                    if not isinstance(ti, dict):
-                        continue
+                raw_ti = [x for x in (tr.get("trackinfo") or []) if isinstance(x, dict)]
+                out["trackCount"] = len(raw_ti)
+                for ti in raw_ti[:6]:
                     fmap = ti.get("file") if isinstance(ti.get("file"), dict) else {}
                     mp3 = str(fmap.get("mp3-128") or fmap.get("mp3-v0") or "").strip()
                     if mp3.startswith("//"):
@@ -1271,6 +1271,7 @@ def extract_bandcamp_metadata(html_text: str, url: str) -> dict:
                         out["tracks"].append({
                             "title": clean_ws(str(ti.get("title") or out["title"] or "Track"))[:80],
                             "audioUrl": proxy_audio_url(mp3),
+                            "directAudioUrl": mp3,
                             "durationSec": dur,
                         })
         except Exception:
@@ -4898,10 +4899,9 @@ def _fetch_bandcamp_tralbum_json(band_id: str, tralbum_id: str, tralbum_type: st
     body = json.loads(decode_bytes(raw, ctype))
     if not isinstance(body, dict):
         return None
+    raw_tracks = [tr for tr in (body.get("tracks") or []) if isinstance(tr, dict)]
     tracks_out: list[dict] = []
-    for idx, tr in enumerate(body.get("tracks") or []):
-        if not isinstance(tr, dict):
-            continue
+    for idx, tr in enumerate(raw_tracks):
         smap = tr.get("streaming_url") if isinstance(tr.get("streaming_url"), dict) else {}
         mp3_u = str(smap.get("mp3-128") or smap.get("mp3-v0") or "").strip()
         if not re.match(r"^https?://", mp3_u, re.I):
@@ -4915,6 +4915,16 @@ def _fetch_bandcamp_tralbum_json(band_id: str, tralbum_id: str, tralbum_type: st
             "directAudioUrl": mp3_u,
         })
     if not tracks_out:
+        if raw_tracks:
+            return {
+                "ok": False,
+                "adapter": "bandcamp",
+                "streamDisabled": True,
+                "reason": "streaming_disabled",
+                "trackCount": len(raw_tracks),
+                "isPurchasable": bool(body.get("is_purchasable")),
+                "error": "Kostenloses Streaming ist für dieses Bandcamp-Release vom Artist deaktiviert (Kauf-Release)",
+            }
         return None
     tags_out: list[str] = []
     for tg in body.get("tags") or []:
@@ -4983,11 +4993,12 @@ def refresh_adapter_audio_url(
         stream_raw = f"https://api.audius.co/v1/tracks/{urllib.parse.quote(tid, safe='')}/stream"
         return {"ok": True, "adapter": "audius", "trackId": tid, "audioUrl": proxy_audio_url(stream_raw), "durationSec": dur}
     if aid == "bandcamp":
+        disabled_res: dict | None = None
         # 1. Preferred path: Bandcamp public JSON tralbum_details (works on both VPS & localhost!)
         if band_id and tralbum_id:
             try:
                 jres = _fetch_bandcamp_tralbum_json(band_id, tralbum_id, tralbum_type or "a", allow_local_test=allow_local_test)
-                if jres:
+                if jres and (jres.get("ok") or jres.get("streamDisabled")):
                     return jres
             except Exception:
                 pass
@@ -5004,9 +5015,21 @@ def refresh_adapter_audio_url(
                     "ok": True,
                     "adapter": "bandcamp",
                     "audioUrl": t0["audioUrl"],
+                    "directAudioUrl": t0.get("directAudioUrl") or "",
                     "durationSec": t0["durationSec"],
                     "label": t0["title"],
+                    "trackCount": len(meta["tracks"]),
+                    "tracks": meta["tracks"][:24],
                     "tags": meta.get("tags", []),
+                }
+            if int(meta.get("trackCount") or 0) > 0:
+                disabled_res = {
+                    "ok": False,
+                    "adapter": "bandcamp",
+                    "streamDisabled": True,
+                    "reason": "streaming_disabled",
+                    "trackCount": int(meta["trackCount"]),
+                    "error": "Kostenloses Streaming ist für dieses Bandcamp-Release vom Artist deaktiviert (Kauf-Release)",
                 }
         except Exception:
             pass
@@ -5014,8 +5037,10 @@ def refresh_adapter_audio_url(
         bid2, tid2, ttype2 = _lookup_bandcamp_ids_from_url(u, allow_local_test=allow_local_test)
         if bid2 and tid2:
             jres2 = _fetch_bandcamp_tralbum_json(bid2, tid2, ttype2, allow_local_test=allow_local_test)
-            if jres2:
+            if jres2 and (jres2.get("ok") or jres2.get("streamDisabled")):
                 return jres2
+        if disabled_res:
+            return disabled_res
         raise ValueError("Kein direkter Bandcamp-Stream auf dieser Seite gefunden")
     raise ValueError(f"Audio-Refresh für Adapter '{aid}' nicht unterstützt")
 
