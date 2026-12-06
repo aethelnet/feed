@@ -15414,10 +15414,9 @@ body.dark .cp-guard-banner {
   contain-intrinsic-size: 308px 308px;
 }
 
-/* Shared obsidian hardware tokens (used boldly on ACTIVE playing audio, opened Reader deck & Now-Playing bar — NEVER screaming black magnets on idle desk cards!) */
+/* Shared obsidian hardware tokens (legacy audio-now-bar fallback only — in-card/Sheet audio stays calm Archival Swiss Paper!) */
 .tile.is-audio-active .lens-wave-deck,
 .cm-audio-box,
-.sh-clip-audio.is-playing,
 .audio-now-bar {
   --aud-bg: #111111;
   --aud-ink: #f5f3ee;
@@ -15429,7 +15428,6 @@ body.dark .cp-guard-banner {
 }
 body.dark .tile.is-audio-active .lens-wave-deck,
 body.dark .cm-audio-box,
-body.dark .sh-clip-audio.is-playing,
 body.dark .audio-now-bar {
   --aud-bg: #070808;
   --aud-border: #2f3331;
@@ -15613,25 +15611,32 @@ body.dark .audio-now-bar {
   color: var(--muted) !important;
 }
 
-/* 4. Blatt Audio Clips: calm paper tape at rest, turns bold obsidian ONLY while playing! */
+/* 4. Blatt Audio Clips: calm archival paper at rest AND while playing (crisp 1px ink border + inverted play button, zero jarring black bar!) */
 .sh-clip-audio.is-playing {
-  background: var(--aud-bg) !important;
-  color: var(--aud-ink) !important;
-  border-color: var(--aud-border) !important;
+  background: var(--surface) !important;
+  color: var(--text) !important;
+  border-color: var(--text) !important;
+  box-shadow: 2px 2px 0 var(--paper-plate, rgba(14, 14, 13, 0.16));
 }
 .sh-clip-audio.is-playing .sh-clip-play-btn {
-  background: var(--aud-ink) !important;
-  color: var(--aud-bg) !important;
-  border-color: var(--aud-ink) !important;
+  background: var(--text) !important;
+  color: var(--surface) !important;
+  border-color: var(--text) !important;
 }
 .sh-clip-audio.is-playing .sh-clip-wave .wf-bar {
-  background: var(--aud-bar-on) !important;
+  background: var(--text) !important;
 }
 .sh-clip-audio.is-playing .sh-clip-audio-lbl {
-  color: var(--aud-ink) !important;
+  color: var(--text) !important;
+  font-weight: 600;
 }
 .sh-clip-audio.is-playing .sh-clip-audio-dur {
-  color: var(--aud-ink-muted) !important;
+  color: var(--muted) !important;
+}
+/* Never render redundant native browser <audio controls> pill bars inside Feed's Sheet Reader or 2D miniature preview when Feed's own play button is present */
+.cm-sheet-body .sh-clip-audio > audio,
+.t-sheet-mini-page .sh-clip-audio > audio {
+  display: none !important;
 }
 
 /* 5. Bottom Now-Playing Transport Deck (only visible while music plays -> bold obsidian hardware strip!) */

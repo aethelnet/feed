@@ -8144,27 +8144,49 @@
           }
         : {};
 
+    const normTitleKey = (v) => String(v || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const normAuthorKey = (v) => String(v || "").trim().toLowerCase();
+    const isSheetCard = (c) => Boolean(c && (c.sheetBodyHtml || c.sheetDocId || c.isSheet || c.socialKind === "sheet"));
+    const isSameSheetOrOlderVersion = (c) => {
+      if (!c) return true;
+      if (c.id === anchor.baseId || c.id === base.id) return true;
+      if (base.sheetDocId && c.sheetDocId && c.sheetDocId === base.sheetDocId) return true;
+      if (base.relayPostId && (c.socialPostId === base.relayPostId || c.relayPostId === base.relayPostId)) return true;
+      if (base.socialPostId && (c.relayPostId === base.socialPostId || c.socialPostId === base.socialPostId)) return true;
+      if (isSheetCard(base) && isSheetCard(c)) {
+        const bt = normTitleKey(base.title || anchor.title);
+        const ct = normTitleKey(c.title);
+        if (bt && bt === ct) {
+          const ba = normAuthorKey(base.author || anchor.author);
+          const ca = normAuthorKey(c.author);
+          if (!ba || !ca || ba === ca || c.isUserLocal || base.isUserLocal) return true;
+        }
+      }
+      return false;
+    };
+
     // SPECIAL CASE: Zooming INTO a Collage Post unfolds its full Cryptographic Provenance Graph on the 2D Grid!
-    const provList = anchor.provenance && anchor.provenance.length ? anchor.provenance : null;
+    const provList = (base.provenance && base.provenance.length ? base.provenance : null) || (anchor.provenance && anchor.provenance.length ? anchor.provenance : null);
     if (provList) {
-      const isPrivate = anchor.visibility === "e2ee";
-      // Center (0, 0): Collage Provenance Hub
+      const isPrivate = (base.visibility || anchor.visibility) === "e2ee";
+      // Center (0, 0): Collage / Sheet Provenance Hub — preserve live sheetBodyHtml, cardStyle & media fields!
       pushItem({
+        ...mediaFieldsOf(base),
         baseId: anchor.baseId,
-        cid: anchor.cid || makeCid(anchor.title),
-        cluster: anchor.cluster,
-        color: anchor.color,
-        author: anchor.author,
-        initials: anchor.initials,
-        meta: `${anchor.cid || makeCid(anchor.title)} · ${isPrivate ? "E2EE Privat" : "Öffentlich signiert"}`,
+        cid: base.cid || anchor.cid || makeCid(base.title || anchor.title),
+        cluster: base.cluster || anchor.cluster,
+        color: base.color || anchor.color,
+        author: base.author || anchor.author,
+        initials: base.initials || anchor.initials,
+        meta: `${base.cid || anchor.cid || makeCid(base.title || anchor.title)} · ${isPrivate ? "E2EE Privat" : "Öffentlich signiert"}`,
         badge: `Provenienz · ${provList.length} Quellen`,
         badgeCls: isPrivate ? "e2ee" : "deep",
-        title: anchor.title,
-        body: anchor.body,
+        title: base.title || anchor.title,
+        body: base.body || anchor.body,
         artifact: isPrivate
           ? "Einbahnstraße: Privat im Wohnzimmer (0 Backlinks an Fremde)"
           : "Signierter Collage-DAG · Alle Quellen verifiziert",
-        tags: anchor.tags || [],
+        tags: base.tags || anchor.tags || [],
         isDeep: true,
         isAnchorTile: true,
         isCollage: false,
@@ -8226,7 +8248,8 @@
       const depthLevel = Math.abs(depthZ);
       const bridges = DATA.cards
         .filter((c) => {
-          if (!c || c.id === anchor.baseId || provIds.has(c.id)) return false;
+          if (!c || isSameSheetOrOlderVersion(c) || provIds.has(c.id)) return false;
+          if (spDismissedSet.has(c.id) && !spPinnedSet.has(c.id)) return false;
           if (isCardFromMutedFeed(c)) return false;
           if (isClosedCol) {
             if (c.replyTo && c.replyTo.baseId === anchor.baseId && c.isUserLocal) return true;
@@ -8361,27 +8384,28 @@
         .filter(Boolean)
     );
     const anchorCardTile = {
-      ...base,
       ...anchor,
+      ...base,
+      ...mediaFieldsOf(base),
       baseId: anchor.baseId,
-      cid: anchor.cid || makeCid(anchor.title),
-      cluster: anchor.cluster,
-      color: anchor.color,
-      author: anchor.author,
-      initials: anchor.initials,
+      cid: base.cid || anchor.cid || makeCid(base.title || anchor.title),
+      cluster: base.cluster || anchor.cluster,
+      color: base.color || anchor.color,
+      author: base.author || anchor.author,
+      initials: base.initials || anchor.initials,
       meta: `Ebene ${depthZ} · In dieser Karte`,
-      badge: anchor.badge || base.badge || "Einstieg",
+      badge: base.badge || anchor.badge || "Einstieg",
       badgeCls: "deep",
-      title: anchor.title,
-      body: anchor.body,
-      artifact: anchor.artifact || base.artifact || `${anchor.cluster} · Einstiegs-Anker`,
-      blocks: anchor.blocks || base.blocks || null,
-      archiveIdentifier: anchor.archiveIdentifier || base.archiveIdentifier || null,
-      archiveUrl: anchor.archiveUrl || base.archiveUrl || null,
-      tags: anchor.tags || base.tags,
+      title: base.title || anchor.title,
+      body: base.body || anchor.body,
+      artifact: base.artifact || anchor.artifact || `${base.cluster || anchor.cluster} · Einstiegs-Anker`,
+      blocks: base.blocks || anchor.blocks || null,
+      archiveIdentifier: base.archiveIdentifier || anchor.archiveIdentifier || null,
+      archiveUrl: base.archiveUrl || anchor.archiveUrl || null,
+      tags: base.tags || anchor.tags,
       isDeep: true,
       isAnchorTile: true,
-      e2eeOverlay: !!anchor.e2eeOverlay,
+      e2eeOverlay: !!(base.e2eeOverlay || anchor.e2eeOverlay),
       isHorizon: false,
       isMuted: false,
     };
@@ -8501,7 +8525,7 @@
     const deepTw = flattenedTags(sp);
     const spSources = Array.isArray(sp.sources) ? sp.sources : [];
     const isCardAllowedInThisSpaceDepth = (c) => {
-      if (!c || c.id === anchor.baseId || c.id === base.id || visitedInStack.has(c.id)) return false;
+      if (!c || isSameSheetOrOlderVersion(c) || visitedInStack.has(c.id)) return false;
       if (spDismissedSet.has(c.id) && !spPinnedSet.has(c.id)) return false;
       if (isCardFromMutedFeed(c)) return false;
       if (anchorExcludeTags.length && cardHitsExcludeTagsClient(c, anchorExcludeTags)) return false;
@@ -25385,6 +25409,7 @@
                     rows.forEach((row, rIdx) => {
                       const pBtn = row.querySelector("[data-sh-play-audio]");
                       if (pBtn) {
+                        row.querySelectorAll("audio[controls]").forEach((au) => au.remove());
                         const isPlayingThis = activeSheetTrackIdx === rIdx;
                         pBtn.classList.toggle("is-playing", isPlayingThis);
                         row.classList.toggle("is-playing", isPlayingThis);
