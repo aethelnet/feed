@@ -1710,6 +1710,72 @@ def distill_pdf_bytes_to_card(raw_bytes: bytes, url: str, fallback_title: str = 
     }
 
 
+_BOT_CHALLENGE_TITLE_RE = re.compile(
+    r"^(?:client challenge|just a moment\.{0,3}|attention required!?\s*\|\s*cloudflare|"
+    r"access denied|verify you are human|checking your browser|are you a robot\??|"
+    r"human verification|bot verification|ddos-guard|one more step|pardon our interruption)$",
+    re.I,
+)
+
+
+def _is_bot_challenge_html(html_text: str, title: str = "") -> bool:
+    """Detect anti-bot/interstitial challenge HTML pages so Feed never saves bogus 'Client Challenge' cards."""
+    t_clean = clean_ws(title or "")
+    if t_clean and _BOT_CHALLENGE_TITLE_RE.match(t_clean):
+        return True
+    sample = (html_text or "")[:12000].lower()
+    if "<title>client challenge</title>" in sample:
+        return True
+    if ("cf-browser-verification" in sample or "cdn-cgi/challenge-platform" in sample) and len(strip_html_tags(sample)) < 600:
+        return True
+    if ("aws-waf" in sample or "awswaf" in sample or "challenge-container" in sample) and "client challenge" in sample:
+        return True
+    return False
+
+
+def _lookup_bandcamp_card_from_public_api(url: str, *, allow_local_test: bool = False) -> dict | None:
+    """Resolve a Bandcamp release/artist URL via Bandcamp's public autocomplete catalog API when HTML returns a challenge."""
+    try:
+        pu = urllib.parse.urlparse(url)
+        host = (pu.hostname or "").lower().removeprefix("www.")
+        if host != "bandcamp.com" and not host.endswith(".bandcamp.com"):
+            return None
+        norm_target = f"{host}{pu.path.rstrip('/')}".lower()
+        sub = host.removesuffix(".bandcamp.com") if host.endswith(".bandcamp.com") else ""
+        slug_parts = [p for p in pu.path.split("/") if p and p not in ("album", "track", "music", "releases")]
+        slug_q = re.sub(r"[-_+]+", " ", urllib.parse.unquote(" ".join(slug_parts))).strip()
+        queries = []
+        if slug_q and sub:
+            queries.append(f"{sub} {slug_q}".strip())
+        if slug_q:
+            queries.append(slug_q)
+        if sub:
+            queries.append(sub)
+        for q in queries[:3]:
+            cands = _adapter_bandcamp(q, 8, {}, allow_local_test=allow_local_test)
+            for card in cands:
+                links = card.get("outgoingLinks") or []
+                cand_u = str(links[0].get("url") or "") if links else ""
+                if not cand_u:
+                    continue
+                cpu = urllib.parse.urlparse(cand_u)
+                c_norm = f"{(cpu.hostname or '').lower().removeprefix('www.')}{cpu.path.rstrip('/')}".lower()
+                if c_norm == norm_target:
+                    out = dict(card)
+                    out["id"] = f"web-{make_cid(url).split(':')[1]}"
+                    out["pool"] = "offen"
+                    out["visibility"] = "local"
+                    out["isUserLocal"] = True
+                    out["isWebDistilled"] = True
+                    out["source"] = "Web · Bandcamp"
+                    out["meta"] = f"Bandcamp · {out.get('author') or 'importiert'}"
+                    out.pop("isLiveAdapter", None)
+                    return {"card": out, "discoveredFeeds": []}
+    except Exception:
+        pass
+    return None
+
+
 def distill_html_to_card(html_text: str, url: str) -> dict:
     parser = ArticleDistiller(url)
     parser.feed(html_text)
@@ -10537,7 +10603,27 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                         res = distill_pdf_bytes_to_card(raw, final_url)
                         self._send_json({"ok": True, **res})
                         return
-                    res = distill_html_to_card(decode_bytes(raw, ctype), final_url)
+                    html_decoded = decode_bytes(raw, ctype)
+                    res = distill_html_to_card(html_decoded, final_url)
+                    card_obj = res.get("card") if isinstance(res, dict) else None
+                    card_title = str((card_obj or {}).get("title") or "")
+                    if _is_bot_challenge_html(html_decoded, card_title):
+                        bc_fallback = _lookup_bandcamp_card_from_public_api(final_url, allow_local_test=self.allow_local_test)
+                        if bc_fallback:
+                            self._send_json({"ok": True, "fromPublicCatalog": True, **bc_fallback})
+                            return
+                        self._send_json(
+                            {
+                                "ok": False,
+                                "blockedByChallenge": True,
+                                "deadLink": True,
+                                "error": "Zielseite blockiert automatische Vorschau (Bot-Schutz / Client Challenge) — bitte direkt im Browser öffnen oder als eigene Link-Notiz anlegen.",
+                                "originalUrl": url,
+                                "waybackUrl": f"https://web.archive.org/web/*/{url}",
+                            },
+                            status=HTTPStatus.BAD_GATEWAY,
+                        )
+                        return
                     self._send_json({"ok": True, **res})
                 except ValueError as exc:
                     if "Host nicht auflösbar" in str(exc):

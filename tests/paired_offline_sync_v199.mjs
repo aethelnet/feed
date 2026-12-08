@@ -171,7 +171,24 @@ function createDevice(name, { online = true } = {}) {
     const makeCid = (s) => "cid-" + fnv64Hex(s).slice(0, 10);
     const cleanCardSourceName = (s) => String(s || "").trim();
     const isBuiltInDemoCard = (c) => !!c?.isStarterGuide;
-    const isCardShareablePublicly = (c) => !!(c && (c.roomShared || c.visibility === "public"));
+    const isCardRestrictedByDegree = (c) => {
+      if (!c) return true;
+      if (c.visibility === "e2ee" || c.visibility === "friends") return true;
+      if (c.socialE2ee) return true;
+      if (c.socialContentVis && c.socialContentVis !== "all") return true;
+      if (c.socialMediaVis && c.socialMediaVis !== "all") return true;
+      return false;
+    };
+    const isCardShareablePublicly = (c) => {
+      if (!c || isBuiltInDemoCard(c) || isCardRestrictedByDegree(c) || c.visibility === "local") return false;
+      return !!(c.roomShared || c.visibility === "public" || c.visibility === "anon" || (!c.isUserLocal && !c.isForgeDoc));
+    };
+    const isCardAllowedInSharedRoom = (c) => {
+      if (!c || isBuiltInDemoCard(c) || isCardRestrictedByDegree(c)) return false;
+      if (c.roomShared) return true;
+      if ((c.isUserLocal || c.isForgeDoc) && c.visibility === "local") return false;
+      return isCardShareablePublicly(c);
+    };
     const activeSpace = () => state.spaces.find((s) => s.id === state.activeSpaceId) || state.spaces[0];
     const activePins = (sp) => (sp && state.pinsBySpace[sp.id]) || [];
     const spacePlacements = (sp) => {
@@ -233,6 +250,7 @@ function createDevice(name, { online = true } = {}) {
       markCardRevisionsSynced,
       ensureCardBaseRevision,
       buildSharedRoomSnapshot,
+      retractCardFromSharedRooms,
       notifyRoomsForCard,
       mergeSharedRoomSnapshot,
       syncSharedRoom,
@@ -570,6 +588,52 @@ async function run() {
     await laptop.API.syncDeviceVault({ push: false, pull: true, silent: true });
     assert.ok(!laptop.state.spaces.some((s) => s.id === "musik-zone"), "Deleted bay NEVER resurrects as zombie");
     console.log("PASS 7/7: Deleted bay tombstone propagates cleanly with zero zombie resurrection");
+
+    // ========== TEST 8 (v209): Live Room blocks deg1/friends cards & respects retroactive Private downgrade ==========
+    const deg1Card = {
+      id: "soc-deg1-oswald",
+      title: "Oswald Wirth (1st deg)",
+      body: "1st deg only",
+      visibility: "friends",
+      socialContentVis: "deg1",
+      socialMediaVis: "deg1",
+      dugForSpaceId: lapSp.id,
+      dugForSpaceIds: [lapSp.id],
+      updatedAt: Date.now(),
+    };
+    const retroCard = {
+      id: "note-retro-priv",
+      title: "Shared note turned private",
+      body: "Initially open in room",
+      isUserLocal: true,
+      visibility: "public",
+      roomShared: true,
+      dugForSpaceId: lapSp.id,
+      dugForSpaceIds: [lapSp.id],
+      updatedAt: Date.now(),
+    };
+    laptop.API.ensureCardBaseRevision(retroCard);
+    laptop.DATA.cards.unshift(deg1Card, retroCard);
+    lapSp.curatedCardIds.unshift(deg1Card.id, retroCard.id);
+    laptop.API.notifyRoomsForCard(deg1Card, lapSp);
+    laptop.API.notifyRoomsForCard(retroCard, lapSp);
+    const snapBefore = laptop.API.buildSharedRoomSnapshot(lapSp);
+    assert.ok(!snapBefore.cards.some((c) => c.id === deg1Card.id), "deg1/friends card MUST NOT enter Live Room snapshot");
+    assert.ok(snapBefore.cards.some((c) => c.id === retroCard.id), "public note enters Live Room snapshot");
+    await laptop.API.syncSharedRoom(lapSp, { push: true, pull: true, silent: true });
+    await phone.API.syncSharedRoom(phSp, { push: false, pull: true, silent: true });
+    assert.ok(!phone.DATA.cards.some((c) => c.id === deg1Card.id), "Phone NEVER receives deg1 card via Live Room");
+    assert.ok(phone.DATA.cards.some((c) => c.id === retroCard.id), "Phone receives initially-public note");
+
+    // Retroactively downgrade retroCard from public -> local (Private) on Laptop!
+    retroCard.visibility = "local";
+    laptop.API.captureCardRevision(retroCard, { kind: "edit", forceNew: true });
+    laptop.API.retractCardFromSharedRooms(retroCard);
+    await laptop.API.syncSharedRoom(lapSp, { push: true, pull: true, silent: true });
+    await phone.API.syncSharedRoom(phSp, { push: false, pull: true, silent: true });
+    assert.ok(!phone.DATA.cards.some((c) => c.id === retroCard.id), "Phone immediately removes retroactively-privatized note from Live Room");
+    assert.ok(laptop.DATA.cards.some((c) => c.id === retroCard.id), "Laptop author KEEPS their privatized note locally");
+    console.log("PASS 8/8: Live Room strictly blocks deg1/friends cards & retracts retroactively privatized notes cleanly");
   } finally {
     laptop.cleanup();
     phone.cleanup();

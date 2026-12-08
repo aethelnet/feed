@@ -531,6 +531,56 @@ console.log("V206_SHEET_VERTICAL_AND_CARD_OK");
         self.assertIn("body.mode-foto .tile:not(.is-v-image):not(.has-audio-cover)", css_src)
         self.assertIn("body.mode-foto .tile.has-audio-cover:not(.is-bsp-tile):not(.is-unfolded):not(.is-hero-broken) .t-hero-media.is-audio-cover", css_src)
 
+    def test_v209_privacy_gating_bandcamp_challenge_and_rtl_i18n(self):
+        import json
+        # 1. Bot-challenge HTML detection & Bandcamp public catalog fallback (never save 'Client Challenge' card!)
+        challenge_html = "<html><head><title>Client Challenge</title></head><body>Please enable JS</body></html>"
+        self.assertTrue(fs._is_bot_challenge_html(challenge_html, "Client Challenge"))
+        self.assertFalse(fs._is_bot_challenge_html("<html><head><title>Middle Ages - Wikipedia</title></head><body>History</body></html>", "Middle Ages - Wikipedia"))
+
+        fake_bc_json = json.dumps({
+            "results": [
+                {
+                    "type": "a",
+                    "id": 998877,
+                    "band_id": 445566,
+                    "name": "Bag Talk",
+                    "band_name": "Pink Siifu & Yungmorpheus",
+                    "url": "https://bagtalk.bandcamp.com/album/bag-talk-pink-siifu-yungmorpheus",
+                    "art_id": 1234567890,
+                    "tag_names": ["hip-hop", "underground"],
+                }
+            ]
+        }).encode("utf-8")
+        orig_fetch = fs.fetch_url_bytes
+        try:
+            fs.fetch_url_bytes = lambda url, **kw: (fake_bc_json, "application/json", url)
+            fb = fs._lookup_bandcamp_card_from_public_api("https://bagtalk.bandcamp.com/album/bag-talk-pink-siifu-yungmorpheus")
+        finally:
+            fs.fetch_url_bytes = orig_fetch
+        self.assertIsNotNone(fb)
+        self.assertEqual(fb["card"]["title"], "Bag Talk")
+        self.assertEqual(fb["card"]["author"], "Pink Siifu & Yungmorpheus")
+        self.assertEqual(fb["card"]["source"], "Web · Bandcamp")
+
+        # 2. Offline bundle strictly rejects relay-gated content/media (all/deg1, deg1/deg1), allows all/all & E2EE envelopes
+        soc_src = (ROOT / "social.js").read_text(encoding="utf-8")
+        self.assertIn('const mVis = normalizeVis(wp.mediaVisibility || cVis);', soc_src)
+        self.assertIn('return cVis === "all" && mVis === "all";', soc_src)
+        self.assertIn("persistLocalWirePosts(nextWire);", soc_src)
+        self.assertIn("retroPlaintextWarning:", soc_src)
+
+        # 3. Space bundles & Live Rooms strictly block friend-degree restricted cards & retract on retroactive privacy edits
+        app_src = (ROOT / "app.js").read_text(encoding="utf-8")
+        self.assertIn("function isCardRestrictedByDegree(card)", app_src)
+        self.assertIn("function isCardAllowedInSharedRoom(card)", app_src)
+        self.assertIn("function retractCardFromSharedRooms(card)", app_src)
+
+        # 4. Arabic & Persian key security/UI terms present in i18n.js
+        i18n_src = (ROOT / "i18n.js").read_text(encoding="utf-8")
+        for term in ('"Public": "عام"', '"Post": "نشر"', '"Burner ID": "هوية مؤقتة"', '"Public": "عمومی"', '"Burner ID": "شناسه موقت"'):
+            self.assertIn(term, i18n_src)
+
 
 if __name__ == "__main__":
     unittest.main()

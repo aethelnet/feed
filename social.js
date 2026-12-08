@@ -907,10 +907,13 @@
   }
 
   function isAllowedForOfflineBundle(wp) {
-    // Blind-safe: carry public ("all") posts and client-side E2EE envelopes; never export plaintext restricted relay posts!
+    // Blind-safe: carry public ("all" content AND "all" media) posts and client-side E2EE envelopes;
+    // NEVER export plaintext relay-gated posts (1st/2nd/3rd deg or mutual-without-E2EE on content or media)!
     if (!wp || typeof wp !== "object") return false;
     if (String(wp.bodyText || "").trim().startsWith(E2EE_PREFIX)) return true;
-    return normalizeVis(wp.contentVisibility) === "all";
+    const cVis = normalizeVis(wp.contentVisibility);
+    const mVis = normalizeVis(wp.mediaVisibility || cVis);
+    return cVis === "all" && mVis === "all";
   }
 
   async function exportOfflineBundle({ includePeers = true, blindSafe = true } = {}) {
@@ -1770,8 +1773,38 @@
     if (!resp.ok || !data.ok) {
       throw new Error(data.error || `HTTP ${resp.status}`);
     }
+    const updatedPost = data.post || {};
+    const bodyStr = String(updatedPost.bodyText || rawPost?.bodyText || "").trim();
+    const isE2eeBody = bodyStr.startsWith(E2EE_PREFIX);
+    // Keep local P2P / offline-bundle wire store strictly synchronized with the new visibility!
+    try {
+      const curWire = loadLocalWirePosts();
+      let foundLocal = false;
+      const nextWire = curWire.map((lp) => {
+        if (!lp || lp.id !== postId) return lp;
+        foundLocal = true;
+        return {
+          ...lp,
+          ...updatedPost,
+          contentVisibility: contentVis,
+          mediaVisibility: mediaVis,
+          nameVisibility: nameVis,
+          createdAt: updatedPost.createdAt || createdAt,
+          sig: updatedPost.sig || sig,
+          transport: lp.transport || "relay",
+        };
+      });
+      if (foundLocal) {
+        persistLocalWirePosts(nextWire);
+      } else if (updatedPost.id) {
+        upsertLocalWirePost({ ...updatedPost, contentVisibility: contentVis, mediaVisibility: mediaVis, nameVisibility: nameVis, transport: "relay" });
+      }
+    } catch {}
     threadCache.clear();
-    return data.post;
+    return {
+      ...updatedPost,
+      retroPlaintextWarning: contentVis === "mutual" && !isE2eeBody,
+    };
   }
 
   async function deleteFromRelay(postId) {

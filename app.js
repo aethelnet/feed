@@ -12359,8 +12359,12 @@
     sp.lastUsedAt = Date.now();
     persistSpacesLocal({ skipVaultPush: true });
     if (sp.sharedRoom && !sp.sharedRoom.revoked) {
-      if (card.isUserLocal || card.isForgeDoc) card.roomShared = true;
-      scheduleSharedRoomPush(sp);
+      if ((card.isUserLocal || card.isForgeDoc) && isCardAllowedInSharedRoom(card)) {
+        card.roomShared = true;
+      }
+      if (isCardAllowedInSharedRoom(card)) {
+        scheduleSharedRoomPush(sp);
+      }
     }
     return true;
   }
@@ -20064,14 +20068,31 @@
           const visTag = updated.contentVisibility && updated.contentVisibility !== "all" ? ` · ${S.formatVisLabel(updated.contentVisibility, true)}` : "";
           const nextMeta = `${formatSocialAge(updated.createdAt)}${visTag}`;
           for (const cardRef of targets) {
-            cardRef.socialContentVis = updated.contentVisibility;
-            cardRef.socialMediaVis = updated.mediaVisibility;
+            const effC = updated.contentVisibility || "all";
+            const effM = updated.mediaVisibility || effC;
+            cardRef.socialContentVis = effC;
+            cardRef.socialMediaVis = effM;
             cardRef.rawSocialPost = { ...(cardRef.rawSocialPost || {}), ...updated };
-            cardRef.visibility = updated.contentVisibility && updated.contentVisibility !== "all" ? "friends" : "public";
+            cardRef.visibility =
+              effC === "all" && effM === "all"
+                ? "public"
+                : effC === "mutual" || cardRef.socialE2ee
+                  ? "e2ee"
+                  : "friends";
             cardRef.meta = nextMeta;
+            if (cardRef.roomShared && !isCardAllowedInSharedRoom(cardRef)) {
+              retractCardFromSharedRooms(cardRef);
+            }
           }
           renderGrid();
-          toast(T(`Sichtbarkeit signiert: ${S.formatVisLabel(updated.contentVisibility, false)}`, `Visibility signed: ${S.formatVisLabel(updated.contentVisibility, false)}`));
+          toast(
+            updated.retroPlaintextWarning
+              ? T(
+                  "Sichtbarkeit signiert: ↔ Freunde (am Relay geschützt · für volle E2EE ggf. neu posten)",
+                  "Visibility signed: ↔ Mutual (relay-gated · repost as ↔ Mutual for full E2EE)"
+                )
+              : T(`Sichtbarkeit signiert: ${S.formatVisLabel(updated.contentVisibility, false)}`, `Visibility signed: ${S.formatVisLabel(updated.contentVisibility, false)}`)
+          );
         })
         .catch((err) => {
           portVisBtn.disabled = false;
@@ -25946,10 +25967,14 @@
       }
     }
     const curSp = activeSpace();
+    const canShareInRoom = isCardShareablePublicly(saved);
+    const wasRoomShared = Boolean(prevCard && prevCard.roomShared);
     if (curSp && curSp.sharedRoom && !curSp.sharedRoom.revoked && !isRoomReadOnlyForMe(curSp)) {
-      saved.roomShared = true;
       saved.dugForSpaceId = saved.dugForSpaceId || curSp.id;
       saved.dugForSpaceIds = Array.from(new Set([curSp.id, ...(saved.dugForSpaceIds || [])]));
+      saved.roomShared = canShareInRoom;
+    } else if (!canShareInRoom) {
+      saved.roomShared = false;
     }
     captureCardRevision(saved, { prevCard, kind: prevCard ? "edit" : "seed", forceNew: true });
     DATA.cards.forEach((c) => { delete c._pinnedTop; });
@@ -25959,7 +25984,11 @@
     await ENG.saveLocalCard(saved);
     closeCardModal();
     scheduleDeviceVaultPush();
-    if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(saved, curSp);
+    if (canShareInRoom) {
+      if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(saved, curSp);
+    } else if (wasRoomShared && typeof retractCardFromSharedRooms === "function") {
+      retractCardFromSharedRooms(saved);
+    }
 
     // Jump cleanly to the target pool's Space ONLY if we are not editing inside an active Live Room or collection!
     if (!(curSp && (curSp.sharedRoom || curSp.collectionOnly)) && !(curSp.sources || []).includes(saved.pool)) {
@@ -27873,16 +27902,29 @@
         DATA.cards[idx].meta = c.meta;
         await ENG.saveLocalCard(DATA.cards[idx]);
       }
+      const targetCard = idx >= 0 ? DATA.cards[idx] : c;
+      const wasRoomShared = Boolean(targetCard.roomShared);
+      captureCardRevision(targetCard, { kind: "edit", forceNew: true });
+      if (isCardShareablePublicly(targetCard)) {
+        if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(targetCard, activeSpace());
+      } else if (wasRoomShared && typeof retractCardFromSharedRooms === "function") {
+        retractCardFromSharedRooms(targetCard);
+      } else {
+        targetCard.roomShared = false;
+      }
+      await ENG.saveLocalCard(targetCard).catch(() => {});
+      scheduleDeviceVaultPush();
       if (state.unfoldedCard && state.unfoldedCard.baseId === c.id) {
-        state.unfoldedCard.card = { ...state.unfoldedCard.card, visibility: nextVis, channel: c.channel, author: c.author, meta: c.meta };
+        state.unfoldedCard.card = { ...state.unfoldedCard.card, visibility: nextVis, channel: c.channel, author: c.author, meta: c.meta, roomShared: targetCard.roomShared };
       }
       if (hostKind === "modal") renderCardModal();
       renderGrid();
-      const targetCard = idx >= 0 ? DATA.cards[idx] : c;
       if ((nextVis === "public" || nextVis === "anon") && ENG.detectCopyrightPublishRisk?.(targetCard)?.risky) {
         toast(T("Hinweis: Lokale Medien erkannt — lieber nur als Verweis mit offiziellem Link teilen", "Notice: Local media detected — share as reference with an official link instead"));
       } else if (nextVis !== "local" || targetCard.relayPostId) {
         await syncLocalCardToRelay(targetCard, { silent: false });
+      } else if (wasRoomShared) {
+        toast(T("Sichtbarkeit: Privat (aus Live-Raum entfernt, lokal behalten)", "Visibility: Private (removed from live room, kept locally)"));
       } else {
         toast(`${T("Sichtbarkeit", "Visibility")}: ${ENG.visibilityLabel(nextVis, c.channel || "")}`);
       }
@@ -32772,6 +32814,7 @@
           socialPostId: p.id,
           socialPubId: p.pubId,
           socialContentVis: p.contentVisibility || "all",
+          socialMediaVis: p.mediaVisibility || p.contentVisibility || "all",
           socialIsMutual: !!p.isMutual,
           socialBurner: !!p.burner,
           socialE2ee: !!p.e2ee,
@@ -32779,7 +32822,10 @@
           socialTransport: p.transport || "relay",
           pool: p.degree !== null && p.degree <= 1 ? "freunde" : "bekannte",
           socialDegree: p.degree === 0 || p.degree === 1 ? 0 : p.degree === 2 ? 1 : 2,
-          visibility: p.contentVisibility && p.contentVisibility !== "all" ? "friends" : "public",
+          visibility:
+            (p.contentVisibility && p.contentVisibility !== "all") || (p.mediaVisibility && p.mediaVisibility !== "all")
+              ? (p.e2ee || p.contentVisibility === "mutual" ? "e2ee" : "friends")
+              : "public",
           author: p.burner ? `${p.displayAuthor}` : `${p.displayAuthor} · ✓`,
           meta: extraMeta ? `${metaLbl} · ${extraMeta}` : metaLbl,
           badge: extraMeta,
@@ -33062,8 +33108,10 @@
     if (!card || !card.id) return;
     const sp = activeSpace();
     if (!card.pool) card.pool = (sp.sources && sp.sources[0]) || "offen";
-    if (sp && sp.sharedRoom && !sp.sharedRoom.revoked && (card.dugForSpaceId === sp.id || (sp.curatedCardIds || []).includes(card.id) || card.isUserLocal)) {
+    if (sp && sp.sharedRoom && !sp.sharedRoom.revoked && isCardAllowedInSharedRoom(card) && (card.dugForSpaceId === sp.id || (sp.curatedCardIds || []).includes(card.id) || card.isUserLocal)) {
       card.roomShared = true;
+    } else if (!isCardAllowedInSharedRoom(card)) {
+      card.roomShared = false;
     }
     card.updatedAt = Math.max(Date.now(), Number(card.updatedAt || 0) + 1);
     ensureCardBaseRevision(card);
@@ -33440,15 +33488,35 @@
     return restored;
   }
 
+  function isCardRestrictedByDegree(card) {
+    if (!card) return true;
+    if (card.visibility === "e2ee" || card.visibility === "friends") return true;
+    if (card.socialE2ee) return true;
+    if (card.socialContentVis && card.socialContentVis !== "all") return true;
+    if (card.socialMediaVis && card.socialMediaVis !== "all") return true;
+    return false;
+  }
+
   function isCardShareablePublicly(card) {
     if (!card || isBuiltInDemoCard(card)) return false;
-    // Public web/RSS/adapter/archive cards are always shareable references; user-authored cards ONLY if visibility === "public"!
+    if (isCardRestrictedByDegree(card)) return false;
+    if (card.visibility === "local") return false;
+    // Public web/RSS/adapter/archive cards are always shareable references; user-authored cards ONLY if visibility === "public" or "anon"!
     if (card.isUserLocal || card.isForgeDoc) {
-      if (card.visibility !== "public") return false;
+      if (card.visibility !== "public" && card.visibility !== "anon") return false;
       const guard = ENG.checkPublicAllowed(card.provenance, DATA.cards);
       return !!(guard && guard.allowed);
     }
-    return card.visibility !== "e2ee";
+    return true;
+  }
+
+  function isCardAllowedInSharedRoom(card) {
+    if (!card || isBuiltInDemoCard(card)) return false;
+    // Never leak friend-degree/E2EE restricted cards into shared live rooms!
+    if (isCardRestrictedByDegree(card)) return false;
+    if (card.roomShared) return true;
+    if ((card.isUserLocal || card.isForgeDoc) && card.visibility === "local") return false;
+    return isCardShareablePublicly(card);
   }
 
   /* ==================== v181: CAUSAL REVISION DAG & OFFLINE/COURIER CONFLICT ENGINE ==================== */
@@ -34122,7 +34190,7 @@
     let privCount = 0;
     for (const c of collectSpaceCandidateCards(sp)) {
       if (isCardShareablePublicly(c)) pubCount += 1;
-      else if (c.visibility !== "e2ee") privCount += 1;
+      else if ((c.isUserLocal || c.isForgeDoc) && c.visibility === "local") privCount += 1;
     }
     return { pubCount, privCount };
   }
@@ -34139,7 +34207,7 @@
     const shareableIds = new Set();
     let skippedPrivate = 0;
     for (const c of spaceCandidates) {
-      if (isCardShareablePublicly(c) || (includePrivate && c.visibility !== "e2ee")) {
+      if (isCardShareablePublicly(c) || (includePrivate && (c.isUserLocal || c.isForgeDoc) && c.visibility === "local")) {
         ensureCardBaseRevision(c);
         markCardRevisionsSynced(c);
         if (!isBuiltInDemoCard(c)) ENG.saveLocalCard(c).catch(() => {});
@@ -34226,7 +34294,7 @@
     let approxBytes = 0;
     const roomByteBudget = 760_000;
     for (const c of candidates) {
-      if (!isCardShareablePublicly(c) && !c.roomShared) continue;
+      if (!isCardAllowedInSharedRoom(c)) continue;
       ensureCardBaseRevision(c);
       markCardRevisionsSynced(c);
       const clean = sanitizeCardForPublicShare(c);
@@ -34310,8 +34378,39 @@
     if (dirty) persistSpacesLocal();
   }
 
+  function retractCardFromSharedRooms(card) {
+    if (!card || !card.id) return;
+    card.roomShared = false;
+    const actor = getLocalRevActor();
+    let dirty = false;
+    for (const sp of state.spaces || []) {
+      if (!sp || !sp.sharedRoom || sp.sharedRoom.revoked) continue;
+      if (isRoomReadOnlyForMe(sp)) continue;
+      const inCurated = Array.isArray(sp.curatedCardIds) && sp.curatedCardIds.includes(card.id);
+      const inDug = card.dugForSpaceId === sp.id || (Array.isArray(card.dugForSpaceIds) && card.dugForSpaceIds.includes(sp.id));
+      const inOrigin = card.originSpaceId === sp.id || card.spaceId === sp.id;
+      if (!inCurated && !inDug && !inOrigin && sp.id !== state.activeSpaceId) continue;
+      // Keep the local private card on the author's own bay, but emit a causal tombstone so remote peers remove their copy!
+      sp.roomTombstones = normalizeRoomTombstones(sp);
+      sp.roomTombstones[card.id] = {
+        at: Date.now(),
+        by: actor.by,
+        baseRevId: String(card.revId || ""),
+        baseDepth: Number(card.revDepth || 1),
+      };
+      sp.roomRemovedCardIds = Object.keys(sp.roomTombstones).slice(-120);
+      dirty = true;
+      scheduleSharedRoomPush(sp);
+    }
+    if (dirty) persistSpacesLocal();
+  }
+
   function notifyRoomsForCard(card, explicitSp = null) {
     if (!card || !card.id) return;
+    if (!isCardAllowedInSharedRoom(card)) {
+      if (card.roomShared) retractCardFromSharedRooms(card);
+      return;
+    }
     const targets = new Set();
     const cur = activeSpace();
     for (const sp of state.spaces || []) {
@@ -34418,7 +34517,7 @@
     const remoteRoomCardIds = new Set();
     const remoteCardsArr = Array.isArray(remote.cards) ? remote.cards : [];
     for (const rc of remoteCardsArr) {
-      if (!rc || !rc.id) continue;
+      if (!rc || !rc.id || isCardRestrictedByDegree(rc)) continue;
       remoteRoomCardIds.add(rc.id);
       const tb = tombstones[rc.id];
       if (tb) {
@@ -34472,6 +34571,11 @@
     let pmDel = false;
     for (const [remId, tb] of Object.entries(tombstones)) {
       const idx = DATA.cards.findIndex((c) => c && c.id === remId);
+      if (idx >= 0 && DATA.cards[idx].isUserLocal && !DATA.cards[idx].roomShared) {
+        // Author's own local card retracted to Private/Friends — keep locally on their own desk!
+        activeRemovedIds.add(remId);
+        continue;
+      }
       if (idx >= 0 && isCardNewerThanTombstone(DATA.cards[idx], tb)) {
         // Local card was edited after the delete -> keep local edit, clear stale tombstone!
         delete tombstones[remId];
@@ -34803,7 +34907,7 @@
       const id = await S.ensureIdentity();
       if (includeExistingPrivate) {
         for (const c of collectSpaceCandidateCards(sp)) {
-          if (c && !isCardShareablePublicly(c) && c.visibility !== "e2ee") {
+          if (c && (c.isUserLocal || c.isForgeDoc) && c.visibility === "local" && !isCardRestrictedByDegree(c)) {
             ensureCardBaseRevision(c);
             c.roomShared = true;
             c.updatedAt = Math.max(Date.now(), Number(c.updatedAt || 0) + 1);
@@ -35134,7 +35238,7 @@
         const mRes = mergeCardVersions(existing, rawCard, { spId: targetSp.id });
         const card = mRes.card;
         if (!card) continue;
-        if (targetSp.sharedRoom && !targetSp.sharedRoom.revoked) card.roomShared = true;
+        if (targetSp.sharedRoom && !targetSp.sharedRoom.revoked && isCardAllowedInSharedRoom(card)) card.roomShared = true;
         if (!existing) {
           DATA.cards.unshift(card);
           addedCount += 1;
