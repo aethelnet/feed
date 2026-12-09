@@ -1037,6 +1037,7 @@
     tagFilter: "",
     relayBarOpen: false,
     relayBurner: false,
+    relayFriendGroup: "",
     relayMediaCustom: false,
     relayNameCustom: false,
     undoByDoc: {},
@@ -1305,10 +1306,12 @@
     }
     _relaySyncInFlight.add(doc.id);
     const prevPostId = String(doc.portfolioPub.postId || "");
-    const cVis = doc.portfolioPub.contentVis || "all";
-    const mVis = doc.portfolioPub.mediaVis || cVis;
-    const nVis = doc.portfolioPub.nameVis || "all";
+    const rawCVis = doc.portfolioPub.contentVis || "all";
+    const cVis = rawCVis === "all" ? "all" : "mutual";
+    const mVis = doc.portfolioPub.mediaVis === "none" ? "none" : cVis === "mutual" ? "mutual" : (doc.portfolioPub.mediaVis === "mutual" ? "mutual" : "all");
+    const nVis = cVis === "mutual" ? "mutual" : (doc.portfolioPub.nameVis === "none" ? "none" : doc.portfolioPub.nameVis === "mutual" ? "mutual" : "all");
     const gVis = doc.portfolioPub.geoVis || (cVis === "all" && doc.geo ? "all" : "mutual");
+    const fGrp = cVis === "mutual" ? String(doc.portfolioPub.friendGroup || "").trim() : "";
     try {
       let targetUrl = "";
       if (doc.replyTo?.baseId) {
@@ -1332,6 +1335,7 @@
         mediaVisibility: mVis,
         geo: gVis === "off" ? null : doc.geo || null,
         geoVisibility: gVis,
+        friendGroup: fGrp,
       });
       if (posted && posted.id) {
         if (prevPostId && prevPostId !== posted.id && typeof S.deleteFromRelay === "function") {
@@ -1344,6 +1348,7 @@
           mediaVis: mVis,
           nameVis: nVis,
           geoVis: gVis,
+          friendGroup: fGrp,
           e2ee: !!posted.e2ee,
           publishedAt: Math.max(Date.now(), Number(doc.updatedAt || 0)),
         };
@@ -1353,6 +1358,7 @@
           postId: posted.id,
           prevPostId: prevPostId && prevPostId !== posted.id ? prevPostId : "",
           contentVis: cVis,
+          friendGroup: fGrp,
         });
         if (!silent) {
           sheetState.bridge?.toast?.(T("Geteiltes Blatt live aktualisiert", "Shared sheet updated live"));
@@ -4210,13 +4216,17 @@
                 ? (() => {
                     const S = window.FEED_SOCIAL;
                     const sprefs = S.getPrefs();
-                    const cMode = sheetState.relayContentVis || sprefs.defaultContentVis || "all";
+                    const rawCMode = sheetState.relayContentVis || doc.portfolioPub?.contentVis || sprefs.defaultContentVis || "all";
+                    const cMode = rawCMode === "private" ? "private" : rawCMode === "all" ? "all" : "mutual";
+                    const fGrpLbl = cMode === "mutual" ? String(sheetState.relayFriendGroup || doc.portfolioPub?.friendGroup || "").trim() : "";
                     const shortTarget = sheetState.relayBurner
                       ? T("Wegwerf", "Burner")
                       : cMode === "private"
                         ? T("Privat", "Private")
-                        : S.formatVisLabel(cMode, true);
-                    return `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Signiert teilen — erscheint im Feed, auf der Karte & auf deinem Profil (Kreis, Foto-, Namens- & Ortsschutz wählen)", "Share signed — appears in feeds, on the map & on your profile (choose audience, photo, name & place privacy)")}">${T("↗ Teilen", "↗ Share")}: ${esc(shortTarget)} ▾</button>${doc.portfolioPub ? `<button type="button" class="sh-tb-btn" id="btn-sh-open-portfolio" title="${T("Dein Portfolio auf dem 2D-Tisch öffnen & anordnen", "Open & arrange your Portfolio on the 2D desk")}">${T("Portfolio ↗", "Portfolio ↗")}</button>` : ""}`;
+                        : fGrpLbl
+                          ? `${S.formatVisLabel("mutual", true)} · ${fGrpLbl}`
+                          : S.formatVisLabel(cMode, true);
+                    return `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Signiert teilen — Privat, Freunde (E2EE) oder Offen wählen", "Share signed — choose Private, Friends (E2EE) or Public")}">${T("↗ Teilen", "↗ Share")}: ${esc(shortTarget)} ▾</button>${doc.portfolioPub ? `<button type="button" class="sh-tb-btn" id="btn-sh-open-portfolio" title="${T("Dein Portfolio auf dem 2D-Tisch öffnen & anordnen", "Open & arrange your Portfolio on the 2D desk")}">${T("Portfolio ↗", "Portfolio ↗")}</button>` : ""}`;
                   })()
                 : ""
             }
@@ -4231,52 +4241,60 @@
                 const S = window.FEED_SOCIAL;
                 const sprefs = S.getPrefs();
                 const myName = S.getIdentitySync()?.name || T("Feste ID", "Fixed ID");
-                const cVis = sheetState.relayContentVis || doc.portfolioPub?.contentVis || sprefs.defaultContentVis || "all";
+                const rawCVis = sheetState.relayContentVis || doc.portfolioPub?.contentVis || sprefs.defaultContentVis || "all";
+                const cVis = rawCVis === "private" ? "private" : rawCVis === "all" ? "all" : "mutual";
                 const rawMInit = sheetState.relayMediaVis || doc.portfolioPub?.mediaVis || sprefs.defaultMediaVis || cVis;
-                const mVis = rawMInit === "same" ? cVis : rawMInit;
+                const mVis =
+                  rawMInit === "none" || rawMInit === "private"
+                    ? "none"
+                    : cVis === "mutual"
+                      ? "mutual"
+                      : rawMInit === "all" || rawMInit === "same"
+                        ? "all"
+                        : "mutual";
                 const rawNInit = sheetState.relayNameVis || doc.portfolioPub?.nameVis || (sheetState.relayNameCustom ? sprefs.defaultNameVis : cVis) || "all";
-                const nVis = rawNInit === "private" ? "none" : rawNInit;
+                const nVis =
+                  cVis === "mutual"
+                    ? "mutual"
+                    : rawNInit === "none" || rawNInit === "private"
+                      ? "none"
+                      : rawNInit === "all"
+                        ? "all"
+                        : "mutual";
                 const hasGeo = !!(doc.geo && window.FeedMapLens?.normalizeGeo?.(doc.geo));
-                const gVis = sheetState.relayGeoVis || doc.portfolioPub?.geoVis || "mutual"; // Safe default: E2EE mutual friends only!
+                const gVis = sheetState.relayGeoVis || doc.portfolioPub?.geoVis || "mutual";
                 const isPrivate = !sheetState.relayBurner && cVis === "private";
+                const isMutual = !sheetState.relayBurner && cVis === "mutual";
+                const recPreview =
+                  isMutual && typeof S.getMutualEncKeysForGroup === "function"
+                    ? S.getMutualEncKeysForGroup("")
+                    : { friendCount: 0 };
                 const seg = (attr, cur, items) =>
                   items
                     .map(
                       ([k, lbl, tip]) =>
-                        `<button type="button" class="soc-seg-btn ${cur === k ? "active" : ""}" ${attr}="${k}" title="${esc(tip || lbl)}">${esc(lbl)}</button>`
+                        `<button type="button" class="soc-seg-btn ${cur === k ? "active" : ""}" ${attr}="${esc(k)}" title="${esc(tip || lbl)}">${esc(lbl)}</button>`
                     )
                     .join("");
                 const contentItems = [
-                  ["private", T("Privat", "Private"), T("Bleibt rein lokal auf deinem Gerät", "Stays local on your device")],
-                  ["mutual", T("↔ Freunde", "↔ Mutual"), T("Nur gegenseitig bestätigte Freunde", "Mutually confirmed friends only")],
-                  ["deg1", T("1. Grad", "1st"), T("Nur deine direkten Bürgschaften", "Your direct vouches only")],
-                  ["deg2", T("≤ 2.", "≤ 2nd"), T("Bis 2. Grad (Freunde von Freunden)", "Up to 2nd degree")],
-                  ["deg3", T("≤ 3.", "≤ 3rd"), T("Bis 3. Grad (Netzwerk)", "Up to 3rd degree")],
-                  ["all", T("Alle", "All"), T("Öffentlich für alle", "Public for everyone")],
+                  ["private", T("Privat", "Private"), T("Bleibt nur auf deinen eigenen Geräten", "Stays on your own devices only")],
+                  ["mutual", T("Freunde", "Friends"), T("Verschlüsselt (E2EE) für deine Freunde", "Encrypted (E2EE) for your friends")],
+                  ["all", T("Offen", "Public"), T("Öffentlich für alle lesbar", "Public for everyone")],
                 ];
                 const mediaItems = [
-                  ["none", T("Aus", "Off"), T("Fotos beim Teilen ausblenden (nur Text teilen)", "Hide photos when sharing (text only)")],
-                  ["mutual", T("↔ Freunde", "↔ Mutual"), T("Fotos nur für gegenseitige Freunde", "Photos for mutual friends only")],
-                  ["deg1", T("1. Grad", "1st"), T("Fotos nur für 1. Grad", "Photos for 1st deg only")],
-                  ["deg2", T("≤ 2.", "≤ 2nd"), T("Fotos nur bis 2. Grad (3. Grad sieht nur Text)", "Photos up to 2nd deg only (3rd deg sees text only)")],
-                  ["deg3", T("≤ 3.", "≤ 3rd"), T("Fotos bis 3. Grad", "Photos up to 3rd deg")],
-                  ["all", T("Alle", "All"), T("Fotos öffentlich", "Photos public")],
+                  [isMutual ? "mutual" : "all", T("An", "On"), T("Fotos mitgeben", "Include photos")],
+                  ["none", T("Aus", "Off"), T("Nur Text teilen", "Text only")],
                 ];
                 const nameItems = [
-                  ["none", T("Aus", "Off"), T("Namen für andere verbergen (zeigt nur deine Kurz-ID)", "Hide display name from others (shows short ID only)")],
-                  ["mutual", T("↔ Freunde", "↔ Mutual"), T("Name nur für gegenseitige Freunde", "Name for mutual friends only")],
-                  ["deg1", T("1. Grad", "1st"), T("Name nur für 1. Grad", "Name for 1st deg only")],
-                  ["deg2", T("≤ 2.", "≤ 2nd"), T("Name bis 2. Grad", "Name up to 2nd deg")],
-                  ["deg3", T("≤ 3.", "≤ 3rd"), T("Name bis 3. Grad", "Name up to 3rd deg")],
-                  ["all", T("Alle", "All"), T("Name öffentlich", "Name public")],
+                  ["all", T("An", "On"), T("Deinen Namen zeigen", "Show your display name")],
+                  ["none", T("Aus", "Off"), T("Namen verbergen", "Hide display name")],
                 ];
                 const geoItems = [
-                  ["off", T("Aus", "Off"), T("Ort beim Teilen komplett weglassen", "Omit location completely when sharing")],
-                  ["mutual", T("↔ Freunde", "↔ Mutual"), T("Ort Ende-zu-Ende verschlüsselt nur für gegenseitige Freunde", "Location E2E encrypted for mutual friends only")],
-                  ...(cVis === "mutual" ? [] : [["all", T("Alle", "All"), T("Gerundeten Ort öffentlich mitgeben", "Share quantized location publicly")]]),
+                  ["off", T("Aus", "Off"), T("Ort weglassen", "Omit location")],
+                  ["mutual", T("Freunde", "Friends"), T("Ort verschlüsselt nur für Freunde", "Location encrypted for friends")],
+                  ...(isMutual ? [] : [["all", T("Offen", "Public"), T("Ort öffentlich mitgeben", "Share location publicly")]]),
                 ];
-                const effGeoVis = hasGeo ? (cVis === "mutual" && gVis === "all" ? "mutual" : gVis) : "off";
-                const effGeoLbl = effGeoVis === "off" ? T("Aus", "Off") : effGeoVis === "mutual" ? T("↔ Freunde (E2E)", "↔ Mutual (E2E)") : T("Alle", "All");
+                const effGeoVis = hasGeo ? (isMutual && gVis === "all" ? "mutual" : gVis) : "off";
                 const effMedia = mVis === "private" ? "none" : mVis;
                 const cpRisk = !isPrivate && window.FEED_ENGINE?.detectCopyrightPublishRisk ? window.FEED_ENGINE.detectCopyrightPublishRisk(doc) : { risky: false };
                 const cpWarnHtml = cpRisk.risky
@@ -4292,50 +4310,71 @@
                      </div>`
                   : "";
                 const summaryTxt = sheetState.relayBurner
-                  ? T("Wegwerfkamera: ein frischer Einweg-Schlüssel ohne Verbindung zu deiner ID — öffentlich am Relay.", "Disposable camera: fresh one-time key with zero link to your ID — public on relay.")
+                  ? T("Öffentlich mit anonymer Wegwerf-ID (ohne Verbindung zu deinem Profil).", "Public with anonymous disposable ID (unlinked to your profile).")
                   : isPrivate
-                    ? T("Bleibt rein privat auf deinem Gerät — nichts geht ans Relay.", "Stays strictly private on your device — nothing sent to relay.")
-                    : T(
-                        `Text für ${S.formatVisLabel(cVis, true)} · ${effMedia === "none" ? "Fotos ausgeblendet" : `Fotos für ${S.formatVisLabel(effMedia, true)}`} · ${nVis === "none" ? "Name ausgeblendet" : `Name für ${S.formatVisLabel(nVis, true)}`}${hasGeo ? ` · Ort: ${effGeoLbl}` : ""}.`,
-                        `Text for ${S.formatVisLabel(cVis, true)} · ${effMedia === "none" ? "Photos hidden" : `Photos for ${S.formatVisLabel(effMedia, true)}`} · ${nVis === "none" ? "Name hidden" : `Name for ${S.formatVisLabel(nVis, true)}`}${hasGeo ? ` · Place: ${effGeoLbl}` : ""}.`
-                      );
+                    ? T("Nur auf deinen Geräten — geht nie ins Netz oder in ein Paket.", "Your devices only — never sent online or into any bundle.")
+                    : isMutual
+                      ? recPreview.friendCount > 0
+                        ? T(
+                            `Verschlüsselt (E2EE) für deine ${recPreview.friendCount} Freund${recPreview.friendCount === 1 ? "" : "e"}.`,
+                            `Encrypted (E2EE) for your ${recPreview.friendCount} friend${recPreview.friendCount === 1 ? "" : "s"}.`
+                          )
+                        : T(
+                            "Noch keine Freunde verbunden — aktuell nur auf deinen eigenen Geräten lesbar.",
+                            "No friends connected yet — currently readable on your own devices only."
+                          )
+                      : T("Öffentlich für alle lesbar.", "Publicly readable for everyone.");
+                const hasCustomOpt = !!sheetState.relayBurner || effMedia === "none" || (!isMutual && nVis === "none");
+                const optsHtml = isPrivate
+                  ? ""
+                  : `<details class="soc-adv-details" style="margin-top:4px;" ${hasCustomOpt ? "open" : ""}>
+                       <summary class="mono sm muted" style="cursor:pointer;">${T("Optionen (Wegwerf-ID, Fotos, Name)", "Options (Burner ID, Photos, Name)")}</summary>
+                       <div class="sh-share-grid" style="margin-top:6px;">
+                         <span class="mono sm muted">${T("Absender", "Sender")}</span>
+                         <div class="soc-seg" role="group">
+                           <button type="button" class="soc-seg-btn ${!sheetState.relayBurner ? "active" : ""}" data-sh-relay-burner="0">${esc(myName)}</button>
+                           <button type="button" class="soc-seg-btn ${sheetState.relayBurner ? "active" : ""}" data-sh-relay-burner="1">${T("Wegwerf-ID", "Burner ID")}</button>
+                         </div>
+                         ${
+                           sheetState.relayBurner
+                             ? ""
+                             : `<span class="mono sm muted">${T("Fotos", "Photos")}</span>
+                                <div class="soc-seg" role="group">${seg("data-sh-mvis", effMedia === "none" ? "none" : (isMutual ? "mutual" : "all"), mediaItems)}</div>
+                                ${
+                                  isMutual
+                                    ? ""
+                                    : `<span class="mono sm muted">${T("Name", "Name")}</span>
+                                       <div class="soc-seg" role="group">${seg("data-sh-nvis", nVis === "none" ? "none" : "all", nameItems)}</div>`
+                                }
+                                ${
+                                  hasGeo
+                                    ? `<span class="mono sm muted">${T("Ort", "Place")}</span>
+                                       <div class="soc-seg" role="group">${seg("data-sh-gvis", effGeoVis, geoItems)}</div>`
+                                    : ""
+                                }`
+                         }
+                       </div>
+                     </details>`;
                 return `<div class="sh-relay-bar is-share-pop">
                   <div class="sh-share-head">
                     <span class="mono sm">${doc.replyTo ? `${T("ANTWORT AUF", "REPLY TO")} ${esc(doc.replyTo.author || "")}` : T("WER SIEHT DIESES BLATT?", "WHO SEES THIS SHEET?")}</span>
-                    <div class="soc-seg" role="group">
-                      <button type="button" class="soc-seg-btn ${!sheetState.relayBurner ? "active" : ""}" data-sh-relay-burner="0">${T("Als", "As")} ${esc(myName)}</button>
-                      <button type="button" class="soc-seg-btn ${sheetState.relayBurner ? "active" : ""}" data-sh-relay-burner="1" title="${T("Wegwerfkamera: einmaliger Schlüssel ohne Verbindung zu deiner ID", "Disposable camera: one-time key with zero link to your ID")}">${T("Wegwerf-ID", "Burner ID")}</button>
-                    </div>
                     <button type="button" class="sh-tb-btn" id="btn-sh-relay-cancel" title="${T("Schließen", "Close")}">×</button>
                   </div>
                   ${
                     sheetState.relayBurner
                       ? ""
                       : `<div class="sh-share-grid">
-                           <span class="mono sm muted">${T("Inhalt", "Content")}</span>
+                           <span class="mono sm muted">${T("Sichtbarkeit", "Visibility")}</span>
                            <div class="soc-seg" role="group">${seg("data-sh-cvis", cVis, contentItems)}</div>
-                           ${
-                             isPrivate
-                               ? ""
-                               : `<span class="mono sm muted">${T("Fotos", "Photos")}</span>
-                                  <div class="soc-seg" role="group">${seg("data-sh-mvis", mVis, mediaItems)}</div>
-                                  <span class="mono sm muted">${T("Name", "Name")}</span>
-                                  <div class="soc-seg" role="group">${seg("data-sh-nvis", nVis, nameItems)}</div>
-                                  ${
-                                    hasGeo
-                                      ? `<span class="mono sm muted">${T("Ort", "Place")}</span>
-                                         <div class="soc-seg" role="group">${seg("data-sh-gvis", effGeoVis, geoItems)}</div>`
-                                      : ""
-                                  }`
-                           }
                          </div>`
                   }
+                  ${optsHtml}
                   ${cpWarnHtml}
                   <div class="sh-share-foot">
                     <span class="sh-share-summary sm muted">${esc(summaryTxt)}</span>
                     <div class="sh-share-acts">
-                      <button type="button" class="sh-tb-btn" id="btn-sh-open-kreis" title="${T("Freunde, Anfragen & Bürgschaften im Kreis-Drawer verwalten", "Manage friends, requests & vouches in Circle drawer")}">${T("Kreis verwalten ↗", "Manage Circle ↗")}</button>
-                      <button type="button" class="sh-tb-btn is-primary" id="btn-sh-relay-send">${isPrivate ? T("Lokal speichern", "Save locally") : doc.portfolioPub?.postId && !sheetState.relayBurner ? T("Jetzt aktualisieren", "Update live") : T("Jetzt teilen", "Share now")}</button>
+                      <button type="button" class="sh-tb-btn" id="btn-sh-open-kreis" title="${T("Freunde & Kontakte verwalten", "Manage friends & contacts")}">${T("Freunde ↗", "Friends ↗")}</button>
+                      <button type="button" class="sh-tb-btn is-primary" id="btn-sh-relay-send">${isPrivate ? T("Lokal speichern", "Save locally") : doc.portfolioPub?.postId && !sheetState.relayBurner ? T("Aktualisieren", "Update") : T("Teilen", "Share")}</button>
                     </div>
                   </div>
                 </div>`;
@@ -5713,15 +5752,23 @@
           sheetState.styleBarOpen = false;
           const sprefs = window.FEED_SOCIAL?.getPrefs?.() || {};
           const pub = doc.portfolioPub || null;
-          const initC = pub?.contentVis || sheetState.relayContentVis || sprefs.defaultContentVis || "all";
-          const initM = pub?.mediaVis && pub.mediaVis !== "same" ? pub.mediaVis : initC === "private" ? "none" : initC;
-          const initN = pub?.nameVis ? pub.nameVis : initC === "private" ? "none" : initC;
+          const rawInitC = pub?.contentVis || sheetState.relayContentVis || sprefs.defaultContentVis || "all";
+          const initC = rawInitC === "private" ? "private" : rawInitC === "all" ? "all" : "mutual";
+          const rawInitM = pub?.mediaVis && pub.mediaVis !== "same" ? pub.mediaVis : initC === "private" ? "none" : initC;
+          const initM = rawInitM === "none" ? "none" : initC === "mutual" ? "mutual" : rawInitM === "all" ? "all" : "mutual";
+          const rawInitN = pub?.nameVis ? pub.nameVis : initC === "private" ? "none" : initC;
+          const initN = initC === "mutual" ? "mutual" : rawInitN === "none" ? "none" : rawInitN === "all" ? "all" : "mutual";
           sheetState.relayContentVis = initC;
           sheetState.relayMediaVis = initM;
           sheetState.relayNameVis = initN;
-          sheetState.relayMediaCustom = initM !== initC;
-          sheetState.relayNameCustom = initN !== initC;
+          sheetState.relayFriendGroup = String(pub?.friendGroup || "");
+          sheetState.relayMediaCustom = initC === "private" ? false : initM !== initC;
+          sheetState.relayNameCustom = initC === "private" ? false : initN !== initC;
           if (pub?.geoVis) sheetState.relayGeoVis = pub.geoVis;
+          // Refresh WoT quietly when opening share bar so the live E2EE friend count is always fresh!
+          window.FEED_SOCIAL?.fetchWotGraph?.({ force: false })?.then(() => {
+            if (sheetState.relayBarOpen) renderSheet();
+          }).catch(() => {});
         }
         renderSheet();
         return;
@@ -5739,12 +5786,21 @@
       }
       const shCVis = e.target.closest("[data-sh-cvis]");
       if (shCVis) {
-        const nextC = shCVis.dataset.shCvis;
+        const nextC = shCVis.dataset.shCvis === "private" ? "private" : shCVis.dataset.shCvis === "all" ? "all" : "mutual";
         sheetState.relayContentVis = nextC;
-        if (nextC !== "private") {
-          if (!sheetState.relayMediaCustom) sheetState.relayMediaVis = nextC;
-          if (!sheetState.relayNameCustom) sheetState.relayNameVis = nextC;
+        if (nextC === "mutual") {
+          sheetState.relayMediaVis = sheetState.relayMediaVis === "none" ? "none" : "mutual";
+          sheetState.relayNameVis = "mutual";
+        } else if (nextC === "all") {
+          if (!sheetState.relayMediaCustom) sheetState.relayMediaVis = "all";
+          if (!sheetState.relayNameCustom) sheetState.relayNameVis = "all";
         }
+        renderSheet();
+        return;
+      }
+      const shFGrp = e.target.closest("[data-sh-fgrp]");
+      if (shFGrp) {
+        sheetState.relayFriendGroup = String(shFGrp.dataset.shFgrp || "").trim();
         renderSheet();
         return;
       }
@@ -5799,7 +5855,9 @@
       }
       if (e.target.closest("#btn-sh-relay-send") && window.FEED_SOCIAL) {
         const S = window.FEED_SOCIAL;
-        const cVis = sheetState.relayContentVis || S.getPrefs().defaultContentVis || "all";
+        const rawC = sheetState.relayContentVis || S.getPrefs().defaultContentVis || "all";
+        const cVis = rawC === "private" ? "private" : rawC === "all" ? "all" : "mutual";
+        const fGrp = cVis === "mutual" && !sheetState.relayBurner ? String(sheetState.relayFriendGroup || "").trim() : "";
         if (!sheetState.relayBurner && cVis === "private") {
           sheetState.relayBarOpen = false;
           const oldPid = doc.portfolioPub?.postId || "";
@@ -5835,9 +5893,9 @@
         const bodyHtml = renderSheetBodyHtml(doc, false);
         const bodyText = buildSheetMarkdown(doc).slice(0, 7500);
         const rawMVis = sheetState.relayMediaVis || cVis;
-        const mVis = rawMVis === "same" ? cVis : rawMVis === "private" ? "none" : rawMVis;
+        const mVis = rawMVis === "same" ? cVis : rawMVis === "private" || rawMVis === "none" ? "none" : cVis === "mutual" ? "mutual" : rawMVis === "all" ? "all" : "mutual";
         const rawNVis = sheetState.relayNameVis || cVis;
-        const nVis = rawNVis === "private" ? "none" : rawNVis;
+        const nVis = cVis === "mutual" ? "mutual" : rawNVis === "private" || rawNVis === "none" ? "none" : rawNVis === "all" ? "all" : "mutual";
         const gVis = sheetState.relayGeoVis || "mutual";
         const autoTags = deriveQuietSheetTags(doc);
         S.postToRelay({
@@ -5853,6 +5911,7 @@
           mediaVisibility: mVis,
           geo: gVis === "off" ? null : doc.geo || null,
           geoVisibility: sheetState.relayBurner ? (gVis === "off" ? "off" : "all") : gVis,
+          friendGroup: fGrp,
         })
           .then(async (posted) => {
             sheetState.relayBarOpen = false;
@@ -5867,6 +5926,7 @@
                 mediaVis: mVis,
                 nameVis: nVis,
                 geoVis: gVis,
+                friendGroup: fGrp,
                 e2ee: !!posted.e2ee,
                 publishedAt: Date.now(),
               };
@@ -5876,10 +5936,14 @@
                 postId: posted.id,
                 prevPostId: prevPostId && prevPostId !== posted.id ? prevPostId : "",
                 contentVis: cVis,
+                friendGroup: fGrp,
               });
             }
             renderSheet();
-            const e2eeNote = posted.e2ee ? ` · ${T("E2E ✓", "E2E ✓")}` : "";
+            const fCnt = Number(posted.e2eeFriendCount || 0);
+            const e2eeNote = posted.e2ee
+              ? ` · ${T(`E2E ✓ (${fCnt} Freund${fCnt === 1 ? "" : "e"}${fGrp ? ` · ${fGrp}` : ""})`, `E2E ✓ (${fCnt} friend${fCnt === 1 ? "" : "s"}${fGrp ? ` · ${fGrp}` : ""})`)}`
+              : "";
             let shareMsg;
             if (posted.burner) {
               shareMsg = T(`Blatt mit Wegwerf-ID (${posted.authorName}) öffentlich am Relay geteilt`, `Sheet published with disposable ID (${posted.authorName})`);

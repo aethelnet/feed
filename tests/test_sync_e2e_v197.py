@@ -566,7 +566,7 @@ console.log("V206_SHEET_VERTICAL_AND_CARD_OK");
         # 2. Offline bundle strictly rejects relay-gated content/media (all/deg1, deg1/deg1), allows all/all & E2EE envelopes
         soc_src = (ROOT / "social.js").read_text(encoding="utf-8")
         self.assertIn('const mVis = normalizeVis(wp.mediaVisibility || cVis);', soc_src)
-        self.assertIn('return cVis === "all" && mVis === "all";', soc_src)
+        self.assertIn('return cVis === "all" && (mVis === "all" || mVis === "none");', soc_src)
         self.assertIn("persistLocalWirePosts(nextWire);", soc_src)
         self.assertIn("retroPlaintextWarning:", soc_src)
 

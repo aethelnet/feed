@@ -161,11 +161,11 @@
   function formatVisLabel(vis, compact = false) {
     const v = normalizeVis(vis);
     if (v === "none") return compact ? T("Aus", "Off") : T("Aus (verborgen)", "Off (hidden)");
-    if (v === "mutual") return compact ? T("Freunde ↔", "Mutual ↔") : T("Gegenseitig (Freunde)", "Mutual friends");
-    if (v === "deg1") return compact ? T("1. Grad", "1st deg") : T("Nur 1. Grad", "1st deg only");
-    if (v === "deg2") return compact ? T("≤ 2. Grad", "≤ 2nd deg") : T("Bis 2. Grad", "Up to 2nd deg");
-    if (v === "deg3") return compact ? T("≤ 3. Grad", "≤ 3rd deg") : T("Bis 3. Grad", "Up to 3rd deg");
-    return compact ? T("Alle", "All") : T("Alle (öffentlich)", "All (public)");
+    if (v === "mutual") return compact ? T("Freunde", "Friends") : T("Freunde (E2EE)", "Friends (E2EE)");
+    if (v === "deg1") return compact ? T("1. Grad", "1st deg") : T("1. Grad (direkt · Relay)", "1st deg (direct · relay)");
+    if (v === "deg2") return compact ? T("≤ 2. Grad", "≤ 2nd deg") : T("≤ 2. Grad (Freunde v. Freunden · Relay)", "≤ 2nd deg (friends of friends · relay)");
+    if (v === "deg3") return compact ? T("≤ 3. Grad", "≤ 3rd deg") : T("≤ 3. Grad (Relay)", "≤ 3rd deg (relay)");
+    return compact ? T("Offen", "Public") : T("Offen", "Public");
   }
 
   /* ==================== 1. PREFS & PERSISTENCE ==================== */
@@ -532,6 +532,50 @@
     );
   }
 
+  function getMutualEncKeysForGroup(friendGroup = "") {
+    const myId = getIdentitySync();
+    const allRecs = getMutualEncKeys();
+    if (myId && myId.pubId && myId.encPubKey && !allRecs[myId.pubId]) {
+      allRecs[myId.pubId] = myId.encPubKey;
+    }
+    const ch = String(friendGroup || "").trim();
+    let recipients = allRecs;
+    if (ch && prefs.groups && Array.isArray(prefs.groups[ch])) {
+      const allowed = new Set([myId?.pubId, ...prefs.groups[ch]].filter(Boolean));
+      const narrowed = {};
+      for (const [pid, ek] of Object.entries(allRecs)) {
+        if (allowed.has(pid)) narrowed[pid] = ek;
+      }
+      // Strict fail-closed: NEVER fall back to all friends when a named group has 0 mutual members with keys!
+      if (myId?.pubId && allRecs[myId.pubId] && !narrowed[myId.pubId]) {
+        narrowed[myId.pubId] = allRecs[myId.pubId];
+      }
+      recipients = narrowed;
+    }
+    const recIds = Object.keys(recipients);
+    const friendCount = recIds.filter((pid) => pid !== myId?.pubId).length;
+    return { recipients, recipientCount: recIds.length, friendCount };
+  }
+
+  async function encryptObjectForMutuals(plainObj, { channel = "", refreshWot = false } = {}) {
+    await ensureIdentity();
+    if (refreshWot && prefs.enabled && getRelayBase()) {
+      try {
+        await Promise.race([
+          fetchWotGraph({ force: true }),
+          new Promise((r) => setTimeout(r, 3000)),
+        ]);
+      } catch {}
+    }
+    const { recipients, recipientCount, friendCount } = getMutualEncKeysForGroup(channel);
+    const envelope = await encryptEnvelopeV1(plainObj, recipients);
+    return { envelope, recipientCount, friendCount };
+  }
+
+  async function decryptObjectEnvelope(envelopeStr) {
+    return await decryptEnvelopeV1(envelopeStr);
+  }
+
   async function decryptEnvelopeV1(bodyText) {
     const raw = String(bodyText || "").trim();
     if (!raw.startsWith(E2EE_PREFIX)) return { ok: false, isEnvelope: false };
@@ -600,6 +644,7 @@
         safeHtml,
         tags: Array.isArray(p.tags) && p.tags.length ? p.tags.slice(0, 8) : post.tags || [],
         ...(p.geo && window.FeedMapLens?.normalizeGeo ? { geo: window.FeedMapLens.normalizeGeo(p.geo) } : {}),
+        ...(p.friendGroup ? { friendGroup: String(p.friendGroup).trim().slice(0, 32) } : {}),
         e2ee: true,
         e2eeDecrypted: true,
       };
@@ -913,7 +958,7 @@
     if (String(wp.bodyText || "").trim().startsWith(E2EE_PREFIX)) return true;
     const cVis = normalizeVis(wp.contentVisibility);
     const mVis = normalizeVis(wp.mediaVisibility || cVis);
-    return cVis === "all" && mVis === "all";
+    return cVis === "all" && (mVis === "all" || mVis === "none");
   }
 
   async function exportOfflineBundle({ includePeers = true, blindSafe = true } = {}) {
@@ -1501,6 +1546,7 @@
     mediaVisibility = null,
     geo = null,
     geoVisibility = "mutual",
+    friendGroup = "",
   }) {
     if (!prefs.enabled) throw new Error(T("Social ist auf „Nur lokal“ gestellt", "Social is set to local-only"));
     const base = getRelayBase();
@@ -1543,8 +1589,20 @@
     let cleanTags = origTags;
     let cleanGeo = normGeoVis === "all" ? origGeo : null;
     let e2eeUsed = false;
+    let e2eeFriendCount = 0;
+    const cleanFriendGroup = !signer.burner && contentVis === "mutual" ? String(friendGroup || "").trim().slice(0, 32) : "";
+    if (!signer.burner && (contentVis === "mutual" || (origGeo && normGeoVis === "mutual")) && prefs.enabled && getRelayBase()) {
+      try {
+        await Promise.race([
+          fetchWotGraph({ force: true }),
+          new Promise((r) => setTimeout(r, 3000)),
+        ]);
+      } catch {}
+    }
     if (!signer.burner && contentVis === "mutual") {
-      const recipients = getMutualEncKeys();
+      const recInfo = getMutualEncKeysForGroup(cleanFriendGroup);
+      const recipients = recInfo.recipients;
+      e2eeFriendCount = recInfo.friendCount;
       if (Object.keys(recipients).length < 1) {
         throw new Error(
           T(
@@ -1554,13 +1612,15 @@
         );
       }
       try {
+        const encBodyHtml = mediaVis === "none" ? cleanHtmlText : origHtml;
         cleanText = await encryptEnvelopeV1(
           {
             title: origTitle,
             bodyText: origText,
-            bodyHtml: origHtml,
+            bodyHtml: encBodyHtml,
             tags: origTags,
             ...(origGeo ? { geo: origGeo } : {}),
+            ...(cleanFriendGroup ? { friendGroup: cleanFriendGroup } : {}),
           },
           recipients
         );
@@ -1697,7 +1757,7 @@
 
     threadCache.delete(canonTarget);
     const outRaw = relayPost
-      ? { ...relayPost, verified: true, deliveredPeers, offlineQueued: false, e2ee: e2eeUsed }
+      ? { ...relayPost, verified: true, deliveredPeers, offlineQueued: false, e2ee: e2eeUsed, e2eeFriendCount, ...(cleanFriendGroup ? { friendGroup: cleanFriendGroup } : {}) }
       : {
           ...localWirePost,
           verified: true,
@@ -1705,8 +1765,100 @@
           offlineQueued: true,
           transport: deliveredPeers > 0 ? "p2p-local" : "offline-outbox",
           e2ee: e2eeUsed,
+          e2eeFriendCount,
+          ...(cleanFriendGroup ? { friendGroup: cleanFriendGroup } : {}),
         };
     return await maybeDecryptPost(outRaw);
+  }
+
+  async function switchPostAudience(rawPost, nextVis, { friendGroup = "" } = {}) {
+    const targetVis = normalizeVis(nextVis) === "all" ? "all" : "mutual";
+    const oldPostId = String(rawPost?.id || rawPost?.socialPostId || "").trim();
+    if (!oldPostId) throw new Error(T("Beitrags-ID fehlt", "Missing post ID"));
+    const dec = await maybeDecryptPost(rawPost);
+    if (dec.e2ee && !dec.e2eeDecrypted) {
+      throw new Error(T("Verschlüsselter Beitrag konnte lokal nicht entschlüsselt werden.", "Encrypted post could not be decrypted locally."));
+    }
+    const fresh = await postToRelay({
+      kind: String(dec.kind || "sheet"),
+      targetUrl: String(dec.targetUrl || ""),
+      title: String(dec.title || ""),
+      bodyText: String(dec.bodyText || ""),
+      bodyHtml: String(dec.bodyHtml || dec.safeHtml || ""),
+      tags: Array.isArray(dec.tags) ? dec.tags : [],
+      burner: false,
+      nameVisibility: targetVis === "mutual" ? "mutual" : "all",
+      contentVisibility: targetVis,
+      mediaVisibility: targetVis,
+      geo: dec.geo || null,
+      geoVisibility: dec.geo ? "mutual" : "off",
+      friendGroup: targetVis === "mutual" ? String(friendGroup || dec.friendGroup || "") : "",
+    });
+    if (fresh && fresh.id && fresh.id !== oldPostId) {
+      await deleteFromRelay(oldPostId).catch(() => {});
+    }
+    return { post: fresh, replacedPostId: oldPostId };
+  }
+
+  async function findUnsealedOwnE2eePosts() {
+    const myId = getIdentitySync();
+    if (!myId || !myId.pubId) return [];
+    const wire = loadLocalWirePosts();
+    const out = [];
+    for (const wp of wire) {
+      if (!wp || wp.pubId !== myId.pubId || wp.burner) continue;
+      const rawBody = String(wp.rawBodyText || wp.bodyText || "").trim();
+      if (!rawBody.startsWith(E2EE_PREFIX)) continue;
+      let envKeys = null;
+      try {
+        const parsed = JSON.parse(rawBody.slice(E2EE_PREFIX.length));
+        envKeys = parsed && parsed.keys && typeof parsed.keys === "object" ? parsed.keys : null;
+      } catch {
+        continue;
+      }
+      if (!envKeys) continue;
+      const dec = await maybeDecryptPost(wp);
+      if (!dec || !dec.e2eeDecrypted) continue;
+      const grp = String(dec.friendGroup || "").trim();
+      const { recipients } = getMutualEncKeysForGroup(grp);
+      const missingIds = Object.keys(recipients).filter((pid) => pid !== myId.pubId && !envKeys[pid]);
+      if (missingIds.length > 0) {
+        out.push({ post: dec, rawPost: wp, friendGroup: grp, missingCount: missingIds.length });
+      }
+    }
+    return out;
+  }
+
+  async function resealOwnE2eePosts() {
+    await ensureIdentity();
+    if (prefs.enabled && getRelayBase()) {
+      try {
+        await Promise.race([
+          fetchWotGraph({ force: true }),
+          new Promise((r) => setTimeout(r, 3500)),
+        ]);
+      } catch {}
+    }
+    const pending = await findUnsealedOwnE2eePosts();
+    const replacements = [];
+    let failedCount = 0;
+    for (const item of pending) {
+      try {
+        const oldId = String(item.rawPost.id || "");
+        const res = await switchPostAudience(item.rawPost, "mutual", { friendGroup: item.friendGroup || "" });
+        if (res && res.post && res.post.id) {
+          replacements.push({ oldId, newId: res.post.id, post: res.post });
+        }
+      } catch {
+        failedCount += 1;
+      }
+    }
+    return {
+      resealedCount: replacements.length,
+      totalFound: pending.length,
+      failedCount,
+      replacements,
+    };
   }
 
   async function updatePostVisibility(rawPost, { contentVisibility, mediaVisibility = null, nameVisibility = null } = {}) {
@@ -1877,7 +2029,7 @@
     threadCache.clear();
     wotCache.fetchedAt = 0;
     if (w > 0) {
-      publishProfile().catch(() => {});
+      await publishProfile().catch(() => {});
     }
     await fetchWotGraph({ force: true });
     if (w > 0 && window.FEED_P2P?.pollOnce) {
@@ -1920,12 +2072,17 @@
           registerPeerEncKey(kPid, kEnc);
         }
         const nextVouches = {};
+        for (const [pid, prev] of Object.entries(prefs.vouches || {})) {
+          if (prev && prev.localPaired) nextVouches[pid] = prev;
+        }
         for (const v of wotCache.myVouches) {
+          const prevLocal = nextVouches[v.pubId];
           nextVouches[v.pubId] = {
             pubId: v.pubId,
-            name: v.name || formatShortId(v.pubId),
+            name: v.name || prevLocal?.name || formatShortId(v.pubId),
             weight: v.weight || 1,
-            mutual: !!v.mutual,
+            mutual: !!v.mutual || !!prevLocal?.localPaired,
+            ...(prevLocal?.localPaired ? { localPaired: true } : {}),
             updatedAt: Date.now(),
           };
         }
@@ -3480,10 +3637,14 @@
     const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
     const headers = await buildRoomDeleteHeaders(cleanId);
     if (!headers["X-Feed-Room-Delete"]) return { ok: false, error: "Delete auth unavailable" };
-    const resp = await fetch(`${base}/api/social/room?id=${encodeURIComponent(cleanId)}`, {
-      method: "DELETE",
-      headers,
-    });
+    const resp = await fetchWithTimeout(
+      `${base}/api/social/room?id=${encodeURIComponent(cleanId)}`,
+      {
+        method: "DELETE",
+        headers,
+      },
+      10000
+    );
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.ok) {
       return { ok: false, status: resp.status, error: data.error || `HTTP ${resp.status}` };
@@ -3578,8 +3739,14 @@
     getSyncPartners,
     getPeerEncKey,
     getMutualEncKeys,
+    getMutualEncKeysForGroup,
     encryptEnvelopeV1,
     decryptEnvelopeV1,
+    encryptObjectForMutuals,
+    decryptObjectEnvelope,
+    switchPostAudience,
+    findUnsealedOwnE2eePosts,
+    resealOwnE2eePosts,
     maybeDecryptPost,
     ingestP2PPost,
     ingestP2PProfile,

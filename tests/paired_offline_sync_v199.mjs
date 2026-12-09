@@ -39,6 +39,12 @@ const REV_BLOCK = sliceBetween(
   "  function formatRevTime(",
   false
 );
+const PRIVACY_HELPER_BLOCK = sliceBetween(
+  APP_SRC,
+  "  function isCardRestrictedByDegree(",
+  "  /* ==================== v181: CAUSAL REVISION DAG",
+  false
+);
 const ROOM_HELPER_BLOCK = sliceBetween(
   APP_SRC,
   "  function isRoomReadOnlyForMe(",
@@ -49,6 +55,12 @@ const ROOM_SYNC_BLOCK = sliceBetween(
   APP_SRC,
   "  const _roomPushTimers = new Map();",
   "  async function setSharedRoomWritePolicy(",
+  false
+);
+const ROOM_DETACH_BLOCK = sliceBetween(
+  APP_SRC,
+  "  function detachSharedRoomLocally(",
+  "  // Ultra-lightweight live-room refresh every 4s",
   false
 );
 
@@ -171,24 +183,6 @@ function createDevice(name, { online = true } = {}) {
     const makeCid = (s) => "cid-" + fnv64Hex(s).slice(0, 10);
     const cleanCardSourceName = (s) => String(s || "").trim();
     const isBuiltInDemoCard = (c) => !!c?.isStarterGuide;
-    const isCardRestrictedByDegree = (c) => {
-      if (!c) return true;
-      if (c.visibility === "e2ee" || c.visibility === "friends") return true;
-      if (c.socialE2ee) return true;
-      if (c.socialContentVis && c.socialContentVis !== "all") return true;
-      if (c.socialMediaVis && c.socialMediaVis !== "all") return true;
-      return false;
-    };
-    const isCardShareablePublicly = (c) => {
-      if (!c || isBuiltInDemoCard(c) || isCardRestrictedByDegree(c) || c.visibility === "local") return false;
-      return !!(c.roomShared || c.visibility === "public" || c.visibility === "anon" || (!c.isUserLocal && !c.isForgeDoc));
-    };
-    const isCardAllowedInSharedRoom = (c) => {
-      if (!c || isBuiltInDemoCard(c) || isCardRestrictedByDegree(c)) return false;
-      if (c.roomShared) return true;
-      if ((c.isUserLocal || c.isForgeDoc) && c.visibility === "local") return false;
-      return isCardShareablePublicly(c);
-    };
     const activeSpace = () => state.spaces.find((s) => s.id === state.activeSpaceId) || state.spaces[0];
     const activePins = (sp) => (sp && state.pinsBySpace[sp.id]) || [];
     const spacePlacements = (sp) => {
@@ -202,6 +196,7 @@ function createDevice(name, { online = true } = {}) {
       return { by: id?.name || "${name}", byPubId: id?.pubId || "${name}" };
     };
     const ENG = {
+      checkPublicAllowed: () => ({ allowed: true }),
       saveLocalCard: async (c) => { __IDB_CARDS.set(c.id, JSON.parse(JSON.stringify(c))); },
       deleteLocalCard: async (id) => { __IDB_CARDS.delete(id); },
       saveSpacePlacements: async () => {},
@@ -255,6 +250,11 @@ function createDevice(name, { online = true } = {}) {
       mergeSharedRoomSnapshot,
       syncSharedRoom,
       scheduleSharedRoomPush,
+      detachSharedRoomLocally,
+      leaveSharedRoomForBay,
+      endSharedRoomForBay,
+      isCardRestrictedByDegree,
+      isCardFriendsE2eeForBundle,
       utf8ByteLength,
       clearTimers: () => {
         clearTimeout(_vaultPushTimer);
@@ -265,7 +265,7 @@ function createDevice(name, { online = true } = {}) {
   `;
 
   vm.runInContext(
-    [harnessPreamble, VAULT_BLOCK, REV_BLOCK, ROOM_HELPER_BLOCK, ROOM_SYNC_BLOCK, exportsTail].join("\n;\n"),
+    [harnessPreamble, PRIVACY_HELPER_BLOCK, VAULT_BLOCK, REV_BLOCK, ROOM_HELPER_BLOCK, ROOM_SYNC_BLOCK, ROOM_DETACH_BLOCK, exportsTail].join("\n;\n"),
     sandbox,
     { filename: `app-sync-slice.js#${name}` }
   );
@@ -634,6 +634,169 @@ async function run() {
     assert.ok(!phone.DATA.cards.some((c) => c.id === retroCard.id), "Phone immediately removes retroactively-privatized note from Live Room");
     assert.ok(laptop.DATA.cards.some((c) => c.id === retroCard.id), "Laptop author KEEPS their privatized note locally");
     console.log("PASS 8/8: Live Room strictly blocks deg1/friends cards & retracts retroactively privatized notes cleanly");
+
+    // ========== TEST 9 (v210): Detached / Revoked Live Room NEVER resurrects via paired Device Vault ==========
+    const creds2 = laptop.S.createRoomCredentials();
+    const lapSp2 = { id: "sp-detach-test", name: "Detach Bay", color: "#557799", pinnedHome: true, curatedCardIds: [], lastUsedAt: Date.now() };
+    const phSp2 = { id: "sp-detach-test", name: "Detach Bay", color: "#557799", pinnedHome: true, curatedCardIds: [], lastUsedAt: Date.now() };
+    const lapIdForRoom = await laptop.S.ensureIdentity();
+    const p2Init = await laptop.S.pushSharedRoom(creds2.roomId, creds2.roomKey, { schema: "feed-shared-room-v1", cards: [] }, { expectedRev: 0, writePolicy: "anyone" });
+    assert.equal(p2Init.ok, true, "Created temporary room for detach test");
+    lapSp2.sharedRoom = { roomId: creds2.roomId, roomKey: creds2.roomKey, ownerPubId: lapIdForRoom.pubId, writePolicy: "anyone", rev: p2Init.rev, revoked: false, lastSyncAt: Date.now(), dirty: false, dirtySeq: 0, lastError: "" };
+    phSp2.sharedRoom = { roomId: creds2.roomId, roomKey: creds2.roomKey, ownerPubId: lapIdForRoom.pubId, writePolicy: "anyone", rev: p2Init.rev, revoked: false, lastSyncAt: Date.now(), dirty: false, dirtySeq: 0, lastError: "" };
+    laptop.state.spaces.push(lapSp2);
+    phone.state.spaces.push(phSp2);
+    await laptop.API.endSharedRoomForBay(lapSp2);
+    assert.equal(lapSp2.sharedRoom, undefined, "Laptop detached live room immediately (no hang/stuck state)");
+    assert.ok((lapSp2.detachedRoomIds || []).includes(creds2.roomId), "Laptop recorded detachedRoomIds tombstone");
+    // Phone still has revoked room -> pulls revoked -> clicks leaveSharedRoomForBay -> syncs Vault -> MUST NOT resurrect!
+    const revPull = await phone.API.syncSharedRoom(phSp2, { push: false, pull: true, silent: true });
+    assert.equal(revPull.revoked, true, "Phone sees room revoked on relay");
+    phone.API.leaveSharedRoomForBay(phSp2);
+    assert.equal(phSp2.sharedRoom, undefined, "Phone detached revoked room cleanly");
+    await laptop.API.syncDeviceVault({ push: true, pull: true, silent: true });
+    phone.API.resetRoomResyncTracker();
+    await phone.API.syncDeviceVault({ push: false, pull: true, silent: true });
+    assert.equal(phSp2.sharedRoom, undefined, "Detached/revoked room NEVER resurrects from paired Device Vault");
+    console.log("PASS 9/9: Live Room detach clears cleanly without hanging or resurrecting via Device Vault");
+
+    // ========== TEST 10 (v210): Space Bundle E2EE envelopes decrypt ONLY for mutual friends, locked for strangers ==========
+    const stranger = createDevice("stranger");
+    try {
+      const friend = createDevice("friend");
+      try {
+        const lapId = await laptop.S.ensureIdentity();
+        const frId = await friend.S.ensureIdentity();
+        await stranger.S.ensureIdentity();
+        // Mutual friendship between laptop & friend (stranger is NOT a friend!)
+        laptop.S.registerPeerEncKey(frId.pubId, frId.encPubKey);
+        laptop.S.markLocalPeerPaired(frId.pubId, "Friend");
+        friend.S.registerPeerEncKey(lapId.pubId, lapId.encPubKey);
+        friend.S.markLocalPeerPaired(lapId.pubId, "Laptop");
+
+        const encFriends = await laptop.S.encryptObjectForMutuals({
+          card: { id: "fr-secret-1", title: "Only for Friends", visibility: "e2ee" },
+          bundleKind: "friends",
+        });
+        assert.ok(encFriends.envelope.startsWith("FEED_E2EE_V1:"), "Friend card wrapped in FEED_E2EE_V1 envelope");
+        assert.equal(encFriends.friendCount, 1, "Encrypted specifically for 1 mutual friend (+ self)");
+
+        const decFriend = await friend.S.decryptObjectEnvelope(encFriends.envelope);
+        assert.equal(decFriend.ok, true, "Mutual friend decrypts E2EE space bundle card cleanly");
+        assert.equal(decFriend.payload.card.title, "Only for Friends");
+
+        const decStranger = await stranger.S.decryptObjectEnvelope(encFriends.envelope);
+        assert.equal(decStranger.ok, false, "Stranger CANNOT decrypt E2EE space bundle card (fail-closed!)");
+        console.log("PASS 10/10: Space bundle E2EE cards decrypt for mutual friends & stay locked for strangers");
+
+        // ========== TEST 11 (v211): Live Relay mutual vouch -> refreshWot seals fresh bundle for newly added friend! ==========
+        const strId = await stranger.S.ensureIdentity();
+        // 1) Laptop vouches for stranger first (one-sided, NOT mutual yet!)
+        await laptop.S.vouchPerson({ pubId: strId.pubId, name: "NewFriend", weight: 2 });
+        // 2) Stranger completes mutual friendship on the real Relay while Laptop's wotCache is STILL stale!
+        await stranger.S.vouchPerson({ pubId: lapId.pubId, name: "Laptop", weight: 2 });
+        // 3) Re-importing old pre-friendship envelope STILL stays fail-closed locked on stranger
+        const decOldAfter = await stranger.S.decryptObjectEnvelope(encFriends.envelope);
+        assert.equal(decOldAfter.ok, false, "Old bundle sealed before friendship stays cryptographically locked");
+        // 4) Fresh export with refreshWot: true pulls stranger's encPubKey from Relay & unlocks cleanly on stranger!
+        const encAfter = await laptop.S.encryptObjectForMutuals(
+          { card: { id: "fr-secret-2", title: "Freshly Sealed For New Friend", visibility: "e2ee" }, bundleKind: "friends" },
+          { refreshWot: true }
+        );
+        assert.ok(encAfter.friendCount >= 2, `Freshly sealed for both mutual friends (got ${encAfter.friendCount})`);
+        const decNewFriend = await stranger.S.decryptObjectEnvelope(encAfter.envelope);
+        assert.equal(decNewFriend.ok, true, "Newly mutual friend decrypts freshly re-exported E2EE bundle!");
+        assert.equal(decNewFriend.payload.card.title, "Freshly Sealed For New Friend");
+        // 5) Text-only public card (contentVisibility=all, mediaVisibility=none) is NOT treated as degree-restricted,
+        //    and web/non-local cards with socialContentVis="mutual" ARE encrypted as Friends E2EE cards!
+        assert.equal(laptop.API.isCardRestrictedByDegree({ socialContentVis: "all", socialMediaVis: "none" }), false);
+        assert.equal(laptop.API.isCardRestrictedByDegree({ socialContentVis: "all", socialMediaVis: "deg1" }), true);
+        assert.equal(laptop.API.isCardFriendsE2eeForBundle({ id: "web-1", isUserLocal: false, socialContentVis: "mutual" }), true);
+        console.log("PASS 11/11: Fresh E2EE bundle after live Relay vouch auto-refreshes WoT & unlocks for new friend");
+
+        // ========== TEST 12 (v212 Weg A): Friend-Group E2EE Relay Posts + Audience Switching + 1-Click Reseal ==========
+        // 1) Create a named friend group "Studio" containing ONLY `friend` (NOT `stranger`!)
+        laptop.S.createFriendGroup("Studio");
+        laptop.S.togglePeerInGroup(frId.pubId, "Studio");
+        const grpRec = laptop.S.getMutualEncKeysForGroup("Studio");
+        assert.equal(grpRec.friendCount, 1, "Studio group targets ONLY the 1 mutual friend in Studio");
+
+        // 2) Publish a Studio-only E2EE post to the real Relay -> `friend` decrypts, `stranger` (even though mutual!) CANNOT!
+        const studioPost = await laptop.S.postToRelay({
+          kind: "sheet",
+          title: "Studio Secret Demo",
+          bodyText: "Only Studio members should read this.",
+          contentVisibility: "mutual",
+          mediaVisibility: "mutual",
+          nameVisibility: "mutual",
+          friendGroup: "Studio",
+        });
+        assert.equal(studioPost.e2ee, true, "Studio post is genuinely E2EE encrypted");
+        assert.equal(studioPost.e2eeFriendCount, 1, "Studio post sealed strictly for 1 Studio friend");
+        const rawStudioWire = laptop.S.getLocalWirePosts().find((p) => p && p.id === studioPost.id);
+        assert.ok(rawStudioWire && rawStudioWire.bodyText.startsWith("FEED_E2EE_V1:"), "Raw wire payload is ciphertext");
+        const decStudioFriend = await friend.S.maybeDecryptPost(rawStudioWire);
+        assert.equal(decStudioFriend.e2eeDecrypted, true, "Studio friend decrypts Studio E2EE post");
+        assert.equal(decStudioFriend.title, "Studio Secret Demo");
+        const decStudioOther = await stranger.S.maybeDecryptPost(rawStudioWire);
+        assert.equal(decStudioOther.e2eeDecrypted, false, "Non-Studio mutual friend CANNOT decrypt Studio E2EE post");
+
+        // 3) switchPostAudience: Public -> Mutual genuinely E2EE-encrypts, and Mutual -> Public decrypts cleanly (no [E2E] leak!)
+        const pubPost = await laptop.S.postToRelay({
+          kind: "sheet",
+          title: "Initially Public",
+          bodyText: "Open note",
+          contentVisibility: "all",
+          mediaVisibility: "all",
+          nameVisibility: "all",
+        });
+        const switchedToMut = await laptop.S.switchPostAudience(pubPost, "mutual");
+        assert.equal(switchedToMut.post.e2ee, true, "Switching Public -> Friends genuinely E2EE-encrypts post");
+        assert.ok(switchedToMut.post.e2eeFriendCount >= 2, "Encrypted for all current mutual friends");
+        const switchedBackPub = await laptop.S.switchPostAudience(switchedToMut.post, "all");
+        assert.equal(switchedBackPub.post.e2ee, false, "Switching Friends -> Public publishes clean plaintext (not [E2E] ciphertext!)");
+        assert.equal(switchedBackPub.post.title, "Initially Public");
+        assert.equal(switchedBackPub.post.bodyText, "Open note");
+
+        // 4) 1-Click Reseal for newly-added friends: post an all-friends E2EE post BEFORE friend3 joins -> friend3 joins -> resealOwnE2eePosts unlocks it!
+        const friend3 = createDevice("friend3");
+        try {
+          const f3Id = await friend3.S.ensureIdentity();
+          const prePost = await laptop.S.postToRelay({
+            kind: "sheet",
+            title: "Before Friend3 Joined",
+            bodyText: "Needs resealing after Friend3 joins",
+            contentVisibility: "mutual",
+            mediaVisibility: "mutual",
+            nameVisibility: "mutual",
+          });
+          // Now friend3 & laptop become mutual friends on the live Relay!
+          await laptop.S.vouchPerson({ pubId: f3Id.pubId, name: "Friend3", weight: 2 });
+          await friend3.S.vouchPerson({ pubId: lapId.pubId, name: "Laptop", weight: 2 });
+          await laptop.S.fetchWotGraph({ force: true });
+
+          const unsealed = await laptop.S.findUnsealedOwnE2eePosts();
+          assert.ok(unsealed.some((u) => u.rawPost.id === prePost.id), "Detects older all-friends E2EE post missing Friend3's key");
+          assert.ok(!unsealed.some((u) => u.rawPost.id === studioPost.id), "Does NOT mark Studio-scoped post as unsealed for non-Studio Friend3!");
+
+          const resealRes = await laptop.S.resealOwnE2eePosts();
+          assert.ok(resealRes.resealedCount >= 1, "Resealed older E2EE post for newly added Friend3");
+          const repEntry = resealRes.replacements.find((r) => r.oldId === prePost.id);
+          assert.ok(repEntry && repEntry.newId !== prePost.id, "Old post replaced by freshly sealed post");
+          const rawResealed = laptop.S.getLocalWirePosts().find((p) => p && p.id === repEntry.newId);
+          const decF3 = await friend3.S.maybeDecryptPost(rawResealed);
+          assert.equal(decF3.e2eeDecrypted, true, "Friend3 now decrypts previously locked E2EE post after 1-click reseal!");
+          assert.equal(decF3.title, "Before Friend3 Joined");
+          console.log("PASS 12/12: Weg A friend-group E2EE, audience switching & 1-click reseal for new friends all pass");
+        } finally {
+          friend3.cleanup();
+        }
+      } finally {
+        friend.cleanup();
+      }
+    } finally {
+      stranger.cleanup();
+    }
   } finally {
     laptop.cleanup();
     phone.cleanup();

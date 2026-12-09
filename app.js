@@ -197,8 +197,8 @@
           {
             type: "text",
             text: T(
-              "2. Blatt, + Fach & Kreis-Portfolio: Unter „Blatt“ oben links schreibst du ruhige Notizen & Essays und legst sie lokal ins Fach oder teilst sie signiert in dein „Kreis“-Portfolio — jede Portfolio-Karte hat ihr eigenes Trust-Level (Alle · ≤3° · ≤2° · 1° · Freunde ↔) plus frei gestaltbaren Kartenrücken. Über „+ Fach“ auf jeder Karte kannst du Funde auch zwischen Fächern verteilen oder direkt ins Portfolio teilen.",
-              "2. Sheet, + Bay & Circle Portfolio: open Sheet top-left to write calm notes and essays, save them locally to any bay, or publish signed to your Circle Portfolio — each portfolio card carries its own trust level (All · ≤3° · ≤2° · 1° · Mutual ↔) and custom card-back. Use \"+ Bay\" on any card to place picks across bays or share directly to your portfolio."
+              "2. Blatt, + Fach & Portfolio: Unter „Blatt“ oben links schreibst du ruhige Notizen & Essays und wählst genau eine von 3 Stufen — Privat (nur bei dir), Freunde (E2EE-verschlüsselt für deine Freunde) oder Offen (für alle). Über „+ Fach“ auf jeder Karte kannst du Funde zwischen Fächern verteilen oder direkt ins Portfolio teilen.",
+              "2. Sheet, + Bay & Portfolio: open Sheet top-left to write calm notes and essays and choose one of 3 clear levels — Private (your devices only), Friends (E2EE encrypted for mutual friends), or Public (for everyone). Use \"+ Bay\" on any card to organize across bays or share to your portfolio."
             ),
           },
           {
@@ -12207,41 +12207,46 @@
       let shareTrayHtml = "";
       if (!sp.isPersonalDesk && exp === "share") {
         const counts = countSpaceExportCards(sp);
-        const incPriv = !!(state.spaceExportIncludePrivate && state.spaceExportIncludePrivate[sp.id]);
         const myPub = window.FEED_SOCIAL?.getIdentitySync?.()?.pubId || "";
         const rm = sp.sharedRoom || null;
         const isRoomOwner = !!(rm && (!rm.ownerPubId || (myPub && rm.ownerPubId === myPub)));
-        const bundleTotal = incPriv ? counts.pubCount + counts.privCount : counts.pubCount;
-        const bundleStatsTxt = counts.privCount
-          ? T(`${counts.pubCount} öffentl. · ${counts.privCount} private Notizen lokal`, `${counts.pubCount} public · ${counts.privCount} private notes local`)
-          : T(`${counts.pubCount} Karten bereit`, `${counts.pubCount} cards ready`);
-        const sharedPrivSectionHtml = counts.privCount
-          ? `<div class="sp-subtray-sec">
-              <label class="sp-chk-lbl"><input type="checkbox" data-sp-inc-priv="${esc(sp.id)}" ${incPriv ? "checked" : ""} /><span>${T(`Private Notizen einschließen (+${counts.privCount})`, `Include private notes (+${counts.privCount})`)}</span></label>
-              <div class="sp-subtray-hint">${esc(bundleStatsTxt)}</div>
-            </div>`
-          : "";
+        const bundleTotal = counts.pubCount + counts.friendsCount;
+        const roomTotal = counts.pubCount;
+        const bundleBtnLabel =
+          counts.friendsCount > 0
+            ? T(`Paket ↓ (${counts.pubCount} offen · ${counts.friendsCount} Freunde)`, `Bundle ↓ (${counts.pubCount} public · ${counts.friendsCount} friends)`)
+            : T(`Paket ↓ (${bundleTotal})`, `Bundle ↓ (${bundleTotal})`);
+        const bundleHintTxt =
+          counts.privCount > 0
+            ? T(
+                `${counts.privCount} private Karte${counts.privCount === 1 ? "" : "n"} bleiben immer auf deinem Gerät. Freunde-Karten gehen verschlüsselt (E2E) mit.`,
+                `${counts.privCount} private ${counts.privCount === 1 ? "card stays" : "cards stay"} strictly on your device. Friends cards are encrypted (E2E).`
+              )
+            : T(
+                "Offene Karten für alle · Freunde-Karten verschlüsselt (E2E) · Privat bleibt immer lokal.",
+                "Public cards for everyone · Friends cards encrypted (E2E) · Private always stays local."
+              );
         let roomSectionHtml = "";
         if (!rm) {
           const roomPolMap = (state.spaceRoomWritePolicy ||= {});
           const prePol = roomPolMap[sp.id] === "owner" ? "owner" : "anyone";
           roomSectionHtml = `
             <div class="sp-subtray-sec">
-              <div class="sp-subtray-lbl">${T("GEMEINSAMER LIVE-RAUM (E2EE)", "SHARED LIVE ROOM (E2EE)")}</div>
+              <div class="sp-subtray-lbl">${T("GEMEINSAMER LIVE-RAUM (PER LINK)", "SHARED LIVE ROOM (BY LINK)")}</div>
               <div class="seg-switch sp-room-policy-seg" role="group" aria-label="${T("Schreibrecht im Live-Raum", "Live room write access")}">
-                <button type="button" class="seg-btn ${prePol === "anyone" ? "active" : ""}" data-sp-room-policy="${esc(sp.id)}" data-policy="anyone" title="${T("Jeder mit dem Zugangs-Link darf Karten erstellen &amp; bearbeiten (mit Verlauf &amp; Konfliktschutz)", "Anyone with the invite link can create &amp; edit cards (with history &amp; conflict protection)")}">${T("Alle bearbeiten", "Anyone edits")}</button>
-                <button type="button" class="seg-btn ${prePol === "owner" ? "active" : ""}" data-sp-room-policy="${esc(sp.id)}" data-policy="owner" title="${T("Nur du darfst im Live-Raum speichern — Gäste lesen live mit und können lokal ablegen", "Only you can save changes to the room — guests read live and can branch locally")}">${T("Nur lesen", "Read-only")}</button>
+                <button type="button" class="seg-btn ${prePol === "anyone" ? "active" : ""}" data-sp-room-policy="${esc(sp.id)}" data-policy="anyone" title="${T("Jeder mit dem Link darf Karten erstellen &amp; bearbeiten", "Anyone with the link can create &amp; edit cards")}">${T("Alle bearbeiten", "Anyone edits")}</button>
+                <button type="button" class="seg-btn ${prePol === "owner" ? "active" : ""}" data-sp-room-policy="${esc(sp.id)}" data-policy="owner" title="${T("Nur du bearbeitest — Gäste lesen live mit", "Only you edit — guests read live")}">${T("Nur lesen", "Read-only")}</button>
               </div>
               <div class="sp-subtray-row">
-                <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-start="${esc(sp.id)}" title="${T("Eigenen AES-256-GCM Raum-Key erzeugen und Zugangs-Link kopieren", "Generate dedicated AES-256-GCM room key and copy invite link")}">${T(`Live-Raum starten (${bundleTotal})`, `Start live room (${bundleTotal})`)}</button>
+                <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-start="${esc(sp.id)}" title="${T("Offene Karten dieses Fachs live per geheimem Link teilen", "Share public cards of this bay live via secret link")}">${T(`Live-Raum starten (${roomTotal} offen)`, `Start live room (${roomTotal} public)`)}</button>
               </div>
-              <div class="sp-subtray-hint">${T("Eigener Raum-Key (getrennt von deiner ID). Jede Änderung speichert einen Verlauf — Offline- &amp; Kurier-Konflikte gehen nie verloren.", "Dedicated room key (separate from your ID). Every edit keeps version history — offline &amp; courier conflicts are never lost.")}</div>
+              <div class="sp-subtray-hint">${T("Teilt nur die offenen Karten per geheimem Link — Privat &amp; Freunde bleiben sicher draußen.", "Shares public cards only via secret link — Private &amp; Friends cards stay out.")}</div>
             </div>`;
         } else if (rm.revoked) {
           roomSectionHtml = `
             <div class="sp-subtray-sec">
-              <div class="sp-subtray-lbl">${T("LIVE-RAUM BEENDET / ROTIERT", "LIVE ROOM ENDED / ROTATED")}</div>
-              <div class="sp-subtray-hint">${T("Der Zugangs-Key wurde rotiert oder beendet. Deine lokale Kopie bleibt erhalten.", "Access key was rotated or ended. Your local copy remains intact.")}</div>
+              <div class="sp-subtray-lbl">${T("LIVE-RAUM BEENDET", "LIVE ROOM ENDED")}</div>
+              <div class="sp-subtray-hint">${T("Zugang wurde beendet. Deine lokale Kopie bleibt erhalten.", "Access was ended. Your local copy remains intact.")}</div>
               <div class="sp-subtray-row">
                 <button type="button" class="sp-mini-btn" data-sp-room-leave="${esc(sp.id)}">${T("Verknüpfung lösen", "Detach room")}</button>
               </div>
@@ -12254,7 +12259,7 @@
                  <button type="button" class="seg-btn ${curPol === "owner" ? "active" : ""}" data-sp-room-policy="${esc(sp.id)}" data-policy="owner">${T("Nur lesen", "Read-only")}</button>
                </div>`
             : curPol === "owner"
-            ? `<div class="sp-subtray-hint" style="color:var(--ink);font-weight:500;">${T("Modus: Nur lesen (nur der Ersteller speichert im Raum — deine lokalen Änderungen bleiben privat bei dir).", "Mode: Read-only (only the creator writes to the room — your local edits stay private on your device).")}</div>`
+            ? `<div class="sp-subtray-hint" style="color:var(--ink);font-weight:500;">${T("Modus: Nur lesen (nur der Ersteller speichert im Raum).", "Mode: Read-only (only the creator saves changes to the room).")}</div>`
             : "";
           const roomDirtySuffix = rm.dirty ? T(" · ungesendet", " · pending") : "";
           const roomErrHtml = rm.lastError
@@ -12265,24 +12270,22 @@
               <div class="sp-subtray-lbl">● ${T(`LIVE-RAUM AKTIV (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Ersteller" : ""}${curPol === "owner" ? " · Nur lesen" : ""}${roomDirtySuffix})`, `LIVE ROOM ACTIVE (E2EE · Rev ${rm.rev || 1}${isRoomOwner ? " · Owner" : ""}${curPol === "owner" ? " · Read-only" : ""}${roomDirtySuffix})`)}</div>
               ${policyCtrlHtml}
               <div class="sp-subtray-row">
-                <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-copy="${esc(sp.id)}" title="${T("Geheimen #room=-Zugangs-Link für Freunde kopieren", "Copy secret #room= invite link for friends")}">${T("Zugangs-Link", "Invite link")}</button>
-                <button type="button" class="sp-mini-btn" data-sp-room-sync="${esc(sp.id)}" title="${T("Jetzt mit dem Live-Raum abgleichen", "Sync with live room now")}">${T("Sync", "Sync")}</button>
-                ${isRoomOwner ? `<button type="button" class="sp-mini-btn" data-sp-room-rotate="${esc(sp.id)}" title="${T("Neuen Raum-Key erzeugen, alten Zugang am Relay löschen und frischen Link kopieren", "Generate fresh room key, revoke old room on relay, and copy fresh link")}">${T("Key rotieren", "Rotate key")}</button>` : ""}
-                ${isRoomOwner ? `<button type="button" class="sp-mini-btn is-danger" data-sp-room-end="${esc(sp.id)}" title="${T("Live-Raum am Relay beenden (lokale Kopie bleibt)", "End live room on relay (local copy stays)")}">${T("Beenden", "End")}</button>` : `<button type="button" class="sp-mini-btn" data-sp-room-leave="${esc(sp.id)}" title="${T("Live-Raum verlassen (lokale Kopie bleibt)", "Leave live room (local copy stays)")}">${T("Verlassen", "Leave")}</button>`}
+                <button type="button" class="sp-mini-btn is-primary-mini" data-sp-room-copy="${esc(sp.id)}" title="${T("Geheimen Zugangs-Link kopieren", "Copy secret invite link")}">${T("Link kopieren", "Copy link")}</button>
+                <button type="button" class="sp-mini-btn" data-sp-room-sync="${esc(sp.id)}" title="${T("Jetzt abgleichen", "Sync now")}">${T("Sync", "Sync")}</button>
+                ${isRoomOwner ? `<button type="button" class="sp-mini-btn" data-sp-room-rotate="${esc(sp.id)}" title="${T("Neuen Link erzeugen und alten sperren", "Create new link and revoke old one")}">${T("Neuer Link", "Rotate link")}</button>` : ""}
+                ${isRoomOwner ? `<button type="button" class="sp-mini-btn is-danger" data-sp-room-end="${esc(sp.id)}" title="${T("Live-Raum beenden (lokale Kopie bleibt)", "End live room (local copy stays)")}">${T("Beenden", "End")}</button>` : `<button type="button" class="sp-mini-btn" data-sp-room-leave="${esc(sp.id)}" title="${T("Live-Raum verlassen (lokale Kopie bleibt)", "Leave live room (local copy stays)")}">${T("Verlassen", "Leave")}</button>`}
               </div>
               ${roomErrHtml}
-              <div class="sp-subtray-hint">${isRoomOwner ? T("Zu viele Randoms drin? „Key rotieren“ löscht den alten Link am Relay und gibt dir einen frischen nur für deine Homies.", "Too many randoms? \"Rotate key\" revokes the old link on the relay and gives you a fresh link for your friends.") : T("Synchronisiert Ende-zu-Ende-verschlüsselt mit Verlauf &amp; Konfliktschutz. Nur der Ersteller kann den Raum-Key rotieren.", "Syncs end-to-end encrypted with history &amp; conflict protection. Only the creator can rotate the room key.")}</div>
             </div>`;
         }
         shareTrayHtml = `<div class="sp-subtray" data-sp-tray="share">
-            ${sharedPrivSectionHtml}
             <div class="sp-subtray-sec">
-              <div class="sp-subtray-lbl">${T("KOPIE WEITERGEBEN", "SHARE A COPY")}</div>
+              <div class="sp-subtray-lbl">${T("OFFLINE-PAKET &amp; REZEPT", "OFFLINE BUNDLE &amp; RECIPE")}</div>
               <div class="sp-subtray-row">
-                <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Rezept-Link (#recipe=…) kopieren — nur Tags, Quellen &amp; Suchbegriffe", "Copy recipe link (#recipe=…) — tags, sources &amp; searches only")}">${T("Rezept-Link", "Recipe link")}</button>
-                <button type="button" class="sp-mini-btn" data-sp-export="${esc(sp.id)}" title="${T("Offline-Paket (.feed-space.json) inkl. Rezept, Karten &amp; Pins herunterladen", "Download offline bundle (.feed-space.json) incl. recipe, cards &amp; pins")}">${T(`Paket ↓ (${bundleTotal})`, `Bundle ↓ (${bundleTotal})`)}</button>
+                <button type="button" class="sp-mini-btn" data-sp-share="${esc(sp.id)}" title="${T("Rezept-Link (#recipe=…) kopieren — nur Themen &amp; Quellen", "Copy recipe link (#recipe=…) — topics &amp; sources only")}">${T("Rezept-Link", "Recipe link")}</button>
+                <button type="button" class="sp-mini-btn" data-sp-export="${esc(sp.id)}" title="${T("Offline-Paket (.feed-space.json) mit offenen Karten &amp; verschlüsselten Freunde-Karten laden", "Download offline bundle (.feed-space.json) with public cards &amp; encrypted friends cards")}">${esc(bundleBtnLabel)}</button>
               </div>
-              ${counts.privCount ? "" : `<div class="sp-subtray-hint">${esc(bundleStatsTxt)}</div>`}
+              <div class="sp-subtray-hint">${esc(bundleHintTxt)}</div>
             </div>
             ${roomSectionHtml}
           </div>`;
@@ -12387,8 +12390,14 @@
       const sprefs = S ? S.getPrefs() : null;
       const myId = S ? S.getIdentitySync() : null;
       const canSharePort = !!(S && sprefs && sprefs.enabled && !(base.socialPubId && myId && base.socialPubId === myId.pubId));
-      const portVis = sprefs && sprefs.defaultContentVis && sprefs.defaultContentVis !== "private" ? sprefs.defaultContentVis : "all";
-      const portVisLbl = S ? S.formatVisLabel(portVis, true) : "Alle";
+      const rawDefPortVis = sprefs && sprefs.defaultContentVis && sprefs.defaultContentVis !== "private" ? sprefs.defaultContentVis : "all";
+      const portVis =
+        (base.isUserLocal && (base.visibility === "e2ee" || base.visibility === "friends")) || base.channel
+          ? "mutual"
+          : rawDefPortVis === "all"
+            ? "all"
+            : "mutual";
+      const portVisLbl = S ? `${S.formatVisLabel(portVis, true)}${portVis === "mutual" && base.channel ? ` · ${base.channel}` : ""}` : "Offen";
       const alreadyOnPort = !!(
         myId &&
         (base.portfolioPostId ||
@@ -14582,16 +14591,15 @@
             ${(() => {
               const myPub = window.FEED_SOCIAL?.getIdentitySync()?.pubId || "";
               if (!sp?.isUserSpace || !t.socialPostId || !myPub || t.socialPubId !== myPub) return "";
-              const curV = t.socialContentVis || t.rawSocialPost?.contentVisibility || "all";
+              const rawCurV = t.socialContentVis || t.rawSocialPost?.contentVisibility || "all";
+              const curV = rawCurV === "all" ? "all" : "mutual";
+              const grpNote = curV === "mutual" && t.rawSocialPost?.friendGroup ? ` · ${t.rawSocialPost.friendGroup}` : "";
               const levels = [
-                ["all", T("Alle", "All"), T("Für alle Besucher offen", "Visible to all visitors")],
-                ["deg3", "≤3°", T("Bis 3. Freundesgrad sichtbar", "Visible up to 3rd degree")],
-                ["deg2", "≤2°", T("Bis 2. Freundesgrad sichtbar", "Visible up to 2nd degree")],
-                ["deg1", "1°", T("Nur 1. Grad (direkt gebürgt)", "1st degree only")],
-                ["mutual", "↔", T("Nur gegenseitige Freunde (↔)", "Mutual friends only (↔)")],
+                ["all", T("Offen", "Public"), T("Für alle Besucher offen lesbar", "Publicly readable by all visitors")],
+                ["mutual", `${T("Freunde (E2E)", "Friends (E2E)")}${grpNote}`, T("Ende-zu-Ende verschlüsselt nur für gegenseitige Freunde", "End-to-end encrypted for mutual friends only")],
               ];
-              return `<div class="t-port-vis-bar" role="group" aria-label="${esc(T("Trust-Level für diese Portfolio-Karte", "Trust level for this portfolio card"))}">
-                <span class="t-port-vis-lbl mono">${T("Kreis", "Trust")}</span>
+              return `<div class="t-port-vis-bar" role="group" aria-label="${esc(T("Sichtbarkeit für diese Portfolio-Karte", "Visibility for this portfolio card"))}">
+                <span class="t-port-vis-lbl mono">${T("Kreis", "Scope")}</span>
                 <div class="t-port-vis-seg">${levels
                   .map(
                     ([k, lbl, tip]) =>
@@ -19015,7 +19023,7 @@
     const expBtn = e.target.closest("[data-sp-export]");
     if (expBtn) {
       const sp = state.spaces.find((s) => s.id === expBtn.dataset.spExport);
-      if (sp) exportSpaceBundleJson(sp, { includePrivate: !!(state.spaceExportIncludePrivate && state.spaceExportIncludePrivate[sp.id]) });
+      if (sp) exportSpaceBundleJson(sp, { includePrivate: false });
       return;
     }
     const rmPol = e.target.closest("[data-sp-room-policy]");
@@ -19036,9 +19044,8 @@
     if (rmStart) {
       const sp = state.spaces.find((s) => s.id === rmStart.dataset.spRoomStart);
       if (sp) {
-        const includeExistingPrivate = !!(state.spaceExportIncludePrivate && state.spaceExportIncludePrivate[sp.id]);
         const writePolicy = state.spaceRoomWritePolicy && state.spaceRoomWritePolicy[sp.id] === "owner" ? "owner" : "anyone";
-        startSharedRoom(sp, { includeExistingPrivate, writePolicy });
+        startSharedRoom(sp, { includeExistingPrivate: false, writePolicy });
       }
       return;
     }
@@ -19141,9 +19148,18 @@
       portBtn.disabled = true;
       try {
         const sprefs = S.getPrefs();
-        const cVis = sprefs.defaultContentVis && sprefs.defaultContentVis !== "private" ? sprefs.defaultContentVis : "all";
-        const mVis = sprefs.defaultMediaVis === "same" || !sprefs.defaultMediaVis ? cVis : sprefs.defaultMediaVis;
-        const nVis = sprefs.defaultNameVis || "all";
+        const rawCVis =
+          (base.isUserLocal && (base.visibility === "e2ee" || base.visibility === "friends")) || base.channel
+            ? "mutual"
+            : sprefs.defaultContentVis && sprefs.defaultContentVis !== "private"
+              ? sprefs.defaultContentVis
+              : "all";
+        const cVis = rawCVis === "all" ? "all" : "mutual";
+        const rawMVis = sprefs.defaultMediaVis === "same" || !sprefs.defaultMediaVis ? cVis : sprefs.defaultMediaVis;
+        const mVis = rawMVis === "none" ? "none" : cVis === "mutual" ? "mutual" : rawMVis === "all" ? "all" : "mutual";
+        const rawNVis = sprefs.defaultNameVis || "all";
+        const nVis = cVis === "mutual" ? "mutual" : rawNVis === "none" ? "none" : rawNVis === "all" ? "all" : "mutual";
+        const fGrp = cVis === "mutual" ? String(base.channel || "").trim() : "";
         const prevPortPid = String(base.portfolioPostId || base.relayPostId || "");
         let title = String(base.title || "").trim().slice(0, 140) || T("Geteilte Karte", "Shared card");
         let bodyText = "";
@@ -19201,6 +19217,7 @@
           contentVisibility: cVis,
           mediaVisibility: mVis,
           ...(geo ? { geo, geoVisibility: cVis === "all" ? "all" : "mutual" } : {}),
+          friendGroup: fGrp,
         });
         if (prevPortPid && prevPortPid !== posted.id && typeof S.deleteFromRelay === "function") {
           await S.deleteFromRelay(prevPortPid).catch(() => {});
@@ -19218,7 +19235,10 @@
         if (posted.pubId) {
           await openUserSpace(posted.pubId, { silent: true, keepActiveSpace: true }).catch(() => {});
         }
-        const e2eeNote = posted.e2ee ? ` · ${T("E2E ✓", "E2E ✓")}` : "";
+        const fCnt = Number(posted.e2eeFriendCount || 0);
+        const e2eeNote = posted.e2ee
+          ? ` · ${T(`E2E ✓ (${fCnt} Freund${fCnt === 1 ? "" : "e"}${fGrp ? ` · ${fGrp}` : ""})`, `E2E ✓ (${fCnt} friend${fCnt === 1 ? "" : "s"}${fGrp ? ` · ${fGrp}` : ""})`)}`
+          : "";
         if (posted.offlineQueued && posted.deliveredPeers > 0) {
           toast(
             T(
@@ -20047,51 +20067,50 @@
       e.preventDefault();
       e.stopPropagation();
       const postId = String(portVisBtn.dataset.portPostId || "").trim();
-      const nextVis = String(portVisBtn.dataset.portVis || "all").trim();
+      const nextVis = String(portVisBtn.dataset.portVis || "all").trim() === "all" ? "all" : "mutual";
       const S = window.FEED_SOCIAL;
       const myId = S.getIdentitySync();
       const us = myId && state.userSpaceData[myId.pubId];
       const rawPost = (us && Array.isArray(us.posts) && us.posts.find((p) => p && p.id === postId)) ||
         (DATA.cards.find((c) => c && c.socialPostId === postId)?.rawSocialPost);
       if (!rawPost) return;
+      const curPostVis = (rawPost.contentVisibility || "all") === "all" ? "all" : "mutual";
+      if (curPostVis === nextVis && (nextVis === "all" || rawPost.e2ee)) return;
       portVisBtn.disabled = true;
-      S.updatePostVisibility(rawPost, { contentVisibility: nextVis, mediaVisibility: nextVis })
-        .then((updated) => {
-          if (us && Array.isArray(us.posts)) {
-            const pi = us.posts.findIndex((p) => p && p.id === postId);
-            if (pi >= 0) us.posts[pi] = { ...us.posts[pi], ...updated };
-          }
-          const targets = [
-            DATA.cards.find((c) => c && c.socialPostId === postId),
-            us && Array.isArray(us.cards) ? us.cards.find((c) => c && c.socialPostId === postId) : null,
-          ].filter(Boolean);
-          const visTag = updated.contentVisibility && updated.contentVisibility !== "all" ? ` · ${S.formatVisLabel(updated.contentVisibility, true)}` : "";
-          const nextMeta = `${formatSocialAge(updated.createdAt)}${visTag}`;
-          for (const cardRef of targets) {
-            const effC = updated.contentVisibility || "all";
-            const effM = updated.mediaVisibility || effC;
-            cardRef.socialContentVis = effC;
-            cardRef.socialMediaVis = effM;
-            cardRef.rawSocialPost = { ...(cardRef.rawSocialPost || {}), ...updated };
-            cardRef.visibility =
-              effC === "all" && effM === "all"
-                ? "public"
-                : effC === "mutual" || cardRef.socialE2ee
-                  ? "e2ee"
-                  : "friends";
-            cardRef.meta = nextMeta;
-            if (cardRef.roomShared && !isCardAllowedInSharedRoom(cardRef)) {
-              retractCardFromSharedRooms(cardRef);
+      const doSwitch = typeof S.switchPostAudience === "function"
+        ? S.switchPostAudience(rawPost, nextVis)
+        : S.updatePostVisibility(rawPost, { contentVisibility: nextVis, mediaVisibility: nextVis }).then((u) => ({ post: u, replacedPostId: postId }));
+      doSwitch
+        .then(async ({ post: updated, replacedPostId }) => {
+          const newId = String(updated?.id || postId);
+          for (const loc of DATA.cards) {
+            if (!loc) continue;
+            if (loc.relayPostId === replacedPostId || loc.portfolioPostId === replacedPostId) {
+              loc.relayPostId = newId;
+              if (loc.portfolioPostId === replacedPostId) loc.portfolioPostId = newId;
+              loc.socialContentVis = nextVis;
+              loc.socialMediaVis = nextVis;
+              if (loc.isUserLocal) {
+                loc.visibility = nextVis === "all" ? "public" : "e2ee";
+                ENG.saveLocalCard(loc).catch(() => {});
+              }
+              if (!isCardAllowedInSharedRoom(loc)) {
+                retractCardFromSharedRooms(loc);
+              }
             }
           }
+          if (myId?.pubId) {
+            await openUserSpace(myId.pubId, { silent: true, keepActiveSpace: true, stayInMode: true }).catch(() => {});
+          }
           renderGrid();
+          const fCnt = Number(updated?.e2eeFriendCount || 0);
           toast(
-            updated.retroPlaintextWarning
+            nextVis === "mutual"
               ? T(
-                  "Sichtbarkeit signiert: ↔ Freunde (am Relay geschützt · für volle E2EE ggf. neu posten)",
-                  "Visibility signed: ↔ Mutual (relay-gated · repost as ↔ Mutual for full E2EE)"
+                  `Jetzt für Freunde Ende-zu-Ende verschlüsselt (${fCnt} Freund${fCnt === 1 ? "" : "e"} · E2E ✓)`,
+                  `Now end-to-end encrypted for friends (${fCnt} friend${fCnt === 1 ? "" : "s"} · E2E ✓)`
                 )
-              : T(`Sichtbarkeit signiert: ${S.formatVisLabel(updated.contentVisibility, false)}`, `Visibility signed: ${S.formatVisLabel(updated.contentVisibility, false)}`)
+              : T("Sichtbarkeit geändert: Offen (öffentlich)", "Visibility updated: Public")
           );
         })
         .catch((err) => {
@@ -25184,38 +25203,21 @@
         : "";
     const readScopeHint =
       c.visibility === "e2ee" || c.visibility === "friends"
-        ? T("Nur für deinen 1. Grad (Freunde) — optional auf eine Freundesgruppe begrenzen.", "1st degree (Friends) only — optionally narrow to a named friend group.")
-        : c.visibility === "anon"
-          ? T("Öffentlich sichtbar, aber mit einmaliger Wegwerf-ID ohne Verbindung zu deinem Namen.", "Publicly visible under a disposable burner ID with zero link to your name.")
-          : c.visibility === "public"
-            ? T("Offen sichtbar unter deinem Namen (im Feed & Portfolio).", "Publicly visible under your name (on desk & portfolio).")
-            : T("Bleibt 100 % lokal auf deinem Gerät — nichts wird geteilt.", "Stays 100% private on your device — nothing is shared.");
-    const readGroupOpts = allKnownChannels()
-      .map((g) => `<option value="${esc(g)}" ${String(c.channel || "") === g ? "selected" : ""}>${esc(g)}</option>`)
-      .join("");
+        ? T("Verschlüsselt (E2EE) nur für deine gegenseitigen Freunde (Relay & Paket).", "Encrypted (E2EE) for your mutual friends only (relay & bundle).")
+        : c.visibility === "public" || c.visibility === "anon"
+          ? T("Öffentlich für alle lesbar (Portfolio, Paket & Live-Raum).", "Publicly readable for everyone (portfolio, bundle & live room).")
+          : T("Bleibt immer nur auf deinen eigenen Geräten — geht nie ins Netz oder in ein Paket.", "Always stays on your own devices — never enters the network or any bundle.");
     const visBarHtml = c.isUserLocal
       ? `<div class="rd-section">
           <div class="rd-row-between">
-            <span class="rd-lbl">${T("Sichtbarkeit (Scope)", "Visibility (Scope)")}</span>
+            <span class="rd-lbl">${T("Sichtbarkeit", "Visibility")}</span>
             <div class="seg-switch" id="cm-read-vis" role="group">
               <button type="button" class="seg-btn ${c.visibility === "local" || !c.visibility ? "active" : ""}" data-read-vis="local">${T("Privat", "Private")}</button>
               <button type="button" class="seg-btn ${c.visibility === "e2ee" || c.visibility === "friends" ? "active" : ""}" data-read-vis="e2ee">${T("Freunde", "Friends")}</button>
-              <button type="button" class="seg-btn ${c.visibility === "anon" ? "active" : ""}" data-read-vis="anon" ${guard.allowed ? "" : "disabled"}>${T("Anonym", "Anon")}</button>
-              <button type="button" class="seg-btn ${c.visibility === "public" ? "active" : ""}" data-read-vis="public" ${guard.allowed ? "" : "disabled"}>${T("Offen", "Public")}</button>
+              <button type="button" class="seg-btn ${c.visibility === "public" || c.visibility === "anon" ? "active" : ""}" data-read-vis="public" ${guard.allowed ? "" : "disabled"}>${T("Offen", "Public")}</button>
             </div>
           </div>
           <div class="cm-scope-hint muted sm">${esc(readScopeHint)}</div>
-          ${
-            c.visibility === "e2ee" || c.visibility === "friends"
-              ? `<div class="rd-row-between" style="margin-top:6px;">
-                   <span class="rd-lbl">${T("Freundesgruppe", "Friend group")}</span>
-                   <select class="sp-kind-select" data-read-channel="${esc(c.id)}" aria-label="${T("Freundesgruppe", "Friend group")}">
-                     <option value="">${T("Alle Freunde (1. Grad)", "All friends (1st deg)")}</option>
-                     ${readGroupOpts}
-                   </select>
-                 </div>`
-              : ""
-          }
           ${cpGuardHtml}
           ${c.cardStyle ? `
           <div class="rd-row-between" style="margin-top:6px;">
@@ -25846,22 +25848,19 @@
 
       <div class="rd-section">
         <div class="rd-row-between">
-          <span class="rd-lbl">${T("Sichtbarkeit (Scope)", "Visibility (Scope)")}</span>
+          <span class="rd-lbl">${T("Sichtbarkeit", "Visibility")}</span>
           <div class="seg-switch" id="cm-ed-vis" role="group">
             <button type="button" class="seg-btn ${d.visibility === "local" || !d.visibility ? "active" : ""}" data-ed-vis="local">${T("Privat", "Private")}</button>
             <button type="button" class="seg-btn ${d.visibility === "e2ee" ? "active" : ""}" data-ed-vis="e2ee">${T("Freunde", "Friends")}</button>
-            <button type="button" class="seg-btn ${d.visibility === "anon" ? "active" : ""}" data-ed-vis="anon" ${guard.allowed ? "" : "disabled"}>${T("Anonym", "Anon")}</button>
-            <button type="button" class="seg-btn ${d.visibility === "public" ? "active" : ""}" data-ed-vis="public" ${guard.allowed ? "" : "disabled"}>${T("Offen", "Public")}</button>
+            <button type="button" class="seg-btn ${d.visibility === "public" || d.visibility === "anon" ? "active" : ""}" data-ed-vis="public" ${guard.allowed ? "" : "disabled"}>${T("Offen", "Public")}</button>
           </div>
         </div>
         <div class="muted sm">${
-          d.visibility === "local"
-            ? T("Bleibt 100 % privat auf deinem Gerät (IndexedDB).", "Stays 100% private on your device (IndexedDB).")
+          d.visibility === "local" || !d.visibility
+            ? T("Bleibt immer nur auf deinen eigenen Geräten — geht nie ins Netz oder in ein Paket.", "Always stays on your own devices — never enters the network or any bundle.")
             : d.visibility === "e2ee"
-            ? T("Nur für deinen 1. Grad (Freunde / gewählte Freundesgruppe).", "1st degree only (Friends / selected friend group).")
-            : d.visibility === "anon"
-            ? T("Öffentlich sichtbar mit Wegwerf-ID ohne Verbindung zu deinem Namen.", "Publicly visible under a burner ID with zero link to your name.")
-            : T("Offen sichtbar unter deinem Namen im Feed & Portfolio.", "Publicly visible under your name on Feed & Portfolio.")
+            ? T("Verschlüsselt (E2EE) nur für deine gegenseitigen Freunde (Relay & Paket).", "Encrypted (E2EE) for your mutual friends only (relay & bundle).")
+            : T("Öffentlich für alle lesbar (Portfolio, Paket & Live-Raum).", "Publicly readable for everyone (portfolio, bundle & live room).")
         }</div>
         ${!guard.allowed ? `<div class="vis-guard-note">${T("Offen gesperrt: enthält privaten Schnipsel", "Public locked: contains private snippet")} (${esc(guard.blockedBy.join(", "))}).</div>` : ""}
         ${(d.visibility === "public" || d.visibility === "anon") && ENG.detectCopyrightPublishRisk?.(d)?.risky ? `<div class="cp-guard-banner" style="margin-top:6px;"><div class="cp-guard-txt"><strong>${T("Urheberrechts-Hinweis:", "Copyright notice:")}</strong> ${T("Dieser Entwurf enthält lokale Audio-/Videodateien. Lade urheberrechtlich geschützte Dateien nicht öffentlich hoch — verlinke stattdessen lieber Bandcamp/Discogs oder bleib auf Privat/Freunde.", "This draft contains local audio/video files. Do not upload copyrighted files publicly — link Bandcamp/Discogs instead or keep it Private/Friends.")}</div></div>` : ""}
@@ -27038,8 +27037,12 @@
       const targetUrl = window.FEED_SOCIAL.canonicalTargetForCard(c);
       const cVisSel = hostEl.querySelector("#cm-soc-content-vis");
       const nVisSel = hostEl.querySelector("#cm-soc-name-vis");
-      const contentVisibility = cVisSel ? cVisSel.value : (state.readerSocialContentVis || window.FEED_SOCIAL.getPrefs().defaultContentVis);
-      const nameVisibility = nVisSel ? nVisSel.value : (state.readerSocialNameVis || window.FEED_SOCIAL.getPrefs().defaultNameVis);
+      const gSel = hostEl.querySelector("#cm-soc-group");
+      const rawCVis = cVisSel ? cVisSel.value : (state.readerSocialContentVis || window.FEED_SOCIAL.getPrefs().defaultContentVis);
+      const contentVisibility = rawCVis === "all" ? "all" : "mutual";
+      const rawNVis = nVisSel ? nVisSel.value : (state.readerSocialNameVis || window.FEED_SOCIAL.getPrefs().defaultNameVis);
+      const nameVisibility = contentVisibility === "mutual" ? "mutual" : rawNVis === "none" ? "none" : rawNVis === "all" ? "all" : "mutual";
+      const friendGroup = contentVisibility === "mutual" && gSel ? String(gSel.value || "").trim() : "";
       state.readerSocialContentVis = contentVisibility;
       state.readerSocialNameVis = nameVisibility;
       const sendBtn = hostEl.querySelector("#btn-cm-soc-send");
@@ -27053,6 +27056,8 @@
           burner: !!state.readerSocialBurner,
           nameVisibility,
           contentVisibility,
+          mediaVisibility: contentVisibility,
+          friendGroup,
         });
         if (ta) ta.value = "";
         toast(
@@ -27447,22 +27452,21 @@
       const pid = socVouchBtn.dataset.socVouchPub;
       const pname = socVouchBtn.dataset.socVouchName || "";
       const curW = Number(socVouchBtn.dataset.socVouchCur || 0);
-      const nextW = curW === 0 ? 1 : curW === 1 ? 2 : 0;
+      const nextW = curW > 0 ? 0 : 2;
       try {
         await window.FEED_SOCIAL.vouchPerson({ pubId: pid, name: pname, weight: nextW });
+        const nowMut = window.FEED_SOCIAL.getWotSummarySync?.().mutualSet?.has(pid);
         toast(
-          nextW === 2
-            ? T(`Eng gebürgt (2×): ${pname || pid}`, `Vouched closely (2×): ${pname || pid}`)
-            : nextW === 1
-              ? T(`Öffentlich gebürgt (1×): ${pname || pid}`, `Vouched publicly (1×): ${pname || pid}`)
-              : T(`Bürgschaft widerrufen: ${pname || pid}`, `Vouch revoked: ${pname || pid}`)
+          nextW > 0
+            ? (nowMut ? T(`Jetzt befreundet mit ${pname || pid}`, `Now friends with ${pname || pid}`) : T(`Freundschaftsanfrage gesendet an ${pname || pid}`, `Friend request sent to ${pname || pid}`))
+            : T(`Freundschaft beendet: ${pname || pid}`, `Removed friend: ${pname || pid}`)
         );
         const hostEl = e.target.closest(".tile.is-unfolded, #card-modal") || document;
         await hydrateSocialThreadInHost(hostEl, c, { force: true });
         renderSocialSourcesSection();
         syncSocialFeedCards();
       } catch (err) {
-        toast(T(`Bürgschaft fehlgeschlagen: ${err.message || err}`, `Vouch failed: ${err.message || err}`));
+        toast(T(`Aktion fehlgeschlagen: ${err.message || err}`, `Action failed: ${err.message || err}`));
       }
       return true;
     }
@@ -27903,12 +27907,22 @@
         await ENG.saveLocalCard(DATA.cards[idx]);
       }
       const targetCard = idx >= 0 ? DATA.cards[idx] : c;
-      const wasRoomShared = Boolean(targetCard.roomShared);
+      if (nextVis === "local") {
+        delete targetCard.socialContentVis;
+        delete targetCard.socialMediaVis;
+      } else if (nextVis === "e2ee") {
+        targetCard.socialContentVis = "mutual";
+        targetCard.socialMediaVis = "mutual";
+      } else if (nextVis === "public" || nextVis === "anon") {
+        targetCard.socialContentVis = "all";
+        targetCard.socialMediaVis = "all";
+      }
       captureCardRevision(targetCard, { kind: "edit", forceNew: true });
+      let retractedFromRoom = false;
       if (isCardShareablePublicly(targetCard)) {
         if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(targetCard, activeSpace());
-      } else if (wasRoomShared && typeof retractCardFromSharedRooms === "function") {
-        retractCardFromSharedRooms(targetCard);
+      } else if (typeof retractCardFromSharedRooms === "function") {
+        retractedFromRoom = Boolean(retractCardFromSharedRooms(targetCard));
       } else {
         targetCard.roomShared = false;
       }
@@ -27923,7 +27937,7 @@
         toast(T("Hinweis: Lokale Medien erkannt — lieber nur als Verweis mit offiziellem Link teilen", "Notice: Local media detected — share as reference with an official link instead"));
       } else if (nextVis !== "local" || targetCard.relayPostId) {
         await syncLocalCardToRelay(targetCard, { silent: false });
-      } else if (wasRoomShared) {
+      } else if (retractedFromRoom) {
         toast(T("Sichtbarkeit: Privat (aus Live-Raum entfernt, lokal behalten)", "Visibility: Private (removed from live room, kept locally)"));
       } else {
         toast(`${T("Sichtbarkeit", "Visibility")}: ${ENG.visibilityLabel(nextVis, c.channel || "")}`);
@@ -30497,33 +30511,41 @@
     const myName = myId?.name || T("Feste ID", "Fixed ID");
     const isBurner = !!state.readerSocialBurner;
     const prevDraft = sec.querySelector("#cm-soc-ta")?.value || "";
-    const curContentVis = sec.querySelector("#cm-soc-content-vis")?.value || state.readerSocialContentVis || prefs.defaultContentVis || "all";
-    const curNameVis = sec.querySelector("#cm-soc-name-vis")?.value || state.readerSocialNameVis || prefs.defaultNameVis || "all";
+    const rawCurContentVis = sec.querySelector("#cm-soc-content-vis")?.value || state.readerSocialContentVis || prefs.defaultContentVis || "all";
+    const curContentVis = rawCurContentVis === "all" ? "all" : "mutual";
+    const rawCurNameVis = sec.querySelector("#cm-soc-name-vis")?.value || state.readerSocialNameVis || prefs.defaultNameVis || "all";
+    const curNameVis = rawCurNameVis === "none" ? "none" : rawCurNameVis === "all" ? "all" : "mutual";
+    const curGroup = sec.querySelector("#cm-soc-group")?.value || "";
+    const readerFriendGroups = Object.keys(S.getFriendGroups ? S.getFriendGroups() : {});
 
-    const visOptionsHtml = (selVal) =>
+    const contentVisOptionsHtml = (selVal) =>
       [
-        ["all", T("Alle", "All")],
-        ["deg3", T("≤ 3. Grad", "≤ 3rd deg")],
-        ["deg2", T("≤ 2. Grad", "≤ 2nd deg")],
-        ["deg1", T("Nur 1. Grad", "1st deg")],
-        ["mutual", T("Freunde ↔", "Mutual ↔")],
+        ["all", T("Offen", "Public")],
+        ["mutual", T("Freunde (E2EE)", "Friends (E2EE)")],
+      ]
+        .map(([k, lbl]) => `<option value="${k}" ${selVal === k ? "selected" : ""}>${esc(lbl)}</option>`)
+        .join("");
+
+    const nameVisOptionsHtml = (selVal) =>
+      [
+        ["all", T("Offen", "Public")],
+        ["mutual", T("Nur Freunde", "Friends only")],
+        ["none", T("Aus", "Off")],
       ]
         .map(([k, lbl]) => `<option value="${k}" ${selVal === k ? "selected" : ""}>${esc(lbl)}</option>`)
         .join("");
 
     const renderBody = (res, errMsg = "") => {
       if (!sec.isConnected) return;
+      const normRf = prefs.readFilter === "mutual" ? "mutual" : prefs.readFilter === "named" ? "named" : "all";
       const filterBtns = [
-        ["mutual", T("Freunde", "Mutual")],
-        ["deg1", T("1.", "1st")],
-        ["deg2", T("2.", "2nd")],
-        ["deg3", T("3.", "3rd")],
-        ["named", T("Ohne Anonyme", "No Burners")],
         ["all", T("Alle", "All")],
+        ["mutual", T("Nur Freunde", "Friends only")],
+        ["named", T("Ohne Wegwerf", "No Burners")],
       ]
         .map(
           ([k, lbl]) =>
-            `<button type="button" class="soc-seg-btn ${prefs.readFilter === k ? "active" : ""}" data-soc-reader-filter="${k}">${esc(lbl)}</button>`
+            `<button type="button" class="soc-seg-btn ${normRf === k ? "active" : ""}" data-soc-reader-filter="${k}">${esc(lbl)}</button>`
         )
         .join("");
 
@@ -30585,11 +30607,11 @@
                   p.contentVisibility && p.contentVisibility !== "all"
                     ? `<span class="soc-badge is-gate mono" title="${T("Inhalt nur für diesen Vertrauens-Grad am Relay freigegeben", "Content restricted to this trust degree on the relay")}">${T("Kreis", "Circle")}: ${esc(S.formatVisLabel(p.contentVisibility, true))}</span>`
                     : "";
-                const vouchLbl = curW === 2 ? T("Eng 2×", "Close 2×") : curW === 1 ? T("Gebürgt 1×", "Vouched 1×") : T("Bürgen", "Vouch");
+                const vouchLbl = p.isMutual ? T("Freund ✓", "Friend ✓") : curW > 0 ? T("Angefragt", "Requested") : T("+ Freund", "+ Friend");
                 const actHtml = isSelf && !p.burner
                   ? `<button type="button" class="soc-micro-btn is-del" data-soc-del-post="${esc(p.id)}" title="${T("Signiert vom Relay löschen", "Delete signed post from relay")}">×</button>`
                   : !isSelf
-                    ? `${!p.burner ? `<button type="button" class="soc-micro-btn ${curW > 0 ? "is-on" : ""}" data-soc-vouch-pub="${esc(p.pubId)}" data-soc-vouch-name="${esc(p.displayAuthor)}" data-soc-vouch-cur="${curW}" title="${T("Öffentlich bürgen (Klick wechselt: Bürgen 1× → Eng 2× → Widerrufen)", "Publicly vouch (click cycles: Vouch 1× → Close 2× → Revoke)")}">${vouchLbl}</button><button type="button" class="soc-micro-btn ${isFol && curW === 0 ? "is-on" : ""}" data-soc-follow-pub="${esc(p.pubId)}" data-soc-follow-name="${esc(p.displayAuthor)}" data-soc-follow-key="${esc(p.pubKey)}" title="${T("Privat still folgen (rein lokal, nicht öffentlich sichtbar)", "Follow silently (local-only, never published)")}">${isFol && curW === 0 ? T("Still ✓", "Silent ✓") : T("Still", "Silent")}</button>` : ""}<button type="button" class="soc-micro-btn" data-soc-mute-pub="${esc(p.pubId)}" data-soc-mute-name="${esc(p.displayAuthor)}" title="${T("Diesen Schlüssel künftig ausblenden", "Mute this key")}">${T("Stumm", "Mute")}</button>`
+                    ? `${!p.burner ? `<button type="button" class="soc-micro-btn ${curW > 0 ? "is-on" : ""}" data-soc-vouch-pub="${esc(p.pubId)}" data-soc-vouch-name="${esc(p.displayAuthor)}" data-soc-vouch-cur="${curW}" title="${curW > 0 ? T("Freundschaft beenden", "Remove friend") : T("Freundschaftsanfrage senden", "Send friend request")}">${vouchLbl}</button><button type="button" class="soc-micro-btn ${isFol && curW === 0 ? "is-on" : ""}" data-soc-follow-pub="${esc(p.pubId)}" data-soc-follow-name="${esc(p.displayAuthor)}" data-soc-follow-key="${esc(p.pubKey)}" title="${T("Nur folgen (ohne Freundschaft)", "Follow only (no friendship)")}">${isFol && curW === 0 ? T("Folge ✓", "Following ✓") : T("Folgen", "Follow")}</button>` : ""}<button type="button" class="soc-micro-btn" data-soc-mute-pub="${esc(p.pubId)}" data-soc-mute-name="${esc(p.displayAuthor)}" title="${T("Stummschalten", "Mute")}">${T("Stumm", "Mute")}</button>`
                     : "";
                 const contentHtml = p.safeHtml
                   ? `<div class="soc-post-html cm-sheet-body">${p.safeHtml}</div>`
@@ -30622,11 +30644,8 @@
       const gatesHtml = isBurner
         ? `<span class="mono sm muted">${T("Einweg-Schlüssel · öffentlich ohne ID-Bezug", "One-time key · public without ID link")}</span>`
         : `<div class="soc-gate-row">
-             <label class="soc-gate-lbl mono sm">${T("Inhalt", "Content")}
-               <select id="cm-soc-content-vis" class="soc-sel">${visOptionsHtml(curContentVis)}</select>
-             </label>
-             <label class="soc-gate-lbl mono sm">${T("Name", "Name")}
-               <select id="cm-soc-name-vis" class="soc-sel">${visOptionsHtml(curNameVis)}</select>
+             <label class="soc-gate-lbl mono sm">${T("Sichtbarkeit", "Visibility")}
+               <select id="cm-soc-content-vis" class="soc-sel">${contentVisOptionsHtml(curContentVis)}</select>
              </label>
            </div>`;
 
@@ -30761,6 +30780,18 @@
       reqBadge.textContent = reqList.length ? ` (${reqList.length})` : "";
     }
     if (!body) return;
+    // Preserve active user drafts across background WoT re-renders so pasting a link / typing never gets wiped!
+    const _draftIds = ["inp-soc-follow", "inp-soc-pair-in", "inp-soc-p2p-offer-in", "inp-soc-name", "inp-soc-relay"];
+    const _savedDrafts = {};
+    const _focusedId = document.activeElement && body.contains(document.activeElement) ? document.activeElement.id : "";
+    const _selStart = _focusedId && typeof document.activeElement.selectionStart === "number" ? document.activeElement.selectionStart : null;
+    for (const did of _draftIds) {
+      const el = document.getElementById(did);
+      if (el && body.contains(el) && el.value) _savedDrafts[did] = el.value;
+    }
+    const _openDetails = new Set(
+      Array.from(body.querySelectorAll("details[id][open]")).map((d) => d.id)
+    );
 
     const peerMap = new Map();
     for (const p of Object.values(prefs.following || {})) {
@@ -30791,32 +30822,26 @@
         !prefs.enabled
           ? T("Nur lokal", "Local-only")
           : prefs.readFilter === "mutual"
-            ? T("Freunde ↔", "Mutual ↔")
-            : prefs.readFilter === "deg1"
-              ? T("1. Grad", "1st deg")
-              : prefs.readFilter === "deg2"
-                ? T("≤ 2. Grad", "≤ 2nd deg")
-                : prefs.readFilter === "deg3"
-                  ? T("≤ 3. Grad", "≤ 3rd deg")
-                  : prefs.readFilter === "named"
-                    ? T("Ohne Anonyme", "No Burners")
-                    : T("Alle aktiv", "All active");
+            ? T("Nur Freunde", "Friends only")
+            : prefs.readFilter === "named"
+              ? T("Ohne Wegwerf", "No Burners")
+              : T("Aktiv", "Active");
       const p2pMeta = p2pStat.connectedCount > 0 ? ` · ${p2pStat.connectedCount} WLAN` : "";
-      sumMeta.textContent = `${fLbl}${peerList.length ? ` · ${peerList.length}` : ""}${p2pMeta}`;
+      sumMeta.textContent = `${fLbl}${wotSum.mutualCount ? ` · ${wotSum.mutualCount} ${wotSum.mutualCount === 1 ? T("Freund", "friend") : T("Freunde", "friends")}` : ""}${p2pMeta}`;
     }
 
     const reqHtml = reqList.length
       ? `<div class="soc-sub-blk soc-req-blk">
-           <div class="mono sm">${T("ANFRAGEN (EINGEHENDE BÜRGSCHAFTEN)", "INCOMING FRIEND REQUESTS")} (${reqList.length})</div>
+           <div class="mono sm">${T("FREUNDSCHAFTSANFRAGEN", "FRIEND REQUESTS")} (${reqList.length})</div>
            ${reqList
              .map(
                (r) =>
                  `<div class="soc-peer-row is-req">
                     <span class="soc-peer-lbl"><strong>${esc(r.name)}</strong> <span class="mono sm muted">${esc(S.formatShortId(r.pubId))}</span></span>
                     <div class="soc-peer-ctrls">
-                      <button type="button" class="btn ghost sm" data-soc-open-space="${esc(r.pubId)}" title="${T("Nutzer-Tisch & Portfolio vor dem Annehmen ansehen", "Inspect user desk & portfolio before accepting")}">${T("Tisch ↗", "Desk ↗")}</button>
-                      <button type="button" class="btn primary sm" data-soc-req-accept="${esc(r.pubId)}" data-soc-req-name="${esc(r.name)}" title="${T("Gegenbürgen → wird sofort gegenseitig (Freunde ↔)", "Vouch back → becomes mutual friends ↔")}">${T("Annehmen ↔", "Accept ↔")}</button>
-                      <button type="button" class="btn ghost sm" data-soc-req-dismiss="${esc(r.pubId)}" title="${T("Anfrage ignorieren", "Ignore request")}">${T("Ignorieren", "Ignore")}</button>
+                      <button type="button" class="btn ghost sm" data-soc-open-space="${esc(r.pubId)}" title="${T("Portfolio vor dem Annehmen ansehen", "View portfolio before accepting")}">${T("Tisch ↗", "Desk ↗")}</button>
+                      <button type="button" class="btn primary sm" data-soc-req-accept="${esc(r.pubId)}" data-soc-req-name="${esc(r.name)}" title="${T("Als Freund annehmen (E2EE aktiviert)", "Accept as friend (enables E2EE)")}">${T("Annehmen", "Accept")}</button>
+                      <button type="button" class="btn ghost sm" data-soc-req-dismiss="${esc(r.pubId)}" title="${T("Ignorieren", "Ignore")}">${T("Ignorieren", "Ignore")}</button>
                       <button type="button" class="soc-micro-btn" data-soc-req-mute="${esc(r.pubId)}" data-soc-req-name="${esc(r.name)}" title="${T("Stummschalten", "Mute")}">×</button>
                     </div>
                   </div>`
@@ -30825,90 +30850,73 @@
          </div>`
       : "";
 
+    const normSrcFilter = prefs.readFilter === "mutual" ? "mutual" : prefs.readFilter === "named" ? "named" : "all";
     const filterBtns = [
-      ["mutual", T("Freunde", "Mutual")],
-      ["deg1", T("1.", "1st")],
-      ["deg2", T("2.", "2nd")],
-      ["deg3", T("3.", "3rd")],
-      ["named", T("Ohne Anon.", "No Burners")],
       ["all", T("Alle", "All")],
+      ["mutual", T("Nur Freunde", "Friends only")],
+      ["named", T("Ohne Wegwerf", "No Burners")],
     ]
       .map(
         ([k, lbl]) =>
-          `<button type="button" class="soc-seg-btn ${prefs.readFilter === k ? "active" : ""}" data-soc-src-filter="${k}">${esc(lbl)}</button>`
+          `<button type="button" class="soc-seg-btn ${normSrcFilter === k ? "active" : ""}" data-soc-src-filter="${k}">${esc(lbl)}</button>`
       )
       .join("");
 
-    const visSegHtml = (attrName, curVal) =>
-      [
-        ["all", T("Alle", "All")],
-        ["deg3", T("≤ 3.", "≤ 3rd")],
-        ["deg2", T("≤ 2.", "≤ 2nd")],
-        ["deg1", T("1.", "1st")],
-        ["mutual", T("↔", "↔")],
-      ]
+    const visSegHtml = (attrName, curVal, allowOff = false) => {
+      const normCur = allowOff
+        ? (curVal === "none" ? "none" : "all")
+        : (curVal === "all" ? "all" : "mutual");
+      const items = allowOff
+        ? [
+            ["all", T("An", "On")],
+            ["none", T("Aus", "Off")],
+          ]
+        : [
+            ["all", T("Offen", "Public")],
+            ["mutual", T("Freunde", "Friends")],
+          ];
+      return items
         .map(
           ([k, lbl]) =>
-            `<button type="button" class="soc-seg-btn ${curVal === k ? "active" : ""}" ${attrName}="${k}" title="${esc(S.formatVisLabel(k, false))}">${esc(lbl)}</button>`
+            `<button type="button" class="soc-seg-btn ${normCur === k ? "active" : ""}" ${attrName}="${k}" title="${esc(S.formatVisLabel(k, false))}">${esc(lbl)}</button>`
         )
         .join("");
+    };
 
     const atomUrl = id ? S.atomFeedUrl(id.pubId) : "";
-    const friendGroups = S.getFriendGroups ? S.getFriendGroups() : {};
-    const groupNames = Object.keys(friendGroups);
-    const groupsBarHtml = `
-      <div class="soc-groups-wrap">
-        <div class="soc-groups-row">
-          ${groupNames
-            .map((gn) => {
-              const cnt = (friendGroups[gn] || []).length;
-              return `<span class="soc-grp-pill mono">${esc(gn)} <span class="muted">${cnt}</span><button type="button" class="soc-grp-del" data-soc-del-group="${esc(gn)}" title="${T("Gruppe entfernen", "Remove group")}">×</button></span>`;
-            })
-            .join("")}
-        </div>
-        <div class="soc-inline-form">
-          <input type="text" id="inp-soc-new-group" class="soc-inp" placeholder="${T("Neue Freundesgruppe (z. B. Studio, Familie)…", "New friend group (e.g. Studio, Family)…")}" maxlength="28" />
-          <button type="button" class="btn sm" id="btn-soc-add-group">+ ${T("Gruppe", "Group")}</button>
-        </div>
-      </div>`;
     const peerHtml = peerList.length
       ? peerList
           .map(
             (p) => {
-              const pGroups = new Set(S.getGroupsForPeer ? S.getGroupsForPeer(p.pubId) : []);
-              const grpChips = groupNames.length
-                ? `<div class="soc-peer-groups">${groupNames
-                    .map(
-                      (gn) =>
-                        `<button type="button" class="soc-grp-chip ${pGroups.has(gn) ? "is-on" : ""}" data-soc-peer-group="${esc(p.pubId)}" data-soc-group-name="${esc(gn)}" title="${T(`Zu Freundesgruppe „${gn}“ zuordnen`, `Assign to friend group "${gn}"`)}">${esc(gn)}</button>`
-                    )
-                    .join("")}</div>`
-                : "";
               const shortPeerId = S.formatShortId(p.pubId);
               const showPeerShortId = String(p.name || "").trim().toLowerCase() !== String(shortPeerId || "").trim().toLowerCase();
+              const isFriendOrReq = Number(p.weight || 0) > 0 || !!p.mutual;
+              const statusBadge = p.mutual
+                ? `<span class="soc-badge is-fol mono">${T("Freund ✓", "Friend ✓")}</span>`
+                : isFriendOrReq
+                  ? `<span class="soc-badge mono">${T("Angefragt", "Requested")}</span>`
+                  : "";
               return `<div class="soc-peer-row is-col ${p.mutual ? "is-mutual" : ""}">
                  <div class="soc-peer-top">
                    <span class="soc-peer-lbl">
                      <strong>${esc(p.name)}</strong>
-                     ${p.mutual ? `<span class="soc-badge is-fol mono">${T("↔ Freunde", "↔ Mutual")}</span>` : ""}
+                     ${statusBadge}
                      ${showPeerShortId ? `<span class="mono sm muted">${esc(shortPeerId)}</span>` : ""}
                    </span>
                    <div class="soc-peer-ctrls">
-                     <button type="button" class="soc-micro-btn" data-soc-open-space="${esc(p.pubId)}" title="${T("Nutzer-Tisch & Portfolio öffnen", "Open user desk & portfolio")}">${T("Tisch ↗", "Desk ↗")}</button>
+                     <button type="button" class="soc-micro-btn" data-soc-open-space="${esc(p.pubId)}" title="${T("Tisch & Portfolio öffnen", "Open desk & portfolio")}">${T("Tisch ↗", "Desk ↗")}</button>
                      <div class="soc-seg" role="group">
-                       <button type="button" class="soc-seg-btn ${p.weight === 0 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="0" title="${T("Privat still folgen (nicht im öffentlichen Graphen)", "Silent local follow only")}">${T("Still", "Silent")}</button>
-                       <button type="button" class="soc-seg-btn ${p.weight === 1 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="1" title="${T("Öffentlich bürgen (1× Bekannt)", "Public vouch (1× known)")}">1×</button>
-                       <button type="button" class="soc-seg-btn ${p.weight === 2 ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="2" title="${T("Eng bürgen (2× Freund / innerer Zirkel)", "Close vouch (2× inner circle)")}">${T("2× Eng", "2× Close")}</button>
+                       <button type="button" class="soc-seg-btn ${isFriendOrReq ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="2" title="${T("Als Freund verbinden (beidseitig bestätigt = verschlüsselte Freunde-Karten)", "Connect as friend (mutual = encrypted Friends cards)")}">${T("Freund", "Friend")}</button>
+                       <button type="button" class="soc-seg-btn ${!isFriendOrReq ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="0" title="${T("Nur still folgen (keine gegenseitige Freundschaft)", "Follow only (not a mutual friend)")}">${T("Folgen", "Follow")}</button>
                      </div>
-                     <button type="button" class="soc-micro-btn is-del" data-soc-unfollow="${esc(p.pubId)}" title="${T("Entfernen & Bürgschaft widerrufen", "Remove & revoke vouch")}">×</button>
+                     <button type="button" class="soc-micro-btn is-del" data-soc-unfollow="${esc(p.pubId)}" title="${T("Entfernen", "Remove")}">×</button>
                    </div>
                  </div>
-                 ${grpChips}
                </div>`;
             }
           )
           .join("")
-      : `<div class="muted sm">${T("Noch niemand im Kreis — Folge-Link einfügen oder im Reader auf „Still“ / „Bürgen“ klicken.", "No contacts yet — paste a follow link or click Silent / Vouch in Reader.")}</div>`;
+      : `<div class="muted sm">${T("Noch niemand verbunden — Profil-Link (#u=…) einfügen und auf „+ Freund“ oder „Folgen“ klicken.", "No contacts yet — paste a profile link (#u=…) and click + Friend or Follow.")}</div>`;
 
     const muteHtml = muteList.length
       ? `<div class="soc-sub-blk">
@@ -30923,17 +30931,11 @@
       : "";
 
     const filterHint =
-      prefs.readFilter === "mutual"
-        ? T("Nur gegenseitig bestätigte Freunde (beide haben füreinander gebürgt).", "Mutually confirmed friends only (both vouched for each other).")
-        : prefs.readFilter === "deg1"
-          ? T("Nur direkte Kontakte (1. Grad: gebürgt oder still gefolgt).", "Direct contacts only (1st degree: vouched or silently followed).")
-          : prefs.readFilter === "deg2"
-            ? T("Direkte Kontakte + Kontakte deiner gebürgten Kontakte (bis 2. Grad, mit Bürge-Pfad).", "Direct contacts + friends of your vouched contacts (up to 2nd degree, with bridge path).")
-            : prefs.readFilter === "deg3"
-              ? T("Dein erweitertes Vertrauens-Netz bis 3. Grad (Sybil-sicher über ausgehende Bürgschaften).", "Your extended trust network up to 3rd degree (Sybil-safe outgoing vouches).")
-              : prefs.readFilter === "named"
-                ? T("Wegwerf-IDs (anonyme Einmal-Kommentare) werden vollständig ausgeblendet.", "Disposable burner IDs are completely hidden.")
-                : T("Zeigt alle Stimmen am Relay; dein Netzwerk steht oben mit Bürge-Pfad.", "Shows all voices on the relay; your network ranks first with bridge paths.");
+      normSrcFilter === "mutual"
+        ? T("Zeigt nur Beiträge von deinen gegenseitigen Freunden.", "Shows posts from your mutual friends only.")
+        : normSrcFilter === "named"
+          ? T("Blendet anonyme Wegwerf-Kommentare aus.", "Hides anonymous burner comments.")
+          : T("Zeigt alle offenen Stimmen sowie verschlüsselte Freunde-Beiträge.", "Shows all public voices plus encrypted friends posts.");
 
     const prof = S.getLocalProfile();
     const cb = prof.cardBack;
@@ -31329,16 +31331,16 @@
 
       <div class="soc-sub-blk">
         <div class="soc-row-between">
-          <span class="mono sm">${T("FREUNDE & GRUPPEN", "FRIENDS & GROUPS")} (${peerList.length})</span>
-          <span class="mono sm muted">${wotSum.mutualCount}↔ · ${wotSum.deg1}·1° / ${wotSum.deg2}·2° / ${wotSum.deg3}·3°</span>
+          <span class="mono sm">${T("FREUNDE & KONTAKTE", "FRIENDS & CONTACTS")} (${peerList.length})</span>
+          <span class="mono sm muted">${wotSum.mutualCount} ${wotSum.mutualCount === 1 ? T("Freund", "friend") : T("Freunde", "friends")}</span>
         </div>
-        ${groupsBarHtml}
         <div class="soc-inline-form">
           <input type="text" id="inp-soc-follow" class="soc-inp mono" placeholder="${T("Profil-Link (#u=…) oder ID…", "Profile link (#u=…) or ID…")}" />
-          <button type="button" class="btn primary sm" id="btn-soc-request-follow" title="${T("Freundschaftsanfrage signiert ans Relay senden", "Send signed friend request via relay")}">${T("Anfragen", "Request")}</button>
-          <button type="button" class="btn ghost sm" id="btn-soc-add-follow" title="${T("Nur still lokal folgen (keine Anfrage)", "Silent local follow only (no request)")}">${T("Still", "Follow")}</button>
+          <button type="button" class="btn primary sm" id="btn-soc-request-follow" title="${T("Freundschaftsanfrage senden", "Send friend request")}">${T("+ Freund", "+ Friend")}</button>
+          <button type="button" class="btn ghost sm" id="btn-soc-add-follow" title="${T("Nur folgen (ohne Freundschaft)", "Follow only (no friendship)")}">${T("Folgen", "Follow")}</button>
         </div>
         <div class="soc-peer-list">${peerHtml}</div>
+        <div id="soc-reseal-slot"></div>
       </div>
 
       <div class="soc-sub-blk soc-p2p-blk" id="soc-p2p-section">
@@ -31404,14 +31406,14 @@
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
           ${atomUrl ? `<div class="soc-row-between"><span class="mono sm muted">${T("Externer RSS/Atom-Export", "External RSS/Atom feed")}</span><a class="btn ghost sm" href="${esc(atomUrl)}" target="_blank" rel="noopener noreferrer">Atom XML ↗</a></div>` : ""}
           <div class="soc-vis-grid">
-            <span class="mono sm muted">${T("Inhalt", "Content")}</span>
-            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-cvis", prefs.defaultContentVis)}</div>
-            <span class="mono sm muted">${T("Fotos", "Photos")}</span>
-            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-mvis", prefs.defaultMediaVis)}</div>
-            <span class="mono sm muted">${T("Name", "Name")}</span>
-            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-nvis", prefs.defaultNameVis)}</div>
+            <span class="mono sm muted">${T("Standard", "Default")}</span>
+            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-cvis", prefs.defaultContentVis, false)}</div>
+            <span class="mono sm muted">${T("Fotos (Offen)", "Photos (Public)")}</span>
+            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-mvis", prefs.defaultMediaVis, true)}</div>
+            <span class="mono sm muted">${T("Name (Offen)", "Name (Public)")}</span>
+            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-nvis", prefs.defaultNameVis, true)}</div>
           </div>
-          <div class="muted sm">${T("Für „↔ Freunde“ wird direkt im Browser Ende-zu-Ende verschlüsselt (ECDH + AES-256-GCM); 1.–3. Grad prüft das Relay anhand signierter Anfragen.", "For '↔ Mutual', content is end-to-end encrypted in your browser (ECDH + AES-256-GCM); 1st–3rd degree tiers are enforced by the relay.")}</div>
+          <div class="muted sm">${T("3 klare Stufen überall (Blatt, Karte, Portfolio & Fach-Paket): Privat · Freunde (E2EE) · Offen. Freunde-Inhalte werden direkt im Browser Ende-zu-Ende verschlüsselt (ECDH + AES-256-GCM).", "3 clear levels everywhere (Sheet, Card, Portfolio & Bay Bundle): Private · Friends (E2EE) · Public. Friends content is end-to-end encrypted in your browser (ECDH + AES-256-GCM).")}</div>
           <div class="mono sm muted" style="margin-top:4px;">${T("RELAY-ADRESSE (AUSTAUSCHBARER BRIEFKASTEN)", "RELAY ADDRESS (SWAPPABLE MAILBOX)")}</div>
           <div class="soc-inline-form">
             <input type="url" id="inp-soc-relay" class="soc-inp mono" value="${esc(prefs.relayUrl || "")}" placeholder="${T("Standard (dieser Server)", "Default (this server)")}" />
@@ -31419,12 +31421,54 @@
           </div>
         </div>
       </details>`;
+    for (const detId of _openDetails) {
+      const dEl = document.getElementById(detId);
+      if (dEl && body.contains(dEl)) dEl.open = true;
+    }
+    for (const [did, val] of Object.entries(_savedDrafts)) {
+      const el = document.getElementById(did);
+      if (el && body.contains(el) && !el.value) el.value = val;
+    }
+    if (_focusedId) {
+      const fEl = document.getElementById(_focusedId);
+      if (fEl && body.contains(fEl)) {
+        try {
+          fEl.focus({ preventScroll: true });
+          if (_selStart !== null && typeof fEl.setSelectionRange === "function") {
+            fEl.setSelectionRange(_selStart, _selStart);
+          }
+        } catch {}
+      }
+    }
     if (p2pUiState.scannerActive && p2pScannerStream) {
       const vid = $("#soc-p2p-scan-video");
       if (vid && vid.srcObject !== p2pScannerStream) {
         vid.srcObject = p2pScannerStream;
         vid.play().catch(() => {});
       }
+    }
+    if (typeof S.findUnsealedOwnE2eePosts === "function") {
+      S.findUnsealedOwnE2eePosts()
+        .then((pending) => {
+          const slot = $("#soc-reseal-slot");
+          if (!slot || !slot.isConnected) return;
+          if (!pending || !pending.length) {
+            slot.innerHTML = "";
+            return;
+          }
+          const n = pending.length;
+          slot.innerHTML = `
+            <div class="soc-p2p-consent-box" style="margin-top:6px;">
+              <div class="muted sm">${esc(T(
+                `${n} ältere${n === 1 ? "r Freunde-Beitrag ist" : " Freunde-Beiträge sind"} noch nicht für alle aktuellen Freunde versiegelt.`,
+                `${n} older friends ${n === 1 ? "post is" : "posts are"} not yet sealed for all current mutual friends.`
+              ))}</div>
+              <div class="soc-btn-row" style="margin-top:4px;">
+                <button type="button" class="btn primary sm" id="btn-soc-reseal-e2ee">${T("Für alle Freunde freischalten (E2E)", "Unlock for all friends (E2E)")}</button>
+              </div>
+            </div>`;
+        })
+        .catch(() => {});
     }
   }
 
@@ -32118,6 +32162,9 @@
             revoked: !!copy.sharedRoom.revoked,
           };
         }
+        if (Array.isArray(copy.detachedRoomIds) && copy.detachedRoomIds.length) {
+          copy.detachedRoomIds = copy.detachedRoomIds.slice(-24);
+        }
         return copy;
       });
     const rawSheets = window.FEED_SHEET && typeof window.FEED_SHEET.exportDocs === "function"
@@ -32336,22 +32383,62 @@
             lsp.curatedCardIds = unionCur;
             changed = true;
           }
+          // Merge detachedRoomIds (so ending/leaving a Live Room NEVER resurrects via paired Device Vault!)
+          const mergedDetached = Array.from(
+            new Set([
+              ...(Array.isArray(lsp.detachedRoomIds) ? lsp.detachedRoomIds : []),
+              ...(Array.isArray(rsp.detachedRoomIds) ? rsp.detachedRoomIds : []),
+            ].filter(Boolean))
+          ).slice(-24);
+          if (mergedDetached.length !== (lsp.detachedRoomIds || []).length) {
+            lsp.detachedRoomIds = mergedDetached;
+            changed = true;
+          }
+          const detachedSet = new Set(mergedDetached);
+          if (lsp.sharedRoom && lsp.sharedRoom.roomId && detachedSet.has(lsp.sharedRoom.roomId)) {
+            delete lsp.sharedRoom;
+            changed = true;
+          }
           // Merge Live Room membership independently of lastUsedAt & NEVER overwrite local rev / lastSyncAt / dirty / dirtySeq!
-          if (rsp.sharedRoom && typeof rsp.sharedRoom === "object" && rsp.sharedRoom.roomId && rsp.sharedRoom.roomKey) {
-            if (!lsp.sharedRoom || rsp.sharedRoom.roomId !== lsp.sharedRoom.roomId) {
-              lsp.sharedRoom = {
-                roomId: String(rsp.sharedRoom.roomId),
-                roomKey: String(rsp.sharedRoom.roomKey),
-                ownerPubId: String(rsp.sharedRoom.ownerPubId || ""),
-                writePolicy: rsp.sharedRoom.writePolicy === "owner" ? "owner" : "anyone",
-                rev: 0,
-                revoked: !!rsp.sharedRoom.revoked,
-                lastSyncAt: 0,
-                dirty: false,
-                dirtySeq: 0,
-                lastError: "",
-              };
-              changed = true;
+          if (
+            rsp.sharedRoom &&
+            typeof rsp.sharedRoom === "object" &&
+            rsp.sharedRoom.roomId &&
+            rsp.sharedRoom.roomKey &&
+            !detachedSet.has(String(rsp.sharedRoom.roomId))
+          ) {
+            if (!lsp.sharedRoom) {
+              if (!rsp.sharedRoom.revoked) {
+                lsp.sharedRoom = {
+                  roomId: String(rsp.sharedRoom.roomId),
+                  roomKey: String(rsp.sharedRoom.roomKey),
+                  ownerPubId: String(rsp.sharedRoom.ownerPubId || ""),
+                  writePolicy: rsp.sharedRoom.writePolicy === "owner" ? "owner" : "anyone",
+                  rev: 0,
+                  revoked: false,
+                  lastSyncAt: 0,
+                  dirty: false,
+                  dirtySeq: 0,
+                  lastError: "",
+                };
+                changed = true;
+              }
+            } else if (rsp.sharedRoom.roomId !== lsp.sharedRoom.roomId) {
+              if (!rsp.sharedRoom.revoked) {
+                lsp.sharedRoom = {
+                  roomId: String(rsp.sharedRoom.roomId),
+                  roomKey: String(rsp.sharedRoom.roomKey),
+                  ownerPubId: String(rsp.sharedRoom.ownerPubId || ""),
+                  writePolicy: rsp.sharedRoom.writePolicy === "owner" ? "owner" : "anyone",
+                  rev: 0,
+                  revoked: false,
+                  lastSyncAt: 0,
+                  dirty: false,
+                  dirtySeq: 0,
+                  lastError: "",
+                };
+                changed = true;
+              }
             } else {
               if (rsp.sharedRoom.ownerPubId && !lsp.sharedRoom.ownerPubId) {
                 lsp.sharedRoom.ownerPubId = String(rsp.sharedRoom.ownerPubId);
@@ -33493,7 +33580,7 @@
     if (card.visibility === "e2ee" || card.visibility === "friends") return true;
     if (card.socialE2ee) return true;
     if (card.socialContentVis && card.socialContentVis !== "all") return true;
-    if (card.socialMediaVis && card.socialMediaVis !== "all") return true;
+    if (card.socialMediaVis && card.socialMediaVis !== "all" && card.socialMediaVis !== "none") return true;
     return false;
   }
 
@@ -34185,14 +34272,26 @@
     });
   }
 
+  function isCardFriendsE2eeForBundle(c) {
+    if (!c || isBuiltInDemoCard(c)) return false;
+    if (c.visibility === "e2ee") return true;
+    if (c.socialE2ee) return true;
+    if (c.socialContentVis === "mutual") return true;
+    return false;
+  }
+
   function countSpaceExportCards(sp = activeSpace()) {
     let pubCount = 0;
+    let friendsCount = 0;
     let privCount = 0;
+    let relayOnlyCount = 0;
     for (const c of collectSpaceCandidateCards(sp)) {
       if (isCardShareablePublicly(c)) pubCount += 1;
+      else if (isCardFriendsE2eeForBundle(c)) friendsCount += 1;
       else if ((c.isUserLocal || c.isForgeDoc) && c.visibility === "local") privCount += 1;
+      else if (isCardRestrictedByDegree(c)) relayOnlyCount += 1;
     }
-    return { pubCount, privCount };
+    return { pubCount, friendsCount, privCount, relayOnlyCount };
   }
 
   async function exportSpaceBundleJson(sp = activeSpace(), { includePrivate = false } = {}) {
@@ -34201,30 +34300,83 @@
       sp.syncId = sp.sharedRoom?.roomId || `sync-${fnv64Hex(`${sp.id}|${sp.name}|${Date.now()}`)}`;
       persistSpacesLocal();
     }
+    const S = window.FEED_SOCIAL;
+    const canEncryptMutual = !!(S && typeof S.encryptObjectForMutuals === "function" && window.crypto?.subtle);
     const pins = activePins(sp);
+    const pm = spacePlacements(sp);
     const spaceCandidates = collectSpaceCandidateCards(sp);
+    const hasE2eeCandidates = spaceCandidates.some(
+      (c) => !isCardShareablePublicly(c) && (isCardFriendsE2eeForBundle(c) || (includePrivate && (c.isUserLocal || c.isForgeDoc) && c.visibility === "local"))
+    );
+    if (hasE2eeCandidates && canEncryptMutual && typeof S.fetchWotGraph === "function") {
+      try {
+        await Promise.race([
+          S.fetchWotGraph({ force: true }),
+          new Promise((r) => setTimeout(r, 3500)),
+        ]);
+      } catch {}
+    }
     const shareableCards = [];
     const shareableIds = new Set();
+    const e2eeCards = [];
+    let friendsE2eeCount = 0;
+    let privE2eeCount = 0;
+    let maxFriendRecipients = 0;
     let skippedPrivate = 0;
+    let skippedRelayOnly = 0;
     for (const c of spaceCandidates) {
-      if (isCardShareablePublicly(c) || (includePrivate && (c.isUserLocal || c.isForgeDoc) && c.visibility === "local")) {
+      if (isCardShareablePublicly(c)) {
         ensureCardBaseRevision(c);
         markCardRevisionsSynced(c);
         if (!isBuiltInDemoCard(c)) ENG.saveLocalCard(c).catch(() => {});
         const clean = sanitizeCardForPublicShare(c);
         shareableCards.push(clean);
         shareableIds.add(clean.id);
+      } else if (isCardFriendsE2eeForBundle(c) || (includePrivate && (c.isUserLocal || c.isForgeDoc) && c.visibility === "local")) {
+        const isPrivNote = !isCardFriendsE2eeForBundle(c);
+        if (!canEncryptMutual) {
+          skippedPrivate += 1;
+          continue;
+        }
+        try {
+          ensureCardBaseRevision(c);
+          markCardRevisionsSynced(c);
+          if (!isBuiltInDemoCard(c)) ENG.saveLocalCard(c).catch(() => {});
+          const clean = sanitizeCardForPublicShare(c);
+          clean.visibility = isPrivNote ? "local" : "e2ee";
+          clean.socialE2ee = true;
+          const pos = pm && pm[clean.id] && typeof pm[clean.id].gx === "number" && typeof pm[clean.id].gy === "number"
+            ? { gx: pm[clean.id].gx, gy: pm[clean.id].gy, updatedAt: Number(pm[clean.id].updatedAt || Date.now()) }
+            : null;
+          const encRes = await S.encryptObjectForMutuals(
+            { card: clean, placement: pos, bundleKind: isPrivNote ? "private" : "friends" },
+            { channel: c.channel || "" }
+          );
+          if (encRes && encRes.envelope) {
+            e2eeCards.push(encRes.envelope);
+            if (Number(encRes.friendCount || 0) > maxFriendRecipients) {
+              maxFriendRecipients = Number(encRes.friendCount || 0);
+            }
+            if (isPrivNote) privE2eeCount += 1;
+            else friendsE2eeCount += 1;
+          }
+        } catch {
+          // Strict fail-closed: NEVER downgrade an E2EE or private card to plaintext!
+          skippedPrivate += 1;
+        }
+      } else if (isCardRestrictedByDegree(c)) {
+        skippedRelayOnly += 1;
       } else {
         skippedPrivate += 1;
       }
     }
-    const pm = spacePlacements(sp);
     const placements = {};
     for (const [cid, pos] of Object.entries(pm || {})) {
       if (!shareableIds.has(cid) || !pos || typeof pos.gx !== "number" || typeof pos.gy !== "number") continue;
       placements[cid] = { gx: pos.gx, gy: pos.gy, updatedAt: Number(pos.updatedAt || Date.now()) };
     }
     const tombstones = normalizeRoomTombstones(sp);
+    // Strict privacy: ONLY bundle blobs referenced by PUBLIC shareableCards (never leak private/friend blobs in plaintext!)
     const blobs = await collectBlobsForExport(shareableCards, [], 4_000_000, 14_000_000);
     const isHomeDeskExp = sp.id === "mein-tisch" || (state.spaces[0] && sp.id === state.spaces[0].id);
     const activeRssUrls = sp.collectionOnly
@@ -34238,13 +34390,17 @@
           })
           .map((s) => s.url)
           .slice(0, 8);
+    const cleanRecipe = decodeRecipe(encodeRecipe(sp));
+    if (Array.isArray(cleanRecipe.curatedCardIds)) {
+      cleanRecipe.curatedCardIds = cleanRecipe.curatedCardIds.filter((id) => shareableIds.has(id));
+    }
     const payload = {
       schema: "feed-space-bundle-v1",
-      bundleFormat: 2,
+      bundleFormat: 3,
       syncId: sp.syncId,
       roomId: sp.sharedRoom && !sp.sharedRoom.revoked ? sp.sharedRoom.roomId : "",
       exportedAt: new Date().toISOString(),
-      recipe: decodeRecipe(encodeRecipe(sp)),
+      recipe: cleanRecipe,
       activeAdapters: (state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) ? state.coreLoop.activeAdapters : []),
       rssUrls: sp.liveOnly ? activeRssUrls : [],
       pinnedCardIds: pins.filter((p) => shareableIds.has(p.baseId)).map((p) => p.baseId),
@@ -34252,6 +34408,7 @@
       tombstones,
       removedCardIds: Object.keys(tombstones).slice(-120),
       cards: shareableCards,
+      ...(e2eeCards.length ? { e2eeCards } : {}),
       blobs,
     };
     const slug = String(sp.name || "raum").toLowerCase().replace(/[^a-z0-9äöüß]+/g, "-").replace(/^-|-$/g, "") || "raum";
@@ -34261,12 +34418,24 @@
     a.download = `${slug}.feed-space.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    const privNote = includePrivate
-      ? T(" (inkl. eigener Notizen & Verlauf)", " (incl. own notes & history)")
-      : skippedPrivate
-        ? T(` · ${skippedPrivate} private lokal behalten`, ` · ${skippedPrivate} private kept local`)
-        : "";
-    toast(T(`Kurier-Paket „${sp.name}“ exportiert (${shareableCards.length} Karten${privNote})`, `Courier bundle "${sp.name}" exported (${shareableCards.length} cards${privNote})`));
+    // Always disarm the opt-in private checkbox after export so private notes never accidentally ride along on later exports
+    if (includePrivate && state.spaceExportIncludePrivate) {
+      state.spaceExportIncludePrivate[sp.id] = false;
+      if (state.spacesDrawerOpen) renderSpacesOverview();
+    }
+    const notes = [`${shareableCards.length} ${T("öffentl.", "public")}`];
+    if (friendsE2eeCount) notes.push(`${friendsE2eeCount} ${T("Freunde E2E", "friends E2E")}`);
+    if (privE2eeCount) notes.push(`${privE2eeCount} ${T("privat E2E", "private E2E")}`);
+    if (friendsE2eeCount + privE2eeCount > 0) {
+      notes.push(
+        maxFriendRecipients > 0
+          ? T(`versiegelt für ${maxFriendRecipients} Freund${maxFriendRecipients === 1 ? "" : "e"}`, `sealed for ${maxFriendRecipients} friend${maxFriendRecipients === 1 ? "" : "s"}`)
+          : T("für 0 Freunde — nur eigene Geräte; nach Freundschaft neu exportieren", "for 0 friends — own devices only; re-export after friending")
+      );
+    }
+    if (skippedPrivate) notes.push(`${skippedPrivate} ${T("privat lokal behalten", "private kept local")}`);
+    if (skippedRelayOnly) notes.push(`${skippedRelayOnly} ${T("nur am Relay", "relay-only skipped")}`);
+    toast(T(`Kurier-Paket „${sp.name}“ exportiert (${notes.join(" · ")})`, `Courier bundle "${sp.name}" exported (${notes.join(" · ")})`));
   }
 
   /* ==================== v178–v199: E2EE SHARED LIVE BAY ROOMS (#room=<id>:<key> + KEY ROTATION + OFFLINE AUTO-HEAL) ==================== */
@@ -34403,12 +34572,13 @@
       scheduleSharedRoomPush(sp);
     }
     if (dirty) persistSpacesLocal();
+    return dirty;
   }
 
   function notifyRoomsForCard(card, explicitSp = null) {
     if (!card || !card.id) return;
     if (!isCardAllowedInSharedRoom(card)) {
-      if (card.roomShared) retractCardFromSharedRooms(card);
+      retractCardFromSharedRooms(card);
       return;
     }
     const targets = new Set();
@@ -34711,6 +34881,9 @@
       if (pull || shouldPush) {
         const curRev = !forceFullResync && sp.sharedRoom.lastSyncAt ? Number(sp.sharedRoom.rev || 0) : 0;
         const res = await S.pullSharedRoom(roomId, roomKey, { sinceRev: curRev });
+        if (!sp.sharedRoom || sp.sharedRoom.roomId !== roomId) {
+          return { ok: false, detached: true };
+        }
         if (res && res.disabled) {
           return { ok: false, disabled: true };
         }
@@ -34772,6 +34945,9 @@
             expectedRev: Number(sp.sharedRoom.rev || 0),
             writePolicy: polArg,
           });
+          if (!sp.sharedRoom || sp.sharedRoom.roomId !== roomId) {
+            return { ok: false, detached: true };
+          }
           if (pRes && pRes.conflict && pRes.remoteData) {
             const mConf = await mergeSharedRoomSnapshot(sp, pRes.remoteData, {
               rev: pRes.remoteRev,
@@ -35051,15 +35227,39 @@
     }
   }
 
+  function detachSharedRoomLocally(sp) {
+    if (!sp) return "";
+    const oldId = String(sp.sharedRoom?.roomId || "");
+    if (_roomPushTimers.has(sp.id)) {
+      clearTimeout(_roomPushTimers.get(sp.id));
+      _roomPushTimers.delete(sp.id);
+    }
+    if (oldId) {
+      _roomSyncBusy.delete(oldId);
+      _roomFullResyncedIds.delete(oldId);
+      sp.detachedRoomIds = Array.from(new Set([...(Array.isArray(sp.detachedRoomIds) ? sp.detachedRoomIds : []), oldId])).slice(-24);
+    }
+    delete sp.sharedRoom;
+    sp.lastUsedAt = Date.now();
+    try {
+      if (typeof location !== "undefined" && oldId && String(location.hash || "").includes(oldId)) {
+        history.replaceState(null, "", location.pathname + location.search);
+      }
+    } catch {}
+    persistSpacesLocal();
+    scheduleDeviceVaultPush();
+    renderSpacePills();
+    renderSpacesOverview();
+    return oldId;
+  }
+
   async function endSharedRoomForBay(sp) {
     const S = window.FEED_SOCIAL;
     if (!S || !sp || !sp.sharedRoom) return;
-    const oldId = sp.sharedRoom.roomId;
-    const res = await S.deleteSharedRoom(oldId).catch((e) => ({ ok: false, error: String(e?.message || e) }));
-    delete sp.sharedRoom;
-    persistSpacesLocal();
-    renderSpacePills();
-    renderSpacesOverview();
+    const oldId = detachSharedRoomLocally(sp);
+    const res = oldId
+      ? await S.deleteSharedRoom(oldId).catch((e) => ({ ok: false, error: String(e?.message || e) }))
+      : { ok: true };
     toast(
       res.ok
         ? T(`Live-Raum „${sp.name}“ am Relay beendet (lokale Kopie bleibt)`, `Live room "${sp.name}" ended on relay (local copy kept)`)
@@ -35069,10 +35269,7 @@
 
   function leaveSharedRoomForBay(sp) {
     if (!sp || !sp.sharedRoom) return;
-    delete sp.sharedRoom;
-    persistSpacesLocal();
-    renderSpacePills();
-    renderSpacesOverview();
+    detachSharedRoomLocally(sp);
     toast(T(`Live-Raum „${sp.name}“ verlassen (lokale Kopie bleibt)`, `Left live room "${sp.name}" (local copy kept)`));
   }
 
@@ -35225,10 +35422,49 @@
       let addedCount = 0;
       let updatedCount = 0;
       let conflictCount = 0;
+      let decryptedE2eeCount = 0;
+      let lockedE2eeCount = 0;
+      const e2eePlacements = {};
       const mergedIds = [];
 
+      const incomingCards = [];
       for (const rawCard of obj.cards || []) {
         if (!rawCard || !rawCard.id) continue;
+        // Defense in depth: never accept degree-restricted cards from plaintext array
+        if (isCardRestrictedByDegree(rawCard)) continue;
+        incomingCards.push({ rawCard, fromE2ee: false });
+      }
+      if (Array.isArray(obj.e2eeCards) && obj.e2eeCards.length) {
+        const S = window.FEED_SOCIAL;
+        for (const envStr of obj.e2eeCards) {
+          if (!S || typeof S.decryptObjectEnvelope !== "function") {
+            lockedE2eeCount += 1;
+            continue;
+          }
+          try {
+            const dec = await S.decryptObjectEnvelope(envStr);
+            if (dec && dec.ok && dec.payload && dec.payload.card && dec.payload.card.id) {
+              const decCard = dec.payload.card;
+              decCard.socialE2ee = true;
+              decCard.socialE2eeDecrypted = true;
+              decCard.roomShared = false;
+              if (dec.payload.bundleKind === "private") decCard.visibility = "local";
+              else decCard.visibility = "e2ee";
+              incomingCards.push({ rawCard: decCard, fromE2ee: true });
+              if (dec.payload.placement && typeof dec.payload.placement.gx === "number" && typeof dec.payload.placement.gy === "number") {
+                e2eePlacements[decCard.id] = dec.payload.placement;
+              }
+              decryptedE2eeCount += 1;
+            } else {
+              lockedE2eeCount += 1;
+            }
+          } catch {
+            lockedE2eeCount += 1;
+          }
+        }
+      }
+
+      for (const { rawCard, fromE2ee } of incomingCards) {
         const tb = tombstones[rawCard.id];
         if (tb) {
           if (isCardNewerThanTombstone(rawCard, tb)) delete tombstones[rawCard.id];
@@ -35238,7 +35474,13 @@
         const mRes = mergeCardVersions(existing, rawCard, { spId: targetSp.id });
         const card = mRes.card;
         if (!card) continue;
-        if (targetSp.sharedRoom && !targetSp.sharedRoom.revoked && isCardAllowedInSharedRoom(card)) card.roomShared = true;
+        if (fromE2ee) {
+          card.socialE2ee = true;
+          card.socialE2eeDecrypted = true;
+          card.roomShared = false;
+        } else if (targetSp.sharedRoom && !targetSp.sharedRoom.revoked && isCardAllowedInSharedRoom(card)) {
+          card.roomShared = true;
+        }
         if (!existing) {
           DATA.cards.unshift(card);
           addedCount += 1;
@@ -35281,11 +35523,15 @@
       targetSp.roomRemovedCardIds = Object.keys(tombstones).slice(-120);
       targetSp.curatedCardIds = Array.from(curatedSet);
 
-      // Merge 2D desk placements (newest move wins)
-      if (obj.placements && typeof obj.placements === "object") {
+      // Merge 2D desk placements (newest move wins — including decrypted E2EE card positions!)
+      const allIncomingPlacements = {
+        ...(obj.placements && typeof obj.placements === "object" ? obj.placements : {}),
+        ...e2eePlacements,
+      };
+      if (Object.keys(allIncomingPlacements).length) {
         const pm = spacePlacements(targetSp);
         let pmChanged = false;
-        for (const [cid, rPos] of Object.entries(obj.placements)) {
+        for (const [cid, rPos] of Object.entries(allIncomingPlacements)) {
           if (!cid || activeRemoved.has(cid) || !rPos || typeof rPos.gx !== "number" || typeof rPos.gy !== "number") continue;
           const lPos = pm[cid];
           const rTs = Number(rPos.updatedAt || 0);
@@ -35329,11 +35575,17 @@
         const parts = [];
         if (addedCount) parts.push(T(`${addedCount} neu`, `${addedCount} new`));
         if (updatedCount) parts.push(T(`${updatedCount} aktualisiert`, `${updatedCount} updated`));
+        if (decryptedE2eeCount) parts.push(T(`${decryptedE2eeCount} E2E entschlüsselt`, `${decryptedE2eeCount} E2E decrypted`));
+        if (lockedE2eeCount) parts.push(T(`${lockedE2eeCount} E2E nicht für deinen Schlüssel versiegelt (bei neuer Freundschaft Paket neu exportieren)`, `${lockedE2eeCount} E2E not sealed for your key (re-export bundle after friending)`));
         if (conflictCount) parts.push(T(`${conflictCount} Konflikt${conflictCount === 1 ? "" : "e"} gesichert`, `${conflictCount} conflict${conflictCount === 1 ? "" : "s"} preserved`));
         const summary = parts.length ? parts.join(" · ") : T("bereits aktuell", "already up to date");
         toast(T(`Kurier-Paket in „${targetSp.name}“ zusammengeführt (${summary})`, `Courier bundle merged into "${targetSp.name}" (${summary})`));
       } else {
-        toast(T(`Kurier-Paket „${targetSp.name}“ importiert (${mergedIds.length} Karten)!`, `Courier bundle "${targetSp.name}" imported (${mergedIds.length} cards)!`));
+        const extra = [];
+        if (decryptedE2eeCount) extra.push(T(`${decryptedE2eeCount} E2E entschlüsselt`, `${decryptedE2eeCount} E2E decrypted`));
+        if (lockedE2eeCount) extra.push(T(`${lockedE2eeCount} E2E nicht für deinen Schlüssel versiegelt (bei neuer Freundschaft Paket neu exportieren)`, `${lockedE2eeCount} E2E not sealed for your key (re-export bundle after friending)`));
+        const tail = extra.length ? ` · ${extra.join(" · ")}` : "";
+        toast(T(`Kurier-Paket „${targetSp.name}“ importiert (${mergedIds.length} Karten${tail})!`, `Courier bundle "${targetSp.name}" imported (${mergedIds.length} cards${tail})!`));
       }
     } catch (err) {
       toast(`Fach-Import fehlgeschlagen: ${err.message || err}`);
@@ -43076,19 +43328,28 @@
         if (meta && meta.sheetDocId) {
           const loc = DATA.cards.find((c) => c && c.isUserLocal && c.sheetDocId === meta.sheetDocId);
           if (loc) {
-            if (meta.revoked) {
-              delete loc.relayPostId;
-              delete loc.socialContentVis;
-              loc.visibility = "local";
-              loc.meta = loc.replyTo ? T("Antwort-Blatt · lokal", "Reply sheet · local") : T("Blatt · lokal", "Sheet · local");
-              ENG.saveLocalCard(loc).catch(() => {});
-            } else if (meta.postId) {
-              loc.relayPostId = meta.postId;
-              const cVis = String(meta.contentVis || loc.socialContentVis || "all");
-              loc.socialContentVis = cVis;
-              loc.visibility = cVis === "all" ? "public" : cVis === "mutual" ? "e2ee" : "friends";
-              loc.meta = `${loc.replyTo ? T("Antwort-Blatt", "Reply sheet") : T("Blatt", "Sheet")} · ${ENG.visibilityShort(loc.visibility)}`;
-              ENG.saveLocalCard(loc).catch(() => {});
+              if (meta.revoked) {
+                delete loc.relayPostId;
+                delete loc.socialContentVis;
+                delete loc.socialMediaVis;
+                delete loc.channel;
+                loc.visibility = "local";
+                loc.meta = loc.replyTo ? T("Antwort-Blatt · lokal", "Reply sheet · local") : T("Blatt · lokal", "Sheet · local");
+                retractCardFromSharedRooms(loc);
+                ENG.saveLocalCard(loc).catch(() => {});
+              } else if (meta.postId) {
+                loc.relayPostId = meta.postId;
+                const cVis = String(meta.contentVis || loc.socialContentVis || "all");
+                loc.socialContentVis = cVis;
+                loc.visibility = cVis === "all" ? "public" : cVis === "mutual" ? "e2ee" : "friends";
+                if (cVis === "mutual" && typeof meta.friendGroup === "string") {
+                  loc.channel = meta.friendGroup.trim().slice(0, 32);
+                } else if (cVis === "all") {
+                  delete loc.channel;
+                }
+                loc.meta = `${loc.replyTo ? T("Antwort-Blatt", "Reply sheet") : T("Blatt", "Sheet")} · ${ENG.visibilityShort(loc.visibility, loc.channel || "")}`;
+                if (!isCardAllowedInSharedRoom(loc)) retractCardFromSharedRooms(loc);
+                ENG.saveLocalCard(loc).catch(() => {});
               const dupIdx = DATA.cards.findIndex((c) => c && c.id === `soc-${meta.postId}`);
               if (dupIdx >= 0) DATA.cards.splice(dupIdx, 1);
             }
@@ -43851,12 +44112,11 @@
           const ufEl = $("#grid-tiles .tile.is-unfolded");
           if (ufEl) hydrateSocialThreadInHost(ufEl, state.unfoldedCard.card, { force: true });
         }
+        const nowMut = S.getWotSummarySync?.().mutualSet?.has(pid);
         toast(
-          w === 2
-            ? T(`Eng gebürgt (2×): ${pname}`, `Vouched closely (2×): ${pname}`)
-            : w === 1
-              ? T(`Öffentlich gebürgt (1×): ${pname}`, `Vouched publicly (1×): ${pname}`)
-              : T(`Nur noch still gefolgt: ${pname}`, `Switched to silent follow: ${pname}`)
+          w > 0
+            ? (nowMut ? T(`Jetzt befreundet mit ${pname}`, `Now friends with ${pname}`) : T(`Freundschaftsanfrage gesendet an ${pname}`, `Friend request sent to ${pname}`))
+            : T(`Folge jetzt nur noch: ${pname}`, `Switched to follow only: ${pname}`)
         );
       } catch (err) {
         toast(T(`Bürgschaft fehlgeschlagen: ${err.message || err}`, `Vouch failed: ${err.message || err}`));
@@ -43967,6 +44227,40 @@
       toast(added ? T(`Zu „${gn}“ hinzugefügt`, `Added to "${gn}"`) : T(`Aus „${gn}“ entfernt`, `Removed from "${gn}"`));
       return;
     }
+    const resealBtn = e.target.closest("#btn-soc-reseal-e2ee");
+    if (resealBtn && typeof S.resealOwnE2eePosts === "function") {
+      resealBtn.disabled = true;
+      try {
+        const res = await S.resealOwnE2eePosts();
+        for (const rep of res.replacements || []) {
+          for (const loc of DATA.cards) {
+            if (!loc) continue;
+            if (loc.relayPostId === rep.oldId || loc.portfolioPostId === rep.oldId) {
+              loc.relayPostId = rep.newId;
+              if (loc.portfolioPostId === rep.oldId) loc.portfolioPostId = rep.newId;
+              if (loc.isUserLocal) ENG.saveLocalCard(loc).catch(() => {});
+            }
+          }
+        }
+        const myId = S.getIdentitySync();
+        if (myId?.pubId) {
+          await openUserSpace(myId.pubId, { silent: true, keepActiveSpace: true, stayInMode: true }).catch(() => {});
+        }
+        renderSocialSourcesSection();
+        toast(
+          res.resealedCount > 0
+            ? T(
+                `${res.resealedCount} Freunde-Beitr${res.resealedCount === 1 ? "ag" : "äge"} für alle aktuellen Freunde neu versiegelt (E2E ✓)`,
+                `Re-sealed ${res.resealedCount} friends ${res.resealedCount === 1 ? "post" : "posts"} for all current friends (E2E ✓)`
+              )
+            : T("Alle Freunde-Beiträge sind bereits aktuell versiegelt.", "All friends posts are already sealed for current friends.")
+        );
+      } catch (err) {
+        resealBtn.disabled = false;
+        toast(T(`Nachversiegeln fehlgeschlagen: ${err.message || err}`, `Re-sealing failed: ${err.message || err}`));
+      }
+      return;
+    }
     const cbToneBtn = e.target.closest("[data-soc-cb-tone]");
     if (cbToneBtn) {
       const tn = (S.CARD_BACK_TONES || []).find((x) => x.id === cbToneBtn.dataset.socCbTone);
@@ -44034,6 +44328,14 @@
   });
 
   document.addEventListener("change", async (e) => {
+    if (e.target && e.target.id === "cm-soc-content-vis") {
+      const isMut = e.target.value === "mutual";
+      state.readerSocialContentVis = isMut ? "mutual" : "all";
+      const row = e.target.closest(".soc-gate-row");
+      row?.querySelector("#cm-soc-group-wrap")?.classList.toggle("hidden", !isMut);
+      row?.querySelector("#cm-soc-name-wrap")?.classList.toggle("hidden", isMut);
+      return;
+    }
     const chSel = e.target.closest("[data-read-channel]");
     if (!chSel) return;
     const cid = chSel.dataset.readChannel;
@@ -44048,7 +44350,7 @@
     }
     if (state.modal && state.modal.mode === "read" && state.modal.card?.id === card.id) renderCardModal();
     renderGrid();
-    toast(card.channel ? T(`Freundesgruppe: ${card.channel}`, `Friend group: ${card.channel}`) : T("Alle Freunde (1. Grad)", "All friends (1st deg)"));
+    toast(card.channel ? T(`Freundesgruppe: ${card.channel}`, `Friend group: ${card.channel}`) : T("Alle Freunde (E2EE)", "All friends (E2EE)"));
   });
 
   async function importOfflineSocialBundleObject(parsed) {
