@@ -7224,6 +7224,7 @@ _SAFE_IMG_FOCUS_STYLE_RE = re.compile(
     r"^(?:object-position\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s+\d{1,3}(?:\.\d{1,2})?%\s*;?\s*)?"
     r"(?:transform\s*:\s*scale\(\d(?:\.\d{1,2})?\)\s*;\s*transform-origin\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s+\d{1,3}(?:\.\d{1,2})?%\s*;?)?$"
 )
+_SAFE_WF_BAR_STYLE_RE = re.compile(r"^height\s*:\s*\d{1,3}(?:\.\d{1,2})?%\s*;?$")
 _SAFE_SH_STYLE_DATA_RE = re.compile(r"^[a-z0-9#;=_-]{1,160}$", re.I)
 
 
@@ -7235,6 +7236,7 @@ def _is_safe_social_style(val: str) -> bool:
         _SAFE_GRID_STYLE_RE.fullmatch(s)
         or _SAFE_PIN_STYLE_RE.fullmatch(s)
         or _SAFE_IMG_FOCUS_STYLE_RE.fullmatch(s)
+        or _SAFE_WF_BAR_STYLE_RE.fullmatch(s)
     )
 
 

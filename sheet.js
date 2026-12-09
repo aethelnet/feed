@@ -1023,6 +1023,10 @@
     activeMathBlockId: null,
     taggingCardId: null, // inline quick tag add on DB rail card
     moveBlkId: null,     // open "→ Blatt" block move/copy popover
+    openMenuBlkId: null, // v214: open compact "⋯" micro-popover for a block/pane/row
+    openKindBlkId: null, // v214: open compact block-type picker for a block/pane
+    addMoreOpen: false,  // v214: calm "+ Mehr" secondary block-type bar toggle
+    showGrid: false,     // v214: persistent 12-column Swiss grid overlay toggle
     styleBarOpen: false, // v76: calm editorial Sheet Style bar (Font, Rhythm, Paper Tone)
     imgModeByBlock: {},  // v191: { [blockId]: "" | "pin" | "focal" }
     docsSearch: "",      // left-rail Sheets search filter
@@ -1512,7 +1516,12 @@
     if (!br) return { all: [], filtered: [], topTags: [], counts: { all: 0, open: 0, saved: 0, pinned: 0, own: 0 }, mediaCounts: { all: 0, image: 0, text: 0, audio: 0 }, mediaById: new Map() };
     const ctx = br.getContext();
     const allCards = (ctx.cards || []).filter((c) => c && !c.isClearing && !c.isToothGap);
-    const savedSet = new Set(Object.keys(ctx.savedByBaseId || {}));
+    const savedMap = ctx.savedByBaseId || {};
+    const savedSet = new Set(Object.keys(savedMap));
+    const savedAtOf = (c) => {
+      const rec = c && savedMap[c.id];
+      return rec ? Number(rec.savedAt || (rec.feedExtract && rec.feedExtract.savedAt) || 0) : 0;
+    };
     const selSpace = sheetState.spaceId !== "all"
       ? (ctx.spaces || []).find((s) => s.id === sheetState.spaceId) || null
       : null;
@@ -1540,13 +1549,20 @@
       }
       // Strict Space isolation: cards explicitly owned by or dug for another Space never leak via tag overlap!
       const dugList = Array.isArray(c.dugForSpaceIds) ? c.dugForSpaceIds : (c.dugForSpaceId ? [c.dugForSpaceId] : []);
+      const savedRec = savedMap[c.id];
+      const savedInThisSpace = !!(
+        savedRec &&
+        (savedRec.spaceId === selSpace.id || (!savedRec.spaceId && ctx.spaces?.[0]?.id === selSpace.id))
+      );
       const ownedByThisSpace =
         (c.originSpaceId && c.originSpaceId === selSpace.id) ||
         (c.spaceId && c.spaceId === selSpace.id) ||
+        savedInThisSpace ||
         dugList.includes(selSpace.id);
       const ownedByOtherSpace =
         !inCurated &&
         !inPinnedForSpace &&
+        !savedInThisSpace &&
         ((c.originSpaceId && c.originSpaceId !== selSpace.id) ||
           (c.spaceId && c.spaceId !== selSpace.id) ||
           (dugList.length > 0 && !dugList.includes(selSpace.id)));
@@ -1625,9 +1641,16 @@
     });
 
     filtered.sort((a, b) => {
+      if (sheetState.scope === "saved") {
+        const ds = savedAtOf(b) - savedAtOf(a);
+        if (ds !== 0) return ds;
+        return String(a.title || "").localeCompare(String(b.title || ""));
+      }
       const sa = (savedSet.has(a.id) ? 4 : 0) + (pinnedSet.has(a.id) ? 3 : 0) + (a.isUserLocal ? 2 : 0);
       const sb = (savedSet.has(b.id) ? 4 : 0) + (pinnedSet.has(b.id) ? 3 : 0) + (b.isUserLocal ? 2 : 0);
       if (sb !== sa) return sb - sa;
+      const ds = savedAtOf(b) - savedAtOf(a);
+      if (ds !== 0) return ds;
       return String(a.title || "").localeCompare(String(b.title || ""));
     });
 
@@ -1850,7 +1873,7 @@
     const tpl = normalizeSheetTemplate(doc.template);
     const st = normalizeSheetStyle(doc.sheetStyle);
     const parts = [];
-    if (doc.subtitle && forReader) {
+    if (doc.subtitle) {
       parts.push(`<p class="sh-rd-sub">${esc(doc.subtitle)}</p>`);
     }
     for (const b of doc.blocks || []) {
@@ -3728,37 +3751,109 @@
     return "";
   }
 
+  function blockKindGlyph(blk) {
+    if (!blk) return "¶";
+    if (blk.type === "heading") return `H${blk.level || 2}`;
+    if (blk.type === "list") return blk.ordered ? "1." : "•";
+    if (blk.type === "callout") return "▭";
+    if (blk.type === "math") return "∑";
+    if (blk.type === "image") return "▣";
+    if (blk.type === "quote") return "“";
+    if (blk.type === "table") return "⊞";
+    if (blk.type === "divider") return "—";
+    return "¶";
+  }
+
+  function nextSwissRowPreset(widths) {
+    const n = Array.isArray(widths) ? widths.length : 2;
+    const key = widths.join(",");
+    const cycle =
+      n === 2
+        ? ["6,6", "4,8", "8,4", "3,9", "9,3"]
+        : n === 3
+          ? ["4,4,4", "3,6,3", "6,3,3", "3,3,6"]
+          : n === 4
+            ? ["3,3,3,3", "4,4,2,2", "2,4,4,2"]
+            : null;
+    if (!cycle) {
+      const base = Math.max(1, Math.floor(12 / Math.max(1, n)));
+      const eq = Array.from({ length: n }, () => base);
+      eq[0] += Math.max(0, 12 - base * n);
+      return eq;
+    }
+    const idx = cycle.indexOf(key);
+    const nextStr = cycle[(idx + 1) % cycle.length];
+    return nextStr.split(",").map(Number);
+  }
+
+  function nextSwissStackPreset(heights) {
+    const n = Array.isArray(heights) ? heights.length : 2;
+    const key = heights.join(",");
+    const cycle =
+      n === 2
+        ? ["6,6", "4,8", "8,4"]
+        : n === 3
+          ? ["4,4,4", "6,3,3", "3,6,3", "3,3,6"]
+          : null;
+    if (!cycle) return Array.from({ length: n }, () => Math.max(2, Math.round(12 / Math.max(1, n))));
+    const idx = cycle.indexOf(key);
+    return cycle[(idx + 1) % cycle.length].split(",").map(Number);
+  }
+
   function renderPaneMicroBar(blk, parentId, idxInParent, parentType, doc, siblingCount = 2) {
     const curK = blk.type === "heading" ? `h${blk.level || 2}` : blk.type === "list" ? (blk.ordered ? "ol" : "ul") : blk.type;
-    const isTextLike = ["text", "heading", "list", "callout", "math", "image"].includes(blk.type);
-    const kindBtns = isTextLike
-      ? `<button type="button" class="sh-blk-btn ${curK === "text" ? "active" : ""}" data-sh-convert="text" data-sh-bid="${esc(blk.id)}" title="${T("Text", "Text")}">¶</button>
-         <button type="button" class="sh-blk-btn ${curK === "h2" ? "active" : ""}" data-sh-convert="h2" data-sh-bid="${esc(blk.id)}">H</button>
-         <button type="button" class="sh-blk-btn ${curK === "ul" ? "active" : ""}" data-sh-convert="ul" data-sh-bid="${esc(blk.id)}">•</button>
-         <button type="button" class="sh-blk-btn ${curK === "callout" ? "active" : ""}" data-sh-convert="callout" data-sh-bid="${esc(blk.id)}">▭</button>
-         <button type="button" class="sh-blk-btn ${curK === "math" ? "active" : ""}" data-sh-convert="math" data-sh-bid="${esc(blk.id)}">∑</button>
-         <button type="button" class="sh-blk-btn ${curK === "image" ? "active" : ""}" data-sh-convert="image" data-sh-bid="${esc(blk.id)}">▣</button>`
-      : `<span class="sh-blk-kind mono">${blk.type === "quote" ? "“" : blk.type === "table" ? "⊞" : "—"}</span>`;
+    const isConvertible = ["text", "heading", "list", "callout", "math", "image"].includes(blk.type);
+    const isKindOpen = sheetState.openKindBlkId === blk.id;
+    const isMenuOpen = sheetState.openMenuBlkId === blk.id;
+    const isMoveOpen = sheetState.moveBlkId === blk.id;
+    const anyPopOpen = isKindOpen || isMenuOpen || isMoveOpen;
+
+    const kindTrigger = isConvertible
+      ? `<button type="button" class="sh-blk-btn is-kind-chip ${isKindOpen ? "active" : ""}" data-sh-kind-toggle="${esc(blk.id)}" title="${T("Block-Typ wechseln", "Change block type")}">${esc(blockKindGlyph(blk))}</button>`
+      : `<span class="sh-blk-kind mono">${esc(blockKindGlyph(blk))}</span>`;
+
+    const kindPop =
+      isConvertible && isKindOpen
+        ? `<div class="sh-micro-pop is-kind-pop" data-sh-micro-pop="kind">
+             <button type="button" class="sh-pop-chip ${curK === "text" ? "active" : ""}" data-sh-convert="text" data-sh-bid="${esc(blk.id)}">¶ ${T("Text", "Text")}</button>
+             <button type="button" class="sh-pop-chip ${curK === "h2" ? "active" : ""}" data-sh-convert="h2" data-sh-bid="${esc(blk.id)}">H ${T("Titel", "Heading")}</button>
+             <button type="button" class="sh-pop-chip ${curK === "ul" ? "active" : ""}" data-sh-convert="ul" data-sh-bid="${esc(blk.id)}">• ${T("Liste", "List")}</button>
+             <button type="button" class="sh-pop-chip ${curK === "callout" ? "active" : ""}" data-sh-convert="callout" data-sh-bid="${esc(blk.id)}">▭ ${T("Kasten", "Callout")}</button>
+             <button type="button" class="sh-pop-chip ${curK === "math" ? "active" : ""}" data-sh-convert="math" data-sh-bid="${esc(blk.id)}">∑ ${T("Formel", "Math")}</button>
+             <button type="button" class="sh-pop-chip ${curK === "image" ? "active" : ""}" data-sh-convert="image" data-sh-bid="${esc(blk.id)}">▣ ${T("Bild", "Image")}</button>
+           </div>`
+        : "";
+
     const rmAttr =
       parentType === "row"
         ? `data-sh-row-rm-col="${esc(parentId)}::${idxInParent}"`
         : `data-sh-del-blk="${esc(blk.id)}"`;
-    const isMoveOpen = sheetState.moveBlkId === blk.id;
-    const reorderBtns =
+    const reorderItems =
       parentType === "colstack"
-        ? `<button type="button" class="sh-blk-btn" data-sh-pane-move="${esc(blk.id)}::-1" ${idxInParent <= 0 ? "disabled" : ""} title="${T("In Spalte nach oben", "Move up in column")}">↑</button>
-           <button type="button" class="sh-blk-btn" data-sh-pane-move="${esc(blk.id)}::1" ${idxInParent >= siblingCount - 1 ? "disabled" : ""} title="${T("In Spalte nach unten", "Move down in column")}">↓</button>`
-        : `<button type="button" class="sh-blk-btn" data-sh-swap-pane="${esc(blk.id)}" title="${T("Mit Nachbarspalte tauschen", "Swap with sibling column")}">⇄</button>`;
-    return `<div class="sh-col-mini ${isMoveOpen ? "is-move-open" : ""}">
-         <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(blk.id)}" title="${T("Kachel ziehen (links/rechts/oben/unten einrasten oder links auf ein anderes Blatt legen)", "Drag pane (snap or drop onto another sheet)")}">⋮⋮</span>
-         ${kindBtns}
-         <span class="sh-mini-sep"></span>
-         ${blk.type !== "divider" ? `<button type="button" class="sh-blk-btn" data-sh-split-v="${esc(blk.id)}" title="${T("Vertikal teilen (links | rechts)", "Split side-by-side (left | right)")}">|</button>` : ""}
-         <button type="button" class="sh-blk-btn" data-sh-split-h="${esc(blk.id)}" title="${T("Horizontal teilen (oben / unten)", "Split top / bottom")}">—</button>
-         ${reorderBtns}
-         <button type="button" class="sh-blk-btn" data-sh-pane-lift="${esc(blk.id)}" title="${T("Aus Spalte auf volle Blattbreite heben", "Lift out of column to full sheet width")}">↗</button>
-         <button type="button" class="sh-blk-btn ${isMoveOpen ? "active" : ""}" data-sh-move-blk-toggle="${esc(blk.id)}" title="${T("Block in anderes Blatt verschieben oder kopieren", "Move or copy block to another sheet")}">→</button>
-         <button type="button" class="sh-blk-btn is-del" style="margin-left:auto;" ${rmAttr} title="${T("Kachel schließen", "Close pane")}">×</button>
+        ? `<button type="button" class="sh-pop-item" data-sh-pane-move="${esc(blk.id)}::-1" ${idxInParent <= 0 ? "disabled" : ""}><span>↑</span><span>${T("Nach oben", "Move up")}</span></button>
+           <button type="button" class="sh-pop-item" data-sh-pane-move="${esc(blk.id)}::1" ${idxInParent >= siblingCount - 1 ? "disabled" : ""}><span>↓</span><span>${T("Nach unten", "Move down")}</span></button>`
+        : `<button type="button" class="sh-pop-item" data-sh-swap-pane="${esc(blk.id)}"><span>⇄</span><span>${T("Mit Nachbarspalte tauschen", "Swap with sibling")}</span></button>`;
+
+    const menuPop = isMenuOpen
+      ? `<div class="sh-micro-pop is-act-pop" data-sh-micro-pop="menu">
+           ${reorderItems}
+           <button type="button" class="sh-pop-item" data-sh-pane-lift="${esc(blk.id)}"><span>↗</span><span>${T("Auf volle Breite heben", "Lift to full width")}</span></button>
+           <button type="button" class="sh-pop-item" data-sh-move-blk-toggle="${esc(blk.id)}"><span>→</span><span>${T("In anderes Blatt…", "Move to sheet…")}</span></button>
+           <div class="sh-pop-sep"></div>
+           <button type="button" class="sh-pop-item is-del" ${rmAttr}><span>×</span><span>${T("Kachel entfernen", "Close pane")}</span></button>
+         </div>`
+      : "";
+
+    return `<div class="sh-col-mini ${anyPopOpen ? "is-move-open" : ""}">
+         <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(blk.id)}" title="${T("Ziehen zum Verschieben oder seitlich/vertikal einrasten", "Drag to move or snap beside/above another pane")}">⋮⋮</span>
+         ${kindTrigger}
+         <div class="sh-col-mini-right">
+           ${blk.type !== "divider" ? `<button type="button" class="sh-blk-btn" data-sh-split-v="${esc(blk.id)}" title="${T("Nebeneinander teilen (12-Spalten-Raster)", "Split side-by-side (12-col grid)")}">|</button>` : ""}
+           <button type="button" class="sh-blk-btn" data-sh-split-h="${esc(blk.id)}" title="${T("Untereinander teilen", "Split top / bottom")}">—</button>
+           <button type="button" class="sh-blk-btn ${isMenuOpen ? "active" : ""}" data-sh-menu-toggle="${esc(blk.id)}" title="${T("Weitere Aktionen", "More actions")}">⋯</button>
+         </div>
+         ${kindPop}
+         ${menuPop}
          ${doc ? renderMoveToSheetPop(blk.id, doc) : ""}
        </div>`;
   }
@@ -3773,42 +3868,19 @@
     if (node.type === "colstack" && Array.isArray(node.items) && node.items.length >= 2) {
       const heights = normalizeStackHeights(node.heights, node.items.length);
       const nItems = node.items.length;
-      const curKey = heights.join(",");
-      const stackPresets =
-        nItems === 2
-          ? [
-              ["4,8", "1:2"],
-              ["6,6", "1:1"],
-              ["8,4", "2:1"],
-            ]
-          : nItems === 3
-            ? [
-                ["4,4,4", "1:1:1"],
-                ["6,3,3", "2:1:1"],
-                ["3,6,3", "1:2:1"],
-                ["3,3,6", "1:1:2"],
-              ]
-            : nItems === 4
-              ? [["3,3,3,3", "1:1:1:1"]]
-              : [];
+      const ratioChip = heights.join("—");
       const stackCtrl = !isPreview
         ? `<div class="sh-colstack-ctrl">
-             <span class="sh-blk-kind mono" style="padding:0 2px;">${nItems}—</span>
-             ${stackPresets
-               .map(
-                 ([hStr, lbl]) =>
-                   `<button type="button" class="sh-blk-btn ${curKey === hStr ? "active" : ""}" data-sh-stack-heights="${esc(node.id)}::${hStr}" title="${T(`Vertikales Höhenverhältnis ${lbl}`, `Vertical height ratio ${lbl}`)}">${lbl}</button>`
-               )
-               .join("")}
-             ${nItems < 12 ? `<button type="button" class="sh-blk-btn" data-sh-stack-add="${esc(node.id)}" title="${T("Weitere Kachel darunter in dieser Spalte anbauen", "Add another pane below in this column")}">+—</button>` : ""}
-             <button type="button" class="sh-blk-btn" data-sh-stack-swap="${esc(node.id)}" title="${T("Ebenen in Spalte drehen / tauschen", "Swap / rotate vertical panes")}">⇅</button>
+             <button type="button" class="sh-blk-btn is-ratio-chip" data-sh-stack-cycle="${esc(node.id)}" title="${T("Höhenverhältnis durchschalten (oder Haarlinie ziehen · Doppelklick = 1:1)", "Cycle vertical ratio (or drag hairline · double-click = 1:1)")}">${esc(ratioChip)}</button>
+             ${nItems < 12 ? `<button type="button" class="sh-blk-btn" data-sh-stack-add="${esc(node.id)}" title="${T("Weitere Kachel darunter anbauen", "Add pane below")}">+—</button>` : ""}
+             <button type="button" class="sh-blk-btn" data-sh-stack-swap="${esc(node.id)}" title="${T("Ebenen drehen", "Rotate panes")}">⇅</button>
            </div>`
         : "";
       const pieces = [];
       node.items.forEach((item, si) => {
         if (!isPreview && si > 0) {
           pieces.push(
-            `<div class="sh-row-splitter" data-sh-hsplitter="${esc(node.id)}::${si - 1}" title="${T("Horizontale Haarlinie ziehen, um Höhe einzurasten", "Drag horizontal hairline to resize pane height")}"><span class="sh-hsplitter-line"></span><span class="sh-splitter-tip mono">${esc(formatPairFraction(heights[si - 1], heights[si], " — "))}</span></div>`
+            `<div class="sh-row-splitter" data-sh-hsplitter="${esc(node.id)}::${si - 1}" title="${T("Haarlinie ziehen (Doppelklick = 1:1)", "Drag hairline (double-click = 1:1)")}"><span class="sh-hsplitter-line"></span><span class="sh-splitter-tip mono">${esc(formatPairFraction(heights[si - 1], heights[si], " — "))}</span></div>`
           );
         }
         const isContainer = item.type === "row" || item.type === "colstack";
@@ -3831,52 +3903,65 @@
     const widths = normalizeRowWidths(b.widths, b.cols.length, b.ratio);
     const nCols = b.cols.length;
     const curKey = widths.join(",");
+    const ratioChip = widths.join("·");
+    const isMenuOpen = sheetState.openMenuBlkId === b.id;
+    const isMoveOpen = sheetState.moveBlkId === b.id;
     const presets =
       nCols === 2
         ? [
-            ["3,9", "1:3"],
-            ["4,8", "1:2"],
-            ["6,6", "1:1"],
-            ["8,4", "2:1"],
-            ["9,3", "3:1"],
+            ["3,9", "3·9"],
+            ["4,8", "4·8"],
+            ["6,6", "6·6"],
+            ["8,4", "8·4"],
+            ["9,3", "9·3"],
           ]
         : nCols === 3
           ? [
-              ["4,4,4", "1:1:1"],
-              ["3,6,3", "1:2:1"],
-              ["6,3,3", "2:1:1"],
-              ["3,3,6", "1:1:2"],
+              ["4,4,4", "4·4·4"],
+              ["3,6,3", "3·6·3"],
+              ["6,3,3", "6·3·3"],
+              ["3,3,6", "3·3·6"],
             ]
           : nCols === 4
-            ? [["3,3,3,3", "1:1:1:1"]]
+            ? [["3,3,3,3", "3·3·3·3"]]
             : [];
 
+    const rowMenuPop = isMenuOpen
+      ? `<div class="sh-micro-pop is-act-pop" data-sh-micro-pop="menu">
+           ${
+             presets.length
+               ? `<div class="sh-pop-presets">
+                    ${presets.map(([wStr, lbl]) => `<button type="button" class="sh-pop-chip ${curKey === wStr ? "active" : ""}" data-sh-row-widths="${esc(b.id)}::${wStr}">${lbl}</button>`).join("")}
+                  </div>
+                  <div class="sh-pop-sep"></div>`
+               : ""
+           }
+           <button type="button" class="sh-pop-item" data-sh-row-swap="${esc(b.id)}"><span>⇄</span><span>${T("Spalten drehen", "Swap columns")}</span></button>
+           <button type="button" class="sh-pop-item" data-sh-row-unsplit="${esc(b.id)}"><span>≡</span><span>${T("Wieder einspaltig stapeln", "Stack into single column")}</span></button>
+           ${
+             depth === 0
+               ? `<button type="button" class="sh-pop-item" data-sh-move="-1" data-sh-bid="${esc(b.id)}" ${idx === 0 ? "disabled" : ""}><span>↑</span><span>${T("Zeile nach oben", "Move row up")}</span></button>
+                  <button type="button" class="sh-pop-item" data-sh-move="1" data-sh-bid="${esc(b.id)}" ${idx === total - 1 ? "disabled" : ""}><span>↓</span><span>${T("Zeile nach unten", "Move row down")}</span></button>
+                  <button type="button" class="sh-pop-item" data-sh-add-after="text" data-sh-bid="${esc(b.id)}"><span>+</span><span>${T("Absatz darunter", "Paragraph below")}</span></button>
+                  <button type="button" class="sh-pop-item" data-sh-move-blk-toggle="${esc(b.id)}"><span>→</span><span>${T("In anderes Blatt…", "Move to sheet…")}</span></button>`
+               : ""
+           }
+           <div class="sh-pop-sep"></div>
+           <button type="button" class="sh-pop-item is-del" data-sh-del-blk="${esc(b.id)}"><span>×</span><span>${T("Zeile entfernen", "Delete row")}</span></button>
+         </div>`
+      : "";
+
     const rowCtrl = !isPreview
-      ? `<div class="sh-blk-ctrl ${depth > 0 ? "is-nested-row-ctrl" : ""}">
+      ? `<div class="sh-blk-ctrl is-row-ctrl ${depth > 0 ? "is-nested-row-ctrl" : ""} ${isMenuOpen || isMoveOpen ? "is-move-open" : ""}">
            <div class="sh-blk-styles">
-             <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Zeile verschieben", "Drag row")}">⋮⋮</span>
-             <span class="sh-blk-kind mono" style="padding:0 3px;">${nCols}|</span>
-             ${presets
-               .map(
-                 ([wStr, lbl]) =>
-                   `<button type="button" class="sh-blk-btn ${curKey === wStr ? "active" : ""}" data-sh-row-widths="${esc(b.id)}::${wStr}" title="${lbl}">${lbl}</button>`
-               )
-               .join("")}
-             ${nCols < 12 ? `<button type="button" class="sh-blk-btn" data-sh-row-add-col="${esc(b.id)}" title="${T("Weitere Spalte rechts anbauen", "Add another column to the right")}">+|</button>` : ""}
-             <button type="button" class="sh-blk-btn" data-sh-row-swap="${esc(b.id)}" title="${T("Spalten drehen / tauschen", "Swap / rotate columns")}">⇄</button>
-             <button type="button" class="sh-blk-btn" data-sh-row-unsplit="${esc(b.id)}" title="${T("Wieder einspaltig stapeln", "Unsplit back to stacked blocks")}">${T("Einzeln", "Stack")}</button>
+             <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Zeile ziehen", "Drag row")}">⋮⋮</span>
+             <button type="button" class="sh-blk-btn is-ratio-chip" data-sh-row-cycle="${esc(b.id)}" title="${T("12-Spalten-Verhältnis durchschalten (oder Haarlinie ziehen · Doppelklick = gleichmäßig)", "Cycle 12-column Swiss ratio (or drag hairline · double-click = equal)")}">${esc(ratioChip)} <span class="sh-ratio-unit">/12</span></button>
            </div>
            <div class="sh-blk-btns">
-             ${
-               depth === 0
-                 ? `<button type="button" class="sh-blk-btn ${sheetState.moveBlkId === b.id ? "active" : ""}" data-sh-move-blk-toggle="${esc(b.id)}" title="${T("Bereich in anderes Blatt verschieben oder kopieren", "Move or copy split to another sheet")}">${T("→ Blatt", "→ Sheet")}</button>
-                    <button type="button" class="sh-blk-btn" data-sh-move="-1" data-sh-bid="${esc(b.id)}" ${idx === 0 ? "disabled" : ""} title="${T("Nach oben", "Move up")}">↑</button>
-                    <button type="button" class="sh-blk-btn" data-sh-move="1" data-sh-bid="${esc(b.id)}" ${idx === total - 1 ? "disabled" : ""} title="${T("Nach unten", "Move down")}">↓</button>
-                    <button type="button" class="sh-blk-btn" data-sh-add-after="text" data-sh-bid="${esc(b.id)}" title="${T("Absatz darunter einfügen", "Insert paragraph below")}">+</button>`
-                 : ""
-             }
-             <button type="button" class="sh-blk-btn is-del" data-sh-del-blk="${esc(b.id)}" title="${T("Bereich entfernen", "Delete split")}">×</button>
+             ${nCols < 12 ? `<button type="button" class="sh-blk-btn" data-sh-row-add-col="${esc(b.id)}" title="${T("Weitere Spalte rechts anbauen", "Add column to the right")}">+|</button>` : ""}
+             <button type="button" class="sh-blk-btn ${isMenuOpen ? "active" : ""}" data-sh-menu-toggle="${esc(b.id)}" title="${T("Zeilen-Optionen & Presets", "Row options & presets")}">⋯</button>
            </div>
+           ${rowMenuPop}
            ${depth === 0 ? renderMoveToSheetPop(b.id, doc) : ""}
          </div>`
       : "";
@@ -3886,7 +3971,7 @@
     b.cols.forEach((colNode, ci) => {
       if (!isPreview && ci > 0) {
         gridPieces.push(
-          `<div class="sh-col-splitter" data-sh-splitter="${esc(b.id)}::${ci - 1}" title="${T("Haarlinie ziehen, um Spaltenbreite einzurasten", "Drag hairline to resize columns")}"><span class="sh-splitter-line"></span><span class="sh-splitter-tip mono">${esc(formatPairFraction(widths[ci - 1], widths[ci]))}</span></div>`
+          `<div class="sh-col-splitter" data-sh-splitter="${esc(b.id)}::${ci - 1}" title="${T("Haarlinie ziehen zum Einrasten im 12-Spalten-Raster (Doppelklick = gleichmäßig)", "Drag hairline to snap on 12-col grid (double-click = equal)")}"><span class="sh-splitter-line"></span><span class="sh-splitter-tip mono">${widths[ci - 1]} | ${widths[ci]}</span></div>`
         );
       }
       const isColstack = colNode.type === "colstack" && Array.isArray(colNode.items) && colNode.items.length >= 2;
@@ -3901,7 +3986,7 @@
     const gridTpl = isPreview ? buildViewRowTemplate(widths) : buildWriteRowTemplate(widths);
     const rowTufteCls = depth === 0 && normalizeSheetTemplate(doc?.template) === "tufte" ? ` is-tufte-${resolveTuftePlace(b)}` : "";
     return `
-      <div class="sh-blk kind-row ${depth > 0 ? "is-nested-row" : ""}${rowTufteCls}" data-sh-block="${esc(b.id)}">
+      <div class="sh-blk kind-row ${depth > 0 ? "is-nested-row" : ""}${rowTufteCls} ${isMenuOpen || isMoveOpen ? "is-move-open" : ""}" data-sh-block="${esc(b.id)}">
         ${rowCtrl}
         <div class="sh-row-grid ${isPreview ? "is-view" : "is-write"}${rowHasColstack ? " has-colstack" : ""}" data-sh-row-grid="${esc(b.id)}" style="grid-template-columns:${gridTpl};">${gridPieces.join("")}</div>
       </div>`;
@@ -3922,43 +4007,63 @@
     const tuftePlace = tpl === "tufte" ? resolveTuftePlace(b) : "main";
     const tufteBtnHtml =
       tpl === "tufte" && b.type !== "divider" && b.type !== "heading"
-        ? `<button type="button" class="sh-blk-btn ${tuftePlace !== "main" ? "active" : ""}" data-sh-tufte-place="${esc(b.id)}" title="${T("Tufte-Position umschalten (Hauptspalte / Randspalte / Volle Breite)", "Toggle Tufte placement (main / margin / full width)")}">${tuftePlace === "margin" ? T("↦ Rand", "↦ Margin") : tuftePlace === "wide" ? T("↔ Breit", "↔ Wide") : T("Rand?", "Margin?")}</button>`
+        ? `<button type="button" class="sh-blk-btn ${tuftePlace !== "main" ? "active" : ""}" data-sh-tufte-place="${esc(b.id)}" title="${T("Tufte-Position umschalten (Hauptspalte / Randspalte / Volle Breite)", "Toggle Tufte placement (main / margin / full width)")}">${tuftePlace === "margin" ? T("↦ Rand", "↦ Margin") : tuftePlace === "wide" ? T("↔ Breit", "↔ Wide") : T("Rand", "Margin")}</button>`
         : "";
+
+    const isKindOpen = sheetState.openKindBlkId === b.id;
+    const isMenuOpen = sheetState.openMenuBlkId === b.id;
+    const isMoveOpen = sheetState.moveBlkId === b.id;
+    const anyPopOpen = isKindOpen || isMenuOpen || isMoveOpen;
+
+    const kindPop =
+      isTextLike && isKindOpen
+        ? `<div class="sh-micro-pop is-kind-pop" data-sh-micro-pop="kind">
+             <button type="button" class="sh-pop-chip ${curKindKey === "text" ? "active" : ""}" data-sh-convert="text" data-sh-bid="${esc(b.id)}">¶ ${T("Text", "Text")}</button>
+             <button type="button" class="sh-pop-chip ${curKindKey === "h1" ? "active" : ""}" data-sh-convert="h1" data-sh-bid="${esc(b.id)}">H1</button>
+             <button type="button" class="sh-pop-chip ${curKindKey === "h2" ? "active" : ""}" data-sh-convert="h2" data-sh-bid="${esc(b.id)}">H2</button>
+             <button type="button" class="sh-pop-chip ${curKindKey === "h3" ? "active" : ""}" data-sh-convert="h3" data-sh-bid="${esc(b.id)}">H3</button>
+             <button type="button" class="sh-pop-chip ${curKindKey === "ul" ? "active" : ""}" data-sh-convert="ul" data-sh-bid="${esc(b.id)}">• ${T("Liste", "List")}</button>
+             <button type="button" class="sh-pop-chip ${curKindKey === "ol" ? "active" : ""}" data-sh-convert="ol" data-sh-bid="${esc(b.id)}">1. ${T("Num.", "Num.")}</button>
+             <button type="button" class="sh-pop-chip ${curKindKey === "callout" ? "active" : ""}" data-sh-convert="callout" data-sh-bid="${esc(b.id)}">▭ ${T("Kasten", "Callout")}</button>
+           </div>`
+        : "";
+
+    const menuPop = isMenuOpen
+      ? `<div class="sh-micro-pop is-act-pop" data-sh-micro-pop="menu">
+           <button type="button" class="sh-pop-item" data-sh-move="-1" data-sh-bid="${esc(b.id)}" ${idx === 0 ? "disabled" : ""}><span>↑</span><span>${T("Nach oben", "Move up")}</span></button>
+           <button type="button" class="sh-pop-item" data-sh-move="1" data-sh-bid="${esc(b.id)}" ${idx === total - 1 ? "disabled" : ""}><span>↓</span><span>${T("Nach unten", "Move down")}</span></button>
+           <button type="button" class="sh-pop-item" data-sh-add-after="text" data-sh-bid="${esc(b.id)}"><span>+</span><span>${T("Absatz darunter", "Paragraph below")}</span></button>
+           <button type="button" class="sh-pop-item" data-sh-move-blk-toggle="${esc(b.id)}"><span>→</span><span>${T("In anderes Blatt…", "Move to sheet…")}</span></button>
+           <div class="sh-pop-sep"></div>
+           <button type="button" class="sh-pop-item is-del" data-sh-del-blk="${esc(b.id)}"><span>×</span><span>${T("Block entfernen", "Delete block")}</span></button>
+         </div>`
+      : "";
 
     const styleBar = isTextLike
       ? `<div class="sh-blk-styles">
-           <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Block ziehen (links/rechts/oben/unten kacheln)", "Drag block (tile beside or above/below another pane)")}">⋮⋮</span>
-           <button type="button" class="sh-blk-btn ${curKindKey === "text" ? "active" : ""}" data-sh-convert="text" data-sh-bid="${esc(b.id)}" title="${T("Fließtext", "Paragraph")}">¶</button>
-           <button type="button" class="sh-blk-btn ${curKindKey === "h1" ? "active" : ""}" data-sh-convert="h1" data-sh-bid="${esc(b.id)}">H1</button>
-           <button type="button" class="sh-blk-btn ${curKindKey === "h2" ? "active" : ""}" data-sh-convert="h2" data-sh-bid="${esc(b.id)}">H2</button>
-           <button type="button" class="sh-blk-btn ${curKindKey === "h3" ? "active" : ""}" data-sh-convert="h3" data-sh-bid="${esc(b.id)}">H3</button>
-           <button type="button" class="sh-blk-btn ${curKindKey === "ul" ? "active" : ""}" data-sh-convert="ul" data-sh-bid="${esc(b.id)}" title="${T("Aufzählung", "Bullet list")}">•</button>
-           <button type="button" class="sh-blk-btn ${curKindKey === "ol" ? "active" : ""}" data-sh-convert="ol" data-sh-bid="${esc(b.id)}" title="${T("Nummerierte Liste", "Numbered list")}">1.</button>
-           <button type="button" class="sh-blk-btn ${curKindKey === "callout" ? "active" : ""}" data-sh-convert="callout" data-sh-bid="${esc(b.id)}" title="${T("Hervorgehobener Kasten", "Callout box")}">▭</button>
+           <span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Ziehen zum Sortieren — an linken/rechten Rand ziehen für 12-Spalten-Raster", "Drag to reorder — drop on left/right edge to snap into 12-col grid")}">⋮⋮</span>
+           <button type="button" class="sh-blk-btn is-kind-chip ${isKindOpen ? "active" : ""}" data-sh-kind-toggle="${esc(b.id)}" title="${T("Block-Stil wechseln (¶ / H1–H3 / Liste / Kasten)", "Switch block style (¶ / H1–H3 / List / Callout)")}">${esc(blockKindGlyph(b))} <span class="sh-chip-caret">▾</span></button>
+           ${tufteBtnHtml}
          </div>`
-      : `<div class="sh-blk-styles"><span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Block ziehen", "Drag block")}">⋮⋮</span><span class="sh-blk-kind mono">${b.type === "math" ? "∑" : b.type === "quote" ? "“" : b.type === "image" ? "▣" : b.type === "table" ? "⊞" : "—"}</span></div>`;
+      : `<div class="sh-blk-styles"><span class="sh-drag-handle" draggable="true" data-sh-drag-blk="${esc(b.id)}" title="${T("Ziehen zum Sortieren oder Kacheln", "Drag to reorder or tile")}">⋮⋮</span><span class="sh-blk-kind mono">${esc(blockKindGlyph(b))}</span>${tufteBtnHtml}</div>`;
 
-    const isMoveOpen = sheetState.moveBlkId === b.id;
     const controlsHtml = !isPreview
-      ? `<div class="sh-blk-ctrl ${isMoveOpen ? "is-move-open" : ""}">
+      ? `<div class="sh-blk-ctrl ${anyPopOpen ? "is-move-open" : ""}">
            ${styleBar}
            <div class="sh-blk-btns">
-             ${tufteBtnHtml}
-             ${b.type !== "divider" ? `<button type="button" class="sh-blk-btn" data-sh-split-row="${esc(b.id)}" data-sh-split-v="${esc(b.id)}" title="${T("Vertikal teilen (links | rechts)", "Split side-by-side (left | right)")}">|</button>` : ""}
-             <button type="button" class="sh-blk-btn" data-sh-split-h="${esc(b.id)}" title="${T("Horizontal teilen (oben / unten)", "Split top / bottom")}">—</button>
-             <button type="button" class="sh-blk-btn ${isMoveOpen ? "active" : ""}" data-sh-move-blk-toggle="${esc(b.id)}" title="${T("Block in anderes Blatt verschieben oder kopieren", "Move or copy block to another sheet")}">${T("→ Blatt", "→ Sheet")}</button>
-             <button type="button" class="sh-blk-btn" data-sh-move="-1" data-sh-bid="${esc(b.id)}" ${idx === 0 ? "disabled" : ""} title="${T("Nach oben", "Move up")}">↑</button>
-             <button type="button" class="sh-blk-btn" data-sh-move="1" data-sh-bid="${esc(b.id)}" ${idx === total - 1 ? "disabled" : ""} title="${T("Nach unten", "Move down")}">↓</button>
-             <button type="button" class="sh-blk-btn" data-sh-add-after="text" data-sh-bid="${esc(b.id)}" title="${T("Absatz darunter einfügen", "Insert paragraph below")}">+</button>
-             <button type="button" class="sh-blk-btn is-del" data-sh-del-blk="${esc(b.id)}" title="${T("Block entfernen", "Delete block")}">×</button>
+             ${b.type !== "divider" ? `<button type="button" class="sh-blk-btn" data-sh-split-row="${esc(b.id)}" data-sh-split-v="${esc(b.id)}" title="${T("In 2 Spalten teilen (12-Spalten-Raster)", "Split into 2 columns (12-col grid)")}">|</button>` : ""}
+             <button type="button" class="sh-blk-btn" data-sh-split-h="${esc(b.id)}" title="${T("Darunter teilen", "Split below")}">—</button>
+             <button type="button" class="sh-blk-btn ${isMenuOpen ? "active" : ""}" data-sh-menu-toggle="${esc(b.id)}" title="${T("Weitere Aktionen", "More actions")}">⋯</button>
            </div>
+           ${kindPop}
+           ${menuPop}
            ${renderMoveToSheetPop(b.id, doc)}
          </div>`
       : "";
 
     const tufteCls = tpl === "tufte" ? ` is-tufte-${tuftePlace}` : "";
     return `
-      <div class="sh-blk kind-${esc(b.type)}${tufteCls} ${isMoveOpen ? "is-move-open" : ""}" data-sh-block="${esc(b.id)}">
+      <div class="sh-blk kind-${esc(b.type)}${tufteCls} ${anyPopOpen ? "is-move-open" : ""}" data-sh-block="${esc(b.id)}">
         ${controlsHtml}
         <div class="sh-blk-body">${renderLeafInnerHtml(b, cites, eqCounter, isPreview)}</div>
       </div>`;
@@ -4027,14 +4132,21 @@
     const addBarHtml = !isPreview
       ? `<div class="sh-add-bar" role="toolbar" aria-label="${T("Block hinzufügen", "Add block")}">
            <button type="button" class="sh-add-btn" data-sh-add-end="text">${T("+ Absatz", "+ Paragraph")}</button>
-           <button type="button" class="sh-add-btn" data-sh-add-end="heading">${T("+ Kapitel", "+ Heading")}</button>
-           <button type="button" class="sh-add-btn" data-sh-add-end="list">${T("+ Liste", "+ List")}</button>
-           <button type="button" class="sh-add-btn" data-sh-add-end="callout">${T("+ Kasten", "+ Callout")}</button>
-           <button type="button" class="sh-add-btn" data-sh-add-end="table">${T("+ Tabelle", "+ Table")}</button>
-           <button type="button" class="sh-add-btn" data-sh-add-end="row">${T("+ 2 Spalten |", "+ 2 Columns |")}</button>
-           <button type="button" class="sh-add-btn" data-sh-add-end="math">${T("+ Formel", "+ Math")}</button>
+           <button type="button" class="sh-add-btn" data-sh-add-end="row" title="${T("Neue 12-Spalten-Zeile (2 Spalten)", "New 12-column row (2 columns)")}">${T("+ 2 Spalten |", "+ 2 Columns |")}</button>
            <button type="button" class="sh-add-btn" data-sh-add-end="image">${T("+ Bild", "+ Image")}</button>
-           <button type="button" class="sh-add-btn" data-sh-add-end="divider">${T("+ Linie", "+ Rule")}</button>
+           <button type="button" class="sh-add-btn" data-sh-add-end="callout">${T("+ Kasten", "+ Callout")}</button>
+           <button type="button" class="sh-add-btn ${sheetState.addMoreOpen ? "active" : ""}" id="btn-sh-add-more">${sheetState.addMoreOpen ? T("Weniger ▴", "Less ▴") : T("Mehr ▾", "More ▾")}</button>
+           ${
+             sheetState.addMoreOpen
+               ? `<span class="sh-add-more-grp">
+                    <button type="button" class="sh-add-btn" data-sh-add-end="heading">${T("+ Kapitel", "+ Heading")}</button>
+                    <button type="button" class="sh-add-btn" data-sh-add-end="list">${T("+ Liste", "+ List")}</button>
+                    <button type="button" class="sh-add-btn" data-sh-add-end="table">${T("+ Tabelle", "+ Table")}</button>
+                    <button type="button" class="sh-add-btn" data-sh-add-end="math">${T("+ Formel", "+ Math")}</button>
+                    <button type="button" class="sh-add-btn" data-sh-add-end="divider">${T("+ Linie", "+ Rule")}</button>
+                  </span>`
+               : ""
+           }
          </div>`
       : "";
 
@@ -4192,6 +4304,7 @@
             </div>
             <button type="button" class="sh-tb-btn" id="btn-sh-undo" ${canUndoDoc ? "" : "disabled"} title="${T("Rückgängig (Strg+Z)", "Undo (Ctrl+Z)")}">↶</button>
             <button type="button" class="sh-tb-btn" id="btn-sh-redo" ${canRedoDoc ? "" : "disabled"} title="${T("Wiederherstellen (Strg+Shift+Z / Strg+Y)", "Redo (Ctrl+Shift+Z / Ctrl+Y)")}">↷</button>
+            ${!isPreview ? `<button type="button" class="sh-tb-btn ${sheetState.showGrid ? "active" : ""}" id="btn-sh-grid-toggle" title="${T("12-Spalten-Schweizer-Raster ein-/ausblenden (Alt+G) — erscheint beim Ziehen automatisch", "Toggle 12-column Swiss grid (Alt+G) — auto-shows while dragging")}">12| ${T("Raster", "Grid")}</button>` : ""}
             <button type="button" class="sh-tb-btn ${isA4Flow ? "active" : ""}" id="btn-sh-a4-toggle" data-sh-board-mode="${isA4Flow ? "auto" : "a4"}" title="${isA4Flow ? T("Zurück zur adaptiven Breite (wächst mit Spalten nach links/rechts)", "Back to adaptive width (grows horizontally with columns)") : T("A4-Umbruch: ordnet auch breite Spalten sauber auf 794px Druckbreite um", "A4 reflow: cleanly rearranges even wide columns into 794px print width")}">${isA4Flow ? "A4 ✓" : `A4${hCols >= 3 ? ` · ${hCols}|` : ""}`}</button>
             <button type="button" class="sh-tb-btn ${sheetState.styleBarOpen || hasCustomStyle ? "active" : ""}" id="btn-sh-style-toggle" title="${T("Bogen-Stil (Editorial / Tufte / Zine), Schrift & Papier-Ton gestalten", "Style layout (Editorial / Tufte / Zine), font & paper tone")}">${T("Stil", "Style")}${docTpl === "tufte" ? " · Tufte" : docTpl === "zine" ? " · Zine" : hasCustomStyle ? " ·" : ""}</button>
             <span class="sh-tb-stats mono">${wc} ${T("Wörter", "words")} · ${cites.length} ${T("Quellen", "sources")}</span>
@@ -4382,7 +4495,7 @@
             : ""
         }
         <div class="sh-scroll ${isBoard || docTpl === "tufte" ? "is-board-scroll" : ""}">
-          <article class="sh-page sh-tpl-${esc(docTpl)} sh-font-${esc(docStyle.font)} sh-dens-${esc(docStyle.density)} ${isPreview ? "is-preview" : ""} ${isBoard ? "is-board" : ""} ${isA4Flow ? "is-a4-flow" : ""}" style="${pageInlineVars}">
+          <article class="sh-page sh-tpl-${esc(docTpl)} sh-font-${esc(docStyle.font)} sh-dens-${esc(docStyle.density)} ${isPreview ? "is-preview" : ""} ${isBoard ? "is-board" : ""} ${isA4Flow ? "is-a4-flow" : ""} ${!isPreview && sheetState.showGrid ? "is-grid-on" : ""}" style="${pageInlineVars}">
             ${replyBannerHtml}
             <header class="sh-page-head">
               ${
@@ -4400,7 +4513,10 @@
                      <button type="button" class="sh-board-edge is-top mono" data-sh-board-edge="top" title="${T("Nach oben erweitern (oder Karte hier ablegen)", "Expand upward (or drop card here)")}">+ ↑</button>
                      <div class="sh-board-mid">
                        <button type="button" class="sh-board-edge is-left mono" data-sh-board-edge="left" title="${T("Spalte links ans Reißbrett anbauen (oder Karte hier ablegen)", "Expand drafting board left (or drop card here)")}"><span>+</span><span>←</span></button>
-                       <div class="sh-blocks">${blocksHtml}</div>
+                       <div class="sh-blocks">
+                         <div class="sh-swiss-grid" aria-hidden="true">${Array.from({ length: 12 }, (_, gi) => `<span class="sh-swiss-col"><i>${gi + 1}</i></span>`).join("")}</div>
+                         ${blocksHtml}
+                       </div>
                        <button type="button" class="sh-board-edge is-right mono" data-sh-board-edge="right" title="${T("Spalte rechts ans Reißbrett anbauen (oder Karte hier ablegen)", "Expand drafting board right (or drop card here)")}"><span>+</span><span>→</span></button>
                      </div>
                      <button type="button" class="sh-board-edge is-bottom mono" data-sh-board-edge="bottom" title="${T("Nach unten erweitern (oder Karte hier ablegen)", "Expand downward (or drop card here)")}">+ ↓</button>
@@ -4765,6 +4881,20 @@
     host.addEventListener("keydown", (e) => {
       const doc = activeDoc();
       const isAuxInput = !!(e.target && e.target.matches && e.target.matches("#sh-search-inp, #sh-docs-search-inp, #sh-add-tag-inp, #sh-doc-folder-inp, #sh-fmt-prompt-inp, [data-sh-add-card-tag-inp]"));
+      if (!isAuxInput && e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        sheetState.showGrid = !sheetState.showGrid;
+        renderSheet();
+        return;
+      }
+      if (e.key === "Escape" && (sheetState.openMenuBlkId || sheetState.openKindBlkId || sheetState.moveBlkId)) {
+        e.preventDefault();
+        sheetState.openMenuBlkId = null;
+        sheetState.openKindBlkId = null;
+        sheetState.moveBlkId = null;
+        renderSheet();
+        return;
+      }
       if (!isAuxInput && (e.ctrlKey || e.metaKey) && !e.altKey) {
         const lk = e.key.toLowerCase();
         if (lk === "z") {
@@ -5258,6 +5388,9 @@
       if (openDocRow) {
         sheetState.activeId = openDocRow.dataset.shOpenDoc;
         sheetState.activeMathBlockId = null;
+        sheetState.openMenuBlkId = null;
+        sheetState.openKindBlkId = null;
+        sheetState.moveBlkId = null;
         sheetState.mobileRailOpen = false;
         sheetState.relayBarOpen = false;
         persistSheets();
@@ -5295,17 +5428,20 @@
       }
       const swapPaneBtn = e.target.closest("[data-sh-swap-pane]");
       if (swapPaneBtn) {
+        sheetState.openMenuBlkId = null;
         if (swapPaneWithSibling(doc, swapPaneBtn.dataset.shSwapPane)) renderSheet();
         return;
       }
       const paneMoveBtn = e.target.closest("[data-sh-pane-move]");
       if (paneMoveBtn) {
+        sheetState.openMenuBlkId = null;
         const [bid, dStr] = String(paneMoveBtn.dataset.shPaneMove || "").split("::");
         if (bid && movePaneInParent(doc, bid, Number(dStr) || 1)) renderSheet();
         return;
       }
       const paneLiftBtn = e.target.closest("[data-sh-pane-lift]");
       if (paneLiftBtn) {
+        sheetState.openMenuBlkId = null;
         const bid = paneLiftBtn.dataset.shPaneLift;
         if (bid && liftPaneOutToRoot(doc, bid)) {
           renderSheet();
@@ -5340,6 +5476,7 @@
       }
       const widthsBtn = e.target.closest("[data-sh-row-widths]");
       if (widthsBtn) {
+        sheetState.openMenuBlkId = null;
         const [rid, wStr] = widthsBtn.dataset.shRowWidths.split("::");
         const row = findBlockLoc(doc, rid)?.block;
         if (row && row.type === "row" && Array.isArray(row.cols)) {
@@ -5373,13 +5510,70 @@
       }
       const rmColBtn = e.target.closest("[data-sh-row-rm-col]");
       if (rmColBtn) {
+        sheetState.openMenuBlkId = null;
         const [rid, cStr] = rmColBtn.dataset.shRowRmCol.split("::");
         removeColumnFromRow(doc, rid, Number(cStr));
         renderSheet();
         return;
       }
+      const kindPopToggle = e.target.closest("[data-sh-kind-toggle]");
+      if (kindPopToggle) {
+        e.stopPropagation();
+        const bid = kindPopToggle.dataset.shKindToggle;
+        sheetState.openKindBlkId = sheetState.openKindBlkId === bid ? null : bid;
+        sheetState.openMenuBlkId = null;
+        sheetState.moveBlkId = null;
+        renderSheet();
+        return;
+      }
+      const menuPopToggle = e.target.closest("[data-sh-menu-toggle]");
+      if (menuPopToggle) {
+        e.stopPropagation();
+        const bid = menuPopToggle.dataset.shMenuToggle;
+        sheetState.openMenuBlkId = sheetState.openMenuBlkId === bid ? null : bid;
+        sheetState.openKindBlkId = null;
+        sheetState.moveBlkId = null;
+        renderSheet();
+        return;
+      }
+      const rowCycleBtn = e.target.closest("[data-sh-row-cycle]");
+      if (rowCycleBtn) {
+        const rid = rowCycleBtn.dataset.shRowCycle;
+        const row = findBlockLoc(doc, rid)?.block;
+        if (row && row.type === "row" && Array.isArray(row.cols)) {
+          const cur = normalizeRowWidths(row.widths, row.cols.length, row.ratio);
+          row.widths = normalizeRowWidths(nextSwissRowPreset(cur), row.cols.length, row.ratio);
+          row.ratio = row.cols.length === 2 ? Math.round((row.widths[0] / (row.widths[0] + row.widths[1])) * 100) / 100 : 0.5;
+          touchDoc(doc);
+          renderSheet();
+        }
+        return;
+      }
+      const stackCycleBtn = e.target.closest("[data-sh-stack-cycle]");
+      if (stackCycleBtn) {
+        const sid = stackCycleBtn.dataset.shStackCycle;
+        const stack = findBlockLoc(doc, sid)?.block;
+        if (stack && stack.type === "colstack" && Array.isArray(stack.items)) {
+          const cur = normalizeStackHeights(stack.heights, stack.items.length);
+          stack.heights = normalizeStackHeights(nextSwissStackPreset(cur), stack.items.length);
+          touchDoc(doc);
+          renderSheet();
+        }
+        return;
+      }
+      if (e.target.closest("#btn-sh-grid-toggle")) {
+        sheetState.showGrid = !sheetState.showGrid;
+        renderSheet();
+        return;
+      }
+      if (e.target.closest("#btn-sh-add-more")) {
+        sheetState.addMoreOpen = !sheetState.addMoreOpen;
+        renderSheet();
+        return;
+      }
       const swapBtn = e.target.closest("[data-sh-row-swap]");
       if (swapBtn) {
+        sheetState.openMenuBlkId = null;
         const row = findBlockLoc(doc, swapBtn.dataset.shRowSwap)?.block;
         if (row && row.type === "row" && Array.isArray(row.cols)) {
           const w = normalizeRowWidths(row.widths, row.cols.length, row.ratio);
@@ -5398,10 +5592,12 @@
         return;
       }
       const unsplitBtn = e.target.closest("[data-sh-row-unsplit]");
-      if (unsplitBtn) { unsplitRow(doc, unsplitBtn.dataset.shRowUnsplit); renderSheet(); return; }
+      if (unsplitBtn) { sheetState.openMenuBlkId = null; unsplitRow(doc, unsplitBtn.dataset.shRowUnsplit); renderSheet(); return; }
 
       const convBtn = e.target.closest("[data-sh-convert]");
       if (convBtn) {
+        sheetState.openKindBlkId = null;
+        sheetState.openMenuBlkId = null;
         convertBlockKind(doc, convBtn.dataset.shBid, convBtn.dataset.shConvert);
         renderSheet();
         focusBlockEditable(convBtn.dataset.shBid, true);
@@ -5410,6 +5606,7 @@
 
       const moveBtn = e.target.closest("[data-sh-move]");
       if (moveBtn) {
+        sheetState.openMenuBlkId = null;
         const bid = moveBtn.dataset.shBid;
         const delta = Number(moveBtn.dataset.shMove || 0);
         const idx = doc.blocks.findIndex((b) => b.id === bid);
@@ -5434,6 +5631,8 @@
       if (movePopToggle) {
         e.stopPropagation();
         const bid = movePopToggle.dataset.shMoveBlkToggle;
+        sheetState.openMenuBlkId = null;
+        sheetState.openKindBlkId = null;
         sheetState.moveBlkId = sheetState.moveBlkId === bid ? null : bid;
         renderSheet();
         return;
@@ -5451,6 +5650,8 @@
 
       const delBlkBtn = e.target.closest("[data-sh-del-blk]");
       if (delBlkBtn) {
+        sheetState.openMenuBlkId = null;
+        sheetState.openKindBlkId = null;
         const bid = delBlkBtn.dataset.shDelBlk;
         deleteNodeById(doc, bid);
         renderSheet();
@@ -5931,6 +6132,7 @@
                 publishedAt: Date.now(),
               };
               touchDoc(doc, { skipFeedSync: true });
+              publishSheetToFeed(doc, { silent: true, stayInSheet: true });
               sheetState.bridge?.refreshUserSpace?.(posted.pubId, {
                 sheetDocId: doc.id,
                 postId: posted.id,
@@ -5939,6 +6141,14 @@
                 friendGroup: fGrp,
               });
             }
+            sheetState.bridge?.syncSocialFeed?.();
+            try {
+              if (typeof BroadcastChannel !== "undefined") {
+                const bc = new BroadcastChannel("feed_social_sync_v1");
+                bc.postMessage({ type: "relay-post", postId: posted?.id || "", at: Date.now() });
+                bc.close();
+              }
+            } catch {}
             renderSheet();
             const fCnt = Number(posted.e2eeFriendCount || 0);
             const e2eeNote = posted.e2ee
@@ -6017,9 +6227,57 @@
         sheetState.moveBlkId = null;
         renderSheet();
       }
+      if (
+        (sheetState.openMenuBlkId || sheetState.openKindBlkId) &&
+        !e.target.closest("[data-sh-micro-pop]") &&
+        !e.target.closest("[data-sh-menu-toggle]") &&
+        !e.target.closest("[data-sh-kind-toggle]")
+      ) {
+        sheetState.openMenuBlkId = null;
+        sheetState.openKindBlkId = null;
+        renderSheet();
+      }
       if (sheetState.activeMathBlockId && !e.target.closest(`[data-sh-block="${CSS.escape(sheetState.activeMathBlockId)}"]`)) {
         sheetState.activeMathBlockId = null;
         renderSheet();
+      }
+    });
+
+    // Double-click ANY hairline splitter (vertical or horizontal) -> snap cleanly to equal Swiss balance!
+    host.addEventListener("dblclick", (e) => {
+      const vSp = e.target.closest(".sh-col-splitter[data-sh-splitter]");
+      if (vSp) {
+        const [rowId] = vSp.dataset.shSplitter.split("::");
+        const doc = activeDoc();
+        const row = findBlockLoc(doc, rowId)?.block;
+        if (row && row.type === "row" && Array.isArray(row.cols) && row.cols.length >= 2) {
+          e.preventDefault();
+          const n = row.cols.length;
+          const base = Math.max(1, Math.floor(12 / n));
+          const eq = Array.from({ length: n }, () => base);
+          eq[0] += Math.max(0, 12 - base * n);
+          row.widths = normalizeRowWidths(eq, n, 0.5);
+          row.ratio = 0.5;
+          touchDoc(doc);
+          renderSheet();
+        }
+        return;
+      }
+      const hSp = e.target.closest(".sh-row-splitter[data-sh-hsplitter]");
+      if (hSp) {
+        const [stackId] = hSp.dataset.shHsplitter.split("::");
+        const doc = activeDoc();
+        const stack = findBlockLoc(doc, stackId)?.block;
+        if (stack && stack.type === "colstack" && Array.isArray(stack.items) && stack.items.length >= 2) {
+          e.preventDefault();
+          const n = stack.items.length;
+          const base = Math.max(2, Math.floor(12 / n));
+          const eq = Array.from({ length: n }, () => base);
+          eq[0] += Math.max(0, 12 - base * n);
+          stack.heights = normalizeStackHeights(eq, n);
+          touchDoc(doc);
+          renderSheet();
+        }
       }
     });
 
@@ -6050,6 +6308,7 @@
         const availW = Math.max(120, rect.width - splitterTotal);
         const unitPx = availW / totalUnits;
         let curWidths = baseWidths.slice();
+        let didChange = false;
 
         vSp.classList.add("is-dragging");
         document.body.classList.add("sh-is-resizing");
@@ -6060,10 +6319,11 @@
           const nextA = Math.max(minW, Math.min(pairSum - minW, origA + deltaUnits));
           const nextB = pairSum - nextA;
           if (curWidths[pairIdx] === nextA && curWidths[pairIdx + 1] === nextB) return;
+          didChange = true;
           curWidths[pairIdx] = nextA;
           curWidths[pairIdx + 1] = nextB;
           gridEl.style.gridTemplateColumns = buildWriteRowTemplate(curWidths);
-          if (tipEl) tipEl.textContent = formatPairFraction(nextA, nextB);
+          if (tipEl) tipEl.textContent = `${nextA} | ${nextB}`;
         };
 
         const onUp = () => {
@@ -6072,10 +6332,12 @@
           window.removeEventListener("pointercancel", onUp);
           vSp.classList.remove("is-dragging");
           document.body.classList.remove("sh-is-resizing");
-          row.widths = curWidths;
-          row.ratio = row.cols.length === 2 ? Math.round((curWidths[0] / (curWidths[0] + curWidths[1])) * 100) / 100 : 0.5;
-          touchDoc(doc);
-          renderSheet();
+          if (didChange) {
+            row.widths = curWidths;
+            row.ratio = row.cols.length === 2 ? Math.round((curWidths[0] / (curWidths[0] + curWidths[1])) * 100) / 100 : 0.5;
+            touchDoc(doc);
+            renderSheet();
+          }
         };
 
         window.addEventListener("pointermove", onMove);
@@ -6108,6 +6370,7 @@
         const availH = Math.max(140, rect.height - splitterTotal);
         const unitPx = availH / totalUnits;
         let curHeights = baseHeights.slice();
+        let didChange = false;
 
         hSp.classList.add("is-dragging");
         document.body.classList.add("sh-is-resizing-v");
@@ -6118,6 +6381,7 @@
           const nextA = Math.max(minH, Math.min(pairSum - minH, origA + deltaUnits));
           const nextB = pairSum - nextA;
           if (curHeights[pairIdx] === nextA && curHeights[pairIdx + 1] === nextB) return;
+          didChange = true;
           curHeights[pairIdx] = nextA;
           curHeights[pairIdx + 1] = nextB;
           gridEl.style.gridTemplateRows = buildWriteStackTemplate(curHeights);
@@ -6130,9 +6394,11 @@
           window.removeEventListener("pointercancel", onUp);
           hSp.classList.remove("is-dragging");
           document.body.classList.remove("sh-is-resizing-v");
-          stack.heights = curHeights;
-          touchDoc(doc);
-          renderSheet();
+          if (didChange) {
+            stack.heights = curHeights;
+            touchDoc(doc);
+            renderSheet();
+          }
         };
 
         window.addEventListener("pointermove", onMove);
