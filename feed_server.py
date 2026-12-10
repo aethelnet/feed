@@ -856,6 +856,7 @@ class ArticleDistiller(HTMLParser):
         self.page_title = ""
         self.meta: dict[str, str] = {}
         self.rss_links: list[dict[str, str]] = []
+        self.blogroll_candidates: list[dict[str, str]] = []
         self.blocks_main: list[dict] = []
         self.blocks_all: list[dict] = []
         self.images: list[str] = []
@@ -895,7 +896,24 @@ class ArticleDistiller(HTMLParser):
                     "title": attr.get("title", "").strip(),
                     "type": ltype,
                 })
+            elif ("blogroll" in rel or "opml" in ltype or href.lower().endswith(".opml")) and href:
+                self.blogroll_candidates.append({
+                    "url": urllib.parse.urljoin(self.base_url, href),
+                    "label": attr.get("title", "").strip() or "Blogroll",
+                })
             return
+
+        if t == "a":
+            href_hop = (attr.get("href") or "").strip()
+            if href_hop and not href_hop.startswith(("#", "javascript:", "mailto:", "tel:")):
+                full_hop = urllib.parse.urljoin(self.base_url, href_hop)
+                hp = (urllib.parse.urlparse(full_hop).path or "").lower()
+                if (
+                    hp.endswith(".opml")
+                    or re.search(r"(?:^|/)(?:blogroll|links|reads|reading|friends|bookmarks|now|uses|feeds|opml|webring)(?:/|\.html?|\.xml|\.opml|$)", hp, re.I)
+                ) and len(self.blogroll_candidates) < 8:
+                    lbl_hop = clean_ws(attr.get("title") or attr.get("aria-label") or hp.strip("/").split("/")[-1] or "Links")[:60]
+                    self.blogroll_candidates.append({"url": full_hop, "label": lbl_hop})
 
         is_void = t in self.VOID_TAGS
         parent_depth = self.tag_depth
@@ -2145,7 +2163,12 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "archiveFallback": wayback,
         }
     ]
+    seen_out_urls = {url.rstrip("/").lower()}
     for rl in ref_links_src[:6]:
+        u_key = rl["url"].rstrip("/").lower()
+        if u_key in seen_out_urls:
+            continue
+        seen_out_urls.add(u_key)
         rcid = make_cid(rl["url"]).split(":")[1]
         outgoing_links.append({
             "id": f"lnk-ref-{rcid}",
@@ -2155,6 +2178,60 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "archiveFallback": f"https://web.archive.org/web/*/{rl['url']}",
             "isReferencedLink": True,
         })
+
+    # v215: Small-Web Blogroll, OPML & RSS Hop discovery (-2 / -3 depth surfing)
+    small_web_hops: list[dict] = []
+    _blogroll_path_re = re.compile(
+        r"(?:^|/)(?:blogroll|links|reads|reading|friends|bookmarks|now|uses|feeds|opml|webring)(?:/|\.html?|\.xml|\.opml|$)",
+        re.I,
+    )
+    _blogroll_lbl_re = re.compile(r"\b(?:blogroll|links|reads|reading list|friends|opml|rss|atom|webring|indieweb)\b", re.I)
+    for rl in [*parser.blogroll_candidates, *parser.links_all]:
+        if len(small_web_hops) >= 3:
+            break
+        u_raw = rl.get("url") or ""
+        lbl_raw = rl.get("label") or ""
+        u_key = u_raw.rstrip("/").lower()
+        if not u_raw or u_key in seen_out_urls:
+            continue
+        parsed_hop = urllib.parse.urlparse(u_raw)
+        hop_path = (parsed_hop.path or "").lower()
+        is_opml = hop_path.endswith(".opml") or "opml" in lbl_raw.lower()
+        if is_opml or _blogroll_path_re.search(hop_path) or _blogroll_lbl_re.search(lbl_raw):
+            seen_out_urls.add(u_key)
+            hcid = make_cid(u_raw).split(":")[1]
+            hop_kind = "opml" if is_opml else "blogroll"
+            hop_entry = {
+                "id": f"lnk-hop-{hcid}",
+                "label": f"{'OPML' if is_opml else 'Blogroll'} · {lbl_raw[:52] or (parsed_hop.hostname or domain)}",
+                "url": u_raw,
+                "status": "ok",
+                "archiveFallback": f"https://web.archive.org/web/*/{u_raw}",
+                "isReferencedLink": True,
+                "isBlogrollHop": True,
+                "hopKind": hop_kind,
+            }
+            small_web_hops.append(hop_entry)
+            outgoing_links.append(hop_entry)
+    for feed_rec in parser.rss_links[:2]:
+        f_url = (feed_rec.get("url") or "").strip()
+        f_key = f_url.rstrip("/").lower()
+        if not f_url or f_key in seen_out_urls:
+            continue
+        seen_out_urls.add(f_key)
+        hcid = make_cid(f_url).split(":")[1]
+        hop_entry = {
+            "id": f"lnk-rss-{hcid}",
+            "label": f"RSS · {clean_ws(feed_rec.get('title') or domain)[:52]}",
+            "url": f_url,
+            "status": "ok",
+            "archiveFallback": f"https://web.archive.org/web/*/{f_url}",
+            "isReferencedLink": True,
+            "isBlogrollHop": True,
+            "hopKind": "rss",
+        }
+        small_web_hops.append(hop_entry)
+        outgoing_links.append(hop_entry)
 
     src_label = (
         "Bandcamp" if is_bandcamp
@@ -2200,6 +2277,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "signals": {"text": {"terms": text_terms, "era": dg_meta.get("era")}},
             "calmFriendly": True,
             "outgoingLinks": outgoing_links,
+            "smallWebHops": small_web_hops,
             "depthFloors": {},
         },
         "discoveredFeeds": parser.rss_links[:4],
@@ -2491,6 +2569,11 @@ def resolve_smart_feed_url(raw_input: str, *, allow_local_test: bool = False) ->
     if m_fedi and s.startswith("@"):
         return f"https://{m_fedi.group(2).lower()}/@{m_fedi.group(1)}.rss", ""
 
+    # 2b. Lemmy community shorthand: !synthesizers@lemmy.world
+    m_lemmy = re.fullmatch(r"!([A-Za-z0-9_.-]{1,64})@([A-Za-z0-9.-]+\.[A-Za-z]{2,24})", s)
+    if m_lemmy:
+        return f"https://{m_lemmy.group(2).lower()}/feeds/c/{m_lemmy.group(1)}.xml?sort=Active", ""
+
     url = s if re.match(r"^https?://", s, flags=re.I) else f"https://{s}"
     try:
         parsed = urllib.parse.urlparse(url)
@@ -2525,6 +2608,18 @@ def resolve_smart_feed_url(raw_input: str, *, allow_local_test: bool = False) ->
         m_gh = re.fullmatch(r"/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/?", path)
         if m_gh and m_gh.group(1).lower() not in ("topics", "explore", "trending", "settings", "orgs", "marketplace"):
             return url, f"https://github.com/{m_gh.group(1)}/{m_gh.group(2)}/releases.atom"
+
+    # 7. Lemmy community URL -> official Atom feed fallback
+    m_lc = re.fullmatch(r"/c/([A-Za-z0-9_.-]{2,64})/?", path)
+    if host and m_lc and host not in ("youtube.com", "www.youtube.com"):
+        return url, f"https://{host}/feeds/c/{m_lc.group(1)}.xml?sort=Active"
+
+    # 8. Discourse forum category/root -> .rss / /latest.rss fallback
+    m_dc = re.fullmatch(r"/c/([A-Za-z0-9_/-]{2,120})/?", path)
+    if host and m_dc and not path.lower().endswith(".rss"):
+        return url, f"https://{host}/c/{m_dc.group(1).strip('/')}.rss"
+    if host in ("llllllll.co", "community.vcvrack.com", "forum.mod.audio", "community.monome.org") and path in ("", "/"):
+        return url, f"https://{host}/latest.rss"
 
     return url, ""
 
@@ -2588,6 +2683,10 @@ ADAPTER_CATALOG: list[dict] = [
     {"id": "youtube", "label": "YouTube", "modality": "video", "requiresKey": True, "keyName": "youtube", "desc": "Video-Suche als Privacy-Embed (eigener API-Key)"},
     {"id": "openlibrary", "label": "OpenLibrary", "modality": "book", "requiresKey": False, "desc": "Bücher, Cover & gemeinfreier Volltext (ohne Key)"},
     {"id": "arxiv", "label": "arXiv", "modality": "paper", "requiresKey": False, "desc": "Forschungspapiere & Abstracts (ohne Key)"},
+    {"id": "smallweb", "label": "Small Web", "modality": "text", "requiresKey": False, "desc": "Kagi Small Web & Wiby — handgeschriebene Blogs & unabhängiges Netz (ohne Key)"},
+    {"id": "marginalia", "label": "Marginalia", "modality": "text", "requiresKey": False, "keyName": "marginalia", "desc": "Nicht-kommerzielle Indie-Web-Suche (ohne Key, optionaler eigener API-Key)"},
+    {"id": "discourse", "label": "Indie-Foren", "modality": "forum", "requiresKey": False, "desc": "Offene Discourse-Foren (llllllll.co, VCV Rack & site:domain.org · ohne Key)"},
+    {"id": "lemmy", "label": "Lemmy", "modality": "forum", "requiresKey": False, "desc": "Unabhängige Fediverse-Communities & Diskussionen (ohne Key)"},
 ]
 
 
@@ -4969,6 +5068,382 @@ def _adapter_dailymotion(query: str, limit: int, keys: dict, *, allow_local_test
     return cards
 
 
+_KAGI_SMALLWEB_CACHE: dict = {"ts": 0.0, "cards": []}
+_KAGI_SMALLWEB_LOCK = threading.Lock()
+_DEFAULT_DISCOURSE_HOSTS = ("llllllll.co", "community.vcvrack.com")
+
+
+def _extract_site_override(query: str) -> tuple[str, str]:
+    """Parse optional `site:example.org` prefix from a query so users can target any Discourse/Lemmy host."""
+    m = re.search(r"(?:^|\s)site:([A-Za-z0-9.-]+\.[A-Za-z]{2,24})(?:\s|$)", query or "", flags=re.I)
+    if not m:
+        return "", clean_ws(query)
+    host = m.group(1).lower().strip(".")
+    rest = clean_ws((query[: m.start()] + " " + query[m.end() :]).strip())
+    return host, rest
+
+
+def _fetch_kagi_smallweb_items(*, allow_local_test: bool = False) -> list[dict]:
+    """Fetch & cache Kagi's open non-commercial Small Web Atom feed for 10 minutes (zero API key)."""
+    now = time.time()
+    with _KAGI_SMALLWEB_LOCK:
+        if _KAGI_SMALLWEB_CACHE["cards"] and (now - float(_KAGI_SMALLWEB_CACHE["ts"])) < 600.0:
+            return list(_KAGI_SMALLWEB_CACHE["cards"])
+    try:
+        raw, ctype, final_url = fetch_url_bytes(
+            "https://kagi.com/api/v1/smallweb/feed/",
+            allow_local_test=allow_local_test,
+            timeout=8.0,
+        )
+        parsed = parse_rss_or_atom(decode_bytes(raw, ctype), final_url, max_items=60)
+        items = list(parsed.get("cards") or [])
+        with _KAGI_SMALLWEB_LOCK:
+            _KAGI_SMALLWEB_CACHE["ts"] = now
+            _KAGI_SMALLWEB_CACHE["cards"] = items
+        return items
+    except Exception:
+        return []
+
+
+def _wiby_search_cards(query: str, limit: int, *, adapter_id: str = "smallweb", allow_local_test: bool = False) -> list[dict]:
+    """Query Wiby's open JSON search for classic handcrafted/indie websites (zero API key)."""
+    cards: list[dict] = []
+    if not query:
+        return cards
+    try:
+        qs = urllib.parse.urlencode({"q": query})
+        raw, ctype, _ = fetch_url_bytes(
+            f"https://wiby.me/json/?{qs}",
+            allow_local_test=allow_local_test,
+            timeout=7.0,
+        )
+        rows = json.loads(decode_bytes(raw, ctype))
+        if not isinstance(rows, list):
+            return cards
+        for row in rows[: max(limit, 1)]:
+            if not isinstance(row, dict):
+                continue
+            item_url = str(row.get("URL") or "").strip()
+            title = clean_ws(str(row.get("Title") or ""))[:140]
+            snippet = clean_ws(str(row.get("Snippet") or ""))[:260]
+            if not item_url or not title:
+                continue
+            host = (urllib.parse.urlparse(item_url).hostname or "smallweb").replace("www.", "")
+            tags, terms = extract_content_tags(title, snippet, host, existing_tags=["smallweb", "indieweb", "essay"])
+            cid = make_cid(f"{adapter_id}:wiby:{item_url}")
+            cards.append({
+                "id": f"ad-sw-{cid.split(':')[1]}",
+                "cid": cid,
+                "pool": "adapter",
+                "adapterId": adapter_id,
+                "isLiveAdapter": True,
+                "cluster": "Small Web",
+                "author": host[:48],
+                "initials": "SW",
+                "color": "#2f6e5e",
+                "format": "text",
+                "calmFriendly": True,
+                "title": title,
+                "body": snippet or f"Unabhängige Website auf {host}",
+                "meta": f"Small Web · {host}",
+                "tags": tags[:6],
+                "minutesAgo": 45,
+                "visibility": "public",
+                "blocks": [{"type": "text", "text": snippet or title}],
+                "outgoingLinks": _adapter_link(item_url, f"{host} · {title}"),
+                "signals": {"text": {"terms": terms, "era": None}},
+            })
+    except Exception:
+        pass
+    return cards
+
+
+def _kagi_smallweb_cards(query: str, limit: int, *, adapter_id: str = "smallweb", allow_local_test: bool = False) -> list[dict]:
+    """Match curated human blogs from Kagi Small Web against query tokens (or surface fresh picks)."""
+    raw_items = _fetch_kagi_smallweb_items(allow_local_test=allow_local_test)
+    if not raw_items:
+        return []
+    q_low = clean_ws(query).lower()
+    q_toks = [t for t in re.findall(r"[a-zäöüß0-9]{3,}", q_low) if t not in _QUERY_STOPWORDS]
+    scored: list[tuple[int, dict]] = []
+    for it in raw_items:
+        hay = f"{it.get('title', '')} {it.get('body', '')} {it.get('author', '')} {' '.join(it.get('tags') or [])}".lower()
+        hits = sum(1 for t in q_toks if t in hay)
+        if hits > 0 or not q_toks or q_low in ("smallweb", "small web", "indieweb", "blogroll", "blogs"):
+            scored.append((hits, it))
+    scored.sort(key=lambda x: (-x[0], int(x[1].get("minutesAgo") or 9999)))
+    cards: list[dict] = []
+    for _, src in scored[: max(limit, 1)]:
+        out_links = list(src.get("outgoingLinks") or [])
+        item_url = str((out_links[0].get("url") if out_links else "") or "").strip()
+        host = (urllib.parse.urlparse(item_url).hostname or src.get("author") or "smallweb").replace("www.", "")
+        title = clean_ws(str(src.get("title") or ""))[:140]
+        body = clean_ws(str(src.get("body") or ""))[:260]
+        if not title:
+            continue
+        tags, terms = extract_content_tags(title, body, host, existing_tags=["smallweb", "blog", *(src.get("tags") or [])])
+        cid = make_cid(f"{adapter_id}:kagi:{item_url or title}")
+        cards.append({
+            "id": f"ad-ks-{cid.split(':')[1]}",
+            "cid": cid,
+            "pool": "adapter",
+            "adapterId": adapter_id,
+            "isLiveAdapter": True,
+            "cluster": "Small Web",
+            "author": clean_ws(str(src.get("author") or host))[:48],
+            "initials": "SW",
+            "color": "#2f6e5e",
+            "format": "text",
+            "calmFriendly": True,
+            "title": title,
+            "body": body or f"Kagi Small Web · {host}",
+            "meta": f"Kagi Small Web · {host}",
+            "tags": tags[:6],
+            "minutesAgo": int(src.get("minutesAgo") or 60),
+            "visibility": "public",
+            "blocks": list(src.get("blocks") or [{"type": "text", "text": body or title}]),
+            "outgoingLinks": out_links or _adapter_link(item_url, f"{host} · {title}"),
+            "signals": {"text": {"terms": terms, "era": None}},
+        })
+    return cards
+
+
+def _adapter_smallweb(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free Small Web adapter combining Kagi Small Web human blogs + Wiby independent web search."""
+    lim = max(1, min(12, int(limit or 6)))
+    wiby_cards = _wiby_search_cards(query, max(2, lim // 2 + 1), adapter_id="smallweb", allow_local_test=allow_local_test)
+    kagi_cards = _kagi_smallweb_cards(query, lim, adapter_id="smallweb", allow_local_test=allow_local_test)
+    merged: list[dict] = []
+    seen_u: set[str] = set()
+    for c in [*kagi_cards, *wiby_cards]:
+        u = str(((c.get("outgoingLinks") or [{}])[0]).get("url") or c["id"]).rstrip("/").lower()
+        if u in seen_u:
+            continue
+        seen_u.add(u)
+        merged.append(c)
+        if len(merged) >= lim:
+            break
+    return merged
+
+
+def _adapter_marginalia(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Marginalia Search API v2 (non-commercial indie web) with graceful Wiby/Kagi Small Web fallback if public quota is spent."""
+    lim = max(1, min(12, int(limit or 6)))
+    api_key = str((keys or {}).get("marginalia") or "public").strip() or "public"
+    cards: list[dict] = []
+    try:
+        qs = urllib.parse.urlencode({"query": query, "count": str(lim)})
+        raw, ctype, _ = fetch_url_bytes(
+            f"https://api2.marginalia-search.com/search?{qs}",
+            allow_local_test=allow_local_test,
+            extra_headers={"API-Key": api_key, "Accept": "application/json"},
+            timeout=7.0,
+        )
+        payload = json.loads(decode_bytes(raw, ctype))
+        results = payload.get("results") if isinstance(payload, dict) else []
+        for row in (results or [])[:lim]:
+            if not isinstance(row, dict):
+                continue
+            item_url = str(row.get("url") or "").strip()
+            title = clean_ws(str(row.get("title") or ""))[:140]
+            desc = clean_ws(str(row.get("description") or ""))[:260]
+            if not item_url or not title:
+                continue
+            host = (urllib.parse.urlparse(item_url).hostname or "marginalia").replace("www.", "")
+            tags, terms = extract_content_tags(title, desc, host, existing_tags=["marginalia", "smallweb", "indieweb"])
+            cid = make_cid(f"marginalia:{item_url}")
+            cards.append({
+                "id": f"ad-mg-{cid.split(':')[1]}",
+                "cid": cid,
+                "pool": "adapter",
+                "adapterId": "marginalia",
+                "isLiveAdapter": True,
+                "cluster": "Marginalia",
+                "author": host[:48],
+                "initials": "MG",
+                "color": "#3d5a6c",
+                "format": "text",
+                "calmFriendly": True,
+                "title": title,
+                "body": desc or f"Marginalia Small Web · {host}",
+                "meta": f"Marginalia · {host}",
+                "tags": tags[:6],
+                "minutesAgo": 30,
+                "visibility": "public",
+                "blocks": [{"type": "text", "text": desc or title}],
+                "outgoingLinks": _adapter_link(item_url, f"{host} · {title}"),
+                "signals": {"text": {"terms": terms, "era": None}},
+            })
+    except Exception:
+        pass
+    if not cards:
+        # Public shared quota exhausted or offline -> seamless Small Web fallback via Wiby + Kagi Small Web
+        cards = _wiby_search_cards(query, lim, adapter_id="marginalia", allow_local_test=allow_local_test)
+        if len(cards) < lim:
+            cards.extend(_kagi_smallweb_cards(query, lim - len(cards), adapter_id="marginalia", allow_local_test=allow_local_test))
+    return cards[:lim]
+
+
+def _adapter_discourse(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free Discourse forum search (defaults to llllllll.co + community.vcvrack.com; supports `site:forum.domain.org <query>`)."""
+    lim = max(1, min(12, int(limit or 6)))
+    site_override, clean_q = _extract_site_override(query)
+    hosts = [site_override] if site_override else list(_DEFAULT_DISCOURSE_HOSTS)
+    if not clean_q:
+        clean_q = "synth"
+    cards: list[dict] = []
+    per_host = max(2, (lim + len(hosts) - 1) // len(hosts))
+    for host in hosts:
+        try:
+            qs = urllib.parse.urlencode({"q": clean_q})
+            raw, ctype, _ = fetch_url_bytes(
+                f"https://{host}/search.json?{qs}",
+                allow_local_test=allow_local_test,
+                extra_headers={"Accept": "application/json"},
+                timeout=7.0,
+            )
+            payload = json.loads(decode_bytes(raw, ctype))
+            topics_by_id = {
+                int(t["id"]): t
+                for t in (payload.get("topics") or [])
+                if isinstance(t, dict) and t.get("id") is not None
+            }
+            seen_topics: set[int] = set()
+            host_added = 0
+            for post in (payload.get("posts") or []):
+                if not isinstance(post, dict):
+                    continue
+                tid = post.get("topic_id")
+                if tid is None:
+                    continue
+                tid_i = int(tid)
+                if tid_i in seen_topics:
+                    continue
+                seen_topics.add(tid_i)
+                topic = topics_by_id.get(tid_i) or {}
+                title = clean_ws(str(topic.get("title") or post.get("blurb") or ""))[:140]
+                slug = str(topic.get("slug") or "t").strip("/")
+                blurb = clean_ws(str(post.get("blurb") or ""))[:260]
+                user = clean_ws(str(post.get("username") or post.get("name") or host))[:48]
+                if not title:
+                    continue
+                post_num = int(post.get("post_number") or 1)
+                topic_url = f"https://{host}/t/{slug}/{tid_i}" + (f"/{post_num}" if post_num > 1 else "")
+                raw_tags = [str(t) for t in (topic.get("tags") or []) if isinstance(t, str)]
+                tags, terms = extract_content_tags(title, blurb, host, existing_tags=["forum", "discourse", *raw_tags])
+                cid = make_cid(f"discourse:{host}:{tid_i}")
+                mins = _parse_minutes_ago(str(post.get("created_at") or topic.get("created_at") or ""))
+                cards.append({
+                    "id": f"ad-dc-{cid.split(':')[1]}",
+                    "cid": cid,
+                    "pool": "adapter",
+                    "adapterId": "discourse",
+                    "isLiveAdapter": True,
+                    "cluster": host,
+                    "author": f"{user} · {host}"[:48],
+                    "initials": "DC",
+                    "color": "#6b543e",
+                    "format": "forum",
+                    "calmFriendly": True,
+                    "title": title,
+                    "body": blurb or f"Thread auf {host}",
+                    "meta": f"Forum · {host}",
+                    "tags": tags[:6],
+                    "minutesAgo": mins,
+                    "visibility": "public",
+                    "blocks": [{"type": "text", "text": blurb or title}],
+                    "outgoingLinks": _adapter_link(topic_url, f"{host} · {title}"),
+                    "signals": {"text": {"terms": terms, "era": None}},
+                })
+                host_added += 1
+                if host_added >= per_host or len(cards) >= lim:
+                    break
+        except Exception:
+            continue
+        if len(cards) >= lim:
+            break
+    return cards[:lim]
+
+
+def _adapter_lemmy(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
+    """Key-free Lemmy / Fediverse community post search (defaults to lemmy.world; supports `site:lemmy.ml <query>`)."""
+    lim = max(1, min(12, int(limit or 6)))
+    site_override, clean_q = _extract_site_override(query)
+    host = site_override or "lemmy.world"
+    if not clean_q:
+        return []
+    cards: list[dict] = []
+    try:
+        qs = urllib.parse.urlencode({"q": clean_q, "type_": "Posts", "sort": "TopAll", "limit": str(lim)})
+        raw, ctype, _ = fetch_url_bytes(
+            f"https://{host}/api/v3/search?{qs}",
+            allow_local_test=allow_local_test,
+            extra_headers={"Accept": "application/json"},
+            timeout=7.0,
+        )
+        payload = json.loads(decode_bytes(raw, ctype))
+        for item in (payload.get("posts") or [])[:lim]:
+            if not isinstance(item, dict):
+                continue
+            post = item.get("post") or {}
+            comm = item.get("community") or {}
+            creator = item.get("creator") or {}
+            counts = item.get("counts") or {}
+            if post.get("removed") or post.get("deleted") or post.get("nsfw"):
+                continue
+            title = clean_ws(str(post.get("name") or ""))[:140]
+            if not title:
+                continue
+            comm_name = clean_ws(str(comm.get("name") or "lemmy"))[:40]
+            creator_name = clean_ws(str(creator.get("name") or "user"))[:36]
+            ext_url = str(post.get("url") or "").strip()
+            ap_id = str(post.get("ap_id") or "").strip()
+            post_id = post.get("id")
+            thread_url = ap_id or (f"https://{host}/post/{post_id}" if post_id else ext_url)
+            body_txt = clean_ws(str(post.get("body") or ""))[:260]
+            thumb = str(post.get("thumbnail_url") or "").strip()
+            cover = proxy_image_url(thumb) if re.match(r"^https?://", thumb, re.I) else None
+            score = int(counts.get("score") or 0)
+            cmts = int(counts.get("comments") or 0)
+            out_links: list[dict] = []
+            if ext_url and re.match(r"^https?://", ext_url, re.I) and ext_url != thread_url:
+                out_links.extend(_adapter_link(ext_url, f"Link · {title}"))
+            if thread_url and re.match(r"^https?://", thread_url, re.I):
+                out_links.extend(_adapter_link(thread_url, f"!{comm_name} · Thread ({cmts})"))
+            tags, terms = extract_content_tags(title, body_txt, host, existing_tags=["forum", "fediverse", "lemmy", comm_name.lower()])
+            cid = make_cid(f"lemmy:{thread_url or title}")
+            blocks: list[dict] = []
+            if cover:
+                blocks.append({"type": "image", "imageUrl": cover, "caption": f"!{comm_name}"})
+            blocks.append({"type": "text", "text": body_txt or f"!{comm_name} · {score}↑ · {cmts} Kommentare"})
+            cards.append({
+                "id": f"ad-lm-{cid.split(':')[1]}",
+                "cid": cid,
+                "pool": "adapter",
+                "adapterId": "lemmy",
+                "isLiveAdapter": True,
+                "cluster": f"!{comm_name}",
+                "author": f"{creator_name} · !{comm_name}"[:48],
+                "initials": "LM",
+                "color": "#3d7a56",
+                "format": "forum",
+                "calmFriendly": True,
+                "coverImage": cover,
+                "title": title,
+                "body": body_txt or f"!{comm_name} auf {host} · {score}↑ · {cmts} Kommentare",
+                "meta": f"Lemmy · !{comm_name}",
+                "tags": tags[:6],
+                "minutesAgo": _parse_minutes_ago(str(post.get("published") or "")),
+                "visibility": "public",
+                "blocks": blocks,
+                "outgoingLinks": out_links,
+                "signals": {"text": {"terms": terms, "era": None}},
+            })
+    except Exception:
+        pass
+    return cards[:lim]
+
+
 def _fetch_bandcamp_tralbum_json(band_id: str, tralbum_id: str, tralbum_type: str = "a", *, allow_local_test: bool = False) -> dict | None:
     """Resolve playable Bandcamp MP3 streams & tracklist via Bandcamp's public JSON API (works cleanly on VPS without HTML bot challenges)."""
     bid = re.sub(r"[^0-9]+", "", str(band_id or ""))
@@ -5728,6 +6203,10 @@ ADAPTER_HANDLERS = {
     "youtube": _adapter_youtube,
     "openlibrary": _adapter_openlibrary,
     "arxiv": _adapter_arxiv,
+    "smallweb": _adapter_smallweb,
+    "marginalia": _adapter_marginalia,
+    "discourse": _adapter_discourse,
+    "lemmy": _adapter_lemmy,
 }
 
 DEFAULT_ADAPTERS = ["audius", "bandcamp", "archive_audio"]

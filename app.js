@@ -1630,7 +1630,7 @@
     dilationFocus: { gx: 0, gy: 0, baseId: null, label: "" }, // Focal anchor card
     openDeckFocus: null, // { spaceId, key, name, ids, returnDilation, originWx, originWy } — isolated 2–3 card deck unfold!
     stackLayerSet: [], // [] = Alle Karten; subset of ["own", "pinned", "saved"] = only selected layers!
-    stackOrder: "layers", // "layers" (Ebenen) | "table" (Tisch) | "custom" (Eigene Folge)
+    stackOrder: "layers", // "layers" (Ebenen) | "table" (Tisch) | "cascade" (Kette) | "custom" (Eigene Folge)
     stackSpread: "deck", // "deck" (Stapel) | "grid" (Raster) | "circle" (Kreis) | "fan" (Fächer)
     stackIndex: 0, // Active top card index in compact Stapel (Anki/Karteikasten flip)
     activeStackCardId: null, // Keeps focused card on top across Stapel & Decks <-> 1× Tisch transitions
@@ -3811,6 +3811,10 @@
   const CORE_ADAPTER_DEFS = [
     { id: "arxiv", label: "arXiv", kind: "Paper", group: "read", mode: "native", needsKey: false },
     { id: "openlibrary", label: "OpenLibrary", kind: "Bücher", group: "read", mode: "native", needsKey: false },
+    { id: "smallweb", label: "Small Web", kind: "Indie", group: "read", mode: "native", needsKey: false },
+    { id: "marginalia", label: "Marginalia", kind: "Indie", group: "read", mode: "native", needsKey: false, keyName: "marginalia" },
+    { id: "discourse", label: "Indie-Foren", kind: "Forum", group: "read", mode: "native", needsKey: false },
+    { id: "lemmy", label: "Lemmy", kind: "Fediverse", group: "read", mode: "native", needsKey: false },
     { id: "wikimedia", label: "Wikimedia", kind: "Foto", group: "visual", mode: "native", needsKey: false },
     { id: "arena", label: "Are.na", kind: "Galerie", group: "visual", mode: "native", needsKey: false },
     { id: "artic", label: "Art Institute", kind: "CC0", group: "visual", mode: "native", needsKey: false },
@@ -4071,6 +4075,10 @@
       archive_audio: "Internet Archive",
       local_media: "Lokal",
       radio_browser: "Webradio",
+      smallweb: "Small Web",
+      marginalia: "Marginalia",
+      discourse: "Indie-Foren",
+      lemmy: "Lemmy",
     };
     const label = labelMap[skey] || String(card?.cluster || card?.author || skey).trim().slice(0, 44) || skey;
     return {
@@ -6942,7 +6950,7 @@
       const customIds = Array.isArray(state.stackCustomOrderBySpace && state.stackCustomOrderBySpace[sp.id])
         ? state.stackCustomOrderBySpace[sp.id]
         : [];
-      const orderMode = ["layers", "table", "custom"].includes(state.stackOrder) ? state.stackOrder : "layers";
+      const orderMode = ["layers", "table", "cascade", "custom"].includes(state.stackOrder) ? state.stackOrder : "layers";
       const spread = ["deck", "grid", "circle", "fan"].includes(state.stackSpread) ? state.stackSpread : "deck";
 
       const tierOf = (ct) => {
@@ -7126,6 +7134,123 @@
         });
       } else if (orderMode === "table") {
         stackCards.sort((a, b) => (a.gy - b.gy) || (a.gx - b.gx));
+      } else if (orderMode === "cascade") {
+        // v215: Keystone & Facet-Chain Stack Sort (inspired by cascade_core.py — zero schema bloat!):
+        // Surfaces load-bearing / cited / branch-root keystones first, flows smoothly through linked &
+        // tag-related cards (capped mini-threads), then pivots to the strongest contrasting topic.
+        const snapKey = `${sp.id}::${layerSnapTag}::cascade`;
+        const snap = state.quarterOrderSnapshot;
+        if (snap && snap.key === snapKey && Array.isArray(snap.ids) && snap.ids.length && stackCards.every((c) => snap.ids.includes(c.baseId))) {
+          const snapIdx = new Map(snap.ids.map((id, idx) => [id, idx]));
+          stackCards.sort((a, b) => (snapIdx.get(a.baseId) ?? 99999) - (snapIdx.get(b.baseId) ?? 99999));
+        } else if (stackCards.length > 1) {
+          const byId = new Map(stackCards.map((c) => [c.baseId, c]));
+          const byCid = new Map(stackCards.filter((c) => c.cid).map((c) => [c.cid, c.baseId]));
+          const byUrl = new Map();
+          for (const c of stackCards) {
+            const u0 = canonicalDedupeUrl((c.outgoingLinks || [])[0]?.url || "");
+            if (u0 && !byUrl.has(u0)) byUrl.set(u0, c.baseId);
+          }
+          const tagSets = new Map();
+          const outRefs = new Map();
+          const inDeg = new Map(stackCards.map((c) => [c.baseId, 0]));
+          for (const c of stackCards) {
+            const tset = new Set(
+              (Array.isArray(c.tags) ? c.tags : [])
+                .map((t) => String(t || "").trim().toLowerCase().replace(/^#/, ""))
+                .filter((t) => t.length >= 2)
+            );
+            const clus = String(c.cluster || "").trim().toLowerCase();
+            if (clus && clus.length >= 2) tset.add(`@${clus}`);
+            tagSets.set(c.baseId, tset);
+
+            const refs = new Set();
+            const addRef = (tid) => {
+              if (tid && tid !== c.baseId && byId.has(tid) && !refs.has(tid)) {
+                refs.add(tid);
+                inDeg.set(tid, (inDeg.get(tid) || 0) + 1);
+              }
+            };
+            if (c.branchedFrom) addRef(c.branchedFrom);
+            if (c.parentId) addRef(c.parentId);
+            if (c.sourceCardId) addRef(c.sourceCardId);
+            for (const cidRef of (Array.isArray(c.citedCardIds) ? c.citedCardIds : [])) {
+              addRef(byId.has(cidRef) ? cidRef : byCid.get(cidRef));
+            }
+            for (const lnk of (Array.isArray(c.outgoingLinks) ? c.outgoingLinks.slice(1) : [])) {
+              const cu = canonicalDedupeUrl(lnk?.url || "");
+              if (cu && byUrl.has(cu)) addRef(byUrl.get(cu));
+            }
+            for (const blk of (Array.isArray(c.blocks) ? c.blocks : [])) {
+              if (blk && blk.citedCardId) addRef(byId.has(blk.citedCardId) ? blk.citedCardId : byCid.get(blk.citedCardId));
+            }
+            outRefs.set(c.baseId, refs);
+          }
+          const tagOverlap = (aId, bId) => {
+            const sa = tagSets.get(aId);
+            const sb = tagSets.get(bId);
+            if (!sa || !sb || !sa.size || !sb.size) return 0;
+            let inter = 0;
+            for (const t of sa) if (sb.has(t)) inter++;
+            return inter ? inter / (sa.size + sb.size - inter) : 0;
+          };
+          const hubCounts = new Map();
+          for (const a of stackCards) {
+            let neigh = 0;
+            for (const b of stackCards) {
+              if (a.baseId !== b.baseId && tagOverlap(a.baseId, b.baseId) >= 0.2) neigh++;
+            }
+            hubCounts.set(a.baseId, neigh);
+          }
+          const keystoneScore = (c) => {
+            const deg = inDeg.get(c.baseId) || 0;
+            const hub = Math.min(5, hubCounts.get(c.baseId) || 0);
+            const ownBonus = (c.isUserLocal || c.isForgeDoc) ? 1.8 : (pinnedIds.has(c.baseId) ? 1.3 : (isCardSaved(c) ? 0.65 : 0));
+            const unseenBonus = lastSeenAt(c) === 0 ? 1.0 : 0;
+            const sub = Number.isFinite(Number(c.substance)) ? Number(c.substance) : 0.4;
+            return deg * 3.2 + hub * 0.42 + ownBonus + unseenBonus + sub * 0.9 + Math.min(1.5, Math.max(-0.5, (c.score || 0) * 0.15));
+          };
+          const remaining = new Map(stackCards.map((c) => [c.baseId, c]));
+          const ordered = [];
+          let prev = null;
+          let threadStreak = 0;
+          while (remaining.size) {
+            let best = null;
+            let bestVal = -Infinity;
+            for (const cand of remaining.values()) {
+              let val = keystoneScore(cand);
+              if (prev) {
+                const directFwd = (outRefs.get(cand.baseId)?.has(prev.baseId)) || (outRefs.get(prev.baseId)?.has(cand.baseId));
+                const sim = tagOverlap(prev.baseId, cand.baseId);
+                if (directFwd) {
+                  val += 5.4;
+                } else if (threadStreak < 4 && sim > 0) {
+                  val += sim * 3.6;
+                } else if (threadStreak >= 4 && sim === 0) {
+                  // Cascade contrast jump: start fresh topic keystone after a 4-card thread!
+                  val += 2.0;
+                } else if (threadStreak >= 4 && sim > 0) {
+                  val -= sim * 1.4;
+                }
+              }
+              if (val > bestVal) {
+                bestVal = val;
+                best = cand;
+              }
+            }
+            if (!best) break;
+            if (prev && (tagOverlap(prev.baseId, best.baseId) > 0 || outRefs.get(best.baseId)?.has(prev.baseId) || outRefs.get(prev.baseId)?.has(best.baseId))) {
+              threadStreak += 1;
+            } else {
+              threadStreak = 1;
+            }
+            ordered.push(best);
+            remaining.delete(best.baseId);
+            prev = best;
+          }
+          stackCards = ordered;
+          state.quarterOrderSnapshot = { key: snapKey, ids: stackCards.map((c) => c.baseId) };
+        }
       } else {
         // Layer order (Own -> Pinned -> Saved most-recent-first -> Feed oldest-unseen);
         // when exclusively viewing "Gemerkt", sort strictly most-recently-saved first!
@@ -15671,7 +15796,7 @@
     const n = stackTiles.length;
     const curIdx = n ? ((state.stackIndex % n) + n) % n : 0;
     const activeLayers = new Set(normalizeStackLayerSet(state.stackLayerSet));
-    const or = ["layers", "table", "custom"].includes(state.stackOrder) ? state.stackOrder : "layers";
+    const or = ["layers", "table", "cascade", "custom"].includes(state.stackOrder) ? state.stackOrder : "layers";
     const sp = ["deck", "grid", "circle", "fan"].includes(state.stackSpread) ? state.stackSpread : "deck";
 
     const flipHtml =
@@ -15712,6 +15837,7 @@
           <span class="scb-lbl">${T("Folge", "Order")}</span>
           <button type="button" class="scb-btn ${or === "layers" ? "is-on" : ""}" data-stack-order="layers">${T("Ebenen", "Layers")}</button>
           <button type="button" class="scb-btn ${or === "table" ? "is-on" : ""}" data-stack-order="table">${T("Tisch", "Desk")}</button>
+          <button type="button" class="scb-btn ${or === "cascade" ? "is-on" : ""}" data-stack-order="cascade" title="${esc(T("Keystones & Themenfäden: tragende Karten zuerst, verknüpfte Karten im Fluss", "Keystones & topic threads: foundational cards first, linked cards in flow"))}">${T("Kette", "Chain")}</button>
           <button type="button" class="scb-btn ${or === "custom" ? "is-on" : ""}" data-stack-order="custom">${T("Eigene", "Custom")}</button>
         </div>
         <span class="scb-sep"></span>
@@ -35935,7 +36061,7 @@
     if (obj.stackView && typeof obj.stackView === "object") {
       if (Array.isArray(obj.stackView.layerSet)) state.stackLayerSet = normalizeStackLayerSet(obj.stackView.layerSet);
       else if (["own", "pinned", "saved"].includes(obj.stackView.layer)) state.stackLayerSet = normalizeStackLayerSet(obj.stackView.layer);
-      if (["layers", "table", "custom"].includes(obj.stackView.order)) state.stackOrder = obj.stackView.order;
+      if (["layers", "table", "cascade", "custom"].includes(obj.stackView.order)) state.stackOrder = obj.stackView.order;
       if (["deck", "grid", "circle", "fan"].includes(obj.stackView.spread)) state.stackSpread = obj.stackView.spread;
       else if (obj.stackView.spread === "line") state.stackSpread = "deck";
     }
@@ -41524,6 +41650,7 @@
     const orBtn = e.target.closest("[data-stack-order]");
     if (orBtn) {
       state.stackOrder = orBtn.dataset.stackOrder;
+      state.quarterOrderSnapshot = null;
       state.stackIndex = 0;
       renderGrid(null, { animateLabyrinth: true });
       return;
