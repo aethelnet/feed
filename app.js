@@ -11228,7 +11228,8 @@
     if (isClosedCollectionSpace(activeSpace())) return;
     const base = DATA.cards.find((c) => c.id === (card.baseId || card.id)) || card;
     if (!base || base._webDepthLoaded || base.archiveIdentifier) return;
-    const isWebCard = !!(base.isRssItem || base.isWebDistilled || base.isWebLinkStub);
+    const isSmallWebAdapter = ["smallweb", "marginalia", "discourse", "lemmy"].includes(base.adapterId);
+    const isWebCard = !!(base.isRssItem || base.isWebDistilled || base.isWebLinkStub || isSmallWebAdapter);
     const primaryLink = Array.isArray(base.outgoingLinks) && base.outgoingLinks[0] && base.outgoingLinks[0].url;
     if (!isWebCard || !primaryLink || !/^https?:\/\//i.test(primaryLink)) return;
 
@@ -24542,15 +24543,29 @@
         const gainedFulltext = distTextLen > existingTextLen + 80 || distTextBlocks.length > textBlocks.length;
         if (gainedFulltext || (!isLegacyTruncatedDistill && hasDistMedia)) {
           base.blocks = distBlocks;
+          if (data.card.body && (data.card.body.length > String(base.body || "").length || base.isWebLinkStub)) {
+            base.body = data.card.body;
+          }
           if (data.card.coverImage && !base.coverImage) base.coverImage = data.card.coverImage;
           if (Array.isArray(data.card.mediaImages) && data.card.mediaImages.length) base.mediaImages = data.card.mediaImages;
+          if (Array.isArray(data.card.outgoingLinks) && data.card.outgoingLinks.length) {
+            const seenOut = new Set((base.outgoingLinks || []).map((l) => l && l.url));
+            const extras = data.card.outgoingLinks.filter((l) => l && l.url && !seenOut.has(l.url));
+            if (extras.length) base.outgoingLinks = [...(base.outgoingLinks || []), ...extras];
+          }
+          if (Array.isArray(data.card.smallWebHops) && data.card.smallWebHops.length) {
+            base.smallWebHops = data.card.smallWebHops;
+          }
           base.isWebDistilled = true;
+          base.isWebLinkStub = false;
           base.distillVersion = Number(data.card.distillVersion || 2);
           if (isLegacyTruncatedDistill && !base._inAppPreview) {
             upsertPersistedCard(base, false).catch(() => {});
           }
           if (state.unfoldedCard && state.unfoldedCard.baseId === base.id) {
             state.unfoldedCard.card.blocks = distBlocks;
+            state.unfoldedCard.card.body = base.body;
+            state.unfoldedCard.card.outgoingLinks = base.outgoingLinks;
             state.unfoldedCard.card.isWebDistilled = true;
             state.unfoldedCard.card.distillVersion = base.distillVersion;
             if (data.card.mediaImages) state.unfoldedCard.card.mediaImages = data.card.mediaImages;
@@ -24558,6 +24573,8 @@
           }
           if (state.modal && state.modal.card && (state.modal.card.id === base.id || state.modal.card.baseId === base.id)) {
             state.modal.card.blocks = distBlocks;
+            state.modal.card.body = base.body;
+            state.modal.card.outgoingLinks = base.outgoingLinks;
             state.modal.card.isWebDistilled = true;
             state.modal.card.distillVersion = base.distillVersion;
           }

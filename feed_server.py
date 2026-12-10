@@ -593,9 +593,12 @@ TAG_STOPWORDS = {
     "used", "using", "very", "via", "want", "was", "watch", "way", "well", "were", "what", "when", "where",
     "which", "while", "who", "why", "will", "with", "without", "work", "world", "would", "year", "years", "yet",
     "you", "your",
-    # Web / feed boilerplate
+    # Web / feed boilerplate & conversational fillers
     "http", "https", "www", "com", "org", "net", "html", "htm", "php", "url", "comments", "points", "feed",
     "rss", "atom", "blog", "uncategorized", "none", "null", "true", "false",
+    "actually", "absolutely", "noticed", "probably", "someone", "everyone", "anything", "everything",
+    "website", "websites", "problem", "problems", "looking", "trying", "wanted", "seems", "looks",
+    "maybe", "real", "quite", "rather", "pretty", "better", "best", "worst", "small", "large",
 }
 
 EDITORIAL_TAG_RULES: list[tuple[str, re.Pattern[str]]] = [
@@ -731,6 +734,8 @@ def extract_content_tags(
         for idx, m in enumerate(token_re.finditer(txt)):
             tok = m.group(0).lower().strip("-")
             if len(tok) < 3 or tok in TAG_STOPWORDS or tok in generic_skip or tok.isdigit():
+                continue
+            if re.match(r"^[a-z]-\d", tok):
                 continue
             if tok == host_root and len(tok) <= 6:
                 continue
@@ -5071,6 +5076,300 @@ def _adapter_dailymotion(query: str, limit: int, keys: dict, *, allow_local_test
 _KAGI_SMALLWEB_CACHE: dict = {"ts": 0.0, "cards": []}
 _KAGI_SMALLWEB_LOCK = threading.Lock()
 _DEFAULT_DISCOURSE_HOSTS = ("llllllll.co", "community.vcvrack.com")
+_SHORTCODE_RE = re.compile(r"(?<!\w):[a-z0-9_+-]{2,32}:(?!\w)", re.I)
+_NAV_SNIPPET_RE = re.compile(
+    r"^(?:skip to (?:content|main)|back to\b|home\s*[\|·/»-]|menu\b|deutsch\s+english|english\s+deutsch|kontakt\s+contact|navigation\b|table of contents\b)",
+    re.I,
+)
+
+
+def _trim_editorial(text: str, max_len: int = 230) -> str:
+    """Trim prose cleanly at a sentence or word boundary — never chop mid-word."""
+    s = clean_ws(text or "")
+    if len(s) <= max_len:
+        return s
+    window = s[:max_len]
+    # Prefer cutting cleanly right after a complete sentence in the second half of the window
+    min_sent = int(max_len * 0.52)
+    sent_cut = -1
+    for m in re.finditer(r"[.!?](?:\s|$)", window):
+        if m.end() >= min_sent:
+            sent_cut = m.start() + 1
+    if sent_cut > 0:
+        return window[:sent_cut].strip()
+    cut = window.rfind(" ")
+    if cut < int(max_len * 0.4):
+        cut = max_len - 1
+    out = window[:cut].rstrip(" ,;:-–—([{/'\"")
+    return (out + "…") if out else s[: max_len - 1] + "…"
+
+
+def _strip_forum_shortcodes(text: str) -> str:
+    return clean_ws(_SHORTCODE_RE.sub(" ", text or ""))
+
+
+def _looks_like_nav_snippet(text: str) -> bool:
+    s = clean_ws(text or "")
+    if not s or len(s) < 34:
+        return True
+    if _NAV_SNIPPET_RE.search(s):
+        return True
+    words = s.split()
+    if len(words) < 6:
+        return True
+    # Pure menu lists like "Home About Links Contact Impressum" (Title-Case words, zero sentence punctuation)
+    if not re.search(r"[.!?]", s) and len(words) <= 10:
+        cap_ratio = sum(1 for w in words if w[:1].isupper()) / max(1, len(words))
+        if cap_ratio >= 0.75:
+            return True
+    return False
+
+
+def _editorialize_markdown_to_blocks(raw_text: str, *, max_blocks: int = 6) -> tuple[str, list[dict], list[tuple[str, str]], str]:
+    """Turn raw Markdown/forum posts into clean typed Feed editorial blocks (quote/code/image/text) + extracted links."""
+    if not raw_text:
+        return "", [], [], ""
+    src = html.unescape(str(raw_text)).replace("\r\n", "\n").replace("\r", "\n")
+    extracted_links: list[tuple[str, str]] = []
+    first_cover = ""
+    blocks: list[dict] = []
+
+    def _clean_inline(line: str) -> str:
+        # Extract Markdown images ![alt](url)
+        nonlocal first_cover
+        def _img_sub(m: re.Match) -> str:
+            nonlocal first_cover
+            alt = clean_ws(m.group(1) or "")[:80]
+            u = (m.group(2) or "").strip()
+            if re.match(r"^https?://", u, re.I):
+                prox = proxy_image_url(u)
+                if not first_cover:
+                    first_cover = prox
+                if len(blocks) < max_blocks:
+                    blocks.append({"type": "image", "imageUrl": prox, "caption": alt})
+            return ""
+        s = re.sub(r"!\[([^\]]*)\]\((https?://[^)\s]+)\)", _img_sub, line)
+        # Extract Markdown links [label](url) -> keep readable label + save link
+        def _lnk_sub(m: re.Match) -> str:
+            lbl = clean_ws(m.group(1) or "")[:80]
+            u = (m.group(2) or "").strip()
+            if re.match(r"^https?://", u, re.I):
+                extracted_links.append((u, lbl or u))
+            return lbl
+        s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", _lnk_sub, s)
+        # Collect bare URLs and strip raw URL clutter from prose
+        for um in re.finditer(r"https?://[^\s<>)\]]+", s):
+            u = um.group(0).rstrip(".,;:)")
+            extracted_links.append((u, (urllib.parse.urlparse(u).hostname or "Link").replace("www.", "")))
+        s = re.sub(r"https?://[^\s<>)\]]+", "", s)
+        # Strip inline markdown syntax cleanly
+        s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+        s = re.sub(r"__([^_]+)__", r"\1", s)
+        s = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"\1", s)
+        s = re.sub(r"`([^`\n]+)`", r"\1", s)
+        s = re.sub(r"~~([^~]+)~~", r"\1", s)
+        s = _SHORTCODE_RE.sub(" ", s)
+        return clean_ws(s)
+
+    # Split fenced code blocks first so code stays intact
+    parts = re.split(r"```(?:[a-zA-Z0-9_+-]*)\n([\s\S]*?)```", src)
+    for idx, part in enumerate(parts):
+        if len(blocks) >= max_blocks:
+            break
+        if idx % 2 == 1:
+            code_txt = part.strip()
+            if code_txt:
+                blocks.append({"type": "code", "code": code_txt[:900]})
+            continue
+        quote_buf: list[str] = []
+        para_buf: list[str] = []
+
+        def _flush_quote() -> None:
+            if quote_buf and len(blocks) < max_blocks:
+                qt = clean_ws(" ".join(quote_buf))
+                if qt:
+                    blocks.append({"type": "quote", "text": _trim_editorial(qt, 420)})
+            quote_buf.clear()
+
+        def _flush_para() -> None:
+            if para_buf and len(blocks) < max_blocks:
+                pt = clean_ws(" ".join(para_buf))
+                if pt:
+                    blocks.append({"type": "text", "text": _trim_editorial(pt, 720)})
+            para_buf.clear()
+
+        for raw_ln in part.split("\n"):
+            ln = raw_ln.strip()
+            if not ln:
+                _flush_quote()
+                _flush_para()
+                continue
+            if ln.startswith(">"):
+                _flush_para()
+                q_clean = _clean_inline(re.sub(r"^>+\s*", "", ln))
+                if q_clean:
+                    quote_buf.append(q_clean)
+                continue
+            _flush_quote()
+            m_h = re.match(r"^#{1,4}\s+(.+)$", ln)
+            if m_h:
+                _flush_para()
+                ht = _clean_inline(m_h.group(1))
+                if ht and len(blocks) < max_blocks:
+                    blocks.append({"type": "text", "text": f"**{ht[:120]}**"})
+                continue
+            c_ln = _clean_inline(re.sub(r"^[-*•]\s+", "• ", ln))
+            if c_ln:
+                para_buf.append(c_ln)
+        _flush_quote()
+        _flush_para()
+
+    lead = ""
+    for b in blocks:
+        if b.get("type") in ("text", "quote"):
+            cand = re.sub(r"^\*\*|\*\*$", "", str(b.get("text") or "")).strip()
+            if cand:
+                lead = _trim_editorial(cand, 230)
+                break
+    return lead, blocks[:max_blocks], extracted_links[:6], first_cover
+
+
+def _build_media_block_for_url(ext_url: str, title: str, cover: str = "") -> tuple[dict | None, str, str]:
+    """Detect playable YouTube/Vimeo/Dailymotion or direct image URLs and build native privacy-first Feed blocks."""
+    u = (ext_url or "").strip()
+    if not re.match(r"^https?://", u, re.I):
+        return None, "", cover
+    yt_id = extract_youtube_video_id(u)
+    if yt_id:
+        poster = cover or proxy_image_url(f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg")
+        return ({
+            "type": "video",
+            "provider": "youtube",
+            "videoId": yt_id,
+            "embedUrl": f"https://www.youtube-nocookie.com/embed/{yt_id}?rel=0",
+            "posterUrl": poster,
+            "aspectRatio": "16:9",
+            "label": title[:64],
+        }, "video", poster)
+    vm_id = extract_vimeo_video_id(u)
+    if vm_id:
+        return ({
+            "type": "video",
+            "provider": "vimeo",
+            "videoId": vm_id,
+            "embedUrl": f"https://player.vimeo.com/video/{vm_id}?dnt=1",
+            "posterUrl": cover or "",
+            "aspectRatio": "16:9",
+            "label": title[:64],
+        }, "video", cover)
+    dm_id = extract_dailymotion_video_id(u)
+    if dm_id:
+        return ({
+            "type": "video",
+            "provider": "dailymotion",
+            "videoId": dm_id,
+            "embedUrl": f"https://geo.dailymotion.com/player.html?video={dm_id}",
+            "posterUrl": cover or "",
+            "aspectRatio": "16:9",
+            "label": title[:64],
+        }, "video", cover)
+    path_low = (urllib.parse.urlparse(u).path or "").lower()
+    if re.search(r"\.(?:jpg|jpeg|png|webp|gif|avif)$", path_low):
+        prox = proxy_image_url(u)
+        return ({"type": "image", "imageUrl": prox, "caption": title[:80]}, "image", cover or prox)
+    return None, "", cover
+
+
+def _fast_distill_smallweb_url(url: str, *, allow_local_test: bool = False) -> dict | None:
+    """Fast 3.5s editorial distill for Small Web pages whose search snippet is empty or navigation boilerplate."""
+    try:
+        raw, ctype, final_url = fetch_url_bytes(
+            url,
+            allow_local_test=allow_local_test,
+            max_bytes=450_000,
+            timeout=3.5,
+        )
+        if "html" not in (ctype or "").lower() and b"<html" not in raw[:512].lower():
+            return None
+        res = distill_html_to_card(decode_bytes(raw, ctype), final_url)
+        return res.get("card") if isinstance(res, dict) else None
+    except Exception:
+        return None
+
+
+def _enrich_discourse_topic(host: str, tid: int, *, allow_local_test: bool = False) -> dict | None:
+    """Fetch Discourse topic JSON (/t/<id>.json) to extract a calm editorial opener, quotes, image & reply count."""
+    try:
+        raw, ctype, _ = fetch_url_bytes(
+            f"https://{host}/t/{tid}.json",
+            allow_local_test=allow_local_test,
+            extra_headers={"Accept": "application/json"},
+            max_bytes=550_000,
+            timeout=3.5,
+        )
+        data = json.loads(decode_bytes(raw, ctype))
+        if not isinstance(data, dict):
+            return None
+        posts = ((data.get("post_stream") or {}).get("posts") or [])
+        if not posts or not isinstance(posts[0], dict):
+            return None
+        op = posts[0]
+        cooked = str(op.get("cooked") or "")
+        if not cooked:
+            return None
+        replies = max(0, int(data.get("posts_count") or 1) - 1)
+        likes = int(data.get("like_count") or op.get("like_count") or 0)
+        # Extract clean editorial blocks from Discourse cooked HTML
+        blocks: list[dict] = []
+        cover = ""
+        # Pull first real non-avatar/non-emoji image
+        for m_img in re.finditer(r'<img[^>]+src=["\'](https?://[^"\']+)["\'][^>]*>', cooked, re.I):
+            img_u = m_img.group(1)
+            tag_str = m_img.group(0).lower()
+            if any(bad in img_u.lower() or bad in tag_str for bad in ("emoji", "avatar", "letter_avatar", "favicon", "1x1")):
+                continue
+            cover = proxy_image_url(img_u)
+            blocks.append({"type": "image", "imageUrl": cover, "caption": host})
+            break
+        # Pull Discourse blockquotes as native quote blocks
+        for m_q in re.finditer(r"(?is)<blockquote[^>]*>(.*?)</blockquote>", cooked):
+            qt = _strip_forum_shortcodes(strip_html_tags(m_q.group(1)))
+            if qt and len(qt) >= 18 and len(blocks) < 5:
+                blocks.append({"type": "quote", "text": _trim_editorial(qt, 360)})
+        # Strip blockquotes before extracting paragraphs so quotes aren't duplicated
+        no_q_html = re.sub(r"(?is)<blockquote[^>]*>.*?</blockquote>", " ", cooked)
+        for m_p in re.finditer(r"(?is)<(?:p|li)[^>]*>(.*?)</(?:p|li)>", no_q_html):
+            pt = _strip_forum_shortcodes(strip_html_tags(m_p.group(1)))
+            if pt and len(pt) >= 16 and len(blocks) < 6:
+                blocks.append({"type": "text", "text": _trim_editorial(pt, 620)})
+        if not blocks:
+            plain = _strip_forum_shortcodes(strip_html_tags(cooked))
+            if plain:
+                blocks.append({"type": "text", "text": _trim_editorial(plain, 620)})
+        # Extract external media embed if OP shares a YouTube/Vimeo link
+        media_fmt = ""
+        for m_href in re.finditer(r'href=["\'](https?://[^"\']+)["\']', cooked, re.I):
+            mb, mf, mc = _build_media_block_for_url(m_href.group(1), str(data.get("title") or ""), cover)
+            if mb and mf == "video":
+                blocks.insert(0, mb)
+                cover = mc or cover
+                media_fmt = "video"
+                break
+        lead = ""
+        for b in blocks:
+            if b.get("type") in ("text", "quote"):
+                lead = _trim_editorial(str(b.get("text") or ""), 230)
+                break
+        return {
+            "lead": lead,
+            "blocks": blocks[:6],
+            "cover": cover,
+            "replies": replies,
+            "likes": likes,
+            "media_fmt": media_fmt,
+        }
+    except Exception:
+        return None
 
 
 def _extract_site_override(query: str) -> tuple[str, str]:
@@ -5106,7 +5405,7 @@ def _fetch_kagi_smallweb_items(*, allow_local_test: bool = False) -> list[dict]:
 
 
 def _wiby_search_cards(query: str, limit: int, *, adapter_id: str = "smallweb", allow_local_test: bool = False) -> list[dict]:
-    """Query Wiby's open JSON search for classic handcrafted/indie websites (zero API key)."""
+    """Query Wiby's open JSON search for classic handcrafted/indie websites, auto-distilling nav-junk snippets."""
     cards: list[dict] = []
     if not query:
         return cards
@@ -5120,15 +5419,40 @@ def _wiby_search_cards(query: str, limit: int, *, adapter_id: str = "smallweb", 
         rows = json.loads(decode_bytes(raw, ctype))
         if not isinstance(rows, list):
             return cards
+        fast_distills_used = 0
         for row in rows[: max(limit, 1)]:
             if not isinstance(row, dict):
                 continue
             item_url = str(row.get("URL") or "").strip()
             title = clean_ws(str(row.get("Title") or ""))[:140]
-            snippet = clean_ws(str(row.get("Snippet") or ""))[:260]
+            raw_snippet = _strip_forum_shortcodes(str(row.get("Snippet") or ""))
             if not item_url or not title:
                 continue
             host = (urllib.parse.urlparse(item_url).hostname or "smallweb").replace("www.", "")
+            cover = None
+            blocks: list[dict] = []
+            out_links = _adapter_link(item_url, f"{host} · {title}")
+            small_hops: list[dict] = []
+            distilled_ok = False
+            snippet = _trim_editorial(raw_snippet, 230)
+            # Editorial pass: replace menu/nav-bar snippets ("Deutsch English Kontakt Contact") with real distilled prose!
+            if _looks_like_nav_snippet(raw_snippet) and fast_distills_used < 2:
+                fast_distills_used += 1
+                dcard = _fast_distill_smallweb_url(item_url, allow_local_test=allow_local_test)
+                if dcard and (dcard.get("blocks") or dcard.get("body")):
+                    d_body = clean_ws(str(dcard.get("body") or ""))
+                    if d_body and not _looks_like_nav_snippet(d_body):
+                        snippet = _trim_editorial(d_body, 230)
+                        blocks = list(dcard.get("blocks") or [])[:6]
+                        cover = dcard.get("coverImage") or None
+                        small_hops = list(dcard.get("smallWebHops") or [])
+                        if dcard.get("outgoingLinks"):
+                            out_links = list(dcard.get("outgoingLinks") or out_links)
+                        distilled_ok = True
+            if not blocks:
+                lead_fallback = snippet if not _looks_like_nav_snippet(snippet) else f"Handgemachte Indie-Website auf {host} — zum Lesen öffnen."
+                snippet = lead_fallback
+                blocks = [{"type": "text", "text": lead_fallback}]
             tags, terms = extract_content_tags(title, snippet, host, existing_tags=["smallweb", "indieweb", "essay"])
             cid = make_cid(f"{adapter_id}:wiby:{item_url}")
             cards.append({
@@ -5137,20 +5461,24 @@ def _wiby_search_cards(query: str, limit: int, *, adapter_id: str = "smallweb", 
                 "pool": "adapter",
                 "adapterId": adapter_id,
                 "isLiveAdapter": True,
+                "isWebLinkStub": not distilled_ok,
+                "isWebDistilled": distilled_ok,
                 "cluster": "Small Web",
                 "author": host[:48],
                 "initials": "SW",
                 "color": "#2f6e5e",
-                "format": "text",
+                "format": "image" if cover and not distilled_ok else "text",
+                "coverImage": cover,
                 "calmFriendly": True,
                 "title": title,
-                "body": snippet or f"Unabhängige Website auf {host}",
+                "body": snippet,
                 "meta": f"Small Web · {host}",
                 "tags": tags[:6],
                 "minutesAgo": 45,
                 "visibility": "public",
-                "blocks": [{"type": "text", "text": snippet or title}],
-                "outgoingLinks": _adapter_link(item_url, f"{host} · {title}"),
+                "blocks": blocks,
+                "outgoingLinks": out_links,
+                "smallWebHops": small_hops,
                 "signals": {"text": {"terms": terms, "era": None}},
             })
     except Exception:
@@ -5178,30 +5506,36 @@ def _kagi_smallweb_cards(query: str, limit: int, *, adapter_id: str = "smallweb"
         item_url = str((out_links[0].get("url") if out_links else "") or "").strip()
         host = (urllib.parse.urlparse(item_url).hostname or src.get("author") or "smallweb").replace("www.", "")
         title = clean_ws(str(src.get("title") or ""))[:140]
-        body = clean_ws(str(src.get("body") or ""))[:260]
+        raw_body = _strip_forum_shortcodes(str(src.get("body") or ""))
+        body = _trim_editorial(raw_body, 230)
         if not title:
             continue
-        tags, terms = extract_content_tags(title, body, host, existing_tags=["smallweb", "blog", *(src.get("tags") or [])])
+        tags, terms = extract_content_tags(title, body, host, existing_tags=["smallweb", "essay", *(src.get("tags") or [])])
         cid = make_cid(f"{adapter_id}:kagi:{item_url or title}")
+        src_blocks = list(src.get("blocks") or [])
+        if not src_blocks:
+            src_blocks = [{"type": "text", "text": body or title}]
         cards.append({
             "id": f"ad-ks-{cid.split(':')[1]}",
             "cid": cid,
             "pool": "adapter",
             "adapterId": adapter_id,
             "isLiveAdapter": True,
+            "isWebLinkStub": len(src_blocks) < 3,
             "cluster": "Small Web",
             "author": clean_ws(str(src.get("author") or host))[:48],
             "initials": "SW",
             "color": "#2f6e5e",
             "format": "text",
+            "coverImage": src.get("coverImage") or None,
             "calmFriendly": True,
             "title": title,
             "body": body or f"Kagi Small Web · {host}",
-            "meta": f"Kagi Small Web · {host}",
+            "meta": f"Small Web · {host}",
             "tags": tags[:6],
             "minutesAgo": int(src.get("minutesAgo") or 60),
             "visibility": "public",
-            "blocks": list(src.get("blocks") or [{"type": "text", "text": body or title}]),
+            "blocks": src_blocks,
             "outgoingLinks": out_links or _adapter_link(item_url, f"{host} · {title}"),
             "signals": {"text": {"terms": terms, "era": None}},
         })
@@ -5246,7 +5580,7 @@ def _adapter_marginalia(query: str, limit: int, keys: dict, *, allow_local_test:
                 continue
             item_url = str(row.get("url") or "").strip()
             title = clean_ws(str(row.get("title") or ""))[:140]
-            desc = clean_ws(str(row.get("description") or ""))[:260]
+            desc = _trim_editorial(_strip_forum_shortcodes(str(row.get("description") or "")), 230)
             if not item_url or not title:
                 continue
             host = (urllib.parse.urlparse(item_url).hostname or "marginalia").replace("www.", "")
@@ -5258,6 +5592,7 @@ def _adapter_marginalia(query: str, limit: int, keys: dict, *, allow_local_test:
                 "pool": "adapter",
                 "adapterId": "marginalia",
                 "isLiveAdapter": True,
+                "isWebLinkStub": True,
                 "cluster": "Marginalia",
                 "author": host[:48],
                 "initials": "MG",
@@ -5277,7 +5612,6 @@ def _adapter_marginalia(query: str, limit: int, keys: dict, *, allow_local_test:
     except Exception:
         pass
     if not cards:
-        # Public shared quota exhausted or offline -> seamless Small Web fallback via Wiby + Kagi Small Web
         cards = _wiby_search_cards(query, lim, adapter_id="marginalia", allow_local_test=allow_local_test)
         if len(cards) < lim:
             cards.extend(_kagi_smallweb_cards(query, lim - len(cards), adapter_id="marginalia", allow_local_test=allow_local_test))
@@ -5285,7 +5619,7 @@ def _adapter_marginalia(query: str, limit: int, keys: dict, *, allow_local_test:
 
 
 def _adapter_discourse(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
-    """Key-free Discourse forum search (defaults to llllllll.co + community.vcvrack.com; supports `site:forum.domain.org <query>`)."""
+    """Key-free Discourse forum search with editorial opener-post enrichment (/t/<id>.json), quote blocks & reply counts."""
     lim = max(1, min(12, int(limit or 6)))
     site_override, clean_q = _extract_site_override(query)
     hosts = [site_override] if site_override else list(_DEFAULT_DISCOURSE_HOSTS)
@@ -5293,6 +5627,7 @@ def _adapter_discourse(query: str, limit: int, keys: dict, *, allow_local_test: 
         clean_q = "synth"
     cards: list[dict] = []
     per_host = max(2, (lim + len(hosts) - 1) // len(hosts))
+    enriched_count = 0
     for host in hosts:
         try:
             qs = urllib.parse.urlencode({"q": clean_q})
@@ -5321,37 +5656,60 @@ def _adapter_discourse(query: str, limit: int, keys: dict, *, allow_local_test: 
                     continue
                 seen_topics.add(tid_i)
                 topic = topics_by_id.get(tid_i) or {}
-                title = clean_ws(str(topic.get("title") or post.get("blurb") or ""))[:140]
+                title = _strip_forum_shortcodes(str(topic.get("title") or post.get("blurb") or ""))[:140]
                 slug = str(topic.get("slug") or "t").strip("/")
-                blurb = clean_ws(str(post.get("blurb") or ""))[:260]
+                raw_blurb = _strip_forum_shortcodes(str(post.get("blurb") or ""))
                 user = clean_ws(str(post.get("username") or post.get("name") or host))[:48]
                 if not title:
                     continue
                 post_num = int(post.get("post_number") or 1)
                 topic_url = f"https://{host}/t/{slug}/{tid_i}" + (f"/{post_num}" if post_num > 1 else "")
+                replies = max(0, int(topic.get("posts_count") or 1) - 1)
+                cover = None
+                fmt = "forum"
+                lead = _trim_editorial(raw_blurb, 230)
+                blocks: list[dict] = [{"type": "text", "text": lead or title}]
+                # Editorial enrichment: pull clean opening post paragraphs, quotes & cover from /t/<id>.json for top threads
+                if enriched_count < 3:
+                    enriched = _enrich_discourse_topic(host, tid_i, allow_local_test=allow_local_test)
+                    if enriched:
+                        enriched_count += 1
+                        if enriched.get("lead"):
+                            lead = enriched["lead"]
+                        if enriched.get("blocks"):
+                            blocks = enriched["blocks"]
+                        if enriched.get("cover"):
+                            cover = enriched["cover"]
+                        if enriched.get("replies"):
+                            replies = int(enriched["replies"])
+                        if enriched.get("media_fmt") == "video":
+                            fmt = "video"
                 raw_tags = [str(t) for t in (topic.get("tags") or []) if isinstance(t, str)]
-                tags, terms = extract_content_tags(title, blurb, host, existing_tags=["forum", "discourse", *raw_tags])
+                tags, terms = extract_content_tags(title, lead, host, existing_tags=["forum", "discourse", *raw_tags])
                 cid = make_cid(f"discourse:{host}:{tid_i}")
                 mins = _parse_minutes_ago(str(post.get("created_at") or topic.get("created_at") or ""))
+                meta_str = f"Forum · {host}" + (f" · {replies} Antworten" if replies > 0 else "")
                 cards.append({
                     "id": f"ad-dc-{cid.split(':')[1]}",
                     "cid": cid,
                     "pool": "adapter",
                     "adapterId": "discourse",
                     "isLiveAdapter": True,
+                    "isWebLinkStub": len(blocks) < 2,
                     "cluster": host,
                     "author": f"{user} · {host}"[:48],
                     "initials": "DC",
                     "color": "#6b543e",
-                    "format": "forum",
+                    "format": fmt,
+                    "coverImage": cover,
                     "calmFriendly": True,
                     "title": title,
-                    "body": blurb or f"Thread auf {host}",
-                    "meta": f"Forum · {host}",
+                    "body": lead or f"Thread auf {host}",
+                    "meta": meta_str,
                     "tags": tags[:6],
                     "minutesAgo": mins,
                     "visibility": "public",
-                    "blocks": [{"type": "text", "text": blurb or title}],
+                    "blocks": blocks,
                     "outgoingLinks": _adapter_link(topic_url, f"{host} · {title}"),
                     "signals": {"text": {"terms": terms, "era": None}},
                 })
@@ -5366,7 +5724,7 @@ def _adapter_discourse(query: str, limit: int, keys: dict, *, allow_local_test: 
 
 
 def _adapter_lemmy(query: str, limit: int, keys: dict, *, allow_local_test: bool = False) -> list[dict]:
-    """Key-free Lemmy / Fediverse community post search (defaults to lemmy.world; supports `site:lemmy.ml <query>`)."""
+    """Key-free Lemmy / Fediverse community search with editorial Markdown→quote blocks & auto YouTube/Vimeo/image embeds."""
     lim = max(1, min(12, int(limit or 6)))
     site_override, clean_q = _extract_site_override(query)
     host = site_override or "lemmy.world"
@@ -5391,7 +5749,7 @@ def _adapter_lemmy(query: str, limit: int, keys: dict, *, allow_local_test: bool
             counts = item.get("counts") or {}
             if post.get("removed") or post.get("deleted") or post.get("nsfw"):
                 continue
-            title = clean_ws(str(post.get("name") or ""))[:140]
+            title = _strip_forum_shortcodes(str(post.get("name") or ""))[:140]
             if not title:
                 continue
             comm_name = clean_ws(str(comm.get("name") or "lemmy"))[:40]
@@ -5400,42 +5758,72 @@ def _adapter_lemmy(query: str, limit: int, keys: dict, *, allow_local_test: bool
             ap_id = str(post.get("ap_id") or "").strip()
             post_id = post.get("id")
             thread_url = ap_id or (f"https://{host}/post/{post_id}" if post_id else ext_url)
-            body_txt = clean_ws(str(post.get("body") or ""))[:260]
             thumb = str(post.get("thumbnail_url") or "").strip()
-            cover = proxy_image_url(thumb) if re.match(r"^https?://", thumb, re.I) else None
+            cover = proxy_image_url(thumb) if re.match(r"^https?://", thumb, re.I) else ""
             score = int(counts.get("score") or 0)
             cmts = int(counts.get("comments") or 0)
-            out_links: list[dict] = []
-            if ext_url and re.match(r"^https?://", ext_url, re.I) and ext_url != thread_url:
-                out_links.extend(_adapter_link(ext_url, f"Link · {title}"))
-            if thread_url and re.match(r"^https?://", thread_url, re.I):
-                out_links.extend(_adapter_link(thread_url, f"!{comm_name} · Thread ({cmts})"))
-            tags, terms = extract_content_tags(title, body_txt, host, existing_tags=["forum", "fediverse", "lemmy", comm_name.lower()])
-            cid = make_cid(f"lemmy:{thread_url or title}")
+
+            # Editorial Markdown -> structured quote / code / image / clean prose blocks
+            lead_body, md_blocks, md_links, md_cover = _editorialize_markdown_to_blocks(str(post.get("body") or ""), max_blocks=5)
+            if not cover and md_cover:
+                cover = md_cover
+
             blocks: list[dict] = []
-            if cover:
+            fmt = "forum"
+            # Auto-detect YouTube / Vimeo / direct image links on Lemmy posts!
+            media_blk, media_fmt, media_cover = _build_media_block_for_url(ext_url, title, cover)
+            if media_blk:
+                blocks.append(media_blk)
+                cover = media_cover or cover
+                if media_fmt == "video":
+                    fmt = "video"
+            elif cover and not any(b.get("type") == "image" for b in md_blocks):
                 blocks.append({"type": "image", "imageUrl": cover, "caption": f"!{comm_name}"})
-            blocks.append({"type": "text", "text": body_txt or f"!{comm_name} · {score}↑ · {cmts} Kommentare"})
+
+            blocks.extend(md_blocks)
+            if not any(b.get("type") in ("text", "quote") for b in blocks):
+                summary_line = f"!{comm_name} · {score}↑ · {cmts} Kommentare"
+                blocks.append({"type": "text", "text": summary_line})
+                lead_body = lead_body or summary_line
+
+            out_links: list[dict] = []
+            seen_lu: set[str] = set()
+            def _push_lnk(u: str, lbl: str) -> None:
+                uk = (u or "").rstrip("/").lower()
+                if u and re.match(r"^https?://", u, re.I) and uk not in seen_lu:
+                    seen_lu.add(uk)
+                    out_links.extend(_adapter_link(u, lbl))
+            if ext_url and ext_url != thread_url:
+                _push_lnk(ext_url, f"Quelle · {title}")
+            if thread_url:
+                _push_lnk(thread_url, f"!{comm_name} · Thread ({cmts})")
+            for mu, ml in md_links[:3]:
+                _push_lnk(mu, ml)
+
+            tags, terms = extract_content_tags(title, lead_body, host, existing_tags=["forum", "fediverse", "lemmy", comm_name.lower()])
+            cid = make_cid(f"lemmy:{thread_url or title}")
+            meta_str = f"Lemmy · !{comm_name}" + (f" · {cmts} Kommentare" if cmts > 0 else "")
             cards.append({
                 "id": f"ad-lm-{cid.split(':')[1]}",
                 "cid": cid,
                 "pool": "adapter",
                 "adapterId": "lemmy",
                 "isLiveAdapter": True,
+                "isWebLinkStub": bool(ext_url and not media_blk and len(md_blocks) < 2),
                 "cluster": f"!{comm_name}",
                 "author": f"{creator_name} · !{comm_name}"[:48],
                 "initials": "LM",
                 "color": "#3d7a56",
-                "format": "forum",
+                "format": fmt,
                 "calmFriendly": True,
-                "coverImage": cover,
+                "coverImage": cover or None,
                 "title": title,
-                "body": body_txt or f"!{comm_name} auf {host} · {score}↑ · {cmts} Kommentare",
-                "meta": f"Lemmy · !{comm_name}",
+                "body": lead_body,
+                "meta": meta_str,
                 "tags": tags[:6],
                 "minutesAgo": _parse_minutes_ago(str(post.get("published") or "")),
                 "visibility": "public",
-                "blocks": blocks,
+                "blocks": blocks[:6],
                 "outgoingLinks": out_links,
                 "signals": {"text": {"terms": terms, "era": None}},
             })

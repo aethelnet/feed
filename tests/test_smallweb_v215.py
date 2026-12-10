@@ -147,6 +147,75 @@ class SmallWebAndCascadeStackTests(unittest.TestCase):
         self.assertIn('data-stack-order="cascade"', app_js)
         self.assertIn('else if (orderMode === "cascade")', app_js)
 
+    def test_editorial_trim_nav_detection_and_markdown_blocks_v216(self):
+        # Never cut mid-word; prefer clean sentence boundary
+        trimmed = fs._trim_editorial("First clean sentence here. Second longer sentence that would otherwise get chopped abruptly.", 52)
+        self.assertTrue(trimmed.endswith(".") or trimmed.endswith("…"))
+        self.assertNotIn("abruptl", trimmed)
+
+        # Nav boilerplate detection
+        self.assertTrue(fs._looks_like_nav_snippet("Deutsch English Kontakt Contact"))
+        self.assertTrue(fs._looks_like_nav_snippet("Back to the HT220 Frequency Synthesizer"))
+        self.assertFalse(fs._looks_like_nav_snippet("An independent essay exploring zero-allocation DSP filters and analog tape loops in C++."))
+
+        # Markdown quote + link + shortcode editorialization
+        md = "> Miku uses Yamaha Vocaloid :heart_eyes: from [Wikipedia](https://en.wikipedia.org/wiki/Hatsune_Miku)\n\nClean commentary paragraph."
+        lead, blocks, links, _ = fs._editorialize_markdown_to_blocks(md)
+        self.assertNotIn(":heart_eyes:", lead)
+        self.assertNotIn("https://", lead)
+        self.assertEqual(blocks[0]["type"], "quote")
+        self.assertEqual(blocks[1]["type"], "text")
+        self.assertTrue(any("wikipedia.org" in u for u, _ in links))
+
+        # Auto-tag noise filter drops fragments like x-72x and filler words
+        tags, _ = fs.extract_content_tags("Why PQC 34x-72x breaks MTUs", "You might have noticed this real problem on the website.", "example.org")
+        self.assertNotIn("x-72x", tags)
+        self.assertNotIn("noticed", tags)
+
+    def test_lemmy_youtube_embed_and_discourse_topic_enrichment_v216(self):
+        lm_payload = json.dumps({
+            "posts": [{
+                "post": {
+                    "id": 88,
+                    "name": "Original synth sketches",
+                    "url": "https://youtu.be/3S_UI9Ru7Z0",
+                    "ap_id": "https://lemmy.zip/post/88",
+                    "body": "> Classic FM sketches before chiptune conversion.\n\nGreat find for composers.",
+                    "published": "2026-12-09T14:00:00Z",
+                    "nsfw": False,
+                    "removed": False,
+                    "deleted": False,
+                },
+                "community": {"name": "games"},
+                "creator": {"name": "gray"},
+                "counts": {"score": 19, "comments": 4},
+            }]
+        }).encode("utf-8")
+        with mock.patch.object(fs, "fetch_url_bytes", return_value=(lm_payload, "application/json", "https://lemmy.world/api/v3/search")):
+            cards = fs._adapter_lemmy("synth", 2, {})
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["format"], "video")
+        self.assertEqual(cards[0]["blocks"][0]["type"], "video")
+        self.assertIn("youtube-nocookie.com/embed/3S_UI9Ru7Z0", cards[0]["blocks"][0]["embedUrl"])
+        self.assertTrue(any(b["type"] == "quote" for b in cards[0]["blocks"]))
+
+        dc_topic = json.dumps({
+            "title": "Grainfields Granular Synth",
+            "posts_count": 19,
+            "like_count": 31,
+            "post_stream": {
+                "posts": [{
+                    "cooked": "<blockquote><p>Turn a 128 grid into an 8-voice granular engine.</p></blockquote><p>Each row controls a separate grain stream with live pitch shifting :heart_eyes:.</p>"
+                }]
+            }
+        }).encode("utf-8")
+        with mock.patch.object(fs, "fetch_url_bytes", return_value=(dc_topic, "application/json", "https://llllllll.co/t/5164.json")):
+            enr = fs._enrich_discourse_topic("llllllll.co", 5164)
+        self.assertIsNotNone(enr)
+        self.assertEqual(enr["replies"], 18)
+        self.assertTrue(any(b["type"] == "quote" for b in enr["blocks"]))
+        self.assertFalse(any(":heart_eyes:" in str(b.get("text", "")) for b in enr["blocks"]))
+
 
 if __name__ == "__main__":
     unittest.main()
