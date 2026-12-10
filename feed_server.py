@@ -772,6 +772,329 @@ def strip_html_tags(raw: str) -> str:
     return "\n".join(ln for ln in lines if ln).strip()
 
 
+# ==================== UNIFIED EDITORIAL GATE & LINK-ROT CLASSIFIER (v217) ====================
+# Single canonical normalizer applied across ALL user RSS/Atom feeds, web distillations & all 24 adapters.
+_TRACKING_QUERY_PARAMS = {
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id", "utm_name",
+    "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "igsh", "igshid",
+    "ref", "ref_src", "ref_url", "s", "si", "feature", "spm", "_hsenc", "_hsmi", "mkt_tok",
+}
+_TRACKING_PIXEL_RE = re.compile(
+    r"(?:feeds\.feedburner\.com/~(?:ff|r)/|stats\.wordpress\.com/|pixel\.wp\.com|doubleclick\.net|"
+    r"googlesyndication\.com|list-manage\.com/track|mailchimp\.com/.*/open|substackcdn\.com/.*/spacer|"
+    r"analytics\.|beacon\.|tracker\.|/1x1\.(?:gif|png)|spacer\.(?:gif|png)|blank\.(?:gif|png)|"
+    r"gravatar\.com/avatar/)",
+    re.I,
+)
+_RSS_BOILERPLATE_TAIL_RE = re.compile(
+    r"(?is)(?:\s*(?:the post\s+.{0,160}\s+appeared first on\s+.{0,120}\.?|"
+    r"der beitrag\s+.{0,160}\s+erschien zuerst auf\s+.{0,120}\.?|"
+    r"submitted by\s+/u/[A-Za-z0-9_-]+\s*(?:\[link\]|\s)*\[comments\].*$|"
+    r"(?:continue reading|read more|read the full (?:article|story|post)|weiterlesen|mehr lesen|view this post on\s+\S+|discuss on hacker news|comments?)\s*(?:→|»|->|\.\.\.|…)?\s*$))",
+)
+_PARKED_DOMAIN_RE = re.compile(
+    r"\b(?:buy this domain|this domain (?:is|may be) for sale|domain is for sale|inquire about this domain|"
+    r"sedo domain parking|sedoparking|afternic|hugedomains|dan\.com|godaddy\.com/domainsearch|"
+    r"parked free, courtesy of|this domain has expired|domain expired|renew this domain|"
+    r"account suspended|this account has been suspended|website coming soon|"
+    r"apache2 (?:ubuntu|debian) default page|welcome to nginx!|default web site page|"
+    r"future home of something quite cool|related searches\s+sponsored listings)\b",
+    re.I,
+)
+_SOFT_404_TITLE_RE = re.compile(
+    r"^(?:(?:error\s*)?404(?:\b|\s*[-:–|])|page not found|not found|seite nicht gefunden|"
+    r"410 gone|403 forbidden|access denied|502 bad gateway|503 service unavailable|"
+    r"500 internal server error|domain (?:expired|for sale|parked)|account suspended|"
+    r"index of /|welcome to nginx|apache2 .* default page|just a moment\.\.\.|attention required!?)",
+    re.I,
+)
+_SOFT_404_BODY_RE = re.compile(
+    r"\b(?:404\s*[-–:]?\s*(?:page\s+)?not found|the page you (?:are looking for|requested) (?:could not be found|does not exist|was moved|has been removed)|"
+    r"diese seite (?:existiert nicht|wurde nicht gefunden|konnte nicht gefunden werden)|"
+    r"sorry, we couldn['’]t find that page|410 gone|this site can['’]t be reached)\b",
+    re.I,
+)
+
+
+def _strip_tracking_params(url: str) -> str:
+    """Remove utm_*, fbclid, gclid, ref etc. cleanly from HTTP(S) URLs without altering path or meaningful query args."""
+    u = (url or "").strip()
+    if not re.match(r"^https?://", u, re.I):
+        return u
+    try:
+        p = urllib.parse.urlparse(u)
+        if not p.query:
+            return u
+        pairs = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+        clean_pairs = [(k, v) for (k, v) in pairs if k.lower() not in _TRACKING_QUERY_PARAMS and not k.lower().startswith("utm_")]
+        if len(clean_pairs) == len(pairs):
+            return u
+        new_q = urllib.parse.urlencode(clean_pairs, doseq=True)
+        return urllib.parse.urlunparse((p.scheme, p.netloc, p.path, p.params, new_q, p.fragment))
+    except Exception:
+        return u
+
+
+def _is_tracking_pixel_url(url: str) -> bool:
+    u = (url or "").strip()
+    if not u:
+        return True
+    # Unwrap local proxy_image_url(/api/proxy/image?url=...)
+    if u.startswith("/api/proxy/image?"):
+        try:
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
+            u = (qs.get("url") or [""])[0]
+        except Exception:
+            pass
+    return bool(_TRACKING_PIXEL_RE.search(u))
+
+
+def _scrub_editorial_boilerplate(text: str) -> str:
+    """Decode double-encoded HTML entities, strip zero-width chars, emoji shortcodes & RSS footer boilerplate."""
+    if not text:
+        return ""
+    s = html.unescape(html.unescape(str(text)))
+    s = re.sub(r"[\u200b-\u200f\ufeff]", "", s)
+    s = s.replace("\u00a0", " ")
+    s = re.sub(r"(?<!\w):[a-z0-9_+-]{2,32}:(?!\w)", " ", s, flags=re.I)
+    s = re.sub(r"\s*\[\s*(?:\.\.\.|…)\s*\]\s*$", "…", s)
+    s = _RSS_BOILERPLATE_TAIL_RE.sub("", s)
+    return clean_ws(s)
+
+
+def _clean_editorial_title(raw_title: str, site_hint: str = "") -> str:
+    """Clean double-encoded entities and strip redundant trailing `| Site Name` when already shown in meta/cluster."""
+    t = _scrub_editorial_boilerplate(raw_title)
+    if not t:
+        return "Ohne Titel"
+    hint = clean_ws(site_hint or "").lower()
+    if hint and len(hint) >= 3:
+        for sep in (" | ", " — ", " – ", " - ", " :: ", " · "):
+            if sep in t:
+                head, tail = t.rsplit(sep, 1)
+                tail_l = tail.strip().lower().replace("www.", "")
+                if len(head.strip()) >= 14 and (tail_l == hint or hint in tail_l or tail_l in hint):
+                    t = head.strip()
+                    break
+    return _trim_editorial(t, 140) if len(t) > 140 else t
+
+
+def _extract_rss_editorial_blocks(desc_raw: str, fallback_title: str) -> tuple[str, list[dict]]:
+    """Parse RSS/Atom HTML content preserving <blockquote> as native Feed quote blocks and scrubbing boilerplate."""
+    if not desc_raw:
+        return "", []
+    blocks: list[dict] = []
+    seen_norm: set[str] = set()
+
+    def _push_block(btype: str, txt: str, cap: int) -> None:
+        cleaned = _scrub_editorial_boilerplate(txt)
+        if not cleaned or len(cleaned) < 16:
+            return
+        norm = cleaned.lower()[:90]
+        if norm in seen_norm:
+            return
+        seen_norm.add(norm)
+        blocks.append({"type": btype, "text": _trim_editorial(cleaned, cap)})
+
+    # Extract explicit <blockquote> elements as real Swiss editorial quotes first
+    for m_q in re.finditer(r"(?is)<blockquote[^>]*>(.*?)</blockquote>", desc_raw):
+        if len(blocks) >= 5:
+            break
+        qt = strip_html_tags(m_q.group(1))
+        _push_block("quote", qt, 420)
+
+    no_quotes = re.sub(r"(?is)<blockquote[^>]*>.*?</blockquote>", "\n", desc_raw)
+    plain = strip_html_tags(no_quotes)
+    for para in plain.split("\n"):
+        if len(blocks) >= 6:
+            break
+        _push_block("text", para, 760)
+
+    lead = ""
+    for b in blocks:
+        if b["type"] in ("text", "quote"):
+            lead = _trim_editorial(b["text"], 235)
+            break
+    if not lead and fallback_title:
+        lead = _trim_editorial(_scrub_editorial_boilerplate(fallback_title), 235)
+    return lead, blocks
+
+
+def classify_editorial_health(card: dict, *, http_status: int | None = None) -> tuple[str, str]:
+    """Distinguish Old-Web Gold & substantive editorial cards ('feature') from thin stubs ('thin')
+    and dead/parked/soft-404 link rot ('broken') or Wayback rescues ('archived').
+    Returns (editorialTier, linkHealth).
+    """
+    existing_health = str(card.get("linkHealth") or "").strip().lower()
+    title = clean_ws(str(card.get("title") or ""))
+    body = clean_ws(str(card.get("body") or ""))
+    blocks = card.get("blocks") if isinstance(card.get("blocks"), list) else []
+    prose_blocks = [
+        clean_ws(str(b.get("text") or ""))
+        for b in blocks
+        if isinstance(b, dict) and b.get("type") in ("text", "quote") and clean_ws(str(b.get("text") or ""))
+    ]
+    total_prose_chars = sum(len(t) for t in prose_blocks) or len(body)
+    combined_sample = f"{title}\n{body}\n{' '.join(prose_blocks[:2])}"
+
+    has_media = bool(
+        card.get("coverImage")
+        or any(isinstance(b, dict) and b.get("type") in ("audio", "video", "image", "gallery", "formula", "code") for b in blocks)
+    )
+    has_rich_structure = any(
+        isinstance(b, dict) and b.get("type") in ("quote", "code", "formula", "audio", "video", "gallery")
+        for b in blocks
+    )
+    has_hops = bool(card.get("smallWebHops"))
+
+    # 1. Explicit Wayback-rescued archival item
+    if existing_health == "archived":
+        return "archived", "archived"
+
+    # 2. Broken / Dead / Parked / Soft-404 detection
+    if http_status is not None and http_status >= 400:
+        return "broken", "broken"
+    if existing_health == "broken":
+        return "broken", "broken"
+    if _SOFT_404_TITLE_RE.search(title):
+        return "broken", "broken"
+    if _PARKED_DOMAIN_RE.search(combined_sample) and total_prose_chars < 650:
+        return "broken", "broken"
+    if _SOFT_404_BODY_RE.search(combined_sample) and total_prose_chars < 450 and not has_media:
+        return "broken", "broken"
+
+    link_health = existing_health if existing_health in ("live", "unchecked") else ("live" if card.get("isWebDistilled") else "unchecked")
+
+    # 3. Prominent Editorial Feature / Old-Web Gold (rich prose, quotes, code, audio/video/gallery, or blogroll-connected essays)
+    if (
+        (len(prose_blocks) >= 2 and total_prose_chars >= 220)
+        or (total_prose_chars >= 320)
+        or (has_rich_structure and (total_prose_chars >= 70 or has_media))
+        or (card.get("isWebDistilled") and len(prose_blocks) >= 2 and total_prose_chars >= 140)
+        or (has_hops and total_prose_chars >= 120)
+    ):
+        return "feature", link_health
+
+    # 4. Thin / Unformatted Stub (kept quietly in background until opened/distilled)
+    is_nav_like = _looks_like_nav_snippet(body) if "_looks_like_nav_snippet" in globals() else (len(body) < 34)
+    if not has_media and (total_prose_chars < 50 or (is_nav_like and len(prose_blocks) <= 1)):
+        return "thin", link_health
+
+    return "standard", link_health
+
+
+def normalize_editorial_card(card: dict, *, http_status: int | None = None) -> dict:
+    """Single canonical editorial gate for EVERY Feed card (RSS/Atom, Web Distiller & all 24 Adapters).
+    Enforces clean titles, sentence-safe trims, tracking-pixel/param removal, block deduplication & signal-tier tagging.
+    """
+    if not isinstance(card, dict):
+        return card
+    site_hint = str(card.get("cluster") or card.get("author") or "")
+    card["title"] = _clean_editorial_title(str(card.get("title") or "Ohne Titel"), site_hint)
+    if card.get("author"):
+        card["author"] = _scrub_editorial_boilerplate(str(card["author"]))[:56]
+
+    # 1. Strip tracking pixels from coverImage & mediaImages
+    cov = str(card.get("coverImage") or "").strip()
+    if cov and _is_tracking_pixel_url(cov):
+        card["coverImage"] = None
+    if isinstance(card.get("mediaImages"), list):
+        clean_imgs = [u for u in card["mediaImages"] if isinstance(u, str) and u.strip() and not _is_tracking_pixel_url(u)]
+        card["mediaImages"] = clean_imgs
+        if not card.get("coverImage") and clean_imgs:
+            card["coverImage"] = clean_imgs[0]
+
+    # 2. Clean & deduplicate blocks (preserving audio/video/image/gallery/quote/code/formula intact)
+    raw_blocks = card.get("blocks") if isinstance(card.get("blocks"), list) else []
+    clean_blocks: list[dict] = []
+    seen_text_keys: set[str] = set()
+    title_norm = re.sub(r"[^a-z0-9äöüß]+", "", card["title"].lower())
+    for blk in raw_blocks:
+        if not isinstance(blk, dict):
+            continue
+        btype = blk.get("type")
+        if btype == "image":
+            iu = str(blk.get("imageUrl") or "").strip()
+            if not iu or _is_tracking_pixel_url(iu):
+                continue
+            clean_blocks.append(blk)
+        elif btype == "gallery":
+            items = [it for it in (blk.get("items") or []) if isinstance(it, dict) and not _is_tracking_pixel_url(str(it.get("imageUrl") or ""))]
+            if len(items) >= 2:
+                clean_blocks.append({**blk, "items": items})
+            elif len(items) == 1:
+                clean_blocks.append({"type": "image", "imageUrl": items[0]["imageUrl"], "caption": items[0].get("caption", "")})
+        elif btype in ("text", "quote"):
+            raw_t = str(blk.get("text") or "")
+            is_heading = raw_t.startswith("**") and raw_t.endswith("**") and len(raw_t) <= 130
+            if is_heading:
+                ht = _scrub_editorial_boilerplate(raw_t.strip("*"))
+                if ht:
+                    clean_blocks.append({**blk, "text": f"**{ht}**"})
+                continue
+            ct = _scrub_editorial_boilerplate(raw_t)
+            if not ct:
+                continue
+            tkey = re.sub(r"[^a-z0-9äöüß]+", "", ct.lower())[:80]
+            if tkey and tkey in seen_text_keys:
+                continue
+            if tkey:
+                seen_text_keys.add(tkey)
+            clean_blocks.append({**blk, "text": _trim_editorial(ct, 1800 if btype == "text" else 480)})
+        else:
+            clean_blocks.append(blk)
+
+    # Drop a redundant text block identical to title when richer prose blocks already exist
+    prose_cnt = sum(1 for b in clean_blocks if b.get("type") in ("text", "quote"))
+    if prose_cnt >= 2 and title_norm:
+        clean_blocks = [
+            b for b in clean_blocks
+            if not (b.get("type") == "text" and re.sub(r"[^a-z0-9äöüß]+", "", str(b.get("text") or "").lower()) == title_norm)
+        ]
+    if not clean_blocks:
+        fallback_b = _scrub_editorial_boilerplate(str(card.get("body") or card["title"]))
+        clean_blocks = [{"type": "text", "text": _trim_editorial(fallback_b or card["title"], 235)}]
+    card["blocks"] = clean_blocks
+
+    # 3. Clean sentence-safe body teaser (never mid-word truncated)
+    raw_body = _scrub_editorial_boilerplate(str(card.get("body") or ""))
+    if not raw_body or len(raw_body) < 12:
+        first_prose = next(
+            (str(b.get("text") or "").strip("*") for b in clean_blocks if b.get("type") in ("text", "quote") and str(b.get("text") or "").strip()),
+            card["title"],
+        )
+        raw_body = _scrub_editorial_boilerplate(first_prose)
+    card["body"] = _trim_editorial(raw_body, 235)
+
+    # 4. Clean, strip tracking params & deduplicate outgoingLinks (with guaranteed archiveFallback)
+    if isinstance(card.get("outgoingLinks"), list):
+        clean_links: list[dict] = []
+        seen_lu: set[str] = set()
+        for lnk in card["outgoingLinks"]:
+            if not isinstance(lnk, dict):
+                continue
+            u = _strip_tracking_params(str(lnk.get("url") or "").strip())
+            if not u:
+                continue
+            uk = u.rstrip("/").lower()
+            if uk in seen_lu:
+                continue
+            seen_lu.add(uk)
+            next_lnk = {**lnk, "url": u}
+            if re.match(r"^https?://", u, re.I) and not next_lnk.get("archiveFallback"):
+                next_lnk["archiveFallback"] = f"https://web.archive.org/web/*/{u}"
+            if next_lnk.get("label"):
+                next_lnk["label"] = _scrub_editorial_boilerplate(str(next_lnk["label"]))[:80]
+            clean_links.append(next_lnk)
+        card["outgoingLinks"] = clean_links
+
+    # 5. Classify Old-Web Gold ('feature') vs. 'standard' vs. 'archived' vs. 'thin' vs. 'broken'
+    tier, health = classify_editorial_health(card, http_status=http_status)
+    card["editorialTier"] = tier
+    card["linkHealth"] = health
+    return card
+
+
 def _pick_best_srcset_url(srcset_raw: str) -> str:
     """Pick the widest / highest-resolution URL candidate from an HTML srcset attribute."""
     if not srcset_raw:
@@ -2249,8 +2572,7 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     )
     fmt = "video" if has_video else ("audio" if has_audio else ("image" if cover_proxied else "text"))
 
-    return {
-        "card": {
+    distilled_card = normalize_editorial_card({
             "id": card_id,
             "cid": cid,
             "pool": "offen",
@@ -2284,7 +2606,9 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
             "outgoingLinks": outgoing_links,
             "smallWebHops": small_web_hops,
             "depthFloors": {},
-        },
+        })
+    return {
+        "card": distilled_card,
         "discoveredFeeds": parser.rss_links[:4],
     }
 
@@ -2379,10 +2703,11 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
             for di in desc_imgs:
                 if di not in raw_imgs:
                     raw_imgs.append(di)
-            media_images = [p for p in (proxy_image_url(u) for u in raw_imgs[:6]) if p]
+            media_images = [p for p in (proxy_image_url(u) for u in raw_imgs[:6] if not _is_tracking_pixel_url(u)) if p]
             cover_proxied = media_images[0] if media_images else ""
-            paragraphs = [p.strip() for p in desc_plain.split("\n") if len(p.strip()) >= 16][:6]
-            body_preview = (paragraphs[0] if paragraphs else title)[:240]
+            body_preview, blocks = _extract_rss_editorial_blocks(desc_raw, title)
+            if not blocks:
+                blocks = [{"type": "text", "text": title}]
             tags, text_terms = extract_content_tags(
                 title,
                 body_preview,
@@ -2390,7 +2715,6 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 existing_tags=cats,
                 has_audio=bool(audio_url),
             )
-            blocks = [{"type": "text", "text": p[:900]} for p in paragraphs] or [{"type": "text", "text": title}]
             if len(media_images) >= 2:
                 blocks.insert(0, {"type": "gallery", "items": [{"imageUrl": u, "caption": feed_title} for u in media_images]})
             elif cover_proxied:
@@ -2487,10 +2811,11 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
             for di in desc_imgs:
                 if di not in raw_imgs:
                     raw_imgs.append(di)
-            media_images = [p for p in (proxy_image_url(u) for u in raw_imgs[:3]) if p]
+            media_images = [p for p in (proxy_image_url(u) for u in raw_imgs[:3] if not _is_tracking_pixel_url(u)) if p]
             cover_proxied = media_images[0] if media_images else ""
-            paragraphs = [p.strip() for p in desc_plain.split("\n") if len(p.strip()) >= 16][:6]
-            body_preview = (paragraphs[0] if paragraphs else title)[:240]
+            body_preview, blocks = _extract_rss_editorial_blocks(desc_raw, title)
+            if not blocks:
+                blocks = [{"type": "text", "text": title}]
             tags, text_terms = extract_content_tags(
                 title,
                 body_preview,
@@ -2498,7 +2823,6 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
                 existing_tags=atom_cats,
                 is_youtube=bool(yt_vid or "youtube.com" in domain),
             )
-            blocks = [{"type": "text", "text": p[:900]} for p in paragraphs] or [{"type": "text", "text": title}]
             if cover_proxied:
                 blocks.insert(0, {"type": "image", "imageUrl": cover_proxied, "caption": feed_title})
             if yt_vid:
@@ -2553,6 +2877,7 @@ def parse_rss_or_atom(xml_text: str, feed_url: str, max_items: int = 12) -> dict
     else:
         raise ValueError("Kein gültiges RSS- oder Atom-XML erkannt")
 
+    cards = [normalize_editorial_card(c) for c in cards]
     return {"feedTitle": feed_title, "feedUrl": feed_url, "cards": cards}
 
 
@@ -5280,8 +5605,10 @@ def _build_media_block_for_url(ext_url: str, title: str, cover: str = "") -> tup
     return None, "", cover
 
 
-def _fast_distill_smallweb_url(url: str, *, allow_local_test: bool = False) -> dict | None:
-    """Fast 3.5s editorial distill for Small Web pages whose search snippet is empty or navigation boilerplate."""
+def _fast_distill_smallweb_url(url: str, *, allow_local_test: bool = False) -> dict:
+    """Fast 3.5s editorial distill & link-rot check for Small Web pages.
+    Distinguishes live Old-Web Gold ('ok') from parked/404/dead links ('broken') and Wayback-rescued gems ('archived').
+    """
     try:
         raw, ctype, final_url = fetch_url_bytes(
             url,
@@ -5290,11 +5617,27 @@ def _fast_distill_smallweb_url(url: str, *, allow_local_test: bool = False) -> d
             timeout=3.5,
         )
         if "html" not in (ctype or "").lower() and b"<html" not in raw[:512].lower():
-            return None
+            return {"status": "unchecked", "card": None}
         res = distill_html_to_card(decode_bytes(raw, ctype), final_url)
-        return res.get("card") if isinstance(res, dict) else None
+        card = res.get("card") if isinstance(res, dict) else None
+        if not card:
+            return {"status": "broken", "card": None}
+        if card.get("editorialTier") == "broken":
+            return {"status": "broken", "card": card}
+        return {"status": "ok", "card": card}
+    except urllib.error.HTTPError as exc:
+        if exc.code in (404, 410, 451, 500, 502, 503):
+            # Old-Web Gold rescue: check Wayback Machine quickly before declaring link rot dead
+            try:
+                snap = resolve_wayback_snapshot(url, allow_local_test=allow_local_test)
+                if snap:
+                    return {"status": "archived", "archiveUrl": snap, "card": None}
+            except Exception:
+                pass
+            return {"status": "broken", "card": None}
+        return {"status": "unchecked", "card": None}
     except Exception:
-        return None
+        return {"status": "unchecked", "card": None}
 
 
 def _enrich_discourse_topic(host: str, tid: int, *, allow_local_test: bool = False) -> dict | None:
@@ -5435,11 +5778,37 @@ def _wiby_search_cards(query: str, limit: int, *, adapter_id: str = "smallweb", 
             small_hops: list[dict] = []
             distilled_ok = False
             snippet = _trim_editorial(raw_snippet, 230)
-            # Editorial pass: replace menu/nav-bar snippets ("Deutsch English Kontakt Contact") with real distilled prose!
-            if _looks_like_nav_snippet(raw_snippet) and fast_distills_used < 2:
+            # Editorial pass: replace menu/nav-bar snippets & verify Old-Web Gold vs. parked/404 link rot!
+            link_health = "unchecked"
+            if (_looks_like_nav_snippet(raw_snippet) or fast_distills_used < 2) and fast_distills_used < 3:
                 fast_distills_used += 1
-                dcard = _fast_distill_smallweb_url(item_url, allow_local_test=allow_local_test)
-                if dcard and (dcard.get("blocks") or dcard.get("body")):
+                probe = _fast_distill_smallweb_url(item_url, allow_local_test=allow_local_test)
+                p_status = probe.get("status") if isinstance(probe, dict) else "unchecked"
+                dcard = probe.get("card") if isinstance(probe, dict) else None
+                if p_status == "broken":
+                    # Dead 404 or parked domain without usable Wayback rescue -> skip link rot!
+                    continue
+                if p_status == "archived" and probe.get("archiveUrl"):
+                    arch_url = str(probe["archiveUrl"])
+                    link_health = "archived"
+                    out_links = [
+                        {
+                            "id": f"lnk-wb-{make_cid(arch_url).split(':')[1]}",
+                            "label": f"Wayback Archiv · {host}",
+                            "url": arch_url,
+                            "status": "archived",
+                            "archiveFallback": arch_url,
+                        },
+                        {
+                            "id": f"lnk-dead-{make_cid(item_url).split(':')[1]}",
+                            "label": f"Original offline ({host})",
+                            "url": item_url,
+                            "status": "dead",
+                            "archiveFallback": arch_url,
+                        },
+                    ]
+                elif p_status == "ok" and dcard and (dcard.get("blocks") or dcard.get("body")):
+                    link_health = "live"
                     d_body = clean_ws(str(dcard.get("body") or ""))
                     if d_body and not _looks_like_nav_snippet(d_body):
                         snippet = _trim_editorial(d_body, 230)
@@ -5463,6 +5832,7 @@ def _wiby_search_cards(query: str, limit: int, *, adapter_id: str = "smallweb", 
                 "isLiveAdapter": True,
                 "isWebLinkStub": not distilled_ok,
                 "isWebDistilled": distilled_ok,
+                "linkHealth": link_health,
                 "cluster": "Small Web",
                 "author": host[:48],
                 "initials": "SW",
@@ -5472,7 +5842,7 @@ def _wiby_search_cards(query: str, limit: int, *, adapter_id: str = "smallweb", 
                 "calmFriendly": True,
                 "title": title,
                 "body": snippet,
-                "meta": f"Small Web · {host}",
+                "meta": (f"Archiv · {host}" if link_health == "archived" else f"Small Web · {host}"),
                 "tags": tags[:6],
                 "minutesAgo": 45,
                 "visibility": "public",
@@ -6665,7 +7035,12 @@ def query_source_adapters(
                         got = rel_got
             added = 0
             merged = 0
+            filtered_broken = 0
             for c in got:
+                normalize_editorial_card(c)
+                if c.get("editorialTier") == "broken":
+                    filtered_broken += 1
+                    continue
                 if c["id"] in seen_ids:
                     continue
                 dkeys = _card_dedupe_keys(c)
@@ -6685,6 +7060,8 @@ def query_source_adapters(
             rep = {"adapter": aid, "ok": True, "count": added}
             if merged:
                 rep["merged"] = merged
+            if filtered_broken:
+                rep["filteredBroken"] = filtered_broken
             reports.append(rep)
         except Exception as exc:
             reports.append({"adapter": aid, "ok": False, "count": 0, "error": str(exc)})

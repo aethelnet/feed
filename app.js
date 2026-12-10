@@ -2793,6 +2793,9 @@
     if (epi && epi.isRetracted) {
       return { tier: 1, substanceScore: -1.0, summary: T("Zurückgezogene Studie (Retracted)", "Retracted study"), isRawNoise: true };
     }
+    if (card.editorialTier === "broken" || card.linkHealth === "broken") {
+      return { tier: 1, substanceScore: -1.0, summary: T("Veralteter / kaputter Link", "Broken / dead link"), isRawNoise: true };
+    }
 
     const isNoiseTag = tags.some((t) => ["hype", "hot-take", "drama", "gerüchte"].includes(t));
     const isRawNoise = isNoiseTag && srcCount === 0 && (!epi || epi.primaryEvidenceCount === 0) && !card.isArchiveHarvest && codeCount === 0 && formulaCount === 0;
@@ -3775,6 +3778,12 @@
       if (card.audioQuality === "lossless") {
         score += 0.35;
       }
+      // v217: Unified Editorial Signal-Tier prominence (promotes Old-Web Gold & rich articles, tucks thin stubs, buries link rot)
+      const edTier = String(card.editorialTier || "");
+      if (edTier === "feature") score += 0.55;
+      else if (edTier === "archived") score -= 0.15;
+      else if (edTier === "thin") score -= 0.75;
+      else if (edTier === "broken" || card.linkHealth === "broken") score -= 2.4;
     }
 
     const isCatalogStub = !directPin && contentMeta.isCatalogStub;
@@ -7208,7 +7217,9 @@
             const ownBonus = (c.isUserLocal || c.isForgeDoc) ? 1.8 : (pinnedIds.has(c.baseId) ? 1.3 : (isCardSaved(c) ? 0.65 : 0));
             const unseenBonus = lastSeenAt(c) === 0 ? 1.0 : 0;
             const sub = Number.isFinite(Number(c.substance)) ? Number(c.substance) : 0.4;
-            return deg * 3.2 + hub * 0.42 + ownBonus + unseenBonus + sub * 0.9 + Math.min(1.5, Math.max(-0.5, (c.score || 0) * 0.15));
+            const edTier = String(c.editorialTier || "");
+            const tierAdj = edTier === "feature" ? 0.9 : edTier === "thin" ? -0.8 : (edTier === "broken" || c.linkHealth === "broken") ? -4.0 : 0;
+            return deg * 3.2 + hub * 0.42 + ownBonus + unseenBonus + sub * 0.9 + tierAdj + Math.min(1.5, Math.max(-0.5, (c.score || 0) * 0.15));
           };
           const remaining = new Map(stackCards.map((c) => [c.baseId, c]));
           const ordered = [];
@@ -24558,6 +24569,8 @@
           }
           base.isWebDistilled = true;
           base.isWebLinkStub = false;
+          if (data.card.editorialTier) base.editorialTier = data.card.editorialTier;
+          if (data.card.linkHealth) base.linkHealth = data.card.linkHealth;
           base.distillVersion = Number(data.card.distillVersion || 2);
           if (isLegacyTruncatedDistill && !base._inAppPreview) {
             upsertPersistedCard(base, false).catch(() => {});
