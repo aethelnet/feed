@@ -962,6 +962,34 @@
     return !homeId || spId === homeId;
   }
 
+  function makeCascadeSheetId(taskId) {
+    const slug = String(taskId || "")
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 64);
+    return `sheet_cascade_${slug || "task"}`;
+  }
+
+  function normalizeCascadeRef(raw) {
+    if (!raw || typeof raw !== "object" || !raw.taskId) return null;
+    const rawUrl = String(raw.cascadeUrl || "").trim();
+    const safeUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl.replace(/\/+$/, "") : "";
+    return {
+      taskId: String(raw.taskId).trim().slice(0, 80),
+      cascadeUrl: safeUrl,
+      status: String(raw.status || "queued").trim(),
+      effectiveState: String(raw.effectiveState || raw.status || "ready").trim(),
+      depth: Math.max(0, Math.min(3, Number(raw.depth || 0))),
+      effort: Math.max(1, Number(raw.effort || 2)),
+      deadlineLabel: String(raw.deadlineLabel || "").trim(),
+      laneName: String(raw.laneName || "").trim(),
+      laneIcon: String(raw.laneIcon || "").trim(),
+      repo: String(raw.repo || "").trim(),
+      syncedAt: Number(raw.syncedAt || Date.now()),
+    };
+  }
+
   function createBlankSheet(title = "", folder = "", spaceId = "") {
     const spId = String(spaceId || getActiveFeedSpaceId() || "").trim();
     return {
@@ -978,6 +1006,7 @@
       sheetStyle: { font: "modern", density: "normal", bg: "", bgImage: "", bgDim: 0, accent: "", ink: "" },
       boardMode: "auto", // "auto" (calm 740px Bogen -> organically widens per column) | "a4" (794px print reflow)
       replyTo: null, // { baseId, cid, author, title, passage }
+      cascadeRef: null, // { taskId, cascadeUrl, status, effectiveState, depth, effort, deadlineLabel, laneName, laneIcon, repo, syncedAt }
       createdAt: Date.now(),
       updatedAt: Date.now(),
       publishedCardId: null,
@@ -1001,6 +1030,7 @@
             sheetStyle: normalizeSheetStyle(d.sheetStyle),
             boardMode: d.boardMode === "a4" ? "a4" : "auto",
             tags: Array.isArray(d.tags) ? d.tags : [],
+            cascadeRef: normalizeCascadeRef(d.cascadeRef),
             geo: d.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(d.geo) : d.geo || null,
             blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map((b) => normalizeBlock(b, 0)) : [makeBlockByType("text")],
           };
@@ -4100,6 +4130,44 @@
          </div>`
       : "";
 
+    const cascadeBannerHtml = (() => {
+      const ref = normalizeCascadeRef(doc.cascadeRef);
+      if (!ref) return "";
+      const stKey = ref.effectiveState || ref.status || "ready";
+      const stLabel =
+        stKey === "done"
+          ? T("Grün / Erledigt", "Done")
+          : stKey === "active"
+            ? T("Aktiv", "Active")
+            : stKey === "locked"
+              ? T("Blockiert", "Locked")
+              : T("Bereit", "Ready");
+      const metaBits = [
+        ref.laneName ? `${ref.laneIcon ? ref.laneIcon + " " : ""}${ref.laneName}` : "",
+        `${T("Tiefe", "Depth")} ${ref.depth}/3`,
+        ref.effort ? `~${ref.effort}h` : "",
+        ref.deadlineLabel ? `${T("Frist", "Due")}: ${ref.deadlineLabel}` : "",
+      ].filter(Boolean);
+      const cUrl = ref.cascadeUrl || (window.FEED_PERSONAL_OS?.getCascadeUrl?.() || "");
+      const safeHref = /^https?:\/\//i.test(cUrl) ? cUrl : "";
+      const isDone = stKey === "done" || ref.status === "done";
+      const isActive = stKey === "active" || ref.status === "active";
+      return `<div class="sh-cascade-banner is-${esc(stKey)}" role="region" aria-label="${T("Cascade-PM Arbeitsblatt", "Cascade-PM worksheet")}">
+        <div class="sh-cas-info">
+          <span class="mono sh-cas-kicker">CASCADE</span>
+          <span class="mono sh-cas-state is-${esc(stKey)}">${esc(stLabel)}</span>
+          ${metaBits.length ? `<span class="mono sh-cas-meta">${esc(metaBits.join(" · "))}</span>` : ""}
+        </div>
+        <div class="sh-cas-actions">
+          ${!isDone && !isActive ? `<button type="button" class="sh-mini-btn" data-sh-cascade-act="start" data-sh-cascade-id="${esc(ref.taskId)}">▶ ${T("Aktiv", "Active")}</button>` : ""}
+          ${!isDone && ref.depth < 3 ? `<button type="button" class="sh-mini-btn" data-sh-cascade-act="depth" data-sh-cascade-id="${esc(ref.taskId)}" title="${T("Tiefe in Cascade +1 erhöhen", "Increase depth +1 in Cascade")}">+1 ${T("Tiefe", "Depth")}</button>` : ""}
+          ${!isDone ? `<button type="button" class="sh-mini-btn is-done-btn" data-sh-cascade-act="done" data-sh-cascade-id="${esc(ref.taskId)}">✓ ${T("Erledigt", "Done")}</button>` : `<button type="button" class="sh-mini-btn" data-sh-cascade-act="reopen" data-sh-cascade-id="${esc(ref.taskId)}">↺ ${T("Öffnen", "Reopen")}</button>`}
+          <button type="button" class="sh-mini-btn" data-sh-cascade-act="refresh" data-sh-cascade-id="${esc(ref.taskId)}" title="${T("Status aus Cascade aktualisieren", "Refresh status from Cascade")}">↻</button>
+          ${safeHref ? `<a class="sh-mini-btn" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer">Cascade ↗</a>` : ""}
+        </div>
+      </div>`;
+    })();
+
     const existingFolders = Array.from(
       new Set(sheetState.docs.map((d) => String(d.folder || "").trim()).filter(Boolean))
     ).sort();
@@ -4497,6 +4565,7 @@
         <div class="sh-scroll ${isBoard || docTpl === "tufte" ? "is-board-scroll" : ""}">
           <article class="sh-page sh-tpl-${esc(docTpl)} sh-font-${esc(docStyle.font)} sh-dens-${esc(docStyle.density)} ${isPreview ? "is-preview" : ""} ${isBoard ? "is-board" : ""} ${isA4Flow ? "is-a4-flow" : ""} ${!isPreview && sheetState.showGrid ? "is-grid-on" : ""}" style="${pageInlineVars}">
             ${replyBannerHtml}
+            ${cascadeBannerHtml}
             <header class="sh-page-head">
               ${
                 isPreview
@@ -5330,6 +5399,44 @@
         doc.replyTo = null;
         touchDoc(doc);
         renderSheet();
+        return;
+      }
+
+      const casBtn = e.target.closest("[data-sh-cascade-act]");
+      if (casBtn) {
+        const act = casBtn.dataset.shCascadeAct;
+        const tid = casBtn.dataset.shCascadeId || doc.cascadeRef?.taskId || "";
+        const ref = normalizeCascadeRef(doc.cascadeRef);
+        const pos = window.FEED_PERSONAL_OS;
+        if (tid && pos) {
+          casBtn.disabled = true;
+          const run = async () => {
+            try {
+              if (act === "refresh") {
+                const fresh = await pos.refreshCascadeTask(tid, ref?.cascadeUrl || "");
+                if (fresh) sheetState.bridge?.toast?.(T("Cascade-Status aktualisiert.", "Cascade status refreshed."));
+              } else if (act === "start") {
+                await pos.patchCascadeTask(tid, { status: "active" }, ref?.cascadeUrl || "");
+                sheetState.bridge?.toast?.(T("In Cascade auf Aktiv gesetzt.", "Marked Active in Cascade."));
+              } else if (act === "depth") {
+                const nextD = Math.min(3, Number(ref?.depth || 0) + 1);
+                await pos.patchCascadeTask(tid, { depth: nextD }, ref?.cascadeUrl || "");
+                sheetState.bridge?.toast?.(T(`Cascade-Tiefe auf ${nextD}/3 erhöht.`, `Cascade depth set to ${nextD}/3.`));
+              } else if (act === "done") {
+                await pos.patchCascadeTask(tid, { status: "done", depth: 3 }, ref?.cascadeUrl || "");
+                sheetState.bridge?.toast?.(T("✓ In Cascade als erledigt abgehakt!", "✓ Marked Done in Cascade!"));
+              } else if (act === "reopen") {
+                await pos.patchCascadeTask(tid, { status: "queued", depth: 1 }, ref?.cascadeUrl || "");
+                sheetState.bridge?.toast?.(T("In Cascade wieder geöffnet.", "Reopened in Cascade."));
+              }
+            } catch (err) {
+              sheetState.bridge?.toast?.(T("Cascade-PM gerade nicht erreichbar.", "Cascade-PM unreachable right now."));
+            } finally {
+              renderSheet();
+            }
+          };
+          run();
+        }
         return;
       }
 
@@ -7043,6 +7150,102 @@
       persistSheets();
       renderSheet();
     },
+    openOrCreateCascadeSheet(task, { cascadeUrl = "" } = {}) {
+      if (!task || !task.id) return null;
+      const tid = String(task.id).trim();
+      const detId = makeCascadeSheetId(tid);
+      const nextRef = normalizeCascadeRef({
+        taskId: tid,
+        cascadeUrl,
+        status: task.status || "queued",
+        effectiveState: task.effective_state || task.status || "ready",
+        depth: Number(task.depth || 0),
+        effort: Number(task.effort || 2),
+        deadlineLabel: task.deadline_label || task.deadline || "",
+        laneName: task.lane_name || task.lane || "",
+        laneIcon: task.lane_icon || "",
+        repo: task.repo || "",
+        syncedAt: Date.now(),
+      });
+
+      let doc = sheetState.docs.find((d) => d && (d.id === detId || (d.cascadeRef && d.cascadeRef.taskId === tid))) || null;
+      if (doc) {
+        if (nextRef) {
+          // Preserve user's sheet content; only refresh live Cascade metadata
+          doc.cascadeRef = { ...(normalizeCascadeRef(doc.cascadeRef) || {}), ...nextRef };
+        }
+      } else {
+        const curSpId = getActiveFeedSpaceId();
+        doc = createBlankSheet(String(task.title || tid).trim(), "Cascade", curSpId);
+        doc.id = detId;
+        doc.cascadeRef = nextRef;
+        const subParts = [
+          nextRef?.laneName ? `${nextRef.laneIcon ? nextRef.laneIcon + " " : ""}${nextRef.laneName}` : "",
+          nextRef?.deadlineLabel ? `${T("Frist", "Due")}: ${nextRef.deadlineLabel}` : "",
+          nextRef?.repo ? `Repo: ${nextRef.repo}` : "",
+        ].filter(Boolean);
+        doc.subtitle = subParts.join(" · ");
+        if (Array.isArray(task.tags) && task.tags.length) {
+          doc.tags = task.tags.slice(0, 4).map((t) => String(t).replace(/^#/, "").trim()).filter(Boolean);
+        }
+        const blocks = [];
+        const notesTxt = String(task.notes || "").trim();
+        if (notesTxt) {
+          const brief = makeBlockByType("callout");
+          brief.html = esc(notesTxt).replace(/\n/g, "<br>");
+          blocks.push(brief);
+        }
+        const h2 = makeBlockByType("heading");
+        h2.level = 2;
+        h2.html = T("Nächste Schritte &amp; Notizen", "Next steps &amp; notes");
+        blocks.push(h2);
+        blocks.push(makeBlockByType("list"));
+        blocks.push(makeBlockByType("text"));
+        doc.blocks = blocks;
+        sheetState.docs.unshift(doc);
+      }
+
+      sheetState.activeId = doc.id;
+      sheetState.viewMode = "write";
+      sheetState.relayBarOpen = false;
+      sheetState.railCollapsed = true; // Quiet, distraction-free worksheet focus on arrival
+      persistSheets();
+      renderSheet();
+      return doc.id;
+    },
+    updateCascadeRef(taskId, task, { cascadeUrl = "" } = {}) {
+      if (!taskId || !task) return false;
+      const tid = String(taskId).trim();
+      const detId = makeCascadeSheetId(tid);
+      const doc = sheetState.docs.find((d) => d && (d.id === detId || (d.cascadeRef && d.cascadeRef.taskId === tid)));
+      if (!doc) return false;
+      const prev = normalizeCascadeRef(doc.cascadeRef) || {};
+      doc.cascadeRef = normalizeCascadeRef({
+        ...prev,
+        taskId: tid,
+        cascadeUrl: cascadeUrl || prev.cascadeUrl || "",
+        status: task.status || prev.status || "queued",
+        effectiveState: task.effective_state || task.status || prev.effectiveState || "ready",
+        depth: task.depth !== undefined ? Number(task.depth) : prev.depth,
+        effort: task.effort !== undefined ? Number(task.effort) : prev.effort,
+        deadlineLabel: task.deadline_label !== undefined ? task.deadline_label : prev.deadlineLabel,
+        laneName: task.lane_name || prev.laneName || "",
+        laneIcon: task.lane_icon || prev.laneIcon || "",
+        repo: task.repo !== undefined ? task.repo : prev.repo,
+        syncedAt: Date.now(),
+      });
+      persistSheets();
+      if (document.body.dataset.appMode === "sheet" && sheetState.activeId === doc.id) {
+        renderSheet();
+      }
+      return true;
+    },
+    hasCascadeSheet(taskId) {
+      const tid = String(taskId || "").trim();
+      if (!tid) return false;
+      const detId = makeCascadeSheetId(tid);
+      return sheetState.docs.some((d) => d && (d.id === detId || (d.cascadeRef && d.cascadeRef.taskId === tid)));
+    },
     citePassage(card, opts) { return citePassageIntoActiveSheet(card, opts); },
     findQuoteLocation,
     openSheetAtBlock,
@@ -7067,6 +7270,7 @@
             ...d,
             kind: "sheet",
             template: normalizeSheetTemplate(d.template),
+            cascadeRef: normalizeCascadeRef(d.cascadeRef),
             blocks: Array.isArray(d.blocks) && d.blocks.length ? d.blocks.map(normalizeBlock) : [makeBlockByType("text")],
           }))
         : [createBlankSheet("", "", getActiveFeedSpaceId())];

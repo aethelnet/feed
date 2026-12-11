@@ -43451,6 +43451,7 @@
       }
     }
   }
+  window.FEED_OPEN_SHEET_MODE = () => setAppMode("sheet");
 
   document.addEventListener("click", (e) => {
     const modeBtn = e.target.closest("button[data-app-mode]");
@@ -46191,14 +46192,23 @@
         openUserSpace(bootSp.ownerPubId, { silent: true, stayInMode: true });
       }
       // Run initial Vault & Live Room sync ONLY AFTER IndexedDB local cards finished hydrating (zero boot race!)
+      const hasCascadeDeepLink = Boolean(URL_PARAMS.get("cascade_task"));
       if (window.FEED_SOCIAL?.getVaultMeta?.().enabled) {
-        syncDeviceVault({ push: isDeviceVaultDirty() || _vaultPushPending, pull: true, silent: true }).catch(() => {});
+        const vaultPromise = syncDeviceVault({ push: isDeviceVaultDirty() || _vaultPushPending, pull: true, silent: true }).catch(() => {});
+        if (hasCascadeDeepLink) {
+          // Pull existing cross-device Cascade worksheet from Vault before opening/creating (bounded 2.5s timeout so offline stays instant!)
+          await Promise.race([vaultPromise, new Promise((r) => setTimeout(r, 2500))]);
+        }
       }
+      window.__FEED_BOOT_READY = true;
+      window.dispatchEvent(new CustomEvent("feed:boot-ready"));
       if (typeof bootResyncAllSharedRooms === "function") {
         bootResyncAllSharedRooms();
       }
     }
   ).catch(() => {
     _localIdbHydrated = true;
+    window.__FEED_BOOT_READY = true;
+    window.dispatchEvent(new CustomEvent("feed:boot-ready"));
   });
 })();

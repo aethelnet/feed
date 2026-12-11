@@ -76,11 +76,19 @@
   }
 
   async function postJson(url, payload, timeoutMs = 4000) {
+    return sendJson(url, "POST", payload, timeoutMs);
+  }
+
+  async function patchJson(url, payload, timeoutMs = 4000) {
+    return sendJson(url, "PATCH", payload, timeoutMs);
+  }
+
+  async function sendJson(url, method, payload, timeoutMs = 4000) {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     try {
       const res = await fetch(url, {
-        method: "POST",
+        method,
         mode: "cors",
         credentials: "omit",
         cache: "no-store",
@@ -93,6 +101,78 @@
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  function resolveCascadeUrl(overrideUrl = "") {
+    return sanitizeBaseUrl(overrideUrl) || sanitizeBaseUrl(cfg.cascadeUrl);
+  }
+
+  async function fetchCascadeTask(taskId, overrideUrl = "") {
+    const cUrl = resolveCascadeUrl(overrideUrl);
+    if (!cUrl || !taskId) return null;
+    const data = await fetchJson(`${cUrl}/api/tasks/${encodeURIComponent(taskId)}`);
+    return data && data.ok && data.task ? data.task : null;
+  }
+
+  async function refreshCascadeTask(taskId, overrideUrl = "") {
+    const cUrl = resolveCascadeUrl(overrideUrl);
+    const task = await fetchCascadeTask(taskId, cUrl);
+    if (task && window.FEED_SHEET?.updateCascadeRef) {
+      window.FEED_SHEET.updateCascadeRef(taskId, task, { cascadeUrl: cUrl });
+    }
+    return task;
+  }
+
+  async function patchCascadeTask(taskId, patch, overrideUrl = "") {
+    const cUrl = resolveCascadeUrl(overrideUrl);
+    if (!cUrl || !taskId) throw new Error("Cascade-URL fehlt");
+    const res = await patchJson(`${cUrl}/api/tasks/${encodeURIComponent(taskId)}`, patch);
+    const updated = res && res.state && Array.isArray(res.state.tasks)
+      ? res.state.tasks.find((t) => t && t.id === taskId)
+      : null;
+    if (updated && window.FEED_SHEET?.updateCascadeRef) {
+      window.FEED_SHEET.updateCascadeRef(taskId, updated, { cascadeUrl: cUrl });
+    }
+    refreshCompanion(false).catch(() => {});
+    return res;
+  }
+
+  async function openCascadeTaskSheet(taskId, overrideUrl = "") {
+    const tid = String(taskId || "").trim();
+    if (!tid) return false;
+    const cleanOverride = sanitizeBaseUrl(overrideUrl);
+    if (cleanOverride && !cfg.cascadeUrl) {
+      cfg.cascadeUrl = cleanOverride;
+      saveCfg();
+      const inpCascade = document.getElementById("pos-cascade-url");
+      if (inpCascade && !inpCascade.value) inpCascade.value = cleanOverride;
+      schedulePoll();
+      refreshCompanion(false).catch(() => {});
+    }
+    const cUrl = resolveCascadeUrl(cleanOverride);
+    let task = null;
+    if (cUrl) {
+      try {
+        task = await fetchCascadeTask(tid, cUrl);
+      } catch {}
+    }
+    if (!task) {
+      // Offline fallback: open existing local/synced sheet or minimal placeholder
+      const curTgt = lastCollapse && lastCollapse.attention_target && lastCollapse.attention_target.target;
+      if (curTgt && curTgt.id === tid) {
+        task = { id: tid, title: curTgt.title || tid, effort: curTgt.effort, deadline_label: curTgt.deadline_label, tags: curTgt.tags || [] };
+      } else {
+        task = { id: tid, title: tid };
+      }
+    }
+    if (typeof window.FEED_OPEN_SHEET_MODE === "function") {
+      window.FEED_OPEN_SHEET_MODE();
+    }
+    if (window.FEED_SHEET && typeof window.FEED_SHEET.openOrCreateCascadeSheet === "function") {
+      window.FEED_SHEET.openOrCreateCascadeSheet(task, { cascadeUrl: cUrl });
+      return true;
+    }
+    return false;
   }
 
   function triggerFeedTagSearch(tag) {
@@ -370,17 +450,30 @@
       dock.appendChild(msgEl);
     }
 
-    // Footer actions: + Parken (Feed -> Cascade) + Calm recovery toggle
+    // Footer actions: open linked Cascade worksheet directly in quiet Sheet Mode + optional park button + Calm toggle
     const showCalmBtn = pulseMode === "recovery" || cfg.calmOverride !== null;
     if (cfg.cascadeUrl || showCalmBtn) {
       const foot = document.createElement("div");
       foot.className = "pos-foot";
 
+      if (cfg.cascadeUrl && tgt && tgt.id) {
+        const wsBtn = document.createElement("button");
+        wsBtn.type = "button";
+        wsBtn.className = "btn ghost sm pos-ws-btn";
+        wsBtn.textContent = "Arbeitsblatt ↗";
+        wsBtn.title = "Ruhiges Arbeitsblatt für diesen Cascade-Fokus öffnen";
+        wsBtn.addEventListener("click", () => {
+          openCascadeTaskSheet(tgt.id, cfg.cascadeUrl);
+        });
+        foot.appendChild(wsBtn);
+      }
+
       if (cfg.cascadeUrl) {
         const capBtn = document.createElement("button");
         capBtn.type = "button";
         capBtn.className = "btn ghost sm pos-cap-toggle";
-        capBtn.textContent = captureOpen ? "Abbrechen" : "+ In Cascade parken";
+        capBtn.textContent = captureOpen ? "Abbrechen" : "+ Todo";
+        capBtn.title = "Neues Todo in Cascade parken";
         capBtn.addEventListener("click", () => {
           captureOpen = !captureOpen;
           captureMsg = "";
@@ -524,7 +617,45 @@
     } else {
       setStatusText("Optional · 0 Requests ohne eigene URL.", false);
     }
+
+    // Handle direct Cascade-PM -> Feed quiet worksheet deep-link (?cascade_task=<id>&cascade_url=<url>)
+    try {
+      const qp = new URLSearchParams(window.location.search);
+      const deepTaskId = (qp.get("cascade_task") || "").trim();
+      const deepCascadeUrl = (qp.get("cascade_url") || "").trim();
+      if (deepTaskId) {
+        let handled = false;
+        const launch = () => {
+          if (handled) return;
+          if (window.FEED_SOCIAL?.isDeviceLocked?.()) return;
+          handled = true;
+          openCascadeTaskSheet(deepTaskId, deepCascadeUrl).finally(() => {
+            try {
+              qp.delete("cascade_task");
+              qp.delete("cascade_url");
+              const qs = qp.toString();
+              const cleanPath = window.location.pathname + (qs ? "?" + qs : "") + window.location.hash;
+              window.history.replaceState({}, "", cleanPath);
+            } catch {}
+          });
+        };
+        if (window.__FEED_BOOT_READY) {
+          launch();
+        } else {
+          window.addEventListener("feed:boot-ready", launch, { once: true });
+          setTimeout(launch, 2800);
+        }
+      }
+    } catch {}
   }
+
+  window.FEED_PERSONAL_OS = {
+    getCascadeUrl: () => sanitizeBaseUrl(cfg.cascadeUrl),
+    fetchCascadeTask,
+    refreshCascadeTask,
+    patchCascadeTask,
+    openCascadeTaskSheet,
+  };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", initUi);

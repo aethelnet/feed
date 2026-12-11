@@ -39,13 +39,30 @@ class TestPersonalOSCompanion(unittest.TestCase):
         self.assertIn("triggerFeedTagSearch", js)
 
         if shutil.which("node"):
-            for fname in ("personal-os.js", "social.js", "app.js"):
+            for fname in ("personal-os.js", "sheet.js", "social.js", "app.js"):
                 res = subprocess.run(
                     ["node", "--check", str(ROOT / fname)],
                     capture_output=True,
                     text=True,
                 )
                 self.assertEqual(res.returncode, 0, msg=f"{fname}: {res.stderr}")
+
+    def test_cascade_worksheet_bridge_hooks(self):
+        sheet_js = (ROOT / "sheet.js").read_text(encoding="utf-8")
+        pos_js = (ROOT / "personal-os.js").read_text(encoding="utf-8")
+        app_js = (ROOT / "app.js").read_text(encoding="utf-8")
+        css = (ROOT / "style.css").read_text(encoding="utf-8")
+
+        self.assertIn("function makeCascadeSheetId(", sheet_js)
+        self.assertIn("openOrCreateCascadeSheet(", sheet_js)
+        self.assertIn("updateCascadeRef(", sheet_js)
+        self.assertIn("sh-cascade-banner", sheet_js)
+        self.assertIn("openCascadeTaskSheet", pos_js)
+        self.assertIn("patchCascadeTask", pos_js)
+        self.assertIn("cascade_task", pos_js)
+        self.assertIn("FEED_OPEN_SHEET_MODE", app_js)
+        self.assertIn("feed:boot-ready", app_js)
+        self.assertIn('body[data-app-mode="sheet"] .pos-compass-dock', css)
 
     def test_vault_vs_social_relay_separation(self):
         social_js = (ROOT / "social.js").read_text(encoding="utf-8")

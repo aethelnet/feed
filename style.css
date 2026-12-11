@@ -12033,6 +12033,64 @@ body.sh-is-resizing .sh-swiss-grid,
   color: var(--text-2);
 }
 
+/* v220: Quiet Cascade-PM Worksheet Banner inside Blatt (0 Discovery/Grid clutter!) */
+.sh-cascade-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  margin-bottom: 18px;
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--surface-2) 42%, transparent);
+  font-size: 12px;
+  color: var(--text-2);
+}
+.sh-cascade-banner.is-done {
+  border-left-color: #34d399;
+}
+.sh-cas-info {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sh-cas-kicker {
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.sh-cas-state {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+.sh-cas-state.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.sh-cas-state.is-done {
+  border-color: #34d399;
+  color: #34d399;
+}
+.sh-cas-meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+.sh-cas-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.sh-cas-actions .is-done-btn {
+  border-color: color-mix(in srgb, #34d399 55%, var(--border-strong));
+}
+
 /* 2-Column Tiled Row Block (inside Blatt & 1:1 inside Feed Reader!) */
 .sh-row-grid,
 .sh-row-view {
@@ -22081,6 +22139,9 @@ button.is-panic-armed {
 }
 body:has(#shelf-popover:not(.hidden)) .pos-compass-dock {
   z-index: 50;
+}
+body[data-app-mode="sheet"] .pos-compass-dock {
+  display: none;
 }
 .pos-compass-dock.is-collapsed {
   width: auto;
