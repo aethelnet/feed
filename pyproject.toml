@@ -66,6 +66,7 @@ substrate_feed = [
   "i18n.js",
   "map-lens.js",
   "p2p.js",
+  "personal-os.js",
   "qr.js",
   "sheet.js",
   "social.js",

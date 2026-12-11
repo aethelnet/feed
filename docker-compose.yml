@@ -1,0 +1,40 @@
+# Substrate Feed — 1-Klick Heim-Regal & Föderiertes Nachbarschafts-Relay
+# Start: docker compose up -d
+# Öffnen: http://localhost:8092
+#
+# Zwei Modi (per Umgebungsvariable unten umschaltbar):
+#   1. Privates Heim-Regal (Standard): 100 % lokal, deine Blätter & Fächer bleiben zuhause.
+#   2. Öffentliches Kollektiv-/Nachbarschafts-Relay:
+#      FEED_PUBLIC_RELAY=1 und FEED_PEERS=https://feed.aethelburg.network setzen.
+
+services:
+  feed:
+    build: .
+    container_name: substrate-feed
+    restart: unless-stopped
+    ports:
+      - "${FEED_PORT:-8092}:8092"
+    environment:
+      FEED_PORT: "8092"
+      # Auf "1" setzen für ein öffentliches Internet-Relay (deaktiviert lokale Medien-Ordner):
+      FEED_PUBLIC_RELAY: "${FEED_PUBLIC_RELAY:-0}"
+      # Keine IP-/Zugriffs-Logs auf der Festplatte (DSGVO-freundlich):
+      FEED_NO_ACCESS_LOG: "${FEED_NO_ACCESS_LOG:-1}"
+      # Optional: Nachbar-Relays (kommagetrennt) für signiertes Relay-zu-Relay Peering:
+      # Beispiel: FEED_PEERS: "https://feed.aethelburg.network"
+      FEED_PEERS: "${FEED_PEERS:-}"
+      FEED_PEER_SYNC_INTERVAL: "${FEED_PEER_SYNC_INTERVAL:-60}"
+      FEED_E2EE_TTL_DAYS: "${FEED_E2EE_TTL_DAYS:-14}"
+      FEED_VAULT_TTL_DAYS: "${FEED_VAULT_TTL_DAYS:-180}"
+    volumes:
+      - feed_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  feed_data:

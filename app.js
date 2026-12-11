@@ -31721,6 +31721,8 @@
             <button type="button" class="btn ghost sm" id="btn-soc-save-relay">OK</button>
           </div>
           <div class="muted sm">${T("Deine privaten Blätter, Fächer & Pins bleiben immer auf dem Vault-Server (E2EE). Das Social-Relay trägt nur bewusst geteilte Freunde- & Portfolio-Beiträge.", "Your private sheets, bays & pins always stay on the Vault server (E2EE). The Social Relay only carries content you explicitly share with Friends or your Portfolio.")}</div>
+          <div id="soc-fed-status-line" class="mono sm muted" style="opacity:0.82;"></div>
+          <div class="muted sm" style="border-top:1px dashed var(--border);padding-top:6px;">${T("Eigenes Heim-Regal (Self-Hosting): <code>./selfhost/feed-home.sh</code> oder <code>docker compose up -d</code> — kein Konto, privater E2EE-Vault zuhause, Nachbar-Relays optional via <code>--peers</code>.", "Run your own Home Shelf (Self-Hosting): <code>./selfhost/feed-home.sh</code> or <code>docker compose up -d</code> — zero account, private E2EE vault at home, optional neighbor relays via <code>--peers</code>.")}</div>
         </div>
       </details>`;
     for (const detId of _openDetails) {
@@ -31741,6 +31743,34 @@
           }
         } catch {}
       }
+    }
+    const fedEl = document.getElementById("soc-fed-status-line");
+    if (fedEl && relayBase) {
+      fetch(`${relayBase}/api/social/federation/status`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          const elNow = document.getElementById("soc-fed-status-line");
+          if (!elNow || !d || !d.ok) return;
+          const peers = Array.isArray(d.peers) ? d.peers : [];
+          if (peers.length > 0) {
+            const hosts = peers.map((p) => String(p.host || "")).filter(Boolean).slice(0, 3).join(", ");
+            elNow.textContent = T(
+              `Nachbar-Relays: ${peers.length} aktiv (${hosts})`,
+              `Neighbor relays: ${peers.length} active (${hosts})`
+            );
+          } else if (d.accepting) {
+            elNow.textContent = T(
+              "Nachbar-Relays: bereit für Peering (0 ausgehende Peers)",
+              "Neighbor relays: ready for peering (0 outbound peers)"
+            );
+          } else {
+            elNow.textContent = T(
+              "Nachbar-Relays: aus (reines Heim-Regal)",
+              "Neighbor relays: off (private home shelf)"
+            );
+          }
+        })
+        .catch(() => {});
     }
     if (p2pUiState.scannerActive && p2pScannerStream) {
       const vid = $("#soc-p2p-scan-video");

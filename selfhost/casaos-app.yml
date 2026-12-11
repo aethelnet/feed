@@ -1,0 +1,64 @@
+# CasaOS / ZimaOS 1-Click Import Manifest für Substrate Feed
+# In CasaOS: App Store → Custom Install → Import → diese Datei wählen → Installieren.
+name: substrate-feed
+services:
+  feed:
+    image: ghcr.io/aethelnet/substrate-feed:latest
+    build: ..
+    container_name: substrate-feed
+    restart: unless-stopped
+    ports:
+      - target: 8092
+        published: "8092"
+        protocol: tcp
+    environment:
+      FEED_PORT: "8092"
+      FEED_PUBLIC_RELAY: "0"
+      FEED_NO_ACCESS_LOG: "1"
+      # Optional: Mit einem Nachbar-Relay verbinden (z. B. https://feed.aethelburg.network)
+      FEED_PEERS: ""
+    volumes:
+      - type: bind
+        source: /DATA/AppData/substrate-feed
+        target: /data
+    x-casaos:
+      envs:
+        - container: FEED_PUBLIC_RELAY
+          description:
+            de_de: "0 = Privates Heim-Regal (Standard) · 1 = Öffentliches Nachbarschafts-Relay"
+            en_us: "0 = Private Home Shelf (default) · 1 = Public Neighborhood Relay"
+        - container: FEED_PEERS
+          description:
+            de_de: "Optional: Nachbar-Relays (kommagetrennt, z. B. https://feed.aethelburg.network)"
+            en_us: "Optional: Neighbor Relays (comma-separated, e.g. https://feed.aethelburg.network)"
+      volumes:
+        - container: /data
+          description:
+            de_de: "Dein verschlüsselter Geräte-Vault & lokale Datenbank"
+            en_us: "Your encrypted Device Vault & local SQLite database"
+      ports:
+        - container: "8092"
+          description:
+            de_de: "Feed Web-Oberfläche & lokaler Sync-Port"
+            en_us: "Feed Web UI & Local Sync Port"
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: feed
+  title:
+    de_de: "Substrate Feed · Dein Heim-Regal"
+    en_us: "Substrate Feed · Your Home Shelf"
+  tagline:
+    de_de: "Ruhiger 2D-Lesetisch, Notiz-Blätter & verschlüsselter Geräte-Sync — ohne Cloud-Konto."
+    en_us: "Calm 2D reading desk, Markdown/LaTeX sheets & E2EE device sync — zero cloud accounts."
+  description:
+    de_de: "Dein eigenes, 100 % lokales Feed-Regal zuhause. Synchronisiere Blätter, Fächer und Lesezeichen Ende-zu-Ende verschlüsselt zwischen PC, Handy und Tablet — und verbinde dich optional per Nachbar-Relay mit Freunden."
+    en_us: "Run your own local-first Feed shelf at home. Sync sheets, bays, and pins end-to-end encrypted across laptop, phone, and tablet — and optionally peer with neighborhood relays."
+  category: Productivity
+  author: Niklas Herlyn
+  port_map: "8092"
+  scheme: http
+  index: /
+  icon: https://feed.aethelburg.network/icon-512.png

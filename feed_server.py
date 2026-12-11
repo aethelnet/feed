@@ -9039,6 +9039,19 @@ class SocialStore:
                 }
                 if "write_policy" not in room_cols:
                     conn.execute("ALTER TABLE social_rooms ADD COLUMN write_policy TEXT NOT NULL DEFAULT 'anyone'")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS federation_peers (
+                        peer_url TEXT PRIMARY KEY,
+                        last_since INTEGER NOT NULL DEFAULT 0,
+                        last_ok_at INTEGER NOT NULL DEFAULT 0,
+                        last_error TEXT NOT NULL DEFAULT '',
+                        ingested_posts INTEGER NOT NULL DEFAULT 0,
+                        ingested_profiles INTEGER NOT NULL DEFAULT 0,
+                        ingested_vouches INTEGER NOT NULL DEFAULT 0
+                    )
+                    """
+                )
 
     def _purge_expired_unlocked(self, conn: sqlite3.Connection, now_ts: int) -> dict:
         """Purge expired E2EE posts & abandoned ciphertexts; PRAGMA secure_delete=ON zeroes freed pages."""
@@ -9133,7 +9146,26 @@ class SocialStore:
             "mediaMasked": False,
         }
 
+    @staticmethod
+    def _is_post_federatable_fields(
+        content_vis: str,
+        name_vis: str,
+        media_vis: str,
+        body_text: str,
+        body_html: str,
+    ) -> bool:
+        """Strictly allow only fully public posts OR pure client-side E2EE envelopes without gated real names/media."""
+        if content_vis == "all" and name_vis == "all" and media_vis == "all":
+            return True
+        if str(body_text or "").startswith("FEED_E2EE_V1:") and name_vis == "all" and not str(body_html or "").strip():
+            return True
+        return False
+
     def create_post(self, payload: dict) -> dict:
+        post, _ = self._create_post_ex(payload, allow_historical=False)
+        return post
+
+    def _create_post_ex(self, payload: dict, *, allow_historical: bool = False) -> tuple[dict, bool]:
         kind = str(payload.get("kind") or "comment").strip().lower()
         if kind not in ("comment", "sheet"):
             raise ValueError("kind muss 'comment' oder 'sheet' sein")
@@ -9155,7 +9187,10 @@ class SocialStore:
         sig = str(payload.get("sig") or "").strip()
         created_at = int(payload.get("createdAt") or 0)
         now_s = int(time.time())
-        if abs(now_s - created_at) > 600:
+        if allow_historical:
+            if created_at > now_s + 600 or created_at < now_s - 365 * 86400:
+                raise ValueError("Zeitstempel außerhalb des Föderations-Fensters")
+        elif abs(now_s - created_at) > 600:
             raise ValueError("Zeitstempel außerhalb des erlaubten Fensters (±10 Min.)")
         pub_id = p256_pub_id(pub_key)
 
@@ -9297,12 +9332,17 @@ class SocialStore:
         else:
             eff_ttl = max(300, min(365 * 86400, req_ttl)) if req_ttl > 0 else 0
         expires_at = (created_at + eff_ttl) if eff_ttl > 0 else 0
+        if allow_historical and expires_at > 0 and expires_at <= now_s:
+            raise ValueError("Beitrag bereits abgelaufen")
         post_id = hashlib.sha256(f"{pub_id}:{sig}".encode("utf-8")).hexdigest()[:16]
         with self._lock:
             with self._connect() as conn:
                 self._maybe_purge_unlocked(conn)
-                exists_row = conn.execute("SELECT 1 FROM social_posts WHERE id = ?", (post_id,)).fetchone()
-                if not exists_row:
+                exists_row = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()
+                if exists_row is not None and allow_historical:
+                    return self._row_to_dict(exists_row), False
+                was_new = exists_row is None
+                if was_new:
                     pub_cnt = int(conn.execute("SELECT COUNT(*) FROM social_posts WHERE pub_id = ?", (pub_id,)).fetchone()[0])
                     if pub_cnt >= 500:
                         raise ValueError("Maximale Beitragsanzahl pro Identität erreicht (500)")
@@ -9326,7 +9366,7 @@ class SocialStore:
                     ),
                 )
                 row = conn.execute("SELECT * FROM social_posts WHERE id = ?", (post_id,)).fetchone()
-        return self._row_to_dict(row)
+        return self._row_to_dict(row), was_new
 
     def admin_delete_post(self, post_id: str) -> int:
         """Operator local CLI moderation helper: delete a reported/illegal post by ID."""
@@ -9447,6 +9487,10 @@ class SocialStore:
         return self._row_to_dict(updated)
 
     def upsert_vouch(self, payload: dict) -> dict:
+        res, _ = self._upsert_vouch_ex(payload, allow_historical=False)
+        return res
+
+    def _upsert_vouch_ex(self, payload: dict, *, allow_historical: bool = False) -> tuple[dict, bool]:
         target_pub_id = re.sub(r"[^a-f0-9]", "", str(payload.get("targetPubId") or "").lower())[:16]
         if len(target_pub_id) < 8:
             raise ValueError("Ungültige Ziel-ID für Bürgschaft")
@@ -9457,7 +9501,11 @@ class SocialStore:
         pub_key = str(payload.get("pubKey") or "").strip()
         sig = str(payload.get("sig") or "").strip()
         created_at = int(payload.get("createdAt") or 0)
-        if abs(int(time.time()) - created_at) > 600:
+        now_s = int(time.time())
+        if allow_historical:
+            if created_at > now_s + 600 or created_at < now_s - 365 * 86400:
+                raise ValueError("Zeitstempel außerhalb des Föderations-Fensters")
+        elif abs(now_s - created_at) > 600:
             raise ValueError("Zeitstempel abgelaufen")
         voucher_pub_id = p256_pub_id(pub_key)
         if voucher_pub_id == target_pub_id:
@@ -9471,42 +9519,47 @@ class SocialStore:
         )
         if not verify_p256_signature(pub_key, sig, msg):
             raise PermissionError("Ungültige Signatur für Bürgschaft")
-        with self._lock:
-            with self._connect() as conn:
-                if weight == 0:
-                    conn.execute(
-                        "DELETE FROM social_vouches WHERE voucher_pub_id = ? AND target_pub_id = ?",
-                        (voucher_pub_id, target_pub_id),
-                    )
-                else:
-                    exists_v = conn.execute(
-                        "SELECT 1 FROM social_vouches WHERE voucher_pub_id = ? AND target_pub_id = ?",
-                        (voucher_pub_id, target_pub_id),
-                    ).fetchone()
-                    if not exists_v:
-                        v_cnt = int(
-                            conn.execute(
-                                "SELECT COUNT(*) FROM social_vouches WHERE voucher_pub_id = ?",
-                                (voucher_pub_id,),
-                            ).fetchone()[0]
-                        )
-                        if v_cnt >= 400:
-                            raise ValueError("Maximale Anzahl an Bürgschaften erreicht (400)")
-                    conn.execute(
-                        """
-                        INSERT OR REPLACE INTO social_vouches
-                        (voucher_pub_id, target_pub_id, weight, target_name, created_at, voucher_pub_key, sig)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (voucher_pub_id, target_pub_id, weight, target_name, created_at, pub_key, sig),
-                    )
-        return {
+        out_dict = {
             "voucherPubId": voucher_pub_id,
             "targetPubId": target_pub_id,
             "weight": weight,
             "targetName": target_name,
             "createdAt": created_at,
         }
+        with self._lock:
+            with self._connect() as conn:
+                exists_v = conn.execute(
+                    "SELECT weight, created_at, sig FROM social_vouches WHERE voucher_pub_id = ? AND target_pub_id = ?",
+                    (voucher_pub_id, target_pub_id),
+                ).fetchone()
+                if allow_historical and exists_v is not None:
+                    prev_ts = int(exists_v["created_at"] or 0)
+                    if prev_ts > created_at or (prev_ts == created_at and str(exists_v["sig"] or "") == sig):
+                        return out_dict, False
+                if weight == 0:
+                    cur = conn.execute(
+                        "DELETE FROM social_vouches WHERE voucher_pub_id = ? AND target_pub_id = ?",
+                        (voucher_pub_id, target_pub_id),
+                    )
+                    return out_dict, bool(cur.rowcount)
+                if not exists_v:
+                    v_cnt = int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM social_vouches WHERE voucher_pub_id = ?",
+                            (voucher_pub_id,),
+                        ).fetchone()[0]
+                    )
+                    if v_cnt >= 400:
+                        raise ValueError("Maximale Anzahl an Bürgschaften erreicht (400)")
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO social_vouches
+                    (voucher_pub_id, target_pub_id, weight, target_name, created_at, voucher_pub_key, sig)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (voucher_pub_id, target_pub_id, weight, target_name, created_at, pub_key, sig),
+                )
+        return out_dict, True
 
     def _load_vouch_graph_unlocked(
         self, conn: sqlite3.Connection
@@ -9998,6 +10051,10 @@ class SocialStore:
         return {"pubId": pub_id, "rev": rev, "updatedAt": updated_at}
 
     def upsert_profile(self, payload: dict) -> dict:
+        prof, _ = self._upsert_profile_ex(payload, allow_historical=False)
+        return prof
+
+    def _upsert_profile_ex(self, payload: dict, *, allow_historical: bool = False) -> tuple[dict, bool]:
         if not isinstance(payload, dict):
             raise ValueError("Invalid JSON object")
         pub_key = str(payload.get("pubKey") or "").strip()
@@ -10031,7 +10088,10 @@ class SocialStore:
         except (TypeError, ValueError) as exc:
             raise ValueError("Invalid updatedAt") from exc
         now = int(time.time())
-        if abs(now - updated_at) > 600:
+        if allow_historical:
+            if updated_at > now + 600 or updated_at < now - 365 * 86400:
+                raise ValueError("Profile timestamp outside federation window")
+        elif abs(now - updated_at) > 600:
             raise ValueError("Profile timestamp outside ±10m skew window")
         msg = build_social_profile_payload(
             display_name=display_name,
@@ -10048,8 +10108,29 @@ class SocialStore:
             raise ValueError("Invalid ECDSA P-256 profile signature")
         cb_json = canonical_json_str(card_back)
         lay_json = canonical_json_str(layout)
+        out_prof = {
+            "pubId": pub_id,
+            "pubKey": pub_key,
+            "encPubKey": enc_pub_key,
+            "displayName": display_name,
+            "bio": bio,
+            "cardBack": card_back,
+            "gridLock": grid_lock,
+            "showLockedBacks": show_locked_backs,
+            "layout": layout,
+            "updatedAt": updated_at,
+        }
         with self._lock:
             with self._connect() as conn:
+                if allow_historical:
+                    prev_p = conn.execute(
+                        "SELECT updated_at, sig FROM social_profiles WHERE pub_id = ?",
+                        (pub_id,),
+                    ).fetchone()
+                    if prev_p is not None:
+                        prev_u = int(prev_p["updated_at"] or 0)
+                        if prev_u > updated_at or (prev_u == updated_at and str(prev_p["sig"] or "") == sig):
+                            return out_prof, False
                 conn.execute(
                     """
                     INSERT INTO social_profiles (
@@ -10082,18 +10163,7 @@ class SocialStore:
                         enc_pub_key,
                     ),
                 )
-        return {
-            "pubId": pub_id,
-            "pubKey": pub_key,
-            "encPubKey": enc_pub_key,
-            "displayName": display_name,
-            "bio": bio,
-            "cardBack": card_back,
-            "gridLock": grid_lock,
-            "showLockedBacks": show_locked_backs,
-            "layout": layout,
-            "updatedAt": updated_at,
-        }
+        return out_prof, True
 
     def get_user_space(self, pub_id: str, *, viewer_pub_id: str | None = None, limit: int = 80) -> dict:
         clean_id = re.sub(r"[^a-fA-F0-9]", "", str(pub_id or "")).lower()[:16]
@@ -10323,6 +10393,212 @@ class SocialStore:
             + ("\n".join(entries) + "\n" if entries else "")
             + "</feed>\n"
         )
+
+    def export_federation_bundle(self, *, since: int = 0, limit: int = 100) -> dict:
+        """Export cryptographically signed public/E2EE posts, profiles & vouches since timestamp.
+        STRICT PRIVACY INVARIANT: social_vaults, social_rooms, and gated name/media posts are NEVER exported!
+        """
+        since_ts = max(0, int(since or 0))
+        lim = max(1, min(100, int(limit or 100)))
+        now_ts = int(time.time())
+        posts_out: list[dict] = []
+        profiles_out: list[dict] = []
+        vouches_out: list[dict] = []
+        max_ts = since_ts
+        with self._lock:
+            with self._connect() as conn:
+                self._maybe_purge_unlocked(conn)
+                post_rows = conn.execute(
+                    """
+                    SELECT * FROM social_posts
+                    WHERE created_at >= ? AND (expires_at = 0 OR expires_at > ?)
+                    ORDER BY created_at ASC
+                    LIMIT ?
+                    """,
+                    (since_ts, now_ts, lim * 2),
+                ).fetchall()
+                for r in post_rows:
+                    if len(posts_out) >= lim:
+                        break
+                    c_vis = normalize_social_vis(r["content_visibility"])
+                    n_vis = normalize_social_vis(r["name_visibility"])
+                    m_vis = normalize_social_vis(r["media_visibility"])
+                    b_txt = str(r["body_text"] or "")
+                    b_html = str(r["body_html"] or "")
+                    if not self._is_post_federatable_fields(c_vis, n_vis, m_vis, b_txt, b_html):
+                        continue
+                    try:
+                        tags = json.loads(r["tags_json"] or "[]")
+                    except Exception:
+                        tags = []
+                    geo_obj = None
+                    if r["geo_json"]:
+                        try:
+                            geo_obj = json.loads(r["geo_json"])
+                        except Exception:
+                            geo_obj = None
+                    c_at = int(r["created_at"] or 0)
+                    exp_at = int(r["expires_at"] or 0)
+                    ttl_sec = max(0, exp_at - c_at) if exp_at > c_at else 0
+                    wire_p = {
+                        "kind": str(r["kind"] or "comment"),
+                        "targetUrl": str(r["target_url"] or ""),
+                        "authorName": str(r["author_name"] or ""),
+                        "burner": bool(r["burner"]),
+                        "title": str(r["title"] or ""),
+                        "bodyText": b_txt,
+                        "bodyHtml": b_html,
+                        "tags": tags if isinstance(tags, list) else [],
+                        "createdAt": c_at,
+                        "pubKey": str(r["pub_key"] or ""),
+                        "sig": str(r["sig"] or ""),
+                        "sigVersion": int(r["sig_version"] or 1),
+                        "nameSalt": str(r["name_salt"] or ""),
+                        "nameHash": str(r["name_hash"] or ""),
+                        "nameVisibility": n_vis,
+                        "contentVisibility": c_vis,
+                        "mediaVisibility": m_vis,
+                        "bodyHtmlText": str(r["body_html_text"] or ""),
+                        "htmlFullHash": str(r["html_full_hash"] or ""),
+                        "htmlTextHash": str(r["html_text_hash"] or ""),
+                    }
+                    if geo_obj is not None:
+                        wire_p["geo"] = geo_obj
+                    if ttl_sec > 0:
+                        wire_p["ttlSec"] = ttl_sec
+                    posts_out.append(wire_p)
+                    if c_at > max_ts:
+                        max_ts = c_at
+
+                prof_rows = conn.execute(
+                    """
+                    SELECT * FROM social_profiles
+                    WHERE updated_at >= ?
+                    ORDER BY updated_at ASC
+                    LIMIT ?
+                    """,
+                    (since_ts, lim),
+                ).fetchall()
+                for pr in prof_rows:
+                    u_at = int(pr["updated_at"] or 0)
+                    try:
+                        cb = json.loads(pr["card_back_json"] or "{}")
+                    except Exception:
+                        cb = {}
+                    try:
+                        lay = json.loads(pr["layout_json"] or "{}")
+                    except Exception:
+                        lay = {}
+                    profiles_out.append(
+                        {
+                            "pubKey": str(pr["pub_key"] or ""),
+                            "encPubKey": str(pr["enc_pub_key"] or ""),
+                            "displayName": str(pr["display_name"] or ""),
+                            "bio": str(pr["bio"] or ""),
+                            "cardBack": cb,
+                            "gridLock": bool(pr["grid_lock"]),
+                            "showLockedBacks": bool(pr["show_locked_backs"]),
+                            "layout": lay,
+                            "updatedAt": u_at,
+                            "sig": str(pr["sig"] or ""),
+                        }
+                    )
+                    if u_at > max_ts:
+                        max_ts = u_at
+
+                vouch_rows = conn.execute(
+                    """
+                    SELECT * FROM social_vouches
+                    WHERE weight > 0 AND created_at >= ?
+                    ORDER BY created_at ASC
+                    LIMIT ?
+                    """,
+                    (since_ts, lim),
+                ).fetchall()
+                for vr in vouch_rows:
+                    vc_at = int(vr["created_at"] or 0)
+                    vouches_out.append(
+                        {
+                            "targetPubId": str(vr["target_pub_id"] or ""),
+                            "weight": int(vr["weight"] or 1),
+                            "targetName": str(vr["target_name"] or ""),
+                            "createdAt": vc_at,
+                            "pubKey": str(vr["voucher_pub_key"] or ""),
+                            "sig": str(vr["sig"] or ""),
+                        }
+                    )
+                    if vc_at > max_ts:
+                        max_ts = vc_at
+        return {
+            "ok": True,
+            "protocol": "feed-fed-v1",
+            "serverTime": now_ts,
+            "nextSince": max_ts,
+            "posts": posts_out,
+            "profiles": profiles_out,
+            "vouches": vouches_out,
+        }
+
+    def get_peer_state(self, peer_url: str) -> dict:
+        with self._lock:
+            with self._connect() as conn:
+                r = conn.execute("SELECT * FROM federation_peers WHERE peer_url = ?", (peer_url,)).fetchone()
+        if r is None:
+            return {
+                "peerUrl": peer_url,
+                "lastSince": 0,
+                "lastOkAt": 0,
+                "lastError": "",
+                "ingestedPosts": 0,
+                "ingestedProfiles": 0,
+                "ingestedVouches": 0,
+            }
+        return {
+            "peerUrl": str(r["peer_url"]),
+            "lastSince": int(r["last_since"] or 0),
+            "lastOkAt": int(r["last_ok_at"] or 0),
+            "lastError": str(r["last_error"] or ""),
+            "ingestedPosts": int(r["ingested_posts"] or 0),
+            "ingestedProfiles": int(r["ingested_profiles"] or 0),
+            "ingestedVouches": int(r["ingested_vouches"] or 0),
+        }
+
+    def update_peer_state(
+        self,
+        peer_url: str,
+        *,
+        last_since: int | None = None,
+        last_ok_at: int | None = None,
+        last_error: str | None = None,
+        add_posts: int = 0,
+        add_profiles: int = 0,
+        add_vouches: int = 0,
+    ) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute("SELECT * FROM federation_peers WHERE peer_url = ?", (peer_url,)).fetchone()
+                prev_since = int(cur["last_since"] or 0) if cur else 0
+                prev_ok = int(cur["last_ok_at"] or 0) if cur else 0
+                prev_err = str(cur["last_error"] or "") if cur else ""
+                prev_p = int(cur["ingested_posts"] or 0) if cur else 0
+                prev_pr = int(cur["ingested_profiles"] or 0) if cur else 0
+                prev_v = int(cur["ingested_vouches"] or 0) if cur else 0
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO federation_peers
+                    (peer_url, last_since, last_ok_at, last_error, ingested_posts, ingested_profiles, ingested_vouches)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        peer_url,
+                        max(prev_since, int(last_since)) if last_since is not None else prev_since,
+                        int(last_ok_at) if last_ok_at is not None else prev_ok,
+                        str(last_error)[:240] if last_error is not None else prev_err,
+                        prev_p + max(0, int(add_posts)),
+                        prev_pr + max(0, int(add_profiles)),
+                        prev_v + max(0, int(add_vouches)),
+                    ),
+                )
 
 
 SOCIAL_POST_LIMITER = TokenBucketLimiter(rate_per_sec=0.05, capacity=20.0)
@@ -10623,6 +10899,323 @@ def get_default_p2p_hub() -> P2PSignalHub:
     return _DEFAULT_P2P_HUB
 
 
+def normalize_federation_peers(raw_items: list[str] | tuple[str, ...], *, allow_local_test: bool = False) -> list[str]:
+    """Parse, validate (SSRF-guarded), and deduplicate operator-configured peer relay base URLs."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items or []:
+        for part in re.split(r"[\s,;]+", str(item or "").strip()):
+            u = part.strip().rstrip("/")
+            if not u:
+                continue
+            try:
+                safe_u = validate_public_http_url(u, allow_local_test=allow_local_test).rstrip("/")
+                parsed = urllib.parse.urlparse(safe_u)
+                base = f"{parsed.scheme}://{parsed.netloc}{parsed.path.rstrip('/')}"
+            except Exception as exc:
+                sys.stderr.write(f"[feed-federation] Peer ignoriert ({u}): {exc}\n")
+                continue
+            if base and base not in seen:
+                seen.add(base)
+                out.append(base)
+    return out
+
+
+class FederationManager:
+    """Signed Relay-to-Relay Peering (Push + Periodic Delta-Pull, zero-loop, zero-vault-leak).
+
+    Every received post, profile, vouch, and delete is independently verified via ECDSA P-256
+    before storage — relays never need to trust each other blindly.
+    Private Device Vaults (`social_vaults`) and E2EE Live Rooms (`social_rooms`) are NEVER federated.
+    """
+
+    MAX_HOPS = 2
+    MAX_BATCH_PER_TYPE = 50
+
+    def __init__(
+        self,
+        store: SocialStore,
+        *,
+        peers: list[str] | None = None,
+        public_relay: bool = False,
+        allow_local_test: bool = False,
+        sync_interval_sec: float = 60.0,
+    ):
+        self.store = store
+        self.public_relay = bool(public_relay)
+        self.allow_local_test = bool(allow_local_test)
+        self.peers = normalize_federation_peers(peers or [], allow_local_test=self.allow_local_test)
+        min_iv = 2.0 if self.allow_local_test else 15.0
+        self.sync_interval_sec = max(min_iv, float(sync_interval_sec or 60.0))
+        self.self_id = secrets.token_hex(6)
+        self._stop_ev = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._push_sem = threading.BoundedSemaphore(8)
+
+    @property
+    def accepts_federation(self) -> bool:
+        """Private local companions with 0 peers do not expose federation endpoints; public relays & peered nodes do."""
+        return bool(self.public_relay or self.peers)
+
+    def start(self) -> None:
+        if not self.peers or self._thread is not None:
+            return
+        self._stop_ev.clear()
+        self._thread = threading.Thread(target=self._loop, name="feed-federation-sync", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_ev.set()
+        t = self._thread
+        self._thread = None
+        if t is not None and t.is_alive():
+            t.join(timeout=2.0)
+
+    def _loop(self) -> None:
+        # Short initial stagger so local HTTP listener is ready before first pull
+        if self._stop_ev.wait(1.0 if self.allow_local_test else 3.0):
+            return
+        while not self._stop_ev.is_set():
+            try:
+                self.pull_all_peers_once()
+            except Exception:
+                pass
+            if self._stop_ev.wait(self.sync_interval_sec):
+                break
+
+    def status_summary(self) -> dict:
+        peer_rows = []
+        for p_url in self.peers:
+            st = self.store.get_peer_state(p_url)
+            try:
+                host = urllib.parse.urlparse(p_url).netloc or p_url
+            except Exception:
+                host = p_url
+            peer_rows.append(
+                {
+                    "host": host,
+                    "lastOkAt": st["lastOkAt"],
+                    "lastError": st["lastError"],
+                    "ingestedPosts": st["ingestedPosts"],
+                    "ingestedProfiles": st["ingestedProfiles"],
+                    "ingestedVouches": st["ingestedVouches"],
+                }
+            )
+        return {
+            "enabled": bool(self.peers),
+            "accepting": self.accepts_federation,
+            "peerCount": len(self.peers),
+            "peers": peer_rows,
+        }
+
+    def ingest_bundle(
+        self,
+        bundle: dict,
+        *,
+        hop: int = 1,
+        source_origin: str = "",
+        forward: bool = True,
+    ) -> dict:
+        if not isinstance(bundle, dict):
+            raise ValueError("Ungültiges Föderations-Paket")
+        if source_origin and source_origin == self.self_id:
+            return {"accepted": 0, "duplicates": 0, "rejected": 0, "loopSkipped": True}
+
+        accepted_posts: list[dict] = []
+        accepted_profiles: list[dict] = []
+        accepted_vouches: list[dict] = []
+        accepted_deletes: list[dict] = []
+        duplicates = 0
+        rejected = 0
+
+        raw_posts = bundle.get("posts")
+        if isinstance(raw_posts, list):
+            for item in raw_posts[: self.MAX_BATCH_PER_TYPE]:
+                if not isinstance(item, dict):
+                    rejected += 1
+                    continue
+                try:
+                    c_vis = normalize_social_vis(item.get("contentVisibility"))
+                    n_vis = "all" if bool(item.get("burner")) else normalize_social_vis(item.get("nameVisibility"))
+                    m_vis = "all" if bool(item.get("burner")) else normalize_social_vis(item.get("mediaVisibility"))
+                    if not SocialStore._is_post_federatable_fields(
+                        c_vis, n_vis, m_vis, str(item.get("bodyText") or ""), str(item.get("bodyHtml") or "")
+                    ):
+                        rejected += 1
+                        continue
+                    _post, is_new = self.store._create_post_ex(item, allow_historical=True)
+                    if is_new:
+                        accepted_posts.append(item)
+                    else:
+                        duplicates += 1
+                except Exception:
+                    rejected += 1
+
+        raw_profiles = bundle.get("profiles")
+        if isinstance(raw_profiles, list):
+            for item in raw_profiles[: self.MAX_BATCH_PER_TYPE]:
+                if not isinstance(item, dict):
+                    rejected += 1
+                    continue
+                try:
+                    _prof, is_new = self.store._upsert_profile_ex(item, allow_historical=True)
+                    if is_new:
+                        accepted_profiles.append(item)
+                    else:
+                        duplicates += 1
+                except Exception:
+                    rejected += 1
+
+        raw_vouches = bundle.get("vouches")
+        if isinstance(raw_vouches, list):
+            for item in raw_vouches[: self.MAX_BATCH_PER_TYPE]:
+                if not isinstance(item, dict):
+                    rejected += 1
+                    continue
+                try:
+                    _v, is_new = self.store._upsert_vouch_ex(item, allow_historical=True)
+                    if is_new:
+                        accepted_vouches.append(item)
+                    else:
+                        duplicates += 1
+                except Exception:
+                    rejected += 1
+
+        raw_deletes = bundle.get("deletes")
+        if isinstance(raw_deletes, list):
+            for item in raw_deletes[: self.MAX_BATCH_PER_TYPE]:
+                if not isinstance(item, dict):
+                    rejected += 1
+                    continue
+                try:
+                    deleted = self.store.delete_post(item)
+                    if deleted:
+                        accepted_deletes.append(item)
+                    else:
+                        duplicates += 1
+                except Exception:
+                    rejected += 1
+
+        total_accepted = len(accepted_posts) + len(accepted_profiles) + len(accepted_vouches) + len(accepted_deletes)
+        if forward and total_accepted > 0 and self.peers and hop < self.MAX_HOPS:
+            fwd_bundle = {
+                "protocol": "feed-fed-v1",
+                "posts": accepted_posts,
+                "profiles": accepted_profiles,
+                "vouches": accepted_vouches,
+                "deletes": accepted_deletes,
+            }
+            self._spawn_push(fwd_bundle, hop=hop + 1, origin=source_origin or self.self_id)
+
+        return {
+            "accepted": total_accepted,
+            "acceptedPosts": len(accepted_posts),
+            "acceptedProfiles": len(accepted_profiles),
+            "acceptedVouches": len(accepted_vouches),
+            "acceptedDeletes": len(accepted_deletes),
+            "duplicates": duplicates,
+            "rejected": rejected,
+        }
+
+    def broadcast_local_item(self, bucket: str, wire_payload: dict) -> None:
+        """Fire-and-forget signed push of a newly published local post/profile/vouch/delete to all peers."""
+        if not self.peers or not isinstance(wire_payload, dict):
+            return
+        if bucket == "posts":
+            c_vis = normalize_social_vis(wire_payload.get("contentVisibility"))
+            n_vis = "all" if bool(wire_payload.get("burner")) else normalize_social_vis(wire_payload.get("nameVisibility"))
+            m_vis = "all" if bool(wire_payload.get("burner")) else normalize_social_vis(wire_payload.get("mediaVisibility"))
+            if not SocialStore._is_post_federatable_fields(
+                c_vis, n_vis, m_vis, str(wire_payload.get("bodyText") or ""), str(wire_payload.get("bodyHtml") or "")
+            ):
+                return
+        bundle = {"protocol": "feed-fed-v1", bucket: [wire_payload]}
+        self._spawn_push(bundle, hop=1, origin=self.self_id)
+
+    def _spawn_push(self, bundle: dict, *, hop: int, origin: str) -> None:
+        if not self.peers:
+            return
+        if not self._push_sem.acquire(blocking=False):
+            return
+
+        def _worker():
+            try:
+                raw_bytes = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                for peer in list(self.peers):
+                    if self._stop_ev.is_set():
+                        break
+                    self._push_one_peer(peer, raw_bytes, hop=hop, origin=origin)
+            finally:
+                self._push_sem.release()
+
+        threading.Thread(target=_worker, name="feed-fed-push", daemon=True).start()
+
+    def _push_one_peer(self, peer_url: str, raw_bytes: bytes, *, hop: int, origin: str) -> bool:
+        target = f"{peer_url.rstrip('/')}/api/social/federation/inbox"
+        req = urllib.request.Request(
+            target,
+            data=raw_bytes,
+            method="POST",
+            headers={
+                "Content-Type": "application/json; charset=utf-8",
+                "User-Agent": USER_AGENT,
+                "X-Feed-Fed-Hop": str(int(hop)),
+                "X-Feed-Fed-Origin": str(origin)[:32],
+            },
+        )
+        try:
+            with safe_urlopen(req, allow_local_test=self.allow_local_test, timeout=6.0, max_redirects=2) as resp:
+                resp.read(4096)
+                return 200 <= int(getattr(resp, "status", 200)) < 300
+        except Exception:
+            return False
+
+    def pull_peer_once(self, peer_url: str) -> dict:
+        st = self.store.get_peer_state(peer_url)
+        # Small 5s overlap window prevents missing same-second records; dedup handles repeats idempotently.
+        since_q = max(0, int(st["lastSince"] or 0) - 5) if int(st["lastSince"] or 0) > 0 else 0
+        url = f"{peer_url.rstrip('/')}/api/social/federation/since?since={since_q}&limit=100"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "application/json",
+                "X-Feed-Fed-Origin": self.self_id,
+            },
+        )
+        now_s = int(time.time())
+        try:
+            with safe_urlopen(req, allow_local_test=self.allow_local_test, timeout=10.0, max_redirects=2) as resp:
+                raw = resp.read(2_000_000)
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+            if not isinstance(data, dict) or not data.get("ok"):
+                raise ValueError(str(data.get("error") if isinstance(data, dict) else "Invalid response"))
+            res = self.ingest_bundle(data, hop=self.MAX_HOPS, source_origin="", forward=False)
+            next_since = int(data.get("nextSince") or 0)
+            self.store.update_peer_state(
+                peer_url,
+                last_since=next_since if next_since > 0 else st["lastSince"],
+                last_ok_at=now_s,
+                last_error="",
+                add_posts=res.get("acceptedPosts", 0),
+                add_profiles=res.get("acceptedProfiles", 0),
+                add_vouches=res.get("acceptedVouches", 0),
+            )
+            return {"ok": True, "peer": peer_url, **res}
+        except Exception as exc:
+            err_msg = str(exc)[:200]
+            self.store.update_peer_state(peer_url, last_error=err_msg)
+            return {"ok": False, "peer": peer_url, "error": err_msg}
+
+    def pull_all_peers_once(self) -> list[dict]:
+        results = []
+        for p in list(self.peers):
+            if self._stop_ev.is_set():
+                break
+            results.append(self.pull_peer_once(p))
+        return results
+
+
 class FeedRequestHandler(SimpleHTTPRequestHandler):
     allow_local_test = False
     trust_proxy = False
@@ -10632,6 +11225,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
     no_access_log = False
     social_store: SocialStore | None = None
     local_media_lib: LocalMediaLibrary | None = None
+    federation_manager: FederationManager | None = None
 
     def __init__(self, *args, **kwargs):
         self._explicit_csp_sent = False
@@ -10820,6 +11414,16 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
     def _get_social_store(self) -> SocialStore:
         return self.social_store if self.social_store is not None else get_default_social_store()
 
+    def _get_federation_manager(self) -> FederationManager:
+        if self.federation_manager is not None:
+            return self.federation_manager
+        return FederationManager(
+            self._get_social_store(),
+            peers=[],
+            public_relay=self.public_relay,
+            allow_local_test=self.allow_local_test,
+        )
+
     def _send_json(self, payload: dict, status: int = 200, *, cors: bool = False):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -10829,7 +11433,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if cors:
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth, X-Feed-Vault-Delete, X-Feed-Room-Token, X-Feed-Room-Delete")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth, X-Feed-Vault-Delete, X-Feed-Room-Token, X-Feed-Room-Delete, X-Feed-Fed-Hop, X-Feed-Fed-Origin")
         self.end_headers()
         self.wfile.write(body)
 
@@ -10839,7 +11443,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             self.send_response(HTTPStatus.NO_CONTENT)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth, X-Feed-Vault-Delete, X-Feed-Room-Token, X-Feed-Room-Delete")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth, X-Feed-Vault-Delete, X-Feed-Room-Token, X-Feed-Room-Delete, X-Feed-Fed-Hop, X-Feed-Fed-Origin")
             self.send_header("Access-Control-Max-Age", "3600")
             self.end_headers()
             return
@@ -10910,16 +11514,45 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/health":
+            fed = self._get_federation_manager()
             self._send_json(
                 {
                     "ok": True,
                     "mode": "public-relay" if self.public_relay else "local-companion",
                     "version": "0.6",
                     "social": True,
+                    "federation": fed.status_summary(),
                     "adapters": [a["id"] for a in ADAPTER_CATALOG],
                 },
                 cors=True,
             )
+            return
+        if parsed.path == "/api/social/federation/status":
+            fed = self._get_federation_manager()
+            self._send_json({"ok": True, **fed.status_summary()}, cors=True)
+            return
+        if parsed.path == "/api/social/federation/since":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            fed = self._get_federation_manager()
+            if not fed.accepts_federation:
+                self._send_json(
+                    {"ok": False, "error": "Federation ist nur aktiv, wenn --public-relay oder --peers konfiguriert ist"},
+                    status=HTTPStatus.FORBIDDEN,
+                    cors=True,
+                )
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            try:
+                since_ts = max(0, int((qs.get("since") or ["0"])[0] or 0))
+            except ValueError:
+                since_ts = 0
+            try:
+                lim = max(1, min(100, int((qs.get("limit") or ["100"])[0] or 100)))
+            except ValueError:
+                lim = 100
+            bundle = self._get_social_store().export_federation_bundle(since=since_ts, limit=lim)
+            self._send_json(bundle, cors=True)
             return
         if parsed.path == "/api/social/thread":
             qs = urllib.parse.parse_qs(parsed.query)
@@ -11344,7 +11977,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._explicit_csp_sent = False
         self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
-        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/visibility", "/api/social/vouch", "/api/social/profile", "/api/social/signal", "/api/social/vault", "/api/social/room")
+        is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/visibility", "/api/social/vouch", "/api/social/profile", "/api/social/signal", "/api/social/vault", "/api/social/room", "/api/social/federation/inbox")
         # Signed social endpoints are cryptographically authenticated by ECDSA P-256 (not cookies), so cross-relay POST is safe!
         if not is_social_post and not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
             self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
@@ -11352,14 +11985,31 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/cowatch/create":
             if not self._check_rate(COWATCH_CREATE_LIMITER):
                 return
-        elif parsed.path in ("/api/social/signal", "/api/social/vault", "/api/social/room", "/api/social/delete", "/api/social/visibility"):
+        elif parsed.path in ("/api/social/signal", "/api/social/vault", "/api/social/room", "/api/social/delete", "/api/social/visibility", "/api/social/federation/inbox"):
             if not self._check_rate(API_RATE_LIMITER):
                 return
         elif not self._check_rate(SOCIAL_POST_LIMITER if is_social_post else API_RATE_LIMITER):
             return
         try:
-            max_body = 2_000_000 if parsed.path in ("/api/social/vault", "/api/social/room") else (128_000 if (is_social_post or parsed.path.startswith("/api/cowatch/")) else 500_000)
+            max_body = 2_000_000 if parsed.path in ("/api/social/vault", "/api/social/room") else (500_000 if parsed.path == "/api/social/federation/inbox" else (128_000 if (is_social_post or parsed.path.startswith("/api/cowatch/")) else 500_000))
             body = self._read_json_body(max_bytes=max_body)
+            if parsed.path == "/api/social/federation/inbox":
+                fed = self._get_federation_manager()
+                if not fed.accepts_federation:
+                    self._send_json(
+                        {"ok": False, "error": "Federation ist nur aktiv, wenn --public-relay oder --peers konfiguriert ist"},
+                        status=HTTPStatus.FORBIDDEN,
+                        cors=True,
+                    )
+                    return
+                try:
+                    hop = max(1, min(8, int(self.headers.get("X-Feed-Fed-Hop") or "1")))
+                except ValueError:
+                    hop = 1
+                origin_id = str(self.headers.get("X-Feed-Fed-Origin") or "").strip()[:32]
+                res = fed.ingest_bundle(body, hop=hop, source_origin=origin_id, forward=True)
+                self._send_json({"ok": True, **res}, cors=True)
+                return
             if parsed.path == "/api/social/vault":
                 try:
                     v = self._get_social_store().upsert_vault(body)
@@ -11385,10 +12035,13 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 return
             if parsed.path == "/api/social/post":
                 post = self._get_social_store().create_post(body)
+                self._get_federation_manager().broadcast_local_item("posts", body)
                 self._send_json({"ok": True, "post": post}, status=HTTPStatus.CREATED, cors=True)
                 return
             if parsed.path == "/api/social/delete":
                 deleted = self._get_social_store().delete_post(body)
+                if deleted:
+                    self._get_federation_manager().broadcast_local_item("deletes", body)
                 self._send_json({"ok": True, "deleted": deleted}, cors=True)
                 return
             if parsed.path == "/api/social/visibility":
@@ -11397,10 +12050,12 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 return
             if parsed.path == "/api/social/vouch":
                 vouch = self._get_social_store().upsert_vouch(body)
+                self._get_federation_manager().broadcast_local_item("vouches", body)
                 self._send_json({"ok": True, "vouch": vouch}, status=HTTPStatus.CREATED, cors=True)
                 return
             if parsed.path == "/api/social/profile":
                 prof = self._get_social_store().upsert_profile(body)
+                self._get_federation_manager().broadcast_local_item("profiles", body)
                 self._send_json({"ok": True, "profile": prof}, status=HTTPStatus.CREATED, cors=True)
                 return
             if parsed.path == "/api/social/signal":
@@ -12030,6 +12685,9 @@ def main():
     ap.add_argument("--vault-ttl-days", type=int, default=int(os.environ.get("FEED_VAULT_TTL_DAYS", "180")), help="Auto-purge untouched E2EE device vaults after N days (0=disable, default 180)")
     ap.add_argument("--admin-delete-post", default="", help="Local operator moderation: delete one social post by ID and exit")
     ap.add_argument("--admin-purge-pub", default="", help="Local operator moderation: purge all posts/vouches/profile for a pubId and exit")
+    ap.add_argument("--peer", action="append", default=[], help="Peer relay URL for signed Relay-to-Relay Peering (repeatable)")
+    ap.add_argument("--peers", default=os.environ.get("FEED_PEERS", ""), help="Comma-separated peer relay URLs (or set FEED_PEERS)")
+    ap.add_argument("--peer-sync-interval", type=float, default=float(os.environ.get("FEED_PEER_SYNC_INTERVAL", "60")), help="Periodic federation delta-sync interval in seconds (default 60)")
     args = ap.parse_args()
 
     store = SocialStore(
@@ -12058,6 +12716,16 @@ def main():
             media_lib.set_dirs(args.media_dir, persist=False)
         except Exception as exc:
             sys.stderr.write(f"[feed-server] Warnung --media-dir ignoriert: {exc}\n")
+    peer_inputs = list(args.peer or [])
+    if args.peers:
+        peer_inputs.append(args.peers)
+    fed_mgr = FederationManager(
+        store,
+        peers=peer_inputs,
+        public_relay=public_relay,
+        allow_local_test=args.allow_local_test,
+        sync_interval_sec=args.peer_sync_interval,
+    )
     handler_cls = type(
         "BoundFeedHandler",
         (FeedRequestHandler,),
@@ -12069,16 +12737,20 @@ def main():
             "no_access_log": no_access_log,
             "social_store": store,
             "local_media_lib": media_lib,
+            "federation_manager": fed_mgr,
         },
     )
     srv = HardenedFeedHTTPServer((args.host, args.port), handler_cls)
+    fed_mgr.start()
     mode_lbl = "Public Relay" if public_relay else "Local Companion"
-    print(f"Feed {mode_lbl} Server listening on http://{args.host}:{args.port}/", flush=True)
+    peer_note = f" | Peering: {len(fed_mgr.peers)} Nachbar-Relay(s)" if fed_mgr.peers else ""
+    print(f"Feed {mode_lbl} Server listening on http://{args.host}:{args.port}/{peer_note}", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        fed_mgr.stop()
         srv.server_close()
 
 
