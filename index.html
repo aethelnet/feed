@@ -162,10 +162,30 @@
       </div>
     </div>
 
+    <div class="paper-builder-sec pos-config-sec">
+      <div class="rd-row-between">
+        <span class="mono sm muted" style="letter-spacing:0.06em;">PERSONAL OS</span>
+        <button type="button" class="btn ghost sm" id="btn-pos-toggle" title="Lokale Cascade-PM &amp; Daily Kopplung (rein im Browser, 0 Relay-Daten)">Verbinden ▸</button>
+      </div>
+      <div id="pos-workbench" class="dlens-workbench hidden">
+        <input type="url" id="pos-cascade-url" class="cm-input" style="font-size:11.5px;padding:4px 4px;" placeholder="Cascade-PM URL (z. B. https://silverblue.taila41035.ts.net)" />
+        <input type="url" id="pos-daily-url" class="cm-input" style="font-size:11.5px;padding:4px 4px;" placeholder="Daily URL optional (z. B. http://127.0.0.1:8090)" />
+        <div class="ro-toggles">
+          <label class="ro-chip" title="Zeigt den aktuellen Fokus-Move aus Cascade-PM auf dem Tisch"><input type="checkbox" id="pos-chk-compass" checked /><span>Kompass</span></label>
+          <label class="ro-chip" title="Sanfte Ruhe-Linse, wenn Daily Recovery-Modus meldet"><input type="checkbox" id="pos-chk-calm" checked /><span>Daily-Ruhe</span></label>
+        </div>
+        <div class="delta-pour-row" style="margin-top:2px;">
+          <button type="button" class="btn primary sm" id="btn-pos-save">Speichern</button>
+          <button type="button" class="btn ghost sm" id="btn-pos-clear">Trennen</button>
+        </div>
+        <div id="pos-status-line" class="mono sm muted" style="font-size:10.5px;line-height:1.35;"></div>
+      </div>
+    </div>
+
     <div class="paper-lang-row">
       <div class="rd-row-between">
         <span class="mono sm muted" id="paper-lang-lbl" style="letter-spacing:0.06em;">SPRACHE</span>
-        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v217</span>
+        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v218</span>
       </div>
       <div class="lang-switch" role="group" aria-label="Language / Sprache">
         <button type="button" class="lang-btn" data-set-lang="de" title="Deutsch">DE</button>
@@ -196,6 +216,9 @@
 
   <!-- v82c: Persistent Bottom-Right Media Dock (keeps Mixcloud/YouTube/PeerTube/MP4 alive across card close, space switch & deep dives) -->
   <section id="media-dock" class="media-dock hidden" role="region" aria-label="Medien-Player"></section>
+
+  <!-- v218: Sovereign Personal OS Compass Dock (strictly opt-in local/Tailscale Cascade-PM × Daily) -->
+  <aside id="pos-compass-dock" class="pos-compass-dock hidden" role="complementary" aria-label="Personal OS Kompass"></aside>
 
   <!-- v83: Calm Active-Filter Pill (only visible when a Format/Foto filter hides cards — 1 click resets!) -->
   <div id="active-filter-pill" class="active-filter-pill hidden" role="status" aria-live="polite"></div>
@@ -884,5 +907,6 @@
   <script src="sheet.js"></script>
   <script src="map-lens.js"></script>
   <script src="app.js"></script>
+  <script src="personal-os.js"></script>
 </body>
 </html>

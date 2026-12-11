@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Niklas Herlyn
 /* Feed Offline-First Service Worker (instant Cache-First app shell; zero hang when WAN is unplugged) */
-const CACHE_NAME = "feed-shell-v217";
+const CACHE_NAME = "feed-shell-v218";
 const CRITICAL_SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -15,6 +15,7 @@ const CRITICAL_SHELL_ASSETS = [
   "./sheet.js",
   "./map-lens.js",
   "./app.js",
+  "./personal-os.js",
   "./manifest.webmanifest",
 ];
 const OPTIONAL_SHELL_ASSETS = [

@@ -87,6 +87,7 @@ ALLOWED_STATIC_FILES = {
     "/social.js": "social.js",
     "/qr.js": "qr.js",
     "/p2p.js": "p2p.js",
+    "/personal-os.js": "personal-os.js",
     "/sw.js": "sw.js",
     "/icon.svg": "icon.svg",
     "/icon-180.png": "icon-180.png",

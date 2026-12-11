@@ -22059,3 +22059,134 @@ button.is-panic-armed {
 #privacy-modal {
   z-index: 9600;
 }
+
+
+/* v218: Sovereign Personal OS Compass Dock (Cascade-PM × Daily, opt-in local-only) */
+.pos-compass-dock {
+  position: fixed;
+  left: 14px;
+  bottom: 14px;
+  z-index: 62;
+  width: min(308px, calc(100vw - 28px));
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent);
+  color: var(--text);
+  padding: 10px 12px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-family: var(--sans);
+}
+.pos-compass-dock.is-collapsed {
+  width: auto;
+  max-width: min(320px, calc(100vw - 28px));
+  padding: 0;
+  border-left-width: 1px;
+}
+.pos-pill-btn {
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  padding: 5px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.pos-pill-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pos-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pos-kicker {
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  color: var(--muted);
+}
+.pos-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pos-pulse-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.pos-pulse-badge.mode-deep { border-color: var(--pos); color: var(--pos); }
+.pos-pulse-badge.mode-recovery { border-color: var(--neg); color: var(--neg); }
+.pos-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+.pos-dot.mode-deep { background: var(--pos); }
+.pos-dot.mode-recovery { background: var(--neg); }
+.pos-dot.mode-steady { background: var(--accent); }
+.pos-icon-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 5px;
+  cursor: pointer;
+}
+.pos-icon-btn:hover { color: var(--text); border-color: var(--border); }
+.pos-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+  text-decoration: none;
+}
+.pos-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.pos-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.pos-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 1px;
+}
+.pos-tag {
+  font-size: 10px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.pos-foot {
+  margin-top: 3px;
+  display: flex;
+  justify-content: flex-end;
+}
+.pos-calm-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.pos-err { color: var(--neg) !important; }
+
+/* Gentle, 100% reversible Recovery calm lens (softens visual glare without altering saved paper preset) */
+body.pos-calm-recovery #grid-plane img,
+body.pos-calm-recovery #grid-plane video {
+  filter: saturate(0.74) contrast(0.95);
+  transition: filter 0.35s var(--ease);
+}
+body.pos-calm-recovery #grid-viewport {
+  filter: sepia(0.06);
+}
