@@ -22065,8 +22065,8 @@ button.is-panic-armed {
 .pos-compass-dock {
   position: fixed;
   left: 14px;
-  bottom: 14px;
-  z-index: 62;
+  bottom: 52px;
+  z-index: 74;
   width: min(308px, calc(100vw - 28px));
   background: var(--surface);
   border: 1px solid var(--border-strong);
@@ -22078,6 +22078,9 @@ button.is-panic-armed {
   flex-direction: column;
   gap: 5px;
   font-family: var(--sans);
+}
+body:has(#shelf-popover:not(.hidden)) .pos-compass-dock {
+  z-index: 50;
 }
 .pos-compass-dock.is-collapsed {
   width: auto;
@@ -22218,6 +22221,14 @@ button.is-panic-armed {
   justify-content: space-between;
   align-items: center;
   gap: 6px;
+}
+.pos-cap-toggle {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.pos-cap-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .pos-calm-btn.active {
   border-color: var(--accent);
