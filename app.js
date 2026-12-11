@@ -31067,7 +31067,7 @@
     }
     if (!body) return;
     // Preserve active user drafts across background WoT re-renders so pasting a link / typing never gets wiped!
-    const _draftIds = ["inp-soc-follow", "inp-soc-pair-in", "inp-soc-p2p-offer-in", "inp-soc-name", "inp-soc-relay"];
+    const _draftIds = ["inp-soc-follow", "inp-soc-pair-in", "inp-soc-p2p-offer-in", "inp-soc-name", "inp-soc-relay", "inp-soc-vault-relay"];
     const _savedDrafts = {};
     const _focusedId = document.activeElement && body.contains(document.activeElement) ? document.activeElement.id : "";
     const _selStart = _focusedId && typeof document.activeElement.selectionStart === "number" ? document.activeElement.selectionStart : null;
@@ -31245,6 +31245,10 @@
     const relayBase = S.getRelayBase ? S.getRelayBase() : "";
     const relayHost = (() => {
       try { return relayBase ? new URL(relayBase).host : ""; } catch { return relayBase; }
+    })();
+    const vaultBase = S.getVaultRelayBase ? S.getVaultRelayBase() : relayBase;
+    const vaultHost = (() => {
+      try { return vaultBase ? new URL(vaultBase).host : ""; } catch { return vaultBase; }
     })();
     const customCbHex = /^#[0-9a-f]{6}$/i.test(cb.bg || "") ? cb.bg : "#ece6d8";
     const showEmptyKreisIntro = !id && peerList.length === 0;
@@ -31483,7 +31487,7 @@
           <span class="mono sm">${T("EIGENE GERÄTE (PC ↔ HANDY SYNC)", "YOUR DEVICES (PC ↔ PHONE SYNC)")}</span>
           <span class="soc-badge mono ${vMeta.enabled ? "is-fol" : ""}" id="soc-vault-status-badge">${esc(vStatusTxt)}</span>
         </div>
-        <div class="muted sm">${T("Synchronisiert Schlüssel, Fächer, Notizen, Blätter & Karten-Pins Ende-zu-Ende verschlüsselt (AES-256-GCM) über WLAN & Mobilfunk — der Server sieht nur Chiffretext.", "Syncs your key, bays, notes, sheets & map pins end-to-end encrypted (AES-256-GCM) over Wi-Fi & mobile data — server only sees opaque ciphertext.")}</div>
+        <div class="muted sm">${T("Synchronisiert Schlüssel, Fächer, Notizen, Blätter & Karten-Pins Ende-zu-Ende verschlüsselt (AES-256-GCM) über WLAN & Mobilfunk — der Server sieht nur Chiffretext.", "Syncs your key, bays, notes, sheets & map pins end-to-end encrypted (AES-256-GCM) over Wi-Fi & mobile data — server only sees opaque ciphertext.")}${vaultHost ? ` <span class="mono" style="opacity:0.78;">(${esc(vaultHost)})</span>` : ""}</div>
         <div class="soc-btn-row">
           <button type="button" class="btn primary sm" id="btn-soc-vault-qr">${T("Gerät koppeln (QR)", "Pair device (QR)")}</button>
           <button type="button" class="btn ghost sm" id="btn-soc-vault-sync">${T("Jetzt syncen", "Sync now")}</button>
@@ -31700,11 +31704,23 @@
             <div class="soc-seg" role="group">${visSegHtml("data-soc-def-nvis", prefs.defaultNameVis, true)}</div>
           </div>
           <div class="muted sm">${T("3 klare Stufen überall (Blatt, Karte, Portfolio & Fach-Paket): Privat · Freunde (E2EE) · Offen. Freunde-Inhalte werden direkt im Browser Ende-zu-Ende verschlüsselt (ECDH + AES-256-GCM).", "3 clear levels everywhere (Sheet, Card, Portfolio & Bay Bundle): Private · Friends (E2EE) · Public. Friends content is end-to-end encrypted in your browser (ECDH + AES-256-GCM).")}</div>
-          <div class="mono sm muted" style="margin-top:4px;">${T("RELAY-ADRESSE (AUSTAUSCHBARER BRIEFKASTEN)", "RELAY ADDRESS (SWAPPABLE MAILBOX)")}</div>
+          <div class="soc-row-between" style="margin-top:4px;">
+            <span class="mono sm muted">${T("GERÄTE-SYNC (PRIVATER VAULT)", "DEVICE SYNC (PRIVATE VAULT)")}</span>
+            ${vaultHost ? `<span class="mono sm muted" style="opacity:0.75;">${esc(vaultHost)}</span>` : ""}
+          </div>
           <div class="soc-inline-form">
-            <input type="url" id="inp-soc-relay" class="soc-inp mono" value="${esc(prefs.relayUrl || "")}" placeholder="${T("Standard (dieser Server)", "Default (this server)")}" />
+            <input type="url" id="inp-soc-vault-relay" class="soc-inp mono" value="${esc(prefs.vaultRelayUrl || "")}" placeholder="${T("Standard (dieser Server)", "Default (this server)")}" />
+            <button type="button" class="btn ghost sm" id="btn-soc-save-vault-relay">OK</button>
+          </div>
+          <div class="soc-row-between" style="margin-top:4px;">
+            <span class="mono sm muted">${T("BRIEFKASTEN NACH DRAUSSEN (SOCIAL-RELAY)", "OUTWARD MAILBOX (SOCIAL RELAY)")}</span>
+            ${relayHost ? `<span class="mono sm muted" style="opacity:0.75;">${esc(relayHost)}</span>` : ""}
+          </div>
+          <div class="soc-inline-form">
+            <input type="url" id="inp-soc-relay" class="soc-inp mono" value="${esc(prefs.relayUrl || "")}" placeholder="${T("Standard (dieser Server) · z. B. https://feed.aethelburg.network", "Default (this server) · e.g. https://feed.aethelburg.network")}" />
             <button type="button" class="btn ghost sm" id="btn-soc-save-relay">OK</button>
           </div>
+          <div class="muted sm">${T("Deine privaten Blätter, Fächer & Pins bleiben immer auf dem Vault-Server (E2EE). Das Social-Relay trägt nur bewusst geteilte Freunde- & Portfolio-Beiträge.", "Your private sheets, bays & pins always stay on the Vault server (E2EE). The Social Relay only carries content you explicitly share with Friends or your Portfolio.")}</div>
         </div>
       </details>`;
     for (const detId of _openDetails) {
@@ -32942,7 +32958,8 @@
   async function syncDeviceVault({ push = true, pull = true, silent = false } = {}) {
     const S = window.FEED_SOCIAL;
     if (!S || S.isDeviceLocked?.() || typeof S.pullEncryptedVault !== "function" || typeof S.pushEncryptedVault !== "function") return null;
-    if (!S.getPrefs().enabled || !S.getRelayBase()) return null;
+    const activeVaultBase = S.getVaultRelayBase ? S.getVaultRelayBase() : S.getRelayBase();
+    if (!S.getPrefs().enabled || !activeVaultBase) return null;
     const dirtyBefore = loadVaultDirtyState();
     let shouldPush = !!(push || dirtyBefore.dirty);
     if (!_localIdbHydrated) {
@@ -44468,10 +44485,19 @@
       renderSocialSourcesSection();
       return;
     }
+    if (e.target.closest("#btn-soc-save-vault-relay")) {
+      if (typeof S.setVaultRelayUrl === "function") {
+        S.setVaultRelayUrl($("#inp-soc-vault-relay")?.value || "");
+      }
+      renderSocialSourcesSection();
+      toast(T("Vault-Server gespeichert", "Vault server saved"));
+      syncDeviceVault({ push: false, pull: true, silent: false }).catch(() => {});
+      return;
+    }
     if (e.target.closest("#btn-soc-save-relay")) {
       S.setRelayUrl($("#inp-soc-relay")?.value || "");
       renderSocialSourcesSection();
-      toast(T("Relay-Adresse gespeichert", "Relay URL saved"));
+      toast(T("Social-Relay gespeichert", "Social relay saved"));
       syncSocialFeedCards();
       return;
     }

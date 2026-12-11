@@ -188,6 +188,7 @@
     return {
       enabled: true,
       relayUrl: "",
+      vaultRelayUrl: "",
       readFilter: "all", // "mutual" | "deg1" | "deg2" | "deg3" | "named" | "all"
       defaultNameVis: "all", // "mutual" | "deg1" | "deg2" | "deg3" | "all"
       defaultContentVis: "all",
@@ -236,13 +237,44 @@
     } catch {}
   }
 
+  function sanitizeRelayUrl(raw) {
+    const s = String(raw || "").trim().replace(/\/+$/, "");
+    if (!s || !/^https?:\/\//i.test(s)) return "";
+    try {
+      const u = new URL(s);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+      return u.origin + (u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "") : "");
+    } catch {
+      return "";
+    }
+  }
+
   function getRelayBase() {
-    const custom = String(prefs.relayUrl || "").trim().replace(/\/+$/, "");
-    if (custom && /^https?:\/\//i.test(custom)) return custom;
+    const custom = sanitizeRelayUrl(prefs.relayUrl);
+    if (custom) return custom;
     if (window.location && /^https?:$/i.test(window.location.protocol)) {
       return window.location.origin;
     }
     return "";
+  }
+
+  function getVaultRelayBase() {
+    const customVault = sanitizeRelayUrl(prefs.vaultRelayUrl);
+    if (customVault) return customVault;
+    // Privacy default: keep private Device Vault on THIS server even if a public Social Relay is configured!
+    if (window.location && /^https?:$/i.test(window.location.protocol)) {
+      return window.location.origin;
+    }
+    return getRelayBase();
+  }
+
+  function getPublicShareBase() {
+    const custom = sanitizeRelayUrl(prefs.relayUrl);
+    if (custom) return `${custom}/`;
+    if (window.location && /^https?:$/i.test(window.location.protocol)) {
+      return `${window.location.origin}${window.location.pathname}`;
+    }
+    return "https://feed.aethelburg.network/";
   }
 
   /* ==================== 2. WEBCRYPTO ECDSA P-256 IDENTITY + BURNER ==================== */
@@ -2459,17 +2491,23 @@
   }
 
   function setRelayUrl(url) {
-    prefs.relayUrl = String(url || "").trim().replace(/\/+$/, "");
+    prefs.relayUrl = sanitizeRelayUrl(url);
     threadCache.clear();
     wotCache.fetchedAt = 0;
     savePrefs();
+  }
+
+  function setVaultRelayUrl(url) {
+    prefs.vaultRelayUrl = sanitizeRelayUrl(url);
+    savePrefs();
+    saveVaultMeta({ lastError: "" });
   }
 
   function buildFollowLink(identity) {
     if (!identity || !identity.pubId) return "";
     const payload = { pubId: identity.pubId, name: identity.name || "", pubKey: identity.pubKey || "" };
     const encoded = b64uEncode(new TextEncoder().encode(JSON.stringify(payload)));
-    const base = window.location ? `${window.location.origin}${window.location.pathname}` : "https://feed.aethelburg.network/";
+    const base = getPublicShareBase();
     return `${base}#follow=${encoded}`;
   }
 
@@ -2772,7 +2810,7 @@
   function buildUserSpaceLink(pubIdOrIdentity) {
     const pid = typeof pubIdOrIdentity === "string" ? pubIdOrIdentity : pubIdOrIdentity?.pubId || "";
     if (!pid) return "";
-    const base = window.location ? `${window.location.origin}${window.location.pathname}` : "https://feed.aethelburg.network/";
+    const base = getPublicShareBase();
     return `${base}#u=${encodeURIComponent(pid)}`;
   }
 
@@ -2991,13 +3029,15 @@
     if (!id.jwkPrivate?.x || !id.jwkPrivate?.y || !id.jwkPrivate?.d || !id.encJwkPrivate?.x || !id.encJwkPrivate?.y || !id.encJwkPrivate?.d) {
       throw new Error(T("Privater Schlüssel unvollständig", "Private key incomplete"));
     }
-    const customRelay = String(prefs.relayUrl || "").trim().replace(/\/+$/, "");
+    const customRelay = sanitizeRelayUrl(prefs.relayUrl);
+    const customVault = sanitizeRelayUrl(prefs.vaultRelayUrl);
     const payload = {
       v: 1,
       n: String(id.name || `Feed-${id.pubId.slice(0, 4)}`).slice(0, 48),
       s: [id.jwkPrivate.x, id.jwkPrivate.y, id.jwkPrivate.d],
       e: [id.encJwkPrivate.x, id.encJwkPrivate.y, id.encJwkPrivate.d],
       ...(customRelay ? { r: customRelay } : {}),
+      ...(customVault ? { vr: customVault } : {}),
     };
     const encoded = b64uEncode(new TextEncoder().encode(JSON.stringify(payload)));
     const originBase = window.location && /^https?:$/i.test(window.location.protocol)
@@ -3035,7 +3075,8 @@
       encPubKey: b64uEncode(encPubRaw),
       jwkPrivate: { kty: "EC", crv: "P-256", x: obj.s[0], y: obj.s[1], d: obj.s[2], ext: true, key_ops: ["sign"] },
       encJwkPrivate: { kty: "EC", crv: "P-256", x: obj.e[0], y: obj.e[1], d: obj.e[2], ext: true, key_ops: ["deriveBits"] },
-      relayUrl: typeof obj.r === "string" && /^https?:\/\//i.test(obj.r) ? obj.r.trim().replace(/\/+$/, "") : "",
+      relayUrl: typeof obj.r === "string" ? sanitizeRelayUrl(obj.r) : "",
+      vaultRelayUrl: typeof obj.vr === "string" ? sanitizeRelayUrl(obj.vr) : "",
     };
   }
 
@@ -3057,6 +3098,7 @@
     saveLocalProfile({ displayName: parsed.name });
     prefs.enabled = true;
     if (parsed.relayUrl) prefs.relayUrl = parsed.relayUrl;
+    if (parsed.vaultRelayUrl) prefs.vaultRelayUrl = parsed.vaultRelayUrl;
     savePrefs();
     saveVaultMeta({ enabled: true, rev: 0, lastError: "" });
     threadCache.clear();
@@ -3081,7 +3123,7 @@
 
   async function pullEncryptedVault() {
     if (!prefs.enabled) return { ok: false, disabled: true };
-    const base = getRelayBase();
+    const base = getVaultRelayBase();
     if (!base) return { ok: false, error: "No relay" };
     const id = getIdentitySync();
     if (!id) return { ok: false, noIdentity: true };
@@ -3113,7 +3155,7 @@
 
   async function pushEncryptedVault(snapshotObj, { expectedRev = null } = {}) {
     if (!prefs.enabled) return { ok: false, disabled: true };
-    const base = getRelayBase();
+    const base = getVaultRelayBase();
     if (!base) return { ok: false, error: "No relay" };
     const id = await ensureIdentity();
     const privKey = await importPrivateJwk(id.jwkPrivate);
@@ -3174,7 +3216,7 @@
   }
 
   async function deleteEncryptedVault({ deleteHeadersOverride = null } = {}) {
-    const base = getRelayBase();
+    const base = getVaultRelayBase();
     if (!base) return { ok: false, error: "No relay" };
     const headers = deleteHeadersOverride || (await buildVaultDeleteHeaders());
     if (!headers || !headers["X-Feed-Vault-Delete"]) return { ok: false, error: "Delete auth unavailable" };
@@ -3370,7 +3412,7 @@
     if (!window.crypto?.subtle) {
       throw new Error(T("WebCrypto nicht verfügbar (HTTPS erforderlich)", "WebCrypto unavailable (HTTPS required)"));
     }
-    if (!prefs.enabled || !getRelayBase()) {
+    if (!prefs.enabled || !getVaultRelayBase()) {
       throw new Error(T("Relay muss für Schlüssel-Rotation aktiv sein", "Relay must be enabled for key rotation"));
     }
     const oldId = await ensureIdentity();
@@ -3458,7 +3500,7 @@
   function buildRoomShareLink(roomId, roomKey) {
     const cleanId = String(roomId || "").replace(/[^a-f0-9]/gi, "").toLowerCase();
     const cleanKey = String(roomKey || "").replace(/[^A-Za-z0-9_-]/g, "");
-    return `${location.origin}${location.pathname}#room=${cleanId}:${cleanKey}`;
+    return `${getPublicShareBase()}#room=${cleanId}:${cleanKey}`;
   }
 
   async function deriveRoomToken(roomId, roomKey) {
@@ -3719,10 +3761,12 @@
       dismissedRequests: { ...prefs.dismissedRequests },
     }),
     getRelayBase,
+    getVaultRelayBase,
     setReadFilter,
     setDefaultVisibility,
     setEnabled,
     setRelayUrl,
+    setVaultRelayUrl,
     followPerson,
     unfollowPerson,
     mutePerson,

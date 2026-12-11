@@ -39,12 +39,30 @@ class TestPersonalOSCompanion(unittest.TestCase):
         self.assertIn("triggerFeedTagSearch", js)
 
         if shutil.which("node"):
-            res = subprocess.run(
-                ["node", "--check", str(ROOT / "personal-os.js")],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            for fname in ("personal-os.js", "social.js", "app.js"):
+                res = subprocess.run(
+                    ["node", "--check", str(ROOT / fname)],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(res.returncode, 0, msg=f"{fname}: {res.stderr}")
+
+    def test_vault_vs_social_relay_separation(self):
+        social_js = (ROOT / "social.js").read_text(encoding="utf-8")
+        app_js = (ROOT / "app.js").read_text(encoding="utf-8")
+
+        self.assertIn("function getVaultRelayBase()", social_js)
+        self.assertIn("function setVaultRelayUrl(", social_js)
+        self.assertIn("function getPublicShareBase()", social_js)
+
+        for fn_name in ("pullEncryptedVault", "pushEncryptedVault", "deleteEncryptedVault"):
+            m = re.search(rf"async function {fn_name}\b[\s\S]{{0,240}}", social_js)
+            self.assertIsNotNone(m, msg=f"Missing {fn_name}")
+            self.assertIn("getVaultRelayBase()", m.group(0), msg=f"{fn_name} must use getVaultRelayBase()")
+
+        self.assertIn('id="inp-soc-vault-relay"', app_js)
+        self.assertIn('id="btn-soc-save-vault-relay"', app_js)
+        self.assertIn("S.getVaultRelayBase", app_js)
 
 
 if __name__ == "__main__":
