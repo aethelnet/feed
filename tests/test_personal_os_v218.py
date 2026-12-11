@@ -34,7 +34,9 @@ class TestPersonalOSCompanion(unittest.TestCase):
         self.assertNotIn("eval(", js)
         self.assertIn("/api/collapse", js)
         self.assertIn("/api/pulse", js)
+        self.assertIn("/api/tasks", js)
         self.assertIn("pos-calm-recovery", js)
+        self.assertIn("triggerFeedTagSearch", js)
 
         if shutil.which("node"):
             res = subprocess.run(

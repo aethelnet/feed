@@ -25,6 +25,8 @@
   let lastCollapse = null;
   let lastPulse = null;
   let pollTimer = null;
+  let captureOpen = false;
+  let captureMsg = "";
 
   function loadCfg() {
     try {
@@ -71,6 +73,50 @@
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  async function postJson(url, payload, timeoutMs = 4000) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        mode: "cors",
+        credentials: "omit",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {}),
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return await res.json();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function triggerFeedTagSearch(tag) {
+    const q = String(tag || "").trim();
+    if (!q) return;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+    setTimeout(() => {
+      const inp = document.getElementById("qs-input");
+      if (!inp) return;
+      inp.value = q;
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+      inp.focus();
+    }, 30);
+  }
+
+  function detectActiveModalContext() {
+    const bd = document.getElementById("card-modal-backdrop");
+    if (!bd || bd.classList.contains("hidden")) return { title: "", url: "" };
+    const h = bd.querySelector("h1, h2, .cm-title");
+    const a = bd.querySelector("a[href^='http']");
+    return {
+      title: h ? String(h.textContent || "").trim().slice(0, 110) : "",
+      url: a ? String(a.getAttribute("href") || "").trim() : "",
+    };
   }
 
   function applyCalmModulation() {
@@ -218,9 +264,12 @@
         const tagRow = document.createElement("div");
         tagRow.className = "pos-tags";
         tags.forEach((t) => {
-          const chip = document.createElement("span");
-          chip.className = "mono pos-tag";
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "mono pos-tag pos-tag-btn";
           chip.textContent = "#" + String(t);
+          chip.title = "Im Feed nach #" + String(t) + " suchen";
+          chip.addEventListener("click", () => { triggerFeedTagSearch(String(t)); });
           tagRow.appendChild(chip);
         });
         dock.appendChild(tagRow);
@@ -232,21 +281,126 @@
       dock.appendChild(hint);
     }
 
-    // Calm recovery toggle bar (only when recovery detected or manually forced)
-    if (pulseMode === "recovery" || cfg.calmOverride !== null) {
+    // Inline quick-capture form (Feed -> Cascade-PM as queued task, zero WIP pressure)
+    if (captureOpen && cfg.cascadeUrl) {
+      const form = document.createElement("form");
+      form.className = "pos-cap-form";
+
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "pos-cap-inp";
+      inp.placeholder = "Idee / Artikel in Cascade parken…";
+      inp.maxLength = 150;
+      const ctx = detectActiveModalContext();
+      if (ctx.title) inp.value = ctx.title;
+      form.appendChild(inp);
+
+      const row = document.createElement("div");
+      row.className = "pos-cap-row";
+
+      const selLane = document.createElement("select");
+      selLane.className = "pos-cap-sel";
+      [
+        ["produkte", "Produkte"],
+        ["karriere", "Karriere"],
+        ["wettbewerbe", "Grants"],
+        ["leben", "Leben"],
+      ].forEach(([v, l]) => {
+        const opt = document.createElement("option");
+        opt.value = v;
+        opt.textContent = l;
+        selLane.appendChild(opt);
+      });
+      row.appendChild(selLane);
+
+      const selEff = document.createElement("select");
+      selEff.className = "pos-cap-sel";
+      [["1", "1h"], ["2", "2h"], ["4", "4h"], ["8", "8h"]].forEach(([v, l]) => {
+        const opt = document.createElement("option");
+        opt.value = v;
+        opt.textContent = l;
+        if (v === "2") opt.selected = true;
+        selEff.appendChild(opt);
+      });
+      row.appendChild(selEff);
+
+      const subBtn = document.createElement("button");
+      subBtn.type = "submit";
+      subBtn.className = "btn primary sm";
+      subBtn.textContent = "Parken";
+      row.appendChild(subBtn);
+
+      form.appendChild(row);
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const title = inp.value.trim();
+        if (!title) return;
+        subBtn.disabled = true;
+        subBtn.textContent = "…";
+        try {
+          const cUrl = sanitizeBaseUrl(cfg.cascadeUrl);
+          await postJson(cUrl + "/api/tasks", {
+            title,
+            lane: selLane.value,
+            effort: Number(selEff.value) || 2,
+            status: "queued",
+            tags: ["feed"],
+            notes: ctx.url ? ("Aus Feed: " + ctx.url) : "Aus Substrate Feed geparkt.",
+          });
+          captureOpen = false;
+          captureMsg = "✓ Geparkt: " + title.slice(0, 32);
+          renderDock();
+          setTimeout(() => { captureMsg = ""; renderDock(); }, 3500);
+          refreshCompanion(false);
+        } catch (err) {
+          subBtn.disabled = false;
+          subBtn.textContent = "Parken";
+          captureMsg = "Fehler: " + (err && err.message ? err.message : "offline");
+          renderDock();
+        }
+      });
+      dock.appendChild(form);
+      setTimeout(() => { try { inp.focus(); } catch {} }, 10);
+    }
+
+    if (captureMsg) {
+      const msgEl = document.createElement("div");
+      msgEl.className = "mono pos-meta pos-cap-msg";
+      msgEl.textContent = captureMsg;
+      dock.appendChild(msgEl);
+    }
+
+    // Footer actions: + Parken (Feed -> Cascade) + Calm recovery toggle
+    const showCalmBtn = pulseMode === "recovery" || cfg.calmOverride !== null;
+    if (cfg.cascadeUrl || showCalmBtn) {
       const foot = document.createElement("div");
       foot.className = "pos-foot";
 
-      const calmBtn = document.createElement("button");
-      calmBtn.type = "button";
-      calmBtn.className = "btn ghost sm pos-calm-btn" + (calmActive ? " active" : "");
-      calmBtn.textContent = calmActive ? "Ruhe-Linse: An (Aus)" : "Ruhe-Linse: Aus (An)";
-      calmBtn.addEventListener("click", () => {
-        cfg.calmOverride = !calmActive;
-        saveCfg();
-        renderDock();
-      });
-      foot.appendChild(calmBtn);
+      if (cfg.cascadeUrl) {
+        const capBtn = document.createElement("button");
+        capBtn.type = "button";
+        capBtn.className = "btn ghost sm pos-cap-toggle";
+        capBtn.textContent = captureOpen ? "Abbrechen" : "+ In Cascade parken";
+        capBtn.addEventListener("click", () => {
+          captureOpen = !captureOpen;
+          captureMsg = "";
+          renderDock();
+        });
+        foot.appendChild(capBtn);
+      }
+
+      if (showCalmBtn) {
+        const calmBtn = document.createElement("button");
+        calmBtn.type = "button";
+        calmBtn.className = "btn ghost sm pos-calm-btn" + (calmActive ? " active" : "");
+        calmBtn.textContent = calmActive ? "Ruhe: An" : "Ruhe: Aus";
+        calmBtn.addEventListener("click", () => {
+          cfg.calmOverride = !calmActive;
+          saveCfg();
+          renderDock();
+        });
+        foot.appendChild(calmBtn);
+      }
       dock.appendChild(foot);
     }
   }
