@@ -172,6 +172,48 @@ def _normalize_host_port(netloc: str, scheme: str = "") -> str:
     return raw
 
 
+BRIDGE_READONLY_ENDPOINTS = (
+    "/api/adapters",
+    "/api/adapters/query",
+    "/api/adapters/context-dive",
+    "/api/verify/claim",
+)
+
+
+def is_allowed_bridge_origin(origin_header: str) -> str:
+    """Return validated Origin string if allowed to call read-only Feed <-> Aethelnet bridge endpoints, else ''."""
+    orig = (origin_header or "").strip()
+    if not orig or orig.lower() == "null":
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(orig)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return ""
+        if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            return ""
+        host = (parsed.hostname or "").lower()
+        canonical = f"{parsed.scheme}://{parsed.netloc}"
+    except Exception:
+        return ""
+
+    # 1. Public Aethelnet / Aethelburg suite (HTTPS strictly required)
+    if parsed.scheme == "https" and (host == "aethelburg.network" or host.endswith(".aethelburg.network")):
+        return canonical
+
+    # 2. Local loopback & private Tailscale MagicDNS origins
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".ts.net"):
+        return canonical
+
+    # 3. Optional explicit allowlist via FEED_BRIDGE_ORIGINS env var
+    extra_raw = os.environ.get("FEED_BRIDGE_ORIGINS", "")
+    if extra_raw:
+        allowed_extras = {item.strip().rstrip("/") for item in extra_raw.split(",") if item.strip()}
+        if canonical in allowed_extras:
+            return canonical
+
+    return ""
+
+
 def is_same_origin_request(origin_header: str, host_header: str) -> bool:
     """Allow requests without Origin (same-origin GET/curl/local) or whose Origin host(+port) matches Host."""
     orig = (origin_header or "").strip()
@@ -11424,13 +11466,18 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             allow_local_test=self.allow_local_test,
         )
 
-    def _send_json(self, payload: dict, status: int = 200, *, cors: bool = False):
+    def _send_json(self, payload: dict, status: int = 200, *, cors: bool = False, cors_origin: str = ""):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        if cors:
+        if cors_origin:
+            self.send_header("Access-Control-Allow-Origin", cors_origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        elif cors:
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Feed-Auth, X-Feed-Vault-Delete, X-Feed-Room-Token, X-Feed-Room-Delete, X-Feed-Fed-Hop, X-Feed-Fed-Origin")
@@ -11447,6 +11494,17 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             self.send_header("Access-Control-Max-Age", "3600")
             self.end_headers()
             return
+        if parsed.path in BRIDGE_READONLY_ENDPOINTS:
+            bridge_origin = is_allowed_bridge_origin(self.headers.get("Origin", ""))
+            if bridge_origin:
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Access-Control-Allow-Origin", bridge_origin)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Max-Age", "3600")
+                self.end_headers()
+                return
         self.send_error(HTTPStatus.METHOD_NOT_ALLOWED, "OPTIONS not allowed")
 
     def do_DELETE(self):
@@ -11674,7 +11732,8 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             self.wfile.write(xml_bytes)
             return
         if parsed.path == "/api/adapters":
-            self._send_json({"ok": True, "adapters": ADAPTER_CATALOG})
+            bridge_origin = is_allowed_bridge_origin(self.headers.get("Origin", ""))
+            self._send_json({"ok": True, "adapters": ADAPTER_CATALOG}, cors_origin=bridge_origin)
             return
         if parsed.path == "/api/adapters/archive-meta":
             if not self._check_rate(API_RATE_LIMITER):
@@ -11978,8 +12037,9 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
         is_social_post = parsed.path in ("/api/social/post", "/api/social/delete", "/api/social/visibility", "/api/social/vouch", "/api/social/profile", "/api/social/signal", "/api/social/vault", "/api/social/room", "/api/social/federation/inbox")
-        # Signed social endpoints are cryptographically authenticated by ECDSA P-256 (not cookies), so cross-relay POST is safe!
-        if not is_social_post and not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
+        bridge_origin = is_allowed_bridge_origin(self.headers.get("Origin", "")) if parsed.path in BRIDGE_READONLY_ENDPOINTS else ""
+        # Signed social endpoints are ECDSA P-256 authenticated; read-only bridge endpoints allow strictly whitelisted Aethelnet/local/Tailscale origins.
+        if not is_social_post and not bridge_origin and not is_same_origin_request(self.headers.get("Origin", ""), self.headers.get("Host", "")):
             self._send_json({"ok": False, "error": "Cross-origin POST blocked"}, status=HTTPStatus.FORBIDDEN)
             return
         if parsed.path == "/api/cowatch/create":
@@ -12572,7 +12632,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     keys=keys,
                     allow_local_test=self.allow_local_test,
                 )
-                self._send_json({"ok": True, **res})
+                self._send_json({"ok": True, **res}, cors_origin=bridge_origin)
                 return
             if parsed.path == "/api/adapters/match-audio":
                 q = str(body.get("q") or "").strip()
@@ -12605,7 +12665,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     limit=int(body.get("limit") or 10),
                     allow_local_test=self.allow_local_test,
                 )
-                self._send_json(res, status=HTTPStatus.OK)
+                self._send_json(res, status=HTTPStatus.OK, cors_origin=bridge_origin)
                 return
             if parsed.path == "/api/verify/claim":
                 res = verify_claim_via_openalex(
@@ -12619,19 +12679,19 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                     custom_query=str(body.get("customQuery") or ""),
                     allow_local_test=self.allow_local_test,
                 )
-                self._send_json(res, status=HTTPStatus.OK)
+                self._send_json(res, status=HTTPStatus.OK, cors_origin=bridge_origin)
                 return
             self._send_json({"ok": False, "error": "Unbekannter API-Endpunkt"}, status=HTTPStatus.NOT_FOUND)
         except PayloadTooLargeError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE, cors=is_social_post)
+            self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE, cors=is_social_post, cors_origin=bridge_origin)
         except PermissionError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.FORBIDDEN, cors=is_social_post)
+            self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.FORBIDDEN, cors=is_social_post, cors_origin=bridge_origin)
         except ValueError as exc:
-            self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST, cors=is_social_post)
+            self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST, cors=is_social_post, cors_origin=bridge_origin)
         except urllib.error.HTTPError as exc:
-            self._send_json({"ok": False, "error": f"Quelle antwortete mit HTTP {exc.code}"}, status=HTTPStatus.BAD_GATEWAY)
+            self._send_json({"ok": False, "error": f"Quelle antwortete mit HTTP {exc.code}"}, status=HTTPStatus.BAD_GATEWAY, cors_origin=bridge_origin)
         except Exception as exc:
-            self._send_json({"ok": False, "error": f"Abruf fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY)
+            self._send_json({"ok": False, "error": f"Abruf fehlgeschlagen: {exc}"}, status=HTTPStatus.BAD_GATEWAY, cors_origin=bridge_origin)
 
 
 class HardenedFeedHTTPServer(ThreadingHTTPServer):

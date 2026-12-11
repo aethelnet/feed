@@ -15,6 +15,7 @@
   const DEFAULT_CFG = {
     cascadeUrl: "",
     dailyUrl: "",
+    observerUrl: "",
     showCompass: true,
     calmOnRecovery: true,
     collapsed: false,
@@ -101,6 +102,54 @@
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  function encodeBase64UrlUtf8(obj) {
+    const json = JSON.stringify(obj);
+    const bytes = new TextEncoder().encode(json);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function getObserverBaseUrl(overrideUrl = "") {
+    return sanitizeBaseUrl(overrideUrl) || sanitizeBaseUrl(cfg.observerUrl) || "https://aethelburg.network";
+  }
+
+  function buildAethelnetHandoffPayload(card) {
+    if (!card || typeof card !== "object") return null;
+    const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+    const textSnippet = [card.body || "", ...blocks.filter((b) => b && b.type === "text").map((b) => b.text || "")]
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 420);
+    const rawTags = Array.isArray(card.tags) ? card.tags : [];
+    const tags = rawTags.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 8);
+    const sourceUrl = String(card.url || card.sourceUrl || card.link || "").trim().slice(0, 320);
+    return {
+      v: 1,
+      from: "substrate-feed",
+      title: String(card.title || card.headline || "Untitled Feed Card").trim().slice(0, 160),
+      author: String(card.author || card.byline || "").trim().slice(0, 100),
+      source: String(card.source || card.adapter || card.domain || "Substrate Feed").trim().slice(0, 80),
+      adapter: String(card.adapter || "").trim().slice(0, 40),
+      url: sourceUrl,
+      summary: textSnippet,
+      tags,
+      publishedAt: String(card.publishedAt || card.date || "").trim().slice(0, 32),
+      cardFormat: String(card.format || card.cardFormat || "").trim().slice(0, 32),
+    };
+  }
+
+  function sendCardToObserver(card, opts = {}) {
+    const payload = buildAethelnetHandoffPayload(card);
+    if (!payload) return false;
+    const base = getObserverBaseUrl(opts.observerUrl || "");
+    const hash = "#ingest_card=" + encodeBase64UrlUtf8(payload);
+    const targetUrl = `${base}/${hash}`;
+    window.open(targetUrl, "_blank", "noopener,noreferrer");
+    return true;
   }
 
   function resolveCascadeUrl(overrideUrl = "") {
@@ -564,6 +613,7 @@
     const panel = document.getElementById("pos-workbench");
     const inpCascade = document.getElementById("pos-cascade-url");
     const inpDaily = document.getElementById("pos-daily-url");
+    const inpObserver = document.getElementById("pos-observer-url");
     const chkCompass = document.getElementById("pos-chk-compass");
     const chkCalm = document.getElementById("pos-chk-calm");
     const btnSave = document.getElementById("btn-pos-save");
@@ -573,6 +623,7 @@
 
     inpCascade.value = cfg.cascadeUrl || "";
     if (inpDaily) inpDaily.value = cfg.dailyUrl || "";
+    if (inpObserver) inpObserver.value = cfg.observerUrl || "";
     if (chkCompass) chkCompass.checked = Boolean(cfg.showCompass);
     if (chkCalm) chkCalm.checked = Boolean(cfg.calmOnRecovery);
 
@@ -587,11 +638,13 @@
       btnSave.addEventListener("click", () => {
         cfg.cascadeUrl = sanitizeBaseUrl(inpCascade.value);
         cfg.dailyUrl = inpDaily ? sanitizeBaseUrl(inpDaily.value) : "";
+        cfg.observerUrl = inpObserver ? sanitizeBaseUrl(inpObserver.value) : "";
         cfg.showCompass = chkCompass ? Boolean(chkCompass.checked) : true;
         cfg.calmOnRecovery = chkCalm ? Boolean(chkCalm.checked) : true;
         cfg.calmOverride = null;
         inpCascade.value = cfg.cascadeUrl;
         if (inpDaily) inpDaily.value = cfg.dailyUrl;
+        if (inpObserver) inpObserver.value = cfg.observerUrl;
         saveCfg();
         schedulePoll();
         refreshCompanion(true);
@@ -603,6 +656,7 @@
         cfg = { ...DEFAULT_CFG };
         inpCascade.value = "";
         if (inpDaily) inpDaily.value = "";
+        if (inpObserver) inpObserver.value = "";
         if (chkCompass) chkCompass.checked = true;
         if (chkCalm) chkCalm.checked = true;
         saveCfg();
@@ -646,15 +700,54 @@
           setTimeout(launch, 2800);
         }
       }
+      // Handle incoming Aethelnet Observer -> Feed Context Dive deep-link (?aethelnet_query=<q>)
+      const deepAethelQuery = (qp.get("aethelnet_query") || "").trim();
+      if (deepAethelQuery) {
+        let qHandled = false;
+        const launchSearch = () => {
+          if (qHandled) return;
+          if (window.FEED_SOCIAL?.isDeviceLocked?.()) return;
+          qHandled = true;
+          try {
+            const searchBtn = document.getElementById("btn-hud-search");
+            if (searchBtn) searchBtn.click();
+            setTimeout(() => {
+              const qsInp = document.getElementById("qs-input");
+              if (qsInp) {
+                qsInp.value = deepAethelQuery;
+                qsInp.dispatchEvent(new Event("input", { bubbles: true }));
+                qsInp.focus();
+              }
+            }, 90);
+          } finally {
+            try {
+              qp.delete("aethelnet_query");
+              qp.delete("aethelnet_entity");
+              qp.delete("aethelnet_case");
+              const qs = qp.toString();
+              const cleanPath = window.location.pathname + (qs ? "?" + qs : "") + window.location.hash;
+              window.history.replaceState({}, "", cleanPath);
+            } catch {}
+          }
+        };
+        if (window.__FEED_BOOT_READY) {
+          launchSearch();
+        } else {
+          window.addEventListener("feed:boot-ready", launchSearch, { once: true });
+          setTimeout(launchSearch, 2800);
+        }
+      }
     } catch {}
   }
 
   window.FEED_PERSONAL_OS = {
     getCascadeUrl: () => sanitizeBaseUrl(cfg.cascadeUrl),
+    getObserverUrl: () => getObserverBaseUrl(),
     fetchCascadeTask,
     refreshCascadeTask,
     patchCascadeTask,
     openCascadeTaskSheet,
+    sendCardToObserver,
   };
 
   if (document.readyState === "loading") {

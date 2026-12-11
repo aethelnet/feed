@@ -2597,7 +2597,10 @@
             <span class="cm-epi-tier mono sm is-tier-${esc(epi.isRetracted ? "retracted" : epi.tier)}">${esc(epi.label)}</span>
             <span class="cm-epi-ev mono sm muted">${esc(evLbl)}</span>
           </div>
-          <button type="button" class="btn ghost sm" data-verify-claim="${esc(cid)}" ${isBusy ? "disabled" : ""} title="${T("Über OpenAlex nach Zitationen, Widerrufen & begutachteter Primärforschung zu dieser Karte suchen (0 Tracking, 0 API-Key)", "Query OpenAlex for citations, retractions & peer-reviewed primary research on this card (0 tracking, 0 API key)")}">${esc(btnLbl)}</button>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn ghost sm" data-verify-claim="${esc(cid)}" ${isBusy ? "disabled" : ""} title="${T("Über OpenAlex nach Zitationen, Widerrufen & begutachteter Primärforschung zu dieser Karte suchen (0 Tracking, 0 API-Key)", "Query OpenAlex for citations, retractions & peer-reviewed primary research on this card (0 tracking, 0 API key)")}">${esc(btnLbl)}</button>
+            <button type="button" class="btn ghost sm" data-send-aethelnet="${esc(cid)}" title="${T("Karte per Browser-Hash direkt an Aethelnet Observer übergeben (0 Server-Logs)", "Send card via browser hash directly to Aethelnet Observer (0 server logs)")}">${T("Aethelnet ↗", "Aethelnet ↗")}</button>
+          </div>
         </div>
         ${panelHtml}
       </section>`;
@@ -27355,6 +27358,21 @@
       e.preventDefault();
       e.stopPropagation();
       runClaimVerificationForCard(verifyBtn.dataset.verifyClaim || c);
+      return true;
+    }
+    const aethelBtn = e.target.closest("[data-send-aethelnet]");
+    if (aethelBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetCid = aethelBtn.dataset.sendAethelnet || "";
+      const cardObj =
+        DATA.cards.find((x) => x.id === targetCid || x.baseId === targetCid) ||
+        (state.unfoldedCard && (state.unfoldedCard.baseId === targetCid || state.unfoldedCard.card?.id === targetCid) ? state.unfoldedCard.card : null) ||
+        (state.modal && state.modal.card && (state.modal.card.id === targetCid || state.modal.card.baseId === targetCid) ? state.modal.card : null) ||
+        c;
+      if (window.FEED_PERSONAL_OS && typeof window.FEED_PERSONAL_OS.sendCardToObserver === "function") {
+        window.FEED_PERSONAL_OS.sendCardToObserver(cardObj);
+      }
       return true;
     }
     const verifyQBtn = e.target.closest("[data-verify-query-run]");
