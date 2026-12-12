@@ -10907,11 +10907,94 @@
     if (open) setSourcesDrawerOpen(true);
   }
 
-  function flyToSavedOrTrailItem(baseId, spaceId, { open = true } = {}) {
+  function normalizeOriginLookupUrl(rawUrl) {
+    const s = String(rawUrl || "").trim();
+    if (!/^https?:\/\//i.test(s)) return "";
+    try {
+      const u = new URL(s);
+      const host = u.hostname.toLowerCase().replace(/^www\./, "");
+      const path = (u.pathname || "/").replace(/\/+$/, "") || "/";
+      return `${host}${path}${u.search || ""}`;
+    } catch {
+      return s.toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/#.*$/, "").replace(/\/+$/, "");
+    }
+  }
+
+  function resolveCardByOriginRef(ref) {
+    const q = typeof ref === "string" ? { baseId: ref } : (ref || {});
+    const wantId = String(q.baseId || q.id || "").trim();
+    const wantCid = String(q.cid || q.originCid || "").trim();
+    const wantUrl = normalizeOriginLookupUrl(q.url || q.originUrl || "");
+    const wantTitle = String(q.title || q.originTitle || "").replace(/\s+/g, " ").trim().toLowerCase();
+    const cards = DATA.cards || [];
+
+    // 1. Direct id / baseId match
+    if (wantId) {
+      const byId = cards.find((c) => c && (c.id === wantId || c.baseId === wantId));
+      if (byId) return byId;
+    }
+    // 2. Content-ID (cid) match — mirrors getCardPublicBacklinks() symmetrically!
+    if (wantCid) {
+      const byCid = cards.find((c) => c && c.cid && c.cid === wantCid);
+      if (byCid) return byCid;
+    }
+    // 3. Merged platform edition match (id, cid, or url)
+    if (wantId || wantCid || wantUrl) {
+      const byEd = cards.find(
+        (c) =>
+          c &&
+          Array.isArray(c.editions) &&
+          c.editions.some(
+            (ed) =>
+              ed &&
+              ((wantId && (ed.id === wantId || ed.baseId === wantId)) ||
+                (wantCid && ed.cid && ed.cid === wantCid) ||
+                (wantUrl && normalizeOriginLookupUrl(ed.url || ed.sourceUrl || "") === wantUrl))
+          )
+      );
+      if (byEd) return byEd;
+    }
+    // 4. Normalized external URL match (recovers live-fetched/distilled papers whose id rotated!)
+    if (wantUrl) {
+      const byUrl = cards.find((c) => {
+        if (!c) return false;
+        if (normalizeOriginLookupUrl(getCardPrimaryExternalUrl(c) || c.url || c.sourceUrl || "") === wantUrl) return true;
+        return Array.isArray(c.outgoingLinks) && c.outgoingLinks.some((lnk) => lnk && normalizeOriginLookupUrl(lnk.url || "") === wantUrl);
+      });
+      if (byUrl) return byUrl;
+    }
+    // 5. Ephemeral / current desk tiles fallback (e.g. unfolded or deep-dig card not persisted to DATA.cards)
+    const tiles = state.currentTiles || [];
+    if (wantId || wantCid) {
+      const byTile = tiles.find(
+        (t) =>
+          t &&
+          !t.isClearing &&
+          !t.isToothGap &&
+          ((wantId && (t.baseId === wantId || t.id === wantId)) || (wantCid && t.cid && t.cid === wantCid))
+      );
+      if (byTile) return byTile;
+    }
+    // 6. Exact normalized title fallback (last-resort rescue for re-fetched papers with rotated id & missing url)
+    if (wantTitle.length >= 8) {
+      const byTitle = cards.find(
+        (c) => c && !c.isUserLocal && String(c.title || "").replace(/\s+/g, " ").trim().toLowerCase() === wantTitle
+      );
+      if (byTitle) return byTitle;
+      const byAnyTitle = cards.find(
+        (c) => c && String(c.title || "").replace(/\s+/g, " ").trim().toLowerCase() === wantTitle
+      );
+      if (byAnyTitle) return byAnyTitle;
+    }
+    return null;
+  }
+
+  function flyToSavedOrTrailItem(baseId, spaceId, { open = true, cid = "", url = "", title = "" } = {}) {
     closeAllSideDrawers();
-    const card = DATA.cards.find((c) => c.id === baseId);
+    const card = resolveCardByOriginRef({ baseId, cid, url, title });
+    const resolvedId = card ? (card.baseId || card.id) : baseId;
     if (card) {
-      const onCurrentDesk = (state.currentTiles || []).find((t) => !t.isClearing && !t.isToothGap && t.baseId === card.id);
+      const onCurrentDesk = (state.currentTiles || []).find((t) => !t.isClearing && !t.isToothGap && t.baseId === resolvedId);
       if (open) {
         if (!onCurrentDesk && spaceId && state.spaces.some((s) => s.id === spaceId) && state.activeSpaceId !== spaceId) {
           state.activeSpaceId = spaceId;
@@ -10919,9 +11002,9 @@
           state.floorZ = 0;
           renderGrid("up");
         }
-        const landedNow = (state.currentTiles || []).find((t) => !t.isClearing && !t.isToothGap && t.baseId === card.id);
+        const landedNow = (state.currentTiles || []).find((t) => !t.isClearing && !t.isToothGap && t.baseId === resolvedId);
         openCardReader(landedNow || card);
-        return;
+        return true;
       }
       const targetSp = state.spaces.find((s) => s.id === spaceId && (s.sources || []).includes(card.pool)) || findNativeSpaceForCard(card, activeSpace());
       state.activeSpaceId = targetSp.id;
@@ -10930,14 +11013,15 @@
     }
     state.diveStack = [];
     state.floorZ = 0;
-    state.lastExitBaseId = baseId;
+    state.lastExitBaseId = resolvedId;
     renderGrid("up");
-    const landed = state.currentTiles.find((t) => t.baseId === baseId);
+    const landed = state.currentTiles.find((t) => t.baseId === resolvedId);
     state.cam.x = state.target.x = landed ? landed.wx : 0;
     state.cam.y = state.target.y = landed ? landed.wy : 0;
     state.vel.x = state.vel.y = 0;
     updateHudNow();
     if (landed) toast(`Wiedergefunden: „${shortLabel(landed.title, 30)}“`);
+    return !!landed;
   }
 
   function setPlacingCardMode(cardOrNull) {
@@ -11075,28 +11159,37 @@
     return out;
   }
 
-  function jumpToLinkedPassage(baseId, passage = "", scope = "passage") {
-    if (!baseId) return;
-    const card = DATA.cards.find((c) => c.id === baseId);
+  function jumpToLinkedPassage(baseId, passage = "", scope = "passage", opts = {}) {
+    const cid = String(opts?.cid || "").trim();
+    const url = String(opts?.url || "").trim();
+    const title = String(opts?.title || "").trim();
+    if (!baseId && !cid && !url && !title) return false;
+    const card = resolveCardByOriginRef({ baseId, cid, url, title });
     if (!card) {
+      if (/^https?:\/\//i.test(url)) {
+        window.open(url, "_blank", "noopener,noreferrer");
+        toast(T("Original-Karte nicht mehr lokal — Web-Quelle geöffnet", "Original card no longer local — opened web source"));
+        return true;
+      }
       toast(T("Verlinkte Ziel-Karte nicht gefunden", "Linked card not found"));
-      return;
+      return false;
     }
+    const cardKey = card.baseId || card.id;
     state.inlineForgeOpen = false;
     state.inlineForgeCadOpen = false;
     closeAllSideDrawers();
     if (state.modal) closeCardModal();
     const cleanP = String(passage || "").replace(/\s+/g, " ").trim();
-    state.pulseTargetPassage = scope === "passage" && cleanP.length >= 2 ? { baseId: card.id, passage: cleanP } : null;
+    state.pulseTargetPassage = scope === "passage" && cleanP.length >= 2 ? { baseId: cardKey, passage: cleanP } : null;
     // Stay calmly in the active Space and always open the linked card directly large in Reader (preserving readerHistory for 1-click ← Back)!
-    const onDesk = (state.currentTiles || []).find((t) => !t.isClearing && !t.isToothGap && t.baseId === card.id);
+    const onDesk = (state.currentTiles || []).find((t) => !t.isClearing && !t.isToothGap && t.baseId === cardKey);
     openCardReader(onDesk || card);
     setTimeout(() => {
       const mark = $("#grid-tiles .tile.is-unfolded mark.is-target-pulse");
       if (mark) mark.scrollIntoView({ behavior: "smooth", block: "center" });
     }, 120);
     setTimeout(() => {
-      if (state.pulseTargetPassage && state.pulseTargetPassage.baseId === card.id) {
+      if (state.pulseTargetPassage && state.pulseTargetPassage.baseId === cardKey) {
         state.pulseTargetPassage = null;
       }
     }, 3200);
@@ -11105,6 +11198,7 @@
         ? T(`Stelle „${shortLabel(cleanP, 32)}“ in ${shortLabel(card.author, 18)}`, `Passage "${shortLabel(cleanP, 32)}" in ${shortLabel(card.author, 18)}`)
         : T(`Geöffnet: „${shortLabel(card.title, 34)}“`, `Opened: "${shortLabel(card.title, 34)}"`)
     );
+    return true;
   }
 
   function effectiveCardStyle(c) {
@@ -12998,7 +13092,7 @@
             ? T(`Bekannte Quelle „${p.originAuthor || ""}“ öffnen`, `Open known source "${p.originAuthor || ""}"`)
             : T(`Zitierte Quelle „${p.originAuthor || ""}“ öffnen`, `Open cited source "${p.originAuthor || ""}"`);
           return `
-        <button type="button" class="t-snip-row ${isKnown ? "is-known" : ""}" data-jump-origin-id="${esc(oid)}" data-jump-origin-url="${esc(p.originUrl || "")}" title="${esc(tip)}">
+        <button type="button" class="t-snip-row ${isKnown ? "is-known" : ""}" data-jump-origin-id="${esc(oid)}" data-jump-origin-cid="${esc(ocid)}" data-jump-origin-url="${esc(p.originUrl || "")}" data-jump-origin-title="${esc(p.originTitle || "")}" title="${esc(tip)}">
           <span class="t-snip-text">${esc(shortLabel(p.sliceText, 92))}</span>
           <span class="t-snip-meta">
             <span class="t-snip-src">← ${esc(shortLabel(p.originAuthor, 24))}</span>
@@ -19880,7 +19974,7 @@
     }
     if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
     const isDirectActionBtn = !!e.target.closest(
-      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag], [data-deck-open], [data-play-tile], [data-back-dismiss], [data-back-tag], [data-back-src]"
+      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-ip-open-origin], [data-jump-parent], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag], [data-deck-open], [data-play-tile], [data-back-dismiss], [data-back-tag], [data-back-src]"
     );
     if (moved || (!isDirectActionBtn && Date.now() < (state.suppressClickUntil || 0))) return;
     if (state.unfoldedCard && e.target.isConnected && !e.target.closest(".tile")) {
@@ -19899,24 +19993,29 @@
     }
     if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
     const isDirectActionBtn = !!e.target.closest(
-      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag], [data-deck-open], [data-play-tile], [data-back-dismiss], [data-back-tag], [data-back-src]"
+      "[data-save-uid], [data-pin-uid], [data-space-pick-uid], [data-jump-origin-id], [data-ip-open-origin], [data-jump-parent], [data-flip-card], [data-open-uid], [data-dive-uid], [data-absorb-uid], [data-exit-anchor], [data-explore-tag], [data-deck-open], [data-play-tile], [data-back-dismiss], [data-back-tag], [data-back-src]"
     );
     if (moved || (!isDirectActionBtn && Date.now() < (state.suppressClickUntil || 0))) return;
     const jumpOrigin = e.target.closest("[data-jump-origin-id]");
     if (jumpOrigin) {
       e.stopPropagation();
       const oid = (jumpOrigin.dataset.jumpOriginId || "").trim();
+      const ocid = (jumpOrigin.dataset.jumpOriginCid || "").trim();
       const ourl = (jumpOrigin.dataset.jumpOriginUrl || "").trim();
-      const targetCard = oid ? DATA.cards.find((c) => c.id === oid) : null;
+      const otitle = (jumpOrigin.dataset.jumpOriginTitle || "").trim();
+      const targetCard = resolveCardByOriginRef({ baseId: oid, cid: ocid, url: ourl, title: otitle });
       if (targetCard) {
-        const onDesk = state.currentTiles.find((x) => x.baseId === oid);
+        const targetId = targetCard.baseId || targetCard.id;
+        const onDesk = state.currentTiles.find((x) => x.baseId === targetId);
         if (onDesk) openCardReader(onDesk);
         else openCardReader(targetCard);
         return;
       }
       if (/^https?:\/\//i.test(ourl)) {
         window.open(ourl, "_blank", "noopener,noreferrer");
+        return;
       }
+      toast(T("Verlinkte Ziel-Karte nicht gefunden", "Linked card not found"));
       return;
     }
     const gapBtn = e.target.closest("[data-place-gap]");
@@ -25010,7 +25109,7 @@
           const tip = sc === "passage" && b.originPassage ? `Springt zur Stelle „${shortLabel(b.originPassage, 70)}“ (${b.originAuthor || ""})` : `Springt zum Post „${b.originTitle || b.originAuthor || ""}“`;
           blkInner = `
             <div class="cm-word-link-row">
-              <button type="button" class="cm-word-link" data-jump-target="${esc(b.originBaseId || "")}" data-jump-passage="${esc(b.originPassage || "")}" data-jump-scope="${sc}" title="${esc(tip)}">↗ ${esc(b.linkLabel || b.originPassage || "Verweis")}</button>
+              <button type="button" class="cm-word-link" data-jump-target="${esc(b.originBaseId || "")}" data-jump-cid="${esc(b.originCid || "")}" data-jump-url="${esc(b.originUrl || "")}" data-jump-title="${esc(b.originTitle || "")}" data-jump-passage="${esc(b.originPassage || "")}" data-jump-scope="${sc}" title="${esc(tip)}">↗ ${esc(b.linkLabel || b.originPassage || "Verweis")}</button>
               ${b.originAuthor ? `<span class="mono sm muted">${esc(b.originAuthor)} · ${sc === "passage" ? "Stelle" : "Post"}</span>` : ""}
             </div>`;
         } else if (b.type === "linked-photo") {
@@ -25018,10 +25117,10 @@
           const visual = url
             ? `<img src="${esc(url)}" alt="${esc(b.caption || b.originTitle || c.title)}" data-img-fb="hide" />`
             : ENG.renderBuiltInScene(b.svgScene || "canvas");
-          const hasTarget = !!b.originBaseId;
+          const hasTarget = !!(b.originBaseId || b.originCid || b.originUrl);
           const sc = b.linkScope === "post" || !b.originPassage ? "post" : "passage";
           const jumpAttrs = hasTarget
-            ? `data-jump-target="${esc(b.originBaseId)}" data-jump-passage="${esc(b.originPassage || "")}" data-jump-scope="${sc}" title="Klick aufs Bild → springt zu ${sc === "passage" && b.originPassage ? `„${shortLabel(b.originPassage, 60)}“` : b.originTitle || b.originAuthor}"`
+            ? `data-jump-target="${esc(b.originBaseId || "")}" data-jump-cid="${esc(b.originCid || "")}" data-jump-url="${esc(b.originUrl || "")}" data-jump-title="${esc(b.originTitle || "")}" data-jump-passage="${esc(b.originPassage || "")}" data-jump-scope="${sc}" title="Klick aufs Bild → springt zu ${sc === "passage" && b.originPassage ? `„${shortLabel(b.originPassage, 60)}“` : b.originTitle || b.originAuthor}"`
             : "";
           blkInner = `
             <figure class="cm-linked-photo" ${jumpAttrs}>
@@ -25029,9 +25128,9 @@
               ${b.caption || hasTarget ? `<figcaption class="cm-linked-photo-cap"><span>${esc(b.caption || (b.originPassage ? `„${shortLabel(b.originPassage, 56)}“` : b.originTitle || ""))}</span>${hasTarget ? `<span class="cm-portal-badge">↗ ${sc === "passage" ? "Zur Stelle" : "Zum Post"}</span>` : ""}</figcaption>` : ""}
             </figure>`;
         } else if (b.type === "quote") {
-          const hasTarget = !!b.originBaseId;
+          const hasTarget = !!(b.originBaseId || b.originCid || b.originUrl);
           const sc = b.linkScope === "post" || !b.originPassage ? "post" : "passage";
-          blkInner = `<blockquote class="rq">${esc(b.text)}${b.cite ? `<span class="rq-cite">— ${esc(b.cite)}</span>` : ""}${hasTarget ? `<div class="cm-quote-jump-bar"><span class="mono sm muted">${sc === "passage" ? "Markierte Stelle" : "Verlinkter Post"}</span><button type="button" class="cm-fmt-btn" data-jump-target="${esc(b.originBaseId)}" data-jump-passage="${esc(b.originPassage || b.text || "")}" data-jump-scope="${sc}">↗ ${sc === "passage" ? "Zur Stelle" : "Zum Post"}</button></div>` : ""}</blockquote>`;
+          blkInner = `<blockquote class="rq">${esc(b.text)}${b.cite ? `<span class="rq-cite">— ${esc(b.cite)}</span>` : ""}${hasTarget ? `<div class="cm-quote-jump-bar"><span class="mono sm muted">${sc === "passage" ? "Markierte Stelle" : "Verlinkter Post"}</span><button type="button" class="cm-fmt-btn" data-jump-target="${esc(b.originBaseId || "")}" data-jump-cid="${esc(b.originCid || "")}" data-jump-url="${esc(b.originUrl || "")}" data-jump-title="${esc(b.originTitle || "")}" data-jump-passage="${esc(b.originPassage || b.text || "")}" data-jump-scope="${sc}">↗ ${sc === "passage" ? "Zur Stelle" : "Zum Post"}</button></div>` : ""}</blockquote>`;
         } else if (b.type === "code") {
           blkInner = `<pre class="cm-code"><code>${esc(b.code)}</code></pre>`;
         } else if (b.type === "formula") {
@@ -25428,7 +25527,7 @@
                     <span class="cm-src-txt">${esc(p.sliceText || p.originTitle || T("Quelle", "Source"))}</span>
                     <span class="cm-src-meta">← ${esc(p.originAuthor || "")}${p.originCid ? ` · ${esc(p.originCid)}` : ""}</span>
                   </div>
-                  ${p.originBaseId ? `<button type="button" class="cm-fmt-btn" data-jump-target="${esc(p.originBaseId)}" data-jump-passage="${esc(p.originPassage || "")}" data-jump-scope="${sc}">↗ ${sc === "passage" ? T("Stelle", "Passage") : "Post"}</button>` : ""}
+                  ${p.originBaseId || p.originCid || p.originUrl ? `<button type="button" class="cm-fmt-btn" data-jump-target="${esc(p.originBaseId || "")}" data-jump-cid="${esc(p.originCid || "")}" data-jump-url="${esc(p.originUrl || "")}" data-jump-title="${esc(p.originTitle || "")}" data-jump-passage="${esc(p.originPassage || "")}" data-jump-scope="${sc}">↗ ${sc === "passage" ? T("Stelle", "Passage") : "Post"}</button>` : ""}
                 </div>`;
               })
               .join("")}</div>
@@ -26363,6 +26462,9 @@
         leaf.originTitle = base.title || "";
         leaf.originUrl = extUrl;
         leaf.originCid = origCid;
+        leaf.originPassage = text;
+        leaf.originColor = base.color || "";
+        leaf.originCluster = base.cluster || "";
         if (contextText && contextText.length > text.length + 10) {
           leaf.contextText = contextText;
         }
@@ -27013,9 +27115,34 @@
       }
       return true;
     }
+    const ipOriginBtn = e.target.closest("[data-ip-open-origin]");
+    if (ipOriginBtn) {
+      e.stopPropagation();
+      const origId = (ipOriginBtn.dataset.ipOpenOrigin || "").trim();
+      const origCid = (ipOriginBtn.dataset.ipOpenCid || "").trim();
+      const origUrl = (ipOriginBtn.dataset.ipOpenUrl || "").trim();
+      const origTitle = (ipOriginBtn.dataset.ipOpenTitle || "").trim();
+      const origPassage = (ipOriginBtn.dataset.ipOpenPassage || "").trim();
+      if (state.editingTileId) exitInPlaceEdit();
+      jumpToLinkedPassage(origId, origPassage, origPassage ? "passage" : "post", {
+        cid: origCid,
+        url: origUrl,
+        title: origTitle,
+      });
+      return true;
+    }
     const jumpEl = e.target.closest("[data-jump-target]");
-    if (jumpEl && jumpEl.dataset.jumpTarget) {
-      jumpToLinkedPassage(jumpEl.dataset.jumpTarget, jumpEl.dataset.jumpPassage || "", jumpEl.dataset.jumpScope || "passage");
+    if (jumpEl && (jumpEl.dataset.jumpTarget || jumpEl.dataset.jumpCid || jumpEl.dataset.jumpUrl)) {
+      jumpToLinkedPassage(
+        jumpEl.dataset.jumpTarget || "",
+        jumpEl.dataset.jumpPassage || "",
+        jumpEl.dataset.jumpScope || "passage",
+        {
+          cid: jumpEl.dataset.jumpCid || "",
+          url: jumpEl.dataset.jumpUrl || "",
+          title: jumpEl.dataset.jumpTitle || "",
+        }
+      );
       return true;
     }
     if (e.target.closest("#btn-cm-close") || e.target.closest("#btn-cm-cancel")) {
@@ -27243,10 +27370,13 @@
     const jumpInSheet = e.target.closest("[data-jump-origin-id]");
     if (jumpInSheet) {
       const oid = (jumpInSheet.dataset.jumpOriginId || "").trim();
+      const ocid = (jumpInSheet.dataset.jumpOriginCid || "").trim();
       const ourl = (jumpInSheet.dataset.jumpOriginUrl || "").trim();
-      const targetCard = oid ? DATA.cards.find((x) => x.id === oid) : null;
+      const otitle = (jumpInSheet.dataset.jumpOriginTitle || "").trim();
+      const targetCard = resolveCardByOriginRef({ baseId: oid, cid: ocid, url: ourl, title: otitle });
       if (targetCard) {
-        const onDesk = state.currentTiles.find((x) => x.baseId === oid);
+        const targetId = targetCard.baseId || targetCard.id;
+        const onDesk = state.currentTiles.find((x) => x.baseId === targetId);
         openCardReader(onDesk || targetCard);
         return true;
       }
@@ -27254,6 +27384,8 @@
         window.open(ourl, "_blank", "noopener,noreferrer");
         return true;
       }
+      toast(T("Verlinkte Ziel-Karte nicht gefunden", "Linked card not found"));
+      return true;
     }
     if (e.target.closest("#btn-cm-reply-sheet")) {
       closeQuiet();
@@ -28269,8 +28401,17 @@
       if (await handleReaderClick(e, state.modal.card, "modal")) return;
     }
     const jumpEl = e.target.closest("[data-jump-target]");
-    if (jumpEl && jumpEl.dataset.jumpTarget) {
-      jumpToLinkedPassage(jumpEl.dataset.jumpTarget, jumpEl.dataset.jumpPassage || "", jumpEl.dataset.jumpScope || "passage");
+    if (jumpEl && (jumpEl.dataset.jumpTarget || jumpEl.dataset.jumpCid || jumpEl.dataset.jumpUrl)) {
+      jumpToLinkedPassage(
+        jumpEl.dataset.jumpTarget || "",
+        jumpEl.dataset.jumpPassage || "",
+        jumpEl.dataset.jumpScope || "passage",
+        {
+          cid: jumpEl.dataset.jumpCid || "",
+          url: jumpEl.dataset.jumpUrl || "",
+          title: jumpEl.dataset.jumpTitle || "",
+        }
+      );
       return true;
     }
     if (e.target.closest("#btn-cm-close") || e.target.closest("#btn-cm-cancel")) {
@@ -29620,18 +29761,19 @@
     return null;
   }
 
-  function jumpToCardInContext(cardId) {
-    const target = DATA.cards.find((x) => x.id === cardId);
+  function jumpToCardInContext(cardId, opts = {}) {
+    const target = resolveCardByOriginRef({ baseId: cardId, ...(opts || {}) });
     if (!target) return false;
+    const targetId = target.baseId || target.id;
     if (state.appMode !== "feed") setAppMode("feed");
     // 1. Stay on active desk if card is already here (even tucked inside a stack!) — keeps all pinned cards intact!
-    let onDesk = findOrSurfaceTileOnDesk(target.id);
+    let onDesk = findOrSurfaceTileOnDesk(targetId);
     if (!onDesk) {
       // 2. Otherwise switch smoothly into the owning space where this note lives so you land in its real context!
       const ownerSp = findBestSpaceForCard(target);
       if (ownerSp && ownerSp.id !== state.activeSpaceId) {
         selectSpaceById(ownerSp.id);
-        onDesk = findOrSurfaceTileOnDesk(target.id);
+        onDesk = findOrSurfaceTileOnDesk(targetId);
       }
     }
     if (onDesk) {
@@ -37835,7 +37977,7 @@
       const refHtml = !isMini && (leafExtUrl || p.originBaseId)
         ? leafExtUrl
           ? `<a class="comp-img-ref" href="${esc(leafExtUrl)}" target="_blank" rel="noopener noreferrer" title="Originalquelle im neuen Tab öffnen">${esc(shortLabel(p.originAuthor || "Quelle", 16))} ↗</a>`
-          : `<button type="button" class="comp-img-ref" data-ip-open-origin="${esc(p.originBaseId)}" title="Original-Karte öffnen (${esc(p.originAuthor || p.originTitle || "Quelle")})">${esc(shortLabel(p.originAuthor || "Quelle", 16))} ↗</button>`
+          : `<button type="button" class="comp-img-ref" data-ip-open-origin="${esc(p.originBaseId || "")}" data-ip-open-cid="${esc(p.originCid || "")}" data-ip-open-url="${esc(leafExtUrl || "")}" data-ip-open-title="${esc(p.originTitle || "")}" title="Original-Karte öffnen (${esc(p.originAuthor || p.originTitle || "Quelle")})">${esc(shortLabel(p.originAuthor || "Quelle", 16))} ↗</button>`
         : "";
       return url
         ? `<div class="comp-img-wrap"><img class="comp-img" src="${esc(url)}" alt="${esc(p.text || p.originTitle || "")}" loading="lazy" decoding="async" style="object-fit:${p.fit === "contain" ? "contain" : "cover"}" />${refHtml}</div>`
@@ -37907,8 +38049,8 @@
         portalParts.push(`<button type="button" class="comp-link-open" data-distill-open-url="${esc(leafExtUrl)}" data-distill-open-lbl="${esc(titleTxt)}" title="${isMedLeaf ? T("Direkt im In-App-Player abspielen", "Play in-app") : T("Werbefrei direkt hier in Feed öffnen", "Open ad-free right inside Feed")}">${isMedLeaf ? "▶ Hier" : T("Hier", "Here")}</button>`);
         portalParts.push(`<a class="comp-link-open is-subtle" href="${esc(leafExtUrl)}" target="_blank" rel="noopener noreferrer" title="Im offenen Web öffnen (${esc(leafExtUrl)})">Link ↗</a>`);
       }
-      if (p.originBaseId) {
-        portalParts.push(`<button type="button" class="comp-link-open is-subtle" data-ip-open-origin="${esc(p.originBaseId)}" title="Karte in Feed öffnen">${leafExtUrl ? "Karte" : "Öffnen ↗"}</button>`);
+      if (p.originBaseId || p.originCid) {
+        portalParts.push(`<button type="button" class="comp-link-open is-subtle" data-ip-open-origin="${esc(p.originBaseId || "")}" data-ip-open-cid="${esc(p.originCid || "")}" data-ip-open-url="${esc(leafExtUrl || "")}" data-ip-open-title="${esc(p.originTitle || "")}" title="Karte in Feed öffnen">${leafExtUrl ? "Karte" : "Öffnen ↗"}</button>`);
       }
       const portalHtml = portalParts.length ? `<div class="comp-link-acts">${portalParts.join("")}</div>` : "";
       return `<div class="comp-link-card">
@@ -37925,8 +38067,8 @@
     if (p.kind === "quote") {
       const lbl = p.originAuthor || p.originTitle || T("Quelle", "Source");
       const cardJumpBtn =
-        !isMini && p.originBaseId
-          ? `<button type="button" class="comp-quote-link" data-ip-open-origin="${esc(p.originBaseId)}" title="${esc(T(`Original-Karte „${p.originTitle || lbl}“ im Reader öffnen`, `Open source card "${p.originTitle || lbl}" in Reader`))}">← ${esc(shortLabel(lbl, 24))}</button>`
+        !isMini && (p.originBaseId || p.originCid)
+          ? `<button type="button" class="comp-quote-link" data-ip-open-origin="${esc(p.originBaseId || "")}" data-ip-open-cid="${esc(p.originCid || "")}" data-ip-open-url="${esc(leafExtUrl || "")}" data-ip-open-title="${esc(p.originTitle || "")}" data-ip-open-passage="${esc(p.originPassage || p.text || "")}" title="${esc(T(`Original-Karte „${p.originTitle || lbl}“ im Reader öffnen`, `Open source card "${p.originTitle || lbl}" in Reader`))}">← ${esc(shortLabel(lbl, 24))}</button>`
           : "";
       const webLink =
         !isMini && leafExtUrl
@@ -38004,7 +38146,18 @@
             synthPreset: p.synthPreset || "tape",
           };
         }
-        if (p.kind === "quote" && (p.text || "").trim()) return { type: "quote", text: p.text.trim(), cite: p.originAuthor || "", originBaseId: p.originBaseId || null };
+        if (p.kind === "quote" && (p.text || "").trim()) {
+          return {
+            type: "quote",
+            text: p.text.trim(),
+            cite: p.originAuthor || "",
+            originBaseId: p.originBaseId || null,
+            originCid: p.originCid || "",
+            originUrl: p.originUrl || "",
+            originTitle: p.originTitle || "",
+            originPassage: p.originPassage || p.text.trim(),
+          };
+        }
         if ((p.text || "").trim()) return { type: "text", text: p.kind === "heading" ? `**${p.text.trim()}**` : p.text.trim() };
         return null;
       })
@@ -38012,15 +38165,27 @@
     if (card._remixedVideoBlock) card.blocks.unshift({ ...card._remixedVideoBlock });
     if (card.blocks.some((b) => b.type === "audio")) card.format = "audio";
     else if (card.blocks.some((b) => b.type === "video")) card.format = "video";
+    const prevProvList = Array.isArray(card.provenance) ? card.provenance : [];
     const prov = leaves
-      .filter((p) => p.originBaseId)
-      .map((p, idx) => ({
-        originBaseId: p.originBaseId,
-        originCid: p.originCid || "",
-        originAuthor: p.originAuthor || "",
-        originTitle: p.originTitle || "",
-        sliceText: `[${idx + 1}] ${p.originTitle || p.text || ""}`,
-      }));
+      .filter((p) => p.originBaseId || p.originCid)
+      .map((p, idx) => {
+        const oldP = prevProvList.find(
+          (op) => op && ((p.originBaseId && op.originBaseId === p.originBaseId) || (p.originCid && op.originCid === p.originCid))
+        );
+        const passageTxt = (p.originPassage || (p.kind === "quote" ? p.text : "") || (oldP && oldP.originPassage) || "").trim();
+        return {
+          originBaseId: p.originBaseId || (oldP && oldP.originBaseId) || "",
+          originCid: p.originCid || (oldP && oldP.originCid) || "",
+          originAuthor: p.originAuthor || (oldP && oldP.originAuthor) || "",
+          originCluster: p.originCluster || (oldP && oldP.originCluster) || "",
+          originColor: p.originColor || (oldP && oldP.originColor) || "",
+          originTitle: p.originTitle || (oldP && oldP.originTitle) || "",
+          originUrl: p.originUrl || (oldP && oldP.originUrl) || "",
+          originPassage: passageTxt,
+          sliceMode: p.kind === "quote" ? "quote" : ((oldP && oldP.sliceMode) || p.kind || "quote"),
+          sliceText: `[${idx + 1}] ${p.originTitle || p.text || ""}`,
+        };
+      });
     card.provenance = prov.length ? prov : null;
     card.isCollage = prov.length > 0;
     const visLeaf = leaves.find((p) => p.visualSignals);
@@ -38631,7 +38796,7 @@
     const remixBarHtml = forkInfo
       ? `<div class="ip-remix-bar">
            <span class="ip-remix-lbl" title="${T("Bearbeitbarer Ableger — Original bleibt unverändert", "Editable branch — original stays intact")}">⑂ ${T("Ableger", "Branch")} · ${esc(shortLabel(forkInfo.author || "Original", 24))}</span>
-           ${forkInfo.baseId ? `<button type="button" class="ip-remix-origin" data-ip-open-origin="${esc(forkInfo.baseId)}" title="Unverändertes Original öffnen">Original ↗</button>` : ""}
+           ${forkInfo.baseId || forkInfo.cid ? `<button type="button" class="ip-remix-origin" data-ip-open-origin="${esc(forkInfo.baseId || "")}" data-ip-open-cid="${esc(forkInfo.cid || "")}" data-ip-open-title="${esc(forkInfo.title || "")}" title="Unverändertes Original öffnen">Original ↗</button>` : ""}
          </div>`
       : "";
     const stackCls = t.isStackCard
@@ -40085,19 +40250,17 @@
     const origBtn = e.target.closest("[data-ip-open-origin]");
     if (origBtn) {
       e.stopPropagation();
-      const origId = origBtn.dataset.ipOpenOrigin;
+      const origId = (origBtn.dataset.ipOpenOrigin || "").trim();
+      const origCid = (origBtn.dataset.ipOpenCid || "").trim();
+      const origUrl = (origBtn.dataset.ipOpenUrl || "").trim();
+      const origTitle = (origBtn.dataset.ipOpenTitle || "").trim();
+      const origPassage = (origBtn.dataset.ipOpenPassage || "").trim();
       if (state.editingTileId) exitInPlaceEdit();
-      const origTile = state.currentTiles.find((x) => x.baseId === origId);
-      if (origTile) {
-        openCardReader(origTile);
-      } else {
-        const origCard = DATA.cards.find((x) => x.id === origId);
-        if (origCard) {
-          openCardReader(origCard);
-        } else {
-          flyToSavedOrTrailItem(origId, activeSpace().id);
-        }
-      }
+      jumpToLinkedPassage(origId, origPassage, origPassage ? "passage" : "post", {
+        cid: origCid,
+        url: origUrl,
+        title: origTitle,
+      });
       return true;
     }
 
@@ -43693,8 +43856,16 @@
         if (typeof notifyRoomsForCard === "function") notifyRoomsForCard(card);
         scheduleDeviceVaultPush();
       },
-      openCardInFeed: (cardId) => {
-        jumpToCardInContext(cardId);
+      openCardInFeed: (cardId, opts = {}) => {
+        if (!jumpToCardInContext(cardId, opts)) {
+          const url = String(opts?.url || "").trim();
+          if (/^https?:\/\//i.test(url)) {
+            window.open(url, "_blank", "noopener,noreferrer");
+            toast(T("Original-Karte nicht mehr lokal — Web-Quelle geöffnet", "Original card no longer local — opened web source"));
+          } else {
+            toast(T("Verlinkte Ziel-Karte nicht gefunden", "Linked card not found"));
+          }
+        }
       },
       openKreisDrawer: () => setKreisDrawerOpen(true),
       syncSocialFeed: () => syncSocialFeedCards({ force: true }).catch(() => {}),

@@ -1794,7 +1794,7 @@
       const hasAudio = !!(b.showAudio && (b.audioLabel || b.audioUrl || b.blobCid || b.archiveIdentifier || b.audioEmbedUrl));
       const jumpAttrs =
         forReader && b.cardId
-          ? `data-jump-origin-id="${esc(b.cardId)}" data-jump-origin-url="${esc(safeUrl)}"`
+          ? `data-jump-origin-id="${esc(b.cardId)}" data-jump-origin-url="${esc(safeUrl)}" data-jump-origin-title="${esc(b.title || "")}"`
           : "";
       const imgHtml = hasImg
         ? forReader && b.cardId
@@ -3684,7 +3684,7 @@
           <figcaption class="sh-quote-meta">
             <span><span class="mono">[${qNum}]</span> <strong>${esc(b.author || "")}</strong>${!showTitle && b.title ? ` — ${esc(b.title)}` : ""}${b.accessedAt ? ` <span class="mono sm muted">(${esc(b.accessedAt)})</span>` : ""}</span>
             <span class="sh-quote-links">
-              ${b.cardId ? `<button type="button" class="sh-mini-btn" data-sh-open-card="${esc(b.cardId)}" title="${T("Original-Post im Feed öffnen", "Open original post in Feed")}">${T("Original ↗", "Original ↗")}</button>` : ""}
+              ${b.cardId ? `<button type="button" class="sh-mini-btn" data-sh-open-card="${esc(b.cardId)}" data-sh-open-url="${esc(safeUrl)}" data-sh-open-title="${esc(b.title || "")}" title="${T("Original-Post im Feed öffnen", "Open original post in Feed")}">${T("Original ↗", "Original ↗")}</button>` : ""}
               ${safeUrl ? `<a class="sh-mini-btn" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Web ↗</a>` : ""}
               ${safeUrl ? `<a class="sh-mini-btn" href="https://web.archive.org/web/*/${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Archiv-Schnappschuss auf Wayback Machine prüfen/sichern", "Check or archive snapshot on Wayback Machine")}">Wayback ↗</a>` : ""}
             </span>
@@ -5393,7 +5393,13 @@
       }
 
       const openCardBtn = e.target.closest("[data-sh-open-card]");
-      if (openCardBtn) { sheetState.bridge?.openCardInFeed?.(openCardBtn.dataset.shOpenCard); return; }
+      if (openCardBtn) {
+        sheetState.bridge?.openCardInFeed?.(openCardBtn.dataset.shOpenCard, {
+          url: openCardBtn.dataset.shOpenUrl || "",
+          title: openCardBtn.dataset.shOpenTitle || "",
+        });
+        return;
+      }
 
       if (e.target.closest("#btn-sh-clear-reply")) {
         doc.replyTo = null;
