@@ -19153,10 +19153,12 @@
 
     // 2-Tab state: Tuning vs. Extrakte & Δ
     $$("#rd-view-tabs .seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.rdTab === state.drawerTab));
+    // Zombie-tab guard: always stay on the clean Tuning pane (legacy Extracts/Delta UI is retired)
+    state.drawerTab = "tuning";
     const paneTuning = $("#rd-pane-tuning");
     const paneExtracts = $("#rd-pane-extracts");
-    if (paneTuning) paneTuning.classList.toggle("hidden", state.drawerTab !== "tuning");
-    if (paneExtracts) paneExtracts.classList.toggle("hidden", state.drawerTab !== "extracts");
+    if (paneTuning) paneTuning.classList.remove("hidden");
+    if (paneExtracts) paneExtracts.classList.add("hidden");
 
     // 1-Click Preset Bar (Basis + User-Poured Presets!)
     const baseCfg = getBaselineConfig("baseline");
@@ -26311,7 +26313,6 @@
               ${readerExtUrl && !c.isWebDistilled ? `<button type="button" class="btn ghost sm" data-distill-open-url="${esc(readerExtUrl)}" data-distill-open-lbl="${esc(c.title || "")}">${T("Neu entschlacken", "Re-distill here")}</button>` : ""}
               <button type="button" class="btn ghost sm" id="btn-cm-to-sheet">${T("→ Im Blatt zitieren", "→ Cite in Sheet")}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-dive">${T("In Tiefe eintauchen", "Dive into Depth")}</button>
-              <button type="button" class="btn ghost sm" id="btn-cm-extract-feed">${T("Rezept extrahieren", "Extract Recipe")}</button>
               ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? T("Profil aktiv", "Following") : T("Profil folgen", "Follow")}</button>` : ""}
               ${c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-edit">${T("Bearbeiten", "Edit")}</button>` : ""}
               ${c.isUserLocal
@@ -28507,12 +28508,6 @@
       const vidBlk = Array.isArray(c.blocks) ? c.blocks.find((b) => b && b.type === "video") : null;
       const vidEl = hostEl ? hostEl.querySelector("video.cm-native-video") : null;
       startCoWatchRoom(c, vidBlk, vidEl);
-      return true;
-    }
-    if (e.target.closest("#btn-cm-extract-feed")) {
-      const cardRef = c;
-      closeQuiet();
-      captureRecipeSnapshot(null, cardRef, true);
       return true;
     }
     if (e.target.closest("#btn-cm-follow-curator")) {
