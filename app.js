@@ -3913,6 +3913,278 @@
     return Array.from(new Set(keys));
   }
 
+  function normalizeNoteTextFingerprint(raw) {
+    let s = String(raw || "").replace(/\r\n?/g, "\n").trim();
+    if (!s) return "";
+    // Strip leading markdown heading / blockquote markers so "# Title" and "Title" match cleanly
+    s = s.replace(/^(?:\s*[#>*-]+\s*)+/gm, "");
+    s = s.replace(/\s+/g, " ").trim().toLowerCase();
+    return s.slice(0, 180);
+  }
+
+  function isOwnNoteOrSheetCard(card, myPubId = "") {
+    if (!card || card.isStarterGuide) return false;
+    if (card.isUserLocal || card.isForgeDoc || card.sheetDocId) return true;
+    if (card.isSocialRelayPost && myPubId && card.socialPubId && String(card.socialPubId) === String(myPubId)) {
+      return true;
+    }
+    return false;
+  }
+
+  function noteCardDedupeKeys(card, myPubId = "") {
+    if (!card || card.isStarterGuide || isMarginaliaNoteCard(card)) return [];
+    const isOwn = isOwnNoteOrSheetCard(card, myPubId);
+    if (!isOwn && !card.isSocialRelayPost) return [];
+    const keys = [];
+    if (card.sheetDocId) keys.push(`sheet::${String(card.sheetDocId).trim()}`);
+    for (const pid of [card.relayPostId, card.socialPostId, card.portfolioPostId]) {
+      if (pid) keys.push(`relay::${String(pid).trim()}`);
+    }
+    if (isOwn) {
+      const nt = normalizeNoteTextFingerprint(card.title || "");
+      let nb = normalizeNoteTextFingerprint(
+        typeof stripSheetMarkdownForSnippet === "function"
+          ? stripSheetMarkdownForSnippet(card.body || "", card.title || "")
+          : card.body || ""
+      );
+      if (nt && nb === nt) nb = "";
+      if (nt.length >= 2 || nb.length >= 6) {
+        keys.push(`own-tb::${nt}::${nb.slice(0, 120)}`);
+      }
+    }
+    return Array.from(new Set(keys));
+  }
+
+  function scoreCanonicalNoteWinner(card, pinnedIds = null) {
+    if (!card) return -1;
+    let sc = 0;
+    if (card.isUserLocal && !card.isSocialRelayPost) sc += 100;
+    else if (card.isUserLocal) sc += 80;
+    if (pinnedIds && pinnedIds.has(card.id)) sc += 40;
+    if (card.sheetDocId) sc += 20;
+    if (card.sheetBodyHtml) sc += 12;
+    if (card.geo) sc += 8;
+    if (card.relayPostId || card.portfolioPostId || card.socialPostId) sc += 5;
+    if (Array.isArray(card.blocks) && card.blocks.length) sc += 4;
+    if (card.coverImage) sc += 3;
+    return sc;
+  }
+
+  function mergeDuplicateNoteIntoWinner(winner, dup) {
+    if (!winner || !dup || winner.id === dup.id) return false;
+    let dirty = false;
+    const dupRelayId = dup.relayPostId || dup.socialPostId || "";
+    if (!winner.relayPostId && dupRelayId) {
+      winner.relayPostId = dupRelayId;
+      dirty = true;
+    }
+    if (!winner.portfolioPostId && dup.portfolioPostId) {
+      winner.portfolioPostId = dup.portfolioPostId;
+      dirty = true;
+    }
+    if (!winner.sheetDocId && dup.sheetDocId) {
+      winner.sheetDocId = dup.sheetDocId;
+      dirty = true;
+    }
+    if (!winner.sheetBodyHtml && dup.sheetBodyHtml) {
+      winner.sheetBodyHtml = dup.sheetBodyHtml;
+      dirty = true;
+    }
+    if (!winner.coverImage && dup.coverImage) {
+      winner.coverImage = dup.coverImage;
+      dirty = true;
+    }
+    if (!winner.originSpaceId && dup.originSpaceId) {
+      winner.originSpaceId = dup.originSpaceId;
+      dirty = true;
+    }
+    if (dup.geo && (!winner.geo || Number(dup.geo.ts || 0) > Number(winner.geo.ts || 0))) {
+      winner.geo = dup.geo;
+      dirty = true;
+    }
+    if (Array.isArray(dup.tags) && dup.tags.length) {
+      const mergedTags = Array.from(new Set([...(Array.isArray(winner.tags) ? winner.tags : []), ...dup.tags])).slice(0, 12);
+      if (mergedTags.length !== (winner.tags || []).length) {
+        winner.tags = mergedTags;
+        dirty = true;
+      }
+    }
+    const wTs = Math.max(Number(winner.updatedAt || 0), Number(winner.createdAt || 0));
+    const dTs = Math.max(Number(dup.updatedAt || 0), Number(dup.createdAt || 0));
+    if (dTs > wTs) {
+      winner.updatedAt = dTs;
+      dirty = true;
+    }
+    return dirty;
+  }
+
+  function dedupeNoteCandidatesForSpace(candidates, pinnedIds = null, myPubId = "") {
+    if (!Array.isArray(candidates) || candidates.length < 2) return candidates || [];
+    const keyToGroup = new Map();
+    const groups = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      const keys = noteCardDedupeKeys(c, myPubId);
+      if (!keys.length) continue;
+      const hitGroups = new Set();
+      for (const k of keys) {
+        if (keyToGroup.has(k)) hitGroups.add(keyToGroup.get(k));
+      }
+      let target;
+      if (hitGroups.size === 0) {
+        target = { indices: [i], keys: new Set(keys) };
+        groups.push(target);
+      } else {
+        const list = Array.from(hitGroups);
+        target = list[0];
+        target.indices.push(i);
+        keys.forEach((k) => target.keys.add(k));
+        for (let j = 1; j < list.length; j++) {
+          const other = list[j];
+          other.indices.forEach((idx) => target.indices.push(idx));
+          other.keys.forEach((k) => target.keys.add(k));
+          other.merged = true;
+        }
+      }
+      target.keys.forEach((k) => keyToGroup.set(k, target));
+    }
+
+    const dropIdx = new Set();
+    for (const g of groups) {
+      if (g.merged || g.indices.length < 2) continue;
+      let bestIdx = g.indices[0];
+      let bestScore = scoreCanonicalNoteWinner(candidates[bestIdx], pinnedIds);
+      let bestTs = Math.max(Number(candidates[bestIdx].updatedAt || 0), Number(candidates[bestIdx].createdAt || 0));
+      for (let k = 1; k < g.indices.length; k++) {
+        const idx = g.indices[k];
+        const c = candidates[idx];
+        const sc = scoreCanonicalNoteWinner(c, pinnedIds);
+        const ts = Math.max(Number(c.updatedAt || 0), Number(c.createdAt || 0));
+        if (sc > bestScore || (sc === bestScore && ts > bestTs)) {
+          bestIdx = idx;
+          bestScore = sc;
+          bestTs = ts;
+        }
+      }
+      for (const idx of g.indices) {
+        if (idx !== bestIdx) dropIdx.add(idx);
+      }
+    }
+    if (!dropIdx.size) return candidates;
+    return candidates.filter((_, idx) => !dropIdx.has(idx));
+  }
+
+  function reconcileDuplicateNoteCards({ persist = true } = {}) {
+    if (!Array.isArray(DATA.cards) || DATA.cards.length < 2) return { removedCount: 0, remapped: {} };
+    const myPubId = window.FEED_SOCIAL?.getIdentity?.()?.pubId || "";
+    const allPinnedIds = new Set();
+    for (const sp of state.spaces || []) {
+      for (const p of (state.pinsBySpace && state.pinsBySpace[sp.id]) || []) {
+        if (p && p.baseId) allPinnedIds.add(p.baseId);
+      }
+    }
+    const keyToGroup = new Map();
+    const groups = [];
+    for (const c of DATA.cards) {
+      const keys = noteCardDedupeKeys(c, myPubId);
+      if (!keys.length) continue;
+      const hitGroups = new Set();
+      for (const k of keys) {
+        if (keyToGroup.has(k)) hitGroups.add(keyToGroup.get(k));
+      }
+      let target;
+      if (hitGroups.size === 0) {
+        target = { cards: [c], keys: new Set(keys) };
+        groups.push(target);
+      } else {
+        const list = Array.from(hitGroups);
+        target = list[0];
+        target.cards.push(c);
+        keys.forEach((k) => target.keys.add(k));
+        for (let j = 1; j < list.length; j++) {
+          const other = list[j];
+          other.cards.forEach((oc) => target.cards.push(oc));
+          other.keys.forEach((k) => target.keys.add(k));
+          other.merged = true;
+        }
+      }
+      target.keys.forEach((k) => keyToGroup.set(k, target));
+    }
+
+    const toDropIds = new Set();
+    const remapped = {};
+    const dirtyWinners = new Set();
+    for (const g of groups) {
+      if (g.merged || g.cards.length < 2) continue;
+      const uniqueCards = Array.from(new Map(g.cards.map((c) => [c.id, c])).values());
+      if (uniqueCards.length < 2) continue;
+      uniqueCards.sort((a, b) => {
+        const ds = scoreCanonicalNoteWinner(b, allPinnedIds) - scoreCanonicalNoteWinner(a, allPinnedIds);
+        if (ds !== 0) return ds;
+        const bt = Math.max(Number(b.updatedAt || 0), Number(b.createdAt || 0));
+        const at = Math.max(Number(a.updatedAt || 0), Number(a.createdAt || 0));
+        return bt - at;
+      });
+      const winner = uniqueCards[0];
+      for (let i = 1; i < uniqueCards.length; i++) {
+        const dup = uniqueCards[i];
+        if (mergeDuplicateNoteIntoWinner(winner, dup)) dirtyWinners.add(winner);
+        toDropIds.add(dup.id);
+        remapped[dup.id] = winner.id;
+      }
+    }
+
+    if (!toDropIds.size) return { removedCount: 0, remapped: {} };
+
+    DATA.cards = DATA.cards.filter((c) => c && !toDropIds.has(c.id));
+
+    // Remap curatedCardIds and pins cleanly from dropped duplicate IDs -> canonical winner ID
+    let spacesMutated = false;
+    for (const sp of state.spaces || []) {
+      if (Array.isArray(sp.curatedCardIds) && sp.curatedCardIds.length) {
+        const nextCur = [];
+        let changedCur = false;
+        for (const cid of sp.curatedCardIds) {
+          const mapped = remapped[cid] || cid;
+          if (mapped !== cid) changedCur = true;
+          if (!nextCur.includes(mapped)) nextCur.push(mapped);
+          else changedCur = true;
+        }
+        if (changedCur) {
+          sp.curatedCardIds = nextCur;
+          spacesMutated = true;
+        }
+      }
+      const spPins = state.pinsBySpace && state.pinsBySpace[sp.id];
+      if (Array.isArray(spPins) && spPins.length) {
+        const seenPinBase = new Set();
+        const nextPins = [];
+        for (const p of spPins) {
+          if (!p) continue;
+          const mapped = remapped[p.baseId] || p.baseId;
+          if (seenPinBase.has(mapped)) continue;
+          seenPinBase.add(mapped);
+          if (mapped !== p.baseId) nextPins.push({ ...p, baseId: mapped });
+          else nextPins.push(p);
+        }
+        state.pinsBySpace[sp.id] = nextPins;
+      }
+    }
+    if (spacesMutated) persistSpacesLocal();
+
+    if (persist) {
+      for (const w of dirtyWinners) {
+        if (w && (w.isUserLocal || w.isForgeDoc || w.sheetDocId)) {
+          ENG.saveLocalCard(w).catch(() => {});
+        }
+      }
+      for (const dropId of toDropIds) {
+        ENG.deleteLocalCard(dropId).catch(() => {});
+      }
+    }
+    return { removedCount: toDropIds.size, remapped };
+  }
+
   function cardHasPlayableMediaClient(card) {
     return Array.isArray(card?.blocks) && card.blocks.some((b) =>
       b && ((b.type === "audio" && (b.audioUrl || b.archiveIdentifier || b.blobCid)) || (b.type === "video" && (b.videoUrl || b.embedUrl)))
@@ -5876,7 +6148,8 @@
       });
 
     // Continuous 0..100% Social Origin Filter ("Nur Du (0%) -> Freunde (25%) -> 2. Grad (50%) -> Themen (75%) -> Welt (100%)"):
-    let poolCards = rawCandidates;
+    const activeMyPubId = window.FEED_SOCIAL?.getIdentity?.()?.pubId || "";
+    let poolCards = dedupeNoteCandidatesForSpace(rawCandidates, pinnedIds, activeMyPubId);
     const distCeiling = radPct <= 8 ? 0 : Math.round(radPct * 1.02);
     if (!isCollectionOnly && radPct < 100) {
       if (radPct <= 8) {
@@ -32754,12 +33027,19 @@
     const protectedSheetDocIds = new Set();
     const roomConflictCardIds = new Set();
     if (Array.isArray(remote.localCards)) {
+      const vaultMyPub = window.FEED_SOCIAL?.getIdentity?.()?.pubId || "";
       for (const rc of remote.localCards) {
         if (!rc || !rc.id) continue;
         remoteCardIds.add(rc.id);
         const rTs = Number(rc.updatedAt || rc.createdAt || 0);
         if (localTb.cards[rc.id] && localTb.cards[rc.id] >= rTs) continue;
-        const idx = DATA.cards.findIndex((x) => x && x.id === rc.id);
+        let idx = DATA.cards.findIndex((x) => x && x.id === rc.id);
+        if (idx < 0) {
+          const rcKeys = new Set(noteCardDedupeKeys(rc, vaultMyPub));
+          if (rcKeys.size) {
+            idx = DATA.cards.findIndex((x) => x && noteCardDedupeKeys(x, vaultMyPub).some((k) => rcKeys.has(k)));
+          }
+        }
         if (idx < 0) {
           const seeded = JSON.parse(JSON.stringify(rc));
           ensureCardBaseRevision(seeded);
@@ -32804,6 +33084,8 @@
           }
         }
       }
+      const vaultDedup = reconcileDuplicateNoteCards({ persist: true });
+      if (vaultDedup.removedCount > 0) changed = true;
     }
     if (vaultConflicts > 0) {
       toast(
@@ -33280,13 +33562,24 @@
         if (p.kind !== "sheet" && !p.isFollowed && (p.degree === null || p.degree > 3)) continue;
         seenPostIds.add(p.id);
         // Never duplicate a local note/sheet card that already represents this exact published relay post on the author's own device
-        let localOwnerCard = DATA.cards.find((x) => x && x.isUserLocal && x.relayPostId === p.id);
-        if (!localOwnerCard && p.isSelf && p.title) {
-          const normT = String(p.title).trim().toLowerCase();
-          localOwnerCard = DATA.cards.find(
-            (x) => x && x.isUserLocal && x.sheetDocId && !x.relayPostId && String(x.title || "").trim().toLowerCase() === normT
-          );
-          if (localOwnerCard) {
+        let localOwnerCard = DATA.cards.find(
+          (x) => x && (x.isUserLocal || x.isForgeDoc || x.sheetDocId) && (x.relayPostId === p.id || x.portfolioPostId === p.id)
+        );
+        if (!localOwnerCard && p.isSelf) {
+          const normT = normalizeNoteTextFingerprint(p.title || "");
+          const normB = normalizeNoteTextFingerprint(stripSheetMarkdownForSnippet(p.bodyText || "", p.title || ""));
+          localOwnerCard = DATA.cards.find((x) => {
+            if (!x || !(x.isUserLocal || x.isForgeDoc || x.sheetDocId) || x.isStarterGuide) return false;
+            const xt = normalizeNoteTextFingerprint(x.title || "");
+            const xb = normalizeNoteTextFingerprint(stripSheetMarkdownForSnippet(x.body || "", x.title || ""));
+            if (normT && xt && normT === xt) {
+              // Exact same own title and compatible body (handles edits, re-publishes, and non-sheet quick notes!)
+              if (!normB || !xb || normB.slice(0, 80) === xb.slice(0, 80) || x.sheetDocId) return true;
+            }
+            if (!normT && normB.length >= 12 && xb.length >= 12 && normB.slice(0, 120) === xb.slice(0, 120)) return true;
+            return false;
+          });
+          if (localOwnerCard && !localOwnerCard.relayPostId) {
             localOwnerCard.relayPostId = p.id;
             ENG.saveLocalCard(localOwnerCard).catch(() => {});
           }
@@ -33440,6 +33733,8 @@
           }
         }
       }
+      const socialDedup = reconcileDuplicateNoteCards({ persist: true });
+      if (socialDedup.removedCount > 0) changed = true;
       if (changed && state.appMode === "feed") {
         renderGrid();
         const afterMapCount = state.mapMode ? collectActiveSpaceMapCards().length : 0;
@@ -46369,6 +46664,7 @@
         }
       }
       for (const c of DATA.cards) hydrateCardSavedEditions(c);
+      reconcileDuplicateNoteCards({ persist: true });
       _localIdbHydrated = true;
       renderDeviceLockOverlayState();
       if (window.FEED_SOCIAL?.isDeviceLocked?.()) {
