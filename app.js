@@ -31479,6 +31479,87 @@
     }
   }
 
+  function collectAmbientCircleSnapshot({ wotNodes, following, vouches, muted, cards, selfPubId } = {}) {
+    const nodes = wotNodes && typeof wotNodes === "object" ? wotNodes : {};
+    const folMap = following && typeof following === "object" ? following : {};
+    const vMap = vouches && typeof vouches === "object" ? vouches : {};
+    const muteMap = muted && typeof muted === "object" ? muted : {};
+    const deg2Peers = [];
+    for (const [pid, info] of Object.entries(nodes)) {
+      if (!pid || pid === selfPubId) continue;
+      if (!info || info.degree !== 2) continue;
+      if (folMap[pid] || vMap[pid] || muteMap[pid]) continue;
+      const viaId = String(info.via || info.viaPubId || "").trim();
+      const viaName = String(
+        info.viaName ||
+          (viaId && (vMap[viaId]?.name || folMap[viaId]?.name || nodes[viaId]?.name)) ||
+          ""
+      ).trim();
+      deg2Peers.push({
+        pubId: pid,
+        name: String(info.name || pid.slice(0, 10)).trim(),
+        via: viaName,
+        weight: Number(info.weight || 1),
+      });
+    }
+    deg2Peers.sort((a, b) => b.weight - a.weight || a.name.localeCompare(b.name));
+
+    const allCards = Array.isArray(cards) ? cards : [];
+    const circleCards = allCards.filter(
+      (c) =>
+        c &&
+        c.isSocialRelayPost &&
+        c.socialPubId &&
+        c.socialPubId !== selfPubId &&
+        !muteMap[c.socialPubId] &&
+        (c.socialDegree === 1 || c.socialDegree === 2 || folMap[c.socialPubId] || vMap[c.socialPubId])
+    );
+    const feedCards = allCards.filter((c) => c && (c.isRssItem || c.isWebIngest) && !c.isDemo);
+    const sourceCards = circleCards.length > 0 ? circleCards : feedCards;
+    const sourceMode = circleCards.length > 0 ? "circle" : "feeds";
+
+    const domainCounts = new Map();
+    const tagCounts = new Map();
+    const stopTags = new Set(["rss", "feed", "web", "link", "news", "artikel", "article", "demo", "offen", "public"]);
+    for (const c of sourceCards) {
+      const rawUrl = String(c.url || c.rssFeedUrl || "").trim();
+      if (/^https?:\/\//i.test(rawUrl)) {
+        try {
+          const host = new URL(rawUrl).hostname.replace(/^www\./i, "").toLowerCase();
+          if (host && host !== "localhost") {
+            domainCounts.set(host, (domainCounts.get(host) || 0) + 1);
+          }
+        } catch {}
+      }
+      for (const rawTag of Array.isArray(c.tags) ? c.tags : []) {
+        const tg = String(rawTag || "")
+          .trim()
+          .toLowerCase()
+          .replace(/^#+/, "");
+        if (tg.length >= 2 && tg.length <= 28 && !stopTags.has(tg)) {
+          tagCounts.set(tg, (tagCounts.get(tg) || 0) + 1);
+        }
+      }
+    }
+    const topDomains = Array.from(domainCounts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 5)
+      .map(([domain, count]) => ({ domain, count }));
+    const topTags = Array.from(tagCounts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 6)
+      .map(([tag, count]) => ({ tag, count }));
+
+    return {
+      deg2Peers: deg2Peers.slice(0, 8),
+      deg2Total: deg2Peers.length,
+      topDomains,
+      topTags,
+      sourceMode,
+      cardCount: sourceCards.length,
+    };
+  }
+
   function renderSocialSourcesSection() {
     const body = $("#kreis-drawer-body");
     const sumMeta = $("#kreis-drawer-meta");
@@ -32077,6 +32158,60 @@
         <div class="soc-peer-list">${peerHtml}</div>
         <div id="soc-reseal-slot"></div>
       </div>
+
+      ${(() => {
+        const amb = collectAmbientCircleSnapshot({
+          wotNodes: wotSum.nodes,
+          following: prefs.following,
+          vouches: prefs.vouches,
+          muted: prefs.muted,
+          cards: DATA.cards,
+          selfPubId: id?.pubId || "",
+        });
+        const deg2RowsHtml = amb.deg2Peers.length
+          ? amb.deg2Peers
+              .map(
+                (p) =>
+                  `<div class="soc-peer-row">
+                     <span class="soc-peer-lbl">
+                       <strong>${esc(p.name)}</strong>
+                       ${p.via ? `<span class="mono sm muted">${esc(T("über", "via"))} ${esc(shortLabel(p.via, 14))}</span>` : ""}
+                     </span>
+                     <div class="soc-peer-ctrls">
+                       <button type="button" class="soc-micro-btn" data-soc-open-space="${esc(p.pubId)}" title="${T("Tisch & Portfolio ansehen", "View desk & portfolio")}">${T("Tisch ↗", "Desk ↗")}</button>
+                       <button type="button" class="soc-micro-btn" data-soc-ambient-follow="${esc(p.pubId)}" data-soc-ambient-name="${esc(p.name)}" title="${T("Still folgen (in deinen Feed aufnehmen)", "Follow quietly (add to your feed)")}">${T("+ Folgen", "+ Follow")}</button>
+                     </div>
+                   </div>`
+              )
+              .join("")
+          : `<div class="muted sm">${T("Noch keine 2.-Grad-Kontakte sichtbar — sobald deine Freunde weitere Leute bestätigen, erscheinen sie hier ruhig ohne Algorithmus.", "No 2nd-degree contacts yet — once your friends vouch for others, they quietly appear here without any algorithm.")}</div>`;
+        const domainsHtml = amb.topDomains.length
+          ? `<div style="margin-top:6px;">
+               <div class="mono sm muted" style="font-size:10.5px;margin-bottom:3px;">${esc(amb.sourceMode === "circle" ? T("WO DEIN KREIS LIEST", "WHERE YOUR CIRCLE READS") : T("TOP-QUELLEN DEINER ABOS", "TOP SOURCES IN YOUR FEEDS"))}</div>
+               <div style="display:flex;flex-wrap:wrap;gap:4px;">${amb.topDomains
+                 .map((d) => `<span class="soc-badge mono" title="${esc(d.domain)} (${d.count})">${esc(d.domain)} · ${d.count}</span>`)
+                 .join("")}</div>
+             </div>`
+          : "";
+        const tagsHtml = amb.topTags.length
+          ? `<div style="margin-top:6px;">
+               <div class="mono sm muted" style="font-size:10.5px;margin-bottom:3px;">${esc(T("AKTIVE THEMEN (1-KLICK GRABEN)", "ACTIVE TOPICS (1-CLICK DIG)"))}</div>
+               <div style="display:flex;flex-wrap:wrap;gap:4px;">${amb.topTags
+                 .map((tg) => `<button type="button" class="soc-micro-btn mono" data-soc-ambient-tag="${esc(tg.tag)}" title="${esc(T(`Nach #${tg.tag} graben`, `Dig for #${tg.tag}`))}">#${esc(tg.tag)} (${tg.count})</button>`)
+                 .join("")}</div>
+             </div>`
+          : "";
+        return `
+      <div class="soc-sub-blk" id="soc-ambient-circle-blk">
+        <div class="soc-row-between">
+          <span class="mono sm">${T("AMBIENT CIRCLE (2. GRAD & RADAR)", "AMBIENT CIRCLE (2ND DEG & RADAR)")}</span>
+          <span class="soc-badge mono ${amb.deg2Total ? "is-fol" : ""}">${T("2. Grad", "2nd deg")}: ${amb.deg2Total}</span>
+        </div>
+        <div class="soc-peer-list" style="margin-top:4px;">${deg2RowsHtml}</div>
+        ${domainsHtml}
+        ${tagsHtml}
+      </div>`;
+      })()}
 
       <div class="soc-sub-blk soc-p2p-blk" id="soc-p2p-section">
         <div class="soc-row-between">
@@ -34019,44 +34154,192 @@
       .join("");
   }
 
-  async function importOpmlFile(file) {
-    try {
-      const txt = await file.text();
-      const doc = new DOMParser().parseFromString(txt, "application/xml");
+  const CURATED_OPML_PACKS = {
+    "audio-dsp": {
+      id: "audio-dsp",
+      labelDe: "Audio & DSP",
+      labelEn: "Audio & DSP",
+      feeds: [
+        { title: "llllllll.co (lines)", url: "https://llllllll.co/latest.rss" },
+        { title: "CDM · Create Digital Music", url: "https://cdm.link/feed/" },
+        { title: "Synthtopia", url: "https://www.synthtopia.com/feed/" },
+        { title: "Gearnews", url: "https://www.gearnews.com/feed/" },
+        { title: "arXiv Sound (cs.SD)", url: "https://rss.arxiv.org/rss/cs.SD" },
+      ],
+    },
+    "smallweb-oss": {
+      id: "smallweb-oss",
+      labelDe: "Smallweb & OSS",
+      labelEn: "Smallweb & OSS",
+      feeds: [
+        { title: "Kagi Small Web", url: "https://kagi.com/api/v1/smallweb/feed/" },
+        { title: "Lobste.rs", url: "https://lobste.rs/rss" },
+        { title: "Hacker News Best", url: "https://hnrss.org/best?count=10" },
+        { title: "Ink & Switch", url: "https://www.inkandswitch.com/index.xml" },
+        { title: "Simon Willison", url: "https://simonwillison.net/atom/everything/" },
+      ],
+    },
+    "art-culture": {
+      id: "art-culture",
+      labelDe: "Kunst & Kultur",
+      labelEn: "Art & Culture",
+      feeds: [
+        { title: "The Public Domain Review", url: "https://publicdomainreview.org/rss.xml" },
+        { title: "Hyperallergic", url: "https://hyperallergic.com/feed/" },
+        { title: "Colossal", url: "https://www.thisiscolossal.com/feed/" },
+        { title: "Dazed", url: "https://www.dazeddigital.com/rss" },
+        { title: "AnOther Magazine", url: "https://www.anothermag.com/rss" },
+      ],
+    },
+    "indie-games": {
+      id: "indie-games",
+      labelDe: "Indie Games",
+      labelEn: "Indie Games",
+      feeds: [
+        { title: "Game Developer", url: "https://www.gamedeveloper.com/rss.xml" },
+        { title: "itch.io Devlogs", url: "https://itch.io/devlogs.xml" },
+        { title: "80 Level", url: "https://80.lv/feed/" },
+        { title: "Hacker News Show", url: "https://hnrss.org/show?count=10" },
+      ],
+    },
+  };
+
+  function parseOpmlFeeds(xmlText) {
+    const raw = String(xmlText || "").trim();
+    if (!raw) throw new Error("Leere OPML-Datei");
+    const discovered = [];
+    const seen = new Set();
+    if (typeof DOMParser !== "undefined") {
+      const doc = new DOMParser().parseFromString(raw, "application/xml");
       if (doc.querySelector("parsererror")) {
         throw new Error("Ungültige OPML/XML-Datei");
       }
-      const outlines = Array.from(doc.querySelectorAll("outline[xmlUrl], outline[xmlurl]"));
-      const discovered = [];
-      const seen = new Set(state.rssSubs.map((s) => s.url));
-      for (const el of outlines) {
-        const url = (el.getAttribute("xmlUrl") || el.getAttribute("xmlurl") || "").trim();
-        if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
-        seen.add(url);
-        const title = (el.getAttribute("title") || el.getAttribute("text") || url).trim().slice(0, 48);
-        discovered.push({ url, title });
+      const walk = (node, groupName) => {
+        for (const el of Array.from(node.children || [])) {
+          if (String(el.tagName || "").toLowerCase() !== "outline") {
+            walk(el, groupName);
+            continue;
+          }
+          const url = (el.getAttribute("xmlUrl") || el.getAttribute("xmlurl") || "").trim();
+          const label = (el.getAttribute("title") || el.getAttribute("text") || "").trim();
+          if (/^https?:\/\//i.test(url)) {
+            if (!seen.has(url)) {
+              seen.add(url);
+              const cat = (el.getAttribute("category") || groupName || "").trim().slice(0, 32);
+              discovered.push({
+                url,
+                title: (label || url).slice(0, 48),
+                group: cat,
+              });
+            }
+          } else {
+            walk(el, label || groupName);
+          }
+        }
+      };
+      const bodyEl = doc.querySelector("body") || doc.documentElement;
+      if (bodyEl) walk(bodyEl, "");
+      return discovered;
+    }
+    // Lightweight Node/fallback parser preserving nested <outline text="..."> groups
+    const tokenRe = /<(\/?)outline\b([^>]*?)(\/?)>/gi;
+    const attrVal = (attrs, name) => {
+      const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i").exec(attrs || "");
+      return m ? (m[1] !== undefined ? m[1] : m[2] || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').trim() : "";
+    };
+    const groupStack = [];
+    let m;
+    while ((m = tokenRe.exec(raw)) !== null) {
+      const isClose = m[1] === "/";
+      const attrs = m[2] || "";
+      const isSelfClose = m[3] === "/";
+      if (isClose) {
+        if (groupStack.length) groupStack.pop();
+        continue;
       }
+      const url = attrVal(attrs, "xmlUrl");
+      const label = attrVal(attrs, "title") || attrVal(attrs, "text");
+      if (/^https?:\/\//i.test(url)) {
+        if (!seen.has(url)) {
+          seen.add(url);
+          const cat = (attrVal(attrs, "category") || groupStack[groupStack.length - 1] || "").trim().slice(0, 32);
+          discovered.push({ url, title: (label || url).slice(0, 48), group: cat });
+        }
+      } else if (!isSelfClose) {
+        groupStack.push(label);
+      }
+    }
+    return discovered;
+  }
+
+  async function installOpmlPack(packId) {
+    const pack = CURATED_OPML_PACKS[packId];
+    if (!pack) return 0;
+    const sp = activeSpace();
+    const seen = new Set(state.rssSubs.map((s) => s.url));
+    const added = [];
+    const grp = T(pack.labelDe, pack.labelEn);
+    for (const f of pack.feeds) {
+      if (!f.url || seen.has(f.url)) continue;
+      seen.add(f.url);
+      const sub = { url: f.url, title: f.title, group: grp, count: 0, lastFetchedAt: 0, spaceIds: sp ? [sp.id] : [] };
+      state.rssSubs.push(sub);
+      added.push(sub);
+    }
+    if (!added.length) {
+      toast(T(`Pack „${grp}“ ist bereits komplett abonniert`, `Pack "${grp}" is already fully subscribed`));
+      return 0;
+    }
+    persistRssSubs();
+    renderSourcesDrawer();
+    toast(T(`Pack „${grp}“: ${added.length} Feeds hinzugefügt — lade Karten…`, `Pack "${grp}": added ${added.length} feeds — fetching cards…`));
+    let fetched = 0;
+    if (state.localCompanionOnline) {
+      const res = await Promise.allSettled(added.slice(0, 6).map((f) => fetchAndStoreRssFeed(f.url, true, 6, sp ? { spaceIds: [sp.id] } : {})));
+      for (const r of res) if (r.status === "fulfilled") fetched += Number(r.value || 0);
+      renderSourcesDrawer();
+      renderSocialSourcesSection();
+      renderGrid();
+      toast(T(`Pack „${grp}“ geladen (${added.length} Feeds · ${fetched} Karten)`, `Pack "${grp}" loaded (${added.length} feeds · ${fetched} cards)`));
+    }
+    return added.length;
+  }
+
+  async function importOpmlFile(file) {
+    try {
+      const txt = await file.text();
+      const parsed = parseOpmlFeeds(txt);
+      const seen = new Set(state.rssSubs.map((s) => s.url));
+      const discovered = parsed.filter((f) => !seen.has(f.url));
       if (!discovered.length) {
-        toast("Keine neuen Feed-URLs in dieser OPML-Datei gefunden");
+        toast(T("Keine neuen Feed-URLs in dieser OPML-Datei gefunden", "No new feed URLs found in this OPML file"));
         return;
       }
+      const spId = activeSpace().id;
       for (const f of discovered) {
-        state.rssSubs.push({ url: f.url, title: f.title, count: 0, lastFetchedAt: 0, spaceIds: [activeSpace().id] });
+        state.rssSubs.push({ url: f.url, title: f.title, group: f.group || "", count: 0, lastFetchedAt: 0, spaceIds: [spId] });
       }
+      const groupsFound = new Set(discovered.map((f) => f.group).filter(Boolean)).size;
       persistRssSubs();
       renderSourcesDrawer();
-      toast(`OPML: ${discovered.length} Feed${discovered.length === 1 ? "" : "s"} hinzugefügt — lade erste Quellen…`);
+      toast(
+        T(
+          `OPML: ${discovered.length} Feed${discovered.length === 1 ? "" : "s"}${groupsFound ? ` (${groupsFound} Ordner)` : ""} hinzugefügt — lade erste Quellen…`,
+          `OPML: added ${discovered.length} feed${discovered.length === 1 ? "" : "s"}${groupsFound ? ` (${groupsFound} folders)` : ""} — fetching first sources…`
+        )
+      );
       if (state.localCompanionOnline) {
         let fetched = 0;
         const batch = discovered.slice(0, 6);
-        const res = await Promise.allSettled(batch.map((f) => fetchAndStoreRssFeed(f.url, true, 6)));
+        const res = await Promise.allSettled(batch.map((f) => fetchAndStoreRssFeed(f.url, true, 6, { spaceIds: [spId] })));
         for (const r of res) if (r.status === "fulfilled") fetched += Number(r.value || 0);
         renderSourcesDrawer();
+        renderSocialSourcesSection();
         renderGrid();
-        toast(`OPML importiert: ${discovered.length} Feeds (${fetched} Karten geladen)`);
+        toast(T(`OPML importiert: ${discovered.length} Feeds (${fetched} Karten geladen)`, `OPML imported: ${discovered.length} feeds (${fetched} cards loaded)`));
       }
     } catch (err) {
-      toast(`OPML-Import fehlgeschlagen: ${err.message || err}`);
+      toast(`${T("OPML-Import fehlgeschlagen", "OPML import failed")}: ${err.message || err}`);
     }
   }
 
@@ -36782,7 +37065,8 @@
         const items = list
           .map((sub) => {
             const title = sub.title || sub.url;
-            return `      <outline type="rss" text="${escXml(title)}" title="${escXml(title)}" xmlUrl="${escXml(sub.url)}" />`;
+            const catAttr = sub.group ? ` category="${escXml(sub.group)}"` : "";
+            return `      <outline type="rss" text="${escXml(title)}" title="${escXml(title)}" xmlUrl="${escXml(sub.url)}"${catAttr} />`;
           })
           .join("\n");
         return `    <outline text="${escXml(grpName)}" title="${escXml(grpName)}">\n${items}\n    </outline>`;
@@ -37051,6 +37335,16 @@
       }
       setActiveSpaceAdapters(Array.from(cur), sp);
       renderSourcesDrawer();
+      return;
+    }
+    const opmlPackBtn = e.target.closest("[data-src-opml-pack]");
+    if (opmlPackBtn) {
+      opmlPackBtn.disabled = true;
+      try {
+        await installOpmlPack(opmlPackBtn.dataset.srcOpmlPack);
+      } finally {
+        opmlPackBtn.disabled = false;
+      }
       return;
     }
     const qSub = e.target.closest("[data-src-quick-sub]");
@@ -44496,6 +44790,34 @@
       S.mutePerson({ pubId: reqMute.dataset.socReqMute, name: reqMute.dataset.socReqName || "" });
       renderSocialSourcesSection();
       toast(T("Schlüssel stummgeschaltet", "Key muted"));
+      return;
+    }
+    const ambFollow = e.target.closest("[data-soc-ambient-follow]");
+    if (ambFollow) {
+      const pid = ambFollow.dataset.socAmbientFollow;
+      const pname = ambFollow.dataset.socAmbientName || "";
+      if (pid && typeof S.followPerson === "function") {
+        S.followPerson({ pubId: pid, name: pname });
+        renderSocialSourcesSection();
+        syncSocialFeedCards();
+        toast(T(`Folge jetzt still: ${pname || S.formatShortId(pid)}`, `Now quietly following: ${pname || S.formatShortId(pid)}`));
+      }
+      return;
+    }
+    const ambTag = e.target.closest("[data-soc-ambient-tag]");
+    if (ambTag) {
+      const tg = String(ambTag.dataset.socAmbientTag || "").trim();
+      if (tg) {
+        state.kreisDrawerOpen = false;
+        $("#kreis-drawer")?.classList.add("hidden");
+        const qInp = $("#src-omni-inp");
+        if (qInp) qInp.value = `#${tg}`;
+        if (typeof runOmniSourcesAction === "function") {
+          runOmniSourcesAction(`#${tg}`);
+        } else {
+          toast(T(`Thema gewählt: #${tg}`, `Topic selected: #${tg}`));
+        }
+      }
       return;
     }
     if (e.target.closest("#btn-soc-vault-qr")) {

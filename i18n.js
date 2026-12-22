@@ -1112,6 +1112,13 @@
       "Instance": "سرور فعلی",
       "Vault": "گاوصندوق",
       "Advanced (paste code, key & diagnostics)": "پیشرفته (کد، کلید و عیب‌یابی)",
+      "AMBIENT CIRCLE (2ND DEG & RADAR)": "حلقه پیرامونی (درجه ۲ و رادار)",
+      "WHERE YOUR CIRCLE READS": "منابع خوانده‌شده در حلقه شما",
+      "TOP SOURCES IN YOUR FEEDS": "منابع برتر فیدهای شما",
+      "ACTIVE TOPICS (1-CLICK DIG)": "موضوعات فعال (جستجوی سریع)",
+      "via": "از طریق",
+      "+ Follow": "+ دنبال کردن",
+      "Examples · open feeds & packs": "نمونه‌ها · فیدهای باز و بسته‌ها",
       "Fresh Start": "شروع تازه",
       "Load Demo Bays": "بارگذاری نمونه‌ها",
       "Photo": "عکس",
@@ -2074,7 +2081,7 @@
       if (enSub[i]) el.textContent = t(deSub[i], enSub[i]);
     });
     const starterSum = document.querySelector("#src-starter-feeds")?.closest("details")?.querySelector("summary");
-    if (starterSum) starterSum.textContent = t("Beispiele · offene Feeds", "Examples · open feeds");
+    if (starterSum) starterSum.textContent = t("Beispiele · offene Feeds & Zielgruppen-Packs", "Examples · open feeds & packs");
     const spBundleLbl = document.querySelector('#spaces-drawer label[title*="Paket"], #spaces-drawer label:has(#sp-import-bundle-file)');
     if (spBundleLbl && spBundleLbl.firstChild && spBundleLbl.firstChild.nodeType === 3) {
       spBundleLbl.firstChild.textContent = t("Paket ↑", "Bundle ↑");
