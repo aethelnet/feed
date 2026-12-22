@@ -3254,7 +3254,7 @@
         .join("");
 
       const spaceOpts = [
-        `<option value="all"${sheetState.spaceId === "all" ? " selected" : ""}>${T("Alle Räume & Sammlungen", "All spaces & collections")}</option>`,
+        `<option value="all"${sheetState.spaceId === "all" ? " selected" : ""}>${T("Alle Fächer & Sammlungen", "All bays & collections")}</option>`,
         ...(queryRes.spaces || []).map(
           (sp) =>
             `<option value="${esc(sp.id)}"${sheetState.spaceId === sp.id ? " selected" : ""}>${esc(sp.name)}${sp.collectionOnly ? ` · ${T("Sammlung", "Collection")}` : ""}</option>`
@@ -4172,8 +4172,21 @@
       new Set(sheetState.docs.map((d) => String(d.folder || "").trim()).filter(Boolean))
     ).sort();
     const folderDatalistHtml = `<datalist id="sh-folder-datalist">${existingFolders.map((fn) => `<option value="${esc(fn)}"></option>`).join("")}</datalist>`;
+    const assignableSpaces = (sheetState.bridge?.getContext?.()?.spaces || []).filter((s) => s && !s.isUserSpace);
+    const activeDocSpaceId = doc.spaceId || getActiveFeedSpaceId() || (assignableSpaces[0]?.id || "");
+    const activeDocSpaceObj = assignableSpaces.find((s) => s.id === activeDocSpaceId) || assignableSpaces[0] || null;
+    const spaceAssignHtml = assignableSpaces.length
+      ? !isPreview
+        ? `<select id="sh-doc-space-sel" class="sh-doc-folder-inp mono" aria-label="${T("Fach dieses Blatts", "Bay for this sheet")}" title="${T("Fach / Sammlung, in dem dieses Blatt abgelegt wird", "Bay / collection where this sheet lives")}">${assignableSpaces
+            .map((sp) => `<option value="${esc(sp.id)}"${activeDocSpaceObj && sp.id === activeDocSpaceObj.id ? " selected" : ""}>${esc(T("Fach", "Bay"))}: ${esc(sp.name)}</option>`)
+            .join("")}</select>`
+        : activeDocSpaceObj
+        ? `<span class="sh-doc-folder-pill mono">${esc(T("Fach", "Bay"))}: ${esc(activeDocSpaceObj.name)}</span>`
+        : ""
+      : "";
     const tagsHtml = `
       <div class="sh-doc-tags">
+        ${spaceAssignHtml}
         ${
           !isPreview
             ? `<input type="text" id="sh-doc-folder-inp" class="sh-doc-folder-inp mono" list="sh-folder-datalist" value="${esc(doc.folder || "")}" placeholder="${T("Ordner…", "Folder…")}" aria-label="${T("Blatt-Ordner", "Sheet folder")}" title="${T("Optionaler Ordner zur Gliederung deiner Blätter (z. B. Musik, Recherche)", "Optional folder to organize your sheets")}" />${folderDatalistHtml}`
@@ -4899,6 +4912,16 @@
     }
 
     host.addEventListener("change", (e) => {
+      if (e.target.id === "sh-doc-space-sel") {
+        const doc = activeDoc();
+        const nextSpaceId = String(e.target.value || "").trim();
+        if (doc && nextSpaceId) {
+          doc.spaceId = nextSpaceId;
+          touchDoc(doc);
+          renderSheet();
+        }
+        return;
+      }
       if (e.target.id === "sh-style-bg-file") {
         const file = e.target.files?.[0];
         if (!file || !/^image\//i.test(file.type)) return;

@@ -52,7 +52,10 @@ console.log("HOST_ENV_OK");
         self.assertIn('id="soc-env-clarity-line"', src)
         self.assertIn('id="soc-vault-adv-details"', src)
         self.assertNotIn('? T("Lokal aktiv", "Local active") : "Offline"', src)
-        self.assertIn('feed-shell-v224', SW_JS.read_text(encoding="utf-8"))
+        import re
+        m = re.search(r'feed-shell-v(\d+)', SW_JS.read_text(encoding="utf-8"))
+        self.assertIsNotNone(m)
+        self.assertGreaterEqual(int(m.group(1)), 224)
 
 
 if __name__ == "__main__":

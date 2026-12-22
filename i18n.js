@@ -1094,6 +1094,24 @@
       "Circle →": "حلقه دوستان →",
       "Friends, requests & identity": "دوستان، درخواست‌ها و کلید شما",
       "+ Note": "+ یادداشت",
+      "Checking…": "در حال بررسی…",
+      "Local": "محلی",
+      "Lock": "قفل",
+      "Device locked": "دستگاه قفل شده",
+      "Emergency wipe (1s)": "پاک‌سازی اضطراری (۱ ثانیه)",
+      "Save": "ذخیره",
+      "Hide starter cards": "پنهان کردن کارت‌های نمونه",
+      "(your sources only)": "(فقط منابع خودت)",
+      "Share tag sharpening ": "اشتراک تیزکردن برچسب‌ها ",
+      "(Opt-in · public)": "(اختیاری · عمومی)",
+      "Paste offline XML directly": "چسباندن مستقیم XML آفلاین",
+      "All bays & collections": "همه بخش‌ها و مجموعه‌ها",
+      "Bay": "بخش",
+      "Local · active": "محلی · فعال",
+      "Offline (cache)": "آفلاین (حافظه)",
+      "Instance": "سرور فعلی",
+      "Vault": "گاوصندوق",
+      "Advanced (paste code, key & diagnostics)": "پیشرفته (کد، کلید و عیب‌یابی)",
       "Fresh Start": "شروع تازه",
       "Load Demo Bays": "بارگذاری نمونه‌ها",
       "Photo": "عکس",
@@ -1920,6 +1938,12 @@
     "#btn-art-download": "Download PNG",
     "#btn-art-copy-png": "Copy PNG",
     "#btn-art-share-link": "Share Link",
+    "#btn-pos-save": "Save",
+    "#src-server-pill": "Checking…",
+    "#kreis-drawer-meta": "Local",
+    "#btn-top-lock": "Lock",
+    "#device-lock-title": "Device locked",
+    "#btn-lock-panic-wipe": "Emergency wipe (1s)",
   };
 
   const STATIC_PLACEHOLDERS = {
@@ -1998,21 +2022,23 @@
     const qsFootSpan = document.querySelector(".qs-foot span:first-child");
     if (qsFootSpan) qsFootSpan.textContent = t("↑↓ wählen · Enter springen", "↑↓ select · Enter jump");
 
-    // v72 Unified Sources Drawer labels
+    // v72 Unified Sources Drawer labels (all routed through t() so FA/AR/ES/FR/ZH/RU stay leak-free!)
     const hideDemoSpan = document.querySelector("#toggle-hide-demos + span");
-    if (hideDemoSpan) hideDemoSpan.innerHTML = en ? 'Hide starter cards <span class="muted sm">(your sources only)</span>' : 'Demo-Karten ausblenden <span class="muted sm">(nur eigene Quellen)</span>';
+    if (hideDemoSpan) {
+      hideDemoSpan.innerHTML = `${t("Demo-Karten ausblenden", "Hide starter cards")} <span class="muted sm">${t("(nur eigene Quellen)", "(your sources only)")}</span>`;
+    }
     const shareTagSpan = document.querySelector("#toggle-share-spatial-tags + span");
     if (shareTagSpan) {
       const subEl = shareTagSpan.querySelector("#src-spatial-sig-lbl");
       if (shareTagSpan.firstChild && shareTagSpan.firstChild.nodeType === 3) {
-        shareTagSpan.firstChild.textContent = en ? "Share tag sharpening " : "Tag-Schärfen teilen ";
+        shareTagSpan.firstChild.textContent = t("Tag-Schärfen teilen ", "Share tag sharpening ");
       }
       if (subEl && !subEl.textContent.includes("aktiv") && !subEl.textContent.includes("active")) {
-        subEl.textContent = en ? "(Opt-in · public)" : "(Opt-in · öffentlich)";
+        subEl.textContent = t("(Opt-in · öffentlich)", "(Opt-in · public)");
       }
     }
     const xmlSum = document.querySelector("#src-backup-details details > summary");
-    if (xmlSum) xmlSum.textContent = en ? "Paste offline XML directly" : "Offline-XML direkt einfügen";
+    if (xmlSum) xmlSum.textContent = t("Offline-XML direkt einfügen", "Paste offline XML directly");
 
     // v115 Recipe Tab static headings (360° Audit -> Pins -> Digs -> Topics -> Freshness; rest inside Fine-tuning)
     const rdHeads = document.querySelectorAll("#rd-pane-tuning > .rd-section .rd-lbl");
