@@ -31894,6 +31894,18 @@
           <span class="mono sm">${T("NETZ & DEIN SCHLÜSSEL", "NETWORK & YOUR KEY")}</span>
           <button type="button" class="btn ghost sm ${prefs.enabled ? "is-on" : ""}" id="btn-soc-toggle-enabled">${prefs.enabled ? T(`Verbunden · ${relayHost || "Relay"}`, `Connected · ${relayHost || "Relay"}`) : T("Nur lokal", "Local-only")}</button>
         </div>
+        ${(() => {
+          const hostEnv = describeFeedHostEnv();
+          const vaultEnv = vaultHost ? describeFeedHostEnv(vaultHost) : hostEnv;
+          const splitHint =
+            hostEnv.isLocalOrLan && vaultEnv.isLocalOrLan
+              ? `<div class="muted sm" id="soc-env-split-hint" style="margin-top:3px;font-size:11px;line-height:1.35;">${T(
+                  "Hinweis: Lokal/Heimnetz hat einen eigenen Tresor getrennt vom Internet-Server. Für Sync unterwegs einfach <strong>feed.aethelburg.network</strong> öffnen.",
+                  "Note: Local/Home uses its own vault separate from the public server. For on-the-go sync, open <strong>feed.aethelburg.network</strong>."
+                )}</div>`
+              : "";
+          return `<div class="mono sm muted" id="soc-env-clarity-line" style="font-size:11px;line-height:1.35;">${T("Instanz", "Instance")}: <strong>${esc(T(hostEnv.labelDe, hostEnv.labelEn))}</strong>${vaultHost ? ` · ${T("Tresor", "Vault")}: ${esc(vaultHost)}` : ""}</div>${splitHint}`;
+        })()}
         ${
           showEmptyKreisIntro
             ? ""
@@ -31916,77 +31928,82 @@
           <span class="soc-badge mono ${vMeta.enabled ? "is-fol" : ""}" id="soc-vault-status-badge">${esc(vStatusTxt)}</span>
         </div>
         <div class="muted sm">${T("Synchronisiert Schlüssel, Fächer, Notizen, Blätter & Karten-Pins Ende-zu-Ende verschlüsselt (AES-256-GCM) über WLAN & Mobilfunk — der Server sieht nur Chiffretext.", "Syncs your key, bays, notes, sheets & map pins end-to-end encrypted (AES-256-GCM) over Wi-Fi & mobile data — server only sees opaque ciphertext.")}${vaultHost ? ` <span class="mono" style="opacity:0.78;">(${esc(vaultHost)})</span>` : ""}</div>
-        <div class="soc-btn-row">
+        <div class="soc-btn-row" style="flex-wrap:wrap;">
           <button type="button" class="btn primary sm" id="btn-soc-vault-qr">${T("Gerät koppeln (QR)", "Pair device (QR)")}</button>
           <button type="button" class="btn ghost sm" id="btn-soc-vault-sync">${T("Jetzt syncen", "Sync now")}</button>
+          <button type="button" class="btn ghost sm" id="btn-soc-recovery-save" title="${T("Wiederherstellungs-Schlüssel als .txt laden & kopieren (Login auch ohne 2. Gerät)", "Download & copy recovery key .txt (log back in even without a 2nd device)")}">${vMeta.recoverySavedAt ? T("Recovery gesichert ✓", "Recovery saved ✓") : T("Recovery sichern", "Save recovery")}</button>
         </div>
         ${vaultQrHtml}
-        <div class="soc-inline-form" style="margin-top:4px;">
-          <input type="text" id="inp-soc-pair-code" class="soc-inp mono" placeholder="${T("Oder Kopplungs-Link (#pair=…) / Recovery-Code einfügen…", "Or paste pairing link (#pair=…) / recovery code…")}" />
-          <button type="button" class="btn ghost sm" id="btn-soc-pair-apply">${T("Koppeln", "Pair")}</button>
-        </div>
-        <div class="soc-btn-row" style="margin-top:4px;flex-wrap:wrap;">
-          <button type="button" class="btn ghost sm" id="btn-soc-recovery-save" title="${T("Wiederherstellungs-Schlüssel als .txt laden & kopieren (Login auch ohne 2. Gerät)", "Download & copy recovery key .txt (log back in even without a 2nd device)")}">${vMeta.recoverySavedAt ? T("Recovery gesichert ✓", "Recovery saved ✓") : T("Recovery sichern", "Save recovery")}</button>
-          <button type="button" class="btn ghost sm" id="btn-soc-key-rotate-ask" title="${T("Neuen Schlüssel erzeugen, Vault neu verschlüsseln & alten Server-Vault löschen (z. B. bei Geräteverlust)", "Generate a new key, re-encrypt vault & purge old server vault (e.g. lost device)")}">${T("Schlüssel rotieren", "Rotate key")}</button>
-          <button type="button" class="btn ghost sm danger-txt" id="btn-soc-logout-ask" title="${T("Dieses Gerät vom Sync-Schlüssel trennen / abmelden", "Disconnect / sign out this device from sync key")}">${T("Abmelden", "Sign out")}</button>
-        </div>
-        ${
-          vaultUiState.confirmMode === "rotate"
-            ? `<div class="soc-p2p-consent-box" id="soc-vault-rotate-box" style="margin-top:6px;">
-                 <div class="soc-row-between">
-                   <span class="mono sm"><strong>${T("SCHLÜSSEL ROTIEREN", "ROTATE IDENTITY KEY")}</strong></span>
-                   <button type="button" class="soc-micro-btn" id="btn-soc-key-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
-                 </div>
-                 <div class="muted sm">${T(
-                   "Erzeugt einen brandneuen P-256-Schlüssel, verschlüsselt deinen gesamten Sync-Vault neu und löscht den alten verschlüsselten Vault dauerhaft vom Server. Ein verlorenes Gerät verliert sofort den Zugang; deine anderen Geräte koppelst du per neuem QR-Code neu. Hinweis: Alte öffentliche Posts bleiben unter der alten ID, und gegenseitige Freunde müssen einmal deinen neuen Profil-Link bestätigen.",
-                   "Generates a brand-new P-256 key, re-encrypts your entire sync vault, and permanently purges the old ciphertext from the server. Any lost device immediately loses access; re-pair trusted devices via the new QR code. Note: old public posts stay under the old ID, and mutual friends must accept your new profile link once."
-                 )}</div>
-                 <div class="soc-btn-row" style="margin-top:4px;">
-                   <button type="button" class="btn primary sm" id="btn-soc-key-rotate-confirm">${T("Jetzt rotieren & neuen QR zeigen", "Rotate now & show new QR")}</button>
-                   <button type="button" class="btn ghost sm" id="btn-soc-key-cancel">${T("Abbrechen", "Cancel")}</button>
-                 </div>
-               </div>`
-            : vaultUiState.confirmMode === "logout"
-              ? `<div class="soc-p2p-consent-box" id="soc-vault-logout-box" style="margin-top:6px;">
-                   <div class="soc-row-between">
-                     <span class="mono sm"><strong>${T("GERÄT ABMELDEN / TRENNEN", "SIGN OUT THIS DEVICE")}</strong></span>
-                     <button type="button" class="soc-micro-btn" id="btn-soc-key-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
-                   </div>
-                   ${
-                     !vMeta.recoverySavedAt
-                       ? `<div class="soc-diag-warn" style="margin:4px 0;padding:5px 7px;border:1px solid #c45;border-radius:3px;font-size:11px;line-height:1.35;">${T(
-                           "Du hast noch keinen Recovery-Code gesichert. Wenn dies dein letztes aktives Gerät ist, kannst du den verschlüsselten Server-Vault danach nicht mehr wiederherstellen!",
-                           "You haven't saved a recovery code yet. If this is your last active device, your encrypted server vault cannot be recovered afterwards!"
-                         )}</div>`
-                       : `<div class="muted sm">${T("Recovery-Code wurde gesichert. Der verschlüsselte Server-Vault bleibt für deine anderen Geräte erhalten.", "Recovery code saved. Your encrypted server vault stays intact for your other devices.")}</div>`
-                   }
-                   <div class="soc-btn-row" style="margin-top:4px;flex-wrap:wrap;">
-                     ${!vMeta.recoverySavedAt ? `<button type="button" class="btn primary sm" id="btn-soc-recovery-save">${T("Erst Recovery sichern", "Save recovery first")}</button>` : ""}
-                     <button type="button" class="btn ghost sm" id="btn-soc-logout-key" title="${T("Entfernt den Schlüssel hier & stoppt Sync — lokale Karten bleiben lesbar", "Removes sync key here & stops sync — local cards stay on this device")}">${T("Nur Schlüssel trennen", "Disconnect key only")}</button>
-                     <button type="button" class="btn ghost sm danger-txt" id="btn-soc-logout-wipe" title="${T("Entfernt Schlüssel UND löscht alle lokalen Blätter, Notizen & Fächer auf diesem Gerät", "Removes key AND wipes all local sheets, notes & bays on this device")}">${T("Abmelden & Daten hier löschen", "Sign out & wipe local data")}</button>
-                     <button type="button" class="btn ghost sm" id="btn-soc-key-cancel">${T("Abbrechen", "Cancel")}</button>
-                   </div>
-                 </div>`
-              : ""
-        }
+        <details class="soc-adv-details" id="soc-vault-adv-details" style="margin-top:6px;" ${vaultUiState.confirmMode ? "open" : ""}>
+          <summary class="mono sm muted">${T("Erweitert (Code einfügen, Schlüssel & Diagnose)", "Advanced (paste code, key & diagnostics)")}</summary>
+          <div style="margin-top:6px;">
+            <div class="soc-inline-form">
+              <input type="text" id="inp-soc-pair-code" class="soc-inp mono" placeholder="${T("Kopplungs-Link (#pair=…) oder Recovery-Code einfügen…", "Paste pairing link (#pair=…) or recovery code…")}" />
+              <button type="button" class="btn ghost sm" id="btn-soc-pair-apply">${T("Koppeln", "Pair")}</button>
+            </div>
+            <div class="soc-btn-row" style="margin-top:6px;flex-wrap:wrap;">
+              <button type="button" class="btn ghost sm" id="btn-soc-key-rotate-ask" title="${T("Neuen Schlüssel erzeugen, Vault neu verschlüsseln & alten Server-Vault löschen (z. B. bei Geräteverlust)", "Generate a new key, re-encrypt vault & purge old server vault (e.g. lost device)")}">${T("Schlüssel rotieren", "Rotate key")}</button>
+              <button type="button" class="btn ghost sm danger-txt" id="btn-soc-logout-ask" title="${T("Dieses Gerät vom Sync-Schlüssel trennen / abmelden", "Disconnect / sign out this device from sync key")}">${T("Abmelden", "Sign out")}</button>
+            </div>
+            ${
+              vaultUiState.confirmMode === "rotate"
+                ? `<div class="soc-p2p-consent-box" id="soc-vault-rotate-box" style="margin-top:6px;">
+                     <div class="soc-row-between">
+                       <span class="mono sm"><strong>${T("SCHLÜSSEL ROTIEREN", "ROTATE IDENTITY KEY")}</strong></span>
+                       <button type="button" class="soc-micro-btn" id="btn-soc-key-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
+                     </div>
+                     <div class="muted sm">${T(
+                       "Erzeugt einen brandneuen P-256-Schlüssel, verschlüsselt deinen gesamten Sync-Vault neu und löscht den alten verschlüsselten Vault dauerhaft vom Server. Ein verlorenes Gerät verliert sofort den Zugang; deine anderen Geräte koppelst du per neuem QR-Code neu. Hinweis: Alte öffentliche Posts bleiben unter der alten ID, und gegenseitige Freunde müssen einmal deinen neuen Profil-Link bestätigen.",
+                       "Generates a brand-new P-256 key, re-encrypts your entire sync vault, and permanently purges the old ciphertext from the server. Any lost device immediately loses access; re-pair trusted devices via the new QR code. Note: old public posts stay under the old ID, and mutual friends must accept your new profile link once."
+                     )}</div>
+                     <div class="soc-btn-row" style="margin-top:4px;">
+                       <button type="button" class="btn primary sm" id="btn-soc-key-rotate-confirm">${T("Jetzt rotieren & neuen QR zeigen", "Rotate now & show new QR")}</button>
+                       <button type="button" class="btn ghost sm" id="btn-soc-key-cancel">${T("Abbrechen", "Cancel")}</button>
+                     </div>
+                   </div>`
+                : vaultUiState.confirmMode === "logout"
+                  ? `<div class="soc-p2p-consent-box" id="soc-vault-logout-box" style="margin-top:6px;">
+                       <div class="soc-row-between">
+                         <span class="mono sm"><strong>${T("GERÄT ABMELDEN / TRENNEN", "SIGN OUT THIS DEVICE")}</strong></span>
+                         <button type="button" class="soc-micro-btn" id="btn-soc-key-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
+                       </div>
+                       ${
+                         !vMeta.recoverySavedAt
+                           ? `<div class="soc-diag-warn" style="margin:4px 0;padding:5px 7px;border:1px solid #c45;border-radius:3px;font-size:11px;line-height:1.35;">${T(
+                               "Du hast noch keinen Recovery-Code gesichert. Wenn dies dein letztes aktives Gerät ist, kannst du den verschlüsselten Server-Vault danach nicht mehr wiederherstellen!",
+                               "You haven't saved a recovery code yet. If this is your last active device, your encrypted server vault cannot be recovered afterwards!"
+                             )}</div>`
+                           : `<div class="muted sm">${T("Recovery-Code wurde gesichert. Der verschlüsselte Server-Vault bleibt für deine anderen Geräte erhalten.", "Recovery code saved. Your encrypted server vault stays intact for your other devices.")}</div>`
+                       }
+                       <div class="soc-btn-row" style="margin-top:4px;flex-wrap:wrap;">
+                         ${!vMeta.recoverySavedAt ? `<button type="button" class="btn primary sm" id="btn-soc-recovery-save">${T("Erst Recovery sichern", "Save recovery first")}</button>` : ""}
+                         <button type="button" class="btn ghost sm" id="btn-soc-logout-key" title="${T("Entfernt den Schlüssel hier & stoppt Sync — lokale Karten bleiben lesbar", "Removes sync key here & stops sync — local cards stay on this device")}">${T("Nur Schlüssel trennen", "Disconnect key only")}</button>
+                         <button type="button" class="btn ghost sm danger-txt" id="btn-soc-logout-wipe" title="${T("Entfernt Schlüssel UND löscht alle lokalen Blätter, Notizen & Fächer auf diesem Gerät", "Removes key AND wipes all local sheets, notes & bays on this device")}">${T("Abmelden & Daten hier löschen", "Sign out & wipe local data")}</button>
+                         <button type="button" class="btn ghost sm" id="btn-soc-key-cancel">${T("Abbrechen", "Cancel")}</button>
+                       </div>
+                     </div>`
+                  : ""
+            }
+            ${(() => {
+              const d = typeof S.getLastFeedSyncDiag === "function" ? S.getLastFeedSyncDiag() : null;
+              const sp = activeSpace();
+              const mapCnt = collectActiveSpaceMapCards().length;
+              const relSt = d
+                ? d.error
+                  ? `Err: ${d.error}`
+                  : `${d.ok ? "ok" : "off"} · ${d.rawCount} Posts (${d.geoRawCount} Orte, vis ${d.visibleCount}, sigErr ${d.invalidSigs})`
+                : "—";
+              const vErr = vMeta.lastError ? ` · Vault-Err: ${vMeta.lastError}` : "";
+              return `<div class="mono sm muted" style="font-size:10.5px;line-height:1.35;margin-top:6px;word-break:break-word;">Relay: ${esc(relSt)}${esc(vErr)} · Fach: ${esc(sp?.name || "?")} (${mapCnt} Orte)</div>`;
+            })()}
+          </div>
+        </details>
         ${typeof window !== "undefined" && !window.isSecureContext
           ? `<div class="soc-diag-warn" style="margin-top:4px;padding:6px 8px;border:1px solid #c45;border-radius:3px;font-size:11px;line-height:1.35;">${T(
               "Unsicheres HTTP (z. B. lokale LAN-IP) — der Browser sperrt WebCrypto (Sync, Signatur & Karte). Öffne stattdessen <strong>https://feed.aethelburg.network/</strong>.",
               "Insecure HTTP (e.g. local LAN IP) — browser disables WebCrypto (sync, signatures & map). Open <strong>https://feed.aethelburg.network/</strong> instead."
             )}</div>`
           : ""}
-        ${(() => {
-          const d = typeof S.getLastFeedSyncDiag === "function" ? S.getLastFeedSyncDiag() : null;
-          const sp = activeSpace();
-          const mapCnt = collectActiveSpaceMapCards().length;
-          const relSt = d
-            ? d.error
-              ? `Err: ${d.error}`
-              : `${d.ok ? "ok" : "off"} · ${d.rawCount} Posts (${d.geoRawCount} Orte, vis ${d.visibleCount}, sigErr ${d.invalidSigs})`
-            : "—";
-          const vErr = vMeta.lastError ? ` · Vault-Err: ${vMeta.lastError}` : "";
-          return `<div class="mono sm muted" style="font-size:10.5px;line-height:1.35;margin-top:4px;word-break:break-word;">Relay: ${esc(relSt)}${esc(vErr)} · Fach: ${esc(sp?.name || "?")} (${mapCnt} Orte)</div>`;
-        })()}
       </div>
 
       ${(() => {
@@ -33740,10 +33757,76 @@
     }
   }
 
+  function describeFeedHostEnv(rawHost) {
+    const input = String(
+      rawHost !== undefined && rawHost !== null
+        ? rawHost
+        : typeof window !== "undefined" && window.location
+          ? window.location.host || window.location.hostname || ""
+          : ""
+    )
+      .trim()
+      .toLowerCase();
+    const hostOnly = input.replace(/^\[([^\]]+)\](?::\d+)?$/, "$1").replace(/:\d+$/, "");
+    if (!hostOnly || hostOnly === "localhost" || hostOnly === "127.0.0.1" || hostOnly === "::1" || hostOnly === "0.0.0.0") {
+      return {
+        kind: "local",
+        host: hostOnly || "localhost",
+        isLocalOrLan: true,
+        pillDe: "Lokal · aktiv",
+        pillEn: "Local · active",
+        labelDe: "Lokal (dieses Gerät)",
+        labelEn: "Local (this device)",
+      };
+    }
+    const isLan =
+      hostOnly.endsWith(".ts.net") ||
+      hostOnly.endsWith(".local") ||
+      hostOnly.endsWith(".lan") ||
+      hostOnly.startsWith("192.168.") ||
+      hostOnly.startsWith("10.") ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(hostOnly) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(hostOnly);
+    if (isLan) {
+      const isRawIp = /^\d+\.\d+\.\d+\.\d+$/.test(hostOnly);
+      const shortName = isRawIp ? hostOnly : hostOnly.split(".")[0] || hostOnly;
+      return {
+        kind: "lan",
+        host: hostOnly,
+        isLocalOrLan: true,
+        pillDe: `Heimnetz · ${shortName}`,
+        pillEn: `Home LAN · ${shortName}`,
+        labelDe: `Heimnetz / Tailscale (${shortName})`,
+        labelEn: `Home / Tailscale (${shortName})`,
+      };
+    }
+    return {
+      kind: "internet",
+      host: hostOnly,
+      isLocalOrLan: false,
+      pillDe: `Live · ${hostOnly}`,
+      pillEn: `Live · ${hostOnly}`,
+      labelDe: `Internet (${hostOnly})`,
+      labelEn: `Internet (${hostOnly})`,
+    };
+  }
+
   function renderSourcesDrawer() {
     const pill = $("#src-server-pill");
     if (pill) {
-      pill.textContent = state.localCompanionOnline ? T("Lokal aktiv", "Local active") : "Offline";
+      const hostEnv = describeFeedHostEnv();
+      pill.textContent = state.localCompanionOnline
+        ? T(hostEnv.pillDe, hostEnv.pillEn)
+        : T("Offline (Cache)", "Offline (cache)");
+      pill.title = state.localCompanionOnline
+        ? T(
+            `Aktive Feed-Instanz: ${hostEnv.labelDe}. Deine Fächer & Blätter liegen lokal im Browser und synchronisieren sich optional E2E-verschlüsselt.`,
+            `Active Feed instance: ${hostEnv.labelEn}. Your bays & sheets live locally in the browser with optional E2E-encrypted sync.`
+          )
+        : T(
+            "Kein Server erreichbar — Feed arbeitet im Offline-Cache dieses Browsers weiter.",
+            "Server unreachable — Feed keeps working from this browser's offline cache."
+          );
       pill.classList.toggle("is-online", state.localCompanionOnline);
     }
     const archSum = $("#src-archive-summary");
