@@ -9095,6 +9095,58 @@ class SocialStore:
                     """
                 )
 
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS shared_recipes (
+                        slug TEXT PRIMARY KEY,
+                        token TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        expires_at INTEGER NOT NULL
+                    )
+                    """
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_shared_recipes_exp ON shared_recipes(expires_at)")
+
+    def create_short_recipe(self, raw_token: str, ttl_days: int = 180) -> str:
+        tok = str(raw_token or "").strip()
+        if tok.startswith("#card-recipe="):
+            tok = tok[len("#card-recipe="):].strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{16,16384}", tok):
+            raise ValueError("Ungültiges Karten-Rezept-Token")
+        slug = hashlib.sha256(tok.encode("utf-8")).hexdigest()[:10]
+        now_ts = int(time.time())
+        exp_ts = now_ts + max(1, int(ttl_days)) * 86400
+        with self._lock:
+            with self._connect() as conn:
+                self._maybe_purge_unlocked(conn)
+                conn.execute(
+                    """
+                    INSERT INTO shared_recipes (slug, token, created_at, expires_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(slug) DO UPDATE SET expires_at = excluded.expires_at
+                    """,
+                    (slug, tok, now_ts, exp_ts),
+                )
+        return slug
+
+    def get_short_recipe(self, raw_slug: str) -> str | None:
+        slug = str(raw_slug or "").strip().lower()
+        if not re.fullmatch(r"[a-f0-9]{6,24}", slug):
+            return None
+        now_ts = int(time.time())
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT token, expires_at FROM shared_recipes WHERE slug = ?",
+                    (slug,),
+                ).fetchone()
+                if not row:
+                    return None
+                if int(row["expires_at"] or 0) > 0 and int(row["expires_at"]) <= now_ts:
+                    conn.execute("DELETE FROM shared_recipes WHERE slug = ?", (slug,))
+                    return None
+                return str(row["token"])
+
     def _purge_expired_unlocked(self, conn: sqlite3.Connection, now_ts: int) -> dict:
         """Purge expired E2EE posts & abandoned ciphertexts; PRAGMA secure_delete=ON zeroes freed pages."""
         e2ee_sec = self.e2ee_ttl_days * 86400
@@ -9130,6 +9182,10 @@ class SocialStore:
                 ).rowcount
                 or 0
             )
+        conn.execute(
+            "DELETE FROM shared_recipes WHERE expires_at > 0 AND expires_at <= ?",
+            (now_ts,),
+        )
         self._last_purge_ts = float(now_ts)
         return {"posts": int(del_posts), "rooms": int(del_rooms), "vaults": int(del_vaults)}
 
@@ -11571,6 +11627,27 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._explicit_csp_sent = False
         self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.startswith("/s/"):
+            m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
+            tok = self._get_social_store().get_short_recipe(m_short.group(1)) if m_short else None
+            target_loc = f"/#card-recipe={tok}" if tok else "/"
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", target_loc)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if parsed.path == "/api/share/short":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            slug = (qs.get("slug") or [""])[0].strip().lower()
+            tok = self._get_social_store().get_short_recipe(slug)
+            if not tok:
+                self._send_json({"ok": False, "error": "Kurzlink nicht gefunden oder abgelaufen"}, status=HTTPStatus.NOT_FOUND, cors=True)
+                return
+            self._send_json({"ok": True, "slug": slug, "token": tok}, cors=True)
+            return
         if parsed.path == "/api/health":
             fed = self._get_federation_manager()
             self._send_json(
@@ -12069,6 +12146,14 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 origin_id = str(self.headers.get("X-Feed-Fed-Origin") or "").strip()[:32]
                 res = fed.ingest_bundle(body, hop=hop, source_origin=origin_id, forward=True)
                 self._send_json({"ok": True, **res}, cors=True)
+                return
+            if parsed.path == "/api/share/short":
+                tok = str((body or {}).get("token") or "").strip()
+                try:
+                    slug = self._get_social_store().create_short_recipe(tok)
+                    self._send_json({"ok": True, "slug": slug, "path": f"/s/{slug}"}, status=HTTPStatus.CREATED, cors=True)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST, cors=True)
                 return
             if parsed.path == "/api/social/vault":
                 try:

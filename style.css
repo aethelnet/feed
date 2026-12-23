@@ -22306,3 +22306,85 @@ body.pos-calm-recovery #grid-plane video {
 body.pos-calm-recovery #grid-viewport {
   filter: sepia(0.06);
 }
+
+/* v227: Calm Front Door (eliminates first-contact UNIX-lab shock while preserving 1-click full studio cockpit) */
+.hud-hint {
+  display: none !important;
+}
+body.is-calm-frontdoor #btn-mode-sheet,
+body.is-calm-frontdoor .brand-sep,
+body.is-calm-frontdoor #space-pills,
+body.is-calm-frontdoor #btn-spaces-overview,
+body.is-calm-frontdoor .calm-adv-item,
+body.is-calm-frontdoor #btn-shelf-toggle,
+body.is-calm-frontdoor #btn-hud-new-note,
+body.is-calm-frontdoor #hud-where .hud-pill-sep {
+  display: none !important;
+}
+#btn-top-more.is-active {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* v227: Inline playable Included Finds & Mixes inside shared #card-recipe= cards */
+.cm-shared-subs {
+  margin: 14px 0;
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-soft, rgba(127, 127, 120, 0.05));
+}
+.cm-shared-subs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.cm-shared-subs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cm-shared-sub-card {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface, #fff);
+}
+.cm-shared-sub-img {
+  width: 68px;
+  height: 68px;
+  object-fit: cover;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.cm-shared-sub-main {
+  flex: 1;
+  min-width: 0;
+}
+.cm-shared-sub-title {
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.3;
+  margin: 2px 0 4px;
+}
+.cm-shared-sub-body {
+  margin-bottom: 8px;
+  line-height: 1.38;
+}
+.cm-shared-sub-acts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+@media (max-width: 520px) {
+  .cm-shared-sub-img {
+    width: 54px;
+    height: 54px;
+  }
+}

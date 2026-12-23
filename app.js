@@ -14506,12 +14506,21 @@
               </div>`
             : "";
           const sharedRecMeta = mergedCard._sharedCardRecipe || null;
-          const sharedStripHtml = sharedRecMeta
+          const sharedParentId = mergedCard._sharedParentCoverId || "";
+          const sharedPrimaryTag = (Array.isArray(mergedCard.tags) && mergedCard.tags[0]) ? `#${mergedCard.tags[0]}` : shortLabel(mergedCard.title || "", 18);
+          const sharedStripHtml = sharedParentId
+            ? `<div class="uf-dock-strip uf-shared-card-strip">
+                <button type="button" class="cm-fmt-btn is-active" data-open-shared-parent="${esc(sharedParentId)}">← ${T("Zurück zur geteilten Karte", "Back to shared card")}</button>
+                <div class="uf-dock-actions">
+                  <button type="button" class="cm-fmt-btn" data-shared-save-bay="${esc(t.baseId)}">${T(`+ In „${shortLabel(sp.name, 16)}“`, `+ Save to "${shortLabel(sp.name, 16)}"`)}</button>
+                </div>
+              </div>`
+            : sharedRecMeta
             ? `<div class="uf-dock-strip uf-shared-card-strip">
                 <span class="uf-dock-label">${T(`Geteilte Karte${sharedRecMeta.from ? ` · ${sharedRecMeta.from}` : ""}`, `Shared card${sharedRecMeta.from ? ` · ${sharedRecMeta.from}` : ""}`)}</span>
                 <div class="uf-dock-actions">
-                  <button type="button" class="cm-fmt-btn is-active" data-shared-save-bay="${esc(t.baseId)}" title="${T(`Karte dauerhaft in „${sp.name}“ sichern`, `Save card permanently to "${sp.name}"`)}">${T(`+ In „${shortLabel(sp.name, 16)}“`, `+ Save to "${shortLabel(sp.name, 16)}"`)}</button>
-                  <button type="button" class="cm-fmt-btn" data-shared-spawn-bay="${esc(t.baseId)}" title="${T("Nur auf Wunsch ein eigenes Fach aus dieser Karte + ihren #Tags anlegen", "Optionally create a dedicated bay from this card + its #tags")}">${T("Als eigenes Fach", "Open as bay")}</button>
+                  <button type="button" class="cm-fmt-btn is-active" data-shared-spawn-bay="${esc(t.baseId)}" title="${T("Eigenes Live-Fach öffnen und sofort weitere Funde dazu laden", "Open as a live bay and fetch fresh matching finds")}">${T(`Mehr zu ${sharedPrimaryTag} entdecken`, `Discover more ${sharedPrimaryTag}`)}</button>
+                  <button type="button" class="cm-fmt-btn" data-shared-save-bay="${esc(t.baseId)}" title="${T(`Karte dauerhaft in „${sp.name}“ sichern`, `Save card permanently to "${sp.name}"`)}">${T(`+ Merken`, `+ Save`)}</button>
                 </div>
               </div>`
             : "";
@@ -26142,6 +26151,36 @@
               })()
       }
       ${bookMoreHtml}
+      ${
+        Array.isArray(realCardObj._sharedSubCards) && realCardObj._sharedSubCards.length
+          ? `<section class="cm-shared-subs" aria-label="${esc(T("Mitgeteilte Funde & Mixe", "Included Finds & Mixes"))}">
+              <div class="cm-shared-subs-head">
+                <span class="mono sm" style="font-weight:700;">${T("Mitgeteilte Funde & Mixe", "Included Finds & Mixes")} (${realCardObj._sharedSubCards.length})</span>
+                <button type="button" class="btn primary sm" data-shared-spawn-bay="${esc(realCardObj.id)}">${T("Mehr dazu entdecken →", "Discover more like this →")}</button>
+              </div>
+              <div class="cm-shared-subs-list">
+                ${realCardObj._sharedSubCards
+                  .map((sc, sIdx) => {
+                    const hasMedia = Array.isArray(sc.blocks) && sc.blocks.some((b) => b && (b.type === "video" || b.type === "audio"));
+                    const extHref = Array.isArray(sc.outgoingLinks) && sc.outgoingLinks[0] ? (sc.outgoingLinks[0].url || sc.outgoingLinks[0][0] || "") : "";
+                    return `<div class="cm-shared-sub-card">
+                      ${sc.coverImage ? `<img class="cm-shared-sub-img" src="${esc(sc.coverImage)}" alt="${esc(sc.title)}" loading="lazy" data-img-fb="hide" />` : ""}
+                      <div class="cm-shared-sub-main">
+                        <div class="cm-shared-sub-meta mono sm muted">${esc(sc.cluster || sc.author || "Feed")}${sc.author && sc.author !== sc.cluster ? ` · ${esc(sc.author)}` : ""}</div>
+                        <div class="cm-shared-sub-title">${esc(sc.title)}</div>
+                        ${sc.body && sc.body !== sc.title ? `<div class="cm-shared-sub-body muted sm">${esc(shortLabel(sc.body, 140))}</div>` : ""}
+                        <div class="cm-shared-sub-acts">
+                          <button type="button" class="btn primary sm" data-open-shared-sub="${esc(realCardObj.id)}::${sIdx}">${hasMedia ? `▶ ${T("Anhören / Öffnen", "Listen / Open")}` : T("Karte öffnen", "Open card")}</button>
+                          ${extHref ? `<a class="btn ghost sm" href="${esc(extHref)}" target="_blank" rel="noopener noreferrer">${T("Quelle ↗", "Source ↗")}</a>` : ""}
+                        </div>
+                      </div>
+                    </div>`;
+                  })
+                  .join("")}
+              </div>
+            </section>`
+          : ""
+      }
       ${viewMode === "all" ? outLinksHtml : ""}
       ${viewMode === "all" ? provHtml : ""}
       ${viewMode === "all" ? backlinksHtml : ""}
@@ -28207,6 +28246,25 @@
     const sharedSpawnBtn = e.target.closest("[data-shared-spawn-bay]");
     if (sharedSpawnBtn) {
       spawnBayFromSharedCard(c);
+      return true;
+    }
+    const sharedSubBtn = e.target.closest("[data-open-shared-sub]");
+    if (sharedSubBtn) {
+      const [covId, rawIdx] = String(sharedSubBtn.dataset.openSharedSub || "").split("::");
+      const covCard = (c && (c.id === covId || c.baseId === covId) ? c : DATA.cards.find((x) => x.id === covId)) || c;
+      const subs = (covCard && Array.isArray(covCard._sharedSubCards)) ? covCard._sharedSubCards : [];
+      const targetSub = subs[Number(rawIdx)];
+      if (targetSub) {
+        targetSub._sharedParentCoverId = covCard.id;
+        targetSub._sharedParentCoverObj = covCard;
+        openCardReader(targetSub);
+      }
+      return true;
+    }
+    const sharedParentBtn = e.target.closest("[data-open-shared-parent]");
+    if (sharedParentBtn) {
+      const pCard = c._sharedParentCoverObj || DATA.cards.find((x) => x.id === sharedParentBtn.dataset.openSharedParent);
+      if (pCard) openCardReader(pCard);
       return true;
     }
     if (e.target.closest("#btn-cm-quick-comment")) {
@@ -42234,6 +42292,43 @@
     if (state.shelfOpen) renderShelfPopover();
   }
 
+  const CALM_COCKPIT_KEY = "feed_full_cockpit_v1";
+  function syncCalmFrontDoor() {
+    if (!document.body) return;
+    let unlocked = false;
+    try {
+      unlocked = localStorage.getItem(CALM_COCKPIT_KEY) === "1";
+      if (!unlocked) {
+        const hasSavedSpaces = Boolean(localStorage.getItem("feed_spaces_v5") || localStorage.getItem("feed_spaces_v4"));
+        const hasUserCards = Boolean(localStorage.getItem("feed_user_cards_v2"));
+        const hasIdentity = Boolean(localStorage.getItem("feed_social_identity_v1"));
+        if (hasSavedSpaces || hasUserCards || hasIdentity) unlocked = true;
+      }
+    } catch {}
+    document.body.classList.toggle("is-calm-frontdoor", !unlocked);
+    const moreBtn = $("#btn-top-more");
+    if (moreBtn) {
+      moreBtn.setAttribute("aria-expanded", unlocked ? "true" : "false");
+      moreBtn.classList.toggle("is-active", unlocked);
+    }
+  }
+  syncCalmFrontDoor();
+
+  $("#btn-top-search")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleShelfPopover(false);
+    openQuickSearch();
+  });
+  $("#btn-top-more")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const currentlyCalm = document.body.classList.contains("is-calm-frontdoor");
+    try { localStorage.setItem(CALM_COCKPIT_KEY, currentlyCalm ? "1" : "0"); } catch {}
+    document.body.classList.toggle("is-calm-frontdoor", !currentlyCalm);
+    const nowFull = !document.body.classList.contains("is-calm-frontdoor");
+    $("#btn-top-more")?.setAttribute("aria-expanded", nowFull ? "true" : "false");
+    $("#btn-top-more")?.classList.toggle("is-active", nowFull);
+  });
+
   $("#btn-shelf-toggle")?.addEventListener("click", (e) => {
     e.stopPropagation();
     toggleShelfPopover();
@@ -43617,10 +43712,57 @@
       subPool = [...subPool, ...related];
     }
 
-    const fromName = (window.FEED_SOCIAL?.getIdentitySync?.()?.name) || T("Freund", "Friend");
+    const fromName = (window.FEED_SOCIAL?.getIdentitySync?.()?.name) || "";
+    const cleanShareAuthor = (a) => {
+      const s = String(a || "").trim();
+      if (!s || /^du(\s*·\s*privat)?$/i.test(s) || /^you(\s*·\s*private)?$/i.test(s)) return fromName || "";
+      return s;
+    };
+    const cleanShareCluster = (cl) => {
+      const s = String(cl || "").trim();
+      if (!s || /^(werkbank|workbench|privat|private|notiz|note)$/i.test(s)) return "";
+      return s;
+    };
+    coverFull.author = cleanShareAuthor(coverFull.author);
+    coverFull.cluster = cleanShareCluster(coverFull.cluster);
+
+    // Infer the ACTUAL adapters that produced this card & its subCards (e.g. mixcloud, bandcamp, audius)
+    // instead of blindly slicing the first 5 default adapters (arxiv, openlibrary...)!
+    const KNOWN_ADAPTER_MAP = {
+      mixcloud: "mixcloud", bandcamp: "bandcamp", audius: "audius", nina: "nina",
+      "internet archive": "archive_audio", archive_audio: "archive_audio", archive_video: "archive_video",
+      peertube: "peertube", dailymotion: "dailymotion", wikimedia: "wikimedia", "are.na": "arena",
+      arena: "arena", openverse: "openverse", arxiv: "arxiv", openlibrary: "openlibrary",
+      "open library": "openlibrary", radio: "radio_browser", discogs: "discogs", youtube: "youtube",
+    };
+    const inferredAdapters = [];
+    const pushAdp = (id) => {
+      const clean = String(id || "").trim().toLowerCase();
+      const mapped = KNOWN_ADAPTER_MAP[clean] || (ADAPTER_IDS.includes(clean) ? clean : "");
+      if (mapped && !inferredAdapters.includes(mapped)) inferredAdapters.push(mapped);
+    };
+    for (const item of [card, ...subPool]) {
+      if (!item) continue;
+      if (item.adapterId) pushAdp(item.adapterId);
+      if (item.cluster) pushAdp(item.cluster);
+      for (const b of item.blocks || []) {
+        if (b && b.provider) pushAdp(b.provider);
+      }
+      if (item.format === "audio" || (item.tags || []).some((tg) => /^(audio|music|dj-set|mixcloud|bandcamp|dubstep|ambient)$/i.test(tg))) {
+        pushAdp("mixcloud");
+        pushAdp("bandcamp");
+        pushAdp("audius");
+        pushAdp("archive_audio");
+      }
+    }
+    for (const a of activeSpaceAdapters(sp)) {
+      if (inferredAdapters.length >= 6) break;
+      pushAdp(a);
+    }
+
     const recCompact = {};
     if (Object.keys(recTags).length) recCompact.t = recTags;
-    const recAdapters = activeSpaceAdapters(sp).slice(0, 5);
+    const recAdapters = inferredAdapters.slice(0, 6);
     if (recAdapters.length) recCompact.a = recAdapters;
     if (card.rssFeedUrl && /^https?:\/\//i.test(card.rssFeedUrl)) recCompact.u = card.rssFeedUrl;
 
@@ -43632,7 +43774,7 @@
       { subLimit: 1, coverOpts: { maxBlocks: 3, maxText: 220, maxBody: 180, maxLinks: 2 }, subOpts: { maxBlocks: 1, maxText: 100, maxBody: 100, maxLinks: 1 } },
       { subLimit: 0, coverOpts: { maxBlocks: 4, maxText: 260, maxBody: 220, maxLinks: 2 }, subOpts: {} },
       { subLimit: 0, coverOpts: { maxBlocks: 2, maxText: 160, maxBody: 140, maxLinks: 1 }, subOpts: {} },
-      { subLimit: 0, coverOpts: { maxBlocks: 1, maxText: 110, maxBody: 100, maxLinks: 1 }, subOpts: {} },
+      { subLimit: 0, coverOpts: { maxBlocks: 1, maxText: 110, maxBody: 100, maxLinks: 1 } },
     ];
 
     let chosenToken = "";
@@ -43640,8 +43782,19 @@
     let chosenSubsCount = 0;
     for (const tier of tiers) {
       const cov = sanitizeCardForRecipeShare(card, tier.coverOpts);
+      if (cov) {
+        cov.author = cleanShareAuthor(cov.author);
+        cov.cluster = cleanShareCluster(cov.cluster);
+      }
       const subs = tier.subLimit > 0
-        ? subPool.slice(0, tier.subLimit).map((sc) => sanitizeCardForRecipeShare(sc, tier.subOpts)).filter(Boolean)
+        ? subPool.slice(0, tier.subLimit).map((sc) => {
+            const s = sanitizeCardForRecipeShare(sc, tier.subOpts);
+            if (s) {
+              s.author = cleanShareAuthor(s.author);
+              s.cluster = cleanShareCluster(s.cluster);
+            }
+            return s;
+          }).filter(Boolean)
         : [];
       const compactPayload = {
         v: 2,
@@ -43658,7 +43811,29 @@
     }
 
     const hash = `#card-recipe=${chosenToken}`;
-    const fullUrl = `${location.origin}${location.pathname}${hash}`;
+    let fullUrl = `${location.origin}${location.pathname}${hash}`;
+    let isShortSelfLink = false;
+    // First-party content-addressed short link on our own Feed server (zero third-party redirectors, ~43 chars!)
+    if (/^https?:$/i.test(location.protocol)) {
+      try {
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const tId = ctrl ? setTimeout(() => ctrl.abort(), 1600) : null;
+        const res = await fetch("/api/share/short", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: chosenToken }),
+          ...(ctrl ? { signal: ctrl.signal } : {}),
+        });
+        if (tId) clearTimeout(tId);
+        if (res && res.ok) {
+          const jd = await res.json();
+          if (jd && jd.ok && jd.slug) {
+            fullUrl = `${location.origin}/s/${jd.slug}`;
+            isShortSelfLink = true;
+          }
+        }
+      } catch {}
+    }
     let copied = false;
     try {
       await navigator.clipboard?.writeText(fullUrl);
@@ -43677,7 +43852,9 @@
         ta.remove();
       } catch {}
     }
-    const layerNote = chosenSubsCount > 0
+    const layerNote = isShortSelfLink
+      ? T(`Kurzlink · ${fullUrl.length} Z.`, `short link · ${fullUrl.length} chars`)
+      : chosenSubsCount > 0
       ? T(`${chosenSubsCount} Schichten · ${fullUrl.length} Z.`, `${chosenSubsCount} layers · ${fullUrl.length} chars`)
       : T(`kompakt · ${fullUrl.length} Z.`, `compact · ${fullUrl.length} chars`);
     toast(
@@ -43702,6 +43879,21 @@
         }
         return b;
       });
+    const normIncomingLabel = (s, fallback) => {
+      const v = String(s || "").trim();
+      if (!v || /^du(\s*·\s*privat)?$/i.test(v) || /^you(\s*·\s*private)?$/i.test(v) || /^(werkbank|workbench)$/i.test(v)) {
+        return fallback;
+      }
+      return v;
+    };
+    const hasSubItems = Array.isArray(obj.subCards) && obj.subCards.some((sc) => sc && sc.title);
+    const rawCoverBody = String(obj.cover.body || "").trim();
+    const isRedundantStubBody = hasSubItems && rawCoverBody.toLowerCase() === String(obj.cover.title || "").trim().toLowerCase();
+    const coverBlocksRaw = Array.isArray(obj.cover.blocks) && obj.cover.blocks.length
+      ? proxySharedBlocks(obj.cover.blocks).filter((b) => !(isRedundantStubBody && b && b.type === "text" && String(b.text || "").trim().toLowerCase() === rawCoverBody.toLowerCase()))
+      : (isRedundantStubBody ? [] : [{ type: "text", text: rawCoverBody }]);
+    const cleanAuthor = normIncomingLabel(obj.cover.author, obj.from || T("Geteilt", "Shared"));
+    const cleanCluster = normIncomingLabel(obj.cover.cluster, T("Geteilte Karte", "Shared Card"));
     const coverId = `cr-cover-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const coverCard = {
       id: coverId,
@@ -43710,18 +43902,18 @@
       pool: "freunde",
       isUserLocal: false,
       isIsolatedRecipeCover: true,
-      cluster: obj.cover.cluster || obj.cover.author || T("Geteilte Karte", "Shared Card"),
-      author: obj.cover.author || obj.from || T("Freund", "Friend"),
-      initials: String(obj.cover.author || "RK").slice(0, 2).toUpperCase(),
+      cluster: cleanCluster,
+      author: cleanAuthor,
+      initials: String(cleanAuthor || "FD").slice(0, 2).toUpperCase(),
       meta: `${T("Geteilte Karte", "Shared card")}${obj.from ? ` · ${obj.from}` : ""}`,
       color: obj.cover.color || "#368470",
       format: obj.cover.format || "text",
       title: obj.cover.title,
-      body: obj.cover.body || "",
+      body: isRedundantStubBody ? "" : rawCoverBody,
       coverImage: obj.cover.coverImage ? proxyImageUrlIfExternal(obj.cover.coverImage) : null,
       tags: Array.isArray(obj.cover.tags) ? obj.cover.tags : [],
       outgoingLinks: Array.isArray(obj.cover.outgoingLinks) ? obj.cover.outgoingLinks : [],
-      blocks: Array.isArray(obj.cover.blocks) && obj.cover.blocks.length ? proxySharedBlocks(obj.cover.blocks) : [{ type: "text", text: obj.cover.body || "" }],
+      blocks: coverBlocksRaw,
       minutesAgo: 1,
       visibility: "public",
       calmFriendly: true,
@@ -43733,15 +43925,18 @@
     };
     const subObjs = (Array.isArray(obj.subCards) ? obj.subCards : []).slice(0, 4).filter((sc) => sc && sc.title).map((sc, idx) => {
       const sid = `cr-sub-${Date.now().toString(36)}-${idx}`;
+      const sAuthor = normIncomingLabel(sc.author, obj.from || "Feed");
+      const sCluster = normIncomingLabel(sc.cluster, sAuthor || T("Fund", "Find"));
       return {
         id: sid,
+        baseId: sid,
         cid: makeCid(sid + sc.title),
         pool: "freunde",
         isDepthChildOf: coverId,
-        cluster: sc.cluster || sc.author || T("Schicht", "Layer"),
-        author: sc.author || obj.from || "Feed",
-        initials: String(sc.author || "SC").slice(0, 2).toUpperCase(),
-        meta: `${T("Schicht unter", "Layer under")} ${shortLabel(coverCard.title, 20)}`,
+        cluster: sCluster,
+        author: sAuthor,
+        initials: String(sAuthor || "SC").slice(0, 2).toUpperCase(),
+        meta: `${sCluster}${sAuthor && sAuthor !== sCluster ? ` · ${sAuthor}` : ""}`,
         color: sc.color || coverCard.color,
         format: sc.format || "text",
         title: sc.title,
@@ -43755,7 +43950,13 @@
         calmFriendly: true,
       };
     });
-    if (subObjs.length) coverCard.depthFloors = { "-1": subObjs };
+    if (subObjs.length) {
+      coverCard.depthFloors = { "-1": subObjs };
+      coverCard._sharedSubCards = subObjs;
+      for (const so of subObjs) {
+        if (!DATA.cards.some((x) => x.id === so.id)) DATA.cards.push(so);
+      }
+    }
 
     // Scrub #card-recipe= from URL bar immediately so reload never re-opens a duplicate
     if (fromUrlHash && location.hash && location.hash.startsWith("#card-recipe=")) {
@@ -43781,6 +43982,9 @@
     if (!sp) return;
     const cleanCard = { ...card };
     delete cleanCard._sharedCardRecipe;
+    delete cleanCard._sharedSubCards;
+    delete cleanCard._sharedParentCoverObj;
+    delete cleanCard._sharedParentCoverId;
     cleanCard.dugForSpaceId = sp.id;
     cleanCard.dugForSpaceIds = Array.from(new Set([sp.id, ...(Array.isArray(cleanCard.dugForSpaceIds) ? cleanCard.dugForSpaceIds : [])]));
     await upsertPersistedCard(cleanCard, false);
@@ -43804,12 +44008,32 @@
     const spId = `cr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const cleanCard = { ...card, originSpaceId: spId, dugForSpaceId: spId, dugForSpaceIds: [spId] };
     delete cleanCard._sharedCardRecipe;
+    delete cleanCard._sharedSubCards;
+    delete cleanCard._sharedParentCoverObj;
+    delete cleanCard._sharedParentCoverId;
     await upsertPersistedCard(cleanCard, false);
     const depthSubs = (cleanCard.depthFloors && Array.isArray(cleanCard.depthFloors["-1"])) ? cleanCard.depthFloors["-1"] : [];
+    const savedSubIds = [];
     for (const sc of depthSubs) {
-      if (sc && sc.id) await upsertPersistedCard({ ...sc, originSpaceId: spId }, false);
+      if (sc && sc.id) {
+        const cSub = { ...sc, originSpaceId: spId, dugForSpaceId: spId, dugForSpaceIds: [spId] };
+        delete cSub._sharedParentCoverObj;
+        delete cSub._sharedParentCoverId;
+        await upsertPersistedCard(cSub, false);
+        savedSubIds.push(cSub.id);
+      }
     }
     const recTags = meta.recipe && meta.recipe.tags && typeof meta.recipe.tags === "object" ? meta.recipe.tags : {};
+    const inferredAdps = [];
+    for (const sc of [cleanCard, ...depthSubs]) {
+      const cl = String((sc && (sc.adapterId || sc.cluster)) || "").trim().toLowerCase();
+      if (cl && ADAPTER_IDS.includes(cl) && !inferredAdps.includes(cl)) inferredAdps.push(cl);
+      for (const b of (sc && sc.blocks) || []) {
+        if (b && b.provider && ADAPTER_IDS.includes(b.provider) && !inferredAdps.includes(b.provider)) inferredAdps.push(b.provider);
+      }
+    }
+    const passedAdps = (meta.recipe && Array.isArray(meta.recipe.adapters)) ? meta.recipe.adapters : [];
+    const mergedAdps = Array.from(new Set([...inferredAdps, ...passedAdps])).filter((a) => ADAPTER_IDS.includes(a));
     const sp = {
       id: spId,
       name: `◈ ${shortLabel(cleanCard.title, 22)}`,
@@ -43820,18 +44044,18 @@
       substancePref: 0,
       formatFilter: { include: [], exclude: [] },
       curators: {},
-      sources: ["freunde"],
-      liveOnly: false,
-      collectionOnly: true,
+      sources: ["offen", "freunde"],
+      liveOnly: !IS_DEMO_BOOT,
+      collectionOnly: false,
       isIsolatedCardRecipe: true,
-      curatedCardIds: [cleanCard.id],
+      curatedCardIds: [cleanCard.id, ...savedSubIds],
       pinnedHome: true,
       lastUsedAt: Date.now(),
       tagGroups: [{ name: shortLabel(cleanCard.title, 24), tags: recTags }],
     };
     state.spaces.push(sp);
-    if (meta.recipe && Array.isArray(meta.recipe.adapters) && meta.recipe.adapters.length) {
-      setActiveSpaceAdapters(meta.recipe.adapters, sp);
+    if (mergedAdps.length) {
+      setActiveSpaceAdapters(mergedAdps, sp);
     }
     state.activeSpaceId = spId;
     state.unfoldedCard = null;
@@ -43844,7 +44068,7 @@
       color: cleanCard.color,
       title: cleanCard.title,
       body: cleanCard.body,
-      tags: cleanCard.tags,
+      tags: Array.isArray(cleanCard.tags) ? cleanCard.tags : [],
     }];
     state.placementsBySpace[spId] = { [cleanCard.id]: { gx: 0, gy: 0, neighbors: null } };
     state.floorZ = 0;
@@ -43855,7 +44079,11 @@
     persistPinsLocal();
     renderSpacePills();
     renderGrid();
-    toast(T(`Eigenes Fach „${sp.name}“ angelegt!`, `Created dedicated bay "${sp.name}"!`));
+    toast(T(`Live-Fach „${sp.name}“ geöffnet — suche weitere Funde…`, `Opened live bay "${sp.name}" — fetching fresh finds…`));
+    const seedQuery = (Object.keys(recTags)[0] || cleanCard.title || "").trim();
+    if (seedQuery) {
+      setTimeout(() => { digWithAdapters({ customQuery: seedQuery }); }, 80);
+    }
   }
 
   /* ==================== v77: VIDEO SUBTITLES (CC / SRT->VTT) & LIVE CO-WATCH ==================== */
@@ -44192,6 +44420,35 @@
   });
 
   function checkArtifactHashOpen() {
+    const shortMatch = (location.pathname || "").match(/^\/s\/([a-f0-9]{6,24})\/?$/i);
+    if (shortMatch) {
+      const slug = shortMatch[1].toLowerCase();
+      try { history.replaceState(null, "", "/" + (location.search || "")); } catch {}
+      fetch(`/api/share/short?slug=${encodeURIComponent(slug)}`)
+        .then((r) => (r && r.ok ? r.json() : null))
+        .then((d) => {
+          if (d && d.ok && d.token) {
+            return openCardRecipeFromHash(`#card-recipe=${d.token}`, { fromUrlHash: false });
+          }
+          toast(T("Kurzlink nicht gefunden oder abgelaufen", "Short link not found or expired"));
+          return false;
+        })
+        .catch(() => {
+          toast(T("Kurzlink konnte nicht geladen werden", "Could not load short link"));
+        });
+      return;
+    }
+    const digHashMatch = (location.hash || "").match(/^#(?:dig|q)=([^&]+)(?:&src=([^&]+))?/i);
+    if (digHashMatch) {
+      const qRaw = decodeURIComponent(digHashMatch[1].replace(/\+/g, " ")).trim();
+      const srcRaw = digHashMatch[2] ? decodeURIComponent(digHashMatch[2]).split(",").map((s) => s.trim().toLowerCase()).filter((s) => ADAPTER_IDS.includes(s)) : [];
+      try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+      if (qRaw) {
+        if (srcRaw.length) setActiveSpaceAdapters(srcRaw, activeSpace());
+        setTimeout(() => { digWithAdapters({ customQuery: qRaw }); }, 120);
+      }
+      return;
+    }
     const rawHashOrSearch =
       location.hash && location.hash.startsWith("#card-recipe=")
         ? location.hash

@@ -1821,8 +1821,76 @@
       "+ Cite": "+ Цитата",
     },
   };
+  const V227_PHRASES = {
+    es: {
+      "Search": "Buscar",
+      "More": "Más",
+      "Included Finds & Mixes": "Hallazgos y mezclas incluidos",
+      "Discover more like this →": "Descubrir más así →",
+      "Listen / Open": "Escuchar / Abrir",
+      "Back to shared card": "Volver a la tarjeta compartida",
+      "Full-screen Sheet (Markdown & LaTeX block editor + card database)": "Hoja a pantalla completa (editor de bloques Markdown y LaTeX + base de tarjetas)",
+      "Search & discover topics, music, articles, or links (key /)": "Buscar y descubrir temas, música, artículos o enlaces (tecla /)",
+      "Show or hide advanced workspace tools (Sheet, Bays, Circle, Format)": "Mostrar u ocultar herramientas avanzadas (Hoja, Espacios, Círculo, Formato)",
+    },
+    fr: {
+      "Search": "Rechercher",
+      "More": "Plus",
+      "Included Finds & Mixes": "Trouvailles et mixes inclus",
+      "Discover more like this →": "Découvrir plus comme ceci →",
+      "Listen / Open": "Écouter / Ouvrir",
+      "Back to shared card": "Retour à la carte partagée",
+      "Full-screen Sheet (Markdown & LaTeX block editor + card database)": "Feuille plein écran (éditeur Markdown et LaTeX + base de cartes)",
+      "Search & discover topics, music, articles, or links (key /)": "Rechercher et découvrir sujets, musique, articles ou liens (touche /)",
+      "Show or hide advanced workspace tools (Sheet, Bays, Circle, Format)": "Afficher ou masquer les outils avancés (Feuille, Espaces, Cercle, Format)",
+    },
+    ar: {
+      "Search": "بحث",
+      "More": "المزيد",
+      "Included Finds & Mixes": "المكتشفات والمقاطع المرفقة",
+      "Discover more like this →": "اكتشف المزيد مثل هذا ←",
+      "Listen / Open": "استماع / فتح",
+      "Back to shared card": "العودة إلى البطاقة المشتركة",
+      "Full-screen Sheet (Markdown & LaTeX block editor + card database)": "صفحة ملء الشاشة (محرر Markdown وLaTeX + قاعدة البطاقات)",
+      "Search & discover topics, music, articles, or links (key /)": "البحث واكتشاف المواضيع أو الموسيقى أو الروابط (مفتاح /)",
+      "Show or hide advanced workspace tools (Sheet, Bays, Circle, Format)": "إظهار أو إخفاء الأدوات المتقدمة (صفحة، أقسام، دائرة، تنسيق)",
+    },
+    fa: {
+      "Search": "جستجو",
+      "More": "بیشتر",
+      "Included Finds & Mixes": "یافته‌ها و میکس‌های همراه",
+      "Discover more like this →": "کشف موارد مشابه ←",
+      "Listen / Open": "شنیدن / باز کردن",
+      "Back to shared card": "بازگشت به کارت اشتراکی",
+      "Full-screen Sheet (Markdown & LaTeX block editor + card database)": "برگه تمام‌صفحه (ویرایشگر Markdown و LaTeX + پایگاه کارت‌ها)",
+      "Search & discover topics, music, articles, or links (key /)": "جستجو و کشف موضوعات، موسیقی، مقاله‌ها یا لینک‌ها (کلید /)",
+      "Show or hide advanced workspace tools (Sheet, Bays, Circle, Format)": "نمایش یا پنهان‌کردن ابزارهای پیشرفته (برگه، بخش‌ها، حلقه، قالب)",
+    },
+    zh: {
+      "Search": "搜索",
+      "More": "更多",
+      "Included Finds & Mixes": "附带发现与混音",
+      "Discover more like this →": "发现更多类似内容 →",
+      "Listen / Open": "收听 / 打开",
+      "Back to shared card": "返回分享卡片",
+      "Full-screen Sheet (Markdown & LaTeX block editor + card database)": "全屏单页（Markdown 与 LaTeX 块编辑器 + 卡片库）",
+      "Search & discover topics, music, articles, or links (key /)": "搜索与发现主题、音乐、文章或链接（快捷键 /）",
+      "Show or hide advanced workspace tools (Sheet, Bays, Circle, Format)": "显示或隐藏进阶工作区工具（单页、分区、圈子、格式）",
+    },
+    ru: {
+      "Search": "Поиск",
+      "More": "Ещё",
+      "Included Finds & Mixes": "Приложенные находки и миксы",
+      "Discover more like this →": "Найти ещё похожее →",
+      "Listen / Open": "Слушать / Открыть",
+      "Back to shared card": "Назад к общей карточке",
+      "Full-screen Sheet (Markdown & LaTeX block editor + card database)": "Полноэкранный лист (блочный редактор Markdown и LaTeX + база карточек)",
+      "Search & discover topics, music, articles, or links (key /)": "Поиск и открытие тем, музыки, статей или ссылок (клавиша /)",
+      "Show or hide advanced workspace tools (Sheet, Bays, Circle, Format)": "Показать или скрыть расширенные инструменты (Лист, Разделы, Круг, Формат)",
+    },
+  };
   for (const [lc, extra] of Object.entries(EXTRA_PHRASES)) {
-    PHRASES[lc] = { ...(PHRASES[lc] || {}), ...extra };
+    PHRASES[lc] = { ...(PHRASES[lc] || {}), ...extra, ...(V227_PHRASES[lc] || {}) };
   }
 
   function t(de, en) {
@@ -1951,6 +2019,8 @@
     "#btn-top-lock": "Lock",
     "#device-lock-title": "Device locked",
     "#btn-lock-panic-wipe": "Emergency wipe (1s)",
+    "#btn-top-search": "Search",
+    "#btn-top-more": "More",
   };
 
   const STATIC_PLACEHOLDERS = {
@@ -1979,6 +2049,8 @@
     "#btn-shelf-toggle": "Desk grid, proximity, pins, recipe & trail",
     "#btn-hud-search": "Quick search (/)",
     "#btn-hud-privacy": "Imprint (§ 5 DDG) & Privacy (GDPR)",
+    "#btn-top-search": "Search & discover topics, music, articles, or links (key /)",
+    "#btn-top-more": "Show or hide advanced workspace tools (Sheet, Bays, Circle, Format)",
   };
 
   const savedDeText = new Map();
@@ -2109,13 +2181,14 @@
       btn.setAttribute("aria-pressed", on ? "true" : "false");
     });
 
-    // Update Blatt mode tab
+    // Update Blatt mode tab (routed through t() so FA/AR/ES/FR/ZH/RU never leak English!)
     const sheetBtn = document.getElementById("btn-mode-sheet");
     if (sheetBtn) {
       sheetBtn.textContent = t("Blatt", "Sheet");
-      sheetBtn.title = en
-        ? "Full-screen Sheet (Markdown & LaTeX block editor + card database)"
-        : "Vollbild-Blatt (Block-Editor mit Markdown, LaTeX & Karten-Datenbank)";
+      sheetBtn.title = t(
+        "Vollbild-Blatt (Block-Editor mit Markdown, LaTeX & Karten-Datenbank)",
+        "Full-screen Sheet (Markdown & LaTeX block editor + card database)"
+      );
     }
   }
 
