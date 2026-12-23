@@ -11344,6 +11344,16 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._apply_app_csp = False
         self._no_cache_sw = False
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.startswith("/s/"):
+            m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
+            tok = self._get_social_store().get_short_recipe(m_short.group(1)) if m_short else None
+            target_loc = f"/#card-recipe={tok}" if tok else "/"
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", target_loc)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if parsed.path == "/api/proxy/audio":
             self._handle_proxy_audio(parsed, head_only=True)
             return
@@ -12096,6 +12106,16 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self.send_error(HTTPStatus.BAD_REQUEST, str(exc))
             except Exception:
                 self.send_error(HTTPStatus.BAD_GATEWAY, "Image fetch failed")
+            return
+        if parsed.path.startswith("/s/"):
+            m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
+            tok = self._get_social_store().get_short_recipe(m_short.group(1)) if m_short else None
+            target_loc = f"/#card-recipe={tok}" if tok else "/"
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", target_loc)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         if parsed.path == "/api/proxy/audio":
             self._handle_proxy_audio(parsed, head_only=False)
