@@ -9106,6 +9106,18 @@ class SocialStore:
                     """
                 )
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_shared_recipes_exp ON shared_recipes(expires_at)")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS live_sheets (
+                        sheet_id TEXT PRIMARY KEY,
+                        edit_secret_hash TEXT NOT NULL,
+                        token TEXT NOT NULL,
+                        title TEXT NOT NULL DEFAULT '',
+                        updated_at INTEGER NOT NULL
+                    )
+                    """
+                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_live_sheets_upd ON live_sheets(updated_at)")
 
     def create_short_recipe(self, raw_token: str, ttl_days: int = 180) -> str:
         tok = str(raw_token or "").strip()
@@ -9154,6 +9166,75 @@ class SocialStore:
                     conn.execute("DELETE FROM shared_recipes WHERE slug = ?", (slug,))
                     return None
                 return str(row["token"])
+
+    def upsert_live_sheet(
+        self,
+        raw_sheet_id: str,
+        raw_secret: str,
+        raw_token: str,
+        raw_title: str = "",
+    ) -> dict:
+        sid = str(raw_sheet_id or "").strip().lower()
+        if not sid:
+            sid = secrets.token_hex(5)
+        if not re.fullmatch(r"[a-f0-9]{8,24}", sid):
+            raise ValueError("Ungültige Live-Blatt-ID")
+        sec = str(raw_secret or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,96}", sec):
+            raise ValueError("Ungültiger Schreib-Schlüssel")
+        tok = str(raw_token or "").strip()
+        if tok.startswith("#sheet="):
+            tok = tok[len("#sheet="):].strip()
+        elif tok.startswith("sheet:"):
+            tok = tok[len("sheet:"):].strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{12,65536}", tok):
+            raise ValueError("Ungültiges Blatt-Token")
+        title = str(raw_title or "").strip()[:120]
+        sec_hash = hashlib.sha256(sec.encode("utf-8")).hexdigest()
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT edit_secret_hash, updated_at FROM live_sheets WHERE sheet_id = ?",
+                    (sid,),
+                ).fetchone()
+                if row is not None:
+                    if not hmac.compare_digest(str(row["edit_secret_hash"]), sec_hash):
+                        raise PermissionError("Schreib-Schlüssel passt nicht zu diesem Blatt")
+                    prev_ms = int(row["updated_at"] or 0)
+                    upd_ms = max(now_ms, prev_ms + 1)
+                    conn.execute(
+                        "UPDATE live_sheets SET token = ?, title = ?, updated_at = ? WHERE sheet_id = ?",
+                        (tok, title, upd_ms, sid),
+                    )
+                    created = False
+                else:
+                    upd_ms = now_ms
+                    conn.execute(
+                        "INSERT INTO live_sheets (sheet_id, edit_secret_hash, token, title, updated_at) VALUES (?, ?, ?, ?, ?)",
+                        (sid, sec_hash, tok, title, upd_ms),
+                    )
+                    created = True
+        return {"id": sid, "title": title, "updated_at": upd_ms, "created": created}
+
+    def get_live_sheet(self, raw_sheet_id: str) -> dict | None:
+        sid = str(raw_sheet_id or "").strip().lower()
+        if not re.fullmatch(r"[a-f0-9]{8,24}", sid):
+            return None
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT sheet_id, token, title, updated_at FROM live_sheets WHERE sheet_id = ?",
+                    (sid,),
+                ).fetchone()
+                if not row:
+                    return None
+                return {
+                    "id": str(row["sheet_id"]),
+                    "token": str(row["token"]),
+                    "title": str(row["title"] or ""),
+                    "updated_at": int(row["updated_at"] or 0),
+                }
 
     def _purge_expired_unlocked(self, conn: sqlite3.Connection, now_ts: int) -> dict:
         """Purge expired E2EE posts & abandoned ciphertexts; PRAGMA secure_delete=ON zeroes freed pages."""
@@ -11352,6 +11433,15 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._apply_app_csp = False
         self._no_cache_sw = False
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.startswith("/l/"):
+            m_live = re.fullmatch(r"/l/([a-f0-9]{8,24})/?", parsed.path.lower())
+            target_loc = f"/?live-sheet={m_live.group(1)}" if m_live else "/"
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", target_loc)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if parsed.path.startswith("/s/"):
             m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
             tok = self._get_social_store().get_short_recipe(m_short.group(1)) if m_short else None
@@ -11645,6 +11735,15 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._explicit_csp_sent = False
         self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.startswith("/l/"):
+            m_live = re.fullmatch(r"/l/([a-f0-9]{8,24})/?", parsed.path.lower())
+            target_loc = f"/?live-sheet={m_live.group(1)}" if m_live else "/"
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", target_loc)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if parsed.path.startswith("/s/"):
             m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
             tok = self._get_social_store().get_short_recipe(m_short.group(1)) if m_short else None
@@ -11654,6 +11753,17 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Content-Length", "0")
             self.end_headers()
+            return
+        if parsed.path == "/api/sheet/live":
+            if not self._check_rate(API_RATE_LIMITER):
+                return
+            qs = urllib.parse.parse_qs(parsed.query)
+            sid = (qs.get("id") or [""])[0].strip().lower()
+            rec = self._get_social_store().get_live_sheet(sid)
+            if not rec:
+                self._send_json({"ok": False, "error": "Live-Blatt nicht gefunden"}, status=HTTPStatus.NOT_FOUND, cors=True)
+                return
+            self._send_json({"ok": True, **rec}, cors=True)
             return
         if parsed.path == "/api/share/short":
             if not self._check_rate(API_RATE_LIMITER):
@@ -12115,6 +12225,15 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
             except Exception:
                 self.send_error(HTTPStatus.BAD_GATEWAY, "Image fetch failed")
             return
+        if parsed.path.startswith("/l/"):
+            m_live = re.fullmatch(r"/l/([a-f0-9]{8,24})/?", parsed.path.lower())
+            target_loc = f"/?live-sheet={m_live.group(1)}" if m_live else "/"
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", target_loc)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if parsed.path.startswith("/s/"):
             m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
             tok = self._get_social_store().get_short_recipe(m_short.group(1)) if m_short else None
@@ -12174,6 +12293,24 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 origin_id = str(self.headers.get("X-Feed-Fed-Origin") or "").strip()[:32]
                 res = fed.ingest_bundle(body, hop=hop, source_origin=origin_id, forward=True)
                 self._send_json({"ok": True, **res}, cors=True)
+                return
+            if parsed.path == "/api/sheet/live":
+                try:
+                    rec = self._get_social_store().upsert_live_sheet(
+                        (body or {}).get("sheet_id") or (body or {}).get("id") or "",
+                        (body or {}).get("edit_secret") or "",
+                        (body or {}).get("token") or "",
+                        (body or {}).get("title") or "",
+                    )
+                    self._send_json(
+                        {"ok": True, **rec, "path": f"/l/{rec['id']}"},
+                        status=HTTPStatus.CREATED if rec.get("created") else HTTPStatus.OK,
+                        cors=True,
+                    )
+                except PermissionError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.FORBIDDEN, cors=True)
+                except ValueError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST, cors=True)
                 return
             if parsed.path == "/api/share/short":
                 tok = str((body or {}).get("token") or "").strip()

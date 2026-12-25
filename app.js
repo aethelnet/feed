@@ -44420,6 +44420,38 @@
   });
 
   function checkArtifactHashOpen() {
+    const qsParams = new URLSearchParams(location.search || "");
+    const livePathMatch = (location.pathname || "").match(/^\/l\/([a-f0-9]{8,24})\/?$/i);
+    const liveHashMatch = (location.hash || "").match(/^#live-sheet=([a-f0-9]{8,24})(?:&edit=([A-Za-z0-9_-]{16,96}))?/i);
+    const liveIdFromUrl = (qsParams.get("live-sheet") || (livePathMatch && livePathMatch[1]) || (liveHashMatch && liveHashMatch[1]) || "").trim().toLowerCase();
+    if (liveIdFromUrl && /^[a-f0-9]{8,24}$/.test(liveIdFromUrl)) {
+      const editHashM = (location.hash || "").match(/#edit=([A-Za-z0-9_-]{16,96})/i);
+      const editSecret = (editHashM && editHashM[1]) || (liveHashMatch && liveHashMatch[2]) || "";
+      // Immediately strip ?live-sheet= and #edit= from address bar so edit_secret never lingers in history!
+      try { history.replaceState(null, "", "/"); } catch {}
+      if (window.FEED_SHEET && typeof window.FEED_SHEET.openLiveSheetById === "function") {
+        window.FEED_SHEET.openLiveSheetById(liveIdFromUrl, editSecret)
+          .then((doc) => {
+            if (!doc) {
+              toast(T("Live-Blatt nicht gefunden", "Live sheet not found"));
+              return;
+            }
+            if (document.body.classList.contains("is-calm-frontdoor")) {
+              document.body.classList.remove("is-calm-frontdoor");
+            }
+            setAppMode("sheet");
+            toast(
+              doc.liveSecret
+                ? T(`Live-Blatt „${shortLabel(doc.title || "Blatt", 30)}“ geöffnet (2-Wege-Sync aktiv)`, `Opened Live sheet "${shortLabel(doc.title || "Sheet", 30)}" (2-way sync active)`)
+                : T(`Live-Abo „${shortLabel(doc.title || "Blatt", 30)}“ geöffnet`, `Opened Live subscription "${shortLabel(doc.title || "Sheet", 30)}"`)
+            );
+          })
+          .catch(() => {
+            toast(T("Live-Blatt konnte nicht geladen werden", "Could not load live sheet"));
+          });
+      }
+      return;
+    }
     const shortMatch = (location.pathname || "").match(/^\/s\/([a-f0-9]{6,24})\/?$/i);
     if (shortMatch) {
       const slug = shortMatch[1].toLowerCase();

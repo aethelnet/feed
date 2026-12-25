@@ -1456,6 +1456,9 @@
     if (!skipFeedSync && doc && doc.portfolioPub && doc.portfolioPub.postId) {
       scheduleLinkedRelaySync(doc);
     }
+    if (!skipFeedSync && doc && doc.liveId && doc.liveSecret) {
+      scheduleLiveSheetPush(doc);
+    }
   }
 
   function countWords(doc) {
@@ -4268,12 +4271,20 @@
         }
       </div>`;
 
+    const isForeignLive = Boolean(doc.liveId && !doc.liveSecret);
+    const foreignLiveBarHtml = isForeignLive
+      ? `<div class="sh-playlist-bar">
+           <span class="mono sm">${T("↻ Live-Abo (fremdes Blatt · aktualisiert sich automatisch)", "↻ Live subscription (external sheet · auto-updates)")}</span>
+           <button type="button" class="sh-tb-btn" id="btn-sh-live-refresh">${T("↻ Prüfen", "↻ Check")}</button>
+           <button type="button" class="sh-tb-btn is-primary" id="btn-sh-live-fork" title="${T("Eigene bearbeitbare Kopie in deinem Fach anlegen (Original-Abo bleibt erhalten)", "Create your own editable copy in your bay (keeps subscription intact)")}">${T("Eigene Kopie", "Fork copy")}</button>
+         </div>`
+      : "";
     const sheetTracks = collectSheetPlayableTracks(doc);
     const sheetPlaying = Boolean(sheetTracks.length && sheetState.bridge?.isSheetPlaying?.(doc.id));
     const playlistBarHtml = sheetTracks.length
       ? `<div class="sh-playlist-bar">
            <button type="button" class="sh-tb-btn ${sheetPlaying ? "active" : "is-primary"}" id="btn-sh-play-all" title="${T("Alle Tracks dieses Blatts in der aktuellen Reihenfolge abspielen", "Play all tracks on this sheet in current order")}">${sheetPlaying ? `■ ${T("Stopp", "Stop")}` : `▶ ${T("Blatt abspielen", "Play sheet")} (${sheetTracks.length})`}</button>
-           <span class="mono sm muted">${sheetTracks.length} ${sheetTracks.length === 1 ? "Track" : "Tracks"} · ${T("per ⋮⋮ frei sortierbar", "drag ⋮⋮ to reorder")}</span>
+           <span class="mono sm muted">${sheetTracks.length} ${sheetTracks.length === 1 ? "Track" : "Tracks"}${!isPreview && !isForeignLive ? ` · ${T("per ⋮⋮ frei sortierbar", "drag ⋮⋮ to reorder")}` : ""}</span>
          </div>`
       : "";
 
@@ -4502,7 +4513,7 @@
                   })()
                 : ""
             }
-            <button type="button" class="sh-tb-btn" id="btn-sh-share-link" title="${T("Blatt-Link teilen (#sheet= / Kurzlink — teilbar oder direkt in Odyssey abspielbar)", "Share sheet link (#sheet= / short link — shareable or playable in Odyssey)")}">${T("Link", "Link")}</button>
+            <button type="button" class="sh-tb-btn ${doc.liveId ? "active" : ""}" id="btn-sh-share-link" title="${doc.liveId ? T("Fester Live-Link (/l/...) kopieren — Änderungen aktualisieren sich automatisch (auch in Odyssey)", "Copy persistent Live link (/l/...) — edits auto-sync (incl. Odyssey)") : T("Lebenden Blatt-Link (/l/...) erzeugen & kopieren — teilbar oder direkt in Odyssey abspielbar", "Create & copy live sheet link (/l/...) — shareable or playable in Odyssey")}">${doc.liveId ? T("Link · live", "Link · live") : T("Link", "Link")}</button>
             <button type="button" class="sh-tb-btn" id="btn-sh-export-html" title="${T("Eigenständige 1-Datei-HTML5-Webseite laden", "Download standalone 1-file HTML5 page")}">HTML5 ↓</button>
             <button type="button" class="sh-tb-btn" id="btn-sh-export-md" title="${T("Als Markdown (.md) kopieren", "Copy as Markdown (.md)")}">MD</button>
           </div>
@@ -4667,6 +4678,7 @@
                      <input type="text" id="sh-doc-subtitle" class="sh-doc-sub-inp" value="${esc(doc.subtitle || "")}" placeholder="${T("Untertitel oder Leitgedanke (optional)…", "Subtitle or lead line (optional)…")}" />`
               }
               ${tagsHtml}
+              ${foreignLiveBarHtml}
               ${playlistBarHtml}
             </header>
             ${
@@ -4704,6 +4716,15 @@
     document.addEventListener("selectionchange", () => {
       if (document.body.dataset.appMode !== "sheet") return;
       positionFormatPopover();
+    });
+    const checkActiveLiveOnFocus = () => {
+      if (document.body.dataset.appMode !== "sheet") return;
+      const cur = activeDoc();
+      if (cur && cur.liveId) pullLiveSheetIfNewer(cur).catch(() => {});
+    };
+    window.addEventListener("focus", checkActiveLiveOnFocus);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") checkActiveLiveOnFocus();
     });
 
     host.addEventListener("paste", (e) => {
@@ -6520,6 +6541,41 @@
         return;
       }
 
+      if (e.target.closest("#btn-sh-live-refresh")) {
+        if (doc && doc.liveId) {
+          pullLiveSheetIfNewer(doc, { force: true }).then((updated) => {
+            sheetState.bridge?.toast?.(
+              updated
+                ? T("Live-Abo aktualisiert", "Live subscription updated")
+                : T("Live-Abo ist bereits auf dem neuesten Stand", "Live subscription is already up to date")
+            );
+          });
+        }
+        return;
+      }
+
+      if (e.target.closest("#btn-sh-live-fork")) {
+        if (doc) {
+          const clone = JSON.parse(JSON.stringify(doc));
+          clone.id = uid("sheet");
+          clone.title = `${String(doc.title || T("Blatt", "Sheet")).trim()} (${T("Kopie", "Copy")})`;
+          delete clone.liveId;
+          delete clone.liveSecret;
+          delete clone.liveUpdatedAt;
+          delete clone.importHash;
+          delete clone.publishedCardId;
+          delete clone.portfolioPub;
+          clone.updatedAt = Date.now();
+          sheetState.docs.unshift(clone);
+          sheetState.activeId = clone.id;
+          sheetState.viewMode = "write";
+          persistSheets();
+          renderSheet();
+          sheetState.bridge?.toast?.(T("Eigene bearbeitbare Kopie angelegt — Original-Abo bleibt erhalten", "Created editable copy — original subscription kept"));
+        }
+        return;
+      }
+
       if (e.target.closest("#btn-sh-share-link")) {
         shareActiveSheetLink(doc);
         return;
@@ -7602,6 +7658,151 @@
     return fresh;
   }
 
+  const _livePushTimers = new Map();
+  let _lastLivePullAt = 0;
+
+  function _randomHex(byteLen = 16) {
+    try {
+      if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+        const arr = new Uint8Array(byteLen);
+        window.crypto.getRandomValues(arr);
+        return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+      }
+    } catch {}
+    let out = "";
+    while (out.length < byteLen * 2) out += Math.floor(Math.random() * 16).toString(16);
+    return out.slice(0, byteLen * 2);
+  }
+
+  async function pushLiveSheetNow(doc) {
+    if (!doc || !doc.liveId || !doc.liveSecret) return null;
+    if (!/^https?:$/i.test(location.protocol || "")) return null;
+    const hash = encodeSheetShareHash(doc);
+    if (!hash) return null;
+    try {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
+      const res = await fetch("/api/sheet/live", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sheet_id: doc.liveId,
+          edit_secret: doc.liveSecret,
+          token: hash,
+          title: String(doc.title || "").trim().slice(0, 120),
+        }),
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (res && res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && data.ok) {
+          doc.liveId = String(data.id || doc.liveId);
+          doc.liveUpdatedAt = Number(data.updated_at || Date.now());
+          persistSheets({ skipVaultPush: true });
+          return data;
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  function scheduleLiveSheetPush(doc) {
+    if (!doc || !doc.liveId || !doc.liveSecret) return;
+    if (!/^https?:$/i.test(location.protocol || "")) return;
+    const prev = _livePushTimers.get(doc.id);
+    if (prev) clearTimeout(prev);
+    const tid = setTimeout(() => {
+      _livePushTimers.delete(doc.id);
+      const cur = sheetState.docs.find((d) => d && d.id === doc.id);
+      if (cur && cur.liveId && cur.liveSecret) pushLiveSheetNow(cur);
+    }, 1400);
+    _livePushTimers.set(doc.id, tid);
+  }
+
+  async function pullLiveSheetIfNewer(doc, { force = false } = {}) {
+    if (!doc || !doc.liveId) return false;
+    if (!/^https?:$/i.test(location.protocol || "")) return false;
+    if (!force && _livePushTimers.has(doc.id)) return false;
+    const now = Date.now();
+    if (!force && now - _lastLivePullAt < 2500) return false;
+    _lastLivePullAt = now;
+    try {
+      const res = await fetch(`/api/sheet/live?id=${encodeURIComponent(doc.liveId)}`, { cache: "no-store" });
+      if (!res || !res.ok) return false;
+      const data = await res.json().catch(() => null);
+      if (!data || !data.ok || !data.token) return false;
+      const srvTs = Number(data.updated_at || 0);
+      if (!force && srvTs <= Number(doc.liveUpdatedAt || 0)) return false;
+      const dec = decodeSheetShareHash(`#sheet=${data.token}`);
+      if (!dec || !dec.payload) return false;
+      const hydrated = dec.payload.b.map((n) => _decodeSheetNodeFromShare(n, 0)).filter(Boolean);
+      doc.title = String(dec.payload.t || data.title || doc.title || "").trim().slice(0, 80);
+      doc.template = normalizeSheetTemplate(dec.payload.tpl);
+      doc.tags = Array.isArray(dec.payload.tags) ? dec.payload.tags.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [];
+      doc.blocks = hydrated.length ? hydrated : [makeBlockByType("text")];
+      doc.liveUpdatedAt = srvTs || Date.now();
+      doc.updatedAt = Date.now();
+      persistSheets({ skipVaultPush: true });
+      if (document.body.dataset.appMode === "sheet" && sheetState.activeId === doc.id) {
+        renderSheet();
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function openLiveSheetById(rawId, editSecret = "") {
+    const sid = String(rawId || "").trim().toLowerCase();
+    if (!/^[a-f0-9]{8,24}$/.test(sid)) return null;
+    const cleanSec = /^[A-Za-z0-9_-]{16,96}$/.test(String(editSecret || "").trim()) ? String(editSecret).trim() : "";
+    try {
+      const res = await fetch(`/api/sheet/live?id=${encodeURIComponent(sid)}`, { cache: "no-store" });
+      if (!res || !res.ok) return null;
+      const data = await res.json().catch(() => null);
+      if (!data || !data.ok || !data.token) return null;
+      const dec = decodeSheetShareHash(`#sheet=${data.token}`);
+      if (!dec || !dec.payload) return null;
+      const hydrated = dec.payload.b.map((n) => _decodeSheetNodeFromShare(n, 0)).filter(Boolean);
+      const srvTs = Number(data.updated_at || Date.now());
+      let existing = sheetState.docs.find((d) => d && d.liveId === sid) || null;
+      if (existing) {
+        if (cleanSec && !existing.liveSecret) existing.liveSecret = cleanSec;
+        if (srvTs >= Number(existing.liveUpdatedAt || 0)) {
+          existing.title = String(dec.payload.t || data.title || existing.title || "").trim().slice(0, 80);
+          existing.template = normalizeSheetTemplate(dec.payload.tpl);
+          existing.tags = Array.isArray(dec.payload.tags) ? dec.payload.tags.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [];
+          existing.blocks = hydrated.length ? hydrated : [makeBlockByType("text")];
+          existing.liveUpdatedAt = srvTs;
+          existing.updatedAt = Date.now();
+        }
+        sheetState.activeId = existing.id;
+        sheetState.viewMode = existing.liveSecret ? "write" : "preview";
+        persistSheets({ skipVaultPush: true });
+        renderSheet();
+        return existing;
+      }
+      const title = String(dec.payload.t || data.title || T("Live-Blatt", "Live Sheet")).trim().slice(0, 80);
+      const fresh = createBlankSheet(title, "", getActiveFeedSpaceId());
+      fresh.template = normalizeSheetTemplate(dec.payload.tpl);
+      fresh.tags = Array.isArray(dec.payload.tags) ? dec.payload.tags.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [];
+      fresh.blocks = hydrated.length ? hydrated : [makeBlockByType("text")];
+      fresh.liveId = sid;
+      if (cleanSec) fresh.liveSecret = cleanSec;
+      fresh.liveUpdatedAt = srvTs;
+      sheetState.docs.unshift(fresh);
+      sheetState.activeId = fresh.id;
+      sheetState.viewMode = fresh.liveSecret ? "write" : "preview";
+      sheetState.addTrackOpen = false;
+      persistSheets();
+      renderSheet();
+      return fresh;
+    } catch {
+      return null;
+    }
+  }
+
   async function shareActiveSheetLink(doc) {
     if (!doc) return;
     const hash = encodeSheetShareHash(doc);
@@ -7610,28 +7811,48 @@
       return;
     }
     let shareUrl = `${location.origin}${location.pathname}${hash}`;
+    let isLive = false;
     if (/^https?:$/i.test(location.protocol || "")) {
-      try {
-        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-        const timer = ctrl ? setTimeout(() => ctrl.abort(), 3200) : null;
-        const res = await fetch("/api/share/short", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token: hash }),
-          signal: ctrl ? ctrl.signal : undefined,
-        });
-        if (timer) clearTimeout(timer);
-        if (res && res.ok) {
-          const data = await res.json().catch(() => null);
-          if (data && data.ok && data.path) {
-            shareUrl = `${location.origin}${data.path}`;
+      if (doc.liveId && !doc.liveSecret) {
+        // Foreign live subscription: share its persistent upstream /l/<id> link directly
+        shareUrl = `${location.origin}/l/${doc.liveId}`;
+        isLive = true;
+      } else {
+        const hadLive = Boolean(doc.liveId && doc.liveSecret);
+        if (!doc.liveId) doc.liveId = _randomHex(5);
+        if (!doc.liveSecret) doc.liveSecret = _randomHex(16);
+        const pushed = await pushLiveSheetNow(doc);
+        if (pushed && pushed.ok && pushed.path) {
+          shareUrl = `${location.origin}${pushed.path}`;
+          isLive = true;
+          if (!hadLive) renderSheet();
+        } else {
+          // Offline / fallback to immutable short link
+          if (!hadLive) {
+            delete doc.liveId;
+            delete doc.liveSecret;
           }
+          try {
+            const res = await fetch("/api/share/short", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ token: hash }),
+            });
+            if (res && res.ok) {
+              const data = await res.json().catch(() => null);
+              if (data && data.ok && data.path) shareUrl = `${location.origin}${data.path}`;
+            }
+          } catch {}
         }
-      } catch {}
+      }
     }
     try {
       await navigator.clipboard.writeText(shareUrl);
-      sheetState.bridge?.toast?.(T("Blatt-Link kopiert — teilbar oder direkt in Odyssey abspielbar", "Sheet link copied — shareable or playable directly in Odyssey"));
+      sheetState.bridge?.toast?.(
+        isLive
+          ? T("Live-Link (/l/…) kopiert — Änderungen aktualisieren sich automatisch (auch in Odyssey)", "Live link (/l/…) copied — edits auto-sync (incl. Odyssey)")
+          : T("Blatt-Link kopiert — teilbar oder direkt in Odyssey abspielbar", "Sheet link copied — shareable or playable directly in Odyssey")
+      );
     } catch {
       try { history.replaceState(null, "", hash); } catch {}
       sheetState.bridge?.toast?.(T("Blatt-Link in Adresszeile gesetzt", "Sheet link placed in address bar"));
@@ -7925,6 +8146,8 @@
     encodeSheetShareHash,
     decodeSheetShareHash,
     importSharedSheet: importSharedSheetPayload,
+    openLiveSheetById,
+    pullLiveSheetIfNewer,
     makeTrackBlockFromUrl,
   };
 })();
