@@ -44803,6 +44803,94 @@
         return true;
       },
       isAudioPlaying: (key) => ENG.isAudioPlaying(key),
+      isSheetPlaying: (sheetId) => {
+        const cid = `sh-playlist-${sheetId}`;
+        return Boolean(ENG.isAudioPlaying() && state.audioNow && (state.audioNow.cardId === cid || state.audioNow.key === `sh-sheet-${sheetId}`));
+      },
+      playSheetTracks: ({ sheetId, title, tracks }, onUpdate) => {
+        const cid = `sh-playlist-${sheetId}`;
+        const key = `sh-sheet-${sheetId}`;
+        if (ENG.isAudioPlaying() && state.audioNow && (state.audioNow.cardId === cid || state.audioNow.key === key)) {
+          ENG.stopAudio(true, false);
+          renderAudioNowBar();
+          if (onUpdate) onUpdate(false);
+          return false;
+        }
+        const playableBlocks = [];
+        let skippedYoutube = 0;
+        for (const tr of Array.isArray(tracks) ? tracks : []) {
+          if (!tr) continue;
+          if (tr.audioEmbedUrl && typeof isSafeVideoEmbedUrl === "function" && isSafeVideoEmbedUrl(tr.audioEmbedUrl)) {
+            playableBlocks.push({
+              type: "video",
+              isAudioEmbed: true,
+              provider: tr.audioProvider || "audio",
+              embedUrl: tr.audioEmbedUrl,
+              label: tr.label || tr.title || "Track",
+              durationSec: Number(tr.durationSec || 0),
+              artwork: tr.imageUrl || "",
+            });
+            continue;
+          }
+          if (tr.archiveIdentifier) {
+            playableBlocks.push({
+              type: "audio",
+              archiveIdentifier: tr.archiveIdentifier,
+              sourceUrl: tr.sourceUrl || "",
+              label: tr.label || tr.title || "Track",
+              durationSec: Number(tr.durationSec || 0),
+              artwork: tr.imageUrl || "",
+            });
+            continue;
+          }
+          if (tr.sourceUrl && typeof mediaBlockFromPublicUrl === "function") {
+            const mb = mediaBlockFromPublicUrl(tr.sourceUrl, tr.label || tr.title || "Track", Number(tr.durationSec || 0), tr.audioProvider || "");
+            if (mb && (mb.type === "audio" || isAudioEmbedBlock(mb))) {
+              if (tr.imageUrl && !mb.artwork) mb.artwork = tr.imageUrl;
+              playableBlocks.push(mb);
+              continue;
+            }
+            if (mb && mb.provider === "youtube") {
+              skippedYoutube++;
+              continue;
+            }
+          }
+          if (tr.audioUrl) {
+            playableBlocks.push({
+              type: "audio",
+              audioUrl: tr.audioUrl,
+              sourceUrl: tr.sourceUrl || "",
+              label: tr.label || tr.title || "Track",
+              durationSec: Number(tr.durationSec || 0),
+              artwork: tr.imageUrl || "",
+            });
+          }
+        }
+        if (!playableBlocks.length) {
+          toast(
+            skippedYoutube > 0
+              ? T("YouTube-Tracks öffnen sich direkt über Web ↗ oder per Link in Odyssey", "YouTube tracks open via Web ↗ or play via Link in Odyssey")
+              : T("Keine direkt abspielbaren Audio-Streams auf diesem Blatt", "No directly playable audio streams on this sheet")
+          );
+          if (onUpdate) onUpdate(false);
+          return false;
+        }
+        const firstImg = (tracks || []).find((t) => t && t.imageUrl)?.imageUrl || "";
+        const playlistCard = {
+          id: cid,
+          title: title || T("Blatt", "Sheet"),
+          author: T("Blatt", "Sheet"),
+          source: "Blatt",
+          coverImage: firstImg,
+          blocks: playableBlocks,
+        };
+        const ok = startCardAudioPlayback(playlistCard, 0, { keyOverride: key, fromStart: true });
+        if (ok && skippedYoutube > 0) {
+          toast(T(`Spielt ${playableBlocks.length} Audio-Tracks (${skippedYoutube} YouTube-Tracks per Web ↗ / Odyssey)`, `Playing ${playableBlocks.length} audio tracks (${skippedYoutube} YouTube via Web ↗ / Odyssey)`));
+        }
+        if (onUpdate) onUpdate(!!ok);
+        return !!ok;
+      },
       toast,
       togglePinCard: (cardId) => {
         const card = DATA.cards.find((c) => c.id === cardId);

@@ -629,6 +629,7 @@
         showTitle: raw.showTitle !== undefined ? !!raw.showTitle : !!(raw.title || ""),
         showText: raw.showText !== undefined ? !!raw.showText : true,
         showAudio: raw.showAudio !== undefined ? !!raw.showAudio : hasAud,
+        expandedTrack: !!raw.expandedTrack,
         noteHtml: sanitizeInlineHtml(raw.noteHtml != null ? raw.noteHtml : esc(raw.note || "")),
       });
     }
@@ -3609,6 +3610,62 @@
       const audKey = `sh-blk-aud-${b.id}`;
       const audPlaying = !!sheetState.bridge?.isAudioPlaying?.(audKey);
       const durTxt = b.durationSec ? `${Math.round(b.durationSec)}s` : "";
+      const isTrackBlock = Boolean(showAudio && !showText && !(b.excerpt || "").trim());
+      const isCompactTrack = Boolean(isTrackBlock && !b.expandedTrack);
+
+      if (isCompactTrack) {
+        const engAud = window.FEED_ENGINE;
+        const shClipPeaks = Array.isArray(b.peaks) && b.peaks.length
+          ? b.peaks.slice(0, 16)
+          : engAud && engAud.syntheticPeaks
+          ? engAud.syntheticPeaks((b.cardId || b.id || "") + (b.audioLabel || b.title || ""), 16)
+          : null;
+        const shClipWaveHtml = shClipPeaks && engAud && engAud.renderWaveformBars
+          ? `<div class="sh-clip-wave sh-track-wave" aria-hidden="true">${engAud.renderWaveformBars(shClipPeaks, 1, 0, 1)}</div>`
+          : "";
+        const fmtDurTxt = b.durationSec > 0 ? (engAud && engAud.fmtTime ? engAud.fmtTime(b.durationSec) : durTxt) : durTxt;
+        const provLbl = b.audioProvider && !/^web$/i.test(b.audioProvider)
+          ? String(b.audioProvider).charAt(0).toUpperCase() + String(b.audioProvider).slice(1)
+          : "";
+        const noteOpen = Boolean(noteClean || sheetState.openTrackNoteId === b.id);
+        const covHtml = showImg && b.imageUrl
+          ? `<img class="sh-track-cov" data-sh-clip-img="${esc(b.id)}" src="${esc(b.imageUrl)}" alt="${esc(b.title || b.author || "")}" />`
+          : `<div class="sh-track-cov is-empty mono" aria-hidden="true">♪</div>`;
+        const titleEl = isPreview
+          ? `<span class="sh-track-title-view">${esc(b.title || refTitle || b.audioLabel || "Track")}</span>`
+          : `<input type="text" class="sh-track-title-inp" data-sh-field="title" data-sh-bid="${esc(b.id)}" value="${esc(b.title || "")}" placeholder="${T("Track-Titel…", "Track title…")}" />`;
+        const metaParts = [b.author ? esc(b.author) : "", provLbl ? `<span class="sh-track-prov mono">${esc(provLbl)}</span>` : ""].filter(Boolean);
+        return `
+          <figure class="sh-track-card ${audPlaying ? "is-playing" : ""}" data-sh-cite-anchor="${qNum}">
+            <div class="sh-track-row">
+              ${covHtml}
+              <div class="sh-track-main">
+                <div class="sh-track-top">
+                  <span class="sh-track-num mono">${String(qNum).padStart(2, "0")}</span>
+                  ${titleEl}
+                  ${metaParts.length ? `<span class="sh-track-sub">${metaParts.join(" · ")}</span>` : ""}
+                </div>
+                <div class="sh-track-ctrl">
+                  <button type="button" class="sh-clip-play-btn sh-track-play ${audPlaying ? "is-playing" : ""}" data-sh-play-audio="${esc(audKey)}" data-sh-audio-card-id="${esc(b.cardId || "")}" data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-source="${esc(safeUrl || b.sourceUrl || "")}" data-sh-audio-embed="${esc(b.audioEmbedUrl || "")}" data-sh-audio-provider="${esc(b.audioProvider || b.adapterId || "")}" data-sh-archive-id="${esc(b.archiveIdentifier || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 0))}" title="${audPlaying ? T("Stopp", "Stop") : T("Abspielen", "Play")}">${audPlaying ? "■" : "▶"}</button>
+                  ${shClipWaveHtml}
+                  ${fmtDurTxt ? `<span class="mono sh-track-dur">${esc(fmtDurTxt)}</span>` : ""}
+                  <span class="sh-track-actions">
+                    ${safeUrl ? `<a class="sh-mini-btn" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Web ↗</a>` : ""}
+                    ${!isPreview && !noteOpen ? `<button type="button" class="sh-mini-btn" data-sh-track-note="${esc(b.id)}" title="${T("Notiz zu diesem Track hinzufügen", "Add note for this track")}">${T("+ Notiz", "+ Note")}</button>` : ""}
+                    ${!isPreview ? `<button type="button" class="sh-mini-btn" data-sh-track-expand="${esc(b.id)}" title="${T("Als große Karte mit großem Cover anzeigen", "Expand to large cover card")}">⤢</button>` : ""}
+                  </span>
+                </div>
+              </div>
+            </div>
+            ${
+              noteOpen
+                ? isPreview
+                  ? noteClean ? `<div class="sh-track-note-view">${noteClean}</div>` : ""
+                  : `<div class="sh-rich-ed sh-track-note-ed" contenteditable="true" spellcheck="true" data-sh-bid="${esc(b.id)}" data-sh-field="noteHtml" data-placeholder="${T("Kurze Notiz zu diesem Track…", "Short note about this track…")}">${noteClean}</div>`
+                : ""
+            }
+          </figure>`;
+      }
 
       const clipToggleBar = !isPreview
         ? `<div class="sh-clip-bar" role="group" aria-label="${T("Ausschnitt anpassen", "Adjust clip parts")}">
@@ -3618,6 +3675,7 @@
              <button type="button" class="sh-clip-tog ${showTitle ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showTitle">${T("Titel", "Title")}</button>
              <button type="button" class="sh-clip-tog ${showText ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showText">${T("Text", "Text")}</button>
              ${hasAudioAvail ? `<button type="button" class="sh-clip-tog ${showAudio ? "active" : ""}" data-sh-clip-toggle="${esc(b.id)}::showAudio">${T("Audio", "Audio")}</button>` : ""}
+             ${isTrackBlock ? `<button type="button" class="sh-clip-tog" data-sh-track-expand="${esc(b.id)}" title="${T("Wieder als kompakte Track-Zeile anzeigen", "Collapse back to compact track row")}">⤡ ${T("Kompakt", "Compact")}</button>` : ""}
              ${isModified ? `<button type="button" class="sh-clip-tog is-reset" data-sh-clip-reset="${esc(b.id)}" title="${T("Titel, Text & Bild auf Original-Quelle zurücksetzen", "Reset title, text & image back to original source")}">↺ ${T("Original", "Reset")}</button>` : ""}
            </div>`
         : "";
@@ -4210,6 +4268,15 @@
         }
       </div>`;
 
+    const sheetTracks = collectSheetPlayableTracks(doc);
+    const sheetPlaying = Boolean(sheetTracks.length && sheetState.bridge?.isSheetPlaying?.(doc.id));
+    const playlistBarHtml = sheetTracks.length
+      ? `<div class="sh-playlist-bar">
+           <button type="button" class="sh-tb-btn ${sheetPlaying ? "active" : "is-primary"}" id="btn-sh-play-all" title="${T("Alle Tracks dieses Blatts in der aktuellen Reihenfolge abspielen", "Play all tracks on this sheet in current order")}">${sheetPlaying ? `■ ${T("Stopp", "Stop")}` : `▶ ${T("Blatt abspielen", "Play sheet")} (${sheetTracks.length})`}</button>
+           <span class="mono sm muted">${sheetTracks.length} ${sheetTracks.length === 1 ? "Track" : "Tracks"} · ${T("per ⋮⋮ frei sortierbar", "drag ⋮⋮ to reorder")}</span>
+         </div>`
+      : "";
+
     const addBarHtml = !isPreview
       ? `<div class="sh-add-bar" role="toolbar" aria-label="${T("Block hinzufügen", "Add block")}">
            <button type="button" class="sh-add-btn" data-sh-add-end="text">${T("+ Absatz", "+ Paragraph")}</button>
@@ -4600,6 +4667,7 @@
                      <input type="text" id="sh-doc-subtitle" class="sh-doc-sub-inp" value="${esc(doc.subtitle || "")}" placeholder="${T("Untertitel oder Leitgedanke (optional)…", "Subtitle or lead line (optional)…")}" />`
               }
               ${tagsHtml}
+              ${playlistBarHtml}
             </header>
             ${
               !isPreview
@@ -5346,6 +5414,54 @@
                 b.classList.toggle("is-playing", !!playing);
                 b.textContent = playing ? "■" : "▶";
               });
+            }
+          );
+        }
+        return;
+      }
+
+      const trackExpBtn = e.target.closest("[data-sh-track-expand]");
+      if (trackExpBtn) {
+        const bid = trackExpBtn.dataset.shTrackExpand;
+        const loc = findBlockLoc(doc, bid);
+        if (loc && loc.block && loc.block.type === "quote") {
+          loc.block.expandedTrack = !loc.block.expandedTrack;
+          touchDoc(doc);
+          renderSheet();
+        }
+        return;
+      }
+
+      const trackNoteBtn = e.target.closest("[data-sh-track-note]");
+      if (trackNoteBtn) {
+        const bid = trackNoteBtn.dataset.shTrackNote;
+        sheetState.openTrackNoteId = bid;
+        renderSheet();
+        setTimeout(() => {
+          const el = host.querySelector(`.sh-track-note-ed[data-sh-bid="${CSS.escape(bid)}"]`);
+          el?.focus();
+        }, 20);
+        return;
+      }
+
+      if (e.target.closest("#btn-sh-play-all")) {
+        const tracks = collectSheetPlayableTracks(doc);
+        if (!tracks.length) return;
+        if (sheetState.bridge?.playSheetTracks) {
+          sheetState.bridge.playSheetTracks(
+            {
+              sheetId: doc.id,
+              title: (doc.title || "").trim() || T("Blatt", "Sheet"),
+              tracks,
+            },
+            () => {
+              const b = host.querySelector("#btn-sh-play-all");
+              if (b) {
+                const on = !!sheetState.bridge?.isSheetPlaying?.(doc.id);
+                b.classList.toggle("active", on);
+                b.classList.toggle("is-primary", !on);
+                b.textContent = on ? `■ ${T("Stopp", "Stop")}` : `▶ ${T("Blatt abspielen", "Play sheet")} (${tracks.length})`;
+              }
             }
           );
         }
@@ -7123,6 +7239,32 @@
   }
 
   /* ==================== 9B. #sheet= PORTABLE SHEET FORMAT & TRACK BLOCKS ==================== */
+  function collectSheetPlayableTracks(doc) {
+    const out = [];
+    if (!doc || !Array.isArray(doc.blocks)) return out;
+    walkLeafBlocks(doc.blocks, (b) => {
+      if (!b || b.type !== "quote") return;
+      const srcUrl = String(b.url || b.sourceUrl || "").trim();
+      const hasAud = Boolean(b.showAudio || b.audioUrl || b.audioEmbedUrl || b.archiveIdentifier || b.audioProvider);
+      if (!hasAud) return;
+      out.push({
+        id: b.id,
+        cardId: b.cardId || "",
+        title: String(b.title || b.audioLabel || "Track").trim(),
+        author: String(b.author || "").trim(),
+        label: String(b.audioLabel || (b.author && b.title ? `${b.author} — ${b.title}` : b.title) || "Track").trim(),
+        sourceUrl: /^https?:\/\//i.test(srcUrl) ? srcUrl : "",
+        audioUrl: String(b.audioUrl || "").trim(),
+        audioEmbedUrl: String(b.audioEmbedUrl || "").trim(),
+        audioProvider: String(b.audioProvider || b.adapterId || "").trim(),
+        archiveIdentifier: String(b.archiveIdentifier || "").trim(),
+        imageUrl: String(b.imageUrl || "").trim(),
+        durationSec: Math.max(0, Number(b.durationSec || 0) || 0),
+      });
+    });
+    return out;
+  }
+
   function _slugToHumanTitle(raw) {
     const cleaned = decodeURIComponent(String(raw || "").replace(/\+/g, " "))
       .replace(/[-_]+/g, " ")
