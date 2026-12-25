@@ -35621,11 +35621,14 @@
       ...(e2eeCards.length ? { e2eeCards } : {}),
       blobs,
     };
+    const nowD = new Date();
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const stamp = `${nowD.getFullYear()}-${pad2(nowD.getMonth() + 1)}-${pad2(nowD.getDate())}_${pad2(nowD.getHours())}${pad2(nowD.getMinutes())}`;
     const slug = String(sp.name || "raum").toLowerCase().replace(/[^a-z0-9äöüß]+/g, "-").replace(/^-|-$/g, "") || "raum";
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `${slug}.feed-space.json`;
+    a.download = `${slug}-${stamp}.feed-space.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1500);
     // Always disarm the opt-in private checkbox after export so private notes never accidentally ride along on later exports
@@ -45686,7 +45689,10 @@
         const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json;charset=utf-8" });
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
-        a.download = `feed-offline-${new Date().toISOString().slice(0, 10)}.feed.json`;
+        const nowD = new Date();
+        const pad2 = (n) => String(n).padStart(2, "0");
+        const stamp = `${nowD.getFullYear()}-${pad2(nowD.getMonth() + 1)}-${pad2(nowD.getDate())}_${pad2(nowD.getHours())}${pad2(nowD.getMinutes())}`;
+        a.download = `feed-offline-${stamp}.feed.json`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 1500);
         const postCount = (bundle.posts || []).length;

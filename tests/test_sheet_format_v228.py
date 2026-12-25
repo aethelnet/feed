@@ -34,7 +34,7 @@ class TestSheetFormatV228(unittest.TestCase):
         self.assertIn("openSharedSheetFromHash", app_src)
         self.assertIn("playSheetTracks:", app_src)
         sw_src = (ROOT / "sw.js").read_text(encoding="utf-8")
-        self.assertIn('CACHE_NAME = "feed-shell-v230"', sw_src)
+        self.assertIn('CACHE_NAME = "feed-shell-v231"', sw_src)
 
     def test_short_link_supports_sheet_and_card_recipe(self):
         with tempfile.TemporaryDirectory() as td:
