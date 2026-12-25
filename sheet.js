@@ -3664,7 +3664,7 @@
       const fmtDurTxt = b.durationSec > 0 ? (engAud && engAud.fmtTime ? engAud.fmtTime(b.durationSec) : durTxt) : durTxt;
       const audioPart = showAudio
         ? `<div class="sh-clip-audio ${audPlaying ? "is-playing" : ""}">
-             <button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" data-sh-play-audio="${esc(audKey)}" data-sh-audio-card-id="${esc(b.cardId || "")}" data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 0))}">${audPlaying ? "■" : "▶"}</button>
+             <button type="button" class="sh-clip-play-btn ${audPlaying ? "is-playing" : ""}" data-sh-play-audio="${esc(audKey)}" data-sh-audio-card-id="${esc(b.cardId || "")}" data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-source="${esc(safeUrl || b.sourceUrl || "")}" data-sh-audio-embed="${esc(b.audioEmbedUrl || "")}" data-sh-audio-provider="${esc(b.audioProvider || b.adapterId || "")}" data-sh-archive-id="${esc(b.archiveIdentifier || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 0))}">${audPlaying ? "■" : "▶"}</button>
              ${shClipWaveHtml}
              <span class="sh-clip-audio-lbl" title="${esc(b.audioLabel || b.title || "Audio")}">${esc(b.audioLabel || b.title || "Audio")}</span>
              ${fmtDurTxt ? `<span class="mono sh-clip-audio-dur">${esc(fmtDurTxt)}</span>` : ""}
@@ -4213,6 +4213,7 @@
     const addBarHtml = !isPreview
       ? `<div class="sh-add-bar" role="toolbar" aria-label="${T("Block hinzufügen", "Add block")}">
            <button type="button" class="sh-add-btn" data-sh-add-end="text">${T("+ Absatz", "+ Paragraph")}</button>
+           <button type="button" class="sh-add-btn ${sheetState.addTrackOpen ? "active" : ""}" id="btn-sh-add-track" title="${T("Musik-Link (Bandcamp, YouTube, SoundCloud, Audius, Archive) als verschiebbaren Track-Block hinzufügen", "Add music link (Bandcamp, YouTube, SoundCloud, Audius, Archive) as draggable track block")}">${T("+ Track", "+ Track")}</button>
            <button type="button" class="sh-add-btn" data-sh-add-end="row" title="${T("Neue 12-Spalten-Zeile (2 Spalten)", "New 12-column row (2 columns)")}">${T("+ 2 Spalten |", "+ 2 Columns |")}</button>
            <button type="button" class="sh-add-btn" data-sh-add-end="image">${T("+ Bild", "+ Image")}</button>
            <button type="button" class="sh-add-btn" data-sh-add-end="callout">${T("+ Kasten", "+ Callout")}</button>
@@ -4228,7 +4229,17 @@
                   </span>`
                : ""
            }
-         </div>`
+         </div>
+         ${
+           sheetState.addTrackOpen
+             ? `<div class="sh-add-track-row" id="sh-add-track-row">
+                  <input type="url" id="sh-add-track-url" class="sh-add-track-inp" placeholder="${T("Bandcamp-, YouTube-, SoundCloud-, Audius- oder Archive-Link einfügen …", "Paste Bandcamp, YouTube, SoundCloud, Audius or Archive link …")}" />
+                  <input type="text" id="sh-add-track-title" class="sh-add-track-title" placeholder="${T("Titel (optional)", "Title (optional)")}" />
+                  <button type="button" class="sh-tb-btn is-primary" id="btn-sh-add-track-submit">${T("Hinzufügen", "Add")}</button>
+                  <button type="button" class="sh-tb-btn" id="btn-sh-add-track-cancel" aria-label="${T("Abbrechen", "Cancel")}">×</button>
+                </div>`
+             : ""
+         }`
       : "";
 
     const bibHtml = cites.length
@@ -4424,6 +4435,7 @@
                   })()
                 : ""
             }
+            <button type="button" class="sh-tb-btn" id="btn-sh-share-link" title="${T("Blatt-Link teilen (#sheet= / Kurzlink — teilbar oder direkt in Odyssey abspielbar)", "Share sheet link (#sheet= / short link — shareable or playable in Odyssey)")}">${T("Link", "Link")}</button>
             <button type="button" class="sh-tb-btn" id="btn-sh-export-html" title="${T("Eigenständige 1-Datei-HTML5-Webseite laden", "Download standalone 1-file HTML5 page")}">HTML5 ↓</button>
             <button type="button" class="sh-tb-btn" id="btn-sh-export-md" title="${T("Als Markdown (.md) kopieren", "Copy as Markdown (.md)")}">MD</button>
           </div>
@@ -4972,7 +4984,20 @@
 
     host.addEventListener("keydown", (e) => {
       const doc = activeDoc();
-      const isAuxInput = !!(e.target && e.target.matches && e.target.matches("#sh-search-inp, #sh-docs-search-inp, #sh-add-tag-inp, #sh-doc-folder-inp, #sh-fmt-prompt-inp, [data-sh-add-card-tag-inp]"));
+      const isAuxInput = !!(e.target && e.target.matches && e.target.matches("#sh-search-inp, #sh-docs-search-inp, #sh-add-tag-inp, #sh-doc-folder-inp, #sh-fmt-prompt-inp, #sh-add-track-url, #sh-add-track-title, [data-sh-add-card-tag-inp]"));
+      if (e.target && (e.target.id === "sh-add-track-url" || e.target.id === "sh-add-track-title")) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          host.querySelector("#btn-sh-add-track-submit")?.click();
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          sheetState.addTrackOpen = false;
+          renderSheet();
+          return;
+        }
+      }
       if (!isAuxInput && e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "g") {
         e.preventDefault();
         sheetState.showGrid = !sheetState.showGrid;
@@ -5308,14 +5333,21 @@
         const cardId = audioPlayBtn.dataset.shAudioCardId || "";
         const label = audioPlayBtn.dataset.shAudioLabel || "Audio";
         const audioUrl = audioPlayBtn.dataset.shAudioUrl || "";
-        const durationSec = Number(audioPlayBtn.dataset.shAudioDur || 30) || 30;
+        const sourceUrl = audioPlayBtn.dataset.shAudioSource || "";
+        const audioEmbedUrl = audioPlayBtn.dataset.shAudioEmbed || "";
+        const audioProvider = audioPlayBtn.dataset.shAudioProvider || "";
+        const archiveIdentifier = audioPlayBtn.dataset.shArchiveId || "";
+        const durationSec = Number(audioPlayBtn.dataset.shAudioDur || 0) || 0;
         if (sheetState.bridge?.playAudio) {
-          sheetState.bridge.playAudio({ key, cardId, label, audioUrl, durationSec }, (playing) => {
-            host.querySelectorAll(`[data-sh-play-audio="${CSS.escape(key)}"]`).forEach((b) => {
-              b.classList.toggle("is-playing", !!playing);
-              b.textContent = playing ? "■" : "▶";
-            });
-          });
+          sheetState.bridge.playAudio(
+            { key, cardId, label, audioUrl, sourceUrl, audioEmbedUrl, audioProvider, archiveIdentifier, durationSec },
+            (playing) => {
+              host.querySelectorAll(`[data-sh-play-audio="${CSS.escape(key)}"]`).forEach((b) => {
+                b.classList.toggle("is-playing", !!playing);
+                b.textContent = playing ? "■" : "▶";
+              });
+            }
+          );
         }
         return;
       }
@@ -6339,6 +6371,44 @@
         }
         return;
       }
+      if (e.target.closest("#btn-sh-add-track")) {
+        sheetState.addTrackOpen = !sheetState.addTrackOpen;
+        renderSheet();
+        if (sheetState.addTrackOpen) {
+          setTimeout(() => host.querySelector("#sh-add-track-url")?.focus(), 20);
+        }
+        return;
+      }
+      if (e.target.closest("#btn-sh-add-track-cancel")) {
+        sheetState.addTrackOpen = false;
+        renderSheet();
+        return;
+      }
+      if (e.target.closest("#btn-sh-add-track-submit")) {
+        const uInp = host.querySelector("#sh-add-track-url");
+        const tInp = host.querySelector("#sh-add-track-title");
+        const rawUrl = String(uInp?.value || "").trim();
+        const rawTitle = String(tInp?.value || "").trim();
+        const blk = makeTrackBlockFromUrl(rawUrl, rawTitle);
+        if (!blk) {
+          sheetState.bridge?.toast?.(T("Bitte einen gültigen https:// Musik-Link einfügen", "Please paste a valid https:// music link"));
+          uInp?.focus();
+          return;
+        }
+        doc.blocks.push(blk);
+        sheetState.addTrackOpen = false;
+        sheetState.activeBlockId = blk.id;
+        touchDoc(doc);
+        renderSheet();
+        sheetState.bridge?.toast?.(T(`Track „${blk.title || blk.audioLabel}“ hinzugefügt`, `Added track "${blk.title || blk.audioLabel}"`));
+        return;
+      }
+
+      if (e.target.closest("#btn-sh-share-link")) {
+        shareActiveSheetLink(doc);
+        return;
+      }
+
       if (e.target.closest("#btn-sh-export-html")) {
         const html = buildSheetHtml5(doc);
         const slug = (doc.title || "blatt").toLowerCase().replace(/[^a-z0-9äöüß]+/g, "-").replace(/^-|-$/g, "") || "blatt";
@@ -7052,6 +7122,380 @@
     if (document.body.dataset.appMode === "sheet") renderSheet();
   }
 
+  /* ==================== 9B. #sheet= PORTABLE SHEET FORMAT & TRACK BLOCKS ==================== */
+  function _slugToHumanTitle(raw) {
+    const cleaned = decodeURIComponent(String(raw || "").replace(/\+/g, " "))
+      .replace(/[-_]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned) return "";
+    return cleaned.replace(/\b([a-zäöü])/g, (m) => m.toUpperCase()).slice(0, 96);
+  }
+
+  function makeTrackBlockFromUrl(rawUrl, customTitle = "", extra = {}) {
+    const raw = String(rawUrl || "").trim();
+    if (!/^https?:\/\//i.test(raw)) return null;
+    let u;
+    try {
+      u = new URL(raw);
+    } catch {
+      return null;
+    }
+    if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+    const host = u.hostname.toLowerCase();
+    const segs = u.pathname.split("/").filter(Boolean);
+    let provider = String(extra.provider || "").trim().toLowerCase();
+    let author = String(extra.author || "").trim();
+    let title = String(customTitle || extra.title || "").trim();
+    let imageUrl = String(extra.imageUrl || "").trim();
+    let archiveIdentifier = String(extra.archiveIdentifier || "").trim() || null;
+
+    if (host.endsWith(".bandcamp.com") || host === "bandcamp.com") {
+      provider = provider || "bandcamp";
+      const sub = host.endsWith(".bandcamp.com") ? host.slice(0, -".bandcamp.com".length) : "";
+      if (!author && sub && sub !== "www" && sub !== "daily") author = _slugToHumanTitle(sub);
+      if (!title && segs.length >= 2 && (segs[0] === "track" || segs[0] === "album")) {
+        title = _slugToHumanTitle(segs[1]);
+      }
+    } else if (host === "youtu.be" || host.endsWith("youtube.com")) {
+      provider = provider || "youtube";
+      let vid = "";
+      if (host === "youtu.be") vid = segs[0] || "";
+      else if (u.pathname === "/watch") vid = u.searchParams.get("v") || "";
+      else if (segs[0] === "shorts" || segs[0] === "embed") vid = segs[1] || "";
+      if (vid && /^[A-Za-z0-9_-]{6,20}$/.test(vid) && !imageUrl) {
+        imageUrl = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+      }
+      if (!author) author = "YouTube";
+      if (!title) title = vid ? `YouTube · ${vid}` : "YouTube";
+    } else if (host === "soundcloud.com" || host === "www.soundcloud.com" || host === "mixcloud.com" || host === "www.mixcloud.com" || host === "audius.co" || host === "www.audius.co") {
+      provider = provider || (host.includes("soundcloud") ? "soundcloud" : host.includes("mixcloud") ? "mixcloud" : "audius");
+      if (!author && segs[0]) author = _slugToHumanTitle(segs[0]);
+      if (!title && segs[1]) title = _slugToHumanTitle(segs[1]);
+    } else if (host === "archive.org" || host === "www.archive.org") {
+      provider = provider || "archive";
+      if (segs[0] === "details" && segs[1]) {
+        archiveIdentifier = archiveIdentifier || segs[1].replace(/[^a-zA-Z0-9._-]/g, "");
+        if (!title) title = _slugToHumanTitle(segs[1]);
+      }
+      if (!author) author = "Internet Archive";
+    } else if (host.includes("discogs.com")) {
+      provider = provider || "discogs";
+      if (!author) author = "Discogs";
+    }
+
+    if (!title) title = _slugToHumanTitle(segs[segs.length - 1] || host) || host;
+    if (!author) author = provider ? _slugToHumanTitle(provider) : host.replace(/^www\./, "");
+    const safeImg = /^https?:\/\//i.test(imageUrl) ? imageUrl : "";
+    const durationSec = Math.max(0, Number(extra.durationSec || 0) || 0);
+    const label =
+      author && title && !title.toLowerCase().includes(author.toLowerCase()) && !/^(youtube|bandcamp|discogs)$/i.test(author)
+        ? `${author} — ${title}`
+        : title;
+    const noteRaw = String(extra.note || "").trim();
+
+    return normalizeBlock({
+      id: uid("blk"),
+      type: "quote",
+      title: title.slice(0, 140),
+      author: author.slice(0, 80),
+      url: u.href,
+      sourceUrl: u.href,
+      imageUrl: safeImg,
+      audioUrl: /^https?:\/\//i.test(String(extra.audioUrl || "")) ? String(extra.audioUrl) : "",
+      audioProvider: provider || "web",
+      archiveIdentifier,
+      audioLabel: label.slice(0, 140),
+      durationSec,
+      showImage: !!safeImg,
+      showTitle: true,
+      showText: false,
+      showAudio: true,
+      noteHtml: noteRaw ? sanitizeInlineHtml(esc(noteRaw).replace(/\n/g, "<br />")) : "",
+    });
+  }
+
+  function _stripHtmlToPlain(html) {
+    const d = document.createElement("div");
+    d.innerHTML = String(html || "");
+    return String(d.textContent || "").trim();
+  }
+
+  function _encodeSheetNodeForShare(b, depth = 0) {
+    if (!b || typeof b !== "object" || depth > 5) return null;
+    if (b.type === "row" && Array.isArray(b.cols)) {
+      const cols = b.cols.map((c) => _encodeSheetNodeForShare(c, depth + 1)).filter(Boolean);
+      if (!cols.length) return null;
+      if (cols.length === 1) return cols[0];
+      const out = { k: "row", c: cols };
+      if (Array.isArray(b.widths) && b.widths.length === cols.length) out.w = b.widths.map((n) => Number(n) || 6);
+      return out;
+    }
+    if (b.type === "colstack" && Array.isArray(b.items)) {
+      const items = b.items.map((it) => _encodeSheetNodeForShare(it, depth + 1)).filter(Boolean);
+      if (!items.length) return null;
+      if (items.length === 1) return items[0];
+      return { k: "stk", i: items };
+    }
+    if (b.type === "quote") {
+      const u = String(b.url || b.sourceUrl || "").trim();
+      const safeU = /^https?:\/\//i.test(u) ? u : "";
+      const img = String(b.imageUrl || "").trim();
+      const safeImg = /^https?:\/\//i.test(img) ? img : "";
+      const nt = _stripHtmlToPlain(b.noteHtml || "").slice(0, 320);
+      const isTrack = Boolean(b.showAudio || b.audioUrl || b.audioEmbedUrl || b.audioProvider || b.archiveIdentifier || /(bandcamp\.com|youtube\.com|youtu\.be|soundcloud\.com|mixcloud\.com|audius\.co|archive\.org)/i.test(safeU));
+      if (isTrack && (safeU || b.audioUrl || b.title)) {
+        const tr = { k: "track", ti: String(b.title || b.audioLabel || "").trim().slice(0, 140) };
+        if (b.author) tr.au = String(b.author).trim().slice(0, 80);
+        if (safeU) tr.u = safeU;
+        if (safeImg) tr.img = safeImg;
+        if (b.audioProvider) tr.pr = String(b.audioProvider).trim().slice(0, 24);
+        if (b.durationSec > 0) tr.d = Math.round(Number(b.durationSec));
+        if (b.archiveIdentifier) tr.aid = String(b.archiveIdentifier).trim().slice(0, 80);
+        if (nt) tr.nt = nt;
+        return tr;
+      }
+      const qObj = { k: "q", ti: String(b.title || "").trim().slice(0, 140) };
+      if (b.author) qObj.au = String(b.author).trim().slice(0, 80);
+      if (b.excerpt) qObj.ex = String(b.excerpt).trim().slice(0, 420);
+      if (safeU) qObj.u = safeU;
+      if (safeImg) qObj.img = safeImg;
+      if (nt) qObj.nt = nt;
+      if (!qObj.ti && !qObj.ex && !qObj.u && !qObj.img) return null;
+      return qObj;
+    }
+    if (b.type === "heading") {
+      const x = _stripHtmlToPlain(b.html).slice(0, 180);
+      return x ? { k: "h", l: Number(b.level || 2), x } : null;
+    }
+    if (b.type === "text") {
+      const x = _stripHtmlToPlain(b.html).slice(0, 600);
+      return x ? { k: "p", x } : null;
+    }
+    if (b.type === "callout") {
+      const x = _stripHtmlToPlain(b.html).slice(0, 500);
+      return x ? { k: "c", x } : null;
+    }
+    if (b.type === "list" && Array.isArray(b.items)) {
+      const items = b.items.map((it) => _stripHtmlToPlain(it).slice(0, 200)).filter(Boolean).slice(0, 24);
+      return items.length ? { k: "l", o: !!b.ordered, i: items } : null;
+    }
+    if (b.type === "image") {
+      const safeU = /^https?:\/\//i.test(String(b.url || "").trim()) ? String(b.url).trim() : "";
+      if (!safeU) return null;
+      const out = { k: "img", u: safeU };
+      if (b.caption) out.c = String(b.caption).trim().slice(0, 180);
+      return out;
+    }
+    if (b.type === "math") {
+      const tex = String(b.tex || "").trim().slice(0, 320);
+      return tex ? { k: "m", x: tex } : null;
+    }
+    if (b.type === "divider") return { k: "hr" };
+    return null;
+  }
+
+  function _decodeSheetNodeFromShare(node, depth = 0) {
+    if (!node || typeof node !== "object" || depth > 5) return null;
+    const k = String(node.k || "").toLowerCase();
+    if (k === "row" && Array.isArray(node.c)) {
+      const cols = node.c.map((c) => _decodeSheetNodeFromShare(c, depth + 1)).filter(Boolean);
+      if (!cols.length) return null;
+      if (cols.length === 1) return cols[0];
+      const w = Array.isArray(node.w) && node.w.length === cols.length ? node.w : cols.map(() => Math.max(2, Math.floor(12 / cols.length)));
+      return normalizeBlock({ id: uid("row"), type: "row", widths: w, cols });
+    }
+    if (k === "stk" && Array.isArray(node.i)) {
+      const items = node.i.map((it) => _decodeSheetNodeFromShare(it, depth + 1)).filter(Boolean);
+      if (!items.length) return null;
+      if (items.length === 1) return items[0];
+      return normalizeBlock({ id: uid("stk"), type: "colstack", items });
+    }
+    if (k === "track") {
+      const u = String(node.u || "").trim();
+      if (/^https?:\/\//i.test(u)) {
+        return makeTrackBlockFromUrl(u, node.ti || "", {
+          author: node.au || "",
+          imageUrl: node.img || "",
+          provider: node.pr || "",
+          durationSec: node.d || 0,
+          archiveIdentifier: node.aid || "",
+          note: node.nt || "",
+        });
+      }
+      const ti = String(node.ti || "").trim();
+      if (!ti) return null;
+      return normalizeBlock({
+        id: uid("blk"),
+        type: "quote",
+        title: ti.slice(0, 140),
+        author: String(node.au || "").trim().slice(0, 80),
+        imageUrl: /^https?:\/\//i.test(String(node.img || "")) ? String(node.img) : "",
+        audioLabel: ti.slice(0, 140),
+        durationSec: Math.max(0, Number(node.d || 0) || 0),
+        showImage: /^https?:\/\//i.test(String(node.img || "")),
+        showTitle: true,
+        showText: false,
+        showAudio: true,
+        noteHtml: node.nt ? sanitizeInlineHtml(esc(String(node.nt)).replace(/\n/g, "<br />")) : "",
+      });
+    }
+    if (k === "q") {
+      const safeU = /^https?:\/\//i.test(String(node.u || "")) ? String(node.u) : "";
+      const safeImg = /^https?:\/\//i.test(String(node.img || "")) ? String(node.img) : "";
+      return normalizeBlock({
+        id: uid("blk"),
+        type: "quote",
+        title: String(node.ti || "").trim().slice(0, 140),
+        author: String(node.au || "").trim().slice(0, 80),
+        excerpt: String(node.ex || "").trim().slice(0, 420),
+        url: safeU,
+        imageUrl: safeImg,
+        showImage: !!safeImg,
+        showTitle: !!node.ti,
+        showText: !!node.ex,
+        showAudio: false,
+        noteHtml: node.nt ? sanitizeInlineHtml(esc(String(node.nt)).replace(/\n/g, "<br />")) : "",
+      });
+    }
+    if (k === "h") {
+      return normalizeBlock({ id: uid("blk"), type: "heading", level: Math.max(1, Math.min(3, Number(node.l || 2))), html: esc(String(node.x || "")) });
+    }
+    if (k === "p") {
+      return normalizeBlock({ id: uid("blk"), type: "text", html: esc(String(node.x || "")).replace(/\n/g, "<br />") });
+    }
+    if (k === "c") {
+      return normalizeBlock({ id: uid("blk"), type: "callout", html: esc(String(node.x || "")).replace(/\n/g, "<br />") });
+    }
+    if (k === "l" && Array.isArray(node.i)) {
+      return normalizeBlock({ id: uid("blk"), type: "list", ordered: !!node.o, items: node.i.map((it) => esc(String(it || ""))) });
+    }
+    if (k === "img" && /^https?:\/\//i.test(String(node.u || ""))) {
+      return normalizeBlock({ id: uid("blk"), type: "image", url: String(node.u), caption: String(node.c || "") });
+    }
+    if (k === "m" && node.x) {
+      return normalizeBlock({ id: uid("blk"), type: "math", tex: String(node.x) });
+    }
+    if (k === "hr") return normalizeBlock({ id: uid("blk"), type: "divider" });
+    return null;
+  }
+
+  function encodeSheetShareHash(doc) {
+    if (!doc) return "";
+    const blocks = (Array.isArray(doc.blocks) ? doc.blocks : [])
+      .map((b) => _encodeSheetNodeForShare(b, 0))
+      .filter(Boolean)
+      .slice(0, 48);
+    const payload = {
+      v: 1,
+      t: String(doc.title || T("Blatt", "Sheet")).trim().slice(0, 80) || T("Blatt", "Sheet"),
+      tpl: normalizeSheetTemplate(doc.template),
+      tags: Array.isArray(doc.tags) ? doc.tags.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [],
+      b: blocks,
+    };
+    const json = JSON.stringify(payload);
+    const bytes = new TextEncoder().encode(json);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const b64 = btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return `#sheet=${b64}`;
+  }
+
+  function decodeSheetShareHash(rawInput) {
+    let raw = String(rawInput || "").trim();
+    const idx = raw.indexOf("#sheet=");
+    if (idx >= 0) raw = raw.slice(idx + "#sheet=".length).trim();
+    else if (raw.startsWith("sheet:")) raw = raw.slice("sheet:".length).trim();
+    raw = raw.split(/[&\s]/)[0].trim();
+    if (!raw || raw.length < 8) return null;
+    try {
+      const pad = raw.length % 4 === 0 ? "" : "=".repeat(4 - (raw.length % 4));
+      const bin = atob(raw.replace(/-/g, "+").replace(/_/g, "/") + pad);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const obj = JSON.parse(new TextDecoder().decode(bytes));
+      if (!obj || typeof obj !== "object" || !Array.isArray(obj.b)) return null;
+      return { payload: obj, sig: `${raw.slice(0, 40)}:${raw.length}` };
+    } catch {
+      return null;
+    }
+  }
+
+  function importSharedSheetPayload(rawOrObj) {
+    let payload = null;
+    let sig = "";
+    if (typeof rawOrObj === "string") {
+      const dec = decodeSheetShareHash(rawOrObj);
+      if (!dec) return null;
+      payload = dec.payload;
+      sig = dec.sig;
+    } else if (rawOrObj && typeof rawOrObj === "object" && Array.isArray(rawOrObj.b)) {
+      payload = rawOrObj;
+      sig = `${String(rawOrObj.t || "").slice(0, 32)}:${rawOrObj.b.length}`;
+    }
+    if (!payload) return null;
+    if (sig) {
+      const existing = sheetState.docs.find((d) => d && d.importHash === sig);
+      if (existing) {
+        sheetState.activeId = existing.id;
+        sheetState.viewMode = "write";
+        renderSheet();
+        return existing;
+      }
+    }
+    const hydrated = payload.b.map((n) => _decodeSheetNodeFromShare(n, 0)).filter(Boolean);
+    const title = String(payload.t || T("Geteiltes Blatt", "Shared Sheet")).trim().slice(0, 80);
+    const spId = getActiveFeedSpaceId();
+    const fresh = createBlankSheet(title, String(payload.folder || "").trim(), spId);
+    fresh.template = normalizeSheetTemplate(payload.tpl);
+    fresh.tags = Array.isArray(payload.tags) ? payload.tags.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [];
+    fresh.blocks = hydrated.length ? hydrated : [makeBlockByType("text")];
+    if (sig) fresh.importHash = sig;
+    sheetState.docs.unshift(fresh);
+    sheetState.activeId = fresh.id;
+    sheetState.viewMode = "write";
+    sheetState.addTrackOpen = false;
+    persistSheets();
+    renderSheet();
+    return fresh;
+  }
+
+  async function shareActiveSheetLink(doc) {
+    if (!doc) return;
+    const hash = encodeSheetShareHash(doc);
+    if (!hash) {
+      sheetState.bridge?.toast?.(T("Blatt ist noch leer", "Sheet is still empty"));
+      return;
+    }
+    let shareUrl = `${location.origin}${location.pathname}${hash}`;
+    if (/^https?:$/i.test(location.protocol || "")) {
+      try {
+        const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 3200) : null;
+        const res = await fetch("/api/share/short", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: hash }),
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (timer) clearTimeout(timer);
+        if (res && res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data && data.ok && data.path) {
+            shareUrl = `${location.origin}${data.path}`;
+          }
+        }
+      } catch {}
+    }
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      sheetState.bridge?.toast?.(T("Blatt-Link kopiert — teilbar oder direkt in Odyssey abspielbar", "Sheet link copied — shareable or playable directly in Odyssey"));
+    } catch {
+      try { history.replaceState(null, "", hash); } catch {}
+      sheetState.bridge?.toast?.(T("Blatt-Link in Adresszeile gesetzt", "Sheet link placed in address bar"));
+    }
+  }
+
   /* ==================== 10. PUBLIC API ==================== */
   window.FEED_SHEET = {
     init(bridge) {
@@ -7336,5 +7780,9 @@
     renderSheetBodyHtml,
     buildSheetMarkdown,
     buildSheetHtml5,
+    encodeSheetShareHash,
+    decodeSheetShareHash,
+    importSharedSheet: importSharedSheetPayload,
+    makeTrackBlockFromUrl,
   };
 })();

@@ -44428,7 +44428,11 @@
         .then((r) => (r && r.ok ? r.json() : null))
         .then((d) => {
           if (d && d.ok && d.token) {
-            return openCardRecipeFromHash(`#card-recipe=${d.token}`, { fromUrlHash: false });
+            const rawTok = String(d.token);
+            if (rawTok.startsWith("sheet:")) {
+              return openSharedSheetFromHash(`#sheet=${rawTok.slice(6)}`);
+            }
+            return openCardRecipeFromHash(`#card-recipe=${rawTok}`, { fromUrlHash: false });
           }
           toast(T("Kurzlink nicht gefunden oder abgelaufen", "Short link not found or expired"));
           return false;
@@ -44468,6 +44472,8 @@
     } else if (location.hash && location.hash.startsWith("#cowatch=")) {
       const rid = decodeURIComponent(location.hash.slice("#cowatch=".length)).replace(/[^a-z0-9_-]/gi, "").slice(0, 24);
       if (rid) joinCoWatchRoom(rid);
+    } else if (location.hash && location.hash.startsWith("#sheet=")) {
+      openSharedSheetFromHash(location.hash);
     } else if (location.hash && location.hash.startsWith("#artifact=")) {
       try {
         const shared = decodeArtifactHash(location.hash);
@@ -44512,6 +44518,26 @@
         renderSocialSourcesSection();
         syncSocialFeedCards();
       }
+    }
+  }
+  function openSharedSheetFromHash(rawHash) {
+    if (!window.FEED_SHEET || typeof window.FEED_SHEET.importSharedSheet !== "function") return false;
+    try {
+      const doc = window.FEED_SHEET.importSharedSheet(rawHash);
+      if (!doc) {
+        toast(T("Geteilter Blatt-Link war unvollständig — bitte neu teilen", "Shared sheet link was incomplete — please re-share"));
+        return false;
+      }
+      if (document.body.classList.contains("is-calm-frontdoor")) {
+        document.body.classList.remove("is-calm-frontdoor");
+      }
+      setAppMode("sheet");
+      try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+      toast(T(`Blatt „${shortLabel(doc.title || "Blatt", 32)}“ geöffnet — Blöcke frei verschiebbar`, `Opened sheet "${shortLabel(doc.title || "Sheet", 32)}" — drag blocks freely`));
+      return true;
+    } catch {
+      toast(T("Geteilter Blatt-Link konnte nicht gelesen werden", "Could not decode shared sheet link"));
+      return false;
     }
   }
   window.addEventListener("hashchange", checkArtifactHashOpen);
@@ -44710,7 +44736,7 @@
           author: info.author || "",
         };
       },
-      playAudio: ({ key, cardId, audioUrl, durationSec, label }, onUpdate) => {
+      playAudio: ({ key, cardId, audioUrl, sourceUrl, audioEmbedUrl, audioProvider, archiveIdentifier, durationSec, label }, onUpdate) => {
         if (ENG.isAudioPlaying(key)) {
           ENG.stopAudio(true, false);
           if (onUpdate) onUpdate(false);
@@ -44725,7 +44751,49 @@
             return true;
           }
         }
+        const synthCardBase = { id: `sh-tr-${key}`, title: label || "Audio", author: "", source: audioProvider || "Track" };
+        if (audioEmbedUrl && typeof isSafeVideoEmbedUrl === "function" && isSafeVideoEmbedUrl(audioEmbedUrl)) {
+          const embCard = {
+            ...synthCardBase,
+            blocks: [{ type: "video", isAudioEmbed: true, provider: audioProvider || "audio", embedUrl: audioEmbedUrl, label: label || "Audio", durationSec: Number(durationSec || 0) }],
+          };
+          if (startCardAudioPlayback(embCard, 0, { keyOverride: key })) {
+            if (onUpdate) onUpdate(true);
+            return true;
+          }
+        }
+        if (archiveIdentifier) {
+          const archCard = {
+            ...synthCardBase,
+            blocks: [{ type: "audio", archiveIdentifier, sourceUrl: sourceUrl || "", label: label || "Audio", durationSec: Number(durationSec || 0) }],
+          };
+          if (startCardAudioPlayback(archCard, 0, { keyOverride: key })) {
+            if (onUpdate) onUpdate(true);
+            return true;
+          }
+        }
+        if (sourceUrl && typeof mediaBlockFromPublicUrl === "function") {
+          const srcBlk = mediaBlockFromPublicUrl(sourceUrl, label || "Track", Number(durationSec || 0), audioProvider || "");
+          if (srcBlk) {
+            if (srcBlk.type === "audio" || isAudioEmbedBlock(srcBlk)) {
+              const srcCard = { ...synthCardBase, url: sourceUrl, blocks: [srcBlk] };
+              if (startCardAudioPlayback(srcCard, 0, { keyOverride: key })) {
+                if (onUpdate) onUpdate(true);
+                return true;
+              }
+            } else if (/^https?:\/\//i.test(sourceUrl)) {
+              window.open(sourceUrl, "_blank", "noopener,noreferrer");
+              if (onUpdate) onUpdate(false);
+              return false;
+            }
+          }
+        }
         const proxied = audioUrl ? (typeof proxyAudioUrl === "function" ? proxyAudioUrl(audioUrl) : audioUrl) : null;
+        if (!proxied && /^https?:\/\//i.test(sourceUrl || "")) {
+          window.open(sourceUrl, "_blank", "noopener,noreferrer");
+          if (onUpdate) onUpdate(false);
+          return false;
+        }
         registerExternalAudioNow({ key, card, label: label || card?.title || "Audio" });
         ENG.playAudioSlice({ key, audioUrl: proxied, startSec: 0, endSec: Number(durationSec || 30) || 30, synthPreset: "tape" }, () => {
           if (onUpdate) onUpdate(ENG.isAudioPlaying(key));

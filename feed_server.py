@@ -9109,11 +9109,19 @@ class SocialStore:
 
     def create_short_recipe(self, raw_token: str, ttl_days: int = 180) -> str:
         tok = str(raw_token or "").strip()
-        if tok.startswith("#card-recipe="):
-            tok = tok[len("#card-recipe="):].strip()
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{16,16384}", tok):
-            raise ValueError("Ungültiges Karten-Rezept-Token")
-        slug = hashlib.sha256(tok.encode("utf-8")).hexdigest()[:10]
+        prefix = ""
+        if tok.startswith("#sheet=") or tok.startswith("sheet:"):
+            prefix = "sheet:"
+            tok = tok.split("=", 1)[1].strip() if tok.startswith("#sheet=") else tok[len("sheet:"):].strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{16,32768}", tok):
+                raise ValueError("Ungültiges Blatt-Share-Token")
+        else:
+            if tok.startswith("#card-recipe="):
+                tok = tok[len("#card-recipe="):].strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{16,32768}", tok):
+                raise ValueError("Ungültiges Karten-Rezept-Token")
+        stored_tok = f"{prefix}{tok}"
+        slug = hashlib.sha256(stored_tok.encode("utf-8")).hexdigest()[:10]
         now_ts = int(time.time())
         exp_ts = now_ts + max(1, int(ttl_days)) * 86400
         with self._lock:
@@ -9125,7 +9133,7 @@ class SocialStore:
                     VALUES (?, ?, ?, ?)
                     ON CONFLICT(slug) DO UPDATE SET expires_at = excluded.expires_at
                     """,
-                    (slug, tok, now_ts, exp_ts),
+                    (slug, stored_tok, now_ts, exp_ts),
                 )
         return slug
 
@@ -11347,7 +11355,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path.startswith("/s/"):
             m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
             tok = self._get_social_store().get_short_recipe(m_short.group(1)) if m_short else None
-            target_loc = f"/#card-recipe={tok}" if tok else "/"
+            target_loc = f"/#sheet={tok[6:]}" if (tok and tok.startswith("sheet:")) else (f"/#card-recipe={tok}" if tok else "/")
             self.send_response(HTTPStatus.FOUND)
             self.send_header("Location", target_loc)
             self.send_header("Cache-Control", "no-cache")
@@ -11640,7 +11648,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path.startswith("/s/"):
             m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
             tok = self._get_social_store().get_short_recipe(m_short.group(1)) if m_short else None
-            target_loc = f"/#card-recipe={tok}" if tok else "/"
+            target_loc = f"/#sheet={tok[6:]}" if (tok and tok.startswith("sheet:")) else (f"/#card-recipe={tok}" if tok else "/")
             self.send_response(HTTPStatus.FOUND)
             self.send_header("Location", target_loc)
             self.send_header("Cache-Control", "no-cache")
@@ -12110,7 +12118,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         if parsed.path.startswith("/s/"):
             m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
             tok = self._get_social_store().get_short_recipe(m_short.group(1)) if m_short else None
-            target_loc = f"/#card-recipe={tok}" if tok else "/"
+            target_loc = f"/#sheet={tok[6:]}" if (tok and tok.startswith("sheet:")) else (f"/#card-recipe={tok}" if tok else "/")
             self.send_response(HTTPStatus.FOUND)
             self.send_header("Location", target_loc)
             self.send_header("Cache-Control", "no-cache")

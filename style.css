@@ -11768,6 +11768,34 @@ body.sh-is-resizing .sh-swiss-grid,
   flex-wrap: wrap;
   gap: 6px;
 }
+.sh-add-track-row {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface, transparent);
+}
+.sh-add-track-inp {
+  flex: 2 1 240px;
+  min-width: 180px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  padding: 5px 8px;
+  font: 400 12px/1.3 inherit;
+}
+.sh-add-track-title {
+  flex: 1 1 130px;
+  min-width: 110px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  padding: 5px 8px;
+  font: 400 12px/1.3 inherit;
+}
 .sh-add-btn {
   appearance: none;
   border: 1px solid var(--border);
