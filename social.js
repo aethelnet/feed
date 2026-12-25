@@ -515,6 +515,58 @@
     );
   }
 
+  async function deriveSealedSlotMaterial(privateEcdhKey, publicEcdhRawBytes, saltBytes) {
+    const peerPub = await crypto.subtle.importKey(
+      "raw",
+      publicEcdhRawBytes,
+      { name: "ECDH", namedCurve: "P-256" },
+      false,
+      []
+    );
+    const sharedBits = await crypto.subtle.deriveBits(
+      { name: "ECDH", public: peerPub },
+      privateEcdhKey,
+      256
+    );
+    const hkdfBase = await crypto.subtle.importKey("raw", sharedBits, "HKDF", false, ["deriveKey", "deriveBits"]);
+    const wrapKey = await crypto.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: saltBytes,
+        info: new TextEncoder().encode("feed-e2ee-v2:wrap"),
+      },
+      hkdfBase,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+    const tagBuf = await crypto.subtle.deriveBits(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: saltBytes,
+        info: new TextEncoder().encode("feed-e2ee-v2:tag"),
+      },
+      hkdfBase,
+      64
+    );
+    const tagBytes = new Uint8Array(tagBuf);
+    return { wrapKey, tagBytes, tag: b64uEncode(tagBytes) };
+  }
+
+  function shuffleArrayCrypto(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const r = new Uint32Array(1);
+      crypto.getRandomValues(r);
+      const j = r[0] % (i + 1);
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  }
+
   function encodePaddedE2eeJson(plainObj, blockBytes = 2048, maxPaddedBytes = 64000) {
     const raw = new TextEncoder().encode(JSON.stringify(plainObj));
     if (!blockBytes || blockBytes < 64 || raw.length >= maxPaddedBytes) return raw;
@@ -540,26 +592,46 @@
 
     const ephemKp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
     const ephemPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", ephemKp.publicKey));
-    const keys = {};
-    for (const [pid, peerEncB64u] of recEntries) {
+
+    // v2 Sealed Recipients: zero pubIds in envelope, ephemeral unlinkable 64-bit per-message slot tags,
+    // power-of-2 chaff slot padding (min 4), and CSPRNG Fisher-Yates shuffle to hide recipient identity, count & order!
+    const slots = [];
+    for (const [, peerEncB64u] of recEntries) {
       try {
         const peerPubRaw = b64uDecode(peerEncB64u);
         if (peerPubRaw.length !== 65 || peerPubRaw[0] !== 0x04) continue;
-        const wrapKey = await deriveWrapAesKey(ephemKp.privateKey, peerPubRaw, iv, `feed-e2ee-v1:${pid}`);
+        const { wrapKey, tagBytes, tag } = await deriveSealedSlotMaterial(ephemKp.privateKey, peerPubRaw, iv);
         const wiv = crypto.getRandomValues(new Uint8Array(12));
-        const wrappedBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv: wiv }, wrapKey, cekRaw);
-        keys[pid] = { wiv: b64uEncode(wiv), w: b64uEncode(wrappedBuf) };
+        const wrappedBuf = await crypto.subtle.encrypt(
+          { name: "AES-GCM", iv: wiv, additionalData: tagBytes },
+          wrapKey,
+          cekRaw
+        );
+        slots.push({ t: tag, wiv: b64uEncode(wiv), w: b64uEncode(wrappedBuf) });
       } catch {}
     }
-    if (!Object.keys(keys).length) throw new Error("E2EE key wrap failed for all recipients");
+    if (!slots.length) throw new Error("E2EE key wrap failed for all recipients");
+
+    // Pad with cryptographically indistinguishable chaff slots up to next power-of-2 bucket (min 4)
+    let bucket = 4;
+    while (bucket < slots.length) bucket *= 2;
+    while (slots.length < bucket) {
+      slots.push({
+        t: b64uEncode(crypto.getRandomValues(new Uint8Array(8))),
+        wiv: b64uEncode(crypto.getRandomValues(new Uint8Array(12))),
+        w: b64uEncode(crypto.getRandomValues(new Uint8Array(48))),
+      });
+    }
+    shuffleArrayCrypto(slots);
+
     return (
       E2EE_PREFIX +
       JSON.stringify({
-        v: 1,
+        v: 2,
         ephem: b64uEncode(ephemPubRaw),
         iv: b64uEncode(iv),
         ct: b64uEncode(ctBuf),
-        keys,
+        slots,
       })
     );
   }
@@ -615,11 +687,7 @@
       const id = await ensureIdentity();
       if (!id || !id.encJwkPrivate) return { ok: false, isEnvelope: true, locked: true };
       const env = JSON.parse(raw.slice(E2EE_PREFIX.length));
-      if (!env || env.v !== 1 || !env.ephem || !env.iv || !env.ct || !env.keys) {
-        return { ok: false, isEnvelope: true, locked: true };
-      }
-      const entry = env.keys[id.pubId];
-      if (!entry || !entry.wiv || !entry.w) {
+      if (!env || !env.ephem || !env.iv || !env.ct) {
         return { ok: false, isEnvelope: true, locked: true };
       }
       const myPriv = await crypto.subtle.importKey(
@@ -631,12 +699,33 @@
       );
       const iv = b64uDecode(env.iv);
       const ephemPubRaw = b64uDecode(env.ephem);
-      const wrapKey = await deriveWrapAesKey(myPriv, ephemPubRaw, iv, `feed-e2ee-v1:${id.pubId}`);
-      const cekBuf = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: b64uDecode(entry.wiv) },
-        wrapKey,
-        b64uDecode(entry.w)
-      );
+      let cekBuf = null;
+
+      if (env.v === 2 && Array.isArray(env.slots)) {
+        const { wrapKey, tagBytes, tag } = await deriveSealedSlotMaterial(myPriv, ephemPubRaw, iv);
+        const match = env.slots.find((s) => s && s.t === tag && s.wiv && s.w);
+        if (!match) return { ok: false, isEnvelope: true, locked: true };
+        cekBuf = await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: b64uDecode(match.wiv), additionalData: tagBytes },
+          wrapKey,
+          b64uDecode(match.w)
+        );
+      } else if (env.v === 1 && env.keys && typeof env.keys === "object") {
+        // Legacy v1 compatibility for previously exported bundles & existing relay posts
+        const entry = env.keys[id.pubId];
+        if (!entry || !entry.wiv || !entry.w) {
+          return { ok: false, isEnvelope: true, locked: true };
+        }
+        const wrapKey = await deriveWrapAesKey(myPriv, ephemPubRaw, iv, `feed-e2ee-v1:${id.pubId}`);
+        cekBuf = await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: b64uDecode(entry.wiv) },
+          wrapKey,
+          b64uDecode(entry.w)
+        );
+      } else {
+        return { ok: false, isEnvelope: true, locked: true };
+      }
+
       const cekKey = await crypto.subtle.importKey("raw", cekBuf, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
       const ptBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, cekKey, b64uDecode(env.ct));
       const payload = JSON.parse(new TextDecoder().decode(ptBuf));
