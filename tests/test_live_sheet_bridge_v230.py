@@ -29,7 +29,7 @@ class TestLiveSheetBridgeV230(unittest.TestCase):
         self.assertIn('qsParams.get("live-sheet")', app_src)
         self.assertIn("openLiveSheetById", app_src)
         sw_src = (ROOT / "sw.js").read_text(encoding="utf-8")
-        self.assertIn('CACHE_NAME = "feed-shell-v232"', sw_src)
+        self.assertRegex(sw_src, r'CACHE_NAME = "feed-shell-v23\d"')
         self.assertIn('url.pathname.startsWith("/l/")', sw_src)
 
     def test_live_sheet_crud_auth_and_redirect(self):

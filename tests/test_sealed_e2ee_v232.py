@@ -45,8 +45,8 @@ function makePeer() {
   await charlie.ensureIdentity();
 
   const recips = { [idA.pubId]: idA.encPubKey, [idB.pubId]: idB.encPubKey };
-  const env1 = await alice.encryptEnvelopeV1({ title: 'Geheim 1', bodyText: 'Treffpunkt', tags: ['privat'] }, recips);
-  const env2 = await alice.encryptEnvelopeV1({ title: 'Geheim 2', bodyText: 'Zweiter', tags: ['privat'] }, recips);
+  const env1 = await alice.encryptEnvelopeV1({ title: 'Geheim 1', bodyText: 'Treffpunkt', tags: ['privat'] }, recips, { preferP384: false });
+  const env2 = await alice.encryptEnvelopeV1({ title: 'Geheim 2', bodyText: 'Zweiter', tags: ['privat'] }, recips, { preferP384: false });
 
   assert.ok(!env1.includes(idA.pubId), 'Alice pubId leaked');
   assert.ok(!env1.includes(idB.pubId), 'Bob pubId leaked');

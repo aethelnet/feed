@@ -285,11 +285,11 @@
       const isBlind = mode !== "friend";
       const rawProf = await S.buildSignedLocalProfile();
       // In blind courier / one-time sync mode, omit our private ECDH key exchange & filter wire posts strictly!
-      const profile = isBlind ? { ...rawProf, encPubKey: "" } : rawProf;
+      const profile = isBlind ? { ...rawProf, encPubKey: "", encPubKey384: "" } : rawProf;
       const peerProfs = S.getLocalP2PProfiles
         ? Object.values(S.getLocalP2PProfiles())
             .slice(0, 40)
-            .map((p) => (isBlind ? { ...p, encPubKey: "" } : p))
+            .map((p) => (isBlind ? { ...p, encPubKey: "", encPubKey384: "" } : p))
         : [];
       const allWire = (S.getLocalWirePosts() || []).slice(0, 80);
       const wirePosts = isBlind ? allWire.filter(isAllowedForBlindSync) : allWire;
@@ -340,14 +340,14 @@
       const mode = normalizePairMode(entry.mode || "friend");
       if (msg.profile && msg.profile.pubId) {
         // Only register ECDH encryption keys when truly pairing as Friends!
-        const safeProf = mode === "friend" ? msg.profile : { ...msg.profile, encPubKey: "" };
+        const safeProf = mode === "friend" ? msg.profile : { ...msg.profile, encPubKey: "", encPubKey384: "" };
         const prof = S.ingestP2PProfile(safeProf);
         if (prof) {
           entry.pubId = prof.pubId;
           entry.name = prof.displayName || S.formatShortId(prof.pubId);
           if (entry.manual) {
             if (mode === "friend" && typeof S.markLocalPeerPaired === "function") {
-              S.markLocalPeerPaired(prof.pubId, prof.displayName, prof.pubKey || "", prof.encPubKey || "");
+              S.markLocalPeerPaired(prof.pubId, prof.displayName, prof.pubKey || "", prof.encPubKey || "", prof.encPubKey384 || "");
             } else if (mode === "courier" && typeof S.addSyncPartner === "function") {
               S.addSyncPartner({ pubId: prof.pubId, name: prof.displayName, pubKey: prof.pubKey || "" });
             }
@@ -358,7 +358,7 @@
       if (Array.isArray(msg.profiles)) {
         for (const p of msg.profiles.slice(0, 40)) {
           if (p && p.pubId) {
-            S.ingestP2PProfile(mode === "friend" ? p : { ...p, encPubKey: "" });
+            S.ingestP2PProfile(mode === "friend" ? p : { ...p, encPubKey: "", encPubKey384: "" });
           }
         }
       }
@@ -386,7 +386,7 @@
     }
     if (msg.t === "profile" && msg.profile) {
       const mode = normalizePairMode(entry.mode || "friend");
-      const prof = S.ingestP2PProfile(mode === "friend" ? msg.profile : { ...msg.profile, encPubKey: "" });
+      const prof = S.ingestP2PProfile(mode === "friend" ? msg.profile : { ...msg.profile, encPubKey: "", encPubKey384: "" });
       if (prof) {
         entry.pubId = prof.pubId;
         entry.name = prof.displayName || S.formatShortId(prof.pubId);
@@ -639,7 +639,7 @@
       m: modeToWire(cleanMode),
       pid: id.pubId,
       n: String(id.name || "").slice(0, 24),
-      ...(cleanMode === "friend" ? { ek: id.encPubKey || "" } : {}),
+      ...(cleanMode === "friend" ? { ek: id.encPubKey || "", ...(id.encPubKey384 ? { ek384: id.encPubKey384 } : {}) } : {}),
     };
     const code = encodeCompactCode(payload);
     const qrUrl = buildQrLink(code);
@@ -660,6 +660,9 @@
     const effectiveMode = mode ? stricterPairMode(offerMode, mode) : offerMode;
     if (effectiveMode === "friend" && data.pid && data.ek) {
       S.registerPeerEncKey(data.pid, data.ek);
+    }
+    if (effectiveMode === "friend" && data.pid && data.ek384 && typeof S.registerPeerEncKey384 === "function") {
+      S.registerPeerEncKey384(data.pid, data.ek384);
     }
 
     const pc = new RTCPeerConnection(LOCAL_RTC_CONFIG);
@@ -695,7 +698,7 @@
       m: modeToWire(effectiveMode),
       pid: id.pubId,
       n: String(id.name || "").slice(0, 24),
-      ...(effectiveMode === "friend" ? { ek: id.encPubKey || "" } : {}),
+      ...(effectiveMode === "friend" ? { ek: id.encPubKey || "", ...(id.encPubKey384 ? { ek384: id.encPubKey384 } : {}) } : {}),
     };
     const code = encodeCompactCode(payload);
     const qrUrl = buildQrLink(code);
@@ -722,6 +725,9 @@
     }
     if (effectiveMode === "friend" && data.pid && data.ek) {
       S.registerPeerEncKey(data.pid, data.ek);
+    }
+    if (effectiveMode === "friend" && data.pid && data.ek384 && typeof S.registerPeerEncKey384 === "function") {
+      S.registerPeerEncKey384(data.pid, data.ek384);
     }
     const remoteDesc = expandSdp(data);
     await manualPc.setRemoteDescription(new RTCSessionDescription(remoteDesc));
@@ -751,7 +757,7 @@
     for (const ent of peers.values()) {
       if (ent.dc && ent.dc.readyState === "open") {
         const m = normalizePairMode(ent.mode || "friend");
-        const outProf = m === "friend" ? signedProf : { ...signedProf, encPubKey: "" };
+        const outProf = m === "friend" ? signedProf : { ...signedProf, encPubKey: "", encPubKey384: "" };
         if (safeSend(ent.dc, { t: "profile", profile: outProf })) sent++;
       }
     }

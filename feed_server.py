@@ -8398,6 +8398,21 @@ P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 P256_GX = 0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296
 P256_GY = 0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5
 
+# NIST FIPS 186-4 P-384 (secp384r1) curve parameters for v233 ECDH P-384 key validation
+P384_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFF0000000000000000FFFFFFFF
+P384_A = P384_P - 3
+P384_B = 0xB3312FA7E23EE7E4988E056BE3F82D19181D9C6EFE8141120314088F5013875AC656398D8A2ED19D2A85C8EDD3EC2AEF
+
+
+def _validate_p384_point(enc_b64u: str) -> None:
+    enc_raw = _b64u_decode(enc_b64u)
+    if len(enc_raw) != 97 or enc_raw[0] != 0x04:
+        raise ValueError("Expected 97-byte uncompressed P-384 point")
+    ex = int.from_bytes(enc_raw[1:49], "big")
+    ey = int.from_bytes(enc_raw[49:97], "big")
+    if not (0 <= ex < P384_P and 0 <= ey < P384_P) or (ey * ey - (ex * ex * ex + P384_A * ex + P384_B)) % P384_P != 0:
+        raise ValueError("Point not on P-384 curve")
+
 
 def _b64u_decode(s: str) -> bytes:
     raw = str(s or "").strip()
@@ -8771,9 +8786,11 @@ def build_social_profile_payload(
     updated_at: int,
     pub_key: str,
     enc_pub_key: str = "",
+    enc_pub_key_384: str = "",
 ) -> bytes:
+    ver = "feed-social-profile-v3" if enc_pub_key_384 else ("feed-social-profile-v2" if enc_pub_key else "feed-social-profile-v1")
     parts = [
-        "feed-social-profile-v2" if enc_pub_key else "feed-social-profile-v1",
+        ver,
         display_name,
         bio,
         canonical_json_str(card_back),
@@ -8783,7 +8800,10 @@ def build_social_profile_payload(
         str(int(updated_at)),
         pub_key,
     ]
-    if enc_pub_key:
+    if enc_pub_key_384:
+        parts.append(enc_pub_key)
+        parts.append(enc_pub_key_384)
+    elif enc_pub_key:
         parts.append(enc_pub_key)
     return "\n".join(parts).encode("utf-8")
 
@@ -9040,7 +9060,8 @@ class SocialStore:
                         layout_json TEXT NOT NULL DEFAULT '{}',
                         updated_at INTEGER NOT NULL,
                         sig TEXT NOT NULL,
-                        enc_pub_key TEXT NOT NULL DEFAULT ''
+                        enc_pub_key TEXT NOT NULL DEFAULT '',
+                        enc_pub_key_384 TEXT NOT NULL DEFAULT ''
                     )
                     """
                 )
@@ -9049,6 +9070,8 @@ class SocialStore:
                 }
                 if "enc_pub_key" not in prof_cols:
                     conn.execute("ALTER TABLE social_profiles ADD COLUMN enc_pub_key TEXT NOT NULL DEFAULT ''")
+                if "enc_pub_key_384" not in prof_cols:
+                    conn.execute("ALTER TABLE social_profiles ADD COLUMN enc_pub_key_384 TEXT NOT NULL DEFAULT ''")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS social_vaults (
@@ -9897,15 +9920,20 @@ class SocialStore:
                 wot = self._compute_wot_from_adj(root_pub_id, adj, names, max_hops=max_hops)
                 key_ids = list({wot["root"], *wot["nodes"].keys(), *wot["mutualIds"]})[:200]
                 enc_keys: dict[str, str] = {}
+                enc_keys_384: dict[str, str] = {}
                 if key_ids:
                     placeholders = ",".join("?" for _ in key_ids)
                     rows = conn.execute(
-                        f"SELECT pub_id, enc_pub_key FROM social_profiles WHERE pub_id IN ({placeholders}) AND enc_pub_key != ''",
+                        f"SELECT pub_id, enc_pub_key, enc_pub_key_384 FROM social_profiles WHERE pub_id IN ({placeholders}) AND (enc_pub_key != '' OR enc_pub_key_384 != '')",
                         key_ids,
                     ).fetchall()
                     for r in rows:
-                        enc_keys[str(r["pub_id"])] = str(r["enc_pub_key"])
+                        if str(r["enc_pub_key"] or ""):
+                            enc_keys[str(r["pub_id"])] = str(r["enc_pub_key"])
+                        if str(r["enc_pub_key_384"] or ""):
+                            enc_keys_384[str(r["pub_id"])] = str(r["enc_pub_key_384"])
         wot["encKeys"] = enc_keys
+        wot["encKeys384"] = enc_keys_384
         return wot
 
     def is_mutual_pair(self, pub_a: str, pub_b: str) -> bool:
@@ -10270,6 +10298,12 @@ class SocialStore:
                     raise ValueError("Point not on P-256 curve")
             except Exception as exc:
                 raise ValueError(f"Invalid ECDH P-256 encPubKey: {exc}") from exc
+        enc_pub_key_384 = str(payload.get("encPubKey384") or "").strip()[:300]
+        if enc_pub_key_384:
+            try:
+                _validate_p384_point(enc_pub_key_384)
+            except Exception as exc:
+                raise ValueError(f"Invalid ECDH P-384 encPubKey384: {exc}") from exc
         try:
             updated_at = int(payload.get("updatedAt") or int(time.time()))
         except (TypeError, ValueError) as exc:
@@ -10290,6 +10324,7 @@ class SocialStore:
             updated_at=updated_at,
             pub_key=pub_key,
             enc_pub_key=enc_pub_key,
+            enc_pub_key_384=enc_pub_key_384,
         )
         if not verify_p256_signature(pub_key, sig, msg):
             raise ValueError("Invalid ECDSA P-256 profile signature")
@@ -10299,6 +10334,7 @@ class SocialStore:
             "pubId": pub_id,
             "pubKey": pub_key,
             "encPubKey": enc_pub_key,
+            "encPubKey384": enc_pub_key_384,
             "displayName": display_name,
             "bio": bio,
             "cardBack": card_back,
@@ -10322,8 +10358,8 @@ class SocialStore:
                     """
                     INSERT INTO social_profiles (
                         pub_id, pub_key, display_name, bio, card_back_json,
-                        grid_lock, show_locked_backs, layout_json, updated_at, sig, enc_pub_key
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        grid_lock, show_locked_backs, layout_json, updated_at, sig, enc_pub_key, enc_pub_key_384
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(pub_id) DO UPDATE SET
                         pub_key=excluded.pub_key,
                         display_name=excluded.display_name,
@@ -10334,7 +10370,8 @@ class SocialStore:
                         layout_json=excluded.layout_json,
                         updated_at=excluded.updated_at,
                         sig=excluded.sig,
-                        enc_pub_key=CASE WHEN excluded.enc_pub_key != '' THEN excluded.enc_pub_key ELSE social_profiles.enc_pub_key END
+                        enc_pub_key=CASE WHEN excluded.enc_pub_key != '' THEN excluded.enc_pub_key ELSE social_profiles.enc_pub_key END,
+                        enc_pub_key_384=CASE WHEN excluded.enc_pub_key_384 != '' THEN excluded.enc_pub_key_384 ELSE social_profiles.enc_pub_key_384 END
                     """,
                     (
                         pub_id,
@@ -10348,6 +10385,7 @@ class SocialStore:
                         updated_at,
                         sig,
                         enc_pub_key,
+                        enc_pub_key_384,
                     ),
                 )
         return out_prof, True
@@ -10382,6 +10420,7 @@ class SocialStore:
                 "pubId": clean_id,
                 "pubKey": prow["pub_key"],
                 "encPubKey": str(prow["enc_pub_key"] or ""),
+                "encPubKey384": str(prow["enc_pub_key_384"] or ""),
                 "displayName": prow["display_name"] or names.get(clean_id, f"{clean_id[:4]}·{clean_id[4:8]}"),
                 "bio": prow["bio"] or "",
                 "cardBack": cb,
@@ -10401,6 +10440,7 @@ class SocialStore:
                 "pubId": clean_id,
                 "pubKey": raw_posts[0]["pubKey"] if raw_posts else "",
                 "encPubKey": "",
+                "encPubKey384": "",
                 "displayName": fallback_name or f"{clean_id[:4]}·{clean_id[4:8]}",
                 "bio": "",
                 "cardBack": sanitize_card_back({"monogram": (fallback_name[:2] or clean_id[:2]).upper()}),
@@ -10680,6 +10720,7 @@ class SocialStore:
                         {
                             "pubKey": str(pr["pub_key"] or ""),
                             "encPubKey": str(pr["enc_pub_key"] or ""),
+                            "encPubKey384": str(pr["enc_pub_key_384"] or ""),
                             "displayName": str(pr["display_name"] or ""),
                             "bio": str(pr["bio"] or ""),
                             "cardBack": cb,

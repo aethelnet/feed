@@ -56,7 +56,7 @@
 
   function purgePlaintextLockedKeys() {
     try {
-      for (const k of [ID_KEY, PREFS_KEY, PEER_ENC_KEYS_KEY, P2P_POSTS_KEY, P2P_PROFILES_KEY, P2P_OUTBOX_KEY]) {
+      for (const k of [ID_KEY, PREFS_KEY, PEER_ENC_KEYS_KEY, PEER_ENC_KEYS_384_KEY, OWN_SEALED_RECIPS_KEY, P2P_POSTS_KEY, P2P_PROFILES_KEY, P2P_OUTBOX_KEY]) {
         localStorage.removeItem(k);
       }
     } catch {}
@@ -71,6 +71,8 @@
       identity: cachedIdentity || null,
       prefs: { ...prefs },
       peerEncKeys: { ...peerEncKeysCache },
+      peerEncKeys384: { ...peerEncKeys384Cache },
+      ownSealedRecips: { ...ownSealedRecipsCache },
       p2pPosts: Array.isArray(_ramP2PPosts) ? _ramP2PPosts.slice(0, 300) : [],
       p2pProfiles: _ramP2PProfiles && typeof _ramP2PProfiles === "object" ? { ..._ramP2PProfiles } : {},
       p2pOutbox: Array.isArray(_ramP2POutbox) ? _ramP2POutbox.slice(0, 60) : [],
@@ -306,21 +308,41 @@
   }
 
   async function ensureEcdhKeys(idObj) {
-    if (idObj && idObj.encPubKey && idObj.encJwkPrivate) return idObj;
+    if (
+      idObj &&
+      idObj.encPubKey &&
+      idObj.encJwkPrivate &&
+      idObj.encPubKey384 &&
+      idObj.encJwkPrivate384
+    ) {
+      return idObj;
+    }
     if (!window.crypto?.subtle) return idObj;
-    const encKp = await crypto.subtle.generateKey(
-      { name: "ECDH", namedCurve: "P-256" },
-      true,
-      ["deriveBits"]
-    );
-    const encPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", encKp.publicKey));
-    const encJwkPrivate = await crypto.subtle.exportKey("jwk", encKp.privateKey);
-    const next = {
-      ...idObj,
-      encPubKey: b64uEncode(encPubRaw),
-      encJwkPrivate,
-    };
-    saveStoredIdentity(next);
+    const next = { ...idObj };
+    let changed = false;
+    if (!next.encPubKey || !next.encJwkPrivate) {
+      const encKp = await crypto.subtle.generateKey(
+        { name: "ECDH", namedCurve: "P-256" },
+        true,
+        ["deriveBits"]
+      );
+      const encPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", encKp.publicKey));
+      next.encPubKey = b64uEncode(encPubRaw);
+      next.encJwkPrivate = await crypto.subtle.exportKey("jwk", encKp.privateKey);
+      changed = true;
+    }
+    if (!next.encPubKey384 || !next.encJwkPrivate384) {
+      const encKp384 = await crypto.subtle.generateKey(
+        { name: "ECDH", namedCurve: "P-384" },
+        true,
+        ["deriveBits"]
+      );
+      const encPubRaw384 = new Uint8Array(await crypto.subtle.exportKey("raw", encKp384.publicKey));
+      next.encPubKey384 = b64uEncode(encPubRaw384);
+      next.encJwkPrivate384 = await crypto.subtle.exportKey("jwk", encKp384.privateKey);
+      changed = true;
+    }
+    if (changed) saveStoredIdentity(next);
     return next;
   }
 
@@ -328,7 +350,15 @@
     if (isDeviceLocked()) {
       throw new Error("DEVICE_LOCKED");
     }
-    if (cachedIdentity && cachedIdentity.encPubKey && cachedIdentity.encJwkPrivate) return cachedIdentity;
+    if (
+      cachedIdentity &&
+      cachedIdentity.encPubKey &&
+      cachedIdentity.encJwkPrivate &&
+      cachedIdentity.encPubKey384 &&
+      cachedIdentity.encJwkPrivate384
+    ) {
+      return cachedIdentity;
+    }
     const stored = loadStoredIdentity();
     if (stored) {
       const upgraded = await ensureEcdhKeys(stored);
@@ -357,9 +387,11 @@
     return idObj;
   }
 
-  /* ==================== 2b. CLIENT-SIDE E2E ENCRYPTION (ECDH P-256 + HKDF-SHA256 + AES-256-GCM) ==================== */
+  /* ==================== 2b. CLIENT-SIDE E2E ENCRYPTION (ECDH P-384/P-256 + HKDF-SHA384/256 + AES-256-GCM) ==================== */
   const E2EE_PREFIX = "FEED_E2EE_V1:";
   const PEER_ENC_KEYS_KEY = "feed_e2ee_peer_keys_v1";
+  const PEER_ENC_KEYS_384_KEY = "feed_e2ee_peer_keys384_v1";
+  const OWN_SEALED_RECIPS_KEY = "feed_e2ee_own_recips_v1";
   const P2P_POSTS_KEY = "feed_p2p_posts_v1";
   const P2P_PROFILES_KEY = "feed_p2p_profiles_v1";
   const P2P_OUTBOX_KEY = "feed_p2p_outbox_v1";
@@ -373,6 +405,44 @@
       return {};
     }
   })();
+
+  let peerEncKeys384Cache = (() => {
+    if (hasDevicePassphraseLock()) return {};
+    try {
+      const raw = JSON.parse(localStorage.getItem(PEER_ENC_KEYS_384_KEY) || "{}");
+      return raw && typeof raw === "object" ? raw : {};
+    } catch {
+      return {};
+    }
+  })();
+
+  let ownSealedRecipsCache = (() => {
+    if (hasDevicePassphraseLock()) return {};
+    try {
+      const raw = JSON.parse(localStorage.getItem(OWN_SEALED_RECIPS_KEY) || "{}");
+      return raw && typeof raw === "object" ? raw : {};
+    } catch {
+      return {};
+    }
+  })();
+
+  function recordOwnSealedRecipients(ephemAnchor, recipientIds) {
+    const key = String(ephemAnchor || "").trim().slice(0, 48);
+    const list = Array.from(new Set((recipientIds || []).map((x) => String(x || "").trim()).filter(Boolean)));
+    if (!key || !list.length) return;
+    ownSealedRecipsCache[key] = list;
+    const keys = Object.keys(ownSealedRecipsCache);
+    if (keys.length > 400) {
+      for (const oldKey of keys.slice(0, keys.length - 400)) {
+        delete ownSealedRecipsCache[oldKey];
+      }
+    }
+    if (hasDevicePassphraseLock()) {
+      if (_lockAesKey) scheduleEncryptedLockPersist();
+    } else {
+      try { localStorage.setItem(OWN_SEALED_RECIPS_KEY, JSON.stringify(ownSealedRecipsCache)); } catch {}
+    }
+  }
 
   function registerPeerEncKey(pubId, encPubKey) {
     const pid = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
@@ -388,15 +458,41 @@
     return true;
   }
 
+  function registerPeerEncKey384(pubId, encPubKey384) {
+    const pid = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    const ek = String(encPubKey384 || "").trim();
+    if (pid.length < 8 || ek.length < 120) return false;
+    try {
+      const raw = b64uDecode(ek);
+      if (raw.length !== 97 || raw[0] !== 0x04) return false;
+    } catch {
+      return false;
+    }
+    if (peerEncKeys384Cache[pid] === ek) return true;
+    peerEncKeys384Cache[pid] = ek;
+    if (hasDevicePassphraseLock()) {
+      if (_lockAesKey) scheduleEncryptedLockPersist();
+    } else {
+      try { localStorage.setItem(PEER_ENC_KEYS_384_KEY, JSON.stringify(peerEncKeys384Cache)); } catch {}
+    }
+    return true;
+  }
+
   function getPeerEncKey(pubId) {
     const pid = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
     return peerEncKeysCache[pid] || "";
   }
 
-  function markLocalPeerPaired(pubId, name = "", pubKey = "", encPubKey = "") {
+  function getPeerEncKey384(pubId) {
+    const pid = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    return peerEncKeys384Cache[pid] || "";
+  }
+
+  function markLocalPeerPaired(pubId, name = "", pubKey = "", encPubKey = "", encPubKey384 = "") {
     const cleanId = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
     if (cleanId.length < 8) return false;
     if (encPubKey) registerPeerEncKey(cleanId, encPubKey);
+    if (encPubKey384) registerPeerEncKey384(cleanId, encPubKey384);
     if (prefs.syncPartners && prefs.syncPartners[cleanId]) {
       delete prefs.syncPartners[cleanId];
     }
@@ -515,26 +611,32 @@
     );
   }
 
-  async function deriveSealedSlotMaterial(privateEcdhKey, publicEcdhRawBytes, saltBytes) {
+  async function deriveSealedSlotMaterial(
+    privateEcdhKey,
+    publicEcdhRawBytes,
+    saltBytes,
+    { curve = "P-256", hash = "SHA-256", versionPrefix = "feed-e2ee-v2" } = {}
+  ) {
+    const bitLen = curve === "P-384" ? 384 : 256;
     const peerPub = await crypto.subtle.importKey(
       "raw",
       publicEcdhRawBytes,
-      { name: "ECDH", namedCurve: "P-256" },
+      { name: "ECDH", namedCurve: curve },
       false,
       []
     );
     const sharedBits = await crypto.subtle.deriveBits(
       { name: "ECDH", public: peerPub },
       privateEcdhKey,
-      256
+      bitLen
     );
     const hkdfBase = await crypto.subtle.importKey("raw", sharedBits, "HKDF", false, ["deriveKey", "deriveBits"]);
     const wrapKey = await crypto.subtle.deriveKey(
       {
         name: "HKDF",
-        hash: "SHA-256",
+        hash,
         salt: saltBytes,
-        info: new TextEncoder().encode("feed-e2ee-v2:wrap"),
+        info: new TextEncoder().encode(`${versionPrefix}:wrap`),
       },
       hkdfBase,
       { name: "AES-GCM", length: 256 },
@@ -544,9 +646,9 @@
     const tagBuf = await crypto.subtle.deriveBits(
       {
         name: "HKDF",
-        hash: "SHA-256",
+        hash,
         salt: saltBytes,
-        info: new TextEncoder().encode("feed-e2ee-v2:tag"),
+        info: new TextEncoder().encode(`${versionPrefix}:tag`),
       },
       hkdfBase,
       64
@@ -579,10 +681,49 @@
     return padded;
   }
 
-  async function encryptEnvelopeV1(plainObj, recipientsMap, { padBlockBytes = 2048 } = {}) {
+  async function encryptEnvelopeV1(plainObj, recipientsMap, { padBlockBytes = 2048, recipientsMap384 = null, preferP384 = true } = {}) {
     if (!window.crypto?.subtle) throw new Error("WebCrypto unavailable");
-    const recEntries = Object.entries(recipientsMap || {}).filter(([pid, ek]) => pid && ek && ek.length >= 60);
-    if (!recEntries.length) throw new Error("No E2EE recipients with encPubKey");
+    const myId = getIdentitySync();
+    const rec384Input = recipientsMap384 && typeof recipientsMap384 === "object" ? recipientsMap384 : {};
+    const allPids = Array.from(new Set([...Object.keys(recipientsMap || {}), ...Object.keys(rec384Input)])).filter(Boolean);
+    const p384Targets = [];
+    const p256Targets = [];
+    const sealedPids = [];
+
+    for (const pid of allPids) {
+      let ek384 = "";
+      if (preferP384) {
+        const cand384 = String(
+          rec384Input[pid] ||
+            (myId && myId.pubId === pid ? myId.encPubKey384 : "") ||
+            getPeerEncKey384(pid) ||
+            ""
+        ).trim();
+        if (cand384.length >= 120) {
+          try {
+            const raw384 = b64uDecode(cand384);
+            if (raw384.length === 97 && raw384[0] === 0x04) ek384 = cand384;
+          } catch {}
+        }
+      }
+      if (ek384) {
+        p384Targets.push([pid, ek384]);
+        sealedPids.push(pid);
+        continue;
+      }
+      const ek256 = String((recipientsMap && recipientsMap[pid]) || "").trim();
+      if (ek256.length >= 60) {
+        try {
+          const raw256 = b64uDecode(ek256);
+          if (raw256.length === 65 && raw256[0] === 0x04) {
+            p256Targets.push([pid, ek256]);
+            sealedPids.push(pid);
+          }
+        } catch {}
+      }
+    }
+    if (!p384Targets.length && !p256Targets.length) throw new Error("No E2EE recipients with encPubKey");
+
     const cekRaw = crypto.getRandomValues(new Uint8Array(32));
     const cekKey = await crypto.subtle.importKey("raw", cekRaw, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -590,26 +731,59 @@
     const ptBytes = encodePaddedE2eeJson(plainObj, padBlockBytes, maxPad);
     const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, cekKey, ptBytes);
 
-    const ephemKp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
-    const ephemPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", ephemKp.publicKey));
-
-    // v2 Sealed Recipients: zero pubIds in envelope, ephemeral unlinkable 64-bit per-message slot tags,
-    // power-of-2 chaff slot padding (min 4), and CSPRNG Fisher-Yates shuffle to hide recipient identity, count & order!
+    // v3 Sealed Recipients (ECDH P-384 + HKDF-SHA-384 + AES-256-GCM; seamless P-256 fallback only for non-upgraded peers).
+    // Zero pubIds in envelope, ephemeral unlinkable 64-bit per-message slot tags bound as AAD,
+    // power-of-2 chaff slot padding (min 4), and CSPRNG Fisher-Yates shuffle!
     const slots = [];
-    for (const [, peerEncB64u] of recEntries) {
-      try {
-        const peerPubRaw = b64uDecode(peerEncB64u);
-        if (peerPubRaw.length !== 65 || peerPubRaw[0] !== 0x04) continue;
-        const { wrapKey, tagBytes, tag } = await deriveSealedSlotMaterial(ephemKp.privateKey, peerPubRaw, iv);
-        const wiv = crypto.getRandomValues(new Uint8Array(12));
-        const wrappedBuf = await crypto.subtle.encrypt(
-          { name: "AES-GCM", iv: wiv, additionalData: tagBytes },
-          wrapKey,
-          cekRaw
-        );
-        slots.push({ t: tag, wiv: b64uEncode(wiv), w: b64uEncode(wrappedBuf) });
-      } catch {}
+    let ephem384B64 = "";
+    let ephem256B64 = "";
+
+    if (p384Targets.length) {
+      const ephemKp384 = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-384" }, true, ["deriveBits"]);
+      const ephemPubRaw384 = new Uint8Array(await crypto.subtle.exportKey("raw", ephemKp384.publicKey));
+      ephem384B64 = b64uEncode(ephemPubRaw384);
+      for (const [, peerEnc384B64u] of p384Targets) {
+        try {
+          const peerPubRaw = b64uDecode(peerEnc384B64u);
+          const { wrapKey, tagBytes, tag } = await deriveSealedSlotMaterial(ephemKp384.privateKey, peerPubRaw, iv, {
+            curve: "P-384",
+            hash: "SHA-384",
+            versionPrefix: "feed-e2ee-v3",
+          });
+          const wiv = crypto.getRandomValues(new Uint8Array(12));
+          const wrappedBuf = await crypto.subtle.encrypt(
+            { name: "AES-GCM", iv: wiv, additionalData: tagBytes },
+            wrapKey,
+            cekRaw
+          );
+          slots.push({ t: tag, wiv: b64uEncode(wiv), w: b64uEncode(wrappedBuf) });
+        } catch {}
+      }
     }
+
+    if (p256Targets.length) {
+      const ephemKp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+      const ephemPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", ephemKp.publicKey));
+      ephem256B64 = b64uEncode(ephemPubRaw);
+      for (const [, peerEncB64u] of p256Targets) {
+        try {
+          const peerPubRaw = b64uDecode(peerEncB64u);
+          const { wrapKey, tagBytes, tag } = await deriveSealedSlotMaterial(ephemKp.privateKey, peerPubRaw, iv, {
+            curve: "P-256",
+            hash: "SHA-256",
+            versionPrefix: "feed-e2ee-v2",
+          });
+          const wiv = crypto.getRandomValues(new Uint8Array(12));
+          const wrappedBuf = await crypto.subtle.encrypt(
+            { name: "AES-GCM", iv: wiv, additionalData: tagBytes },
+            wrapKey,
+            cekRaw
+          );
+          slots.push({ t: tag, wiv: b64uEncode(wiv), w: b64uEncode(wrappedBuf) });
+        } catch {}
+      }
+    }
+
     if (!slots.length) throw new Error("E2EE key wrap failed for all recipients");
 
     // Pad with cryptographically indistinguishable chaff slots up to next power-of-2 bucket (min 4)
@@ -624,16 +798,27 @@
     }
     shuffleArrayCrypto(slots);
 
-    return (
-      E2EE_PREFIX +
-      JSON.stringify({
-        v: 2,
-        ephem: b64uEncode(ephemPubRaw),
-        iv: b64uEncode(iv),
-        ct: b64uEncode(ctBuf),
-        slots,
-      })
-    );
+    const anchor = ephem384B64 || ephem256B64;
+    if (anchor) recordOwnSealedRecipients(anchor, sealedPids);
+
+    const wireEnv = ephem384B64
+      ? {
+          v: 3,
+          ephem384: ephem384B64,
+          ...(ephem256B64 ? { ephem: ephem256B64 } : {}),
+          iv: b64uEncode(iv),
+          ct: b64uEncode(ctBuf),
+          slots,
+        }
+      : {
+          v: 2,
+          ephem: ephem256B64,
+          iv: b64uEncode(iv),
+          ct: b64uEncode(ctBuf),
+          slots,
+        };
+
+    return E2EE_PREFIX + JSON.stringify(wireEnv);
   }
 
   function getMutualEncKeysForGroup(friendGroup = "") {
@@ -685,24 +870,80 @@
     if (!raw.startsWith(E2EE_PREFIX)) return { ok: false, isEnvelope: false };
     try {
       const id = await ensureIdentity();
-      if (!id || !id.encJwkPrivate) return { ok: false, isEnvelope: true, locked: true };
+      if (!id || (!id.encJwkPrivate && !id.encJwkPrivate384)) return { ok: false, isEnvelope: true, locked: true };
       const env = JSON.parse(raw.slice(E2EE_PREFIX.length));
-      if (!env || !env.ephem || !env.iv || !env.ct) {
+      if (!env || (!env.ephem && !env.ephem384) || !env.iv || !env.ct) {
         return { ok: false, isEnvelope: true, locked: true };
       }
-      const myPriv = await crypto.subtle.importKey(
-        "jwk",
-        id.encJwkPrivate,
-        { name: "ECDH", namedCurve: "P-256" },
-        false,
-        ["deriveBits"]
-      );
       const iv = b64uDecode(env.iv);
-      const ephemPubRaw = b64uDecode(env.ephem);
       let cekBuf = null;
 
-      if (env.v === 2 && Array.isArray(env.slots)) {
-        const { wrapKey, tagBytes, tag } = await deriveSealedSlotMaterial(myPriv, ephemPubRaw, iv);
+      if (env.v === 3 && Array.isArray(env.slots)) {
+        // Primary: ECDH P-384 + HKDF-SHA-384 sealed slot
+        if (env.ephem384 && id.encJwkPrivate384) {
+          try {
+            const myPriv384 = await crypto.subtle.importKey(
+              "jwk",
+              id.encJwkPrivate384,
+              { name: "ECDH", namedCurve: "P-384" },
+              false,
+              ["deriveBits"]
+            );
+            const ephemPubRaw384 = b64uDecode(env.ephem384);
+            const { wrapKey, tagBytes, tag } = await deriveSealedSlotMaterial(myPriv384, ephemPubRaw384, iv, {
+              curve: "P-384",
+              hash: "SHA-384",
+              versionPrefix: "feed-e2ee-v3",
+            });
+            const match = env.slots.find((s) => s && s.t === tag && s.wiv && s.w);
+            if (match) {
+              cekBuf = await crypto.subtle.decrypt(
+                { name: "AES-GCM", iv: b64uDecode(match.wiv), additionalData: tagBytes },
+                wrapKey,
+                b64uDecode(match.w)
+              );
+            }
+          } catch {}
+        }
+        // Seamless fallback for mixed-version envelopes if sender only had our legacy P-256 key
+        if (!cekBuf && env.ephem && id.encJwkPrivate) {
+          const myPriv = await crypto.subtle.importKey(
+            "jwk",
+            id.encJwkPrivate,
+            { name: "ECDH", namedCurve: "P-256" },
+            false,
+            ["deriveBits"]
+          );
+          const ephemPubRaw = b64uDecode(env.ephem);
+          const { wrapKey, tagBytes, tag } = await deriveSealedSlotMaterial(myPriv, ephemPubRaw, iv, {
+            curve: "P-256",
+            hash: "SHA-256",
+            versionPrefix: "feed-e2ee-v2",
+          });
+          const match = env.slots.find((s) => s && s.t === tag && s.wiv && s.w);
+          if (match) {
+            cekBuf = await crypto.subtle.decrypt(
+              { name: "AES-GCM", iv: b64uDecode(match.wiv), additionalData: tagBytes },
+              wrapKey,
+              b64uDecode(match.w)
+            );
+          }
+        }
+        if (!cekBuf) return { ok: false, isEnvelope: true, locked: true };
+      } else if (env.v === 2 && env.ephem && Array.isArray(env.slots) && id.encJwkPrivate) {
+        const myPriv = await crypto.subtle.importKey(
+          "jwk",
+          id.encJwkPrivate,
+          { name: "ECDH", namedCurve: "P-256" },
+          false,
+          ["deriveBits"]
+        );
+        const ephemPubRaw = b64uDecode(env.ephem);
+        const { wrapKey, tagBytes, tag } = await deriveSealedSlotMaterial(myPriv, ephemPubRaw, iv, {
+          curve: "P-256",
+          hash: "SHA-256",
+          versionPrefix: "feed-e2ee-v2",
+        });
         const match = env.slots.find((s) => s && s.t === tag && s.wiv && s.w);
         if (!match) return { ok: false, isEnvelope: true, locked: true };
         cekBuf = await crypto.subtle.decrypt(
@@ -710,12 +951,20 @@
           wrapKey,
           b64uDecode(match.w)
         );
-      } else if (env.v === 1 && env.keys && typeof env.keys === "object") {
+      } else if (env.v === 1 && env.ephem && env.keys && typeof env.keys === "object" && id.encJwkPrivate) {
         // Legacy v1 compatibility for previously exported bundles & existing relay posts
         const entry = env.keys[id.pubId];
         if (!entry || !entry.wiv || !entry.w) {
           return { ok: false, isEnvelope: true, locked: true };
         }
+        const myPriv = await crypto.subtle.importKey(
+          "jwk",
+          id.encJwkPrivate,
+          { name: "ECDH", namedCurve: "P-256" },
+          false,
+          ["deriveBits"]
+        );
+        const ephemPubRaw = b64uDecode(env.ephem);
         const wrapKey = await deriveWrapAesKey(myPriv, ephemPubRaw, iv, `feed-e2ee-v1:${id.pubId}`);
         cekBuf = await crypto.subtle.decrypt(
           { name: "AES-GCM", iv: b64uDecode(entry.wiv) },
@@ -877,12 +1126,14 @@
     const cleanId = String(prof.pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
     if (cleanId.length < 8) return null;
     if (prof.encPubKey) registerPeerEncKey(cleanId, prof.encPubKey);
+    if (prof.encPubKey384) registerPeerEncKey384(cleanId, prof.encPubKey384);
     const map = loadLocalP2PProfiles();
     const prev = map[cleanId] || {};
     const next = {
       pubId: cleanId,
       pubKey: String(prof.pubKey || prev.pubKey || ""),
       encPubKey: String(prof.encPubKey || prev.encPubKey || ""),
+      encPubKey384: String(prof.encPubKey384 || prev.encPubKey384 || ""),
       displayName: String(prof.displayName || prev.displayName || formatShortId(cleanId)).slice(0, 48),
       bio: String(prof.bio ?? prev.bio ?? "").slice(0, 240),
       cardBack: sanitizeCardBackLocal(prof.cardBack || prev.cardBack),
@@ -1043,8 +1294,10 @@
     const cb = sanitizeCardBackLocal(prof.cardBack);
     const lay = sanitizeLayoutLocal(prof.layout);
     const encPubKey = String(id.encPubKey || "");
+    const encPubKey384 = override.legacyV2 ? "" : String(id.encPubKey384 || "");
+    const ver = encPubKey384 ? "feed-social-profile-v3" : (encPubKey ? "feed-social-profile-v2" : "feed-social-profile-v1");
     const parts = [
-      encPubKey ? "feed-social-profile-v2" : "feed-social-profile-v1",
+      ver,
       displayName,
       prof.bio,
       canonicalJson(cb),
@@ -1054,13 +1307,19 @@
       String(updatedAt),
       id.pubKey,
     ];
-    if (encPubKey) parts.push(encPubKey);
+    if (encPubKey384) {
+      parts.push(encPubKey);
+      parts.push(encPubKey384);
+    } else if (encPubKey) {
+      parts.push(encPubKey);
+    }
     const privKey = await importPrivateJwk(id.jwkPrivate);
     const sig = await signMessage(privKey, parts.join("\n"));
     return {
       pubId: id.pubId,
       pubKey: id.pubKey,
       encPubKey,
+      encPubKey384,
       displayName,
       bio: prof.bio,
       cardBack: cb,
@@ -1931,19 +2190,25 @@
       if (!wp || wp.pubId !== myId.pubId || wp.burner) continue;
       const rawBody = String(wp.rawBodyText || wp.bodyText || "").trim();
       if (!rawBody.startsWith(E2EE_PREFIX)) continue;
-      let envKeys = null;
+      let sealedSet = null;
       try {
         const parsed = JSON.parse(rawBody.slice(E2EE_PREFIX.length));
-        envKeys = parsed && parsed.keys && typeof parsed.keys === "object" ? parsed.keys : null;
+        if (parsed && parsed.keys && typeof parsed.keys === "object") {
+          sealedSet = new Set(Object.keys(parsed.keys));
+        } else if (parsed && Array.isArray(parsed.slots)) {
+          const anchor = String(parsed.ephem384 || parsed.ephem || "").slice(0, 48);
+          const localList = anchor && Array.isArray(ownSealedRecipsCache[anchor]) ? ownSealedRecipsCache[anchor] : null;
+          if (localList) sealedSet = new Set(localList);
+        }
       } catch {
         continue;
       }
-      if (!envKeys) continue;
+      if (!sealedSet) continue;
       const dec = await maybeDecryptPost(wp);
       if (!dec || !dec.e2eeDecrypted) continue;
       const grp = String(dec.friendGroup || "").trim();
       const { recipients } = getMutualEncKeysForGroup(grp);
-      const missingIds = Object.keys(recipients).filter((pid) => pid !== myId.pubId && !envKeys[pid]);
+      const missingIds = Object.keys(recipients).filter((pid) => pid !== myId.pubId && !sealedSet.has(pid));
       if (missingIds.length > 0) {
         out.push({ post: dec, rawPost: wp, friendGroup: grp, missingCount: missingIds.length });
       }
@@ -2188,10 +2453,14 @@
           mutualIds: Array.isArray(data.mutualIds) ? data.mutualIds : [],
           incomingRequests: Array.isArray(data.incomingRequests) ? data.incomingRequests : [],
           encKeys: data.encKeys && typeof data.encKeys === "object" ? data.encKeys : {},
+          encKeys384: data.encKeys384 && typeof data.encKeys384 === "object" ? data.encKeys384 : {},
           fetchedAt: Date.now(),
         };
         for (const [kPid, kEnc] of Object.entries(wotCache.encKeys)) {
           registerPeerEncKey(kPid, kEnc);
+        }
+        for (const [kPid, kEnc384] of Object.entries(wotCache.encKeys384)) {
+          registerPeerEncKey384(kPid, kEnc384);
         }
         const nextVouches = {};
         for (const [pid, prev] of Object.entries(prefs.vouches || {})) {
@@ -2737,28 +3006,38 @@
     }
     const base = getRelayBase();
     if (!base) return signedProf;
-    try {
+    const postProfilePayload = async (profObj) => {
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), 5500) : null;
       const resp = await fetch(`${base}/api/social/profile`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          displayName: signedProf.displayName,
-          bio: signedProf.bio,
-          cardBack: signedProf.cardBack,
-          gridLock: signedProf.gridLock,
-          showLockedBacks: signedProf.showLockedBacks,
-          layout: signedProf.layout,
-          updatedAt: signedProf.updatedAt,
-          pubKey: signedProf.pubKey,
-          encPubKey: signedProf.encPubKey,
-          sig: signedProf.sig,
+          displayName: profObj.displayName,
+          bio: profObj.bio,
+          cardBack: profObj.cardBack,
+          gridLock: profObj.gridLock,
+          showLockedBacks: profObj.showLockedBacks,
+          layout: profObj.layout,
+          updatedAt: profObj.updatedAt,
+          pubKey: profObj.pubKey,
+          encPubKey: profObj.encPubKey,
+          ...(profObj.encPubKey384 ? { encPubKey384: profObj.encPubKey384 } : {}),
+          sig: profObj.sig,
         }),
         signal: ctrl ? ctrl.signal : undefined,
       });
       if (timer) clearTimeout(timer);
       const data = await resp.json().catch(() => ({}));
+      return { resp, data };
+    };
+    try {
+      let { resp, data } = await postProfilePayload(signedProf);
+      // Graceful fallback if talking to an older pre-v233 third-party relay that doesn't yet know profile-v3
+      if (!resp.ok && resp.status === 400 && signedProf.encPubKey384) {
+        const v2Prof = await buildSignedLocalProfile({ ...override, legacyV2: true });
+        ({ resp, data } = await postProfilePayload(v2Prof));
+      }
       if (resp.ok && data.ok && data.profile) {
         ingestP2PProfile(data.profile);
         return data.profile;
@@ -2817,6 +3096,7 @@
         pubId: cleanId,
         pubKey: myId.pubKey,
         encPubKey: myId.encPubKey || "",
+        encPubKey384: myId.encPubKey384 || "",
         displayName: myId.name || formatShortId(cleanId),
         bio: lp.bio || "",
         cardBack: sanitizeCardBackLocal(lp.cardBack),
@@ -2832,6 +3112,7 @@
         pubId: cleanId,
         pubKey: v?.pubKey || "",
         encPubKey: getPeerEncKey(cleanId) || "",
+        encPubKey384: getPeerEncKey384(cleanId) || "",
         displayName: v?.name || formatShortId(cleanId),
         bio: "",
         cardBack: sanitizeCardBackLocal({ monogram: cleanId.slice(0, 2).toUpperCase() }),
@@ -3102,14 +3383,14 @@
     return JSON.parse(new TextDecoder().decode(ptBuf));
   }
 
-  function buildUncompressedPointFromXY(xB64u, yB64u) {
+  function buildUncompressedPointFromXY(xB64u, yB64u, coordBytes = 32) {
     const xb = b64uDecode(xB64u);
     const yb = b64uDecode(yB64u);
-    if (xb.length !== 32 || yb.length !== 32) throw new Error("Ungültiger P-256 Schlüssel");
-    const out = new Uint8Array(65);
+    if (xb.length !== coordBytes || yb.length !== coordBytes) throw new Error(`Ungültiger P-${coordBytes === 48 ? 384 : 256} Schlüssel`);
+    const out = new Uint8Array(1 + coordBytes * 2);
     out[0] = 0x04;
     out.set(xb, 1);
-    out.set(yb, 33);
+    out.set(yb, 1 + coordBytes);
     return out;
   }
 
@@ -3120,11 +3401,13 @@
     }
     const customRelay = sanitizeRelayUrl(prefs.relayUrl);
     const customVault = sanitizeRelayUrl(prefs.vaultRelayUrl);
+    const hasE384 = Boolean(id.encJwkPrivate384?.x && id.encJwkPrivate384?.y && id.encJwkPrivate384?.d);
     const payload = {
       v: 1,
       n: String(id.name || `Feed-${id.pubId.slice(0, 4)}`).slice(0, 48),
       s: [id.jwkPrivate.x, id.jwkPrivate.y, id.jwkPrivate.d],
       e: [id.encJwkPrivate.x, id.encJwkPrivate.y, id.encJwkPrivate.d],
+      ...(hasE384 ? { e3: [id.encJwkPrivate384.x, id.encJwkPrivate384.y, id.encJwkPrivate384.d] } : {}),
       ...(customRelay ? { r: customRelay } : {}),
       ...(customVault ? { vr: customVault } : {}),
     };
@@ -3155,6 +3438,16 @@
     if (b64uDecode(obj.s[2]).length !== 32 || b64uDecode(obj.e[2]).length !== 32) {
       throw new Error(T("Ungültige Schlüssellänge", "Invalid key length"));
     }
+    let encPubKey384 = "";
+    let encJwkPrivate384 = null;
+    if (Array.isArray(obj.e3) && obj.e3.length === 3) {
+      const encPubRaw384 = buildUncompressedPointFromXY(obj.e3[0], obj.e3[1], 48);
+      if (b64uDecode(obj.e3[2]).length !== 48) {
+        throw new Error(T("Ungültige P-384 Schlüssellänge", "Invalid P-384 key length"));
+      }
+      encPubKey384 = b64uEncode(encPubRaw384);
+      encJwkPrivate384 = { kty: "EC", crv: "P-384", x: obj.e3[0], y: obj.e3[1], d: obj.e3[2], ext: true, key_ops: ["deriveBits"] };
+    }
     const pubId = (await sha256Hex(pubRaw)).slice(0, 12);
     return {
       v: 1,
@@ -3162,6 +3455,7 @@
       pubId,
       pubKey: b64uEncode(pubRaw),
       encPubKey: b64uEncode(encPubRaw),
+      ...(encPubKey384 ? { encPubKey384, encJwkPrivate384 } : {}),
       jwkPrivate: { kty: "EC", crv: "P-256", x: obj.s[0], y: obj.s[1], d: obj.s[2], ext: true, key_ops: ["sign"] },
       encJwkPrivate: { kty: "EC", crv: "P-256", x: obj.e[0], y: obj.e[1], d: obj.e[2], ext: true, key_ops: ["deriveBits"] },
       relayUrl: typeof obj.r === "string" ? sanitizeRelayUrl(obj.r) : "",
@@ -3174,6 +3468,9 @@
     // Validate keys import cleanly in WebCrypto before overwriting local identity!
     await importPrivateJwk(parsed.jwkPrivate);
     await crypto.subtle.importKey("jwk", parsed.encJwkPrivate, { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+    if (parsed.encJwkPrivate384) {
+      await crypto.subtle.importKey("jwk", parsed.encJwkPrivate384, { name: "ECDH", namedCurve: "P-384" }, false, ["deriveBits"]);
+    }
     const nextId = {
       name: parsed.name,
       pubKey: parsed.pubKey,
@@ -3181,6 +3478,9 @@
       jwkPrivate: parsed.jwkPrivate,
       encPubKey: parsed.encPubKey,
       encJwkPrivate: parsed.encJwkPrivate,
+      ...(parsed.encPubKey384 && parsed.encJwkPrivate384
+        ? { encPubKey384: parsed.encPubKey384, encJwkPrivate384: parsed.encJwkPrivate384 }
+        : {}),
       createdAt: Date.now(),
     };
     saveStoredIdentity(nextId);
@@ -3408,6 +3708,8 @@
       dismissedRequests: bundle.prefs?.dismissedRequests && typeof bundle.prefs.dismissedRequests === "object" ? bundle.prefs.dismissedRequests : {},
     };
     peerEncKeysCache = bundle.peerEncKeys && typeof bundle.peerEncKeys === "object" ? bundle.peerEncKeys : {};
+    peerEncKeys384Cache = bundle.peerEncKeys384 && typeof bundle.peerEncKeys384 === "object" ? bundle.peerEncKeys384 : {};
+    ownSealedRecipsCache = bundle.ownSealedRecips && typeof bundle.ownSealedRecips === "object" ? bundle.ownSealedRecips : {};
     _ramP2PPosts = Array.isArray(bundle.p2pPosts) ? bundle.p2pPosts : [];
     _ramP2PProfiles = bundle.p2pProfiles && typeof bundle.p2pProfiles === "object" ? bundle.p2pProfiles : {};
     _ramP2POutbox = Array.isArray(bundle.p2pOutbox) ? bundle.p2pOutbox : [];
@@ -3421,6 +3723,8 @@
     cachedIdentity = null;
     cachedAuthToken = null;
     peerEncKeysCache = {};
+    peerEncKeys384Cache = {};
+    ownSealedRecipsCache = {};
     prefs = defaultPrefs();
     _ramP2PPosts = [];
     _ramP2PProfiles = {};
@@ -3437,6 +3741,8 @@
     const idSnap = cachedIdentity;
     const prefsSnap = { ...prefs };
     const peerSnap = { ...peerEncKeysCache };
+    const peer384Snap = { ...peerEncKeys384Cache };
+    const ownRecipSnap = { ...ownSealedRecipsCache };
     const postsSnap = Array.isArray(_ramP2PPosts) ? _ramP2PPosts.slice(0, 300) : [];
     const profSnap = _ramP2PProfiles && typeof _ramP2PProfiles === "object" ? { ..._ramP2PProfiles } : {};
     const outboxSnap = Array.isArray(_ramP2POutbox) ? _ramP2POutbox.slice(0, 60) : [];
@@ -3451,6 +3757,8 @@
     }
     try { localStorage.setItem(PREFS_KEY, JSON.stringify(prefsSnap)); } catch {}
     try { localStorage.setItem(PEER_ENC_KEYS_KEY, JSON.stringify(peerSnap)); } catch {}
+    try { localStorage.setItem(PEER_ENC_KEYS_384_KEY, JSON.stringify(peer384Snap)); } catch {}
+    try { localStorage.setItem(OWN_SEALED_RECIPS_KEY, JSON.stringify(ownRecipSnap)); } catch {}
     try { localStorage.setItem(P2P_POSTS_KEY, JSON.stringify(postsSnap)); } catch {}
     try { localStorage.setItem(P2P_PROFILES_KEY, JSON.stringify(profSnap)); } catch {}
     try { localStorage.setItem(P2P_OUTBOX_KEY, JSON.stringify(outboxSnap)); } catch {}
@@ -3466,12 +3774,14 @@
     cachedIdentity = null;
     cachedAuthToken = null;
     peerEncKeysCache = {};
+    peerEncKeys384Cache = {};
+    ownSealedRecipsCache = {};
     prefs = defaultPrefs();
     vaultMeta = { enabled: false, rev: 0, lastSyncAt: 0, recoverySavedAt: 0, lastError: "" };
     threadCache.clear();
     wotCache = { root: "", nodes: {}, myVouches: [], mutualIds: [], incomingRequests: [], fetchedAt: 0 };
     try {
-      for (const k of [LOCK_KEY, ID_KEY, PREFS_KEY, VAULT_META_KEY, PEER_ENC_KEYS_KEY, P2P_POSTS_KEY, P2P_PROFILES_KEY, P2P_OUTBOX_KEY, "feed_social_profile_v1"]) {
+      for (const k of [LOCK_KEY, ID_KEY, PREFS_KEY, VAULT_META_KEY, PEER_ENC_KEYS_KEY, PEER_ENC_KEYS_384_KEY, OWN_SEALED_RECIPS_KEY, P2P_POSTS_KEY, P2P_PROFILES_KEY, P2P_OUTBOX_KEY, "feed_social_profile_v1"]) {
         localStorage.removeItem(k);
       }
     } catch {}
@@ -3520,6 +3830,10 @@
     const encPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", encKp.publicKey));
     const encJwkPrivate = await crypto.subtle.exportKey("jwk", encKp.privateKey);
 
+    const encKp384 = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-384" }, true, ["deriveBits"]);
+    const encPubRaw384 = new Uint8Array(await crypto.subtle.exportKey("raw", encKp384.publicKey));
+    const encJwkPrivate384 = await crypto.subtle.exportKey("jwk", encKp384.privateKey);
+
     const nextName =
       keepName && !/^Feed-[a-f0-9]{4}$/i.test(keepName) ? keepName : `Feed-${pubId.slice(0, 4)}`;
     const nextId = {
@@ -3529,6 +3843,8 @@
       jwkPrivate,
       encPubKey: b64uEncode(encPubRaw),
       encJwkPrivate,
+      encPubKey384: b64uEncode(encPubRaw384),
+      encJwkPrivate384,
       createdAt: Date.now(),
     };
 
@@ -3867,11 +4183,13 @@
     importBackupState,
     getAuthHeaders,
     registerPeerEncKey,
+    registerPeerEncKey384,
     markLocalPeerPaired,
     addSyncPartner,
     removeSyncPartner,
     getSyncPartners,
     getPeerEncKey,
+    getPeerEncKey384,
     getMutualEncKeys,
     getMutualEncKeysForGroup,
     encryptEnvelopeV1,
