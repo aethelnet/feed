@@ -11307,6 +11307,40 @@ body[data-app-mode="sheet"] .topbar {
 .sh-tb-btn.active { background: var(--surface-2); color: var(--text); font-weight: 650; }
 .sh-tb-btn.is-primary { border-color: var(--text); color: var(--text); font-weight: 620; }
 .sh-tb-btn:disabled { opacity: 0.34; cursor: default; pointer-events: none; }
+.sh-more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.sh-more-pop {
+  position: absolute;
+  top: calc(100% + 5px);
+  right: 0;
+  min-width: 196px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.14);
+  z-index: 60;
+}
+.sh-more-item {
+  appearance: none;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  padding: 8px 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font: 500 11.5px/1.2 inherit;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+.sh-more-item:last-child { border-bottom: none; }
+.sh-more-item:hover { background: var(--surface-2); }
 .atomic-shell-orbit {
   position: absolute;
   left: 0;

@@ -1058,7 +1058,8 @@
     openKindBlkId: null, // v214: open compact block-type picker for a block/pane
     addMoreOpen: false,  // v214: calm "+ Mehr" secondary block-type bar toggle
     showGrid: false,     // v214: persistent 12-column Swiss grid overlay toggle
-    styleBarOpen: false, // v76: calm editorial Sheet Style bar (Font, Rhythm, Paper Tone)
+    styleBarOpen: false, // v76: calm editorial Sheet Style bar (Font, Rhythm, Paper Tone, A4, Grid)
+    moreMenuOpen: false, // v234: calm "···" secondary export/actions popover
     imgModeByBlock: {},  // v191: { [blockId]: "" | "pin" | "focal" }
     docsSearch: "",      // left-rail Sheets search filter
     docsFolderFilter: "all", // "all" | "__none__" | <folder name>
@@ -4388,6 +4389,13 @@
              </div>
            </div>
            <div class="sh-style-grp">
+             <span class="mono sm muted">${T("Format", "Page")}</span>
+             <div class="sh-mode-seg">
+               <button type="button" class="sh-tb-btn ${isA4Flow ? "active" : ""}" id="btn-sh-a4-toggle" data-sh-board-mode="${isA4Flow ? "auto" : "a4"}" title="${isA4Flow ? T("Zurück zur adaptiven Breite (wächst mit Spalten nach links/rechts)", "Back to adaptive width (grows horizontally with columns)") : T("A4-Umbruch: ordnet auch breite Spalten sauber auf 794px Druckbreite um", "A4 reflow: cleanly rearranges even wide columns into 794px print width")}">${isA4Flow ? "A4 ✓" : `A4${hCols >= 3 ? ` · ${hCols}|` : ""}`}</button>
+               ${!isPreview ? `<button type="button" class="sh-tb-btn ${sheetState.showGrid ? "active" : ""}" id="btn-sh-grid-toggle" title="${T("12-Spalten-Schweizer-Raster ein-/ausblenden (Alt+G) — erscheint beim Ziehen automatisch", "Toggle 12-column Swiss grid (Alt+G) — auto-shows while dragging")}">12| ${T("Raster", "Grid")}</button>` : ""}
+             </div>
+           </div>
+           <div class="sh-style-grp">
              <span class="mono sm muted">${T("Schrift", "Font")}</span>
              <div class="sh-mode-seg">
                <button type="button" class="sh-tb-btn ${docStyle.font === "modern" ? "active" : ""}" data-sh-st-font="modern">Grotesk</button>
@@ -4474,9 +4482,7 @@
             </div>
             <button type="button" class="sh-tb-btn" id="btn-sh-undo" ${canUndoDoc ? "" : "disabled"} title="${T("Rückgängig (Strg+Z)", "Undo (Ctrl+Z)")}">↶</button>
             <button type="button" class="sh-tb-btn" id="btn-sh-redo" ${canRedoDoc ? "" : "disabled"} title="${T("Wiederherstellen (Strg+Shift+Z / Strg+Y)", "Redo (Ctrl+Shift+Z / Ctrl+Y)")}">↷</button>
-            ${!isPreview ? `<button type="button" class="sh-tb-btn ${sheetState.showGrid ? "active" : ""}" id="btn-sh-grid-toggle" title="${T("12-Spalten-Schweizer-Raster ein-/ausblenden (Alt+G) — erscheint beim Ziehen automatisch", "Toggle 12-column Swiss grid (Alt+G) — auto-shows while dragging")}">12| ${T("Raster", "Grid")}</button>` : ""}
-            <button type="button" class="sh-tb-btn ${isA4Flow ? "active" : ""}" id="btn-sh-a4-toggle" data-sh-board-mode="${isA4Flow ? "auto" : "a4"}" title="${isA4Flow ? T("Zurück zur adaptiven Breite (wächst mit Spalten nach links/rechts)", "Back to adaptive width (grows horizontally with columns)") : T("A4-Umbruch: ordnet auch breite Spalten sauber auf 794px Druckbreite um", "A4 reflow: cleanly rearranges even wide columns into 794px print width")}">${isA4Flow ? "A4 ✓" : `A4${hCols >= 3 ? ` · ${hCols}|` : ""}`}</button>
-            <button type="button" class="sh-tb-btn ${sheetState.styleBarOpen || hasCustomStyle ? "active" : ""}" id="btn-sh-style-toggle" title="${T("Bogen-Stil (Editorial / Tufte / Zine), Schrift & Papier-Ton gestalten", "Style layout (Editorial / Tufte / Zine), font & paper tone")}">${T("Stil", "Style")}${docTpl === "tufte" ? " · Tufte" : docTpl === "zine" ? " · Zine" : hasCustomStyle ? " ·" : ""}</button>
+            <button type="button" class="sh-tb-btn ${sheetState.styleBarOpen || hasCustomStyle || isA4Flow || sheetState.showGrid ? "active" : ""}" id="btn-sh-style-toggle" title="${T("Bogen-Stil, A4-Umbruch, 12er-Raster, Schrift & Papier-Ton", "Sheet style, A4 reflow, 12-col grid, font & paper tone")}">${T("Stil", "Style")}${docTpl === "tufte" ? " · Tufte" : docTpl === "zine" ? " · Zine" : isA4Flow ? " · A4" : hasCustomStyle || sheetState.showGrid ? " ·" : ""}</button>
             <span class="sh-tb-stats mono">${wc} ${T("Wörter", "words")} · ${cites.length} ${T("Quellen", "sources")}</span>
           </div>
           <div class="sh-tb-right">
@@ -4509,13 +4515,23 @@
                         : fGrpLbl
                           ? `${S.formatVisLabel("mutual", true)} · ${fGrpLbl}`
                           : S.formatVisLabel(cMode, true);
-                    return `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Signiert teilen — Privat, Freunde (E2EE) oder Offen wählen", "Share signed — choose Private, Friends (E2EE) or Public")}">${T("↗ Teilen", "↗ Share")}: ${esc(shortTarget)} ▾</button>${doc.portfolioPub ? `<button type="button" class="sh-tb-btn" id="btn-sh-open-portfolio" title="${T("Dein Portfolio auf dem 2D-Tisch öffnen & anordnen", "Open & arrange your Portfolio on the 2D desk")}">${T("Portfolio ↗", "Portfolio ↗")}</button>` : ""}`;
+                    return `<button type="button" class="sh-tb-btn ${sheetState.relayBarOpen ? "active" : ""}" id="btn-sh-relay-toggle" title="${T("Signiert teilen — Privat, Freunde (E2EE) oder Offen wählen", "Share signed — choose Private, Friends (E2EE) or Public")}">${T("↗ Teilen", "↗ Share")}: ${esc(shortTarget)} ▾</button>`;
                   })()
                 : ""
             }
             <button type="button" class="sh-tb-btn ${doc.liveId ? "active" : ""}" id="btn-sh-share-link" title="${doc.liveId ? T("Fester Live-Link (/l/...) kopieren — Änderungen aktualisieren sich automatisch (auch in Odyssey)", "Copy persistent Live link (/l/...) — edits auto-sync (incl. Odyssey)") : T("Lebenden Blatt-Link (/l/...) erzeugen & kopieren — teilbar oder direkt in Odyssey abspielbar", "Create & copy live sheet link (/l/...) — shareable or playable in Odyssey")}">${doc.liveId ? T("Link · live", "Link · live") : T("Link", "Link")}</button>
-            <button type="button" class="sh-tb-btn" id="btn-sh-export-html" title="${T("Eigenständige 1-Datei-HTML5-Webseite laden", "Download standalone 1-file HTML5 page")}">HTML5 ↓</button>
-            <button type="button" class="sh-tb-btn" id="btn-sh-export-md" title="${T("Als Markdown (.md) kopieren", "Copy as Markdown (.md)")}">MD</button>
+            <div class="sh-more-wrap">
+              <button type="button" class="sh-tb-btn ${sheetState.moreMenuOpen ? "active" : ""}" id="btn-sh-more-toggle" aria-expanded="${sheetState.moreMenuOpen ? "true" : "false"}" title="${T("Export & weitere Aktionen", "Export & more actions")}">···</button>
+              ${
+                sheetState.moreMenuOpen
+                  ? `<div class="sh-more-pop" id="sh-more-pop" role="menu">
+                       <button type="button" class="sh-more-item" id="btn-sh-export-html" role="menuitem" title="${T("Eigenständige 1-Datei-HTML5-Webseite laden", "Download standalone 1-file HTML5 page")}"><span>HTML5 ↓</span><span class="mono sm muted">${T("1-Datei-Webseite", "1-file page")}</span></button>
+                       <button type="button" class="sh-more-item" id="btn-sh-export-md" role="menuitem" title="${T("Als Markdown (.md) kopieren", "Copy as Markdown (.md)")}"><span>Markdown</span><span class="mono sm muted">${T("Kopieren", "Copy .md")}</span></button>
+                       ${circleActive && doc.portfolioPub ? `<button type="button" class="sh-more-item" id="btn-sh-open-portfolio" role="menuitem" title="${T("Dein Portfolio auf dem 2D-Tisch öffnen & anordnen", "Open & arrange your Portfolio on the 2D desk")}"><span>${T("Portfolio ↗", "Portfolio ↗")}</span><span class="mono sm muted">${T("2D-Tisch", "2D desk")}</span></button>` : ""}
+                     </div>`
+                  : ""
+              }
+            </div>
           </div>
         </div>
         ${styleBarHtml}
@@ -6015,6 +6031,7 @@
 
       if (e.target.closest("#btn-sh-style-toggle")) {
         sheetState.styleBarOpen = !sheetState.styleBarOpen;
+        sheetState.moreMenuOpen = false;
         if (sheetState.styleBarOpen) sheetState.relayBarOpen = false;
         renderSheet();
         return;
@@ -6254,6 +6271,7 @@
 
       if (e.target.closest("#btn-sh-relay-toggle")) {
         sheetState.relayBarOpen = !sheetState.relayBarOpen;
+        sheetState.moreMenuOpen = false;
         if (sheetState.relayBarOpen) {
           sheetState.styleBarOpen = false;
           const sprefs = window.FEED_SOCIAL?.getPrefs?.() || {};
@@ -6337,6 +6355,7 @@
         return;
       }
       if (e.target.closest("#btn-sh-open-portfolio")) {
+        sheetState.moreMenuOpen = false;
         sheetState.bridge?.openMyPortfolio?.();
         return;
       }
@@ -6576,12 +6595,20 @@
         return;
       }
 
+      if (e.target.closest("#btn-sh-more-toggle")) {
+        sheetState.moreMenuOpen = !sheetState.moreMenuOpen;
+        renderSheet();
+        return;
+      }
+
       if (e.target.closest("#btn-sh-share-link")) {
+        sheetState.moreMenuOpen = false;
         shareActiveSheetLink(doc);
         return;
       }
 
       if (e.target.closest("#btn-sh-export-html")) {
+        sheetState.moreMenuOpen = false;
         const html = buildSheetHtml5(doc);
         const slug = (doc.title || "blatt").toLowerCase().replace(/[^a-z0-9äöüß]+/g, "-").replace(/^-|-$/g, "") || "blatt";
         const blob = new Blob([html], { type: "text/html;charset=utf-8" });
@@ -6591,14 +6618,22 @@
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 1500);
         sheetState.bridge?.toast?.(T("Eigenständige HTML5-Seite geladen", "Downloaded standalone HTML5 page"));
+        renderSheet();
         return;
       }
 
       if (e.target.closest("#btn-sh-export-md")) {
+        sheetState.moreMenuOpen = false;
         const md = buildSheetMarkdown(doc);
         navigator.clipboard?.writeText(md).catch(() => {});
         sheetState.bridge?.toast?.(T("Markdown in Zwischenablage kopiert", "Markdown copied to clipboard"));
+        renderSheet();
         return;
+      }
+
+      if (sheetState.moreMenuOpen && !e.target.closest("#sh-more-pop") && !e.target.closest("#btn-sh-more-toggle")) {
+        sheetState.moreMenuOpen = false;
+        renderSheet();
       }
 
       if (sheetState.moveBlkId && !e.target.closest("[data-sh-move-pop]") && !e.target.closest("[data-sh-move-blk-toggle]")) {
