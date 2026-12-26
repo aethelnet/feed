@@ -1393,10 +1393,13 @@
       return defaults;
     }
   }
-  function persistSpacesLocal({ skipVaultPush = false } = {}) {
+  function persistSpacesLocal({ skipVaultPush = false, skipTabBroadcast = false } = {}) {
     try {
       localStorage.setItem(SPACES_STORAGE_KEY, JSON.stringify(state.spaces));
     } catch {}
+    if (!skipTabBroadcast && typeof ENG.broadcastLocalTabEvent === "function") {
+      ENG.broadcastLocalTabEvent({ type: "spaces-saved" });
+    }
     if (!skipVaultPush && typeof scheduleDeviceVaultPush === "function") scheduleDeviceVaultPush();
   }
 
@@ -33881,7 +33884,7 @@
       const hadUnsynced = Array.isArray(c.revisions) && c.revisions.some((r) => r && !r.synced);
       if (hadUnsynced) {
         markCardRevisionsSynced(c);
-        ENG.saveLocalCard(c).catch(() => {});
+        ENG.saveLocalCard(c, { silentTabSync: true }).catch(() => {});
       }
     }
   }
@@ -33937,6 +33940,9 @@
             lastConflict = false;
             markVaultLocalCardsSynced();
             clearDeviceVaultDirtyIfSeq(dirtySeqAtPush);
+            if (typeof ENG.broadcastLocalTabEvent === "function") {
+              ENG.broadcastLocalTabEvent({ type: "vault-synced" });
+            }
             break;
           }
           if (pRes && pRes.conflict && pRes.remoteData) {
@@ -36777,6 +36783,101 @@
       pullActiveSharedRoomQuiet();
     }
   });
+  let _tabSyncRenderTimer = null;
+  function scheduleCrossTabUiRefresh({ refreshSpaces = false } = {}) {
+    if (refreshSpaces) {
+      renderSpacePills();
+      if (state.spacesDrawerOpen) renderSpacesOverview();
+      renderPinRail();
+    }
+    if (_tabSyncRenderTimer) return;
+    _tabSyncRenderTimer = setTimeout(() => {
+      _tabSyncRenderTimer = null;
+      const ae = document.activeElement;
+      const isTyping = !!(ae && (ae.matches?.("input, textarea, select") || ae.isContentEditable));
+      if (state.appMode === "feed" && !state.editingTileId && !isTyping) {
+        renderGrid();
+      }
+    }, 90);
+  }
+
+  function applyIncomingCrossTabCard(remoteCard) {
+    if (!remoteCard || !remoteCard.id) return false;
+    const clone = JSON.parse(JSON.stringify(remoteCard));
+    const idx = DATA.cards.findIndex((c) => c && c.id === clone.id);
+    if (idx < 0) {
+      DATA.cards.unshift(ensureCardBaseRevision(clone));
+      return true;
+    }
+    const existing = DATA.cards[idx];
+    const rAt = Number(clone.updatedAt || 0);
+    const lAt = Number(existing.updatedAt || 0);
+    let nextCard = null;
+    // Same-browser tab sync shares one IndexedDB: when peer tab just wrote a newer canonical record,
+    // adopt it directly (handles 25s draft-amendment cleanly without false self-conflicts!).
+    if (rAt >= lAt) {
+      nextCard = ensureCardBaseRevision(clone);
+      if (existing.revId === nextCard.revId && rAt === lAt && existing.title === nextCard.title && existing.sheetBodyHtml === nextCard.sheetBodyHtml) {
+        return false;
+      }
+    } else {
+      const mRes = mergeCardVersions(existing, clone, { spId: existing.originSpaceId || existing.spaceId || "" });
+      if (!mRes || !mRes.changed) return false;
+      nextCard = mRes.card;
+    }
+    DATA.cards[idx] = nextCard;
+    if (state.unfoldedCard && (state.unfoldedCard.baseId === nextCard.id || state.unfoldedCard.card?.id === nextCard.id)) {
+      state.unfoldedCard.card = { ...(state.unfoldedCard.card || {}), ...nextCard };
+    }
+    return true;
+  }
+
+  if (typeof ENG.onLocalTabEvent === "function") {
+    ENG.onLocalTabEvent((msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "card-saved" && msg.card) {
+        if (applyIncomingCrossTabCard(msg.card)) {
+          scheduleCrossTabUiRefresh();
+        }
+        return;
+      }
+      if (msg.type === "card-deleted" && msg.id) {
+        const idx = DATA.cards.findIndex((c) => c && c.id === msg.id);
+        if (idx >= 0) {
+          DATA.cards.splice(idx, 1);
+          if (state.unfoldedCard && state.unfoldedCard.baseId === msg.id) state.unfoldedCard = null;
+          scheduleCrossTabUiRefresh();
+        }
+        return;
+      }
+      if (msg.type === "spaces-saved") {
+        try {
+          const freshSpaces = loadSpacesLocal(loadRoomStylesLocal());
+          if (Array.isArray(freshSpaces) && freshSpaces.length) {
+            state.spaces = freshSpaces;
+            if (!state.spaces.some((s) => s && s.id === state.activeSpaceId)) {
+              state.activeSpaceId = state.spaces[0].id;
+            }
+            scheduleCrossTabUiRefresh({ refreshSpaces: true });
+          }
+        } catch {}
+        return;
+      }
+      if (msg.type === "vault-synced") {
+        if (typeof _vaultPushTimer !== "undefined" && _vaultPushTimer) {
+          clearTimeout(_vaultPushTimer);
+          _vaultPushTimer = null;
+        }
+        for (const c of DATA.cards || []) {
+          if (!c || !(c.isUserLocal || c.isForgeDoc || c.sheetDocId) || c.isStarterGuide) continue;
+          if (Array.isArray(c.revisions) && c.revisions.some((r) => r && !r.synced)) {
+            markCardRevisionsSynced(c);
+          }
+        }
+      }
+    });
+  }
+
   if (typeof BroadcastChannel !== "undefined") {
     try {
       const _socBc = new BroadcastChannel("feed_social_sync_v1");

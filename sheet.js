@@ -1252,7 +1252,7 @@
   let _idbVaultHydrated = false;
   let _lastQuotaWarnAt = 0;
 
-  function persistSheets({ skipVaultPush = false } = {}) {
+  function persistSheets({ skipVaultPush = false, skipTabBroadcast = false } = {}) {
     let lsOk = false;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(sheetState.docs));
@@ -1260,6 +1260,9 @@
       lsOk = true;
     } catch {
       lsOk = false;
+    }
+    if (!skipTabBroadcast && window.FEED_ENGINE && typeof window.FEED_ENGINE.broadcastLocalTabEvent === "function") {
+      window.FEED_ENGINE.broadcastLocalTabEvent({ type: "sheets-saved" });
     }
     if (window.FEED_ENGINE && typeof window.FEED_ENGINE.saveSheetVault === "function") {
       window.FEED_ENGINE.saveSheetVault(sheetState.docs, sheetState.activeId).catch(() => {
@@ -7703,6 +7706,17 @@
     }
   }
 
+  function _applyDecodedSheetStyle(doc, payload) {
+    if (!doc || !payload || typeof payload !== "object") return;
+    if (["1:1", "4:3", "3:4"].includes(payload.ar) || payload.tv === "cover") {
+      doc.sheetStyle = normalizeSheetStyle({
+        ...doc.sheetStyle,
+        ...(["1:1", "4:3", "3:4"].includes(payload.ar) ? { tileAspect: payload.ar } : {}),
+        ...(payload.tv === "cover" ? { tileView: "cover" } : {}),
+      });
+    }
+  }
+
   function importSharedSheetPayload(rawOrObj) {
     let payload = null;
     let sig = "";
@@ -7744,13 +7758,7 @@
     const spId = getActiveFeedSpaceId();
     const fresh = createBlankSheet(title, String(payload.folder || "").trim(), spId);
     fresh.template = normalizeSheetTemplate(payload.tpl);
-    if (["1:1", "4:3", "3:4"].includes(payload.ar) || payload.tv === "cover") {
-      fresh.sheetStyle = normalizeSheetStyle({
-        ...fresh.sheetStyle,
-        ...(["1:1", "4:3", "3:4"].includes(payload.ar) ? { tileAspect: payload.ar } : {}),
-        ...(payload.tv === "cover" ? { tileView: "cover" } : {}),
-      });
-    }
+    _applyDecodedSheetStyle(fresh, payload);
     fresh.tags = Array.isArray(payload.tags) ? payload.tags.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [];
     fresh.blocks = hydrated.length ? hydrated : [makeBlockByType("text")];
     if (sig) fresh.importHash = sig;
@@ -7844,6 +7852,7 @@
       const hydrated = dec.payload.b.map((n) => _decodeSheetNodeFromShare(n, 0)).filter(Boolean);
       doc.title = String(dec.payload.t || data.title || doc.title || "").trim().slice(0, 80);
       doc.template = normalizeSheetTemplate(dec.payload.tpl);
+      _applyDecodedSheetStyle(doc, dec.payload);
       doc.tags = Array.isArray(dec.payload.tags) ? dec.payload.tags.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [];
       doc.blocks = hydrated.length ? hydrated : [makeBlockByType("text")];
       doc.liveUpdatedAt = srvTs || Date.now();
@@ -7877,6 +7886,7 @@
         if (srvTs >= Number(existing.liveUpdatedAt || 0)) {
           existing.title = String(dec.payload.t || data.title || existing.title || "").trim().slice(0, 80);
           existing.template = normalizeSheetTemplate(dec.payload.tpl);
+          _applyDecodedSheetStyle(existing, dec.payload);
           existing.tags = Array.isArray(dec.payload.tags) ? dec.payload.tags.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [];
           existing.blocks = hydrated.length ? hydrated : [makeBlockByType("text")];
           existing.liveUpdatedAt = srvTs;
@@ -7891,6 +7901,7 @@
       const title = String(dec.payload.t || data.title || T("Live-Blatt", "Live Sheet")).trim().slice(0, 80);
       const fresh = createBlankSheet(title, "", getActiveFeedSpaceId());
       fresh.template = normalizeSheetTemplate(dec.payload.tpl);
+      _applyDecodedSheetStyle(fresh, dec.payload);
       fresh.tags = Array.isArray(dec.payload.tags) ? dec.payload.tags.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [];
       fresh.blocks = hydrated.length ? hydrated : [makeBlockByType("text")];
       fresh.liveId = sid;
@@ -7965,6 +7976,78 @@
   }
 
   /* ==================== 10. PUBLIC API ==================== */
+  function syncSheetsFromPeerTab() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return false;
+      const arr = JSON.parse(raw);
+      if (!Array.isArray(arr) || !arr.length) return false;
+      const ae = document.activeElement;
+      const isTypingInSheet = !!(
+        document.hasFocus() &&
+        document.body.dataset.appMode === "sheet" &&
+        ae &&
+        ae.closest &&
+        ae.closest("#sheet-workspace") &&
+        (ae.matches("input, textarea") || ae.isContentEditable)
+      );
+      const localById = new Map(sheetState.docs.map((d) => [d.id, d]));
+      const merged = [];
+      let changed = false;
+      for (const rawDoc of arr) {
+        if (!rawDoc || !rawDoc.id) continue;
+        const loc = localById.get(rawDoc.id);
+        const normDoc = {
+          ...createBlankSheet("", "", String(rawDoc.spaceId || "")),
+          ...rawDoc,
+          kind: "sheet",
+          spaceId: String(rawDoc.spaceId || "").trim(),
+          folder: String(rawDoc.folder || "").trim().slice(0, 32),
+          template: normalizeSheetTemplate(rawDoc.template),
+          sheetStyle: normalizeSheetStyle(rawDoc.sheetStyle),
+          boardMode: rawDoc.boardMode === "a4" ? "a4" : "auto",
+          tags: Array.isArray(rawDoc.tags) ? rawDoc.tags : [],
+          cascadeRef: normalizeCascadeRef(rawDoc.cascadeRef),
+          blocks: Array.isArray(rawDoc.blocks) && rawDoc.blocks.length ? rawDoc.blocks.map((b) => normalizeBlock(b, 0)) : [makeBlockByType("text")],
+        };
+        if (!loc) {
+          healTree(normDoc);
+          merged.push(normDoc);
+          changed = true;
+        } else if (isTypingInSheet && loc.id === sheetState.activeId) {
+          merged.push(loc);
+        } else if (Number(normDoc.updatedAt || 0) > Number(loc.updatedAt || 0)) {
+          healTree(normDoc);
+          merged.push(normDoc);
+          changed = true;
+        } else {
+          merged.push(loc);
+        }
+      }
+      if (merged.length !== sheetState.docs.length) changed = true;
+      if (!changed) return false;
+      sheetState.docs = merged.length ? merged : [createBlankSheet("", "", getActiveFeedSpaceId())];
+      if (!sheetState.docs.some((d) => d && d.id === sheetState.activeId)) {
+        sheetState.activeId = sheetState.docs[0].id;
+      }
+      if (document.body.dataset.appMode === "sheet" && !isTypingInSheet) {
+        renderSheet();
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (window.FEED_ENGINE && typeof window.FEED_ENGINE.onLocalTabEvent === "function") {
+    window.FEED_ENGINE.onLocalTabEvent((msg) => {
+      if (msg && msg.type === "sheets-saved") syncSheetsFromPeerTab();
+    });
+  }
+  window.addEventListener("storage", (ev) => {
+    if (ev && ev.key === STORAGE_KEY) syncSheetsFromPeerTab();
+  });
+
   window.FEED_SHEET = {
     init(bridge) {
       sheetState.bridge = bridge;

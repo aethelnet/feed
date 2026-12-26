@@ -139,9 +139,70 @@
     });
   }
 
-  const saveLocalCard = (card) => idbPut("cards", memCards, "id", card);
+  const TAB_ID = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  let _localTabBc = null;
+  const _localTabListeners = new Set();
+
+  function _ensureLocalTabChannel() {
+    if (_localTabBc || typeof BroadcastChannel === "undefined") return _localTabBc;
+    try {
+      _localTabBc = new BroadcastChannel("feed_local_tab_sync_v1");
+      _localTabBc.addEventListener("message", (ev) => {
+        const msg = ev && ev.data;
+        if (!msg || typeof msg !== "object" || msg.tabId === TAB_ID) return;
+        _localTabListeners.forEach((fn) => {
+          try { fn(msg); } catch (err) { console.warn("[feed-tab-sync]", err); }
+        });
+      });
+    } catch {
+      _localTabBc = null;
+    }
+    return _localTabBc;
+  }
+
+  function broadcastLocalTabEvent(msg) {
+    if (!msg || typeof msg !== "object") return false;
+    const ch = _ensureLocalTabChannel();
+    if (!ch) return false;
+    try {
+      ch.postMessage({ ...msg, tabId: TAB_ID, at: msg.at || Date.now() });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function onLocalTabEvent(fn) {
+    if (typeof fn !== "function") return () => {};
+    _ensureLocalTabChannel();
+    _localTabListeners.add(fn);
+    return () => _localTabListeners.delete(fn);
+  }
+
+  function _cloneCardForTabBus(card) {
+    try {
+      return JSON.parse(JSON.stringify(card));
+    } catch {
+      return null;
+    }
+  }
+
+  const saveLocalCard = (card, opts = null) =>
+    idbPut("cards", memCards, "id", card).then((res) => {
+      if (card && card.id && !(opts && opts.silentTabSync)) {
+        const payload = _cloneCardForTabBus(card);
+        if (payload) broadcastLocalTabEvent({ type: "card-saved", id: card.id, card: payload });
+      }
+      return res;
+    });
   const loadLocalCards = () => idbGetAll("cards", memCards, "id");
-  const deleteLocalCard = (id) => idbDelete("cards", memCards, id);
+  const deleteLocalCard = (id, opts = null) =>
+    idbDelete("cards", memCards, id).then((res) => {
+      if (id && !(opts && opts.silentTabSync)) {
+        broadcastLocalTabEvent({ type: "card-deleted", id: String(id) });
+      }
+      return res;
+    });
 
   const saveTrailEntry = (entry) => idbPut("trail", memTrail, "cid", entry);
   const loadTrailEntries = () => idbGetAll("trail", memTrail, "cid");
@@ -2464,6 +2525,9 @@
     saveLocalCard,
     loadLocalCards,
     deleteLocalCard,
+    TAB_ID,
+    broadcastLocalTabEvent,
+    onLocalTabEvent,
     saveTrailEntry,
     loadTrailEntries,
     saveGalleryItem,
