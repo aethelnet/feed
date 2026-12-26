@@ -7696,8 +7696,22 @@
     if (sig) {
       const existing = sheetState.docs.find((d) => d && d.importHash === sig);
       if (existing) {
+        const hasRealContent =
+          Array.isArray(existing.blocks) &&
+          existing.blocks.some((b) => b && (b.type !== "text" || htmlToPlainText(b.html || "").trim()));
+        if (!hasRealContent) {
+          const rehydrated = payload.b.map((n) => _decodeSheetNodeFromShare(n, 0)).filter(Boolean);
+          if (rehydrated.length) {
+            existing.blocks = rehydrated;
+            existing.updatedAt = Date.now();
+          }
+        }
+        if (!existing.linkedCardId) {
+          existing.spaceId = getActiveFeedSpaceId();
+        }
         sheetState.activeId = existing.id;
         sheetState.viewMode = "write";
+        persistSheets({ skipVaultPush: true });
         renderSheet();
         return existing;
       }

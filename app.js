@@ -44675,7 +44675,7 @@
             if (document.body.classList.contains("is-calm-frontdoor")) {
               document.body.classList.remove("is-calm-frontdoor");
             }
-            setAppMode("sheet");
+            setAppMode("sheet", { preserveActiveDoc: true });
             toast(
               doc.liveSecret
                 ? T(`Live-Blatt „${shortLabel(doc.title || "Blatt", 30)}“ geöffnet (2-Wege-Sync aktiv)`, `Opened Live sheet "${shortLabel(doc.title || "Sheet", 30)}" (2-way sync active)`)
@@ -44799,7 +44799,7 @@
       if (document.body.classList.contains("is-calm-frontdoor")) {
         document.body.classList.remove("is-calm-frontdoor");
       }
-      setAppMode("sheet");
+      setAppMode("sheet", { preserveActiveDoc: true });
       try { history.replaceState(null, "", location.pathname + location.search); } catch {}
       toast(T(`Blatt „${shortLabel(doc.title || "Blatt", 32)}“ geöffnet — Blöcke frei verschiebbar`, `Opened sheet "${shortLabel(doc.title || "Sheet", 32)}" — drag blocks freely`));
       return true;
@@ -44810,7 +44810,7 @@
   }
   window.addEventListener("hashchange", checkArtifactHashOpen);
 
-  function setAppMode(mode) {
+  function setAppMode(mode, { preserveActiveDoc = false } = {}) {
     const next = mode === "sheet" ? "sheet" : "feed";
     state.appMode = next;
     document.body.dataset.appMode = next;
@@ -44829,7 +44829,7 @@
       if (state.unfoldedCard) closeUnfoldedCard(true);
       if (state.mapMode) $("#map-lens-stage")?.classList.add("hidden");
       if (window.FEED_SHEET) {
-        if (typeof window.FEED_SHEET.setActiveSpace === "function") {
+        if (!preserveActiveDoc && typeof window.FEED_SHEET.setActiveSpace === "function") {
           window.FEED_SHEET.setActiveSpace(activeSpace().id);
         }
         window.FEED_SHEET.render();
