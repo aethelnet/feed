@@ -1854,6 +1854,29 @@
           ? ` <button type="button" class="sh-mini-btn" ${jumpAttrs}>${T("Karte ↗", "Card ↗")}</button>`
           : "";
       const webLink = safeUrl ? ` · <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">↗</a>` : "";
+      const isCompactTrackExport = Boolean(hasAudio && !hasText && !(b.excerpt || "").trim());
+      if (isCompactTrackExport) {
+        const provRaw = String(b.audioProvider || b.adapterId || "").trim();
+        const provLbl = provRaw && !/^web$/i.test(provRaw) ? provRaw.charAt(0).toUpperCase() + provRaw.slice(1) : "";
+        const covHtml = hasImg
+          ? `<img class="sh-track-cov" src="${esc(b.imageUrl)}" alt="${esc(b.title || b.author || "")}" />`
+          : `<div class="sh-track-cov is-empty mono" aria-hidden="true">♪</div>`;
+        const trTitleText = esc(b.title || b.audioLabel || "Track");
+        const trTitleHtml =
+          forReader && b.cardId
+            ? `<button type="button" class="sh-clip-title-btn sh-track-title-view" ${jumpAttrs}>${trTitleText}</button>`
+            : safeUrl
+              ? `<a class="sh-track-title-view" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">${trTitleText}</a>`
+              : `<span class="sh-track-title-view">${trTitleText}</span>`;
+        const subParts = [b.author ? esc(b.author) : "", provLbl ? `<span class="sh-track-prov mono">${esc(provLbl)}</span>` : ""].filter(Boolean);
+        const trPlayBtn = forReader
+          ? `<button type="button" class="sh-clip-play-btn sh-track-play" data-sh-play-audio="sh-aud-${esc(b.id)}" data-sh-audio-card-id="${esc(b.cardId || "")}" data-sh-audio-blob-cid="${esc(b.blobCid || "")}" data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-audio-source="${esc(safeUrl || b.sourceUrl || "")}" data-sh-audio-embed="${esc(b.audioEmbedUrl || "")}" data-sh-archive-id="${esc(b.archiveIdentifier || "")}" data-sh-audio-provider="${esc(b.audioProvider || b.adapterId || "")}" data-sh-audio-dur="${esc(String(b.durationSec || 0))}">▶</button>`
+          : `<button type="button" class="sh-clip-play-btn sh-track-play" ${pubPlayAttrs}>▶</button>`;
+        const trQBtn = forReader
+          ? `<button type="button" class="sh-clip-q-btn" data-sh-queue-audio="sh-aud-${esc(b.id)}" data-sh-audio-card-id="${esc(b.cardId || "")}" data-sh-audio-blob-cid="${esc(b.blobCid || "")}" data-sh-audio-label="${esc(b.audioLabel || b.title || "Audio")}" data-sh-audio-url="${esc(b.audioUrl || "")}" data-sh-archive-id="${esc(b.archiveIdentifier || "")}" title="${T("Nur diesen Track in die Warteschlange legen", "Add just this track to queue")}">+ Q</button>`
+          : "";
+        return `<figure class="cite-block sh-track-card is-export" id="cite-${qState.n}"><div class="sh-track-row">${covHtml}<div class="sh-track-main"><div class="sh-track-top"><span class="sh-track-num mono">${String(qState.n).padStart(2, "0")}</span>${trTitleHtml}${subParts.length ? `<span class="sh-track-sub">${subParts.join(" · ")}</span>` : ""}</div><div class="sh-track-ctrl">${trPlayBtn}${clipWaveHtml}${durTxt ? `<span class="mono sh-track-dur">${esc(durTxt)}</span>` : ""}${trQBtn}${safeUrl ? `<a class="sh-track-ext mono" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">↗</a>` : ""}</div></div></div>${noteClean ? `<div class="cite-note sh-quote-note">${noteClean}</div>` : ""}</figure>`;
+      }
       const ctxHtml = renderQuoteContextHtml(b);
       return `<figure class="cite-block sh-quote-box ${hasImg && !hasText && !hasTitle ? "is-img-only" : ""}" id="cite-${qState.n}">${imgHtml}${titleHtml}${textHtml}${ctxHtml}${audioHtml}<figcaption class="sh-quote-meta"><span><span class="mono">[${qState.n}]</span> <strong>${esc(b.author || "")}</strong>${!hasTitle && b.title ? ` — <em>${esc(b.title)}</em>` : ""}${b.accessedAt ? ` <span class="mono sm muted">(${esc(b.accessedAt)})</span>` : ""}${webLink}</span>${cardBtn}</figcaption>${noteClean ? `<div class="cite-note sh-quote-note">${noteClean}</div>` : ""}</figure>`;
     }
@@ -7186,6 +7209,9 @@
             sourceUrl: b.sourceUrl || b.url || null,
             originCardId: b.cardId || null,
             label: b.audioLabel || b.title || "Audio",
+            title: b.title || b.audioLabel || "Audio",
+            artist: b.author || "",
+            coverUrl: b.imageUrl || null,
             durationSec: Number(b.durationSec || 30),
             startSec: 0,
             endSec: Number(b.durationSec || 30),

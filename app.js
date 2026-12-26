@@ -13582,17 +13582,208 @@
     return { cols, tpl, isWide, tileView };
   }
 
-  function renderSheetCoverTileHtml(t, rawSheetHtml, sheetMeta) {
-    let coverImg = "";
-    if (Array.isArray(t.blocks)) {
-      const imgBlk = t.blocks.find((b) => b && (b.type === "image" || b.type === "linked-photo") && (b.imageUrl || b.blobCid));
-      if (imgBlk) coverImg = imgBlk.imageUrl || (imgBlk.blobCid ? state.blobUrls[imgBlk.blobCid] || "" : "");
-    }
-    if (!coverImg && rawSheetHtml) {
-      const im = rawSheetHtml.match(/<img\b[^>]*\bsrc=["']([^"']+)["']/i);
-      if (im && im[1] && (/^https?:\/\//i.test(im[1]) || /^data:image\//i.test(im[1]) || /^blob:/i.test(im[1]))) {
-        coverImg = im[1];
+  function extractSheetTileTracks(t, rawSheetHtml = "") {
+    const normalizeTr = (tr) => {
+      const lbl = String(tr.title || tr.label || "").trim();
+      return {
+        label: lbl || "Track",
+        title: lbl || "Track",
+        artist: String(tr.artist || "").trim(),
+        coverUrl: String(tr.coverUrl || tr.artwork || tr.imageUrl || "").trim(),
+        audioUrl: String(tr.audioUrl || "").trim(),
+        audioEmbedUrl: String(tr.audioEmbedUrl || "").trim(),
+        archiveIdentifier: String(tr.archiveIdentifier || "").trim(),
+        audioProvider: String(tr.audioProvider || tr.provider || "").trim(),
+        sourceUrl: String(tr.sourceUrl || "").trim(),
+        durationSec: Number(tr.durationSec || 0),
+      };
+    };
+    const blockTracks = [];
+    if (Array.isArray(t?.blocks)) {
+      for (const b of t.blocks) {
+        if (!b || b.type !== "audio") continue;
+        blockTracks.push(
+          normalizeTr({
+            title: b.title || b.label || "",
+            label: b.label || b.title || "",
+            artist: b.artist || "",
+            coverUrl: b.coverUrl || b.artwork || b.imageUrl || "",
+            audioUrl: b.audioUrl || "",
+            audioEmbedUrl: b.audioEmbedUrl || "",
+            archiveIdentifier: b.archiveIdentifier || "",
+            audioProvider: b.audioProvider || b.adapterId || "",
+            sourceUrl: b.sourceUrl || "",
+            durationSec: b.durationSec || 0,
+          })
+        );
       }
+    }
+    const htmlTracks = [];
+    const html = String(rawSheetHtml || t?.sheetBodyHtml || "");
+    if (html && /data-sh-play-audio=/i.test(html)) {
+      const btnRe = /<button\b([^>]*\bdata-sh-play-audio=["'][^"']+["'][^>]*)>/gi;
+      const readAttr = (attrs, name) => {
+        const m = attrs.match(new RegExp(`\\b${name}=["']([^"']*)["']`, "i"));
+        return m ? m[1].replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'") : "";
+      };
+      let m;
+      while ((m = btnRe.exec(html))) {
+        const attrs = m[1];
+        htmlTracks.push(
+          normalizeTr({
+            label: readAttr(attrs, "data-sh-audio-label") || "Track",
+            audioUrl: readAttr(attrs, "data-sh-audio-url"),
+            audioEmbedUrl: readAttr(attrs, "data-sh-audio-embed"),
+            archiveIdentifier: readAttr(attrs, "data-sh-archive-id"),
+            audioProvider: readAttr(attrs, "data-sh-audio-provider"),
+            sourceUrl: readAttr(attrs, "data-sh-audio-source"),
+            durationSec: Number(readAttr(attrs, "data-sh-audio-dur") || 0),
+          })
+        );
+      }
+    }
+    // Prefer richer source without double-counting: local sheets carry full blockTracks; relay sheets may carry more htmlTracks
+    const tracks = htmlTracks.length > blockTracks.length ? htmlTracks : blockTracks;
+    // Enrich coverUrls from track cover images in HTML if blocks lacked them
+    if (tracks.length && html) {
+      const covImgs = [];
+      const imgRe = /<img\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi;
+      let im;
+      while ((im = imgRe.exec(html))) {
+        const u = im[1];
+        if ((/^https?:\/\//i.test(u) || /^data:image\//i.test(u) || /^blob:/i.test(u)) && !covImgs.includes(u)) {
+          covImgs.push(u);
+        }
+      }
+      tracks.forEach((tr, idx) => {
+        if (!tr.coverUrl && covImgs[idx]) tr.coverUrl = covImgs[idx];
+      });
+    }
+    return tracks;
+  }
+
+  function isDeskSheetPlaying(cardId) {
+    if (!cardId) return false;
+    const cid = `sh-desk-${cardId}`;
+    const key = `sh-desk-key-${cardId}`;
+    if (ENG.isAudioPlaying() && state.audioNow && (state.audioNow.cardId === cid || state.audioNow.key === key || state.audioNow.cardId === cardId)) {
+      return true;
+    }
+    if (state.dockedMedia && state.dockedMedia.isAudioEmbed && (state.dockedMedia.cardId === cid || state.dockedMedia.cardId === cardId)) {
+      return true;
+    }
+    return false;
+  }
+
+  function playSheetTileFromDesk(tile) {
+    if (!tile) return false;
+    const base = DATA.cards.find((c) => c.id === (tile.baseId || tile.id)) || tile;
+    const cardId = base.id || tile.baseId || tile.id;
+    const cid = `sh-desk-${cardId}`;
+    const key = `sh-desk-key-${cardId}`;
+    if (isDeskSheetPlaying(cardId)) {
+      ENG.stopAudio(true, false);
+      if (state.dockedMedia && (state.dockedMedia.cardId === cid || state.dockedMedia.cardId === cardId)) {
+        closeDockedMedia();
+      }
+      renderAudioNowBar();
+      return false;
+    }
+    const tracks = extractSheetTileTracks(base, base.sheetBodyHtml || "");
+    const playableBlocks = [];
+    let skippedYoutube = 0;
+    for (const tr of tracks) {
+      if (tr.audioEmbedUrl && typeof isSafeVideoEmbedUrl === "function" && isSafeVideoEmbedUrl(tr.audioEmbedUrl)) {
+        playableBlocks.push({
+          type: "video",
+          isAudioEmbed: true,
+          provider: tr.audioProvider || "audio",
+          embedUrl: tr.audioEmbedUrl,
+          label: tr.label || tr.title || "Track",
+          durationSec: Number(tr.durationSec || 0),
+          artwork: tr.coverUrl || "",
+        });
+        continue;
+      }
+      if (tr.archiveIdentifier) {
+        playableBlocks.push({
+          type: "audio",
+          archiveIdentifier: tr.archiveIdentifier,
+          sourceUrl: tr.sourceUrl || "",
+          label: tr.label || tr.title || "Track",
+          durationSec: Number(tr.durationSec || 0),
+          artwork: tr.coverUrl || "",
+        });
+        continue;
+      }
+      if (tr.sourceUrl && typeof mediaBlockFromPublicUrl === "function") {
+        const mb = mediaBlockFromPublicUrl(tr.sourceUrl, tr.label || tr.title || "Track", Number(tr.durationSec || 0), tr.audioProvider || "");
+        if (mb && (mb.type === "audio" || isAudioEmbedBlock(mb))) {
+          if (tr.coverUrl && !mb.artwork) mb.artwork = tr.coverUrl;
+          playableBlocks.push(mb);
+          continue;
+        }
+        if (mb && mb.provider === "youtube") {
+          skippedYoutube++;
+          continue;
+        }
+      }
+      if (tr.audioUrl) {
+        playableBlocks.push({
+          type: "audio",
+          audioUrl: tr.audioUrl,
+          sourceUrl: tr.sourceUrl || "",
+          label: tr.label || tr.title || "Track",
+          durationSec: Number(tr.durationSec || 0),
+          artwork: tr.coverUrl || "",
+        });
+      }
+    }
+    if (!playableBlocks.length) {
+      toast(
+        skippedYoutube > 0
+          ? T("YouTube-Tracks öffnen sich im Blatt über Web ↗ oder per Link in Odyssey", "YouTube tracks open via Web ↗ or play via Link in Odyssey")
+          : T("Keine direkt abspielbaren Audio-Streams auf diesem Blatt", "No directly playable audio streams on this sheet")
+      );
+      return false;
+    }
+    const firstCov = tracks.find((x) => x.coverUrl)?.coverUrl || "";
+    const playlistCard = {
+      id: cid,
+      title: base.title || T("Blatt", "Sheet"),
+      author: base.author || T("Blatt", "Sheet"),
+      source: "Blatt",
+      coverImage: firstCov,
+      blocks: playableBlocks,
+    };
+    const ok = startCardAudioPlayback(playlistCard, 0, { keyOverride: key, fromStart: true });
+    if (ok && skippedYoutube > 0) {
+      toast(T(`Spielt ${playableBlocks.length} Audio-Tracks (${skippedYoutube} YouTube-Tracks per Web ↗ / Odyssey)`, `Playing ${playableBlocks.length} audio tracks (${skippedYoutube} YouTube via Web ↗ / Odyssey)`));
+    }
+    renderAudioNowBar();
+    return !!ok;
+  }
+
+  function renderSheetCoverTileHtml(t, rawSheetHtml, sheetMeta, sheetTracks = []) {
+    const covers = [];
+    const pushCov = (u) => {
+      const s = String(u || "").trim();
+      if (!s) return;
+      if (!(/^https?:\/\//i.test(s) || /^data:image\//i.test(s) || /^blob:/i.test(s))) return;
+      if (!covers.includes(s)) covers.push(s);
+    };
+    for (const tr of sheetTracks) pushCov(tr.coverUrl);
+    if (Array.isArray(t.blocks)) {
+      for (const b of t.blocks) {
+        if (b && (b.type === "image" || b.type === "linked-photo")) {
+          pushCov(b.imageUrl || (b.blobCid ? state.blobUrls[b.blobCid] || "" : ""));
+        }
+      }
+    }
+    if (covers.length < 4 && rawSheetHtml) {
+      const imRe = /<img\b[^>]*\bsrc=["']([^"']+)["']/gi;
+      let im;
+      while ((im = imRe.exec(rawSheetHtml)) && covers.length < 4) pushCov(im[1]);
     }
     const leadRaw = stripSheetMarkdownForSnippet(t.body || "", t.title || "");
     let leadTxt = leadRaw;
@@ -13600,20 +13791,33 @@
       const tb = t.blocks.find((b) => b && (b.type === "text" || b.type === "quote") && String(b.text || "").trim());
       if (tb) leadTxt = stripSheetMarkdownForSnippet(tb.text, t.title || "");
     }
-    const hasAudio = Array.isArray(t.blocks) && t.blocks.some((b) => b && b.type === "audio");
-    const citeCount = Array.isArray(t.provenance) ? t.provenance.length : 0;
-    const metaParts = [];
-    if (sheetMeta.tpl === "tufte") metaParts.push("Tufte");
-    else if (sheetMeta.tpl === "zine") metaParts.push("Zine");
-    else metaParts.push(T("Bogen", "Sheet"));
-    if (sheetMeta.cols >= 2) metaParts.push(`${sheetMeta.cols} ${T("Spalten", "cols")}`);
-    if (citeCount > 0) metaParts.push(`${citeCount} ${citeCount === 1 ? T("Quelle", "source") : T("Quellen", "sources")}`);
-    if (hasAudio) metaParts.push("♪");
+    const isMixtape = sheetTracks.length > 0;
+    let mediaHtml = "";
+    if (isMixtape && covers.length >= 2) {
+      const shown = covers.slice(0, covers.length >= 4 ? 4 : 2);
+      const mCls = shown.length === 4 ? "is-quad" : "is-duo";
+      mediaHtml = `<div class="t-sheet-mosaic ${mCls}">${shown
+        .map((u) => `<img src="${esc(u)}" alt="${esc(t.title || "")}" loading="lazy" decoding="async" />`)
+        .join("")}</div>`;
+    } else if (covers[0]) {
+      mediaHtml = `<div class="t-sheet-cover-img${isMixtape ? " is-vinyl" : ""}"><img src="${esc(covers[0])}" alt="${esc(t.title || "")}" loading="lazy" decoding="async" /></div>`;
+    }
+    let trackListHtml = "";
+    if (isMixtape) {
+      const maxRows = mediaHtml ? 3 : 5;
+      const rows = sheetTracks.slice(0, maxRows).map((tr, i) => {
+        const sub = tr.artist ? ` <span class="t-sht-art">· ${esc(tr.artist)}</span>` : "";
+        return `<li class="t-sht-row"><span class="mono t-sht-num">${String(i + 1).padStart(2, "0")}</span><span class="t-sht-ttl">${esc(tr.title || tr.label)}${sub}</span></li>`;
+      });
+      if (sheetTracks.length > maxRows) {
+        rows.push(`<li class="t-sht-row is-more mono">+ ${sheetTracks.length - maxRows} ${T("weitere", "more")}</li>`);
+      }
+      trackListHtml = `<ol class="t-sheet-tracklist">${rows.join("")}</ol>`;
+    }
     return `
-      <div class="t-sheet-cover${coverImg ? " has-img" : ""}" data-open-uid="${esc(t.uid)}">
-        ${coverImg ? `<div class="t-sheet-cover-img"><img src="${esc(coverImg)}" alt="${esc(t.title || "")}" loading="lazy" decoding="async" /></div>` : ""}
-        ${leadTxt ? `<p class="t-sheet-cover-lead">${esc(leadTxt)}</p>` : ""}
-        <div class="t-sheet-cover-meta mono">${esc(metaParts.join(" · "))}</div>
+      <div class="t-sheet-cover${mediaHtml ? " has-img" : ""}${isMixtape ? " is-mixtape" : ""}" data-open-uid="${esc(t.uid)}">
+        ${mediaHtml}
+        ${trackListHtml || (leadTxt ? `<p class="t-sheet-cover-lead">${esc(leadTxt)}</p>` : "")}
       </div>`;
   }
 
@@ -14845,10 +15049,12 @@
         const rawSheetHtml = !compLayout && !t.isUnfolded && typeof t.sheetBodyHtml === "string" ? t.sheetBodyHtml.trim() : "";
         const hasSheetPreview = Boolean(rawSheetHtml && !t.isInterstitial && !(t.socialE2ee && !t.socialE2eeDecrypted));
         const sheetMeta = hasSheetPreview ? detectSheetLayoutMeta(t, rawSheetHtml, cs) : null;
+        const sheetTracks = hasSheetPreview ? extractSheetTileTracks(t, rawSheetHtml) : [];
+        const isSheetMixtape = sheetTracks.length > 0;
         const sheetTpl = sheetMeta ? sheetMeta.tpl : "";
         const isSheetCoverTile = Boolean(sheetMeta && sheetMeta.tileView === "cover");
         const sheetTileCls = hasSheetPreview
-          ? ` is-sheet-tile${sheetTpl && sheetTpl !== "editorial" ? ` is-sheet-${sheetTpl}` : ""}${isSheetCoverTile ? " is-sheet-cover" : ""}${sheetMeta && sheetMeta.isWide ? " is-sheet-wide" : ""}${cs && cs.hasExplicitBg !== false ? " has-sheet-paper" : ""}${cs && cs.hasExplicitAccent !== false ? " has-sheet-accent" : ""}`
+          ? ` is-sheet-tile${sheetTpl && sheetTpl !== "editorial" ? ` is-sheet-${sheetTpl}` : ""}${isSheetCoverTile ? " is-sheet-cover" : ""}${isSheetMixtape ? " is-sheet-mixtape" : ""}${sheetMeta && sheetMeta.isWide ? " is-sheet-wide" : ""}${cs && cs.hasExplicitBg !== false ? " has-sheet-paper" : ""}${cs && cs.hasExplicitAccent !== false ? " has-sheet-accent" : ""}`
           : "";
         const isHeroImage = !compLayout && !hasSheetPreview && visMeta.kind === "image" && visMeta.blk;
         const mediaImgs = [];
@@ -14955,7 +15161,7 @@
               ${pinned ? `<span class="t-vpill is-pin">${T("Gepinnt", "Pinned")}</span>` : ""}
               ${saved ? `<span class="t-vpill is-saved" title="${T("Dauerhaft gemerkt", "Saved")}">${T("Gemerkt ✓", "Saved ✓")}</span>` : ""}
               ${!isAudioPlayingThis && mediaHeardBadge ? mediaHeardBadge : !pinned && !saved && seen ? `<span class="t-vpill">${T("Gesehen", "Seen")}</span>` : ""}
-              ${t.socialE2ee ? `<span class="t-vpill is-e2ee" title="${T("Im Browser Ende-zu-Ende verschlüsselt (ECDH P-256 + AES-256-GCM)", "End-to-end encrypted in browser (ECDH P-256 + AES-256-GCM)")}">${t.socialE2eeDecrypted ? T("E2E ✓", "E2E ✓") : T("E2E 🔒", "E2E 🔒")}</span>` : t.visibility === "e2ee" || t.visibility === "friends" ? `<span class="t-vpill is-e2ee">${esc(t.channel ? `${T("Freunde", "Friends")} · ${t.channel}` : T("Freunde", "Friends"))}</span>` : ""}
+              ${t.socialE2ee ? `<span class="t-vpill is-e2ee" title="${T("Im Browser Ende-zu-Ende verschlüsselt (ECDH P-384/P-256 + AES-256-GCM)", "End-to-end encrypted in browser (ECDH P-384/P-256 + AES-256-GCM)")}">${t.socialE2eeDecrypted ? T("E2E ✓", "E2E ✓") : T("E2E 🔒", "E2E 🔒")}</span>` : t.visibility === "e2ee" || t.visibility === "friends" ? `<span class="t-vpill is-e2ee">${esc(t.channel ? `${T("Freunde", "Friends")} · ${t.channel}` : T("Freunde", "Friends"))}</span>` : ""}
               ${t.socialTransport === "p2p-local" || t.socialTransport === "offline-bundle" ? `<span class="t-vpill is-local-p2p" title="${T("Ohne Server direkt lokal empfangen", "Received locally without server")}">${T("Direkt · Lokal", "Direct · Local")}</span>` : ""}
             </span>
           </div>
@@ -14969,8 +15175,27 @@
         const cleanMidHtml = compLayout || isHeroImage || hasSheetPreview ? "" : renderTileMidHtml(t, hMeta.label);
         let sheetPreviewHtml = "";
         if (hasSheetPreview && sheetMeta) {
+          const citeCount = Array.isArray(t.provenance) ? t.provenance.length : 0;
+          const colophonParts = [];
+          if (isSheetMixtape) {
+            colophonParts.push(T("Mixtape", "Mixtape"));
+            if (sheetMeta.cols >= 2) colophonParts.push(`${sheetMeta.cols} ${T("Spalten", "cols")}`);
+          } else if (sheetMeta.tpl === "tufte") {
+            colophonParts.push("Tufte");
+          } else if (sheetMeta.tpl === "zine") {
+            colophonParts.push("Zine");
+          } else {
+            colophonParts.push(T("Blatt", "Sheet"));
+          }
+          if (!isSheetMixtape && sheetMeta.cols >= 2) colophonParts.push(`${sheetMeta.cols} ${T("Spalten", "cols")}`);
+          if (!isSheetMixtape && citeCount > 0) colophonParts.push(`${citeCount} ${citeCount === 1 ? T("Quelle", "source") : T("Quellen", "sources")}`);
+          const sheetIsPlayingNow = isSheetMixtape && isDeskSheetPlaying(t.baseId || t.id);
+          const playSheetBtnHtml = isSheetMixtape
+            ? `<button type="button" class="t-sheet-play-btn mono${sheetIsPlayingNow ? " is-playing" : ""}" data-play-sheet-uid="${esc(t.uid)}" data-sheet-card-id="${esc(t.baseId || t.id)}" data-sheet-track-count="${sheetTracks.length}" title="${sheetIsPlayingNow ? T("Wiedergabe stoppen", "Stop playback") : T("Dieses Blatt direkt abspielen", "Play this sheet directly")}">${sheetIsPlayingNow ? `■ ${T("Läuft", "Playing")}` : `▶ ${sheetTracks.length} ${sheetTracks.length === 1 ? "Track" : "Tracks"}`}</button>`
+            : "";
+          const colophonBarHtml = `<div class="t-sheet-colophon-bar"><span class="t-sheet-kind mono">${esc(colophonParts.join(" · "))}</span>${playSheetBtnHtml}</div>`;
           if (isSheetCoverTile) {
-            sheetPreviewHtml = renderSheetCoverTileHtml(t, rawSheetHtml, sheetMeta);
+            sheetPreviewHtml = `${renderSheetCoverTileHtml(t, rawSheetHtml, sheetMeta, sheetTracks)}${colophonBarHtml}`;
           } else {
             const isStackTileNow = !!(t.isStackCard || t.isPeeledSide || t.isFinishedDeck || state.dilationLevel === -2);
             const tileBoxW =
@@ -14992,15 +15217,8 @@
                   : 375;
             const miniScale = clamp(innerW / virtualW, 0.44, 0.78);
             const miniW = (100 / miniScale).toFixed(2);
-            const colophonParts = [];
-            if (sheetMeta.tpl === "tufte") colophonParts.push("Tufte");
-            else if (sheetMeta.tpl === "zine") colophonParts.push("Zine");
-            if (sheetMeta.cols >= 2) colophonParts.push(`${sheetMeta.cols}|`);
-            const colophonHtml = colophonParts.length
-              ? `<span class="t-sheet-colophon mono" aria-hidden="true">${esc(colophonParts.join(" · "))}</span>`
-              : "";
             const displaySheetMiniHtml = enhanceSheetHtmlImages(rawSheetHtml);
-            sheetPreviewHtml = `<div class="t-sheet-preview${sheetMeta.isWide ? " is-wide-sheet" : ""}" data-open-uid="${esc(t.uid)}" style="--sh-mini-scale:${miniScale.toFixed(3)};--sh-mini-w:${miniW}%;"><div class="t-sheet-mini-page cm-sheet-body">${displaySheetMiniHtml}</div>${colophonHtml}</div>`;
+            sheetPreviewHtml = `<div class="t-sheet-preview${sheetMeta.isWide ? " is-wide-sheet" : ""}" data-open-uid="${esc(t.uid)}" style="--sh-mini-scale:${miniScale.toFixed(3)};--sh-mini-w:${miniW}%;"><div class="t-sheet-mini-page cm-sheet-body">${displaySheetMiniHtml}</div></div>${colophonBarHtml}`;
           }
         }
         const mainBodyHtml = compLayout
@@ -20768,6 +20986,13 @@
       e.stopPropagation();
       const tile = state.currentTiles.find((t) => t.uid === openConfBtn.dataset.openConflict);
       if (tile) openCardReader(tile, { openHistory: true });
+      return;
+    }
+    const playSheetBtn = e.target.closest("[data-play-sheet-uid]");
+    if (playSheetBtn) {
+      e.stopPropagation();
+      const tile = state.currentTiles.find((t) => t.uid === playSheetBtn.dataset.playSheetUid);
+      if (tile) playSheetTileFromDesk(tile);
       return;
     }
     const openBtn = e.target.closest("[data-open-uid]");
@@ -30008,8 +30233,16 @@
     const activeAudioKey = isPlayingNow ? (ENG.getActiveAudioKey?.() || state.audioNow?.key || "") : "";
     const activeBlockIdx = isPlayingNow && state.audioNow ? Number(state.audioNow.blockIdx) : -1;
     document.querySelectorAll("#grid-tiles .tile").forEach((el) => {
-      const isAct = !!activeAudioCardId && el.dataset.baseId === activeAudioCardId;
+      const isAct = !!activeAudioCardId && (el.dataset.baseId === activeAudioCardId || `sh-desk-${el.dataset.baseId}` === activeAudioCardId);
       el.classList.toggle("is-audio-active", isAct);
+    });
+    document.querySelectorAll("#grid-tiles .t-sheet-play-btn[data-play-sheet-uid]").forEach((btn) => {
+      const cid = btn.dataset.sheetCardId || "";
+      const cnt = Math.max(1, Number(btn.dataset.sheetTrackCount || 1));
+      const playing = isDeskSheetPlaying(cid);
+      btn.classList.toggle("is-playing", playing);
+      btn.textContent = playing ? `■ ${T("Läuft", "Playing")}` : `▶ ${cnt} ${cnt === 1 ? "Track" : "Tracks"}`;
+      btn.title = playing ? T("Wiedergabe stoppen", "Stop playback") : T("Dieses Blatt direkt abspielen", "Play this sheet directly");
     });
     document.querySelectorAll(".tile.is-unfolded [data-sh-play-audio], #card-modal [data-sh-play-audio]").forEach((btn) => {
       const bKey = btn.dataset.shPlayAudio || "";

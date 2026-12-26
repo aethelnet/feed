@@ -21991,7 +21991,23 @@ body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-poster .cm-title {
   padding: 10px 0 8px;
 }
 
-/* Closed 2D Desk Tile — Live Miniature Sheet Page Stage (v214 Swiss Publication Pass) */
+/* Closed 2D Desk Tile — Live Miniature Sheet Page Stage (v214/v235 Swiss Publication & Mixtape Pass) */
+.tile.is-sheet-tile:not(.is-unfolded),
+.tile.is-sheet-tile.has-custom-style:not(.is-unfolded) {
+  border-color: color-mix(in srgb, var(--border-strong) 72%, var(--text) 28%);
+  border-left: 2.5px solid var(--sh-accent, color-mix(in srgb, var(--text) 78%, transparent)) !important;
+  box-shadow:
+    inset 0 -3px 0 0 var(--sheet-tile-fade, var(--surface)),
+    inset 0 -4px 0 0 color-mix(in srgb, var(--border-strong) 78%, transparent);
+  transition: box-shadow 0.14s ease, border-color 0.14s ease;
+}
+.tile.is-sheet-tile:not(.is-unfolded):hover,
+.tile.is-sheet-tile.has-custom-style:not(.is-unfolded):hover {
+  border-color: color-mix(in srgb, var(--text) 62%, var(--border-strong));
+  box-shadow:
+    inset 0 -3px 0 0 var(--sheet-tile-fade, var(--surface)),
+    inset 0 -4px 0 0 color-mix(in srgb, var(--text) 56%, transparent);
+}
 .tile.is-sheet-tile:not(.is-unfolded) .t-vinner {
   flex: 1 1 auto;
   min-height: 0;
@@ -22155,6 +22171,91 @@ body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-poster .cm-title {
   border-left: 2px solid var(--sh-accent, var(--text));
   background: var(--surface-2);
 }
+/* Compact Track Cards inside 2D Desk Sheet Miniatures (both v235 .sh-track-card & legacy audio .sh-quote-box like Dismeteo!) */
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-track-card {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--sh-accent, var(--text));
+  background: color-mix(in srgb, var(--surface-2) 45%, transparent);
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-track-row {
+  gap: 8px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-track-cov {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-track-title-view {
+  font-size: 14px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-track-ctrl {
+  gap: 6px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-track-ext,
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-clip-q-btn {
+  display: none;
+}
+.tile.is-sheet-tile.is-sheet-mixtape:not(.is-unfolded) .t-sheet-mini-page {
+  gap: 7px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-quote-box:has(.sh-clip-audio) {
+  padding: 5px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-quote-box:has(.sh-clip-title) .sh-clip-audio-lbl {
+  display: none;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-quote-box:has(.sh-clip-audio) .sh-clip-audio {
+  padding: 3px 6px;
+  margin-top: 0;
+  gap: 6px;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-quote-box:has(.sh-clip-audio) .sh-quote-meta {
+  font-size: 10.5px;
+  line-height: 1.2;
+  opacity: 0.68;
+  margin-top: 0;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-colophon-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-kind {
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-play-btn {
+  appearance: none;
+  border: 1px solid var(--sh-accent, var(--text));
+  background: transparent;
+  color: var(--sh-accent, var(--text));
+  padding: 2px 7px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-play-btn:hover,
+.tile.is-sheet-tile:not(.is-unfolded) .t-sheet-play-btn.is-playing {
+  background: var(--sh-accent, var(--text));
+  color: var(--sheet-tile-fade, var(--surface));
+}
 .tile.is-sheet-tile:not(.is-unfolded) .t-sheet-mini-page .sh-clip-title a {
   color: var(--text);
   text-decoration: none;
@@ -22212,11 +22313,77 @@ body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-poster .cm-title {
   border: 1px solid var(--border);
   background: var(--surface-2);
 }
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-img.is-vinyl {
+  flex: 0 0 104px;
+  width: 104px;
+  height: 104px;
+}
 .tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-img img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-mosaic {
+  display: grid;
+  gap: 1px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  flex: 0 1 116px;
+  min-height: 74px;
+  overflow: hidden;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-mosaic.is-duo {
+  grid-template-columns: 1fr 1fr;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-mosaic.is-quad {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-mosaic img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  min-height: 0;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-tracklist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 0;
+  overflow: hidden;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sht-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--text);
+  min-width: 0;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sht-num {
+  font-size: 10px;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sht-ttl {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sht-art {
+  color: var(--muted);
+}
+.tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sht-row.is-more {
+  font-size: 10px;
+  color: var(--muted);
+  padding-left: 19px;
 }
 .tile.is-sheet-tile.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-lead {
   margin: 0;
