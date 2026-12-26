@@ -15054,7 +15054,7 @@
         const sheetTpl = sheetMeta ? sheetMeta.tpl : "";
         const isSheetCoverTile = Boolean(sheetMeta && sheetMeta.tileView === "cover");
         const sheetTileCls = hasSheetPreview
-          ? ` is-sheet-tile${sheetTpl && sheetTpl !== "editorial" ? ` is-sheet-${sheetTpl}` : ""}${isSheetCoverTile ? " is-sheet-cover" : ""}${isSheetMixtape ? " is-sheet-mixtape" : ""}${sheetMeta && sheetMeta.isWide ? " is-sheet-wide" : ""}${cs && cs.hasExplicitBg !== false ? " has-sheet-paper" : ""}${cs && cs.hasExplicitAccent !== false ? " has-sheet-accent" : ""}`
+          ? ` is-sheet-tile is-sheet-${sheetTpl || "editorial"}${isSheetCoverTile ? " is-sheet-cover" : ""}${isSheetMixtape ? " is-sheet-mixtape" : ""}${sheetMeta && sheetMeta.isWide ? " is-sheet-wide" : ""}${cs && cs.hasExplicitBg !== false ? " has-sheet-paper" : ""}${cs && cs.hasExplicitAccent !== false ? " has-sheet-accent" : ""}`
           : "";
         const isHeroImage = !compLayout && !hasSheetPreview && visMeta.kind === "image" && visMeta.blk;
         const mediaImgs = [];
@@ -15179,13 +15179,15 @@
           const colophonParts = [];
           if (isSheetMixtape) {
             colophonParts.push(T("Mixtape", "Mixtape"));
+            if (sheetMeta.tpl === "zine") colophonParts.push("Zine");
+            else if (sheetMeta.tpl === "tufte") colophonParts.push("Tufte");
             if (sheetMeta.cols >= 2) colophonParts.push(`${sheetMeta.cols} ${T("Spalten", "cols")}`);
           } else if (sheetMeta.tpl === "tufte") {
             colophonParts.push("Tufte");
           } else if (sheetMeta.tpl === "zine") {
             colophonParts.push("Zine");
           } else {
-            colophonParts.push(T("Blatt", "Sheet"));
+            colophonParts.push(T("Editorial", "Editorial"));
           }
           if (!isSheetMixtape && sheetMeta.cols >= 2) colophonParts.push(`${sheetMeta.cols} ${T("Spalten", "cols")}`);
           if (!isSheetMixtape && citeCount > 0) colophonParts.push(`${citeCount} ${citeCount === 1 ? T("Quelle", "source") : T("Quellen", "sources")}`);

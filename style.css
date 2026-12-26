@@ -21579,11 +21579,61 @@ html[dir="rtl"] .map-preview-drawer {
   margin-left: 2px;
 }
 
-/* Tufte Margin Layout (Sheet Write, Preview & Feed Reader) */
+/* Editorial, Tufte & Zine Print Identities (v237: Sheet Write, Preview, Reader & 2D Desk) */
+/* 1. Editorial — Calm Swiss Feuilleton Folio */
+.sh-page.sh-tpl-editorial:not([style*="--sh-bg"]) {
+  background: color-mix(in srgb, var(--surface) 92%, #d6cbb2 8%);
+}
+body.dark .sh-page.sh-tpl-editorial:not([style*="--sh-bg"]) {
+  background: color-mix(in srgb, var(--surface) 88%, #2a2822 12%);
+}
+.sh-page.sh-tpl-editorial .sh-page-head {
+  border-bottom: 3px double color-mix(in srgb, var(--border-strong) 82%, var(--text) 18%);
+  padding-bottom: 16px;
+}
+
+/* 2. Tufte — Scholarly Ivory Folio with Serif Voice & Vertical Margin Guide */
+.sh-page.sh-tpl-tufte:not([style*="--sh-bg"]) {
+  background: #fcfaf2;
+}
+body.dark .sh-page.sh-tpl-tufte:not([style*="--sh-bg"]) {
+  background: #181713;
+}
+.sh-page.sh-tpl-tufte:not(.sh-font-mono) {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+}
+.sh-page.sh-tpl-tufte:not(.sh-font-mono) .sh-doc-title-inp,
+.sh-page.sh-tpl-tufte:not(.sh-font-mono) .sh-doc-title-view {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.sh-page.sh-tpl-tufte .sh-doc-sub-inp,
+.sh-page.sh-tpl-tufte .sh-doc-sub-view,
+.sh-tpl-body.sh-tpl-tufte .sh-rd-sub {
+  font-style: italic;
+}
+.sh-page.sh-tpl-tufte .sh-page-head {
+  border-bottom: 1px solid color-mix(in srgb, var(--border-strong) 75%, transparent);
+  padding-bottom: 14px;
+}
 .sh-page.sh-tpl-tufte:not(.is-a4-flow) {
   max-width: 980px;
 }
-.sh-page.sh-tpl-tufte .sh-blocks,
+.sh-page.sh-tpl-tufte .sh-blocks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 232px;
+  column-gap: 28px;
+  row-gap: 14px;
+  align-items: start;
+  background-image: linear-gradient(
+    to right,
+    transparent calc(100% - 246px),
+    color-mix(in srgb, var(--border) 62%, transparent) calc(100% - 246px),
+    color-mix(in srgb, var(--border) 62%, transparent) calc(100% - 245px),
+    transparent calc(100% - 245px)
+  );
+}
 .sh-tpl-body.sh-tpl-tufte {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 232px;
@@ -21636,6 +21686,7 @@ html[dir="rtl"] .map-preview-drawer {
   .sh-tpl-body.sh-tpl-tufte,
   .cm-sheet-body .sh-tpl-body.sh-tpl-tufte {
     grid-template-columns: 1fr;
+    background-image: none;
   }
   .sh-page.sh-tpl-tufte .sh-blocks > .sh-blk,
   .sh-page.sh-tpl-tufte .sh-blocks > .sh-blk.is-tufte-margin,
@@ -21975,13 +22026,92 @@ body:not(.ro-no-fonts) .tile.is-sheet-tile.has-custom-style.f-poster .cm-title {
   font-weight: 800;
 }
 
-/* Zine visual cue on closed tile + unfolded Reader */
+/* Zine & Tufte & Editorial visual cues on closed 2D Desk Tile + unfolded Reader (v237) */
+/* Default crafted-sheet archival paper warmth vs cool flat white RSS/Web cards (when no custom paper was chosen) */
+body:not(.ro-no-colors) .tile.is-sheet-tile:not(.has-sheet-paper):not(.is-unfolded) {
+  --sheet-tile-fade: color-mix(in srgb, var(--surface) 91%, #d6cbb2 9%);
+  background-color: var(--sheet-tile-fade);
+}
+body.dark:not(.ro-no-colors) .tile.is-sheet-tile:not(.has-sheet-paper):not(.is-unfolded) {
+  --sheet-tile-fade: color-mix(in srgb, var(--surface) 88%, #2c2922 12%);
+  background-color: var(--sheet-tile-fade);
+}
+body:not(.ro-no-colors) .tile.is-sheet-tile.is-sheet-tufte:not(.has-sheet-paper):not(.is-unfolded) {
+  --sheet-tile-fade: #fcfaf2;
+  background-color: #fcfaf2;
+}
+body.dark:not(.ro-no-colors) .tile.is-sheet-tile.is-sheet-tufte:not(.has-sheet-paper):not(.is-unfolded) {
+  --sheet-tile-fade: #181713;
+  background-color: #181713;
+}
+body:not(.ro-no-colors) .tile.is-sheet-tile.is-sheet-zine:not(.has-sheet-paper):not(.is-unfolded) {
+  --sheet-tile-fade: var(--surface);
+  background-color: var(--surface);
+}
+
+/* 1. Editorial desk tile — Feuilleton double hairline & calm serif title voice */
+body:not(.ro-no-fonts) .tile.is-sheet-tile.is-sheet-editorial:not(.f-mono):not(.is-unfolded) .t-title {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.tile.is-sheet-tile.is-sheet-editorial:not(.is-unfolded) .t-sheet-preview,
+.tile.is-sheet-tile.is-sheet-editorial.is-sheet-cover:not(.is-unfolded) .t-sheet-cover {
+  border-top: 3px double color-mix(in srgb, var(--border-strong) 84%, var(--text) 16%);
+  padding-top: 7px;
+}
+
+/* 2. Tufte desk tile — Ivory book stock, serif voice, italic sub/lead & subtle vertical margin guide */
+body:not(.ro-no-fonts) .tile.is-sheet-tile.is-sheet-tufte:not(.f-mono):not(.is-unfolded) .t-title,
+body:not(.ro-no-fonts) .tile.is-sheet-tile.is-sheet-tufte:not(.f-mono):not(.is-unfolded) .t-sheet-mini-page,
+body:not(.ro-no-fonts) .tile.is-sheet-tile.is-sheet-tufte:not(.f-mono):not(.is-unfolded) .t-sheet-cover-lead {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+}
+.tile.is-sheet-tile.is-sheet-tufte:not(.is-unfolded) .t-title {
+  font-weight: 500;
+  letter-spacing: -0.005em;
+}
+.tile.is-sheet-tile.is-sheet-tufte:not(.is-unfolded) .t-sheet-preview {
+  background-image: linear-gradient(
+    to right,
+    transparent calc(58% - 0.5px),
+    color-mix(in srgb, var(--border-strong) 42%, transparent) 58%,
+    transparent calc(58% + 0.5px)
+  );
+}
+.tile.is-sheet-tile.is-sheet-tufte.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-lead {
+  font-style: italic;
+}
+.tile.is-sheet-tile.is-sheet-tufte:not(.is-unfolded) .t-sheet-kind {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  font-variant-caps: all-small-caps;
+  letter-spacing: 0.1em;
+  font-size: 11px;
+}
+.tile.is-sheet-tile.is-sheet-tufte.is-unfolded .cm-title {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  font-weight: 500;
+}
+
+/* 3. Zine desk tile — Bold 4px masthead top bar, heavy 3.5px spine, uppercase grotesk & stamped ZINE mark */
+.tile.is-sheet-tile.is-sheet-zine:not(.is-unfolded),
+.tile.is-sheet-tile.is-sheet-zine.has-custom-style:not(.is-unfolded) {
+  border-top: 4px solid var(--sh-accent, var(--text)) !important;
+  border-left: 3.5px solid var(--sh-accent, var(--text)) !important;
+}
 .tile.is-sheet-tile.is-sheet-zine:not(.is-unfolded) .t-title {
+  font-family: var(--grotesk);
+  font-weight: 800;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
-  border-top: 2px solid var(--sh-accent, var(--text));
-  padding-top: 5px;
-  line-height: 1.12;
+  letter-spacing: 0.02em;
+  line-height: 1.08;
+}
+.tile.is-sheet-tile.is-sheet-zine:not(.is-unfolded) .t-sheet-kind {
+  border: 1px solid var(--sh-accent, var(--text));
+  color: var(--sh-accent, var(--text));
+  padding: 1px 5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
 }
 .tile.is-sheet-tile.is-sheet-zine.is-unfolded .cm-title {
   text-transform: uppercase;
