@@ -33852,6 +33852,7 @@
     }
     if (remote.socialPrefs && window.FEED_SOCIAL && typeof window.FEED_SOCIAL.importBackupState === "function") {
       const S = window.FEED_SOCIAL;
+      const prevName = String(S.getIdentitySync?.()?.name || "");
       const curP = S.getPrefs();
       const rp = remote.socialPrefs;
       S.importBackupState({
@@ -33863,6 +33864,15 @@
         },
         profile: remote.profile || undefined,
       });
+      const nextId = S.getIdentitySync?.();
+      if (nextId && nextId.name && nextId.name !== prevName) {
+        const ownSp = state.spaces.find((s) => s && s.id === `user::${nextId.pubId}`);
+        if (ownSp) ownSp.name = nextId.name;
+        if (state.userSpaceData[nextId.pubId]?.profile) {
+          state.userSpaceData[nextId.pubId].profile.displayName = nextId.name;
+        }
+        changed = true;
+      }
     }
 
     if (changed) {
@@ -46099,6 +46109,8 @@
           ownSp.name = id.name;
           persistSpacesLocal();
           renderSpacePills();
+        } else {
+          scheduleDeviceVaultPush();
         }
         renderUserSpaceBar();
         renderSocialSourcesSection();

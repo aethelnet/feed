@@ -1396,7 +1396,7 @@
     if (!clean) return id;
     const next = { ...id, name: clean };
     saveStoredIdentity(next);
-    saveLocalProfile({ displayName: clean });
+    saveLocalProfile({ displayName: clean, displayNameUpdatedAt: Date.now() });
     if (prefs.enabled && getRelayBase()) {
       try {
         await publishProfile({ displayName: clean });
@@ -2968,12 +2968,21 @@
     };
   }
 
+  function isDefaultAutoName(n) {
+    const s = String(n || "").trim();
+    return !s || /^Feed-[a-f0-9]{4}$/i.test(s);
+  }
+
   function getLocalProfile() {
+    const idName = String(getIdentitySync()?.name || "").trim().slice(0, 48);
     try {
       const raw = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
       if (raw && typeof raw === "object") {
         const def = defaultLocalProfile();
+        const storedName = String(raw.displayName || "").trim().slice(0, 48);
         return {
+          displayName: (!isDefaultAutoName(storedName) ? storedName : idName || storedName),
+          displayNameUpdatedAt: Math.max(0, Number(raw.displayNameUpdatedAt || 0)),
           bio: String(raw.bio || "").slice(0, 240),
           cardBack: sanitizeCardBackLocal(raw.cardBack || def.cardBack),
           gridLock: raw.gridLock !== false,
@@ -2982,12 +2991,17 @@
         };
       }
     } catch {}
-    return defaultLocalProfile();
+    return { ...defaultLocalProfile(), displayName: idName, displayNameUpdatedAt: 0 };
   }
 
   function saveLocalProfile(patch) {
     const cur = getLocalProfile();
     const next = {
+      displayName: patch.displayName !== undefined ? String(patch.displayName || "").trim().slice(0, 48) : cur.displayName,
+      displayNameUpdatedAt:
+        patch.displayNameUpdatedAt !== undefined
+          ? Math.max(0, Number(patch.displayNameUpdatedAt || 0))
+          : cur.displayNameUpdatedAt,
       bio: patch.bio !== undefined ? String(patch.bio || "").slice(0, 240) : cur.bio,
       cardBack: patch.cardBack !== undefined ? sanitizeCardBackLocal({ ...cur.cardBack, ...patch.cardBack }) : cur.cardBack,
       gridLock: patch.gridLock !== undefined ? !!patch.gridLock : cur.gridLock,
@@ -3079,7 +3093,16 @@
         if (resp.ok && data.ok) {
           relayReachable = true;
           relayProfile = data.profile || null;
-          if (relayProfile) ingestP2PProfile(relayProfile);
+          if (relayProfile) {
+            ingestP2PProfile(relayProfile);
+            // Self-heal paired devices still carrying default "Feed-xxxx" when the live profile was already renamed!
+            if (isSelf && myId && isDefaultAutoName(myId.name) && relayProfile.displayName && !isDefaultAutoName(relayProfile.displayName)) {
+              const healedName = String(relayProfile.displayName).trim().slice(0, 48);
+              const healedTs = Math.max(Date.now(), Number(relayProfile.updatedAt || 0) * 1000);
+              saveStoredIdentity({ ...myId, name: healedName });
+              saveLocalProfile({ displayName: healedName, displayNameUpdatedAt: healedTs });
+            }
+          }
           viewerPubId = data.viewerPubId || viewerPubId;
           viewerWot = data.viewerWot || null;
           relayPosts = Array.isArray(data.posts) ? data.posts : [];
@@ -3270,7 +3293,26 @@
       saveStoredIdentity(data.identity);
     }
     if (data.profile && typeof data.profile === "object") {
-      saveLocalProfile(data.profile);
+      const curProf = getLocalProfile();
+      const curId = getIdentitySync();
+      const remName = String(data.profile.displayName || "").trim().slice(0, 48);
+      const remTs = Math.max(0, Number(data.profile.displayNameUpdatedAt || 0));
+      const curTs = Math.max(0, Number(curProf.displayNameUpdatedAt || 0));
+      const curName = String(curId?.name || curProf.displayName || "").trim();
+      const adoptRemName =
+        !!remName &&
+        ((isDefaultAutoName(curName) && !isDefaultAutoName(remName)) ||
+          (!isDefaultAutoName(remName) && remTs > curTs) ||
+          (remTs > curTs && remTs > 0));
+      const mergedProf = {
+        ...data.profile,
+        displayName: adoptRemName ? remName : curName || remName,
+        displayNameUpdatedAt: adoptRemName ? (remTs || Date.now()) : curTs,
+      };
+      saveLocalProfile(mergedProf);
+      if (adoptRemName && curId && curId.name !== remName) {
+        saveStoredIdentity({ ...curId, name: remName });
+      }
     }
     if (data.prefs && typeof data.prefs === "object") {
       prefs = {
