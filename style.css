@@ -14525,7 +14525,7 @@ body.has-user-space-bar .compass-edge-labels {
   background: var(--accent, var(--text));
 }
 
-/* Subtle 2px bottom "already heard / watched" hairline on desk tiles */
+/* Subtle 2px bottom "already heard / watched / read" hairline on desk tiles */
 .t-media-progress {
   position: absolute;
   left: 0;
@@ -14533,7 +14533,8 @@ body.has-user-space-bar .compass-edge-labels {
   bottom: 0;
   height: 2px;
   background: color-mix(in srgb, var(--border) 65%, transparent);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: pointer;
   z-index: 3;
 }
 .t-media-progress-fill {
@@ -22536,6 +22537,68 @@ body:not(.ro-no-fonts) .tile.is-sheet-tile.is-sheet-tufte:not(.f-mono):not(.is-u
   letter-spacing: 0.02em;
   color: var(--muted);
 }
+/* v238: Sheet Desk Proportions (4:3 Landscape Sheet & 3:4 Portrait Book-Page) */
+.tile.is-sheet-tile.ar-4x3:not(.is-unfolded) .t-vinner {
+  padding: 10px 14px 9px;
+  gap: 4px;
+}
+.tile.is-sheet-tile.ar-4x3:not(.is-unfolded) .t-title {
+  font-size: 14.5px;
+  line-height: 1.16;
+  -webkit-line-clamp: 2;
+}
+.tile.is-sheet-tile.ar-4x3:not(.is-unfolded) .t-sheet-preview {
+  min-height: 68px;
+  padding-top: 5px;
+}
+.tile.is-sheet-tile.ar-4x3.is-sheet-cover:not(.is-unfolded) .t-sheet-cover {
+  min-height: 58px;
+  gap: 5px;
+}
+.tile.is-sheet-tile.ar-4x3.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-img,
+.tile.is-sheet-tile.ar-4x3.is-sheet-cover:not(.is-unfolded) .t-sheet-mosaic {
+  flex: 0 1 78px;
+  min-height: 52px;
+}
+.tile.is-sheet-tile.ar-4x3.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-img.is-vinyl {
+  flex: 0 0 74px;
+  width: 74px;
+  height: 74px;
+}
+.tile.is-sheet-tile.ar-4x3.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-lead {
+  font-size: 12px;
+  line-height: 1.4;
+  -webkit-line-clamp: 2;
+}
+.tile.is-sheet-tile.ar-3x4:not(.is-unfolded) .t-vinner {
+  padding: 12px 13px 10px;
+  gap: 5px;
+}
+.tile.is-sheet-tile.ar-3x4:not(.is-unfolded) .t-title {
+  font-size: 14.5px;
+  line-height: 1.18;
+}
+.tile.is-sheet-tile.ar-3x4:not(.is-unfolded) .t-sheet-colophon-bar {
+  gap: 5px;
+}
+.tile.is-sheet-tile.ar-3x4:not(.is-unfolded) .t-sheet-kind {
+  font-size: 9px;
+}
+.tile.is-sheet-tile.ar-3x4:not(.is-unfolded) .t-sheet-play-btn {
+  padding: 2px 6px;
+  font-size: 9.5px;
+}
+.tile.is-sheet-tile.ar-3x4.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-img,
+.tile.is-sheet-tile.ar-3x4.is-sheet-cover:not(.is-unfolded) .t-sheet-mosaic {
+  flex: 0 1 124px;
+  min-height: 82px;
+}
+.tile.is-sheet-tile.ar-3x4.is-sheet-cover:not(.is-unfolded) .t-sheet-cover-lead {
+  font-size: 12px;
+  line-height: 1.44;
+  -webkit-line-clamp: 4;
+}
+
 /* Ensure Photo mode also displays Sheet tiles cleanly */
 body.mode-foto .tile.is-sheet-tile:not(.is-unfolded) .t-vinner {
   display: flex;

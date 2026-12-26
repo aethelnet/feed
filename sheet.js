@@ -846,7 +846,8 @@
     const explicitInk = /^#[a-f0-9]{6}$/i.test(String(raw.ink || "").trim()) ? String(raw.ink).trim() : "";
     const ink = explicitInk || (bgImage ? "#f5f4ef" : bg ? sheetAutoContrastInk(bg) : "");
     const tileView = raw.tileView === "cover" ? "cover" : "sheet";
-    return { font, density, bg, bgImage, bgDim, accent, ink, tileView };
+    const tileAspect = ["1:1", "4:3", "3:4"].includes(raw.tileAspect) ? raw.tileAspect : "1:1";
+    return { font, density, bg, bgImage, bgDim, accent, ink, tileView, tileAspect };
   }
 
   function isCircleActiveForSheet() {
@@ -1004,7 +1005,7 @@
       tags: [],
       geo: null,
       template: "editorial",
-      sheetStyle: { font: "modern", density: "normal", bg: "", bgImage: "", bgDim: 0, accent: "", ink: "" },
+      sheetStyle: { font: "modern", density: "normal", bg: "", bgImage: "", bgDim: 0, accent: "", ink: "", tileView: "sheet", tileAspect: "1:1" },
       boardMode: "auto", // "auto" (calm 740px Bogen -> organically widens per column) | "a4" (794px print reflow)
       replyTo: null, // { baseId, cid, author, title, passage }
       cascadeRef: null, // { taskId, cascadeUrl, status, effectiveState, depth, effort, deadlineLabel, laneName, laneIcon, repo, syncedAt }
@@ -1951,6 +1952,7 @@
     if (st.accent) stylePairs.push(`accent=${st.accent}`);
     if (hCols >= 2) stylePairs.push(`cols=${hCols}`);
     if (st.tileView === "cover") stylePairs.push("tile=cover");
+    if (st.tileAspect && st.tileAspect !== "1:1") stylePairs.push(`ar=${st.tileAspect}`);
     const styleToken = stylePairs.join(";");
     if (tpl === "editorial" && !styleToken) return bodyInner;
     return `<div class="sh-tpl-body sh-tpl-${tpl}"${styleToken ? ` data-sh-style="${esc(styleToken)}"` : ""}>${bodyInner}</div>`;
@@ -4389,6 +4391,7 @@
       docStyle.font !== "modern" ||
       docStyle.density !== "normal" ||
       docStyle.tileView !== "sheet" ||
+      docStyle.tileAspect !== "1:1" ||
       !!docStyle.bg ||
       !!docStyle.bgImage ||
       !!docStyle.accent ||
@@ -4437,8 +4440,13 @@
            <div class="sh-style-grp">
              <span class="mono sm muted">${T("Kachel", "Tile")}</span>
              <div class="sh-mode-seg">
-               <button type="button" class="sh-tb-btn ${docStyle.tileView !== "cover" ? "active" : ""}" data-sh-st-tile="sheet" title="${T("1:1 Miniatur des gesamten Blatt-Layouts direkt auf der Feed-Kachel", "1:1 miniature facsimile of your full sheet layout on the Feed tile")}">${T("Bogen 1:1", "Sheet 1:1")}</button>
-               <button type="button" class="sh-tb-btn ${docStyle.tileView === "cover" ? "active" : ""}" data-sh-st-tile="cover" title="${T("Ruhiges redaktionelles Deckblatt auf dem Tisch — Klick öffnet das volle 1:1-Blatt", "Calm editorial cover card on the desk — click opens the full 1:1 sheet")}">${T("Deckblatt", "Cover")}</button>
+               <button type="button" class="sh-tb-btn ${docStyle.tileView !== "cover" ? "active" : ""}" data-sh-st-tile="sheet" title="${T("Miniatur des gesamten Blatt-Layouts direkt auf der Feed-Kachel", "Miniature facsimile of your full sheet layout on the Feed tile")}">${T("Bogen", "Sheet")}</button>
+               <button type="button" class="sh-tb-btn ${docStyle.tileView === "cover" ? "active" : ""}" data-sh-st-tile="cover" title="${T("Ruhiges redaktionelles Deckblatt auf dem Tisch — Klick öffnet das volle Blatt", "Calm editorial cover card on the desk — click opens the full sheet")}">${T("Deckblatt", "Cover")}</button>
+             </div>
+             <div class="sh-mode-seg" role="group" aria-label="${T("Bogen-Proportion", "Sheet proportion")}">
+               <button type="button" class="sh-tb-btn ${docStyle.tileAspect === "1:1" ? "active" : ""}" data-sh-st-aspect="1:1" title="${T("Quadratische Kachel auf dem Tisch (1:1)", "Square tile on the desk (1:1)")}">1:1</button>
+               <button type="button" class="sh-tb-btn ${docStyle.tileAspect === "4:3" ? "active" : ""}" data-sh-st-aspect="4:3" title="${T("Querformat-Bogen auf dem Tisch (4:3)", "Landscape sheet on the desk (4:3)")}">4:3</button>
+               <button type="button" class="sh-tb-btn ${docStyle.tileAspect === "3:4" ? "active" : ""}" data-sh-st-aspect="3:4" title="${T("Hochformat-Buchseite auf dem Tisch (3:4)", "Portrait book-page sheet on the desk (3:4)")}">3:4</button>
              </div>
            </div>
            <div class="sh-style-grp">
@@ -6112,6 +6120,15 @@
         renderSheet();
         return;
       }
+      const stAspectBtn = e.target.closest("[data-sh-st-aspect]");
+      if (stAspectBtn) {
+        const ar = ["1:1", "4:3", "3:4"].includes(stAspectBtn.dataset.shStAspect) ? stAspectBtn.dataset.shStAspect : "1:1";
+        const cur = normalizeSheetStyle(doc.sheetStyle);
+        doc.sheetStyle = { ...cur, tileAspect: ar };
+        touchDoc(doc);
+        renderSheet();
+        return;
+      }
       const stBgBtn = e.target.closest("[data-sh-st-bg]");
       if (stBgBtn) {
         const cur = normalizeSheetStyle(doc.sheetStyle);
@@ -6286,7 +6303,7 @@
       }
       if (e.target.closest("#btn-sh-style-reset")) {
         doc.template = "editorial";
-        doc.sheetStyle = { font: "modern", density: "normal", bg: "", bgImage: "", bgDim: 0, accent: "", ink: "", tileView: "sheet" };
+        doc.sheetStyle = { font: "modern", density: "normal", bg: "", bgImage: "", bgDim: 0, accent: "", ink: "", tileView: "sheet", tileAspect: "1:1" };
         touchDoc(doc);
         renderSheet();
         return;
@@ -7269,6 +7286,7 @@
       sheetTpl !== "editorial" ||
       normSt.density !== "normal" ||
       normSt.tileView !== "sheet" ||
+      normSt.tileAspect !== "1:1" ||
       sheetCols >= 2
         ? {
             font: normSt.font || "modern",
@@ -7282,6 +7300,7 @@
             sheetDensity: normSt.density || "normal",
             sheetCols,
             sheetTileView: normSt.tileView || "sheet",
+            sheetAspect: normSt.tileAspect || "1:1",
             ...(sheetTpl === "zine" ? { border: "zine" } : {}),
           }
         : null;
@@ -7296,6 +7315,7 @@
       provenance,
       sheetBodyHtml,
       cardStyle,
+      aspectRatio: normSt.tileAspect && normSt.tileAspect !== "1:1" ? normSt.tileAspect : null,
       geo: doc.geo || null,
       relayPostId: doc.portfolioPub?.postId || "",
       contentVis: doc.portfolioPub?.contentVis || "",
@@ -7645,10 +7665,13 @@
       .map((b) => _encodeSheetNodeForShare(b, 0))
       .filter(Boolean)
       .slice(0, 48);
+    const normSt = normalizeSheetStyle(doc.sheetStyle);
     const payload = {
       v: 1,
       t: String(doc.title || T("Blatt", "Sheet")).trim().slice(0, 80) || T("Blatt", "Sheet"),
       tpl: normalizeSheetTemplate(doc.template),
+      ...(normSt.tileAspect && normSt.tileAspect !== "1:1" ? { ar: normSt.tileAspect } : {}),
+      ...(normSt.tileView === "cover" ? { tv: "cover" } : {}),
       tags: Array.isArray(doc.tags) ? doc.tags.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [],
       b: blocks,
     };
@@ -7721,6 +7744,13 @@
     const spId = getActiveFeedSpaceId();
     const fresh = createBlankSheet(title, String(payload.folder || "").trim(), spId);
     fresh.template = normalizeSheetTemplate(payload.tpl);
+    if (["1:1", "4:3", "3:4"].includes(payload.ar) || payload.tv === "cover") {
+      fresh.sheetStyle = normalizeSheetStyle({
+        ...fresh.sheetStyle,
+        ...(["1:1", "4:3", "3:4"].includes(payload.ar) ? { tileAspect: payload.ar } : {}),
+        ...(payload.tv === "cover" ? { tileView: "cover" } : {}),
+      });
+    }
     fresh.tags = Array.isArray(payload.tags) ? payload.tags.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 8) : [];
     fresh.blocks = hydrated.length ? hydrated : [makeBlockByType("text")];
     if (sig) fresh.importHash = sig;

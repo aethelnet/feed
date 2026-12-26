@@ -388,6 +388,7 @@
     if (fromNum) return fromNum;
     if (typeof card.sheetBodyHtml === "string" && card.sheetBodyHtml.trim()) {
       const sm = detectSheetLayoutMeta(card, card.sheetBodyHtml, card.cardStyle || null);
+      if (sm && sm.tileAspect && CARD_ASPECTS[sm.tileAspect]) return sm.tileAspect;
       if (sm && sm.tileView !== "cover" && sm.isWide) return "4:3";
       return "3:4";
     }
@@ -406,6 +407,15 @@
     const hasImg = card.format === "image" || blocks.some((b) => b.type === "image" || b.type === "linked-photo" || b.type === "gallery");
     if (hasImg && (card.isRssItem || card.isWebDistilled || card.isLiveAdapter)) return "4:3";
     return "1:1";
+  }
+  function fitAspectInCell(arKey, maxW = tileW(), maxH = tileH()) {
+    const ad = CARD_ASPECTS[arKey];
+    if (!ad) return { w: maxW, h: maxH };
+    const baseW = isMobile() ? ad.mw : ad.dw;
+    const baseH = isMobile() ? ad.mh : ad.dh;
+    if (baseW <= maxW && baseH <= maxH) return { w: baseW, h: baseH };
+    const scale = Math.min(maxW / baseW, maxH / baseH);
+    return { w: Math.round(baseW * scale), h: Math.round(baseH * scale) };
   }
   function applyTableGeometry() {
     document.documentElement.style.setProperty("--tile-w", `${tileW()}px`);
@@ -10769,6 +10779,7 @@
         : "",
       sheetCols: Number.isFinite(Number(raw.sheetCols)) ? clamp(Math.round(Number(raw.sheetCols)), 1, 6) : 1,
       sheetTileView: raw.sheetTileView === "cover" ? "cover" : "sheet",
+      sheetAspect: ["1:1", "4:3", "3:4"].includes(raw.sheetAspect) ? raw.sheetAspect : "",
     };
   }
 
@@ -13579,7 +13590,11 @@
     cols = clamp(cols, 1, 6);
     const isWide = cols >= 2 || tpl === "tufte";
     const tileView = (cs && cs.sheetTileView === "cover") || html.includes("tile=cover") ? "cover" : "sheet";
-    return { cols, tpl, isWide, tileView };
+    const arMatch = html.match(/\bar=(1:1|4:3|3:4)\b/);
+    const tileAspect =
+      (cs && ["1:1", "4:3", "3:4"].includes(cs.sheetAspect) ? cs.sheetAspect : "") ||
+      (arMatch ? arMatch[1] : "");
+    return { cols, tpl, isWide, tileView, tileAspect };
   }
 
   function extractSheetTileTracks(t, rawSheetHtml = "") {
@@ -15200,24 +15215,22 @@
             sheetPreviewHtml = `${renderSheetCoverTileHtml(t, rawSheetHtml, sheetMeta, sheetTracks)}${colophonBarHtml}`;
           } else {
             const isStackTileNow = !!(t.isStackCard || t.isPeeledSide || t.isFinishedDeck || state.dilationLevel === -2);
-            const tileBoxW =
-              t.aspectRatio && CARD_ASPECTS[t.aspectRatio]
-                ? isMobile()
-                  ? CARD_ASPECTS[t.aspectRatio].mw
-                  : CARD_ASPECTS[t.aspectRatio].dw
-                : !isStackTileNow && (state.fotoMode || getTableModule() === "auto") && CARD_ASPECTS[cardNativeAspect(t)]
-                  ? isMobile()
-                    ? CARD_ASPECTS[cardNativeAspect(t)].mw
-                    : CARD_ASPECTS[cardNativeAspect(t)].dw
-                  : tileW();
-            const innerW = Math.max(180, tileBoxW - 32);
+            const sheetArKey =
+              (t.aspectRatio && CARD_ASPECTS[t.aspectRatio] ? t.aspectRatio : "") ||
+              (sheetMeta.tileAspect && sheetMeta.tileAspect !== "1:1" && CARD_ASPECTS[sheetMeta.tileAspect] ? sheetMeta.tileAspect : "");
+            const tileBoxW = !isStackTileNow && sheetArKey
+              ? fitAspectInCell(sheetArKey, tileW(), tileH()).w
+              : !isStackTileNow && (state.fotoMode || getTableModule() === "auto") && CARD_ASPECTS[cardNativeAspect(t)]
+                ? fitAspectInCell(cardNativeAspect(t), tileW(), tileH()).w
+                : tileW();
+            const innerW = Math.max(164, tileBoxW - 30);
             const virtualW =
               sheetMeta.cols >= 3
                 ? Math.max(620, sheetMeta.cols * 205)
                 : sheetMeta.isWide
                   ? 430
                   : 375;
-            const miniScale = clamp(innerW / virtualW, 0.44, 0.78);
+            const miniScale = clamp(innerW / virtualW, 0.42, 0.78);
             const miniW = (100 / miniScale).toFixed(2);
             const displaySheetMiniHtml = enhanceSheetHtmlImages(rawSheetHtml);
             sheetPreviewHtml = `<div class="t-sheet-preview${sheetMeta.isWide ? " is-wide-sheet" : ""}" data-open-uid="${esc(t.uid)}" style="--sh-mini-scale:${miniScale.toFixed(3)};--sh-mini-w:${miniW}%;"><div class="t-sheet-mini-page cm-sheet-body">${displaySheetMiniHtml}</div></div>${colophonBarHtml}`;
@@ -15253,11 +15266,16 @@
         let arCls = "";
         let arKeyResolved = "1:1";
         const inStackTileView = !!(t.isStackCard || t.isPeeledSide || t.isFinishedDeck || state.dilationLevel === -2);
-        if (!inStackTileView && (state.fotoMode || getTableModule() === "auto" || (t.aspectRatio && CARD_ASPECTS[t.aspectRatio]))) {
-          arKeyResolved = cardNativeAspect(t);
-          const ad = CARD_ASPECTS[arKeyResolved];
-          if (ad) {
-            arStyle = `width:${isMobile() ? ad.mw : ad.dw}px;height:${isMobile() ? ad.mh : ad.dh}px;`;
+        const sheetExplicitAr =
+          hasSheetPreview && sheetMeta && sheetMeta.tileAspect && sheetMeta.tileAspect !== "1:1" && CARD_ASPECTS[sheetMeta.tileAspect]
+            ? sheetMeta.tileAspect
+            : "";
+        const explicitTileAr = (t.aspectRatio && CARD_ASPECTS[t.aspectRatio] ? t.aspectRatio : "") || sheetExplicitAr;
+        if (!inStackTileView && (state.fotoMode || getTableModule() === "auto" || explicitTileAr)) {
+          arKeyResolved = explicitTileAr || cardNativeAspect(t);
+          if (CARD_ASPECTS[arKeyResolved]) {
+            const fitted = fitAspectInCell(arKeyResolved, tileW(), tileH());
+            arStyle = `width:${fitted.w}px;height:${fitted.h}px;`;
             arCls = ` ar-${arKeyResolved.replace(":", "x")}`;
           }
         }
@@ -32769,7 +32787,8 @@
       }
       if (/^[2-6]$/.test(kv.cols || "")) out.sheetCols = Number(kv.cols);
       if (kv.tile === "cover") out.sheetTileView = "cover";
-      if (!out.hasExplicitBg && !out.hasExplicitAccent && !out.font && !out.sheetTpl && !out.sheetDensity && !out.sheetCols && !out.sheetTileView) return null;
+      if (["1:1", "4:3", "3:4"].includes(kv.ar)) out.sheetAspect = kv.ar;
+      if (!out.hasExplicitBg && !out.hasExplicitAccent && !out.font && !out.sheetTpl && !out.sheetDensity && !out.sheetCols && !out.sheetTileView && !out.sheetAspect) return null;
       return normalizeCardStyle(out);
     } catch {
       return null;
@@ -45281,7 +45300,7 @@
         }
         syncSocialFeedCards({ force: true }).catch(() => {});
       },
-      publishSheetCard: ({ existingCardId, sheetDocId, spaceId, title, body, tags, blocks, provenance, sheetBodyHtml, cardStyle = null, geo = null, relayPostId = "", contentVis = "", replyTo, silent = false, stayInSheet = false }) => {
+      publishSheetCard: ({ existingCardId, sheetDocId, spaceId, title, body, tags, blocks, provenance, sheetBodyHtml, cardStyle = null, aspectRatio = null, geo = null, relayPostId = "", contentVis = "", replyTo, silent = false, stayInSheet = false }) => {
         let card = existingCardId ? DATA.cards.find((c) => c.id === existingCardId) : null;
         if (!card && sheetDocId) {
           card = DATA.cards.find((c) => c.sheetDocId === sheetDocId) || null;
@@ -45295,6 +45314,12 @@
         const isNew = !card;
         const firstImgBlk = Array.isArray(blocks) ? blocks.find((b) => b && b.type === "image" && b.imageUrl) : null;
         const normCs = cardStyle ? normalizeCardStyle(cardStyle) : null;
+        const explicitSheetAr =
+          ["4:3", "3:4"].includes(aspectRatio)
+            ? aspectRatio
+            : normCs && ["4:3", "3:4"].includes(normCs.sheetAspect)
+              ? normCs.sheetAspect
+              : "";
         const mappedSheetVis = contentVis
           ? contentVis === "all"
             ? "public"
@@ -45325,6 +45350,7 @@
             color: (normCs && normCs.accent) || sp.color || "#368470",
             cardStyle: normCs,
             publicCardStyle: normCs,
+            ...(explicitSheetAr ? { aspectRatio: explicitSheetAr } : {}),
             title,
             body,
             coverImage: firstImgBlk ? firstImgBlk.imageUrl : null,
@@ -45364,7 +45390,12 @@
             card.cardStyle = normCs;
             card.publicCardStyle = card.stripStyleForPublic ? null : normCs;
             if (normCs.accent) card.color = normCs.accent;
+          } else {
+            card.cardStyle = null;
+            card.publicCardStyle = null;
           }
+          if (explicitSheetAr) card.aspectRatio = explicitSheetAr;
+          else delete card.aspectRatio;
           if (firstImgBlk) card.coverImage = firstImgBlk.imageUrl;
           card.tags = tags.length ? tags : card.tags || ["blatt"];
           card.blocks = blocks;
