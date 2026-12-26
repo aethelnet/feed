@@ -32,7 +32,7 @@
     <div class="top-actions">
       <button type="button" class="btn ghost sm" id="btn-top-search" title="Thema, Musik, Artikel oder Link suchen &amp; entdecken (Taste /)">Suche</button>
       <button type="button" class="btn ghost sm hidden" id="btn-top-lock" title="Gerät sofort sperren — Schlüssel aus dem Arbeitsspeicher löschen (Alt+Shift+L)">Sperren</button>
-      <button type="button" class="btn ghost sm calm-adv-item" id="btn-kreis-open" title="Kreis — Freunde, Anfragen, Bürgschaften &amp; Identität"><span id="kreis-btn-lbl">Kreis</span><span id="kreis-req-badge" class="mono sm"></span></button>
+      <button type="button" class="btn ghost sm calm-adv-item" id="btn-kreis-open" title="Kreis — Freunde, Einladungen &amp; Profil"><span id="kreis-btn-lbl">Kreis</span><span id="kreis-req-badge" class="mono sm"></span></button>
       <button type="button" class="btn sm" id="btn-edit-active" title="RSS/Atom-Feeds, Web-Links &amp; Archiv-Quellen verwalten">Quellen</button>
       <button type="button" class="btn ghost sm top-fmt-btn calm-adv-item" id="btn-format-pop-toggle" aria-expanded="false" aria-label="Format wählen" title="Format wählen: Alle, Foto, Bild, Audio, Video, Text, Paper, Forum">
         <span id="top-fmt-active-lbl">Format</span>
@@ -282,8 +282,7 @@
         <input type="range" id="social-radius-slider" class="sr-slider" min="0" max="100" step="1" value="75" aria-label="Nähe von Nur Du bis Welt stufenlos" />
         <div class="sr-ticks" role="group" aria-label="Quellen-Herkunft direkt wählen">
           <button type="button" class="sr-tick" data-sr="0" title="0 % — Nur deine eigenen Notizen, Blätter &amp; lokalen Dateien">Nur Du</button>
-          <button type="button" class="sr-tick" data-sr="25" title="25 % — Eigene Notizen &amp; direkte Freunde">Freunde</button>
-          <button type="button" class="sr-tick" data-sr="50" title="50 % — Bekannte (2. Grad) &amp; gelesene Quellen">2. Grad</button>
+          <button type="button" class="sr-tick" data-sr="25" title="25 % — Eigene Notizen &amp; deine Freunde">Freunde</button>
           <button type="button" class="sr-tick" data-sr="75" title="75 % — Kuratierte Themen, Digs &amp; RSS-Feeds dieses Fachs">Themen</button>
           <button type="button" class="sr-tick" data-sr="100" title="100 % — Offene Themen-Welt unabhängig von Kontakten">Welt</button>
         </div>
@@ -502,14 +501,14 @@
     </details>
     <div class="rd-section" style="padding:8px 14px;">
       <div class="soc-row-between">
-        <span class="mono sm muted" id="src-kreis-hint">Freunde, Anfragen &amp; Identität</span>
+        <span class="mono sm muted" id="src-kreis-hint">Freunde &amp; Einladungen</span>
         <button type="button" class="btn ghost sm" id="btn-src-open-kreis">Kreis →</button>
       </div>
     </div>
   </aside>
 
-  <!-- Dedicated Calm Kreis Drawer (Friends, Mutual Requests, Vouches, Trust Rules & Signed Identity — out of the way while writing!) -->
-  <aside id="kreis-drawer" class="recipe-drawer hidden" aria-label="Kreis — Freunde, Anfragen &amp; Identität">
+  <!-- Dedicated Calm Kreis Drawer (Friends, Invites & quiet expandable Devices / Safety / Offline drawers) -->
+  <aside id="kreis-drawer" class="recipe-drawer hidden" aria-label="Kreis — Freunde, Einladungen &amp; Profil">
     <div class="rd-head">
       <div class="rd-head-title">
         <span class="rd-lbl" id="kreis-drawer-title" style="font-size:14px;">Kreis</span>

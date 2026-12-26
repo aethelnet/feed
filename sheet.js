@@ -2943,9 +2943,23 @@
 
   function openCanvasCardInSheet(card) {
     if (!card) return;
-    // 1. If an existing Sheet is linked to this card, open it right back!
+    const myPubId = window.FEED_SOCIAL?.getIdentitySync?.()?.pubId || "";
+    const isOwnRelay = Boolean(
+      card.isSocialRelayPost &&
+      !card.socialBurner &&
+      card.socialPostId &&
+      card.socialPubId &&
+      myPubId &&
+      String(card.socialPubId).toLowerCase() === String(myPubId).toLowerCase()
+    );
+    // 1. If an existing Sheet is linked to this card (or to this own signed Relay post), open it right back!
     const existing = sheetState.docs.find(
-      (d) => (card.sheetDocId && d.id === card.sheetDocId) || d.publishedCardId === card.id
+      (d) =>
+        (card.sheetDocId && d.id === card.sheetDocId) ||
+        d.publishedCardId === card.id ||
+        (isOwnRelay &&
+          ((d.portfolioPub && d.portfolioPub.postId === card.socialPostId) ||
+            (d.relayPostId && d.relayPostId === card.socialPostId)))
     );
     if (existing) {
       sheetState.activeId = existing.id;
@@ -3085,19 +3099,66 @@
             showAudio: true,
             noteHtml: "",
           });
-        } else if (b.type === "image" && b.imageUrl) blocks.push({ id: uid("blk"), type: "image", url: b.imageUrl, caption: b.caption || "" });
+        } else if (b.type === "image" && (b.imageUrl || b.url)) blocks.push({ id: uid("blk"), type: "image", url: b.imageUrl || b.url, caption: b.caption || "" });
         else if (b.type === "quote") blocks.push({ id: uid("blk"), type: "quote", author: b.cite || "", title: "", excerpt: b.text || "", noteHtml: "" });
         else if (b.text) blocks.push({ id: uid("blk"), type: "text", html: legacyMarkdownToCleanHtml(b.text) });
       }
     } else if (card.body) {
       blocks.push({ id: uid("blk"), type: "text", html: legacyMarkdownToCleanHtml(card.body) });
     }
+    if (card.coverImage && !blocks.some((b) => b && b.type === "image" && b.url === card.coverImage)) {
+      blocks.unshift({
+        id: uid("blk"),
+        type: "image",
+        url: card.coverImage,
+        caption: "",
+        frame: "auto",
+        focalX: 50,
+        focalY: 50,
+        zoom: 1,
+        pins: [],
+      });
+    }
     if (!blocks.length) blocks.push(makeBlockByType("text"));
 
+    const spList = sheetState.bridge?.getContext?.()?.spaces || [];
+    const curSpId = getActiveFeedSpaceId();
+    const curSp = spList.find((s) => s && s.id === curSpId);
+    const localBay =
+      curSp && !curSp.isUserSpace
+        ? curSp
+        : spList.find((s) => s && s.id === "mein-tisch") || spList.find((s) => s && !s.isUserSpace) || null;
+    const claimedStyle =
+      card.cardStyle && typeof card.cardStyle === "object"
+        ? normalizeSheetStyle({
+            font: card.cardStyle.font || "modern",
+            bg: card.cardStyle.bg || "",
+            ink: card.cardStyle.ink || "",
+            accent: card.cardStyle.accent || "",
+          })
+        : null;
     const nd = {
       ...createBlankSheet(card.title || ""),
+      ...(localBay ? { spaceId: localBay.id } : {}),
       tags: [...(card.tags || [])],
-      publishedCardId: card.id,
+      ...(card.geo ? { geo: { ...card.geo } } : {}),
+      ...(claimedStyle ? { sheetStyle: claimedStyle } : {}),
+      publishedCardId: isOwnRelay ? null : card.id,
+      ...(isOwnRelay
+        ? {
+            portfolioPub: {
+              postId: card.socialPostId,
+              pubId: card.socialPubId,
+              contentVis: card.socialContentVis || "all",
+              mediaVis: card.socialMediaVis || card.socialContentVis || "all",
+              nameVis: card.socialNameVis || (card.socialContentVis === "mutual" ? "mutual" : "all"),
+              geoVis: card.geo ? (card.geoE2ee ? "mutual" : "all") : "mutual",
+              friendGroup: "",
+              e2ee: !!card.socialE2ee,
+              publishedAt: Number(card.createdAt || Date.now()),
+            },
+          }
+        : {}),
       blocks,
     };
     sheetState.docs.unshift(nd);

@@ -504,8 +504,8 @@
   // ==================== CONTINUOUS 0–100% SOCIAL ORIGIN SLIDER (0% NUR DU <-> 100% OFFENE WELT) ====================
   const SOCIAL_RADIUS_DEFS = [
     { level: 0, pct: 0, short: "Nur Du", label: "Nur Du", color: "#181818", desc: "0 % — Nur deine eigenen Notizen, Blätter & lokalen Dateien" },
-    { level: 1, pct: 25, short: "Freunde", label: "Freunde", color: "#368470", desc: "25 % — Eigene Notizen & direkte Freunde" },
-    { level: 2, pct: 50, short: "2. Grad", label: "2. Grad", color: "#4d86a8", desc: "50 % — Freunde, Bekannte (2. Grad) & regelmäßig gelesene Quellen" },
+    { level: 1, pct: 25, short: "Freunde", label: "Freunde", color: "#368470", desc: "25 % — Eigene Notizen & deine Freunde" },
+    { level: 2, pct: 50, short: "Kreis", label: "Kreis", color: "#4d86a8", desc: "50 % — Freunde & regelmäßig gelesene Quellen" },
     { level: 3, pct: 75, short: "Themen", label: "Themen", color: "#5e56a6", desc: "75 % — Dein kuratiertes Themen-Netz, Digs & RSS-Feeds dieses Fachs" },
     { level: 4, pct: 100, short: "Welt", label: "Welt", color: "#b4783c", desc: "100 % — Freie Themen-Welt unabhängig von Kontakten" },
   ];
@@ -698,7 +698,7 @@
     const dot = $("#sr-dot");
     if (dot) dot.style.background = def.color;
     const lbl = $("#sr-label");
-    const shortLbl = I18N.isEn() ? (["Only You", "Friends", "2nd deg", "Topics", "World"][rad] || def.short) : def.short;
+    const shortLbl = I18N.isEn() ? (["Only You", "Friends", "Circle", "Topics", "World"][rad] || def.short) : def.short;
     if (lbl) lbl.textContent = `${shortLbl} · ${pct}%`;
     const slider = $("#social-radius-slider");
     if (slider && Number(slider.value) !== pct) slider.value = String(pct);
@@ -706,9 +706,8 @@
       const targetPct = Number(b.dataset.sr);
       const isActive =
         (targetPct === 0 && pct <= 8) ||
-        (targetPct === 25 && pct > 8 && pct <= 37) ||
-        (targetPct === 50 && pct > 37 && pct <= 62) ||
-        (targetPct === 75 && pct > 62 && pct <= 87) ||
+        (targetPct === 25 && pct > 8 && pct <= 50) ||
+        (targetPct === 75 && pct > 50 && pct <= 87) ||
         (targetPct === 100 && pct > 87);
       b.classList.toggle("is-active", isActive);
     });
@@ -12929,10 +12928,29 @@
     body.innerHTML = parts.join("");
   }
 
+  function isOwnSocialRelayCard(c) {
+    if (!c || !c.isSocialRelayPost || c.socialBurner || !c.socialPubId) return false;
+    const myId = window.FEED_SOCIAL?.getIdentitySync?.();
+    return Boolean(myId && myId.pubId && String(c.socialPubId).toLowerCase() === String(myId.pubId).toLowerCase());
+  }
+
   function closeCardSpacePopover() {
     state.cardSpacePickerUid = null;
+    state.cardSpacePickerCard = null;
     const pop = $("#card-space-popover");
     if (pop) pop.classList.add("hidden");
+  }
+
+  function resolveCardSpacePickerBase() {
+    if (state.cardSpacePickerUid) {
+      const tile = state.currentTiles.find((t) => t.uid === state.cardSpacePickerUid);
+      if (tile) return DATA.cards.find((c) => c.id === tile.baseId) || tile;
+    }
+    if (state.cardSpacePickerCard) {
+      const cid = state.cardSpacePickerCard.baseId || state.cardSpacePickerCard.id;
+      return (cid && DATA.cards.find((c) => c.id === cid)) || state.cardSpacePickerCard;
+    }
+    return null;
   }
 
   function toggleCardInSpace(card, sp, absorbTags = false) {
@@ -12943,6 +12961,9 @@
       sp.curatedCardIds.splice(idx, 1);
       persistSpacesLocal();
       return false;
+    }
+    if (card.id && !DATA.cards.some((x) => x && x.id === card.id)) {
+      DATA.cards.unshift(card);
     }
     sp.curatedCardIds.unshift(card.id);
     if (absorbTags && !sp.collectionOnly) {
@@ -12958,7 +12979,7 @@
       }
     }
     sp.lastUsedAt = Date.now();
-    persistSpacesLocal({ skipVaultPush: true });
+    persistSpacesLocal();
     if (sp.sharedRoom && !sp.sharedRoom.revoked) {
       if ((card.isUserLocal || card.isForgeDoc) && isCardAllowedInSharedRoom(card)) {
         card.roomShared = true;
@@ -12970,15 +12991,28 @@
     return true;
   }
 
-  function openCardSpacePopover(tileUid, anchorEl) {
-    const tile = state.currentTiles.find((t) => t.uid === tileUid);
-    if (!tile) return;
-    const base = DATA.cards.find((c) => c.id === tile.baseId) || tile;
-    state.cardSpacePickerUid = tileUid;
+  function openCardSpacePopover(tileUidOrCard, anchorEl) {
+    let base = null;
+    let pickerUid = null;
+    if (tileUidOrCard && typeof tileUidOrCard === "object") {
+      const cid = tileUidOrCard.baseId || tileUidOrCard.id;
+      base = (cid && DATA.cards.find((c) => c.id === cid)) || tileUidOrCard;
+      pickerUid = tileUidOrCard.uid || `card::${cid || ""}`;
+    } else if (tileUidOrCard) {
+      pickerUid = String(tileUidOrCard);
+      const tile = state.currentTiles.find((t) => t.uid === pickerUid);
+      if (tile) base = DATA.cards.find((c) => c.id === tile.baseId) || tile;
+      else if (state.cardSpacePickerCard && (state.cardSpacePickerUid === pickerUid)) base = resolveCardSpacePickerBase();
+      else base = DATA.cards.find((c) => c.id === pickerUid) || null;
+    }
+    if (!base) return;
+    state.cardSpacePickerUid = pickerUid;
+    state.cardSpacePickerCard = base;
     const pop = $("#card-space-popover");
     if (!pop) return;
+    const wasHidden = pop.classList.contains("hidden");
     const titleEl = $("#csp-title");
-    if (titleEl) titleEl.textContent = `${T("In Fach", "In Bay")}: ${shortLabel(base.title || tile.title, 22)}`;
+    if (titleEl) titleEl.textContent = `${T("In Fach", "In Bay")}: ${shortLabel(base.title || "", 22)}`;
     const sortedSpaces = [...state.spaces]
       .filter((sp) => sp && !sp.isUserSpace)
       .sort((a, b) => (b.pinnedHome ? 1 : 0) - (a.pinnedHome ? 1 : 0) || (b.lastUsedAt || 0) - (a.lastUsedAt || 0));
@@ -13027,11 +13061,13 @@
       listEl.innerHTML = bayRowsHtml + portRowHtml;
     }
     pop.classList.remove("hidden");
-    const r = anchorEl ? anchorEl.getBoundingClientRect() : { left: window.innerWidth / 2 - 134, bottom: window.innerHeight / 2 };
-    const left = clamp(Math.round(r.left - 120), 10, Math.max(10, window.innerWidth - 280));
-    const top = clamp(Math.round(r.bottom + 8), 58, Math.max(58, window.innerHeight - 320));
-    pop.style.left = `${left}px`;
-    pop.style.top = `${top}px`;
+    if (anchorEl || wasHidden) {
+      const r = anchorEl ? anchorEl.getBoundingClientRect() : { left: window.innerWidth / 2 - 134, bottom: window.innerHeight / 2 };
+      const left = clamp(Math.round(r.left - 120), 10, Math.max(10, window.innerWidth - 280));
+      const top = clamp(Math.round(r.bottom + 8), 58, Math.max(58, window.innerHeight - 320));
+      pop.style.left = `${left}px`;
+      pop.style.top = `${top}px`;
+    }
   }
 
   function renderElevator() {
@@ -19987,8 +20023,7 @@
     if (portBtn && state.cardSpacePickerUid && window.FEED_SOCIAL) {
       const S = window.FEED_SOCIAL;
       const mode = portBtn.dataset.cspPortfolio;
-      const tile = state.currentTiles.find((t) => t.uid === state.cardSpacePickerUid);
-      const base = tile ? DATA.cards.find((c) => c.id === tile.baseId) || tile : null;
+      const base = resolveCardSpacePickerBase();
       if (mode === "open") {
         closeCardSpacePopover();
         const myId = await S.ensureIdentity();
@@ -20120,26 +20155,25 @@
     }
     const row = e.target.closest("[data-csp-toggle]");
     if (!row || !state.cardSpacePickerUid) return;
-    const tile = state.currentTiles.find((t) => t.uid === state.cardSpacePickerUid);
+    const base = resolveCardSpacePickerBase();
     const sp = state.spaces.find((s) => s.id === row.dataset.cspToggle);
-    if (!tile || !sp) return;
-    const base = DATA.cards.find((c) => c.id === tile.baseId) || tile;
+    if (!base || !sp) return;
     const absorb = !!($("#csp-absorb-tags") && $("#csp-absorb-tags").checked);
     const added = toggleCardInSpace(base, sp, absorb);
     renderSpacePills();
     if (state.spacesDrawerOpen) renderSpacesOverview();
     renderGrid();
-    openCardSpacePopover(state.cardSpacePickerUid, null);
-    toast(added ? `In „${sp.name}“ abgelegt${absorb && !sp.collectionOnly ? " (+ Themen)" : ""}` : `Aus „${sp.name}“ entfernt`);
+    if (state.modal && state.modal.mode === "read") renderCardModal();
+    openCardSpacePopover(state.cardSpacePickerCard || state.cardSpacePickerUid, null);
+    toast(added ? T(`In „${sp.name}“ abgelegt${absorb && !sp.collectionOnly ? " (+ Themen)" : ""}`, `Placed in "${sp.name}"${absorb && !sp.collectionOnly ? " (+ topics)" : ""}`) : T(`Aus „${sp.name}“ entfernt`, `Removed from "${sp.name}"`));
   });
   $("#csp-new-form")?.addEventListener("submit", (e) => {
     e.preventDefault();
     const inp = $("#csp-new-name");
     const name = String((inp && inp.value) || "").trim().slice(0, 42);
     if (!name || !state.cardSpacePickerUid) return;
-    const tile = state.currentTiles.find((t) => t.uid === state.cardSpacePickerUid);
-    if (!tile) return;
-    const base = DATA.cards.find((c) => c.id === tile.baseId) || tile;
+    const base = resolveCardSpacePickerBase();
+    if (!base) return;
     const palette = ["#368470", "#3d6b7d", "#8e5ea2", "#b4783c", "#4e5d8c", "#c85a44"];
     const sp = {
       id: `sp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
@@ -20162,7 +20196,8 @@
     closeCardSpacePopover();
     renderSpacePills();
     renderGrid();
-    toast(`Neue Sammlung „${name}“ mit dieser Karte angelegt (unter Fächer jederzeit teilbar)!`);
+    if (state.modal && state.modal.mode === "read") renderCardModal();
+    toast(T(`Neue Sammlung „${name}“ mit dieser Karte angelegt (unter Fächer jederzeit teilbar)!`, `Created new collection "${name}" with this card (shareable under Bays anytime)!`));
   });
 
   $("#btn-origin-back").addEventListener("click", () => {
@@ -20494,7 +20529,7 @@
   });
 
   viewport.addEventListener("click", (e) => {
-    if (state.cardSpacePickerUid && !e.target.closest("#card-space-popover") && !e.target.closest("[data-space-pick-uid]")) {
+    if (state.cardSpacePickerUid && !e.target.closest("#card-space-popover") && !e.target.closest("[data-space-pick-uid]") && !e.target.closest("#btn-cm-pick-space")) {
       closeCardSpacePopover();
     }
     if (Date.now() < (state.suppressAllClicksUntil || 0)) return;
@@ -20513,6 +20548,9 @@
     // Always let clicks inside an unfolded Reader card execute immediately (never swallowed by prior board pan!)
     if (e.target.closest(".tile.is-unfolded") && state.unfoldedCard) {
       e.stopPropagation();
+      if (state.cardSpacePickerUid && !e.target.closest("#btn-cm-pick-space")) {
+        closeCardSpacePopover();
+      }
       await handleReaderClick(e, state.unfoldedCard.card, "board");
       return;
     }
@@ -24675,6 +24713,7 @@
     state.addSourceFormCardId = null;
     state.readerShowBack = false;
     state.modal = null;
+    closeCardSpacePopover();
     // v70: Never kill active audio when dismissing the reader overlay!
     $("#card-modal-backdrop").classList.add("hidden");
   }
@@ -26574,6 +26613,12 @@
         </div>`;
       };
       const historyDrawerHtml = buildHistoryDrawerHtml();
+      const isOwnRelay = !c.isUserLocal && isOwnSocialRelayCard(c);
+      const isOwnCard = Boolean(c.isUserLocal || isOwnRelay);
+      const cardBayKey = c.baseId || c.id;
+      const cardBayCount = state.spaces.filter(
+        (s) => s && !s.isUserSpace && Array.isArray(s.curatedCardIds) && s.curatedCardIds.includes(cardBayKey)
+      ).length;
 
       return `
       ${backStripHtml}
@@ -26590,18 +26635,19 @@
           ${c.isInterstitial ? `<button type="button" class="btn sm" id="btn-cm-promote" title="${T("Direkt als Zelle in deine Fokus-Karte einbinden", "Absorb directly into your focus card")}">${T("↑ Einbinden", "↑ Absorb")}</button>` : ""}
           <button type="button" class="btn ghost sm ${isSavedNow ? "is-on" : ""}" id="btn-cm-save-gal" title="${T("Dauerhaft merken", "Save permanently")}">${isSavedNow ? T("Gemerkt ✓", "Saved ✓") : T("Merken", "Save")}</button>
           <button type="button" class="btn ghost sm ${isPinnedNow ? "is-on" : ""}" id="btn-cm-pin" title="${T("Genau hier auf dem Tisch anpinnen", "Pin right here on your desk")}">${isPinnedNow ? T("Gepinnt ✓", "Pinned ✓") : T("Pinnen", "Pin")}</button>
+          <button type="button" class="btn ghost sm ${cardBayCount > 0 ? "is-on" : ""}" id="btn-cm-pick-space" title="${T("Diese Karte oder dieses Blatt in ein anderes Fach legen", "Place this card or sheet into another bay")}">${cardBayCount > 0 ? `${T("Fach", "Bay")} (${cardBayCount})` : T("+ Fach", "+ Bay")}</button>
           <button type="button" class="btn ghost sm ${state.readerShowBack ? "is-on" : ""}" id="btn-cm-toggle-back" data-cm-toggle-back="1" title="${T("Rückseite &amp; Rezept dieser Karte öffnen (Taste R)", "Flip to back &amp; card recipe (key R)")}">↻ ${state.readerShowBack ? T("Inhalt", "Front") : T("Rückseite", "Back")}</button>
           ${c.isUserLocal && c.layout ? `<button type="button" class="btn ghost sm" data-cm-inline-edit="${esc(c.id)}" title="${T("Text &amp; Kachel-Zellen direkt bearbeiten", "Edit card text &amp; panes in-place")}">✎ ${T("Text", "Edit")}</button>` : ""}
-          ${c.isUserLocal && c.sheetDocId ? `<button type="button" class="btn primary sm" id="btn-cm-open-in-sheet" title="${T("Dieses Blatt im Vollbild weiterbearbeiten", "Continue editing this sheet full-screen")}">${T("Im Blatt öffnen", "Open in Sheet")}</button>` : ""}
-          ${!c.isUserLocal ? `<button type="button" class="btn primary sm" id="btn-cm-remix" title="${T("Ganze Karte als eigenen bearbeitbaren Ableger auf den Tisch legen — Original bleibt unberührt", "Branch entire card as an editable tile on your desk — original stays intact")}">⑂ ${T("Ableger", "Branch")}</button>` : ""}
+          ${(c.isUserLocal && c.sheetDocId) || isOwnRelay ? `<button type="button" class="btn primary sm" id="btn-cm-open-in-sheet" title="${isOwnRelay ? T("Dein eigenes geteiltes Blatt im Editor öffnen &amp; bearbeiten", "Open and edit your own shared sheet in the editor") : T("Dieses Blatt im Vollbild weiterbearbeiten", "Continue editing this sheet full-screen")}">${isOwnRelay ? T("Im Blatt bearbeiten", "Edit in Sheet") : T("Im Blatt öffnen", "Open in Sheet")}</button>` : ""}
+          ${!isOwnCard ? `<button type="button" class="btn primary sm" id="btn-cm-remix" title="${T("Ganze Karte als eigenen bearbeitbaren Ableger auf den Tisch legen — Original bleibt unberührt", "Branch entire card as an editable tile on your desk — original stays intact")}">⑂ ${T("Ableger", "Branch")}</button>` : ""}
           <details class="cm-more-details">
             <summary class="btn ghost sm" title="${T("Weitere Aktionen", "More actions")}">⋯</summary>
             <div class="cm-more-pop">
               ${readerExtUrl && !c.isWebDistilled ? `<button type="button" class="btn ghost sm" data-distill-open-url="${esc(readerExtUrl)}" data-distill-open-lbl="${esc(c.title || "")}">${T("Neu entschlacken", "Re-distill here")}</button>` : ""}
               <button type="button" class="btn ghost sm" id="btn-cm-to-sheet">${T("→ Im Blatt zitieren", "→ Cite in Sheet")}</button>
               <button type="button" class="btn ghost sm" id="btn-cm-dive">${T("In Tiefe eintauchen", "Dive into Depth")}</button>
-              ${!c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? T("Profil aktiv", "Following") : T("Profil folgen", "Follow")}</button>` : ""}
-              ${c.isUserLocal ? `<button type="button" class="btn ghost sm" id="btn-cm-edit">${T("Bearbeiten", "Edit")}</button>` : ""}
+              ${!isOwnCard ? `<button type="button" class="btn ghost sm" id="btn-cm-follow-curator">${isFollowingCurator(c.author, sp) ? T("Profil aktiv", "Following") : T("Profil folgen", "Follow")}</button>` : ""}
+              ${isOwnCard ? `<button type="button" class="btn ghost sm" id="btn-cm-edit">${T("Bearbeiten", "Edit")}</button>` : ""}
               ${c.isUserLocal
                 ? `<button type="button" class="btn ghost sm is-danger" data-ip-del-card="${esc(c.baseId || c.id)}" title="${T("Diese Karte dauerhaft löschen", "Permanently delete this card")}">× ${T("Löschen", "Delete")}</button>`
                 : `<button type="button" class="btn ghost sm is-danger" data-back-dismiss="${esc(c.baseId || c.id)}" title="${T("Karte ausblenden & im lokalen Fach-Profil dämpfen", "Hide card & downweight in local bay profile")}">× ${T("Ausblenden", "Hide")}</button>`}
@@ -26618,9 +26664,9 @@
           ${topDistillBtnHtml}
           ${readerExtUrl ? `<a class="btn ghost sm" href="${esc(readerExtUrl)}" target="_blank" rel="noopener noreferrer">Original ↗</a>` : ""}
           ${
-            !c.isUserLocal
+            !isOwnCard
               ? `<button type="button" class="btn ghost sm" id="btn-cm-reply-sheet" title="${T("Vollwertige, illustrierte Antwort auf einem eigenen Blatt verfassen", "Write an illustrated, source-backed reply on a full-screen Sheet")}">${T("Auf Blatt antworten", "Reply on Sheet")}</button>`
-              : !c.sheetDocId
+              : !c.sheetDocId && !isOwnRelay
               ? `<button type="button" class="btn ghost sm" id="btn-cm-open-in-sheet" title="${T("Diese Kachel im Vollbild-Blatt ausbauen", "Expand this card in full-screen Sheet")}">${T("Im Blatt öffnen", "Open in Sheet")}</button>`
               : ""
           }
@@ -26917,6 +26963,9 @@
   }
 
   $("#card-modal-backdrop").addEventListener("click", (e) => {
+    if (state.cardSpacePickerUid && !e.target.closest("#card-space-popover") && !e.target.closest("#btn-cm-pick-space")) {
+      closeCardSpacePopover();
+    }
     if (e.target === $("#card-modal-backdrop")) closeCardModal();
   });
 
@@ -28452,23 +28501,38 @@
       }
       return true;
     }
+    const pickSpaceBtn = e.target.closest("#btn-cm-pick-space");
+    if (pickSpaceBtn) {
+      e.stopPropagation();
+      const targetUid = c.uid || `card::${c.baseId || c.id}`;
+      if (state.cardSpacePickerUid === targetUid && !$("#card-space-popover")?.classList.contains("hidden")) {
+        closeCardSpacePopover();
+      } else {
+        openCardSpacePopover(c, pickSpaceBtn);
+      }
+      return true;
+    }
     if (e.target.closest("#btn-cm-open-in-sheet")) {
       closeQuiet();
+      if (typeof unlockCalmFrontDoor === "function") unlockCalmFrontDoor();
       if (typeof setAppMode === "function") setAppMode("sheet");
       if (window.FEED_SHEET) window.FEED_SHEET.openFromCanvasCard(c);
       return true;
     }
     if (e.target.closest("#btn-cm-to-sheet")) {
       closeQuiet();
+      if (typeof unlockCalmFrontDoor === "function") unlockCalmFrontDoor();
       if (typeof setAppMode === "function") setAppMode("sheet");
       if (window.FEED_SHEET) window.FEED_SHEET.citeCard(c);
       return true;
     }
     if (e.target.closest("#btn-cm-edit")) {
-      if (c.isUserLocal && c.sheetDocId && window.FEED_SHEET) {
+      if ((c.isUserLocal && c.sheetDocId && window.FEED_SHEET) || (!c.isUserLocal && isOwnSocialRelayCard(c) && window.FEED_SHEET)) {
         closeQuiet();
+        if (typeof unlockCalmFrontDoor === "function") unlockCalmFrontDoor();
         if (typeof setAppMode === "function") setAppMode("sheet");
-        window.FEED_SHEET.openDoc(c.sheetDocId, c);
+        if (c.isUserLocal && c.sheetDocId) window.FEED_SHEET.openDoc(c.sheetDocId, c);
+        else window.FEED_SHEET.openFromCanvasCard(c);
         return true;
       }
       if (!c.isUserLocal) {
@@ -31874,6 +31938,8 @@
     };
   }
 
+  let kreisSubTab = "";
+
   function renderSocialSourcesSection() {
     const body = $("#kreis-drawer-body");
     const sumMeta = $("#kreis-drawer-meta");
@@ -32025,7 +32091,7 @@
             }
           )
           .join("")
-      : `<div class="muted sm">${T("Noch niemand verbunden — Profil-Link (#u=…) einfügen und auf „+ Freund“ oder „Folgen“ klicken.", "No contacts yet — paste a profile link (#u=…) and click + Friend or Follow.")}</div>`;
+      : `<div class="soc-empty-hint">${T("Teile oben deinen Link oder füge hier den Link von Freunden ein — private Karten sind automatisch verschlüsselt.", "Share your invite link above or paste a friend's link here — private cards are encrypted automatically.")}</div>`;
 
     const muteHtml = muteList.length
       ? `<div class="soc-sub-blk">
@@ -32243,11 +32309,21 @@
     const vDirty = isDeviceVaultDirty();
     const vStatusTxt = vMeta.enabled
       ? vDirty
-        ? `${T("E2E-Sync · ausstehend", "E2E Sync · pending")}${vMeta.rev ? ` · v${vMeta.rev}` : ""}`
+        ? T("Wird gesynct…", "Syncing…")
         : vMeta.lastSyncAt
-          ? `${T("E2E-Sync ✓", "E2E Sync ✓")} · v${vMeta.rev || 1} · ${formatSocialAge(Math.floor(vMeta.lastSyncAt / 1000))}`
-          : T("E2E-Sync aktiv", "E2E Sync on")
+          ? `${T("Verbunden", "Synced")} · ${formatSocialAge(Math.floor(vMeta.lastSyncAt / 1000))}`
+          : T("Aktiv", "Active")
       : T("Aus", "Off");
+    const hasLock = typeof S.hasDevicePassphraseLock === "function" && S.hasDevicePassphraseLock();
+    const autoSubTab =
+      vaultUiState.pendingPair || vaultUiState.pairQr || vaultUiState.confirmMode
+        ? "devices"
+        : deviceLockUiState.mode || deviceLockUiState.panicArmed
+          ? "safety"
+          : p2pUiState.offer || p2pUiState.answer || p2pUiState.scannerActive || p2pUiState.pendingOffer
+            ? "offline"
+            : kreisSubTab;
+    const activeSubTab = autoSubTab;
     const pendingPairHtml = vaultUiState.pendingPair
       ? `<div class="soc-pair-confirm-card">
            <div class="soc-row-between">
@@ -32279,272 +32355,183 @@
          </div>`
       : "";
 
-    body.innerHTML = `
-      ${pendingPairHtml}
-      ${emptyIntroHtml}
-      ${reqHtml}
-
-      <div class="soc-sub-blk soc-net-card">
-        <div class="soc-row-between">
-          <span class="mono sm">${T("NETZ & DEIN SCHLÜSSEL", "NETWORK & YOUR KEY")}</span>
-          <button type="button" class="btn ghost sm ${prefs.enabled ? "is-on" : ""}" id="btn-soc-toggle-enabled">${prefs.enabled ? T(`Verbunden · ${relayHost || "Relay"}`, `Connected · ${relayHost || "Relay"}`) : T("Nur lokal", "Local-only")}</button>
+    const renderDevicesPanel = () => {
+      const hostEnv = describeFeedHostEnv();
+      const vaultEnv = vaultHost ? describeFeedHostEnv(vaultHost) : hostEnv;
+      const splitHint =
+        hostEnv.isLocalOrLan && vaultEnv.isLocalOrLan
+          ? `<div class="muted sm" id="soc-env-split-hint" style="margin-top:3px;font-size:11px;line-height:1.35;">${T(
+              "Hinweis: Lokal/Heimnetz nutzt einen eigenen Speicher getrennt vom Internet-Server. Für unterwegs einfach <strong>feed.aethelburg.network</strong> öffnen.",
+              "Note: Local/Home uses its own vault separate from the public server. For on-the-go sync, open <strong>feed.aethelburg.network</strong>."
+            )}</div>`
+          : "";
+      const d = typeof S.getLastFeedSyncDiag === "function" ? S.getLastFeedSyncDiag() : null;
+      const sp = activeSpace();
+      const mapCnt = collectActiveSpaceMapCards().length;
+      const relSt = d
+        ? d.error
+          ? `Err: ${d.error}`
+          : `${d.ok ? "ok" : "off"} · ${d.rawCount} Posts (${d.geoRawCount} Orte, vis ${d.visibleCount}, sigErr ${d.invalidSigs})`
+        : "—";
+      const vErr = vMeta.lastError ? ` · Vault-Err: ${vMeta.lastError}` : "";
+      const revTag = vMeta.rev ? ` · v${vMeta.rev}` : "";
+      return `
+      <div class="soc-dock-panel" id="soc-device-sync-blk">
+        <div class="soc-dock-panel-head">
+          <span class="soc-section-title">${T("Eigene Geräte", "Your Devices")}</span>
+          <span class="soc-status-soft ${vMeta.enabled ? "is-on" : ""}" id="soc-vault-status-badge">${vMeta.enabled ? `<span class="soc-dock-dot" aria-hidden="true"></span>` : ""}${esc(vStatusTxt)}</span>
         </div>
-        ${(() => {
-          const hostEnv = describeFeedHostEnv();
-          const vaultEnv = vaultHost ? describeFeedHostEnv(vaultHost) : hostEnv;
-          const splitHint =
-            hostEnv.isLocalOrLan && vaultEnv.isLocalOrLan
-              ? `<div class="muted sm" id="soc-env-split-hint" style="margin-top:3px;font-size:11px;line-height:1.35;">${T(
-                  "Hinweis: Lokal/Heimnetz hat einen eigenen Tresor getrennt vom Internet-Server. Für Sync unterwegs einfach <strong>feed.aethelburg.network</strong> öffnen.",
-                  "Note: Local/Home uses its own vault separate from the public server. For on-the-go sync, open <strong>feed.aethelburg.network</strong>."
-                )}</div>`
-              : "";
-          return `<div class="mono sm muted" id="soc-env-clarity-line" style="font-size:11px;line-height:1.35;">${T("Instanz", "Instance")}: <strong>${esc(T(hostEnv.labelDe, hostEnv.labelEn))}</strong>${vaultHost ? ` · ${T("Tresor", "Vault")}: ${esc(vaultHost)}` : ""}</div>${splitHint}`;
-        })()}
-        ${
-          showEmptyKreisIntro
-            ? ""
-            : `<div class="muted sm">${T("Kein Server-Konto: dein Schlüssel liegt lokal auf diesem Gerät. Beiträge an Freunde ↔ werden im Browser Ende-zu-Ende verschlüsselt (ECDH + AES-256-GCM).", "No server lock-in: your key lives on this device. Posts to Friends ↔ are end-to-end encrypted in your browser (ECDH + AES-256-GCM).")}</div>`
-        }
-        <div class="soc-inline-form">
-          <input type="text" id="inp-soc-name" class="soc-inp" value="${esc(id?.name || "")}" placeholder="${T("Anzeigename (z. B. Niklas)…", "Display name…")}" maxlength="48" />
-          <button type="button" class="btn sm" id="btn-soc-save-name">${T("Speichern", "Save")}</button>
-        </div>
-        <div class="soc-btn-row" style="align-items:center;">
-          <button type="button" class="btn primary sm" id="btn-soc-open-my-space" title="${T("Deinen eigenen Nutzer-Tisch / dein Portfolio öffnen & per Grid-Lock anordnen", "Open your own User-Space / Portfolio & arrange with Grid-Lock")}">${T("Mein Portfolio ↗", "My Portfolio ↗")}</button>
-          <button type="button" class="btn ghost sm" id="btn-soc-copy-portfolio" title="${T("Einen Profil- & Portfolio-Link (#u=…) teilen — Besucher sehen deinen Tisch & können dir direkt folgen", "Share one Profile & Portfolio link (#u=…) — visitors see your desk & can follow you directly")}">${T("Profil-Link teilen", "Share profile link")}</button>
-          <span class="mono sm muted" style="margin-left:auto;">${id ? esc(S.formatShortId(id.pubId)) : T("Schlüssel beim 1. Post", "Key on 1st post")}</span>
-        </div>
-      </div>
-
-      <div class="soc-sub-blk" id="soc-device-sync-blk">
-        <div class="soc-row-between">
-          <span class="mono sm">${T("EIGENE GERÄTE (PC ↔ HANDY SYNC)", "YOUR DEVICES (PC ↔ PHONE SYNC)")}</span>
-          <span class="soc-badge mono ${vMeta.enabled ? "is-fol" : ""}" id="soc-vault-status-badge">${esc(vStatusTxt)}</span>
-        </div>
-        <div class="muted sm">${T("Synchronisiert Schlüssel, Fächer, Notizen, Blätter & Karten-Pins Ende-zu-Ende verschlüsselt (AES-256-GCM) über WLAN & Mobilfunk — der Server sieht nur Chiffretext.", "Syncs your key, bays, notes, sheets & map pins end-to-end encrypted (AES-256-GCM) over Wi-Fi & mobile data — server only sees opaque ciphertext.")}${vaultHost ? ` <span class="mono" style="opacity:0.78;">(${esc(vaultHost)})</span>` : ""}</div>
+        <div class="muted sm">${T("Hält Handy & PC verschlüsselt synchron — ohne Konto oder Passwort.", "Quietly keeps phone & PC synced end-to-end encrypted — no account or password.")}</div>
         <div class="soc-btn-row" style="flex-wrap:wrap;">
           <button type="button" class="btn primary sm" id="btn-soc-vault-qr">${T("Gerät koppeln (QR)", "Pair device (QR)")}</button>
           <button type="button" class="btn ghost sm" id="btn-soc-vault-sync">${T("Jetzt syncen", "Sync now")}</button>
-          <button type="button" class="btn ghost sm" id="btn-soc-recovery-save" title="${T("Wiederherstellungs-Schlüssel als .txt laden & kopieren (Login auch ohne 2. Gerät)", "Download & copy recovery key .txt (log back in even without a 2nd device)")}">${vMeta.recoverySavedAt ? T("Recovery gesichert ✓", "Recovery saved ✓") : T("Recovery sichern", "Save recovery")}</button>
+          <button type="button" class="btn ghost sm" id="btn-soc-recovery-save" title="${T("Wiederherstellungs-Schlüssel als .txt laden & kopieren (Login auch ohne 2. Gerät)", "Download & copy recovery key .txt (log back in even without a 2nd device)")}">${vMeta.recoverySavedAt ? T("Backup gesichert ✓", "Backup saved ✓") : T("Backup sichern", "Save backup")}</button>
         </div>
         ${vaultQrHtml}
-        <details class="soc-adv-details" id="soc-vault-adv-details" style="margin-top:6px;" ${vaultUiState.confirmMode ? "open" : ""}>
+        <details class="soc-adv-details" id="soc-vault-adv-details" style="margin-top:2px;" ${vaultUiState.confirmMode ? "open" : ""}>
           <summary class="mono sm muted">${T("Erweitert (Code einfügen, Schlüssel & Diagnose)", "Advanced (paste code, key & diagnostics)")}</summary>
           <div style="margin-top:6px;">
             <div class="soc-inline-form">
-              <input type="text" id="inp-soc-pair-code" class="soc-inp mono" placeholder="${T("Kopplungs-Link (#pair=…) oder Recovery-Code einfügen…", "Paste pairing link (#pair=…) or recovery code…")}" />
+              <input type="text" id="inp-soc-pair-code" class="soc-inp mono" placeholder="${T("Kopplungs-Link (#pair=…) oder Backup-Code…", "Paste pairing link (#pair=…) or backup code…")}" />
               <button type="button" class="btn ghost sm" id="btn-soc-pair-apply">${T("Koppeln", "Pair")}</button>
             </div>
             <div class="soc-btn-row" style="margin-top:6px;flex-wrap:wrap;">
-              <button type="button" class="btn ghost sm" id="btn-soc-key-rotate-ask" title="${T("Neuen Schlüssel erzeugen, Vault neu verschlüsseln & alten Server-Vault löschen (z. B. bei Geräteverlust)", "Generate a new key, re-encrypt vault & purge old server vault (e.g. lost device)")}">${T("Schlüssel rotieren", "Rotate key")}</button>
-              <button type="button" class="btn ghost sm danger-txt" id="btn-soc-logout-ask" title="${T("Dieses Gerät vom Sync-Schlüssel trennen / abmelden", "Disconnect / sign out this device from sync key")}">${T("Abmelden", "Sign out")}</button>
+              <button type="button" class="btn ghost sm" id="btn-soc-key-rotate-ask">${T("Schlüssel erneuern", "Rotate key")}</button>
+              <button type="button" class="btn ghost sm danger-txt" id="btn-soc-logout-ask">${T("Abmelden", "Sign out")}</button>
             </div>
             ${
               vaultUiState.confirmMode === "rotate"
                 ? `<div class="soc-p2p-consent-box" id="soc-vault-rotate-box" style="margin-top:6px;">
                      <div class="soc-row-between">
-                       <span class="mono sm"><strong>${T("SCHLÜSSEL ROTIEREN", "ROTATE IDENTITY KEY")}</strong></span>
+                       <span class="mono sm"><strong>${T("SCHLÜSSEL ERNEUERN", "ROTATE IDENTITY KEY")}</strong></span>
                        <button type="button" class="soc-micro-btn" id="btn-soc-key-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
                      </div>
                      <div class="muted sm">${T(
-                       "Erzeugt einen brandneuen P-256-Schlüssel, verschlüsselt deinen gesamten Sync-Vault neu und löscht den alten verschlüsselten Vault dauerhaft vom Server. Ein verlorenes Gerät verliert sofort den Zugang; deine anderen Geräte koppelst du per neuem QR-Code neu. Hinweis: Alte öffentliche Posts bleiben unter der alten ID, und gegenseitige Freunde müssen einmal deinen neuen Profil-Link bestätigen.",
-                       "Generates a brand-new P-256 key, re-encrypts your entire sync vault, and permanently purges the old ciphertext from the server. Any lost device immediately loses access; re-pair trusted devices via the new QR code. Note: old public posts stay under the old ID, and mutual friends must accept your new profile link once."
+                       "Erzeugt einen neuen Schlüssel, verschlüsselt deine Daten neu und löscht den alten verschlüsselten Speicher vom Server. Ein verlorenes Gerät verliert sofort den Zugang.",
+                       "Generates a brand-new key, re-encrypts your sync vault, and purges the old ciphertext from the server. Any lost device immediately loses access."
                      )}</div>
                      <div class="soc-btn-row" style="margin-top:4px;">
-                       <button type="button" class="btn primary sm" id="btn-soc-key-rotate-confirm">${T("Jetzt rotieren & neuen QR zeigen", "Rotate now & show new QR")}</button>
+                       <button type="button" class="btn primary sm" id="btn-soc-key-rotate-confirm">${T("Jetzt erneuern & QR zeigen", "Rotate now & show QR")}</button>
                        <button type="button" class="btn ghost sm" id="btn-soc-key-cancel">${T("Abbrechen", "Cancel")}</button>
                      </div>
                    </div>`
                 : vaultUiState.confirmMode === "logout"
                   ? `<div class="soc-p2p-consent-box" id="soc-vault-logout-box" style="margin-top:6px;">
                        <div class="soc-row-between">
-                         <span class="mono sm"><strong>${T("GERÄT ABMELDEN / TRENNEN", "SIGN OUT THIS DEVICE")}</strong></span>
+                         <span class="mono sm"><strong>${T("GERÄT ABMELDEN", "SIGN OUT THIS DEVICE")}</strong></span>
                          <button type="button" class="soc-micro-btn" id="btn-soc-key-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
                        </div>
                        ${
                          !vMeta.recoverySavedAt
                            ? `<div class="soc-diag-warn" style="margin:4px 0;padding:5px 7px;border:1px solid #c45;border-radius:3px;font-size:11px;line-height:1.35;">${T(
-                               "Du hast noch keinen Recovery-Code gesichert. Wenn dies dein letztes aktives Gerät ist, kannst du den verschlüsselten Server-Vault danach nicht mehr wiederherstellen!",
-                               "You haven't saved a recovery code yet. If this is your last active device, your encrypted server vault cannot be recovered afterwards!"
+                               "Du hast noch keinen Backup-Code gesichert. Wenn dies dein einziges Gerät ist, kannst du deinen Speicher danach nicht wiederherstellen!",
+                               "You haven't saved a backup code yet. If this is your only device, your encrypted vault cannot be recovered afterwards!"
                              )}</div>`
-                           : `<div class="muted sm">${T("Recovery-Code wurde gesichert. Der verschlüsselte Server-Vault bleibt für deine anderen Geräte erhalten.", "Recovery code saved. Your encrypted server vault stays intact for your other devices.")}</div>`
+                           : `<div class="muted sm">${T("Backup-Code ist gesichert. Deine anderen Geräte bleiben verbunden.", "Backup code saved. Your other devices stay connected.")}</div>`
                        }
                        <div class="soc-btn-row" style="margin-top:4px;flex-wrap:wrap;">
-                         ${!vMeta.recoverySavedAt ? `<button type="button" class="btn primary sm" id="btn-soc-recovery-save">${T("Erst Recovery sichern", "Save recovery first")}</button>` : ""}
-                         <button type="button" class="btn ghost sm" id="btn-soc-logout-key" title="${T("Entfernt den Schlüssel hier & stoppt Sync — lokale Karten bleiben lesbar", "Removes sync key here & stops sync — local cards stay on this device")}">${T("Nur Schlüssel trennen", "Disconnect key only")}</button>
-                         <button type="button" class="btn ghost sm danger-txt" id="btn-soc-logout-wipe" title="${T("Entfernt Schlüssel UND löscht alle lokalen Blätter, Notizen & Fächer auf diesem Gerät", "Removes key AND wipes all local sheets, notes & bays on this device")}">${T("Abmelden & Daten hier löschen", "Sign out & wipe local data")}</button>
+                         ${!vMeta.recoverySavedAt ? `<button type="button" class="btn primary sm" id="btn-soc-recovery-save">${T("Erst Backup sichern", "Save backup first")}</button>` : ""}
+                         <button type="button" class="btn ghost sm" id="btn-soc-logout-key">${T("Nur trennen", "Disconnect only")}</button>
+                         <button type="button" class="btn ghost sm danger-txt" id="btn-soc-logout-wipe">${T("Abmelden & alles löschen", "Sign out & wipe local")}</button>
                          <button type="button" class="btn ghost sm" id="btn-soc-key-cancel">${T("Abbrechen", "Cancel")}</button>
                        </div>
                      </div>`
                   : ""
             }
-            ${(() => {
-              const d = typeof S.getLastFeedSyncDiag === "function" ? S.getLastFeedSyncDiag() : null;
-              const sp = activeSpace();
-              const mapCnt = collectActiveSpaceMapCards().length;
-              const relSt = d
-                ? d.error
-                  ? `Err: ${d.error}`
-                  : `${d.ok ? "ok" : "off"} · ${d.rawCount} Posts (${d.geoRawCount} Orte, vis ${d.visibleCount}, sigErr ${d.invalidSigs})`
-                : "—";
-              const vErr = vMeta.lastError ? ` · Vault-Err: ${vMeta.lastError}` : "";
-              return `<div class="mono sm muted" style="font-size:10.5px;line-height:1.35;margin-top:6px;word-break:break-word;">Relay: ${esc(relSt)}${esc(vErr)} · Fach: ${esc(sp?.name || "?")} (${mapCnt} Orte)</div>`;
-            })()}
+            <div class="mono sm muted" id="soc-env-clarity-line" style="font-size:10.5px;line-height:1.35;margin-top:6px;">${T("Instanz", "Instance")}: <strong>${esc(T(hostEnv.labelDe, hostEnv.labelEn))}</strong>${vaultHost ? ` · ${T("Tresor", "Vault")}: ${esc(vaultHost)}` : ""}${esc(revTag)}</div>
+            ${splitHint}
+            <div class="mono sm muted" style="font-size:10.5px;line-height:1.35;margin-top:4px;word-break:break-word;">Relay: ${esc(relSt)}${esc(vErr)} · Fach: ${esc(sp?.name || "?")} (${mapCnt} Orte)</div>
           </div>
         </details>
         ${typeof window !== "undefined" && !window.isSecureContext
           ? `<div class="soc-diag-warn" style="margin-top:4px;padding:6px 8px;border:1px solid #c45;border-radius:3px;font-size:11px;line-height:1.35;">${T(
-              "Unsicheres HTTP (z. B. lokale LAN-IP) — der Browser sperrt WebCrypto (Sync, Signatur & Karte). Öffne stattdessen <strong>https://feed.aethelburg.network/</strong>.",
-              "Insecure HTTP (e.g. local LAN IP) — browser disables WebCrypto (sync, signatures & map). Open <strong>https://feed.aethelburg.network/</strong> instead."
+              "Unsicheres HTTP — öffne stattdessen <strong>https://feed.aethelburg.network/</strong> für Verschlüsselung & Sync.",
+              "Insecure HTTP — open <strong>https://feed.aethelburg.network/</strong> instead for encryption & sync."
             )}</div>`
           : ""}
-      </div>
+      </div>`;
+    };
 
-      ${(() => {
-        const hasLock = typeof S.hasDevicePassphraseLock === "function" && S.hasDevicePassphraseLock();
-        const diag = typeof S.getLastFeedSyncDiag === "function" ? S.getLastFeedSyncDiag() : null;
-        const ttlDays = typeof diag?.e2eeTtlDays === "number" ? diag.e2eeTtlDays : 14;
-        const ttlTxt = ttlDays > 0
-          ? T(`Relay löscht E2EE-Chiffretexte automatisch nach ${ttlDays} Tagen.`, `Relay auto-purges E2EE ciphertexts after ${ttlDays} days.`)
-          : T("Relay-TTL derzeit deaktiviert.", "Relay TTL currently disabled.");
-        const lockPanel =
-          deviceLockUiState.mode === "enable"
-            ? `<div class="soc-p2p-consent-box" style="margin-top:6px;">
+    const renderSafetyPanel = () => {
+      const diag = typeof S.getLastFeedSyncDiag === "function" ? S.getLastFeedSyncDiag() : null;
+      const ttlDays = typeof diag?.e2eeTtlDays === "number" ? diag.e2eeTtlDays : 14;
+      const ttlTxt = ttlDays > 0
+        ? T(`Kein Konto, keine Nummer. Verschlüsselte Nachrichten verschwinden nach ${ttlDays} Tagen automatisch vom Server.`, `No account, no phone number. Encrypted messages auto-expire from the server after ${ttlDays} days.`)
+        : T("Kein Konto, keine Nummer. Private Karten sind Ende-zu-Ende verschlüsselt.", "No account, no phone number. Private cards are end-to-end encrypted.");
+      const lockPanel =
+        deviceLockUiState.mode === "enable"
+          ? `<div class="soc-p2p-consent-box" style="margin-top:4px;">
+               <div class="soc-row-between">
+                 <span class="mono sm"><strong>${T("SPERRCODE SETZEN", "SET LOCK CODE")}</strong></span>
+                 <button type="button" class="soc-micro-btn" id="btn-soc-lock-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
+               </div>
+               <div class="muted sm">${T("Sperrt deine Kontakte & Schlüssel auf diesem Gerät. Merke dir den Code — er kann nicht zurückgesetzt werden.", "Locks your contacts & keys on this device. Remember your code — it cannot be reset.")}</div>
+               <div style="display:flex;flex-direction:column;gap:5px;margin-top:5px;">
+                 <input type="password" id="inp-soc-lock-p1" class="soc-inp" placeholder="${esc(T("Sperrcode (mind. 6 Zeichen)…", "Lock code (min. 6 chars)…"))}" autocomplete="new-password" />
+                 <input type="password" id="inp-soc-lock-p2" class="soc-inp" placeholder="${esc(T("Code wiederholen…", "Repeat code…"))}" autocomplete="new-password" />
+               </div>
+               <div class="soc-btn-row" style="margin-top:6px;">
+                 <button type="button" class="btn primary sm" id="btn-soc-lock-enable-go">${T("Sperre aktivieren", "Enable lock")}</button>
+                 <button type="button" class="btn ghost sm" id="btn-soc-lock-cancel">${T("Abbrechen", "Cancel")}</button>
+               </div>
+             </div>`
+          : deviceLockUiState.mode === "disable"
+            ? `<div class="soc-p2p-consent-box" style="margin-top:4px;">
                  <div class="soc-row-between">
-                   <span class="mono sm"><strong>${T("PASSPHRASE-SPERRE AKTIVIEREN", "ENABLE PASSPHRASE LOCK")}</strong></span>
+                   <span class="mono sm"><strong>${T("SPERRCODE ENTFERNEN", "REMOVE LOCK CODE")}</strong></span>
                    <button type="button" class="soc-micro-btn" id="btn-soc-lock-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
                  </div>
-                 <div class="muted sm">${T("Verschlüsselt deinen privaten P-256-Schlüssel & deine Kontakte lokal (PBKDF2-SHA256, 210.000 Runden + AES-256-GCM). Schlüssel bleiben entsperrt nur im RAM. Merke dir die Passphrase — es gibt kein Zurücksetzen.", "Encrypts your private P-256 key & contacts locally (PBKDF2-SHA256, 210,000 iterations + AES-256-GCM). Keys live in RAM only while unlocked. Remember your passphrase — it cannot be reset.")}</div>
-                 <div style="display:flex;flex-direction:column;gap:5px;margin-top:5px;">
-                   <input type="password" id="inp-soc-lock-p1" class="soc-inp" placeholder="${esc(T("Passphrase (mind. 6 Zeichen)…", "Passphrase (min. 6 chars)…"))}" autocomplete="new-password" />
-                   <input type="password" id="inp-soc-lock-p2" class="soc-inp" placeholder="${esc(T("Passphrase wiederholen…", "Repeat passphrase…"))}" autocomplete="new-password" />
-                 </div>
-                 <div class="soc-btn-row" style="margin-top:6px;">
-                   <button type="button" class="btn primary sm" id="btn-soc-lock-enable-go">${T("Verschlüsseln & aktivieren", "Encrypt & enable")}</button>
-                   <button type="button" class="btn ghost sm" id="btn-soc-lock-cancel">${T("Abbrechen", "Cancel")}</button>
+                 <div class="muted sm">${T("Aktuellen Sperrcode eingeben, um die Gerätesperre aufzuheben.", "Enter your current lock code to remove device lock.")}</div>
+                 <div class="soc-inline-form" style="margin-top:5px;">
+                   <input type="password" id="inp-soc-lock-cur" class="soc-inp" placeholder="${esc(T("Aktueller Sperrcode…", "Current lock code…"))}" autocomplete="current-password" />
+                   <button type="button" class="btn primary sm" id="btn-soc-lock-disable-go">${T("Entfernen", "Remove")}</button>
                  </div>
                </div>`
-            : deviceLockUiState.mode === "disable"
-              ? `<div class="soc-p2p-consent-box" style="margin-top:6px;">
-                   <div class="soc-row-between">
-                     <span class="mono sm"><strong>${T("PASSPHRASE ENTFERNEN", "REMOVE PASSPHRASE")}</strong></span>
-                     <button type="button" class="soc-micro-btn" id="btn-soc-lock-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
-                   </div>
-                   <div class="muted sm">${T("Gib deine aktuelle Passphrase ein, um die lokale Verschlüsselung aufzuheben.", "Enter your current passphrase to disable local passphrase encryption.")}</div>
-                   <div class="soc-inline-form" style="margin-top:5px;">
-                     <input type="password" id="inp-soc-lock-cur" class="soc-inp" placeholder="${esc(T("Aktuelle Passphrase…", "Current passphrase…"))}" autocomplete="current-password" />
-                     <button type="button" class="btn primary sm" id="btn-soc-lock-disable-go">${T("Entfernen", "Remove")}</button>
-                   </div>
-                 </div>`
-              : "";
-        return `
-      <div class="soc-sub-blk" id="soc-device-security-blk">
-        <div class="soc-row-between">
-          <span class="mono sm">${T("GERÄTESCHUTZ & SICHERHEIT", "DEVICE PROTECTION & SECURITY")}</span>
-          <span class="soc-badge mono ${hasLock ? "is-fol" : ""}">${hasLock ? T("PBKDF2 · Aktiv", "PBKDF2 · Active") : T("Optional", "Optional")}</span>
+            : "";
+      return `
+      <div class="soc-dock-panel" id="soc-device-security-blk">
+        <div class="soc-dock-panel-head">
+          <span class="soc-section-title">${T("Schutz & Privatsphäre", "Safety & Privacy")}</span>
+          <span class="soc-status-soft ${hasLock ? "is-on" : ""}">${hasLock ? `<span class="soc-dock-dot" aria-hidden="true"></span>${T("Gesperrt-Schutz aktiv", "Lock active")}` : T("Optional", "Optional")}</span>
         </div>
         <div class="muted sm">${esc(ttlTxt)}</div>
-        <div class="soc-btn-row" style="flex-wrap:wrap;margin-top:4px;">
+        <div class="soc-btn-row" style="flex-wrap:wrap;">
           ${
             hasLock
-              ? `<button type="button" class="btn primary sm" id="btn-soc-lock-now" title="${esc(T("Sofort sperren — Schlüssel aus RAM löschen (Alt+Shift+L)", "Lock immediately — clear keys from RAM (Alt+Shift+L)"))}">${T("Jetzt sperren", "Lock Now")}</button>
-                 <button type="button" class="btn ghost sm" id="btn-soc-lock-disable-open">${T("Passphrase entfernen", "Remove Passphrase")}</button>`
-              : `<button type="button" class="btn sm" id="btn-soc-lock-enable-open" title="${esc(T("Private Schlüssel & Kontakte im Browser mit Passphrase verschlüsseln", "Encrypt private keys & contacts in browser with passphrase"))}">${T("Passphrase setzen", "Set Passphrase")}</button>`
+              ? `<button type="button" class="btn primary sm" id="btn-soc-lock-now">${T("Jetzt sperren", "Lock Now")}</button>
+                 <button type="button" class="btn ghost sm" id="btn-soc-lock-disable-open">${T("Sperrcode entfernen", "Remove lock code")}</button>`
+              : `<button type="button" class="btn sm" id="btn-soc-lock-enable-open">${T("Sperrcode setzen", "Set lock code")}</button>`
           }
-          <button type="button" class="btn ghost sm danger-txt${deviceLockUiState.panicArmed ? " is-panic-armed" : ""}" id="btn-soc-panic-wipe" title="${esc(T("Löscht alle lokalen Schlüssel, Blätter, Fächer und Datenbanken sofort — ohne Rückfrage beim 2. Klick", "Wipes all local keys, sheets, bays and databases immediately — no prompt on 2nd click"))}">${deviceLockUiState.panicArmed ? T("JETZT ALLES LÖSCHEN (2. Klick)", "WIPE EVERYTHING NOW") : T("Notfall-Löschung (1 Sek.)", "Emergency Wipe (1s)")}</button>
-          <button type="button" class="btn ghost sm" id="btn-soc-threat-model">${T("Sicherheitsmodell & Grenzen", "Security Model & Limits")}</button>
+          <button type="button" class="btn ghost sm danger-txt${deviceLockUiState.panicArmed ? " is-panic-armed" : ""}" id="btn-soc-panic-wipe">${deviceLockUiState.panicArmed ? T("JETZT ALLES LÖSCHEN (2. Klick)", "WIPE EVERYTHING NOW") : T("Notfall-Löschung (1 Sek.)", "Emergency Wipe (1s)")}</button>
         </div>
         ${lockPanel}
+        <div class="soc-dock-divider">
+          <span class="mono sm muted">${T("WER SICHTBAR IST", "WHO YOU SEE")}</span>
+          <div class="soc-seg is-full" role="group">${filterBtns}</div>
+          <div class="muted sm">${esc(filterHint)}</div>
+        </div>
+        <div style="display:flex;justify-content:flex-start;">
+          <button type="button" class="btn ghost sm" id="btn-soc-threat-model">${T("Was geschützt ist & Grenzen", "What's protected & limits")}</button>
+        </div>
       </div>`;
-      })()}
+    };
 
-      <div class="soc-sub-blk">
-        <div class="soc-row-between">
-          <span class="mono sm">${T("FREUNDE & KONTAKTE", "FRIENDS & CONTACTS")} (${peerList.length})</span>
-          <span class="mono sm muted">${wotSum.mutualCount} ${wotSum.mutualCount === 1 ? T("Freund", "friend") : T("Freunde", "friends")}</span>
-        </div>
-        <div class="soc-inline-form">
-          <input type="text" id="inp-soc-follow" class="soc-inp mono" placeholder="${T("Profil-Link (#u=…) oder ID…", "Profile link (#u=…) or ID…")}" />
-          <button type="button" class="btn primary sm" id="btn-soc-request-follow" title="${T("Freundschaftsanfrage senden", "Send friend request")}">${T("+ Freund", "+ Friend")}</button>
-          <button type="button" class="btn ghost sm" id="btn-soc-add-follow" title="${T("Nur folgen (ohne Freundschaft)", "Follow only (no friendship)")}">${T("Folgen", "Follow")}</button>
-        </div>
-        <div class="soc-peer-list">${peerHtml}</div>
-        <div id="soc-reseal-slot"></div>
-      </div>
-
-      ${(() => {
-        const amb = collectAmbientCircleSnapshot({
-          wotNodes: wotSum.nodes,
-          following: prefs.following,
-          vouches: prefs.vouches,
-          muted: prefs.muted,
-          cards: DATA.cards,
-          selfPubId: id?.pubId || "",
-        });
-        const deg2RowsHtml = amb.deg2Peers.length
-          ? amb.deg2Peers
-              .map(
-                (p) =>
-                  `<div class="soc-peer-row">
-                     <span class="soc-peer-lbl">
-                       <strong>${esc(p.name)}</strong>
-                       ${p.via ? `<span class="mono sm muted">${esc(T("über", "via"))} ${esc(shortLabel(p.via, 14))}</span>` : ""}
-                     </span>
-                     <div class="soc-peer-ctrls">
-                       <button type="button" class="soc-micro-btn" data-soc-open-space="${esc(p.pubId)}" title="${T("Tisch & Portfolio ansehen", "View desk & portfolio")}">${T("Tisch ↗", "Desk ↗")}</button>
-                       <button type="button" class="soc-micro-btn" data-soc-ambient-follow="${esc(p.pubId)}" data-soc-ambient-name="${esc(p.name)}" title="${T("Still folgen (in deinen Feed aufnehmen)", "Follow quietly (add to your feed)")}">${T("+ Folgen", "+ Follow")}</button>
-                     </div>
-                   </div>`
-              )
-              .join("")
-          : `<div class="muted sm">${T("Noch keine 2.-Grad-Kontakte sichtbar — sobald deine Freunde weitere Leute bestätigen, erscheinen sie hier ruhig ohne Algorithmus.", "No 2nd-degree contacts yet — once your friends vouch for others, they quietly appear here without any algorithm.")}</div>`;
-        const domainsHtml = amb.topDomains.length
-          ? `<div style="margin-top:6px;">
-               <div class="mono sm muted" style="font-size:10.5px;margin-bottom:3px;">${esc(amb.sourceMode === "circle" ? T("WO DEIN KREIS LIEST", "WHERE YOUR CIRCLE READS") : T("TOP-QUELLEN DEINER ABOS", "TOP SOURCES IN YOUR FEEDS"))}</div>
-               <div style="display:flex;flex-wrap:wrap;gap:4px;">${amb.topDomains
-                 .map((d) => `<span class="soc-badge mono" title="${esc(d.domain)} (${d.count})">${esc(d.domain)} · ${d.count}</span>`)
-                 .join("")}</div>
-             </div>`
-          : "";
-        const tagsHtml = amb.topTags.length
-          ? `<div style="margin-top:6px;">
-               <div class="mono sm muted" style="font-size:10.5px;margin-bottom:3px;">${esc(T("AKTIVE THEMEN (1-KLICK GRABEN)", "ACTIVE TOPICS (1-CLICK DIG)"))}</div>
-               <div style="display:flex;flex-wrap:wrap;gap:4px;">${amb.topTags
-                 .map((tg) => `<button type="button" class="soc-micro-btn mono" data-soc-ambient-tag="${esc(tg.tag)}" title="${esc(T(`Nach #${tg.tag} graben`, `Dig for #${tg.tag}`))}">#${esc(tg.tag)} (${tg.count})</button>`)
-                 .join("")}</div>
-             </div>`
-          : "";
-        return `
-      <div class="soc-sub-blk" id="soc-ambient-circle-blk">
-        <div class="soc-row-between">
-          <span class="mono sm">${T("AMBIENT CIRCLE (2. GRAD & RADAR)", "AMBIENT CIRCLE (2ND DEG & RADAR)")}</span>
-          <span class="soc-badge mono ${amb.deg2Total ? "is-fol" : ""}">${T("2. Grad", "2nd deg")}: ${amb.deg2Total}</span>
-        </div>
-        <div class="soc-peer-list" style="margin-top:4px;">${deg2RowsHtml}</div>
-        ${domainsHtml}
-        ${tagsHtml}
-      </div>`;
-      })()}
-
-      <div class="soc-sub-blk soc-p2p-blk" id="soc-p2p-section">
-        <div class="soc-row-between">
-          <span class="mono sm">${T("DIREKT & OFFLINE (WLAN / QR)", "DIRECT & OFFLINE (WI-FI / QR)")}</span>
-          <span style="display:inline-flex;align-items:center;gap:5px;">
+    const renderOfflineMorePanel = () => `
+      <div class="soc-dock-panel soc-p2p-blk" id="soc-p2p-section">
+        <div class="soc-dock-panel-head">
+          <span class="soc-section-title">${T("Ohne Internet teilen", "Share without internet")}</span>
+          <span style="display:inline-flex;align-items:center;gap:6px;">
             ${swStatusPillHtml}
-            <span class="soc-badge mono ${p2pStat.connectedCount > 0 ? "is-fol" : ""}" id="soc-p2p-count-badge">${p2pStat.connectedCount > 0 ? `● ${p2pStat.connectedCount}` : "E2E · P2P"}</span>
+            <span class="soc-status-soft ${p2pStat.connectedCount > 0 ? "is-on" : ""}" id="soc-p2p-count-badge">${p2pStat.connectedCount > 0 ? `● ${p2pStat.connectedCount} WLAN` : ""}</span>
           </span>
         </div>
-        <div class="soc-p2p-status sm ${p2pStat.connectedCount > 0 ? "is-online" : "muted"}">
-          <span class="soc-p2p-dot ${p2pStat.connectedCount > 0 ? "is-online" : ""}" aria-hidden="true"></span>
-          <span>${esc(p2pStatusTxt)}</span>
-        </div>
+        <div class="muted sm">${esc(p2pStatusTxt)}</div>
         ${p2pPeersHtml}
         ${syncPartnersHtml}
         ${p2pOutboxHtml}
         ${pendingConsentHtml}
         <details class="soc-adv-details soc-p2p-qr-details" id="soc-p2p-qr-details" ${p2pUiState.qrOpen ? "open" : ""}>
-          <summary class="mono sm" style="cursor:pointer;">${T("Offline-Verbindung ohne Netz (QR / Code)", "Offline Pairing (QR / Code)")}</summary>
+          <summary class="mono sm" style="cursor:pointer;">${T("Direkt verbinden per QR / Code", "Direct pairing via QR / Code")}</summary>
           <div class="soc-p2p-qr-wrap">
             <div class="soc-seg is-full" role="group" aria-label="${T("Verbindungs-Modus", "Pairing mode")}">${pairModeSegHtml}</div>
             <div class="muted sm">${esc(pairModeHint)}</div>
@@ -32555,70 +32542,112 @@
             ${p2pScannerHtml}
             ${p2pOfferHtml}
             <div class="soc-inline-form" style="margin-top:4px;">
-              <input type="text" id="inp-soc-p2p-offer-in" class="soc-inp mono" placeholder="${T("Gerät B: Einladungs-Code einfügen (oder QR scannen)…", "Device B: Paste Invite code (or scan QR)…")}" />
+              <input type="text" id="inp-soc-p2p-offer-in" class="soc-inp mono" placeholder="${T("Gerät B: Einladungs-Code einfügen…", "Device B: Paste Invite code…")}" />
               <button type="button" class="btn sm" id="btn-soc-p2p-accept">${T("Antwort-QR", "Answer QR")}</button>
             </div>
             ${p2pAnswerHtml}
           </div>
         </details>
-        <div class="soc-btn-row" style="margin-top:4px;">
+        <div class="soc-btn-row">
           <button type="button" class="btn ghost sm" id="btn-soc-offline-export" title="${T("Signiertes Offline-Paket (.feed.json) für USB, AirDrop oder Bluetooth exportieren", "Export signed offline bundle (.feed.json) for USB, AirDrop or Bluetooth")}">${T("Offline-Paket ↓", "Offline Bundle ↓")}</button>
           <label class="btn ghost sm" style="cursor:pointer;" title="${T("Signiertes Offline-Paket (.feed.json) prüfen und importieren", "Verify and import signed offline bundle (.feed.json)")}">${T("Offline-Paket ↑", "Offline Bundle ↑")}<input type="file" id="inp-soc-offline-import" accept=".json,.feed.json,application/json" class="hidden" /></label>
         </div>
+
+        <div class="soc-dock-divider">
+          <div class="soc-row-between">
+            <span class="mono sm muted">${T("NETZ & SCHLÜSSEL-ID", "NETWORK & KEY ID")}</span>
+            <button type="button" class="btn ghost sm ${prefs.enabled ? "is-on" : ""}" id="btn-soc-toggle-enabled">${prefs.enabled ? T(`Verbunden · ${relayHost || "Relay"}`, `Connected · ${relayHost || "Relay"}`) : T("Nur lokal", "Local-only")}</button>
+          </div>
+          <div class="soc-row-between">
+            <span class="mono sm muted">${id ? esc(S.formatShortId(id.pubId)) : T("Schlüssel beim 1. Post", "Key on 1st post")}</span>
+            ${atomUrl ? `<a class="btn ghost sm" href="${esc(atomUrl)}" target="_blank" rel="noopener noreferrer">Atom XML ↗</a>` : ""}
+          </div>
+          <details class="soc-adv-details" id="soc-privacy-details">
+            <summary class="mono sm muted" style="cursor:pointer;">${T("Server, Standard-Sichtbarkeit & Self-Hosting", "Server, default privacy & self-hosting")}</summary>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+              <div class="soc-vis-grid">
+                <span class="mono sm muted">${T("Standard", "Default")}</span>
+                <div class="soc-seg" role="group">${visSegHtml("data-soc-def-cvis", prefs.defaultContentVis, false)}</div>
+                <span class="mono sm muted">${T("Fotos (Offen)", "Photos (Public)")}</span>
+                <div class="soc-seg" role="group">${visSegHtml("data-soc-def-mvis", prefs.defaultMediaVis, true)}</div>
+                <span class="mono sm muted">${T("Name (Offen)", "Name (Public)")}</span>
+                <div class="soc-seg" role="group">${visSegHtml("data-soc-def-nvis", prefs.defaultNameVis, true)}</div>
+              </div>
+              <div class="soc-row-between" style="margin-top:4px;">
+                <span class="mono sm muted">${T("GERÄTE-SYNC (PRIVATER VAULT)", "DEVICE SYNC (PRIVATE VAULT)")}</span>
+                ${vaultHost ? `<span class="mono sm muted" style="opacity:0.75;">${esc(vaultHost)}</span>` : ""}
+              </div>
+              <div class="soc-inline-form">
+                <input type="url" id="inp-soc-vault-relay" class="soc-inp mono" value="${esc(prefs.vaultRelayUrl || "")}" placeholder="${T("Standard (dieser Server)", "Default (this server)")}" />
+                <button type="button" class="btn ghost sm" id="btn-soc-save-vault-relay">OK</button>
+              </div>
+              <div class="soc-row-between" style="margin-top:4px;">
+                <span class="mono sm muted">${T("SOCIAL-RELAY (BRIEFKASTEN)", "SOCIAL RELAY (MAILBOX)")}</span>
+                ${relayHost ? `<span class="mono sm muted" style="opacity:0.75;">${esc(relayHost)}</span>` : ""}
+              </div>
+              <div class="soc-inline-form">
+                <input type="url" id="inp-soc-relay" class="soc-inp mono" value="${esc(prefs.relayUrl || "")}" placeholder="${T("Standard (dieser Server) · z. B. https://feed.aethelburg.network", "Default (this server) · e.g. https://feed.aethelburg.network")}" />
+                <button type="button" class="btn ghost sm" id="btn-soc-save-relay">OK</button>
+              </div>
+              <div id="soc-fed-status-line" class="mono sm muted" style="opacity:0.82;"></div>
+              <div class="muted sm" style="border-top:1px dashed var(--border);padding-top:6px;">${T("Eigenes Heim-Regal: <code>./selfhost/feed-home.sh</code> oder <code>docker compose up -d</code>.", "Run your own Home Shelf: <code>./selfhost/feed-home.sh</code> or <code>docker compose up -d</code>.")}</div>
+            </div>
+          </details>
+        </div>
+      </div>`;
+
+    const activePanelHtml =
+      activeSubTab === "devices"
+        ? renderDevicesPanel()
+        : activeSubTab === "safety"
+          ? renderSafetyPanel()
+          : activeSubTab === "offline"
+            ? renderOfflineMorePanel()
+            : "";
+
+    body.innerHTML = `
+      ${pendingPairHtml}
+      ${reqHtml}
+
+      <div class="soc-hero-card">
+        <div class="soc-inline-form">
+          <input type="text" id="inp-soc-name" class="soc-inp" value="${esc(id?.name || "")}" placeholder="${T("Dein Name (z. B. Sara)…", "Your name…")}" maxlength="48" />
+          <button type="button" class="btn ghost sm" id="btn-soc-save-name">${T("Speichern", "Save")}</button>
+        </div>
+        <div class="soc-hero-actions">
+          <button type="button" class="btn primary soc-invite-btn" id="btn-soc-copy-portfolio" title="${T("Deinen persönlichen Einladungs-Link kopieren oder teilen", "Copy or share your personal invite link")}">${T("Einladungs-Link teilen", "Share invite link")}</button>
+          <button type="button" class="btn ghost sm" id="btn-soc-open-my-space" title="${T("Deinen eigenen Tisch & Kartenrücken öffnen", "Open your own desk & card-back")}">${T("Mein Tisch ↗", "My Desk ↗")}</button>
+        </div>
       </div>
 
-      <div class="soc-sub-blk">
+      <div class="soc-friends-card">
         <div class="soc-row-between">
-          <span class="mono sm">${T("EMPFANGSFILTER", "RECEIVER FILTER")}</span>
+          <span class="soc-section-title">${T("Freunde", "Friends")}</span>
+          <span class="mono sm muted">${wotSum.mutualCount || peerList.length}</span>
         </div>
-        <div class="soc-seg is-full" role="group">${filterBtns}</div>
-        <div class="muted sm">${esc(filterHint)}</div>
+        <div class="soc-inline-form">
+          <input type="text" id="inp-soc-follow" class="soc-inp" placeholder="${T("Freundes-Link einfügen…", "Paste friend's link…")}" />
+          <button type="button" class="btn primary sm" id="btn-soc-request-follow" title="${T("Freundschaftsanfrage senden", "Send friend request")}">${T("+ Freund", "+ Friend")}</button>
+          <button type="button" class="btn ghost sm" id="btn-soc-add-follow" title="${T("Nur still folgen", "Follow quietly")}">${T("Folgen", "Follow")}</button>
+        </div>
+        <div class="soc-peer-list">${peerHtml}</div>
+        <div id="soc-reseal-slot"></div>
+        ${muteHtml}
       </div>
 
-      <div class="soc-sub-blk">
-        <div class="soc-row-between">
-          <span class="mono sm">${T("KARTENRÜCKEN & PORTFOLIO", "CARD-BACK & PORTFOLIO")}</span>
-          <button type="button" class="btn ghost sm" id="btn-soc-open-cb-studio">${T("Im Portfolio öffnen ↗", "Open in Portfolio ↗")}</button>
-        </div>
-        <div class="muted sm">${T("Kartenrücken, Bio, Grid-Lock & Trust-Level pro Karte konfigurierst du direkt live auf deinem Portfolio.", "Configure card-back, bio, Grid-Lock & per-card trust levels live on your portfolio.")}</div>
+      <div class="soc-dock-tabs" role="tablist" aria-label="${T("Weitere Optionen", "More options")}">
+        <button type="button" class="soc-dock-tab ${activeSubTab === "devices" ? "active" : ""}" role="tab" aria-selected="${activeSubTab === "devices" ? "true" : "false"}" data-soc-subtab="devices">
+          ${vMeta.enabled ? `<span class="soc-dock-dot" aria-hidden="true"></span>` : ""}<span>${T("Geräte", "Devices")}</span>
+        </button>
+        <button type="button" class="soc-dock-tab ${activeSubTab === "safety" ? "active" : ""}" role="tab" aria-selected="${activeSubTab === "safety" ? "true" : "false"}" data-soc-subtab="safety">
+          ${hasLock ? `<span class="soc-dock-dot" aria-hidden="true"></span>` : ""}<span>${T("Schutz", "Safety")}</span>
+        </button>
+        <button type="button" class="soc-dock-tab ${activeSubTab === "offline" ? "active" : ""}" role="tab" aria-selected="${activeSubTab === "offline" ? "true" : "false"}" data-soc-subtab="offline">
+          ${p2pStat.connectedCount > 0 ? `<span class="soc-dock-dot" aria-hidden="true"></span>` : ""}<span>${T("Offline & Mehr", "Offline & More")}</span>
+        </button>
       </div>
 
-      ${muteHtml}
-
-      <details class="soc-sub-blk soc-adv-details" id="soc-privacy-details">
-        <summary class="mono sm muted" style="cursor:pointer;">${T("Erweitert · Standard-Schutz, Relay & RSS/Atom", "Advanced · Default privacy, relay & RSS/Atom")}</summary>
-        <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
-          ${atomUrl ? `<div class="soc-row-between"><span class="mono sm muted">${T("Externer RSS/Atom-Export", "External RSS/Atom feed")}</span><a class="btn ghost sm" href="${esc(atomUrl)}" target="_blank" rel="noopener noreferrer">Atom XML ↗</a></div>` : ""}
-          <div class="soc-vis-grid">
-            <span class="mono sm muted">${T("Standard", "Default")}</span>
-            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-cvis", prefs.defaultContentVis, false)}</div>
-            <span class="mono sm muted">${T("Fotos (Offen)", "Photos (Public)")}</span>
-            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-mvis", prefs.defaultMediaVis, true)}</div>
-            <span class="mono sm muted">${T("Name (Offen)", "Name (Public)")}</span>
-            <div class="soc-seg" role="group">${visSegHtml("data-soc-def-nvis", prefs.defaultNameVis, true)}</div>
-          </div>
-          <div class="muted sm">${T("3 klare Stufen überall (Blatt, Karte, Portfolio & Fach-Paket): Privat · Freunde (E2EE) · Offen. Freunde-Inhalte werden direkt im Browser Ende-zu-Ende verschlüsselt (ECDH + AES-256-GCM).", "3 clear levels everywhere (Sheet, Card, Portfolio & Bay Bundle): Private · Friends (E2EE) · Public. Friends content is end-to-end encrypted in your browser (ECDH + AES-256-GCM).")}</div>
-          <div class="soc-row-between" style="margin-top:4px;">
-            <span class="mono sm muted">${T("GERÄTE-SYNC (PRIVATER VAULT)", "DEVICE SYNC (PRIVATE VAULT)")}</span>
-            ${vaultHost ? `<span class="mono sm muted" style="opacity:0.75;">${esc(vaultHost)}</span>` : ""}
-          </div>
-          <div class="soc-inline-form">
-            <input type="url" id="inp-soc-vault-relay" class="soc-inp mono" value="${esc(prefs.vaultRelayUrl || "")}" placeholder="${T("Standard (dieser Server)", "Default (this server)")}" />
-            <button type="button" class="btn ghost sm" id="btn-soc-save-vault-relay">OK</button>
-          </div>
-          <div class="soc-row-between" style="margin-top:4px;">
-            <span class="mono sm muted">${T("BRIEFKASTEN NACH DRAUSSEN (SOCIAL-RELAY)", "OUTWARD MAILBOX (SOCIAL RELAY)")}</span>
-            ${relayHost ? `<span class="mono sm muted" style="opacity:0.75;">${esc(relayHost)}</span>` : ""}
-          </div>
-          <div class="soc-inline-form">
-            <input type="url" id="inp-soc-relay" class="soc-inp mono" value="${esc(prefs.relayUrl || "")}" placeholder="${T("Standard (dieser Server) · z. B. https://feed.aethelburg.network", "Default (this server) · e.g. https://feed.aethelburg.network")}" />
-            <button type="button" class="btn ghost sm" id="btn-soc-save-relay">OK</button>
-          </div>
-          <div class="muted sm">${T("Deine privaten Blätter, Fächer & Pins bleiben immer auf dem Vault-Server (E2EE). Das Social-Relay trägt nur bewusst geteilte Freunde- & Portfolio-Beiträge.", "Your private sheets, bays & pins always stay on the Vault server (E2EE). The Social Relay only carries content you explicitly share with Friends or your Portfolio.")}</div>
-          <div id="soc-fed-status-line" class="mono sm muted" style="opacity:0.82;"></div>
-          <div class="muted sm" style="border-top:1px dashed var(--border);padding-top:6px;">${T("Eigenes Heim-Regal (Self-Hosting): <code>./selfhost/feed-home.sh</code> oder <code>docker compose up -d</code> — kein Konto, privater E2EE-Vault zuhause, Nachbar-Relays optional via <code>--peers</code>.", "Run your own Home Shelf (Self-Hosting): <code>./selfhost/feed-home.sh</code> or <code>docker compose up -d</code> — zero account, private E2EE vault at home, optional neighbor relays via <code>--peers</code>.")}</div>
-        </div>
-      </details>`;
+      ${activePanelHtml}`;
     for (const detId of _openDetails) {
       const dEl = document.getElementById(detId);
       if (dEl && body.contains(dEl)) dEl.open = true;
@@ -33876,6 +33905,13 @@
     }
 
     if (changed) {
+      if (
+        (Array.isArray(remote.spaces) && remote.spaces.length) ||
+        (Array.isArray(remote.sheetDocs) && remote.sheetDocs.length) ||
+        (Array.isArray(remote.localCards) && remote.localCards.length)
+      ) {
+        if (typeof unlockCalmFrontDoor === "function") unlockCalmFrontDoor();
+      }
       renderSpacePills();
       if (state.spacesDrawerOpen) renderSpacesOverview();
       renderPinRail();
@@ -42661,13 +42697,17 @@
   }
 
   const CALM_COCKPIT_KEY = "feed_full_cockpit_v1";
+  function unlockCalmFrontDoor() {
+    try { localStorage.setItem(CALM_COCKPIT_KEY, "1"); } catch {}
+    syncCalmFrontDoor();
+  }
   function syncCalmFrontDoor() {
     if (!document.body) return;
     let unlocked = false;
     try {
       unlocked = localStorage.getItem(CALM_COCKPIT_KEY) === "1";
       if (!unlocked) {
-        const hasSavedSpaces = Boolean(localStorage.getItem("feed_spaces_v5") || localStorage.getItem("feed_spaces_v4"));
+        const hasSavedSpaces = Boolean(localStorage.getItem(SPACES_STORAGE_KEY) || localStorage.getItem("feed_spaces_v5") || localStorage.getItem("feed_spaces_v4"));
         const hasUserCards = Boolean(localStorage.getItem("feed_user_cards_v2"));
         const hasIdentity = Boolean(localStorage.getItem("feed_social_identity_v1"));
         if (hasSavedSpaces || hasUserCards || hasIdentity) unlocked = true;
@@ -44948,6 +44988,7 @@
     document.body.dataset.appMode = next;
     const ws = $("#sheet-workspace");
     if (ws) ws.classList.toggle("hidden", next !== "sheet");
+    if (typeof renderUserSpaceBar === "function") renderUserSpaceBar();
     $$("button[data-app-mode]").forEach((btn) => {
       const on = btn.dataset.appMode === next;
       btn.classList.toggle("active", on);
@@ -45490,8 +45531,14 @@
             card.socialContentVis = contentVis;
             card.meta = `${replyTo ? T("Antwort-Blatt", "Reply sheet") : T("Blatt", "Sheet")} · ${ENG.visibilityShort(mappedSheetVis)}`;
           }
-          if (!card.originSpaceId) card.originSpaceId = sp.id;
-          card.spaceId = card.originSpaceId;
+          if (spaceId && sp && !sp.isUserSpace) {
+            card.originSpaceId = sp.id;
+            card.spaceId = sp.id;
+            card.cluster = sp.name;
+          } else {
+            if (!card.originSpaceId) card.originSpaceId = sp.id;
+            card.spaceId = card.originSpaceId;
+          }
           card.isCollage = provenance.length > 0;
           card.sheetBodyHtml = sheetBodyHtml || "";
           card.replyTo = replyTo || null;
@@ -45516,6 +45563,18 @@
           card.artifact = `${replyTo ? T("Antwort-Blatt", "Reply Sheet") : T("Blatt", "Sheet")}${provenance.length ? ` · ${provenance.length} ${T("Quellen", "sources")}` : ""}`;
           card.updatedAt = Date.now();
           captureCardRevision(card, { prevCard: prevSheetSnap, kind: "edit" });
+        }
+        if (relayPostId) {
+          const oldSocId = `soc-${relayPostId}`;
+          const dupSocIdx = DATA.cards.findIndex((x) => x && x.id === oldSocId && x.id !== card.id);
+          if (dupSocIdx >= 0) DATA.cards.splice(dupSocIdx, 1);
+          for (const anySp of state.spaces || []) {
+            if (Array.isArray(anySp?.curatedCardIds) && anySp.curatedCardIds.includes(oldSocId)) {
+              anySp.curatedCardIds = Array.from(
+                new Set(anySp.curatedCardIds.map((cid) => (cid === oldSocId ? card.id : cid)))
+              );
+            }
+          }
         }
         sp.curatedCardIds = Array.isArray(sp.curatedCardIds) ? sp.curatedCardIds : [];
         if (!sp.curatedCardIds.includes(card.id)) sp.curatedCardIds.unshift(card.id);
@@ -45585,6 +45644,24 @@
   $("#kreis-drawer-body")?.addEventListener("click", async (e) => {
     if (!window.FEED_SOCIAL) return;
     const S = window.FEED_SOCIAL;
+    const subTabBtn = e.target.closest("[data-soc-subtab]");
+    if (subTabBtn) {
+      const next = subTabBtn.dataset.socSubtab || "";
+      kreisSubTab = kreisSubTab === next ? "" : next;
+      if (kreisSubTab !== "devices") {
+        vaultUiState.pairQr = null;
+        vaultUiState.confirmMode = null;
+      }
+      if (kreisSubTab !== "safety") {
+        deviceLockUiState.mode = null;
+        deviceLockUiState.panicArmed = false;
+      }
+      if (kreisSubTab !== "offline" && p2pUiState.scannerActive) {
+        stopP2pScanner?.();
+      }
+      renderSocialSourcesSection();
+      return;
+    }
     const reqAccept = e.target.closest("[data-soc-req-accept]");
     if (reqAccept) {
       const pid = reqAccept.dataset.socReqAccept;
@@ -45698,10 +45775,12 @@
       vaultUiState.pendingRaw = "";
       try {
         const applied = await S.applyDevicePairInput(raw);
+        unlockCalmFrontDoor();
         if (window.FEED_P2P) window.FEED_P2P.start();
         renderSocialSourcesSection();
         const syncRes = await syncDeviceVault({ push: true, pull: true, silent: false });
         await syncSocialFeedCards({ force: true });
+        renderSpacePills();
         refreshMapLensIfOpen(true);
         if (syncRes && syncRes.ok) {
           const mapCnt = collectActiveSpaceMapCards().length;
@@ -46278,9 +46357,19 @@
       try {
         const id = await S.ensureIdentity();
         const link = S.buildUserSpaceLink(id);
+        const isTouch = Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+        if (isTouch && navigator.share) {
+          try {
+            await navigator.share({ title: id.name || "Feed", url: link });
+            renderSocialSourcesSection();
+            return;
+          } catch (shErr) {
+            if (shErr && shErr.name === "AbortError") return;
+          }
+        }
         await navigator.clipboard?.writeText(link).catch(() => {});
         renderSocialSourcesSection();
-        toast(T("Portfolio-Link (#u=…) kopiert", "Portfolio link (#u=…) copied"));
+        toast(T("Einladungs-Link kopiert — schick ihn einfach weiter", "Invite link copied — send it to a friend"));
       } catch (err) {
         toast(err.message || String(err));
       }
@@ -46855,10 +46944,20 @@
           const usCoverImg = extractFirstSafeImgFromHtml(usSafeHtml);
           const usNormGeo = p.geo && window.FeedMapLens?.normalizeGeo ? window.FeedMapLens.normalizeGeo(p.geo) : null;
           const usStyle = extractSheetStyleFromSocialHtml(usSafeHtml);
+          const usMediaBlocks = extractSafeMediaBlocksFromRelayPost(usSafeHtml, p.bodyText, p.targetUrl, p.title || "");
+          const usBlocks = [...usMediaBlocks, ...(p.bodyText ? [{ type: "text", text: p.bodyText }] : [])];
           const usCleanBody = stripSheetMarkdownForSnippet(p.bodyText || "", p.title || "").slice(0, 260);
+          let matchedOwnSheetId = null;
+          if (isSelf && window.FEED_SHEET?.exportDocs) {
+            const matchedDoc = (window.FEED_SHEET.exportDocs() || []).find(
+              (d) => d && (d.portfolioPub?.postId === p.id || d.relayPostId === p.id)
+            );
+            if (matchedDoc) matchedOwnSheetId = matchedDoc.id;
+          }
           const cardObj = {
             id: cid,
             cid: `blake3:${p.id}`,
+            ...(matchedOwnSheetId ? { sheetDocId: matchedOwnSheetId } : {}),
             socialPostId: p.id,
             socialPubId: p.pubId || cleanId,
             socialContentVis: p.contentVisibility || "all",
@@ -46886,7 +46985,7 @@
             ...(usCoverImg ? { coverImage: usCoverImg } : {}),
             archiveUrl: p.targetUrl && /^https?:\/\//i.test(p.targetUrl) ? p.targetUrl : "",
             tags: Array.isArray(p.tags) && p.tags.length ? p.tags : ["portfolio"],
-            blocks: p.bodyText ? [{ type: "text", text: p.bodyText }] : [],
+            blocks: usBlocks,
             ...(usNormGeo ? { geo: usNormGeo, geoE2ee: !!p.geoE2ee } : {}),
             gx: typeof p.gx === "number" ? p.gx : undefined,
             gy: typeof p.gy === "number" ? p.gy : undefined,

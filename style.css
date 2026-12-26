@@ -13099,8 +13099,10 @@ body.sh-is-resizing * {
 .soc-seg-btn:last-child { border-right: 0; }
 .soc-seg-btn:hover { color: var(--text); background: var(--surface-2); }
 .soc-seg-btn.active {
-  background: var(--text);
-  color: var(--surface);
+  background: color-mix(in srgb, var(--text) 9%, var(--surface));
+  color: var(--text);
+  font-weight: 700;
+  box-shadow: inset 0 -2px 0 var(--text);
 }
 .soc-hidden-note {
   padding: 6px 9px;
@@ -13173,9 +13175,16 @@ body.sh-is-resizing * {
   background: var(--surface-2);
 }
 .soc-badge.is-fol {
-  background: var(--text);
-  color: var(--surface);
-  border-color: var(--text);
+  background: color-mix(in srgb, #2e7d5b 12%, var(--surface));
+  color: #216145;
+  border-color: color-mix(in srgb, #2e7d5b 34%, var(--border));
+}
+body.mode-dark .soc-badge.is-fol,
+body.theme-night .soc-badge.is-fol,
+body[data-theme="dark"] .soc-badge.is-fol {
+  background: color-mix(in srgb, #4cc38a 16%, var(--surface));
+  color: #7ee0b0;
+  border-color: color-mix(in srgb, #4cc38a 38%, var(--border));
 }
 .soc-badge.is-wot {
   background: var(--surface);
@@ -13260,12 +13269,134 @@ body.sh-is-resizing * {
   gap: 8px;
 }
 
-/* Sources Drawer -> Social & Identity */
+/* Sources Drawer -> Social & Identity (v241 Odyssey-calm Kreis layout) */
 .soc-drawer-body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   padding-top: 8px;
+}
+.soc-hero-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.soc-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.soc-invite-btn {
+  flex: 1 1 auto;
+  justify-content: center;
+  padding: 9px 14px !important;
+  font-weight: 600;
+  border-radius: 999px !important;
+  letter-spacing: 0.01em;
+}
+.soc-friends-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.soc-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+.soc-empty-hint {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  padding: 4px 2px 2px;
+}
+.soc-dock-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.soc-dock-tab {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--sans, inherit);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.soc-dock-tab:hover {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.soc-dock-tab.active {
+  background: color-mix(in srgb, var(--text) 8%, var(--surface));
+  color: var(--text);
+  border-color: var(--border-strong);
+  font-weight: 600;
+}
+.soc-dock-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #2e8b64;
+  flex-shrink: 0;
+}
+.soc-dock-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-2) 55%, var(--surface));
+}
+.soc-dock-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.soc-dock-divider {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  margin-top: 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.soc-status-soft {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.soc-status-soft.is-on {
+  color: #216145;
+}
+body.mode-dark .soc-status-soft.is-on,
+body.theme-night .soc-status-soft.is-on,
+body[data-theme="dark"] .soc-status-soft.is-on {
+  color: #7ee0b0;
 }
 .soc-sub-blk {
   display: flex;
