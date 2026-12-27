@@ -15572,6 +15572,7 @@
         const ufReplies = DATA.cards.filter((x) => x.replyTo && x.replyTo.baseId === ufBaseId);
         applyReaderHighlights(ufEl, state.unfoldedCard.card, ufReplies);
         hydrateSocialThreadInHost(ufEl, state.unfoldedCard.card);
+        hydrateAethelnetMemoryInHost(ufEl, state.unfoldedCard.card);
         const sc = ufEl.querySelector(".uf-scroll");
         if (sc) {
           if (prevScrollTop !== null) {
@@ -26217,6 +26218,14 @@
     const isCurrentDepthAnchor = !!(state.floorZ < 0 && topDiveNow && topDiveNow.anchorTile && topDiveNow.anchorTile.baseId === c.id);
     const cmLensHtml = renderUnfoldedContextLensHtml(realCardObj, cmLens, isCurrentDepthAnchor);
     const cmEpistemicHtml = realCardObj.isDeadLinkFallback ? "" : renderEpistemicStripHtml(realCardObj);
+    const cmAethelMemHtml =
+      !realCardObj.isDeadLinkFallback &&
+      !realCardObj.isAethelnetNote &&
+      window.FEED_PERSONAL_OS &&
+      typeof window.FEED_PERSONAL_OS.getAethelnetIndexUrl === "function" &&
+      window.FEED_PERSONAL_OS.getAethelnetIndexUrl()
+        ? `<section class="cm-aethel-mem-wrap hidden" data-cm-aethel-card="${esc(realCardObj.id)}"></section>`
+        : "";
     const catItems = Array.isArray(realCardObj.catalogItems) ? realCardObj.catalogItems : [];
     const catSearch = realCardObj.catalogSearch && realCardObj.catalogSearch.actionUrl && realCardObj.catalogSearch.paramName ? realCardObj.catalogSearch : null;
     const catFilterVal = String((state.catalogFilterByCardId && state.catalogFilterByCardId[realCardObj.id]) || "");
@@ -26329,6 +26338,7 @@
       ${deadLinkBannerHtml}
       ${autoDistillBannerHtml}
       ${viewMode !== "images" ? cmEpistemicHtml : ""}
+      ${viewMode !== "images" ? cmAethelMemHtml : ""}
       ${viewMode === "all" ? cmLensHtml : ""}
       ${viewFilterBarHtml}
       ${tocHtml}
@@ -26688,6 +26698,7 @@
       host.innerHTML = buildReaderInnerHtml(c, sp, tw, false);
       applyReaderHighlights(host, c, cardReplies);
       hydrateSocialThreadInHost(host, c);
+      hydrateAethelnetMemoryInHost(host, c);
       return;
     }
 
@@ -28115,6 +28126,23 @@
       if (window.FEED_PERSONAL_OS && typeof window.FEED_PERSONAL_OS.sendCardToObserver === "function") {
         window.FEED_PERSONAL_OS.sendCardToObserver(cardObj);
       }
+      return true;
+    }
+    const openAethelHitBtn = e.target.closest("[data-open-aethel-hit]");
+    if (openAethelHitBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const hitId = String(openAethelHitBtn.dataset.openAethelHit || "");
+      const hitObj = _aethelHitRegistry.get(hitId);
+      if (hitObj) openAethelnetMemoryHit(hitObj);
+      return true;
+    }
+    const aethelWikiBtn = e.target.closest("[data-aethel-wiki]");
+    if (aethelWikiBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const wikiTerm = String(aethelWikiBtn.dataset.aethelWiki || "").trim();
+      if (wikiTerm) openQuickSearch(wikiTerm);
       return true;
     }
     const verifyQBtn = e.target.closest("[data-verify-query-run]");
@@ -35143,6 +35171,7 @@
 
   function isCardShareablePublicly(card) {
     if (!card || isBuiltInDemoCard(card)) return false;
+    if (card.isAethelnetNote) return false;
     if (isCardRestrictedByDegree(card)) return false;
     if (card.visibility === "local") return false;
     // Public web/RSS/adapter/archive cards are always shareable references; user-authored cards ONLY if visibility === "public" or "anon"!
@@ -35156,6 +35185,7 @@
 
   function isCardAllowedInSharedRoom(card) {
     if (!card || isBuiltInDemoCard(card)) return false;
+    if (card.isAethelnetNote) return false;
     // Never leak friend-degree/E2EE restricted cards into shared live rooms!
     if (isCardRestrictedByDegree(card)) return false;
     if (card.roomShared) return true;
@@ -38405,11 +38435,275 @@
     return true;
   }
 
+  // ==================== v246: OPT-IN AETHELNET SEMANTIC MEMORY BRIDGE (100% LOCAL, 0 RELAY LEAKS) ====================
+  const _aethelHitRegistry = new Map();
+  const _aethelCardContextCache = new Map();
+  let _qsAethelTimer = null;
+  let _qsAethelAbort = null;
+  let _qsAethelQuery = "";
+  let _qsAethelTopK = 0;
+  let _qsAethelHits = [];
+  let _qsAethelMode = "";
+  let _qsAethelLoading = false;
+
+  function hasAethelnetIndexConfigured() {
+    return Boolean(
+      window.FEED_PERSONAL_OS &&
+      typeof window.FEED_PERSONAL_OS.getAethelnetIndexUrl === "function" &&
+      window.FEED_PERSONAL_OS.getAethelnetIndexUrl()
+    );
+  }
+
+  function syncQuickSearchAethelnetUi() {
+    const tabBtn = $("#qs-filter-aethelnet");
+    const enabled = hasAethelnetIndexConfigured();
+    if (tabBtn) tabBtn.classList.toggle("hidden", !enabled);
+    if (!enabled) {
+      _qsAethelHits = [];
+      _qsAethelQuery = "";
+      _qsAethelLoading = false;
+      if (state.quickSearchFilter === "aethelnet") {
+        state.quickSearchFilter = "all";
+        $("#qs-filters")?.querySelectorAll("[data-qs-filter]").forEach((b) => {
+          const on = b.dataset.qsFilter === "all";
+          b.classList.toggle("is-active", on);
+          b.setAttribute("aria-selected", on ? "true" : "false");
+        });
+      }
+    }
+  }
+  window.addEventListener("feed:personal-os-updated", () => {
+    _aethelCardContextCache.clear();
+    syncQuickSearchAethelnetUi();
+    if (state.quickSearchOpen) renderQuickSearch();
+  });
+
+  function buildAethelnetMemoryCard(hit) {
+    if (!hit || typeof hit !== "object") return null;
+    const cardId = `aethel-${fnv64Hex(hit.id || `${hit.repo}|${hit.file}|${hit.startLine}`)}`;
+    const existing = DATA.cards.find((c) => c && c.id === cardId);
+    const repoTag = String(hit.repo || "aethelnet").toLowerCase().replace(/[^a-z0-9äöüß_-]+/g, "-").replace(/^-|-$/g, "").slice(0, 28);
+    const wikiTags = (Array.isArray(hit.wikilinks) ? hit.wikilinks : [])
+      .map((w) => String(w || "").toLowerCase().replace(/[^a-z0-9äöüß_-]+/g, "-").replace(/^-|-$/g, "").slice(0, 28))
+      .filter(Boolean);
+    const tags = Array.from(new Set(["aethelnet", repoTag, ...wikiTags].filter(Boolean))).slice(0, 8);
+    const locMeta = hit.fileName
+      ? `${hit.fileName}${hit.startLine ? `:${hit.startLine}${hit.endLine && hit.endLine > hit.startLine ? `-${hit.endLine}` : ""}` : ""}`
+      : hit.repo;
+    const semPct = hit.semanticSimilarity > 0.05 ? ` · ${Math.round(hit.semanticSimilarity * 100)} % sem.` : "";
+    const blocks = [
+      { type: "text", text: String(hit.snippet || "") },
+    ];
+    if (hit.file) {
+      blocks.push({
+        type: "quote",
+        text: `${hit.repo} · ${locMeta}${semPct}${hit.wikilinks?.length ? `\nWikiLinks: ${hit.wikilinks.map((w) => `[[${w}]]`).join(" · ")}` : ""}`,
+        cite: T("Lokales Aethelnet-Gedächtnis (nur privat auf diesem Gerät)", "Local Aethelnet Memory (private on this device only)"),
+      });
+    }
+    const cardObj = {
+      id: cardId,
+      baseId: cardId,
+      title: String(hit.title || locMeta || "Aethelnet Zettel"),
+      author: `Aethelnet · ${hit.repo || "Index"}`,
+      cluster: hit.repo || "Aethelnet",
+      pool: "notes",
+      color: "#5b4b8a",
+      format: "text",
+      visibility: "local",
+      isUserLocal: false,
+      isAethelnetNote: true,
+      noRelayPublish: true,
+      body: String(hit.snippet || ""),
+      blocks,
+      tags,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      aethelnetMeta: {
+        repo: hit.repo || "",
+        file: hit.file || "",
+        fileName: hit.fileName || "",
+        startLine: hit.startLine || 0,
+        endLine: hit.endLine || 0,
+        domain: hit.domain || "knowledge",
+        semanticSimilarity: hit.semanticSimilarity || 0,
+        wikilinks: Array.isArray(hit.wikilinks) ? [...hit.wikilinks] : [],
+      },
+    };
+    if (existing) {
+      Object.assign(existing, cardObj);
+      return existing;
+    }
+    DATA.cards.push(cardObj);
+    return cardObj;
+  }
+
+  function openAethelnetMemoryHit(hit) {
+    const card = buildAethelnetMemoryCard(hit);
+    if (!card) return;
+    if (state.appMode !== "feed") setAppMode("feed");
+    if (state.threadFocus) closeThreadFocus();
+    if (state.lightbox) closeGalleryLightbox();
+    if (state.editingTileId) exitInPlaceEdit();
+    if (state.modal) closeCardModal();
+    closeAllSideDrawers();
+    openCardReader(card);
+    updateHudNow();
+  }
+
+  function scheduleQuickSearchAethelnetFetch(rawQuery) {
+    if (_qsAethelTimer) { clearTimeout(_qsAethelTimer); _qsAethelTimer = null; }
+    const q = String(rawQuery || "").trim();
+    const looksLikeUrl = /^(https?:\/\/|www\.)\S+/i.test(q) || (/^[a-z0-9-]+(\.[a-z]{2,})(\/\S*)?$/i.test(q) && !/\s/.test(q));
+    if (!hasAethelnetIndexConfigured() || q.length < 2 || looksLikeUrl) {
+      if (_qsAethelAbort) { try { _qsAethelAbort.abort(); } catch {} _qsAethelAbort = null; }
+      _qsAethelQuery = "";
+      _qsAethelTopK = 0;
+      _qsAethelHits = [];
+      _qsAethelLoading = false;
+      return;
+    }
+    const topK = state.quickSearchFilter === "aethelnet" ? 12 : 5;
+    if (q === _qsAethelQuery && topK <= _qsAethelTopK && !_qsAethelLoading) return;
+    _qsAethelQuery = q;
+    _qsAethelTopK = topK;
+    _qsAethelLoading = true;
+    _qsAethelTimer = setTimeout(async () => {
+      if (_qsAethelAbort) { try { _qsAethelAbort.abort(); } catch {} }
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      _qsAethelAbort = ctrl;
+      const res = await window.FEED_PERSONAL_OS.searchAethelnetMemory(q, {
+        topK,
+        signal: ctrl ? ctrl.signal : null,
+      });
+      if (res && res.aborted) return;
+      if (String(state.quickSearchQuery || "").trim() !== q) return;
+      _qsAethelLoading = false;
+      _qsAethelHits = res && res.ok && Array.isArray(res.results) ? res.results : [];
+      _qsAethelMode = String((res && res.retrievalMode) || "");
+      for (const h of _qsAethelHits) _aethelHitRegistry.set(h.id, h);
+      if (state.quickSearchOpen) renderQuickSearch({ skipAethelFetch: true });
+    }, 180);
+  }
+
+  function cleanAethelnetSnippetPreview(rawSnippet, title = "", maxLen = 136) {
+    let lines = String(rawSnippet || "").replace(/\r\n?/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean);
+    const normTitle = String(title || "").trim().toLowerCase();
+    if (lines.length > 1) {
+      const firstClean = lines[0].replace(/^#{1,6}\s+/, "").replace(/[*_`]+/g, "").trim().toLowerCase();
+      if (firstClean && normTitle && (firstClean === normTitle || normTitle.startsWith(firstClean) || firstClean.startsWith(normTitle))) {
+        lines = lines.slice(1);
+      }
+    }
+    const flat = lines
+      .join(" ")
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+    return flat.length > maxLen ? flat.slice(0, maxLen - 1).trimEnd() + "…" : flat;
+  }
+
+  async function hydrateAethelnetMemoryInHost(hostEl, card) {
+    if (!hostEl || !card || card.isAethelnetNote || card.isDeadLinkFallback) return;
+    if (!hasAethelnetIndexConfigured()) return;
+    const wrap = hostEl.querySelector("[data-cm-aethel-card]");
+    if (!wrap) return;
+    const cid = String(card.baseId || card.id || "");
+    const titleStr = String(card.title || "").trim();
+    const tagStr = Array.isArray(card.tags) ? card.tags.slice(0, 4).join(" ") : "";
+    const query = `${titleStr} ${tagStr}`.replace(/\s+/g, " ").trim().slice(0, 140);
+    if (query.length < 3) return;
+
+    const cached = _aethelCardContextCache.get(cid);
+    let res = null;
+    if (cached && Date.now() - cached.at < 300_000) {
+      res = cached.res;
+    } else {
+      res = await window.FEED_PERSONAL_OS.searchAethelnetMemory(query, { topK: 4, domain: "knowledge" });
+      if (res && res.ok) _aethelCardContextCache.set(cid, { at: Date.now(), res });
+    }
+    if (!res || !res.ok || !Array.isArray(res.results) || !wrap.isConnected) return;
+    const relevant = res.results
+      .filter((h) => h && (h.score >= 2.0 || h.semanticSimilarity >= 0.26))
+      .slice(0, 3);
+    if (!relevant.length) {
+      wrap.classList.add("hidden");
+      return;
+    }
+    const allWikiLinks = [];
+    for (const h of relevant) {
+      _aethelHitRegistry.set(h.id, h);
+      for (const w of h.wikilinks || []) {
+        if (w && !allWikiLinks.includes(w)) allWikiLinks.push(w);
+      }
+    }
+    const modeLbl = res.retrievalMode && res.retrievalMode.includes("ppr")
+      ? T("Semantik + HippoRAG-2", "Semantic + HippoRAG-2")
+      : res.retrievalMode && res.retrievalMode.includes("voyage")
+      ? T("Semantik", "Semantic")
+      : "BM25";
+    wrap.innerHTML = `
+      <details class="cm-aethel-mem">
+        <summary class="cm-aethel-mem-summary">
+          <span class="cm-aethel-mem-kicker mono">${esc(T(`AETHELNET GEDÄCHTNIS · ${relevant.length} Zettel`, `AETHELNET MEMORY · ${relevant.length} notes`))}</span>
+          <span class="mono sm muted">${esc(modeLbl)}${res.elapsedMs ? ` · ${Math.round(res.elapsedMs)} ms` : ""} ▾</span>
+        </summary>
+        <div class="cm-aethel-mem-list">
+          ${relevant
+            .map((h) => {
+              const snipOneLine = cleanAethelnetSnippetPreview(h.snippet, h.title, 148);
+              const semTxt = h.semanticSimilarity > 0.1 ? ` · ${Math.round(h.semanticSimilarity * 100)} %` : "";
+              return `<button type="button" class="cm-aethel-row" data-open-aethel-hit="${esc(h.id)}" title="${esc(T("Lokal im Reader öffnen (verlässt nie dein Gerät)", "Open locally in reader (never leaves your device)"))}">
+                <div class="cm-aethel-row-top">
+                  <span class="cm-aethel-row-title">${esc(shortLabel(h.title, 62))}</span>
+                  <span class="cm-aethel-row-meta mono">${esc(h.repo)}${esc(semTxt)}</span>
+                </div>
+                ${snipOneLine ? `<div class="cm-aethel-row-snip">${esc(snipOneLine)}</div>` : ""}
+              </button>`;
+            })
+            .join("")}
+        </div>
+        ${
+          allWikiLinks.length
+            ? `<div class="cm-aethel-wiki-bar">
+                ${allWikiLinks
+                  .slice(0, 6)
+                  .map((w) => `<button type="button" class="cm-aethel-wiki-chip mono" data-aethel-wiki="${esc(w)}" title="${esc(T(`Nach „${w}“ suchen`, `Search "${w}"`))}">[[${esc(shortLabel(w, 28))}]]</button>`)
+                  .join("")}
+              </div>`
+            : ""
+        }
+      </details>`;
+    wrap.classList.remove("hidden");
+  }
+
   function buildQuickSearchItems(rawQuery) {
     const q = String(rawQuery || "").trim().toLowerCase();
     const parsedQ = parseSmartSearchTokens(rawQuery);
     const filterMode = state.quickSearchFilter || "all";
     const out = [];
+    if (filterMode === "aethelnet") {
+      const trimmedA = String(rawQuery || "").trim();
+      if (trimmedA.length >= 2 && _qsAethelQuery === trimmedA) {
+        for (const h of _qsAethelHits.slice(0, 12)) {
+          const snip = cleanAethelnetSnippetPreview(h.snippet, h.title, 88);
+          const semTxt = h.semanticSimilarity > 0.1 ? ` · ${Math.round(h.semanticSimilarity * 100)} %` : "";
+          out.push({
+            kind: "aethelnet_hit",
+            id: `aethel-qs:${h.id}`,
+            hit: h,
+            title: h.title,
+            sub: `${h.repo}${semTxt}${snip ? ` · ${snip}` : ""}`,
+            color: "#5b4b8a",
+            badge: h.domain === "code" ? "Aethelnet · Code" : "Aethelnet",
+            score: 80 + Math.min(40, h.score),
+          });
+        }
+      }
+      return out;
+    }
     if (filterMode === "all") {
       for (const sp of state.spaces || []) {
         const hayRaw = `${sp.name || ""} ${(sp.collectionOnly ? "sammlung" : "feed")} ${sp.liveOnly ? "live netz" : ""}`;
@@ -38486,6 +38780,22 @@
         score: 999,
       });
     } else if (trimmed.length >= 2) {
+      if ((filterMode === "all" || filterMode === "notes") && hasAethelnetIndexConfigured() && _qsAethelQuery === trimmed && _qsAethelHits.length) {
+        for (const h of _qsAethelHits.slice(0, 5)) {
+          const snip = cleanAethelnetSnippetPreview(h.snippet, h.title, 82);
+          const semTxt = h.semanticSimilarity > 0.1 ? ` · ${Math.round(h.semanticSimilarity * 100)} %` : "";
+          out.push({
+            kind: "aethelnet_hit",
+            id: `aethel-qs:${h.id}`,
+            hit: h,
+            title: h.title,
+            sub: `${h.repo}${semTxt}${snip ? ` · ${snip}` : ""}`,
+            color: "#5b4b8a",
+            badge: "Aethelnet",
+            score: 12,
+          });
+        }
+      }
       const digItem = {
         kind: "dig_web",
         id: `qs-dig:${trimmed}`,
@@ -38499,25 +38809,38 @@
       if (out.length === 0) out.unshift(digItem);
       else out.push(digItem);
     }
-    return out.slice(0, 18);
+    return out.slice(0, 20);
   }
 
-  function renderQuickSearch() {
+  function renderQuickSearch({ skipAethelFetch = false } = {}) {
     const listEl = $("#qs-results");
     const cntEl = $("#qs-count");
     if (!listEl) return;
+    syncQuickSearchAethelnetUi();
+    if (!skipAethelFetch) scheduleQuickSearchAethelnetFetch(state.quickSearchQuery);
     const items = buildQuickSearchItems(state.quickSearchQuery);
     state._qsItems = items;
     if (state.quickSearchIdx >= items.length) state.quickSearchIdx = Math.max(0, items.length - 1);
-    if (cntEl) cntEl.textContent = `${items.length} ${T("Treffer", "matches")}`;
+    if (cntEl) {
+      const loadSuffix = _qsAethelLoading && hasAethelnetIndexConfigured() ? " · Aethelnet…" : "";
+      cntEl.textContent = `${items.length} ${T("Treffer", "matches")}${loadSuffix}`;
+    }
     if (!items.length) {
-      listEl.innerHTML = `<div class="cd-empty" style="padding:18px;text-align:center;">${T("Keine passenden Karten oder Fächer gefunden.", "No matching cards or bays found.")}</div>`;
+      const emptyMsg =
+        state.quickSearchFilter === "aethelnet"
+          ? String(state.quickSearchQuery || "").trim().length < 2
+            ? T("Tippe mindestens 2 Zeichen für semantische Suche in deinem Aethelnet-Gedächtnis.", "Type at least 2 characters to semantically search your Aethelnet memory.")
+            : _qsAethelLoading
+            ? T("Durchsuche Aethelnet-Gedächtnis (Semantik + HippoRAG-2)…", "Searching Aethelnet memory (semantic + HippoRAG-2)…")
+            : T("Keine passenden Zettel im Aethelnet-Index gefunden.", "No matching notes found in Aethelnet index.")
+          : T("Keine passenden Karten oder Fächer gefunden.", "No matching cards or bays found.");
+      listEl.innerHTML = `<div class="cd-empty" style="padding:18px;text-align:center;">${emptyMsg}</div>`;
       return;
     }
     listEl.innerHTML = items
       .map(
         (it, idx) => `
-      <button type="button" class="qs-row ${idx === state.quickSearchIdx ? "is-active" : ""}" data-qs-idx="${idx}" role="option" aria-selected="${idx === state.quickSearchIdx ? "true" : "false"}">
+      <button type="button" class="qs-row ${it.kind === "aethelnet_hit" ? "is-aethelnet" : ""} ${idx === state.quickSearchIdx ? "is-active" : ""}" data-qs-idx="${idx}" role="option" aria-selected="${idx === state.quickSearchIdx ? "true" : "false"}">
         <span class="qs-dot" style="background:${esc(it.color)}"></span>
         <span class="qs-row-main">
           <span class="qs-row-title">${esc(it.title)}</span>
@@ -38557,6 +38880,9 @@
 
   function closeQuickSearch() {
     state.quickSearchOpen = false;
+    if (_qsAethelTimer) { clearTimeout(_qsAethelTimer); _qsAethelTimer = null; }
+    if (_qsAethelAbort) { try { _qsAethelAbort.abort(); } catch {} _qsAethelAbort = null; }
+    _qsAethelLoading = false;
     $("#quick-search-overlay")?.classList.add("hidden");
   }
   $("#btn-qs-close")?.addEventListener("click", () => closeQuickSearch());
@@ -38564,6 +38890,10 @@
   function jumpToSearchResult(item) {
     if (!item) return;
     closeQuickSearch();
+    if (item.kind === "aethelnet_hit" && item.hit) {
+      openAethelnetMemoryHit(item.hit);
+      return;
+    }
     if (item.kind === "open_url" && item.url) {
       openOutgoingLinkInApp(item.url, item.url, null, { persistToDesk: true });
       return;

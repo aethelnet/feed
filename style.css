@@ -17814,6 +17814,106 @@ body:has(.tile.is-unfolded) #stack-control-bar {
 .cm-epistemic-wrap.is-retracted {
   border-color: #c24141;
 }
+.cm-aethel-mem-wrap {
+  margin: 4px 0 8px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 95%, #5b4b8a 5%);
+}
+.cm-aethel-mem-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.cm-aethel-mem-summary::-webkit-details-marker {
+  display: none;
+}
+.cm-aethel-mem-kicker {
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 10px;
+  font-weight: 600;
+  color: #5b4b8a;
+}
+.cm-aethel-mem-list {
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+.cm-aethel-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text);
+  font: inherit;
+  border-left: 0;
+  border-right: 0;
+  border-top: 0;
+}
+.cm-aethel-row:last-child {
+  border-bottom: 0;
+}
+.cm-aethel-row:hover {
+  background: color-mix(in srgb, var(--surface) 88%, #5b4b8a 12%);
+}
+.cm-aethel-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cm-aethel-row-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.cm-aethel-row-meta {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.cm-aethel-row-snip {
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.cm-aethel-wiki-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 97%, var(--bg) 3%);
+}
+.cm-aethel-wiki-chip {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+.cm-aethel-wiki-chip:hover {
+  border-color: #5b4b8a;
+  color: #5b4b8a;
+}
+.qs-row.is-aethelnet .qs-row-kind {
+  color: #5b4b8a;
+  border-color: color-mix(in srgb, #5b4b8a 45%, var(--border));
+}
 .cm-epistemic-bar {
   display: flex;
   align-items: center;

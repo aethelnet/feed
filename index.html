@@ -173,9 +173,11 @@
         <input type="url" id="pos-cascade-url" class="cm-input" style="font-size:11.5px;padding:4px 4px;" placeholder="Cascade-PM URL (z. B. https://silverblue.taila41035.ts.net)" />
         <input type="url" id="pos-daily-url" class="cm-input" style="font-size:11.5px;padding:4px 4px;" placeholder="Daily URL optional (z. B. http://127.0.0.1:8090)" />
         <input type="url" id="pos-observer-url" class="cm-input" style="font-size:11.5px;padding:4px 4px;" placeholder="Aethelnet URL optional (Standard: https://aethelburg.network)" />
+        <input type="url" id="pos-aethel-index-url" class="cm-input" style="font-size:11.5px;padding:4px 4px;" placeholder="Aethelnet RAM-Index optional (z. B. http://127.0.0.1:11436)" />
         <div class="ro-toggles">
           <label class="ro-chip" title="Zeigt den aktuellen Fokus-Move aus Cascade-PM auf dem Tisch"><input type="checkbox" id="pos-chk-compass" checked /><span>Kompass</span></label>
           <label class="ro-chip" title="Sanfte Ruhe-Linse, wenn Daily Recovery-Modus meldet"><input type="checkbox" id="pos-chk-calm" checked /><span>Daily-Ruhe</span></label>
+          <label class="ro-chip" title="Im Aethelnet-Index auch Code-Symbole mit durchsuchen (Standard: nur Wissen &amp; Zettel)"><input type="checkbox" id="pos-chk-aethel-code" /><span>+ Code</span></label>
         </div>
         <div class="delta-pour-row" style="margin-top:2px;">
           <button type="button" class="btn primary sm" id="btn-pos-save">Speichern</button>
@@ -188,7 +190,7 @@
     <div class="paper-lang-row">
       <div class="rd-row-between">
         <span class="mono sm muted" id="paper-lang-lbl" style="letter-spacing:0.06em;">SPRACHE</span>
-        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v240</span>
+        <span class="mono sm muted" id="paper-ver-lbl" style="opacity:0.62;">v246</span>
       </div>
       <div class="lang-switch" role="group" aria-label="Language / Sprache">
         <button type="button" class="lang-btn" data-set-lang="de" title="Deutsch">DE</button>
@@ -781,6 +783,7 @@
         <button type="button" class="qs-fbtn" data-qs-filter="notes" role="tab" aria-selected="false">Notizen</button>
         <button type="button" class="qs-fbtn" data-qs-filter="saved" role="tab" aria-selected="false">Gemerkt</button>
         <button type="button" class="qs-fbtn" data-qs-filter="media" role="tab" aria-selected="false">Medien</button>
+        <button type="button" class="qs-fbtn hidden" id="qs-filter-aethelnet" data-qs-filter="aethelnet" role="tab" aria-selected="false" title="Semantische Suche in deinem lokalen Aethelnet-Gedächtnis (Obsidian, LogSeq &amp; Wissensgraph)">Aethelnet</button>
       </div>
       <div id="qs-results" class="qs-results" role="listbox"></div>
       <div class="qs-foot mono sm muted">

@@ -16,6 +16,8 @@
     cascadeUrl: "",
     dailyUrl: "",
     observerUrl: "",
+    aethelnetIndexUrl: "",
+    aethelnetIncludeCode: false,
     showCompass: true,
     calmOnRecovery: true,
     collapsed: false,
@@ -25,9 +27,13 @@
   let cfg = loadCfg();
   let lastCollapse = null;
   let lastPulse = null;
+  let lastAethelStats = null;
   let pollTimer = null;
   let captureOpen = false;
   let captureMsg = "";
+  const aethelSearchCache = new Map();
+  const AETHEL_CACHE_TTL_MS = 60_000;
+  const AETHEL_CACHE_MAX = 36;
 
   function loadCfg() {
     try {
@@ -114,6 +120,151 @@
 
   function getObserverBaseUrl(overrideUrl = "") {
     return sanitizeBaseUrl(overrideUrl) || sanitizeBaseUrl(cfg.observerUrl) || "https://aethelburg.network";
+  }
+
+  function getAethelnetIndexUrl(overrideUrl = "") {
+    return sanitizeBaseUrl(overrideUrl) || sanitizeBaseUrl(cfg.aethelnetIndexUrl);
+  }
+
+  function notifyPersonalOsUpdated() {
+    try {
+      window.dispatchEvent(
+        new CustomEvent("feed:personal-os-updated", {
+          detail: {
+            hasCascade: Boolean(sanitizeBaseUrl(cfg.cascadeUrl)),
+            hasDaily: Boolean(sanitizeBaseUrl(cfg.dailyUrl)),
+            hasAethelnetIndex: Boolean(getAethelnetIndexUrl()),
+            aethelnetIncludeCode: Boolean(cfg.aethelnetIncludeCode),
+          },
+        })
+      );
+    } catch {}
+  }
+
+  async function fetchAethelnetStats(overrideUrl = "") {
+    const base = getAethelnetIndexUrl(overrideUrl);
+    if (!base) {
+      lastAethelStats = null;
+      return null;
+    }
+    const data = await fetchJson(base + "/stats", 2500);
+    if (data && data.ok) {
+      lastAethelStats = data;
+      return data;
+    }
+    return null;
+  }
+
+  function normalizeAethelnetHit(raw, retrievalMode = "") {
+    if (!raw || typeof raw !== "object") return null;
+    const file = String(raw.file || "").trim();
+    const parts = file.split("/").filter(Boolean);
+    const fileName = parts.length ? parts[parts.length - 1] : "";
+    const repo = String(raw.repo || raw.domain || "Aethelnet").trim().slice(0, 64);
+    const sym = String(raw.symbol || "").trim();
+    const fallbackTitle = fileName.replace(/\.(md|txt|py|js|ts|rs|cpp|hpp)$/i, "").replace(/[_-]+/g, " ").trim();
+    const title = (sym && sym !== "module" ? sym : fallbackTitle || repo).slice(0, 140);
+    const snippet = String(raw.snippet || "").replace(/\r\n?/g, "\n").trim().slice(0, 1400);
+    const wikilinks = Array.isArray(raw.wikilinks)
+      ? raw.wikilinks.map((w) => String(w || "").trim()).filter(Boolean).slice(0, 8)
+      : [];
+    const startLine = Math.max(0, Number(raw.start_line || 0));
+    const endLine = Math.max(startLine, Number(raw.end_line || startLine));
+    const score = Number(raw.score || 0);
+    const sem = Number(raw.semantic_similarity || 0);
+    const bm25 = Number(raw.bm25_score || 0);
+    const domain = String(raw.domain || "knowledge").trim().toLowerCase();
+    return {
+      id: `${repo}::${file}::${startLine}`,
+      title,
+      repo,
+      file,
+      fileName,
+      startLine,
+      endLine,
+      domain,
+      snippet,
+      wikilinks,
+      score: Number.isFinite(score) ? score : 0,
+      semanticSimilarity: Number.isFinite(sem) ? sem : 0,
+      bm25Score: Number.isFinite(bm25) ? bm25 : 0,
+      retrievalMode: String(retrievalMode || ""),
+    };
+  }
+
+  async function searchAethelnetMemory(query, { topK = 6, domain = null, signal = null, timeoutMs = 2600 } = {}) {
+    const base = getAethelnetIndexUrl();
+    const q = String(query || "").replace(/\s+/g, " ").trim();
+    if (!base) return { ok: false, disabled: true, results: [], retrievalMode: "" };
+    if (q.length < 2) return { ok: true, results: [], retrievalMode: "" };
+
+    const effDomain = domain || (cfg.aethelnetIncludeCode ? "all" : "knowledge");
+    const effTopK = Math.max(1, Math.min(20, Number(topK || 6)));
+    const cacheKey = `${base}|${effDomain}|${effTopK}|${q.toLowerCase()}`;
+    const cached = aethelSearchCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < AETHEL_CACHE_TTL_MS) {
+      return cached.value;
+    }
+
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const onExtAbort = () => { if (ctrl) ctrl.abort(); };
+    if (signal && ctrl) {
+      if (signal.aborted) return { ok: false, aborted: true, results: [], retrievalMode: "" };
+      signal.addEventListener("abort", onExtAbort, { once: true });
+    }
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const res = await fetch(base + "/search", {
+        method: "POST",
+        mode: "cors",
+        credentials: "omit",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: q,
+          domain: effDomain,
+          top_k: Math.min(24, effTopK + 4),
+          semantic: true,
+          ppr: true,
+        }),
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const data = await res.json();
+      const rawList = Array.isArray(data && data.results) ? data.results : [];
+      const mode = String((data && data.retrieval_mode) || "");
+      // Deduplicate mirrored vaults (e.g. legacy LogSeq & Brain archives sharing identical title+snippet)
+      const seen = new Set();
+      const hits = [];
+      for (const item of rawList) {
+        const norm = normalizeAethelnetHit(item, mode);
+        if (!norm) continue;
+        const fp = `${norm.title.toLowerCase()}::${norm.snippet.replace(/\s+/g, " ").slice(0, 96).toLowerCase()}`;
+        if (seen.has(fp)) continue;
+        seen.add(fp);
+        hits.push(norm);
+        if (hits.length >= effTopK) break;
+      }
+      const out = {
+        ok: true,
+        results: hits,
+        retrievalMode: mode,
+        elapsedMs: Number((data && data.elapsed_ms) || 0),
+        totalCandidates: Number((data && data.total_candidate_matches) || hits.length),
+      };
+      if (aethelSearchCache.size >= AETHEL_CACHE_MAX) {
+        const firstKey = aethelSearchCache.keys().next().value;
+        if (firstKey !== undefined) aethelSearchCache.delete(firstKey);
+      }
+      aethelSearchCache.set(cacheKey, { at: Date.now(), value: out });
+      return out;
+    } catch (err) {
+      const aborted = Boolean((signal && signal.aborted) || (err && err.name === "AbortError"));
+      return { ok: false, aborted, error: String((err && err.message) || err || "offline"), results: [], retrievalMode: "" };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", onExtAbort);
+    }
   }
 
   function buildAethelnetHandoffPayload(card) {
@@ -550,9 +701,11 @@
   async function refreshCompanion(manual = false) {
     const cUrl = sanitizeBaseUrl(cfg.cascadeUrl);
     const dUrl = sanitizeBaseUrl(cfg.dailyUrl);
-    if (!cUrl && !dUrl) {
+    const aUrl = getAethelnetIndexUrl();
+    if (!cUrl && !dUrl && !aUrl) {
       lastCollapse = null;
       lastPulse = null;
+      lastAethelStats = null;
       renderDock();
       setStatusText("Nicht verbunden (100 % lokal, opt-in).", false);
       return;
@@ -587,6 +740,18 @@
       }
     }
 
+    if (aUrl) {
+      try {
+        const st = await fetchAethelnetStats(aUrl);
+        if (st && st.ok) okAny = true;
+      } catch (err) {
+        lastAethelStats = null;
+        errs.push("Aethelnet-Index: " + (err && err.message ? err.message : "offline"));
+      }
+    } else {
+      lastAethelStats = null;
+    }
+
     renderDock();
 
     if (okAny) {
@@ -594,6 +759,11 @@
       const tgt = lastCollapse && lastCollapse.attention_target && lastCollapse.attention_target.target;
       if (tgt && tgt.title) parts.push("Fokus: " + String(tgt.title).slice(0, 28));
       if (lastPulse && lastPulse.ok) parts.push("Daily: " + (lastPulse.mode_label || lastPulse.mode));
+      if (lastAethelStats && lastAethelStats.ok) {
+        const chunks = Number(lastAethelStats.total_chunks_in_ram || 0);
+        const cov = Math.round(Number(lastAethelStats.semantic_coverage_pct || 0));
+        parts.push(`Aethelnet: ${chunks.toLocaleString("de-DE")} Chunks${cov > 0 ? ` (${cov} % sem.)` : ""}`);
+      }
       setStatusText(parts.join(" · "), false);
     } else if (manual) {
       setStatusText(errs.join(" | ") || "Nicht erreichbar", true);
@@ -602,7 +772,7 @@
 
   function schedulePoll() {
     if (pollTimer) clearInterval(pollTimer);
-    if (!cfg.cascadeUrl && !cfg.dailyUrl) return;
+    if (!cfg.cascadeUrl && !cfg.dailyUrl && !cfg.aethelnetIndexUrl) return;
     pollTimer = setInterval(() => {
       if (document.visibilityState === "visible") refreshCompanion(false);
     }, POLL_INTERVAL_MS);
@@ -614,8 +784,10 @@
     const inpCascade = document.getElementById("pos-cascade-url");
     const inpDaily = document.getElementById("pos-daily-url");
     const inpObserver = document.getElementById("pos-observer-url");
+    const inpAethelIdx = document.getElementById("pos-aethel-index-url");
     const chkCompass = document.getElementById("pos-chk-compass");
     const chkCalm = document.getElementById("pos-chk-calm");
+    const chkAethelCode = document.getElementById("pos-chk-aethel-code");
     const btnSave = document.getElementById("btn-pos-save");
     const btnClear = document.getElementById("btn-pos-clear");
 
@@ -624,8 +796,10 @@
     inpCascade.value = cfg.cascadeUrl || "";
     if (inpDaily) inpDaily.value = cfg.dailyUrl || "";
     if (inpObserver) inpObserver.value = cfg.observerUrl || "";
+    if (inpAethelIdx) inpAethelIdx.value = cfg.aethelnetIndexUrl || "";
     if (chkCompass) chkCompass.checked = Boolean(cfg.showCompass);
     if (chkCalm) chkCalm.checked = Boolean(cfg.calmOnRecovery);
+    if (chkAethelCode) chkAethelCode.checked = Boolean(cfg.aethelnetIncludeCode);
 
     if (toggleBtn) {
       toggleBtn.addEventListener("click", () => {
@@ -639,13 +813,18 @@
         cfg.cascadeUrl = sanitizeBaseUrl(inpCascade.value);
         cfg.dailyUrl = inpDaily ? sanitizeBaseUrl(inpDaily.value) : "";
         cfg.observerUrl = inpObserver ? sanitizeBaseUrl(inpObserver.value) : "";
+        cfg.aethelnetIndexUrl = inpAethelIdx ? sanitizeBaseUrl(inpAethelIdx.value) : "";
+        cfg.aethelnetIncludeCode = chkAethelCode ? Boolean(chkAethelCode.checked) : false;
         cfg.showCompass = chkCompass ? Boolean(chkCompass.checked) : true;
         cfg.calmOnRecovery = chkCalm ? Boolean(chkCalm.checked) : true;
         cfg.calmOverride = null;
+        aethelSearchCache.clear();
         inpCascade.value = cfg.cascadeUrl;
         if (inpDaily) inpDaily.value = cfg.dailyUrl;
         if (inpObserver) inpObserver.value = cfg.observerUrl;
+        if (inpAethelIdx) inpAethelIdx.value = cfg.aethelnetIndexUrl;
         saveCfg();
+        notifyPersonalOsUpdated();
         schedulePoll();
         refreshCompanion(true);
       });
@@ -654,18 +833,24 @@
     if (btnClear) {
       btnClear.addEventListener("click", () => {
         cfg = { ...DEFAULT_CFG };
+        lastAethelStats = null;
+        aethelSearchCache.clear();
         inpCascade.value = "";
         if (inpDaily) inpDaily.value = "";
         if (inpObserver) inpObserver.value = "";
+        if (inpAethelIdx) inpAethelIdx.value = "";
         if (chkCompass) chkCompass.checked = true;
         if (chkCalm) chkCalm.checked = true;
+        if (chkAethelCode) chkAethelCode.checked = false;
         saveCfg();
+        notifyPersonalOsUpdated();
         schedulePoll();
         refreshCompanion(false);
       });
     }
 
-    if (cfg.cascadeUrl || cfg.dailyUrl) {
+    notifyPersonalOsUpdated();
+    if (cfg.cascadeUrl || cfg.dailyUrl || cfg.aethelnetIndexUrl) {
       schedulePoll();
       refreshCompanion(false);
     } else {
@@ -743,6 +928,10 @@
   window.FEED_PERSONAL_OS = {
     getCascadeUrl: () => sanitizeBaseUrl(cfg.cascadeUrl),
     getObserverUrl: () => getObserverBaseUrl(),
+    getAethelnetIndexUrl: () => getAethelnetIndexUrl(),
+    getAethelnetStats: () => lastAethelStats,
+    fetchAethelnetStats,
+    searchAethelnetMemory,
     fetchCascadeTask,
     refreshCascadeTask,
     patchCascadeTask,
