@@ -32543,6 +32543,10 @@
         ${syncPartnersHtml}
         ${p2pOutboxHtml}
         ${pendingConsentHtml}
+        <div class="soc-btn-row">
+          <button type="button" class="btn ghost sm" id="btn-soc-offline-export" title="${T("Signiertes Offline-Paket (.feed.json) für USB, AirDrop oder Bluetooth exportieren", "Export signed offline bundle (.feed.json) for USB, AirDrop or Bluetooth")}">${T("Offline-Paket ↓", "Offline Bundle ↓")}</button>
+          <label class="btn ghost sm" style="cursor:pointer;" title="${T("Signiertes Offline-Paket (.feed.json) prüfen und importieren", "Verify and import signed offline bundle (.feed.json)")}">${T("Offline-Paket ↑", "Offline Bundle ↑")}<input type="file" id="inp-soc-offline-import" accept=".json,.feed.json,application/json" class="hidden" /></label>
+        </div>
         <details class="soc-adv-details soc-p2p-qr-details" id="soc-p2p-qr-details" ${p2pUiState.qrOpen ? "open" : ""}>
           <summary class="mono sm" style="cursor:pointer;">${T("Direkt verbinden per QR / Code", "Direct pairing via QR / Code")}</summary>
           <div class="soc-p2p-qr-wrap">
@@ -32561,10 +32565,6 @@
             ${p2pAnswerHtml}
           </div>
         </details>
-        <div class="soc-btn-row">
-          <button type="button" class="btn ghost sm" id="btn-soc-offline-export" title="${T("Signiertes Offline-Paket (.feed.json) für USB, AirDrop oder Bluetooth exportieren", "Export signed offline bundle (.feed.json) for USB, AirDrop or Bluetooth")}">${T("Offline-Paket ↓", "Offline Bundle ↓")}</button>
-          <label class="btn ghost sm" style="cursor:pointer;" title="${T("Signiertes Offline-Paket (.feed.json) prüfen und importieren", "Verify and import signed offline bundle (.feed.json)")}">${T("Offline-Paket ↑", "Offline Bundle ↑")}<input type="file" id="inp-soc-offline-import" accept=".json,.feed.json,application/json" class="hidden" /></label>
-        </div>
 
         <div class="soc-dock-divider">
           <div class="soc-row-between">
@@ -33548,6 +33548,7 @@
         if (idx < 0) {
           const seeded = JSON.parse(JSON.stringify(rc));
           ensureCardBaseRevision(seeded);
+          if (pruneSyntheticRelayConflicts(seeded)) localAhead = true;
           markCardRevisionsSynced(seeded);
           DATA.cards.unshift(seeded);
           if (seeded.geo && window.FeedMapLens?.normalizeGeo) {
@@ -33557,6 +33558,31 @@
           changed = true;
         } else {
           const lc = DATA.cards[idx];
+          // v244: Never merge a read-only Relay mirror (soc-<postId>) as a rival edit against a real local Sheet/Note card!
+          if (isReadOnlyRelayMirrorCard(lc) && !isReadOnlyRelayMirrorCard(rc)) {
+            const seeded = JSON.parse(JSON.stringify(rc));
+            ensureCardBaseRevision(seeded);
+            if (pruneSyntheticRelayConflicts(seeded)) localAhead = true;
+            markCardRevisionsSynced(seeded);
+            mergeDuplicateNoteIntoWinner(seeded, lc);
+            const oldMirrorId = lc.id;
+            DATA.cards[idx] = seeded;
+            if (oldMirrorId && oldMirrorId !== seeded.id) {
+              for (const anySp of state.spaces || []) {
+                if (Array.isArray(anySp?.curatedCardIds) && anySp.curatedCardIds.includes(oldMirrorId)) {
+                  anySp.curatedCardIds = Array.from(
+                    new Set(anySp.curatedCardIds.map((cid) => (cid === oldMirrorId ? seeded.id : cid)))
+                  );
+                }
+              }
+            }
+            if (seeded.geo && window.FeedMapLens?.normalizeGeo) {
+              _cardGeoOverrides[seeded.id] = window.FeedMapLens.normalizeGeo(seeded.geo);
+            }
+            await ENG.saveLocalCard(seeded).catch(() => {});
+            changed = true;
+            continue;
+          }
           const mRes = mergeCardVersions(lc, rc);
           if (mRes.localAhead) {
             localAhead = true;
@@ -35458,9 +35484,85 @@
     }
   }
 
+  function isReadOnlyRelayMirrorCard(card) {
+    return Boolean(card && card.isSocialRelayPost && !card.isUserLocal && !card.isForgeDoc && !card.sheetDocId);
+  }
+
+  function isSyntheticRelayMirrorConflictRev(card, rev, headRev) {
+    if (!card || !rev || !headRev || rev.revId === headRev.revId) return false;
+    // Must be an auto-synthesized legacy seed revision from ensureCardBaseRevision (never a user edit!)
+    if (!String(rev.revId || "").startsWith("r0-")) return false;
+    if (Number(rev.depth || 0) !== 1 || rev.kind !== "seed") return false;
+    if (Array.isArray(rev.parents) && rev.parents.length > 0) return false;
+    if (rev.byPubId) return false;
+    // Canonical head must be a real editable Sheet/Relay card with real lineage
+    const hasOwnSheetOrRelay = Boolean(card.sheetDocId || card.relayPostId || card.portfolioPostId);
+    if (!hasOwnSheetOrRelay) return false;
+    if (Number(headRev.depth || 1) < 2 && String(headRev.revId || "").startsWith("r0-")) return false;
+    // Must refer to the exact same card title
+    const rTitle = normalizeNoteTextFingerprint(rev.title || "");
+    const hTitle = normalizeNoteTextFingerprint(headRev.title || card.title || "");
+    if (!rTitle || !hTitle || rTitle !== hTitle) return false;
+    // Verify unmistakable Relay Markdown export format (buildSheetMarkdown) or identical stripped body
+    const revTexts = [
+      String(rev.body || ""),
+      ...(Array.isArray(rev.blocks) ? rev.blocks.map((b) => String(b?.text || "")) : []),
+    ].join("\n").trim();
+    const headTitleEsc = String(headRev.title || card.title || "").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const hasMarkdownHeading = headTitleEsc ? new RegExp(`^#\\s+${headTitleEsc}\\b`, "im").test(revTexts) : false;
+    const hasRelayRefs = /\n##\s+(?:Quellen|References)\b/i.test(revTexts) || /\[\^\d+\]:/.test(revTexts) || />\s*—\s*\*\*/.test(revTexts);
+    if (hasMarkdownHeading || hasRelayRefs) return true;
+    const stripFn = typeof stripSheetMarkdownForSnippet === "function" ? stripSheetMarkdownForSnippet : (s) => s;
+    const rNormBody = normalizeNoteTextFingerprint(stripFn(revTexts, rev.title || ""));
+    const hNormBody = normalizeNoteTextFingerprint(stripFn(String(headRev.body || card.body || ""), headRev.title || card.title || ""));
+    return Boolean(rNormBody && hNormBody && (rNormBody === hNormBody || rNormBody.startsWith(hNormBody.slice(0, 80)) || hNormBody.startsWith(rNormBody.slice(0, 80))));
+  }
+
+  function pruneSyntheticRelayConflicts(card) {
+    if (!card || !Array.isArray(card.conflictHeads) || !card.conflictHeads.length) return false;
+    const revMap = buildRevMap(card.revisions || []);
+    const headRev = revMap.get(card.revId) || (card.revisions || [])[card.revisions.length - 1];
+    if (!headRev) return false;
+    const dropIds = new Set();
+    for (const cid of card.conflictHeads) {
+      const crev = revMap.get(cid);
+      if (crev && isSyntheticRelayMirrorConflictRev(card, crev, headRev)) {
+        dropIds.add(cid);
+      }
+    }
+    if (!dropIds.size) return false;
+    card.conflictHeads = card.conflictHeads.filter((cid) => !dropIds.has(cid));
+    if (Array.isArray(card.revisions)) {
+      card.revisions = card.revisions.filter((r) => !r || !dropIds.has(r.revId));
+    }
+    return true;
+  }
+
   function mergeCardVersions(localCard, remoteCard, { spId = "" } = {}) {
     if (!remoteCard || !remoteCard.id) return { card: localCard, changed: false, conflictDetected: false, fastForwarded: false };
     const rClone = JSON.parse(JSON.stringify(remoteCard));
+    // Defense in depth: a read-only Relay mirror card (soc-<postId>) must NEVER compete as a rival edit branch against an editable local card!
+    if (localCard && isReadOnlyRelayMirrorCard(localCard) && !isReadOnlyRelayMirrorCard(rClone)) {
+      ensureCardBaseRevision(rClone);
+      const pruned = pruneSyntheticRelayConflicts(rClone);
+      markCardRevisionsSynced(rClone);
+      if (localCard.geo && !rClone.geo) rClone.geo = localCard.geo;
+      if (!rClone.relayPostId && (localCard.relayPostId || localCard.socialPostId)) {
+        rClone.relayPostId = localCard.relayPostId || localCard.socialPostId;
+      }
+      if (spId) {
+        rClone.originSpaceId = rClone.originSpaceId || spId;
+        rClone.spaceId = rClone.spaceId || spId;
+        rClone.dugForSpaceId = rClone.dugForSpaceId || spId;
+        rClone.dugForSpaceIds = Array.from(new Set([spId, ...(Array.isArray(rClone.dugForSpaceIds) ? rClone.dugForSpaceIds : [])]));
+      }
+      return { card: rClone, changed: true, conflictDetected: false, fastForwarded: true, localAhead: pruned };
+    }
+    if (localCard && !isReadOnlyRelayMirrorCard(localCard) && isReadOnlyRelayMirrorCard(rClone)) {
+      ensureCardBaseRevision(localCard);
+      const pruned = pruneSyntheticRelayConflicts(localCard);
+      return { card: localCard, changed: pruned, conflictDetected: false, fastForwarded: false, localAhead: true };
+    }
     ensureCardBaseRevision(rClone);
     markCardRevisionsSynced(rClone);
     if (!localCard) {
@@ -35583,6 +35685,11 @@
     baseMerged.revDepth = Math.max(1, Number(winRev?.depth || baseMerged.revDepth || 1));
     baseMerged.revisions = mergedRevs;
     baseMerged.conflictHeads = nextConflictHeads;
+    const prunedSynthetic = pruneSyntheticRelayConflicts(baseMerged);
+    if (prunedSynthetic) {
+      if (!baseMerged.conflictHeads.length) conflictDetected = false;
+      localAhead = true;
+    }
     if (winnerSide === "remote") {
       baseMerged.updatedAt = Math.max(Date.now(), Number(rClone.updatedAt || 0), Number(localCard.updatedAt || 0) + 1);
     }
@@ -35594,6 +35701,7 @@
     const changed =
       winnerSide === "remote" ||
       addedRevs ||
+      prunedSynthetic ||
       prevConfKey !== nextConfKey ||
       dugChanged ||
       Boolean(baseMerged.roomShared) !== Boolean(localCard.roomShared);
@@ -48070,7 +48178,15 @@
           await hydrateCustomFontEntry({ cid: c.cardStyle.customFontCid, family: c.cardStyle.customFontFamily });
         }
       }
-      for (const c of DATA.cards) hydrateCardSavedEditions(c);
+      let healedConflicts = 0;
+      for (const c of DATA.cards) {
+        hydrateCardSavedEditions(c);
+        if (c && (c.isUserLocal || c.isForgeDoc || c.sheetDocId) && pruneSyntheticRelayConflicts(c)) {
+          healedConflicts += 1;
+          ENG.saveLocalCard(c, { silentTabSync: true }).catch(() => {});
+        }
+      }
+      if (healedConflicts > 0) scheduleDeviceVaultPush();
       reconcileDuplicateNoteCards({ persist: true });
       _localIdbHydrated = true;
       renderDeviceLockOverlayState();
