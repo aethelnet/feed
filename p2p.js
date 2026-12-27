@@ -176,10 +176,14 @@
   }
 
   function isAllowedForBlindSync(wp) {
-    // Blind courier / one-time sync ONLY carries public posts ("all") OR already client-side E2EE envelopes!
+    // Blind courier / one-time sync ONLY carries strictly public posts (all content, public/no media, public/no name)
+    // OR already client-side E2EE envelopes!
     if (!wp || typeof wp !== "object") return false;
     if (String(wp.bodyText || "").trim().startsWith("FEED_E2EE_V1:")) return true;
-    return String(wp.contentVisibility || "all").toLowerCase() === "all";
+    const cVis = String(wp.contentVisibility || "all").toLowerCase();
+    const mVis = String(wp.mediaVisibility || cVis).toLowerCase();
+    const nVis = String(wp.nameVisibility || "all").toLowerCase();
+    return cVis === "all" && (mVis === "all" || mVis === "none") && (nVis === "all" || nVis === "none");
   }
 
   function inspectCompactCode(rawStr) {
@@ -284,12 +288,11 @@
       const mode = normalizePairMode(entry.mode || "friend");
       const isBlind = mode !== "friend";
       const rawProf = await S.buildSignedLocalProfile();
-      // In blind courier / one-time sync mode, omit our private ECDH key exchange & filter wire posts strictly!
-      const profile = isBlind ? { ...rawProf, encPubKey: "", encPubKey384: "" } : rawProf;
+      // Keep signed profiles intact so peers can cryptographically verify ECDSA signatures before trusting any fields;
+      // in blind courier / one-time mode the receiver strictly skips registering encPubKeys (registerEncKeys: false).
+      const profile = rawProf;
       const peerProfs = S.getLocalP2PProfiles
-        ? Object.values(S.getLocalP2PProfiles())
-            .slice(0, 40)
-            .map((p) => (isBlind ? { ...p, encPubKey: "", encPubKey384: "" } : p))
+        ? Object.values(S.getLocalP2PProfiles()).slice(0, 40)
         : [];
       const allWire = (S.getLocalWirePosts() || []).slice(0, 80);
       const wirePosts = isBlind ? allWire.filter(isAllowedForBlindSync) : allWire;
@@ -339,9 +342,8 @@
       }
       const mode = normalizePairMode(entry.mode || "friend");
       if (msg.profile && msg.profile.pubId) {
-        // Only register ECDH encryption keys when truly pairing as Friends!
-        const safeProf = mode === "friend" ? msg.profile : { ...msg.profile, encPubKey: "", encPubKey384: "" };
-        const prof = S.ingestP2PProfile(safeProf);
+        // Verify ECDSA signature on intact signed profile; ONLY register ECDH encryption keys when truly pairing as Friends!
+        const prof = await S.ingestP2PProfile(msg.profile, { registerEncKeys: mode === "friend" });
         if (prof) {
           entry.pubId = prof.pubId;
           entry.name = prof.displayName || S.formatShortId(prof.pubId);
@@ -358,7 +360,7 @@
       if (Array.isArray(msg.profiles)) {
         for (const p of msg.profiles.slice(0, 40)) {
           if (p && p.pubId) {
-            S.ingestP2PProfile(mode === "friend" ? p : { ...p, encPubKey: "", encPubKey384: "" });
+            await S.ingestP2PProfile(p, { registerEncKeys: mode === "friend" });
           }
         }
       }
@@ -386,7 +388,7 @@
     }
     if (msg.t === "profile" && msg.profile) {
       const mode = normalizePairMode(entry.mode || "friend");
-      const prof = S.ingestP2PProfile(mode === "friend" ? msg.profile : { ...msg.profile, encPubKey: "", encPubKey384: "" });
+      const prof = await S.ingestP2PProfile(msg.profile, { registerEncKeys: mode === "friend" });
       if (prof) {
         entry.pubId = prof.pubId;
         entry.name = prof.displayName || S.formatShortId(prof.pubId);

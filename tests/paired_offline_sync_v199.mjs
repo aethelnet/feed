@@ -27,6 +27,12 @@ function sliceBetween(src, startMarker, endMarker, includeEnd = true) {
 }
 
 // Extract the EXACT shipped sync blocks from app.js (zero mocked merge logic!)
+const NOTE_DEDUPE_BLOCK = sliceBetween(
+  APP_SRC,
+  "  function normalizeNoteTextFingerprint(",
+  "  function cardHasPlayableMediaClient(",
+  false
+);
 const VAULT_BLOCK = sliceBetween(
   APP_SRC,
   '  const VAULT_TOMBSTONE_KEY = "feed_vault_tombstones_v1";',
@@ -183,6 +189,7 @@ function createDevice(name, { online = true } = {}) {
     const makeCid = (s) => "cid-" + fnv64Hex(s).slice(0, 10);
     const cleanCardSourceName = (s) => String(s || "").trim();
     const isBuiltInDemoCard = (c) => !!c?.isStarterGuide;
+    const isMarginaliaNoteCard = (c) => !!c?.isMarginaliaNote;
     const activeSpace = () => state.spaces.find((s) => s.id === state.activeSpaceId) || state.spaces[0];
     const activePins = (sp) => (sp && state.pinsBySpace[sp.id]) || [];
     const spacePlacements = (sp) => {
@@ -265,7 +272,7 @@ function createDevice(name, { online = true } = {}) {
   `;
 
   vm.runInContext(
-    [harnessPreamble, PRIVACY_HELPER_BLOCK, VAULT_BLOCK, REV_BLOCK, ROOM_HELPER_BLOCK, ROOM_SYNC_BLOCK, ROOM_DETACH_BLOCK, exportsTail].join("\n;\n"),
+    [harnessPreamble, NOTE_DEDUPE_BLOCK, PRIVACY_HELPER_BLOCK, VAULT_BLOCK, REV_BLOCK, ROOM_HELPER_BLOCK, ROOM_SYNC_BLOCK, ROOM_DETACH_BLOCK, exportsTail].join("\n;\n"),
     sandbox,
     { filename: `app-sync-slice.js#${name}` }
   );

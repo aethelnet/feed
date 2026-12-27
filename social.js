@@ -1123,26 +1123,118 @@
     }
   }
 
-  function ingestP2PProfile(prof) {
+  async function verifyProfileSignature(prof) {
+    if (!prof || typeof prof !== "object" || !prof.pubKey || !prof.sig || !window.crypto?.subtle) {
+      return { ok: false, pubId: "", verifiedV3: false, verifiedV2: false };
+    }
+    try {
+      const pubRaw = b64uDecode(prof.pubKey);
+      const sigRaw = b64uDecode(prof.sig);
+      if (pubRaw.length !== 65 || pubRaw[0] !== 0x04 || sigRaw.length !== 64) {
+        return { ok: false, pubId: "", verifiedV3: false, verifiedV2: false };
+      }
+      const derivedId = (await sha256Hex(pubRaw)).slice(0, 12);
+      const claimedId = String(prof.pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+      if (claimedId && claimedId !== derivedId) {
+        return { ok: false, pubId: "", verifiedV3: false, verifiedV2: false };
+      }
+      const key = await crypto.subtle.importKey(
+        "raw",
+        pubRaw,
+        { name: "ECDSA", namedCurve: "P-256" },
+        false,
+        ["verify"]
+      );
+      const displayName = String(
+        prof.signedDisplayName !== undefined ? prof.signedDisplayName : (prof.displayName || "")
+      ).replace(/[\r\n]+/g, " ").trim().slice(0, 48);
+      const bio = String(prof.bio || "").replace(/\r\n?/g, "\n").trim().slice(0, 240);
+      const cb = sanitizeCardBackLocal(prof.cardBack);
+      const gridLock = prof.gridLock !== false;
+      const showLockedBacks = prof.showLockedBacks !== false;
+      const lay = sanitizeLayoutLocal(prof.layout);
+      const updatedAt = Math.floor(Number(prof.updatedAt || 0));
+      const encPubKey = String(prof.encPubKey || "").trim();
+      const encPubKey384 = String(prof.encPubKey384 || "").trim();
+
+      const tryVerify = async (ver, extraParts) => {
+        const parts = [
+          ver,
+          displayName,
+          bio,
+          canonicalJson(cb),
+          gridLock ? "1" : "0",
+          showLockedBacks ? "1" : "0",
+          canonicalJson(lay),
+          String(updatedAt),
+          prof.pubKey,
+          ...extraParts,
+        ];
+        return await crypto.subtle.verify(
+          { name: "ECDSA", hash: "SHA-256" },
+          key,
+          sigRaw,
+          new TextEncoder().encode(parts.join("\n"))
+        );
+      };
+
+      if (encPubKey384) {
+        const okV3 = await tryVerify("feed-social-profile-v3", [encPubKey, encPubKey384]);
+        return okV3
+          ? { ok: true, pubId: derivedId, verifiedV3: true, verifiedV2: !!encPubKey }
+          : { ok: false, pubId: "", verifiedV3: false, verifiedV2: false };
+      }
+      if (encPubKey) {
+        const okV2 = await tryVerify("feed-social-profile-v2", [encPubKey]);
+        return okV2
+          ? { ok: true, pubId: derivedId, verifiedV3: false, verifiedV2: true }
+          : { ok: false, pubId: "", verifiedV3: false, verifiedV2: false };
+      }
+      const okV1 = await tryVerify("feed-social-profile-v1", []);
+      return okV1
+        ? { ok: true, pubId: derivedId, verifiedV3: false, verifiedV2: false }
+        : { ok: false, pubId: "", verifiedV3: false, verifiedV2: false };
+    } catch {
+      return { ok: false, pubId: "", verifiedV3: false, verifiedV2: false };
+    }
+  }
+
+  async function ingestP2PProfile(prof, { registerEncKeys = true } = {}) {
     if (!prof || typeof prof !== "object") return null;
-    const cleanId = String(prof.pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
-    if (cleanId.length < 8) return null;
-    if (prof.encPubKey) registerPeerEncKey(cleanId, prof.encPubKey);
-    if (prof.encPubKey384) registerPeerEncKey384(cleanId, prof.encPubKey384);
+    const ver = await verifyProfileSignature(prof);
+    if (!ver.ok || !ver.pubId) return null;
+    const cleanId = ver.pubId;
     const map = loadLocalP2PProfiles();
     const prev = map[cleanId] || {};
+    const incomingTs = Math.floor(Number(prof.updatedAt || 0));
+    const prevTs = Math.floor(Number(prev.updatedAt || 0));
+    // Anti-rollback: never overwrite a newer verified signed profile with an older replayed profile!
+    if (prev.sig && prevTs > 0 && incomingTs > 0 && incomingTs < prevTs) {
+      return prev;
+    }
+    const verifiedEnc256 = ver.verifiedV2 ? String(prof.encPubKey || "") : "";
+    const verifiedEnc384 = ver.verifiedV3 ? String(prof.encPubKey384 || "") : "";
+    if (registerEncKeys) {
+      if (verifiedEnc256) registerPeerEncKey(cleanId, verifiedEnc256);
+      if (verifiedEnc384) registerPeerEncKey384(cleanId, verifiedEnc384);
+    }
+    const signedDisp = prof.signedDisplayName !== undefined
+      ? String(prof.signedDisplayName).replace(/[\r\n]+/g, " ").trim().slice(0, 48)
+      : String(prof.displayName || "").replace(/[\r\n]+/g, " ").trim().slice(0, 48);
     const next = {
       pubId: cleanId,
       pubKey: String(prof.pubKey || prev.pubKey || ""),
-      encPubKey: String(prof.encPubKey || prev.encPubKey || ""),
-      encPubKey384: String(prof.encPubKey384 || prev.encPubKey384 || ""),
+      encPubKey: verifiedEnc256 || prev.encPubKey || "",
+      encPubKey384: verifiedEnc384 || prev.encPubKey384 || "",
       displayName: String(prof.displayName || prev.displayName || formatShortId(cleanId)).slice(0, 48),
+      signedDisplayName: signedDisp,
       bio: String(prof.bio ?? prev.bio ?? "").slice(0, 240),
       cardBack: sanitizeCardBackLocal(prof.cardBack || prev.cardBack),
       gridLock: prof.gridLock !== undefined ? !!prof.gridLock : prev.gridLock !== false,
       showLockedBacks: prof.showLockedBacks !== undefined ? !!prof.showLockedBacks : prev.showLockedBacks !== false,
       layout: sanitizeLayoutLocal(prof.layout || prev.layout),
-      updatedAt: Number(prof.updatedAt || prev.updatedAt || Math.floor(Date.now() / 1000)),
+      updatedAt: incomingTs || prevTs || Math.floor(Date.now() / 1000),
+      sig: String(prof.sig || ""),
     };
     map[cleanId] = next;
     if (hasDevicePassphraseLock()) {
@@ -1334,13 +1426,14 @@
   }
 
   function isAllowedForOfflineBundle(wp) {
-    // Blind-safe: carry public ("all" content AND "all" media) posts and client-side E2EE envelopes;
-    // NEVER export plaintext relay-gated posts (1st/2nd/3rd deg or mutual-without-E2EE on content or media)!
+    // Blind-safe: carry strictly public ("all" content, "all"/"none" media & name) posts and client-side E2EE envelopes;
+    // NEVER export plaintext relay-gated posts (1st/2nd/3rd deg or mutual-without-E2EE on content, media, or name)!
     if (!wp || typeof wp !== "object") return false;
     if (String(wp.bodyText || "").trim().startsWith(E2EE_PREFIX)) return true;
     const cVis = normalizeVis(wp.contentVisibility);
     const mVis = normalizeVis(wp.mediaVisibility || cVis);
-    return cVis === "all" && (mVis === "all" || mVis === "none");
+    const nVis = normalizeVis(wp.nameVisibility || "all");
+    return cVis === "all" && (mVis === "all" || mVis === "none") && (nVis === "all" || nVis === "none");
   }
 
   async function exportOfflineBundle({ includePeers = true, blindSafe = true } = {}) {
@@ -1370,7 +1463,9 @@
     let importedPosts = 0;
     let rejectedSigs = 0;
     for (const pr of Array.isArray(bundle.profiles) ? bundle.profiles : []) {
-      if (ingestP2PProfile(pr)) importedProfiles++;
+      const okProf = await ingestP2PProfile(pr, { registerEncKeys: true });
+      if (okProf) importedProfiles++;
+      else rejectedSigs++;
     }
     for (const wp of Array.isArray(bundle.posts) ? bundle.posts : []) {
       const ok = await ingestP2PPost(wp, { transport: "offline-bundle" });
@@ -2448,22 +2543,30 @@
       const resp = await fetch(`${base}/api/social/wot?root=${encodeURIComponent(id.pubId)}`, { headers });
       const data = await resp.json().catch(() => ({}));
       if (resp.ok && data.ok) {
+        const verifiedEncKeys = {};
+        const verifiedEncKeys384 = {};
+        const signedProfs = data.signedProfiles && typeof data.signedProfiles === "object" ? data.signedProfiles : null;
+        if (signedProfs) {
+          // Strict client-side ECDSA verification against seized/compromised relay key substitution!
+          for (const [kPid, sp] of Object.entries(signedProfs)) {
+            if (!sp || typeof sp !== "object") continue;
+            const verifiedProf = await ingestP2PProfile(sp, { registerEncKeys: true });
+            if (verifiedProf && verifiedProf.pubId === kPid) {
+              if (verifiedProf.encPubKey) verifiedEncKeys[kPid] = verifiedProf.encPubKey;
+              if (verifiedProf.encPubKey384) verifiedEncKeys384[kPid] = verifiedProf.encPubKey384;
+            }
+          }
+        }
         wotCache = {
           root: data.root || id.pubId,
           nodes: data.nodes || {},
           myVouches: Array.isArray(data.myVouches) ? data.myVouches : [],
           mutualIds: Array.isArray(data.mutualIds) ? data.mutualIds : [],
           incomingRequests: Array.isArray(data.incomingRequests) ? data.incomingRequests : [],
-          encKeys: data.encKeys && typeof data.encKeys === "object" ? data.encKeys : {},
-          encKeys384: data.encKeys384 && typeof data.encKeys384 === "object" ? data.encKeys384 : {},
+          encKeys: verifiedEncKeys,
+          encKeys384: verifiedEncKeys384,
           fetchedAt: Date.now(),
         };
-        for (const [kPid, kEnc] of Object.entries(wotCache.encKeys)) {
-          registerPeerEncKey(kPid, kEnc);
-        }
-        for (const [kPid, kEnc384] of Object.entries(wotCache.encKeys384)) {
-          registerPeerEncKey384(kPid, kEnc384);
-        }
         const nextVouches = {};
         for (const [pid, prev] of Object.entries(prefs.vouches || {})) {
           if (prev && prev.localPaired) nextVouches[pid] = prev;
@@ -3017,7 +3120,7 @@
 
   async function publishProfile(override = {}) {
     const signedProf = await buildSignedLocalProfile(override);
-    ingestP2PProfile(signedProf);
+    await ingestP2PProfile(signedProf, { registerEncKeys: true });
     if (window.FEED_P2P && typeof window.FEED_P2P.broadcastProfile === "function") {
       try { window.FEED_P2P.broadcastProfile(signedProf); } catch {}
     }
@@ -3056,7 +3159,7 @@
         ({ resp, data } = await postProfilePayload(v2Prof));
       }
       if (resp.ok && data.ok && data.profile) {
-        ingestP2PProfile(data.profile);
+        await ingestP2PProfile(data.profile, { registerEncKeys: true });
         return data.profile;
       }
       if (resp.status >= 400 && resp.status < 500) {
@@ -3097,7 +3200,7 @@
           relayReachable = true;
           relayProfile = data.profile || null;
           if (relayProfile) {
-            ingestP2PProfile(relayProfile);
+            await ingestP2PProfile(relayProfile, { registerEncKeys: true });
             // Self-heal paired devices still carrying default "Feed-xxxx" when the live profile was already renamed!
             if (isSelf && myId && isDefaultAutoName(myId.name) && relayProfile.displayName && !isDefaultAutoName(relayProfile.displayName)) {
               const healedName = String(relayProfile.displayName).trim().slice(0, 48);
@@ -4278,6 +4381,7 @@
     resealOwnE2eePosts,
     maybeDecryptPost,
     ingestP2PPost,
+    verifyProfileSignature,
     ingestP2PProfile,
     getLocalWirePosts: loadLocalWirePosts,
     getLocalP2PProfile,

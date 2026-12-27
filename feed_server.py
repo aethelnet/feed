@@ -9921,19 +9921,54 @@ class SocialStore:
                 key_ids = list({wot["root"], *wot["nodes"].keys(), *wot["mutualIds"]})[:200]
                 enc_keys: dict[str, str] = {}
                 enc_keys_384: dict[str, str] = {}
+                signed_profiles: dict[str, dict] = {}
                 if key_ids:
                     placeholders = ",".join("?" for _ in key_ids)
                     rows = conn.execute(
-                        f"SELECT pub_id, enc_pub_key, enc_pub_key_384 FROM social_profiles WHERE pub_id IN ({placeholders}) AND (enc_pub_key != '' OR enc_pub_key_384 != '')",
+                        f"""
+                        SELECT pub_id, pub_key, display_name, bio, card_back_json,
+                               grid_lock, show_locked_backs, layout_json, updated_at, sig,
+                               enc_pub_key, enc_pub_key_384
+                        FROM social_profiles
+                        WHERE pub_id IN ({placeholders})
+                          AND (enc_pub_key != '' OR enc_pub_key_384 != '')
+                        """,
                         key_ids,
                     ).fetchall()
                     for r in rows:
-                        if str(r["enc_pub_key"] or ""):
-                            enc_keys[str(r["pub_id"])] = str(r["enc_pub_key"])
-                        if str(r["enc_pub_key_384"] or ""):
-                            enc_keys_384[str(r["pub_id"])] = str(r["enc_pub_key_384"])
+                        pid_r = str(r["pub_id"])
+                        ek256 = str(r["enc_pub_key"] or "")
+                        ek384 = str(r["enc_pub_key_384"] or "")
+                        if ek256:
+                            enc_keys[pid_r] = ek256
+                        if ek384:
+                            enc_keys_384[pid_r] = ek384
+                        if str(r["pub_key"] or "") and str(r["sig"] or ""):
+                            try:
+                                cb_r = sanitize_card_back(json.loads(r["card_back_json"] or "{}"))
+                            except Exception:
+                                cb_r = sanitize_card_back({})
+                            try:
+                                lay_r = sanitize_space_layout(json.loads(r["layout_json"] or "{}"))
+                            except Exception:
+                                lay_r = {}
+                            signed_profiles[pid_r] = {
+                                "pubId": pid_r,
+                                "pubKey": str(r["pub_key"] or ""),
+                                "encPubKey": ek256,
+                                "encPubKey384": ek384,
+                                "displayName": str(r["display_name"] or ""),
+                                "bio": str(r["bio"] or ""),
+                                "cardBack": cb_r,
+                                "gridLock": bool(r["grid_lock"]),
+                                "showLockedBacks": bool(r["show_locked_backs"]),
+                                "layout": lay_r,
+                                "updatedAt": int(r["updated_at"] or 0),
+                                "sig": str(r["sig"] or ""),
+                            }
         wot["encKeys"] = enc_keys
         wot["encKeys384"] = enc_keys_384
+        wot["signedProfiles"] = signed_profiles
         return wot
 
     def is_mutual_pair(self, pub_a: str, pub_b: str) -> bool:
@@ -10342,6 +10377,7 @@ class SocialStore:
             "showLockedBacks": show_locked_backs,
             "layout": layout,
             "updatedAt": updated_at,
+            "sig": sig,
         }
         with self._lock:
             with self._connect() as conn:
@@ -10422,12 +10458,14 @@ class SocialStore:
                 "encPubKey": str(prow["enc_pub_key"] or ""),
                 "encPubKey384": str(prow["enc_pub_key_384"] or ""),
                 "displayName": prow["display_name"] or names.get(clean_id, f"{clean_id[:4]}·{clean_id[4:8]}"),
+                "signedDisplayName": str(prow["display_name"] or ""),
                 "bio": prow["bio"] or "",
                 "cardBack": cb,
                 "gridLock": bool(prow["grid_lock"]),
                 "showLockedBacks": bool(prow["show_locked_backs"]),
                 "layout": lay,
                 "updatedAt": int(prow["updated_at"]),
+                "sig": str(prow["sig"] or ""),
             }
         else:
             fallback_name = names.get(clean_id, "")
