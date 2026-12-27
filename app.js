@@ -31939,6 +31939,7 @@
   }
 
   let kreisSubTab = "";
+  let editingAliasPubId = null;
 
   function renderSocialSourcesSection() {
     const body = $("#kreis-drawer-body");
@@ -32063,22 +32064,33 @@
       ? peerList
           .map(
             (p) => {
+              const localAlias = typeof S.getPeerAlias === "function" ? S.getPeerAlias(p.pubId) : "";
+              const displayPeerName = localAlias || p.name;
               const shortPeerId = S.formatShortId(p.pubId);
-              const showPeerShortId = String(p.name || "").trim().toLowerCase() !== String(shortPeerId || "").trim().toLowerCase();
+              const showPeerShortId = String(displayPeerName || "").trim().toLowerCase() !== String(shortPeerId || "").trim().toLowerCase();
               const isFriendOrReq = Number(p.weight || 0) > 0 || !!p.mutual;
               const statusBadge = p.mutual
                 ? `<span class="soc-badge is-fol mono">${T("Freund ✓", "Friend ✓")}</span>`
                 : isFriendOrReq
                   ? `<span class="soc-badge mono">${T("Angefragt", "Requested")}</span>`
                   : "";
+              const isEditingAlias = editingAliasPubId === p.pubId;
+              const aliasRowHtml = isEditingAlias
+                ? `<div class="soc-alias-form">
+                     <input type="text" id="inp-soc-alias-val" class="soc-inp" data-soc-alias-pub="${esc(p.pubId)}" value="${esc(localAlias)}" placeholder="${esc(T(`Spitzname für ${p.name}…`, `Nickname for ${p.name}…`))}" maxlength="48" />
+                     <button type="button" class="btn primary sm" data-soc-alias-save="${esc(p.pubId)}">${T("OK", "OK")}</button>
+                     <button type="button" class="soc-micro-btn" id="btn-soc-alias-cancel" title="${T("Abbrechen", "Cancel")}">×</button>
+                   </div>`
+                : "";
               return `<div class="soc-peer-row is-col ${p.mutual ? "is-mutual" : ""}">
                  <div class="soc-peer-top">
                    <span class="soc-peer-lbl">
-                     <strong>${esc(p.name)}</strong>
+                     <strong>${esc(displayPeerName)}</strong>
                      ${statusBadge}
                      ${showPeerShortId ? `<span class="mono sm muted">${esc(shortPeerId)}</span>` : ""}
                    </span>
                    <div class="soc-peer-ctrls">
+                     <button type="button" class="soc-micro-btn" data-soc-alias-edit="${esc(p.pubId)}" title="${T("Spitzname festlegen (nur für dich)", "Set nickname (only for you)")}">✎</button>
                      <button type="button" class="soc-micro-btn" data-soc-open-space="${esc(p.pubId)}" title="${T("Tisch & Portfolio öffnen", "Open desk & portfolio")}">${T("Tisch ↗", "Desk ↗")}</button>
                      <div class="soc-seg" role="group">
                        <button type="button" class="soc-seg-btn ${isFriendOrReq ? "active" : ""}" data-soc-peer-trust="${esc(p.pubId)}" data-soc-peer-name="${esc(p.name)}" data-soc-peer-weight="2" title="${T("Als Freund verbinden (beidseitig bestätigt = verschlüsselte Freunde-Karten)", "Connect as friend (mutual = encrypted Friends cards)")}">${T("Freund", "Friend")}</button>
@@ -32087,6 +32099,7 @@
                      <button type="button" class="soc-micro-btn is-del" data-soc-unfollow="${esc(p.pubId)}" title="${T("Entfernen", "Remove")}">×</button>
                    </div>
                  </div>
+                 ${aliasRowHtml}
                </div>`;
             }
           )
@@ -32560,11 +32573,11 @@
           </div>
           <div class="soc-row-between">
             <span class="mono sm muted">${id ? esc(S.formatShortId(id.pubId)) : T("Schlüssel beim 1. Post", "Key on 1st post")}</span>
-            ${atomUrl ? `<a class="btn ghost sm" href="${esc(atomUrl)}" target="_blank" rel="noopener noreferrer">Atom XML ↗</a>` : ""}
           </div>
           <details class="soc-adv-details" id="soc-privacy-details">
             <summary class="mono sm muted" style="cursor:pointer;">${T("Server, Standard-Sichtbarkeit & Self-Hosting", "Server, default privacy & self-hosting")}</summary>
             <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+              ${atomUrl ? `<div class="soc-row-between"><span class="mono sm muted">${T("ÖFFENTLICHER FEED-READER-LINK", "PUBLIC FEED READER LINK")}</span><a class="btn ghost sm" href="${esc(atomUrl)}" target="_blank" rel="noopener noreferrer" title="${T("Öffentlicher RSS/Atom-Feed deiner offenen Blätter für externe Feed-Reader", "Public RSS/Atom feed of your public sheets for external feed readers")}">${T("RSS-Abo-Link ↗", "RSS feed link ↗")}</a></div>` : ""}
               <div class="soc-vis-grid">
                 <span class="mono sm muted">${T("Standard", "Default")}</span>
                 <div class="soc-seg" role="group">${visSegHtml("data-soc-def-cvis", prefs.defaultContentVis, false)}</div>
@@ -33452,6 +33465,7 @@
         ? {
             following: socialPrefs.following || {},
             vouches: socialPrefs.vouches || {},
+            aliases: socialPrefs.aliases || {},
             groups: socialPrefs.groups || {},
             muted: socialPrefs.muted || {},
             readFilter: socialPrefs.readFilter || "all",
@@ -33889,6 +33903,7 @@
           ...curP,
           following: { ...(rp.following || {}), ...(curP.following || {}) },
           vouches: { ...(rp.vouches || {}), ...(curP.vouches || {}) },
+          aliases: { ...(rp.aliases || {}), ...(curP.aliases || {}) },
           muted: { ...(rp.muted || {}), ...(curP.muted || {}) },
         },
         profile: remote.profile || undefined,
@@ -34354,8 +34369,8 @@
               `Space recipe: ${builtQ.query} · Pin cards (images, audio, text) to sharpen matches.`
             )
           : T(
-              "Pinne Karten (Bilder, Audio, Texte) oder gib Begriffe ein — alle Adapter liefern normale Feed-Karten.",
-              "Pin cards (images, audio, text) or enter keywords — all adapters deliver regular Feed cards."
+              "Gib ein Thema, einen Web-Link oder eine Feed-URL ein — oder pinne Karten zum Schärfen.",
+              "Enter a topic, web link, or feed URL — or pin cards to sharpen matches."
             );
       }
     }
@@ -34401,8 +34416,8 @@
     const adSumEl = $("#src-adapters-summary");
     if (adSumEl) {
       adSumEl.textContent = T(
-        `Einzelne Quellen (${activeSet.size}/${CORE_ADAPTER_DEFS.length}) & API-Keys`,
-        `Individual sources (${activeSet.size}/${CORE_ADAPTER_DEFS.length}) & API keys`
+        `Einzelne Quellen (${activeSet.size}/${CORE_ADAPTER_DEFS.length}) & Mediathek`,
+        `Individual sources (${activeSet.size}/${CORE_ADAPTER_DEFS.length}) & Library`
       );
     }
     const subsLblEl = $("#src-subs-lbl");
@@ -37998,7 +38013,24 @@
     );
   });
   $("#btn-src-backup")?.addEventListener("click", exportFullBackupJson);
+  function setThreatModelLang(rawLang) {
+    const norm = String(rawLang || "").toLowerCase().slice(0, 2);
+    const chosen = ["de", "en", "fa", "ar"].includes(norm) ? norm : "en";
+    $$("#tm-lang-bar [data-tm-lang]").forEach((btn) => {
+      const on = btn.dataset.tmLang === chosen;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    $$("#privacy-threat-model [data-tm-pane]").forEach((pane) => {
+      pane.classList.toggle("hidden", pane.dataset.tmPane !== chosen);
+    });
+  }
+  $("#tm-lang-bar")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-tm-lang]");
+    if (btn) setThreatModelLang(btn.dataset.tmLang);
+  });
   $("#btn-hud-privacy")?.addEventListener("click", () => {
+    setThreatModelLang(window.FEED_I18N?.getLang?.() || "de");
     $("#privacy-modal")?.classList.remove("hidden");
   });
   $("#btn-privacy-close")?.addEventListener("click", () => {
@@ -38012,6 +38044,7 @@
   function openThreatModelModal() {
     const modal = $("#privacy-modal");
     if (!modal) return;
+    setThreatModelLang(window.FEED_I18N?.getLang?.() || "de");
     modal.classList.remove("hidden");
     const sec = $("#privacy-threat-model");
     if (sec) setTimeout(() => sec.scrollIntoView({ behavior: "smooth", block: "start" }), 40);
@@ -46289,6 +46322,36 @@
       }
       return;
     }
+    const aliasEdit = e.target.closest("[data-soc-alias-edit]");
+    if (aliasEdit) {
+      const pid = aliasEdit.dataset.socAliasEdit;
+      editingAliasPubId = editingAliasPubId === pid ? null : pid;
+      renderSocialSourcesSection();
+      if (editingAliasPubId) {
+        setTimeout(() => {
+          const inp = $("#inp-soc-alias-val");
+          if (inp) { inp.focus(); inp.select(); }
+        }, 20);
+      }
+      return;
+    }
+    if (e.target.closest("#btn-soc-alias-cancel")) {
+      editingAliasPubId = null;
+      renderSocialSourcesSection();
+      return;
+    }
+    const aliasSave = e.target.closest("[data-soc-alias-save]");
+    if (aliasSave && typeof S.setPeerAlias === "function") {
+      const pid = aliasSave.dataset.socAliasSave;
+      const val = $("#inp-soc-alias-val")?.value || "";
+      const saved = S.setPeerAlias(pid, val);
+      editingAliasPubId = null;
+      scheduleDeviceVaultPush();
+      renderSocialSourcesSection();
+      syncSocialFeedCards({ force: true }).catch(() => {});
+      toast(saved ? T(`Spitzname gespeichert: ${saved}`, `Nickname saved: ${saved}`) : T("Spitzname entfernt", "Nickname cleared"));
+      return;
+    }
     const unfol = e.target.closest("[data-soc-unfollow]");
     if (unfol) {
       const pid = unfol.dataset.socUnfollow;
@@ -46478,6 +46541,21 @@
         toast(T("Profil & Kartenrücken signiert gespeichert", "Profile & card-back signed & saved"));
       } catch (err) {
         toast(T(`Speichern fehlgeschlagen: ${err.message || err}`, `Save failed: ${err.message || err}`));
+      }
+    }
+  });
+
+  $("#kreis-drawer-body")?.addEventListener("keydown", (e) => {
+    if (e.target.id === "inp-soc-alias-val") {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const pid = e.target.dataset.socAliasPub;
+        if (pid) document.querySelector(`#kreis-drawer-body [data-soc-alias-save="${CSS.escape(pid)}"]`)?.click();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        editingAliasPubId = null;
+        renderSocialSourcesSection();
       }
     }
   });

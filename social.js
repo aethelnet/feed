@@ -197,6 +197,7 @@
       defaultMediaVis: "all",
       following: {}, // Silent local follows: { [pubId]: { pubId, name, pubKey, addedAt } }
       vouches: {}, // Public signed vouches: { [pubId]: { pubId, name, weight: 1|2, updatedAt } }
+      aliases: {}, // Private local nicknames for contacts (never sent publicly; synced via encrypted Device Vault): { [pubId]: "Mina" }
       syncPartners: {}, // Blind persistent courier sync partners (NEVER friends, NEVER E2EE recipients!)
       groups: normalizeFriendGroups(null), // Named friend groups / circles: { [groupName]: pubId[] }
       muted: {},
@@ -219,6 +220,7 @@
         defaultMediaVis: normalizeVis(parsed?.defaultMediaVis),
         following: parsed?.following && typeof parsed.following === "object" ? parsed.following : {},
         vouches: parsed?.vouches && typeof parsed.vouches === "object" ? parsed.vouches : {},
+        aliases: parsed?.aliases && typeof parsed.aliases === "object" ? parsed.aliases : {},
         groups: normalizeFriendGroups(parsed?.groups),
         muted: parsed?.muted && typeof parsed.muted === "object" ? parsed.muted : {},
         dismissedRequests: parsed?.dismissedRequests && typeof parsed.dismissedRequests === "object" ? parsed.dismissedRequests : {},
@@ -2620,13 +2622,14 @@
         }
       }
 
+      const localAlias = !p.burner && !p.nameMasked ? getPeerAlias(p.pubId) : "";
       const resolvedAuthor =
         !p.burner && isDefaultFeedName(p.authorName) && latestCustomNameByPub[p.pubId]
           ? latestCustomNameByPub[p.pubId]
           : p.authorName;
       const displayAuthor = p.nameMasked
         ? formatShortId(p.pubId)
-        : resolvedAuthor || formatShortId(p.pubId);
+        : localAlias || resolvedAuthor || formatShortId(p.pubId);
 
       const decryptedP = await maybeDecryptPost({
         ...p,
@@ -3190,6 +3193,11 @@
       viewerWot.isMutual = true;
     }
 
+    if (!isSelf) {
+      const localAlias = getPeerAlias(cleanId);
+      if (localAlias) profile.displayName = localAlias;
+    }
+
     return {
       profile,
       viewerPubId,
@@ -3198,6 +3206,28 @@
       lockedCount,
       offlineMode: !relayReachable,
     };
+  }
+
+  function getPeerAlias(pubId) {
+    const pid = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    if (!pid || !prefs.aliases || typeof prefs.aliases !== "object") return "";
+    return String(prefs.aliases[pid] || "").trim().slice(0, 48);
+  }
+
+  function setPeerAlias(pubId, rawAlias) {
+    const pid = String(pubId || "").replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);
+    if (!pid) return "";
+    prefs.aliases = prefs.aliases && typeof prefs.aliases === "object" ? prefs.aliases : {};
+    const clean = String(rawAlias || "").trim().slice(0, 48);
+    if (clean) prefs.aliases[pid] = clean;
+    else delete prefs.aliases[pid];
+    savePrefs();
+    threadCache.clear();
+    return clean;
+  }
+
+  function resolvePeerDisplayName(pubId, fallbackName = "") {
+    return getPeerAlias(pubId) || String(fallbackName || "").trim() || formatShortId(pubId);
   }
 
   function buildUserSpaceLink(pubIdOrIdentity) {
@@ -3324,6 +3354,7 @@
         defaultMediaVis: normalizeVis(data.prefs.defaultMediaVis),
         following: data.prefs.following && typeof data.prefs.following === "object" ? data.prefs.following : {},
         vouches: data.prefs.vouches && typeof data.prefs.vouches === "object" ? data.prefs.vouches : {},
+        aliases: data.prefs.aliases && typeof data.prefs.aliases === "object" ? data.prefs.aliases : {},
         syncPartners: data.prefs.syncPartners && typeof data.prefs.syncPartners === "object" ? data.prefs.syncPartners : {},
         groups: normalizeFriendGroups(data.prefs.groups),
         muted: data.prefs.muted && typeof data.prefs.muted === "object" ? data.prefs.muted : {},
@@ -4202,6 +4233,7 @@
       ...prefs,
       following: { ...prefs.following },
       vouches: { ...prefs.vouches },
+      aliases: { ...(prefs.aliases || {}) },
       syncPartners: { ...(prefs.syncPartners || {}) },
       groups: getFriendGroups(),
       muted: { ...prefs.muted },
@@ -4216,6 +4248,9 @@
     setVaultRelayUrl,
     followPerson,
     unfollowPerson,
+    getPeerAlias,
+    setPeerAlias,
+    resolvePeerDisplayName,
     mutePerson,
     unmutePerson,
     buildFollowLink,
