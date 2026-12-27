@@ -31,9 +31,9 @@ class TestHostEnvClarityV224(unittest.TestCase):
 const cases = [
   ["localhost:8092", "local", true, "Lokal · aktiv"],
   ["127.0.0.1:8092", "local", true, "Lokal · aktiv"],
-  ["silverblue.taila41035.ts.net:8093", "lan", true, "Heimnetz · silverblue"],
-  ["192.168.178.162:8092", "lan", true, "Heimnetz · 192.168.178.162"],
-  ["100.91.39.23:8093", "lan", true, "Heimnetz · 100.91.39.23"],
+  ["home-node.tail00000.ts.net:8093", "lan", true, "Heimnetz · home-node"],
+  ["192.168.1.42:8092", "lan", true, "Heimnetz · 192.168.1.42"],
+  ["100.64.0.10:8093", "lan", true, "Heimnetz · 100.64.0.10"],
   ["feed.aethelburg.network", "internet", false, "Live · feed.aethelburg.network"],
 ];
 for (const [host, expKind, expLocal, expPill] of cases) {{

@@ -28,8 +28,8 @@ class TestAethelnetBridgeCors(unittest.TestCase):
             "http://127.0.0.1:8092",
         )
         self.assertEqual(
-            feed_server.is_allowed_bridge_origin("http://silverblue.taila41035.ts.net:8092"),
-            "http://silverblue.taila41035.ts.net:8092",
+            feed_server.is_allowed_bridge_origin("http://home-node.tail00000.ts.net:8092"),
+            "http://home-node.tail00000.ts.net:8092",
         )
 
         # Rejected origins (security boundary!)

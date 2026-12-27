@@ -38626,7 +38626,7 @@
     }
     if (!res || !res.ok || !Array.isArray(res.results) || !wrap.isConnected) return;
     const relevant = res.results
-      .filter((h) => h && (h.score >= 2.0 || h.semanticSimilarity >= 0.26))
+      .filter((h) => h && (h.score >= 3.0 || h.semanticSimilarity >= 0.34))
       .slice(0, 3);
     if (!relevant.length) {
       wrap.classList.add("hidden");
