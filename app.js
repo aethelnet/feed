@@ -3446,7 +3446,8 @@
     };
   }
 
-  function interleaveRankedDeck(ordered, pinnedIds) {
+  // v249: Steck (2018) Calibrated Reranking + V81A Anti-Clumping (strictly preserves anchors, catalog tail & exact permutation!)
+  function interleaveRankedDeck(ordered, pinnedIds, recipeTagWeights = null) {
     if (!Array.isArray(ordered) || ordered.length <= 3) return ordered;
     const anchors = [];
     const mainPool = [];
@@ -3468,8 +3469,82 @@
       }
     }
 
-    // Gentle deterministic anti-clumping lookahead (window k=6) across real content:
-    // preserves relevance order while breaking 3+ consecutive runs of the same source/class!
+    // Build normalized target topic distribution p(g) from >= 2 positive recipe weights (Steck 2018)
+    const rawPosTopics = Object.entries(recipeTagWeights || {})
+      .map(([k, w]) => {
+        const clean = String(k || "").trim();
+        const isPhrase = /^["'].*["']$/.test(clean);
+        const key = isPhrase ? clean.toLowerCase() : canonicalizeTopicTagClient(clean);
+        return [key, Number(w || 0), isPhrase];
+      })
+      .filter(([key, w, isPhrase]) => key && w >= 0.15 && (isPhrase || !isRecipeMetaTag(key)))
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8);
+
+    const targetTopics = [];
+    const targetP = new Map();
+    if (rawPosTopics.length >= 2 && mainPool.length >= 4) {
+      const wSum = rawPosTopics.reduce((acc, [, w]) => acc + w, 0) || 1;
+      for (const [k, w] of rawPosTopics) {
+        if (!targetP.has(k)) {
+          targetTopics.push(k);
+          targetP.set(k, w / wSum);
+        }
+      }
+    }
+
+    // Precompute normalized topic membership q_c(g) for each card in mainPool
+    const cardTopicDist = new WeakMap();
+    const presentTopics = new Set();
+    if (targetTopics.length >= 2) {
+      for (const c of mainPool) {
+        const hitKeys = new Set();
+        for (const m of (c._eval && Array.isArray(c._eval.matchedTags) ? c._eval.matchedTags : [])) {
+          if (Number(m?.w || 0) <= 0) continue;
+          const rawM = String(m.tag || "").trim();
+          const mk = /^["'].*["']$/.test(rawM) ? rawM.toLowerCase() : canonicalizeTopicTagClient(rawM);
+          if (targetP.has(mk)) hitKeys.add(mk);
+        }
+        for (const rawT of Array.isArray(c.tags) ? c.tags : []) {
+          const tk = canonicalizeTopicTagClient(rawT);
+          if (targetP.has(tk)) hitKeys.add(tk);
+        }
+        if (hitKeys.size > 0) {
+          const share = 1 / hitKeys.size;
+          const dist = {};
+          for (const hk of hitKeys) {
+            dist[hk] = share;
+            presentTopics.add(hk);
+          }
+          cardTopicDist.set(c, dist);
+        }
+      }
+    }
+    const useCalibration = presentTopics.size >= 2;
+    const placedMass = {};
+    for (const g of targetTopics) placedMass[g] = 0;
+    let placedTopicTotal = 0;
+    const CAL_ALPHA = 0.01;
+    const CAL_LAMBDA = 1.55;
+
+    // Steck (2018) list-scaled KL penalty: (k+1) * D_KL(p || q_smooth), capped so low-quality cards never jump good ones
+    const klPenaltyWith = (cDist) => {
+      const hasTopic = !!cDist;
+      const nextTotal = placedTopicTotal + (hasTopic ? 1 : 0);
+      if (nextTotal <= 0) return 0;
+      let kl = 0;
+      for (const g of targetTopics) {
+        const pg = targetP.get(g) || 0;
+        if (pg <= 0) continue;
+        const qRaw = (placedMass[g] + (cDist && cDist[g] ? cDist[g] : 0)) / nextTotal;
+        const qSmooth = (1 - CAL_ALPHA) * qRaw + CAL_ALPHA * pg;
+        kl += pg * Math.log(pg / Math.max(1e-6, qSmooth));
+      }
+      return Math.min(2.2, CAL_LAMBDA * nextTotal * kl);
+    };
+
+    // Gentle deterministic anti-clumping lookahead + Steck (2018) topic calibration:
+    // preserves relevance order while breaking source runs and protecting underrepresented recipe topics!
     const mixed = [];
     const remaining = mainPool.slice();
     const LOOKAHEAD = 8;
@@ -3478,6 +3553,34 @@
 
     while (remaining.length) {
       const n = Math.min(LOOKAHEAD, remaining.length);
+      const topRemScore = Number(remaining[0]._eval?.score || 0);
+      const candList = [];
+      const seenIdx = new Set();
+      for (let i = 0; i < n; i++) {
+        candList.push({ idx: i, isCalibRep: false });
+        seenIdx.add(i);
+      }
+      // Ensure the #1 healthy card of every underrepresented recipe topic is considered even behind 30+ cards of a dominant topic!
+      if (useCalibration && remaining.length > n) {
+        const minQuality = topRemScore - 2.4;
+        for (const g of targetTopics) {
+          const curShare = placedTopicTotal > 0 ? placedMass[g] / placedTopicTotal : 0;
+          if (curShare >= (targetP.get(g) || 0)) continue;
+          for (let j = n; j < remaining.length; j++) {
+            const c = remaining[j];
+            if (Number(c._eval?.score || 0) < minQuality) continue;
+            const d = cardTopicDist.get(c);
+            if (d && d[g] > 0) {
+              if (!seenIdx.has(j)) {
+                candList.push({ idx: j, isCalibRep: true });
+                seenIdx.add(j);
+              }
+              break;
+            }
+          }
+        }
+      }
+
       let bestIdx = 0;
       let bestAdj = -Infinity;
       const prev1 = mixed.length >= 1 ? mixed[mixed.length - 1] : null;
@@ -3487,9 +3590,10 @@
       const prev1Cls = prev1 ? clsOf(prev1) : "";
       const prev2Cls = prev2 ? clsOf(prev2) : "";
 
-      for (let i = 0; i < n; i++) {
-        const cand = remaining[i];
-        const baseScore = Number(cand._eval?.score || 0) - i * 0.1;
+      for (const { idx, isCalibRep } of candList) {
+        const cand = remaining[idx];
+        const posDecay = isCalibRep ? 0.15 : idx * 0.1;
+        const baseScore = Number(cand._eval?.score || 0) - posDecay;
         const cSrc = srcKeyOf(cand);
         const cCls = clsOf(cand);
         let penalty = 0;
@@ -3497,13 +3601,26 @@
         else if (cSrc && cSrc === prev1Src) penalty += 0.55;
         if (cCls === prev1Cls && cCls === prev2Cls) penalty += 0.65;
         else if (cCls === prev1Cls) penalty += 0.18;
+        if (useCalibration) {
+          penalty += klPenaltyWith(cardTopicDist.get(cand));
+        }
         const adj = baseScore - penalty;
         if (adj > bestAdj) {
           bestAdj = adj;
-          bestIdx = i;
+          bestIdx = idx;
         }
       }
-      mixed.push(remaining.splice(bestIdx, 1)[0]);
+      const chosen = remaining.splice(bestIdx, 1)[0];
+      mixed.push(chosen);
+      if (useCalibration) {
+        const chDist = cardTopicDist.get(chosen);
+        if (chDist) {
+          placedTopicTotal += 1;
+          for (const [gk, gv] of Object.entries(chDist)) {
+            placedMass[gk] = (placedMass[gk] || 0) + gv;
+          }
+        }
+      }
     }
 
     return [...anchors, ...mixed, ...catalogTail];
@@ -6557,9 +6674,9 @@
       for (const cl of orderedClusters) for (const card of cl.list) ordered.push(card);
     }
 
-    // V81A: Anti-clumping interleaving across content classes + push unpinned catalog stubs behind real content
+    // V81A/V249: Anti-clumping interleaving + Steck (2018) topic calibration + push unpinned catalog stubs behind real content
     if (!isCollectionOnly) {
-      ordered = interleaveRankedDeck(ordered, pinnedIds);
+      ordered = interleaveRankedDeck(ordered, pinnedIds, tw);
     }
 
     // Gradual Unfolding (v66 New-User Experience): on fresh spaces, incoming RSS stream items bloom step-by-step
@@ -19614,6 +19731,15 @@
       }
 
       const denom = Math.max(1, totalVis + supCount);
+      // v249: Discriminative Radar score — Gini/Entropy 4*p*(1-p)*log2(1+hits) surfaces topics that actually
+      // partition the desk (15%-65%) ahead of ubiquitous 98% tags & 1-hit noise, while keeping active/banned recipe tags on top!
+      const computeRadarRankScore = (totalHits, w, isBanned) => {
+        const activeBoost = isBanned || Math.abs(w) >= 0.15 ? 2.0 : 0;
+        if (denom < 5) return totalHits + activeBoost;
+        const p = clamp(totalHits / denom, 0, 1);
+        const sep = Math.max(0.15, 4 * p * (1 - p));
+        return sep * Math.log2(1 + totalHits) + activeBoost;
+      };
       const allEntries = Array.from(tagMap.entries())
         .map(([low, item]) => {
           const rec = twLowerMap.get(low);
@@ -19621,9 +19747,11 @@
           const isBanned = w <= -1.2;
           const totalHits = item.count + item.suppressed;
           const pct = Math.min(100, Math.round((totalHits / denom) * 100));
-          return { low, tag: rec ? rec.key : item.tag, count: item.count, suppressed: item.suppressed, totalHits, pct, w, isBanned };
+          const radarScore = computeRadarRankScore(totalHits, w, isBanned);
+          return { low, tag: rec ? rec.key : item.tag, count: item.count, suppressed: item.suppressed, totalHits, pct, w, isBanned, radarScore };
         })
         .sort((a, b) => {
+          if (Math.abs(b.radarScore - a.radarScore) > 1e-6) return b.radarScore - a.radarScore;
           if (b.totalHits !== a.totalHits) return b.totalHits - a.totalHits;
           if (a.isBanned !== b.isBanned) return a.isBanned ? -1 : 1;
           return a.tag.localeCompare(b.tag);
