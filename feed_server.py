@@ -636,12 +636,60 @@ TAG_STOPWORDS = {
     "used", "using", "very", "via", "want", "was", "watch", "way", "well", "were", "what", "when", "where",
     "which", "while", "who", "why", "will", "with", "without", "work", "world", "would", "year", "years", "yet",
     "you", "your",
-    # Web / feed boilerplate & conversational fillers
+    # Web / feed boilerplate, format labels & conversational fillers
     "http", "https", "www", "com", "org", "net", "html", "htm", "php", "url", "comments", "points", "feed",
     "rss", "atom", "blog", "uncategorized", "none", "null", "true", "false",
     "actually", "absolutely", "noticed", "probably", "someone", "everyone", "anything", "everything",
     "website", "websites", "problem", "problems", "looking", "trying", "wanted", "seems", "looks",
     "maybe", "real", "quite", "rather", "pretty", "better", "best", "worst", "small", "large",
+    "using", "build", "built", "building", "create", "creating", "guide", "intro", "introduction",
+    "part", "episode", "chapter", "volume", "issue", "review", "notes", "note", "thoughts",
+    "released", "release", "version", "complete", "free", "open", "online", "digital", "modern",
+    "simple", "easy", "fast", "local", "remote", "daily", "weekly", "monthly", "annual", "study",
+    "paper", "research", "book", "books", "photo", "photos", "image", "images", "picture", "audio",
+    "video", "track", "song", "album", "stream", "livestream", "radio", "youtube", "bandcamp",
+    "audius", "mixcloud", "vimeo", "peertube", "lemmy", "discourse", "marginalia", "smallweb",
+    "indieweb", "wikimedia", "wikipedia", "public", "domain", "accessible", "protected", "daisy",
+    "library", "lending", "overdrive", "check", "find", "help", "learn", "read", "listen", "start",
+    "stop", "change", "changes", "different", "important", "possible", "available", "including",
+    "berichtet", "erklärt", "zeigt", "kommt", "bleibt", "stellt", "führt", "bringt", "nennt",
+    "fordert", "warnt", "kritisiert", "prüft", "plant", "sucht", "findet", "nutzt", "braucht",
+    "gilt", "liegt", "läuft", "zweiten", "dritten", "großen", "kleinen", "guten", "besten",
+    "wichtig", "wichtige", "aktuelle", "aktuellen", "teil", "folge", "ausgabe", "artikel",
+    "beitrag", "seite", "bild", "bilder", "foto", "fotos", "buch", "bücher", "volltext",
+    "forschung", "studie", "studien", "bericht",
+    "propose", "proposed", "proposes", "present", "presents", "presented", "shows", "shown",
+    "demonstrate", "demonstrates", "introduce", "introduces", "explore", "explores", "exploring",
+    "discuss", "discusses", "examine", "examines", "analyze", "analyzes", "provide", "provides",
+    "allow", "allows", "enable", "enables", "improve", "improves", "reduce", "reduces",
+    "increase", "increases", "accelerate", "accelerates", "require", "requires", "contain",
+    "contains", "include", "includes", "support", "supports", "offer", "offers", "become",
+    "becomes", "remain", "remains", "suggest", "suggests", "reveal", "reveals", "explain",
+    "explains", "describe", "describes", "compare", "compares", "define", "defines", "need",
+    "needs", "towards", "beyond", "across", "within", "method", "methods", "approach", "model",
+    "models", "system", "systems", "framework", "result", "results", "analysis", "performance",
+    "evaluation", "novel", "efficient", "effective", "robust", "scalable", "single", "multi",
+    "weist", "lehnt", "setzt", "nimmt", "sieht", "hält", "lässt", "spricht", "schreibt",
+    "meldet", "droht", "steigt", "sinkt", "wächst", "zieht", "trifft", "wirft", "greift",
+    "sorgt", "ruft", "klagt", "entscheidet", "beschließt", "verlangt", "schlägt", "erwartet",
+    "begrüßt", "betont", "antrag", "frage", "thema", "grund", "weise", "ende", "anfang",
+    "mitte", "blick", "rolle", "punkt", "zahl", "wert", "form", "platz", "tage", "woche",
+    "monat", "menschen", "leute", "leben",
+}
+
+# Pure format, platform & catalog boilerplate that belongs in card.format / card.adapterId / card.audioQuality — NOT in Recipe topics!
+META_FORMAT_TAGS = {
+    "audio", "video", "image", "images", "foto", "fotos", "photo", "photos", "text",
+    "paper", "forschung", "buch", "bücher", "book", "books", "volltext", "fulltext",
+    "audius", "bandcamp", "mixcloud", "soundcloud", "radio", "livestream", "stream",
+    "lossless", "lokal", "local", "peertube", "dailymotion", "vimeo", "discogs",
+    "musicbrainz", "freesound", "sample", "samples", "dj-set", "wikimedia", "wikipedia",
+    "arena", "are-na", "gallery", "galerie", "smallweb", "indieweb", "marginalia",
+    "discourse", "lemmy", "fediverse", "forum", "public-domain", "cc0", "open-access",
+    "pdf", "rss", "atom", "web", "feed", "news", "blog", "post", "posts", "article",
+    "general", "uncategorized", "home", "music", "musik", "track", "song", "album",
+    "mp3", "flac", "wav", "nasa", "accessible-book", "protected-daisy", "in-library",
+    "lending-library", "overdrive", "internet-archive", "large-type-books", "youtube",
 }
 
 EDITORIAL_TAG_RULES: list[tuple[str, re.Pattern[str]]] = [
@@ -649,19 +697,72 @@ EDITORIAL_TAG_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("drama", re.compile(r"\b(?:slams?|blasts?|feud|backlash|outrage|controversy|under\s+fire|fires?\s+back|clapback|scandal|skandal|shitstorm|eklat|drama|netizens?\s+(?:slam|outraged|furious))\b", re.I)),
     ("gerüchte", re.compile(r"\b(?:rumors?|rumours?|allegedly|unconfirmed|dating\s+rumor|leaked|gerüchte?|spekulation(?:en)?|angeblich)\b", re.I)),
     ("hype", re.compile(r"\b(?:goes?\s+viral|breaks?\s+the\s+internet|you\s+won['’]t\s+believe|jaw-?dropping|mind-?blowing|shocks?\s+fans|clickbait|hot\s+take)\b", re.I)),
-    # Transparent craft / genre / subject signals
+    # Art, culture, architecture, film, literature & humanities
+    ("kunst", re.compile(r"\b(?:kunst(?:werk|geschichte)?|malerei|skulptur|ausstellung|vernissage|fine\s+art|visual\s+art|contemporary\s+art|paintings?|sculptures?|exhibitions?|curat(?:or|ion|ed)|bauhaus|avant-?garde|installation\s+art)\b", re.I)),
+    ("fotografie", re.compile(r"\b(?:fotografie|photography|photographer|analog\s+film|35mm|leica|darkroom|gelatin\s+silver|photojournalism|street\s+photography|portrait\s+photography|bildband)\b", re.I)),
+    ("architektur", re.compile(r"(?:\b(?:architektur|architects?|architectural|städtebau|baukultur|bauwerk|facade|fassade|brutalis[mt]|pavilions?|timber\s+frame|holzbau|denkmalschutz)\b|(?<!transformer\s)(?<!neural\s)(?<!software\s)(?<!system\s)(?<!network\s)(?<!model\s)(?<!cpu\s)(?<!hardware\s)\barchitecture\b)", re.I)),
+    ("urbanismus", re.compile(r"\b(?:urbanis[mt]|urban\s+planning|stadtplanung|stadtentwicklung|gentrifizierung|gentrification|public\s+space|öpnv|public\s+transit|bicycle\s+infrastructure|wohnungsbau|housing\s+crisis)\b", re.I)),
+    ("design", re.compile(r"\b(?:typography|typografie|swiss\s+grid|design\s+system|bauhaus|dieter\s+rams|editorial\s+design|graphic\s+design|industrial\s+design|grafikdesign|produktdesign|book\s+design|interaction\s+design)\b", re.I)),
+    ("film", re.compile(r"\b(?:cinema|kino|filmmak(?:er|ing)|director|regisseur|cinematography|documentary|dokumentarfilm|screenplay|drehbuch|film\s+festival|berlinale|cannes|arthouse|criterion|35mm\s+print)\b", re.I)),
+    ("theater", re.compile(r"\b(?:theater|theatre|bühne|inszenierung|dramaturgie|schauspiel|oper|opera|performance\s+art|tanztheater|volksbühne)\b", re.I)),
+    ("literatur", re.compile(r"\b(?:literatur|literature|novels?|roman|erzählung|schriftsteller|buchkritik|literary|poet(?:ry|ik|s)?|lyrik|gedicht(?:e)?|essayistik|verlag|publishing)\b", re.I)),
+    ("philosophie", re.compile(r"\b(?:philosoph(?:ie|y|ers?|ical|isch)|epistemolog\w*|ontolog\w*|ethik|ethics|phenomenolog\w*|phänomenolog\w*|dialectic\w*|dialektik|metaphysic\w*|existentialis\w*|stoic\w*|frankfurt\s+school|kritische\s+theorie|žižek|zizek|benjamin|adorno|foucault|arendt|deleuze)\b", re.I)),
+    ("geschichte", re.compile(r"\b(?:geschichte|history|histor(?:ian|ians|ical|isch|ische)|archäolog\w*|archaeolog\w*|antike|mittelalter|cold\s+war|kalter\s+krieg|colonial\w*|kolonial\w*|jahrhundert|century|zeitgeschichte|oral\s+history)\b", re.I)),
+    ("museum", re.compile(r"\b(?:museum|museen|sammlung|collection\s+care|provenienz|provenance|restitution|kurator\w*|curatorial)\b", re.I)),
+    ("kultur", re.compile(r"\b(?:kulturpolitik|cultural\s+policy|kulturgeschichte|subkultur|subculture|gegenkultur|counterculture|popkultur|alltagskultur)\b", re.I)),
+    ("handwerk", re.compile(r"\b(?:handwerk|woodworking|tischlerei|keramik|ceramics|pottery|letterpress|buchdruck|bookbinding|buchbinderei|weaving|textil|carpentry|blacksmith|diy|selbstbau|maker)\b", re.I)),
+    ("archiv", re.compile(r"\b(?:archive\.org|internet\s+archive|archiv|retro|vintage|preservation|langzeitarchiv)\b", re.I)),
+    # Society, politics, economics & media
+    ("politik", re.compile(r"\b(?:politik|politics|political|parlament|parliament|bundestag|regierung|government|elections?|wahl(?:en|kampf)?|verfassung|constitution|außenpolitik|foreign\s+policy|gesetzgebung)\b", re.I)),
+    ("geopolitik", re.compile(r"\b(?:geopoliti(?:k|cs|cal)|diplomacy|diplomatie|sanktionen|sanctions|nato|united\s+nations|vereinte\s+nationen|seegerichtshof|völkerrecht|international\s+law|sovereignty)\b", re.I)),
+    ("gesellschaft", re.compile(r"\b(?:gesellschaft|society|social\s+policy|sozialpolitik|ungleichheit|inequality|gemeinwohl|commons|zivilgesellschaft|civil\s+society|demografie|arbeitswelt|labor\s+union|gewerkschaft)\b", re.I)),
+    ("wirtschaft", re.compile(r"\b(?:wirtschaft|economics|economy|inflation|konjunktur|arbeitsmarkt|central\s+bank|ezb|mindestlohn|capitalism|kapitalismus|degrowth|postwachstum|genossenschaft|cooperative)\b", re.I)),
+    ("demokratie", re.compile(r"\b(?:demokratie|democracy|democratic|rechtsstaat|rule\s+of\s+law|bürgerbeteiligung|citizen\s+assembly|wahlrecht|menschenrechte|human\s+rights)\b", re.I)),
+    ("medien", re.compile(r"\b(?:medienkritik|journalismus|journalism|investigativ\w*|pressefreiheit|press\s+freedom|öffentlich-?rechtlich|public\s+broadcast\w*|medienkompetenz|desinformation|disinformation|propaganda)\b", re.I)),
+    ("netzpolitik", re.compile(r"\b(?:netzpolitik|digital\s+rights|überwachung|surveillance|chatkontrolle|open\s+data|net\s+neutrality|netzneutralität|urheberrecht|copyright\s+reform|interoperabilität|dma|dsa)\b", re.I)),
+    ("soziologie", re.compile(r"\b(?:soziolog\w*|sociolog\w*|ethnograph\w*|anthropolog\w*|milieu|habitus|klassenfrage|sozialforschung)\b", re.I)),
+    ("psychologie", re.compile(r"\b(?:psycholog\w*|neuroscien\w*|neurowissenschaft\w*|kognition|cognition|mental\s+health|psychoanalys\w*|achtsamkeit|burnout|aufmerksamkeit|attention\s+economy)\b", re.I)),
+    ("bildung", re.compile(r"\b(?:bildung|education|pädagogik|pedagogy|universität|hochschule|schule|curriculum|didaktik|volkshochschule)\b", re.I)),
+    # Ecology, nature, health, astronomy & everyday life
+    ("klima", re.compile(r"\b(?:klima(?:wandel|schutz|krise|politik)?|climate\s+(?:change|crisis|policy|science)|co2|decarbon\w*|emissions?|ipcc|globale\s+erwärmung|global\s+warming|gletscher|glacier|permafrost)\b", re.I)),
+    ("ökologie", re.compile(r"\b(?:ökolog\w*|ecolog\w*|biodiversit\w*|artenvielfalt|naturschutz|conservation|rewilding|perm[ac]kultur|permaculture|kreislaufwirtschaft|circular\s+economy|nachhaltig\w*|sustainab\w*|waldsterben|moor)\b", re.I)),
+    ("energie", re.compile(r"\b(?:energiewende|renewable\s+energy|erneuerbare|photovoltaik|solar\s+power|windkraft|wind\s+energy|wärmepumpe|stromnetz|battery\s+storage|nuclear\s+fusion|kernfusion)\b", re.I)),
+    ("landwirtschaft", re.compile(r"\b(?:landwirtschaft|agriculture|agroecolog\w*|agrarkultur|demeter|biodynamic|bodenfruchtbarkeit|soil\s+health|regene?rative\s+farming|saatgut|bauernhof)\b", re.I)),
+    ("ernährung", re.compile(r"\b(?:ernährung|nutrition|fermentation|sourdough|sauerteig|gastronomie|culinary|esskultur|food\s+system|kochen|rezeptbuch)\b", re.I)),
+    ("medizin", re.compile(r"\b(?:medizin|medicine|medical|clinical\s+trial|klinische\s+studie|epidemiolog\w*|public\s+health|gesundheitswesen|therapie|immunolog\w*|pharmacolog\w*|impfstoff|vaccines?)\b", re.I)),
+    ("biologie", re.compile(r"\b(?:biolog\w*|genetics|genetik|crispr|microbiome|mikrobiom|mycolog\w*|pilze|fungi|botany|botanik|evolution|marine\s+biology|meeresbiologie|cellular)\b", re.I)),
+    ("astronomie", re.compile(r"\b(?:astronom\w*|astrophysic\w*|exoplanets?|telescopes?|teleskop|james\s+webb|jwst|galaxy|galaxies|galaxie|nebula|black\s+hole|schwarzes\s+loch|supernova|cosmos|kosmos)\b", re.I)),
+    ("raumfahrt", re.compile(r"\b(?:raumfahrt|spaceflight|spacecraft|artemis|apollo|iss|international\s+space\s+station|mars\s+rover|orbital|esa|launch\s+vehicle|satellites?|satellit)\b", re.I)),
+    # Science & technology (broad, not just audio)
+    ("wissenschaft", re.compile(r"\b(?:wissenschaft\w*|scientific|peer-?reviewed|reproducibility|reproduzierbarkeit|forschungsprojekt|interdisziplinär)\b", re.I)),
+    ("physik", re.compile(r"\b(?:physik|physics|thermodynamic\w*|electromagnet\w*|relativity|relativität|particle\s+physics|teilchenphysik|optics|optik|fluid\s+dynamics|condensed\s+matter)\b", re.I)),
+    ("quanten", re.compile(r"\b(?:quantum|quanten(?:computer|mechanik|physik|kryptografie)?|qubits?|entanglement|verschränkung|superconduct\w*|supraleiter)\b", re.I)),
+    ("mathematik", re.compile(r"\b(?:mathematik|mathematics|theorems?|proofs?|topology|topologie|algebra|geometry|geometrie|combinatorics|category\s+theory|stochastic|differential\s+equation)\b", re.I)),
+    ("ki", re.compile(r"\b(?:artificial\s+intelligence|künstliche\s+intelligenz|machine\s+learning|maschinelles\s+lernen|deep\s+learning|neural\s+networks?|transformer\s+(?:model|architecture)|large\s+language\s+models?|llms?|diffusion\s+models?|reinforcement\s+learning)\b", re.I)),
+    ("software", re.compile(r"\b(?:software\s+engineering|compilers?|databases?|datenbank|distributed\s+systems|algorithm(?:us|en|s)?|programming\s+language|type\s+system|debugging)\b", re.I)),
+    ("open-source", re.compile(r"\b(?:open[- ]source|free\s+software|freie\s+software|foss|agpl|gplv3|copyleft|public\s+code|fediverse|activitypub)\b", re.I)),
+    ("hardware", re.compile(r"\b(?:hardware|fpga|microcontroller|mikrocontroller|risc-?v|pcb|circuit|schaltplan|embedded\s+systems|raspberry\s+pi|esp32|right\s+to\s+repair)\b", re.I)),
+    ("security", re.compile(r"\b(?:cybersecurity|infosec|vulnerabilit\w*|schwachstelle|zero-?day|cryptograph\w*|kryptograf\w*|post-?quantum|penetration\s+test|sandbox|supply\s+chain\s+attack)\b", re.I)),
+    ("local-first", re.compile(r"\b(?:local-?first|offline-?first|crdt|sqlite|self-?hosted|peer-?to-?peer)\b", re.I)),
+    ("privacy", re.compile(r"\b(?:privacy|datenschutz|e2ee|end-to-end\s+encrypt|encryption|verschlüsselung)\b", re.I)),
+    ("rust", re.compile(r"\b(?:rust|rustlang|cargo|wasm|webassembly)\b", re.I)),
+    ("linux", re.compile(r"\b(?:linux|kernel|fedora|debian|arch\s+linux|wayland|gnome|kde|silverblue)\b", re.I)),
+    ("robotik", re.compile(r"\b(?:robotik|robotics|autonomous\s+robot|humanoid|actuator|mechatronik)\b", re.I)),
+    ("kybernetik", re.compile(r"\b(?:kybernetik|cybernetics|systems\s+theory|systemtheorie|feedback\s+loop|whole\s+earth|stafford\s+beer|norbert\s+wiener)\b", re.I)),
+    # Specific music, sound & subculture genres (never catch-all #audio!)
+    ("dsp", re.compile(r"\b(?:dsp|zero-delay|biquad|oscillator|wavetable|fft|reverb\s+algorithm|audio\s+plugin|vst3|clap\s+plugin)\b", re.I)),
+    ("synth", re.compile(r"\b(?:synth(?:esizer)?|eurorack|modular\s+synth|analog\s+synth|tape\s+saturation|tape\s+loop|sequencer|drum\s+machine)\b", re.I)),
+    ("klangkunst", re.compile(r"\b(?:sound\s+art|klangkunst|acousmatic|akusmatik|electroacoustic|spatial\s+audio|ambisonic|soundscape|klanginstallation)\b", re.I)),
+    ("field-recording", re.compile(r"\b(?:field\s+record(?:ing|ings)?|phonography|nature\s+sounds|hydrophone|contact\s+mic)\b", re.I)),
+    ("podcast", re.compile(r"\b(?:podcast|hörspiel|radio\s+feature|radio\s+documentary|audio\s+essay)\b", re.I)),
+    ("jazz", re.compile(r"\b(?:jazz|bebop|free\s+jazz|spiritual\s+jazz|modal\s+jazz|saxophone|contrabass|big\s+band)\b", re.I)),
+    ("klassik", re.compile(r"\b(?:classical\s+music|klassische\s+musik|kammermusik|chamber\s+music|symphony|sinfonie|string\s+quartet|streichquartett|baroque|barock|neue\s+musik)\b", re.I)),
+    ("ambient", re.compile(r"\b(?:ambient|drone\s+music|minimalism|generative\s+music|brian\s+eno)\b", re.I)),
+    ("experimental", re.compile(r"\b(?:experimental\s+music|musique\s+concr[eè]te|avant-?garde\s+music|microsound|glitch\s+music|noise\s+music)\b", re.I)),
     ("kpop", re.compile(r"\b(?:k-?pop|bts|blackpink|newjeans|stray\s+kids|seventeen|aespa|le\s+sserafim|ateez|enhypen|twice|itzy|jungkook|jimin|suga|taehyung|jennie|jisoo|hybe|sm\s+entertainment|jyp|yg\s+entertainment)\b", re.I)),
     ("live-vocals", re.compile(r"\b(?:live\s+vocals?|unplugged|tiny\s+desk|acoustic|live\s+session|live\s+band|encore|a\s+cappella|raw\s+mic)\b", re.I)),
     ("choreo", re.compile(r"\b(?:choreo(?:graphy)?|dance\s+practice|practice\s+room|stage\s+mix|performance\s+video)\b", re.I)),
     ("backstage", re.compile(r"\b(?:backstage|behind\s+the\s+scenes|studio\s+diary|making\s+of|rehearsal)\b", re.I)),
-    ("dsp", re.compile(r"\b(?:dsp|zero-delay|biquad|oscillator|synthesizer|eurorack|reverb|compressor|wavetable|fft)\b", re.I)),
-    ("audio", re.compile(r"\b(?:audio|synth(?:esizer)?|podcast|soundboard|mastering|mixdown|vinyl|turntable|tape\s+saturation)\b", re.I)),
-    ("local-first", re.compile(r"\b(?:local-?first|offline-?first|crdt|sqlite|self-?hosted|peer-?to-?peer)\b", re.I)),
-    ("privacy", re.compile(r"\b(?:privacy|datenschutz|e2ee|end-to-end\s+encrypt|encryption|verschlüsselung)\b", re.I)),
-    ("design", re.compile(r"\b(?:typography|typografie|swiss\s+grid|design\s+system|bauhaus|dieter\s+rams|editorial\s+design)\b", re.I)),
-    ("rust", re.compile(r"\b(?:rust|rustlang|cargo|wasm|webassembly)\b", re.I)),
-    ("linux", re.compile(r"\b(?:linux|kernel|fedora|debian|arch\s+linux|wayland|gnome|kde)\b", re.I)),
-    ("archiv", re.compile(r"\b(?:archive\.org|internet\s+archive|archiv|retro|vintage)\b", re.I)),
     ("032c", re.compile(r"\b(?:032c|st\.?\s*agnes|joerg\s+koch)\b", re.I)),
     ("balenciaga", re.compile(r"\b(?:balenciaga|demna|crist[oó]bal)\b", re.I)),
     ("fashion", re.compile(r"\b(?:fashion|couture|runway|menswear|womenswear|ready-to-wear|rtw|tailoring|margiela|rick\s+owens|issey\s+miyake|dazed|anothermag|mode)\b", re.I)),
@@ -681,7 +782,7 @@ EDITORIAL_TAG_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("sci-fi", re.compile(r"\b(?:sci[\s_-]?fi|science\s+fiction)\b", re.I)),
 ]
 
-# v74: Automated Tag Quality Control (canonicalizes noisy variants from external feeds/APIs without ever breaking human subculture casing)
+# v74/v247: Automated Tag Quality Control (canonicalizes noisy variants + bilingual DE/EN topics so Recipes match cleanly!)
 TAG_CANONICAL_ALIASES: dict[str, str] = {
     "hiphop": "hip-hop",
     "hip-hop": "hip-hop",
@@ -709,19 +810,163 @@ TAG_CANONICAL_ALIASES: dict[str, str] = {
     "experimental-music": "experimental",
     "hip-hop-rap": "hip-hop",
     "hiphop-rap": "hip-hop",
+    "architecture": "architektur",
+    "architectural": "architektur",
+    "urbanism": "urbanismus",
+    "urban-planning": "urbanismus",
+    "photography": "fotografie",
+    "photojournalism": "fotografie",
+    "art": "kunst",
+    "arts": "kunst",
+    "fine-art": "kunst",
+    "visual-art": "kunst",
+    "visual-arts": "kunst",
+    "painting": "malerei",
+    "paintings": "malerei",
+    "sculpture": "skulptur",
+    "literature": "literatur",
+    "poetry": "lyrik",
+    "philosophy": "philosophie",
+    "history": "geschichte",
+    "politics": "politik",
+    "geopolitics": "geopolitik",
+    "society": "gesellschaft",
+    "economics": "wirtschaft",
+    "economy": "wirtschaft",
+    "democracy": "demokratie",
+    "climate": "klima",
+    "climate-change": "klima",
+    "ecology": "ökologie",
+    "sustainability": "ökologie",
+    "nature": "natur",
+    "energy": "energie",
+    "agriculture": "landwirtschaft",
+    "nutrition": "ernährung",
+    "food": "ernährung",
+    "cooking": "ernährung",
+    "medicine": "medizin",
+    "health": "medizin",
+    "biology": "biologie",
+    "astronomy": "astronomie",
+    "astrophysics": "astronomie",
+    "space": "raumfahrt",
+    "spaceflight": "raumfahrt",
+    "science": "wissenschaft",
+    "physics": "physik",
+    "mathematics": "mathematik",
+    "math": "mathematik",
+    "quantum": "quanten",
+    "quantum-computing": "quanten",
+    "quantum-physics": "quanten",
+    "ai": "ki",
+    "artificial-intelligence": "ki",
+    "machine-learning": "ki",
+    "deep-learning": "ki",
+    "llm": "ki",
+    "opensource": "open-source",
+    "foss": "open-source",
+    "cybersecurity": "security",
+    "infosec": "security",
+    "robotics": "robotik",
+    "cybernetics": "kybernetik",
+    "cinema": "film",
+    "movies": "film",
+    "theatre": "theater",
+    "culture": "kultur",
+    "typography": "typografie",
+    "journalism": "medien",
+    "media": "medien",
+    "education": "bildung",
+    "sociology": "soziologie",
+    "psychology": "psychologie",
+    "craft": "handwerk",
+    "sound-art": "klangkunst",
+    "field-recordings": "field-recording",
+    "synthesizer": "synth",
+    "synthesizers": "synth",
+    "classical": "klassik",
+    "classical-music": "klassik",
 }
 
-TAG_NOISE_FRAGMENTS = {"hip", "hop", "lo", "fi", "sci", "sub", "pre", "non", "pro", "music", "track", "song", "album", "video"}
+ARXIV_CATEGORY_TAGS: dict[str, str] = {
+    "cs.ai": "ki",
+    "cs.lg": "ki",
+    "cs.cl": "ki",
+    "cs.cv": "ki",
+    "cs.ne": "ki",
+    "cs.ro": "robotik",
+    "cs.cr": "security",
+    "cs.hc": "design",
+    "cs.cy": "gesellschaft",
+    "cs.se": "software",
+    "cs.pl": "software",
+    "cs.db": "software",
+    "cs.dc": "software",
+    "cs.os": "software",
+    "cs.sd": "dsp",
+    "eess.as": "dsp",
+    "eess.sp": "dsp",
+    "quant-ph": "quanten",
+    "astro-ph": "astronomie",
+    "cond-mat": "physik",
+    "hep-th": "physik",
+    "hep-ph": "physik",
+    "hep-ex": "physik",
+    "gr-qc": "physik",
+    "nucl-th": "physik",
+    "physics": "physik",
+    "math": "mathematik",
+    "stat": "mathematik",
+    "q-bio": "biologie",
+    "q-fin": "wirtschaft",
+    "econ": "wirtschaft",
+    "nlin": "physik",
+}
+
+DOMAIN_TOPIC_HINTS: dict[str, str] = {
+    "quantamagazine.org": "wissenschaft",
+    "netzpolitik.org": "netzpolitik",
+    "archdaily.com": "architektur",
+    "dezeen.com": "architektur",
+    "hyperallergic.com": "kunst",
+    "monopol-magazin.de": "kunst",
+    "e-flux.com": "kunst",
+    "perlentaucher.de": "literatur",
+    "lrb.co.uk": "literatur",
+    "aeon.co": "philosophie",
+    "carbonbrief.org": "klima",
+    "publicdomainreview.org": "geschichte",
+    "itsnicethat.com": "design",
+    "brandnew": "design",
+    "letterformarchive.org": "typografie",
+    "mubi.com": "film",
+    "criterion.com": "film",
+}
 
 
-def _canonicalize_auto_tag(raw: str) -> str:
-    """Clean & canonicalize machine-extracted tags (prevents #hip + #hop splits and #hiphop/#hip-hop duplicates)."""
+def _arxiv_cat_to_tag(cat: str) -> str:
+    c = clean_ws(cat or "").lower()
+    if not c:
+        return ""
+    if c in ARXIV_CATEGORY_TAGS:
+        return ARXIV_CATEGORY_TAGS[c]
+    prefix = c.split(".", 1)[0]
+    return ARXIV_CATEGORY_TAGS.get(prefix, "")
+
+
+TAG_NOISE_FRAGMENTS = {"hip", "hop", "lo", "fi", "sci", "sub", "pre", "non", "pro", "music", "track", "song", "album", "video", "audio", "foto", "photo", "image"}
+
+
+def _canonicalize_auto_tag(raw: str, *, allow_meta: bool = False) -> str:
+    """Clean & canonicalize machine-extracted tags (prevents #hip + #hop splits, duplicates & format/platform pollution)."""
     s = re.sub(r"[^a-z0-9äöüß-]+", "-", clean_ws(raw or "").lower()).strip("-")
     s = re.sub(r"-{2,}", "-", s)
     if not s:
         return ""
     s = TAG_CANONICAL_ALIASES.get(s, s)
-    if len(s) < 2 or len(s) > 24 or s in TAG_NOISE_FRAGMENTS or s.isdigit():
+    if len(s) < 2 or len(s) > 24 or s.isdigit():
+        return ""
+    if not allow_meta and (s in TAG_NOISE_FRAGMENTS or s in META_FORMAT_TAGS):
         return ""
     return s
 
@@ -736,68 +981,85 @@ def extract_content_tags(
     is_youtube: bool = False,
     max_tags: int = 6,
 ) -> tuple[list[str], list[str]]:
-    """Deterministic, 100% local content tagging from explicit categories + title/body signals & keywords.
-    Returns (tags[:max_tags], text_terms[:10]).
+    """Deterministic, 100% local topic tagging from curated taxonomy + explicit subjects + distinctive terms.
+    Format & platform labels (audio/video/foto/bandcamp/audius/paper/buch/rss) stay in card.format & card.source,
+    never polluting Recipe topics! Returns (tags[:max_tags], text_terms[:10]).
     """
     tags: list[str] = []
     generic_skip = {"rss", "atom", "web", "feed", "news", "general", "uncategorized", "home", "blog", "post"}
 
-    def add_tag(raw: str) -> None:
-        slug = _canonicalize_auto_tag(raw)
+    def add_tag(raw: str, *, allow_meta: bool = False) -> None:
+        slug = _canonicalize_auto_tag(raw, allow_meta=allow_meta)
         if slug and slug not in tags:
             tags.append(slug)
 
-    # 1. Explicit feed/meta categories first (skip empty/generic boilerplate)
-    for raw in existing_tags or []:
-        slug = _canonicalize_auto_tag(raw)
-        if slug and slug not in generic_skip and slug not in tags:
-            tags.append(slug)
-
-    # 2. Honest media format signals
-    if is_youtube:
-        add_tag("youtube")
-    if has_audio:
-        add_tag("audio")
-
-    # 3. Transparent editorial & negative-filter signal rules (checked on title + lead text)
+    # 1. Transparent multidisciplinary topic & negative-filter rules FIRST (checked on title + lead text)
     clean_title = re.sub(r"https?://\S+", " ", title or "")
-    clean_body = re.sub(r"https?://\S+", " ", (body or "")[:500])
+    clean_body = re.sub(r"https?://\S+", " ", (body or "")[:650])
     haystack = f"{clean_title}\n{clean_body}"
     for tag_slug, pattern in EDITORIAL_TAG_RULES:
         if pattern.search(haystack):
             add_tag(tag_slug)
 
+    # 2. Domain-level editorial hint (only for specialized publications, never generic hosts)
+    dom_norm = re.sub(r"^www\.", "", clean_ws(domain or "").lower())
+    if dom_norm in DOMAIN_TOPIC_HINTS:
+        add_tag(DOMAIN_TOPIC_HINTS[dom_norm])
+
+    # 3. Explicit feed/adapter subjects & genres (filter pure format/platform boilerplate)
+    for raw in existing_tags or []:
+        raw_low = clean_ws(str(raw or "")).lower()
+        # Preserve explicitly tagged Nina Protocol links (distill provenance compatibility)
+        allow_m = raw_low == "nina-protocol"
+        slug = _canonicalize_auto_tag(raw_low, allow_meta=allow_m)
+        if slug and slug not in generic_skip and slug not in tags:
+            tags.append(slug)
+
     # 4. Frequency-weighted distinctive content terms from title (2.5x) & body (1x)
     scores: dict[str, float] = {}
     first_pos: dict[str, int] = {}
     token_re = re.compile(r"[A-Za-zÄÖÜäöüß][A-Za-z0-9ÄÖÜäöüß-]{2,19}")
-    host_root = re.sub(r"[^a-z0-9]+", "", (domain or "").split(".")[0].lower())
+    host_root = re.sub(r"[^a-z0-9]+", "", (dom_norm.split(".")[0] if dom_norm else ""))
 
     def scan_text(txt: str, weight: float, base_pos: int) -> None:
         for idx, m in enumerate(token_re.finditer(txt)):
             tok = m.group(0).lower().strip("-")
-            if len(tok) < 3 or tok in TAG_STOPWORDS or tok in generic_skip or tok.isdigit():
+            if len(tok) < 3 or tok in TAG_STOPWORDS or tok in generic_skip or tok in META_FORMAT_TAGS or tok.isdigit():
                 continue
             if re.match(r"^[a-z]-\d", tok):
                 continue
             if tok == host_root and len(tok) <= 6:
                 continue
-            scores[tok] = scores.get(tok, 0.0) + weight
-            if tok not in first_pos:
-                first_pos[tok] = base_pos + idx
+            canon = TAG_CANONICAL_ALIASES.get(tok, tok)
+            if canon in META_FORMAT_TAGS or canon in TAG_NOISE_FRAGMENTS:
+                continue
+            scores[canon] = scores.get(canon, 0.0) + weight
+            if canon not in first_pos:
+                first_pos[canon] = base_pos + idx
 
     scan_text(clean_title, 2.5, 0)
     scan_text(clean_body, 1.0, 100)
 
+    # Prefer curated taxonomy + repeated/title terms; never pad strong curated cards with single-hit body filler words
     ranked_terms = sorted(scores.keys(), key=lambda t: (-scores[t], first_pos.get(t, 999), t))
+    curated_count = len(tags)
+    target_cap = max(3, min(max_tags, 5))
+    min_kw_score = 2.0 if curated_count >= 2 else 1.0
     for term in ranked_terms:
-        if len(tags) >= max_tags:
+        if len(tags) >= target_cap:
             break
+        if scores.get(term, 0.0) < min_kw_score and len(tags) >= 2:
+            continue
         add_tag(term)
 
-    if not tags:
-        add_tag(host_root or "web")
-        add_tag("rss")
+    # Keep YouTube origin tag ONLY at the very end when explicitly flagged (frontend Recipe Radar strips it as platform meta)
+    if is_youtube and "youtube" not in tags:
+        if len(tags) >= max_tags:
+            tags = tags[: max_tags - 1]
+        tags.append("youtube")
+
+    if not tags and host_root and host_root not in META_FORMAT_TAGS and len(host_root) >= 3:
+        tags.append(host_root[:22])
 
     text_terms = list(dict.fromkeys([*tags, *ranked_terms]))[:10]
     return tags[:max_tags], text_terms
@@ -2065,7 +2327,7 @@ def distill_pdf_bytes_to_card(raw_bytes: bytes, url: str, fallback_title: str = 
     ]
     if doi_val:
         outgoing.append({"id": f"lnk-doi-{cid.split(':')[1]}", "label": f"DOI · {doi_val}", "url": f"https://doi.org/{doi_val}", "status": "ok"})
-    tags, text_terms = extract_content_tags(title, lead, domain, existing_tags=["paper", "open-access", "pdf"])
+    tags, text_terms = extract_content_tags(title, lead, domain, existing_tags=[])
     return {
         "card": {
             "id": card_id,
@@ -2503,11 +2765,11 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
     body = clean_ws(re.sub(r"\*\*", "", lead_text or desc or title))[:260]
     tags_raw = [t.strip().lower() for t in re.split(r"[,;/#]+", parser.meta.get("keywords", "")) if t.strip()]
     if is_bandcamp:
-        tags_raw = [*bc_meta.get("tags", []), "bandcamp", *tags_raw]
+        tags_raw = [*bc_meta.get("tags", []), *tags_raw]
     elif is_nina:
         tags_raw = [*nina_meta.get("tags", []), *tags_raw]
     elif is_discogs:
-        tags_raw = [*dg_meta.get("tags", []), "discogs", *tags_raw]
+        tags_raw = [*dg_meta.get("tags", []), *tags_raw]
     tags, text_terms = extract_content_tags(
         title,
         body,
@@ -2516,8 +2778,6 @@ def distill_html_to_card(html_text: str, url: str) -> dict:
         has_audio=has_audio,
         is_youtube=bool(yt_vid),
     )
-    if not tags_raw and not has_audio and not has_video and "essay" not in tags and len(tags) < 6:
-        tags.append("essay")
 
     cid = make_cid(url + title)
     card_id = f"web-{cid.split(':')[1]}"
@@ -3507,7 +3767,13 @@ class LocalMediaLibrary:
             blocks.append({"type": "text", "text": body})
             cid = make_cid(f"local:{it['token']}")
             is_lossless = ext_lbl in ("FLAC", "WAV", "AIFF", "ALAC")
-            tags = [t for t in ["lokal", it["kind"], ("lossless" if is_lossless else ""), it["genre"], _slug_tag(artist.split(" ")[0])] if t]
+            tags, loc_terms = extract_content_tags(
+                title,
+                f"{artist} {album}",
+                "local",
+                existing_tags=[it["genre"]],
+                max_tags=5,
+            )
             cards.append({
                 "id": f"ad-loc-{it['token'][:10]}",
                 "cid": cid,
@@ -3599,7 +3865,7 @@ def _adapter_audius(query: str, limit: int, keys: dict, *, allow_local_test: boo
         body = desc or f"{artist}{f' · {genre}' if genre else ''} ({dur // 60}:{dur % 60:02d})"
         blocks.append({"type": "text", "text": body})
         cid = make_cid(f"audius:{tid}")
-        tags = list(dict.fromkeys(t for t in ["audio", "audius", _slug_tag(genre), _slug_tag(mood), _slug_tag(artist.split(" ")[0])] if t))[:6]
+        tags, au_terms = extract_content_tags(title, f"{artist} {desc}", "audius.co", existing_tags=[genre, mood], max_tags=5)
         cards.append({
             "id": f"ad-au-{cid.split(':')[1]}",
             "cid": cid,
@@ -3620,7 +3886,7 @@ def _adapter_audius(query: str, limit: int, keys: dict, *, allow_local_test: boo
             "visibility": "public",
             "blocks": blocks,
             "outgoingLinks": _adapter_link(link, f"Audius · {artist} — {title}"),
-            "signals": {"text": {"terms": tags, "era": None}},
+            "signals": {"text": {"terms": au_terms, "era": None}},
         })
     return cards
 
@@ -3665,7 +3931,7 @@ def _adapter_radio_browser(query: str, limit: int, keys: dict, *, allow_local_te
         favicon_raw = str(st.get("favicon") or "").strip()
         cover = proxy_image_url(favicon_raw) if favicon_raw and not favicon_raw.lower().endswith(".svg") else ""
         raw_tags = [t.strip() for t in str(st.get("tags") or "").split(",") if t.strip()]
-        tags = list(dict.fromkeys(t for t in ["radio", "livestream", "audio", *(_slug_tag(x) for x in raw_tags[:4])] if t))[:6]
+        tags, rb_terms = extract_content_tags(name, " ".join(raw_tags[:6]), "radio-browser.info", existing_tags=raw_tags[:5], max_tags=5)
         blocks: list[dict] = [{
             "type": "audio",
             "adapterId": "radio_browser",
@@ -3738,7 +4004,7 @@ def _adapter_mixcloud(query: str, limit: int, keys: dict, *, allow_local_test: b
         cover_raw = str(pics.get("extra_large") or pics.get("large") or pics.get("medium") or "").strip()
         cover = proxy_image_url(cover_raw) if cover_raw else ""
         m_tags = [str(tg.get("name") or "") for tg in (item.get("tags") or [])[:5] if isinstance(tg, dict)]
-        tags = list(dict.fromkeys(t for t in ["mixcloud", "dj-set", "audio", *(_slug_tag(x) for x in m_tags)] if t))[:6]
+        tags, mc_terms = extract_content_tags(title, f"{author} {' '.join(m_tags)}", "mixcloud.com", existing_tags=m_tags[:5], max_tags=5)
         embed_url = f"https://player-widget.mixcloud.com/widget/iframe?hide_cover=1&light=1&feed={urllib.parse.quote(mkey, safe='')}"
         dur_txt = f"{dur // 3600}h {(dur % 3600) // 60:02d}m" if dur >= 3600 else f"{dur // 60}:{dur % 60:02d}"
         blocks: list[dict] = [{
@@ -3811,7 +4077,8 @@ def _adapter_cleveland_art(query: str, limit: int, keys: dict, *, allow_local_te
         body = desc or " · ".join(x for x in (artist, date_s, tech, "CC0 Public Domain") if x)
         link = str(item.get("url") or f"https://www.clevelandart.org/art/{aid}").strip()
         cid = make_cid(f"cma:{aid}")
-        tags = list(dict.fromkeys(t for t in ["kunst", "public-domain", "cc0", _slug_tag(str(item.get("type") or "")), _slug_tag(artist.split(" ")[0])] if t))[:6]
+        art_hints = ["kunst", str(item.get("type") or ""), str(item.get("department") or ""), str(item.get("culture") or "")]
+        tags, cma_terms = extract_content_tags(title, body, "clevelandart.org", existing_tags=art_hints, max_tags=5)
         cards.append({
             "id": f"ad-cma-{cid.split(':')[1]}",
             "cid": cid,
@@ -3836,7 +4103,7 @@ def _adapter_cleveland_art(query: str, limit: int, keys: dict, *, allow_local_te
                 {"type": "text", "text": body},
             ],
             "outgoingLinks": _adapter_link(link, f"Cleveland Museum · {title}"),
-            "signals": {"text": {"terms": tags, "era": era}},
+            "signals": {"text": {"terms": cma_terms, "era": era}},
         })
     return cards
 
@@ -3871,8 +4138,8 @@ def _adapter_nasa(query: str, limit: int, keys: dict, *, allow_local_test: bool 
         ym = re.search(r"\b(19\d\d|20\d\d)\b", date_c)
         era = int(ym.group(1)) if ym else None
         desc = clean_ws(strip_html_tags(str(d.get("description") or "")))[:220] or f"NASA Public-Domain Archiv ({center})"
-        kws = d.get("keywords") if isinstance(d.get("keywords"), list) else []
-        tags = list(dict.fromkeys(t for t in ["nasa", "foto", "public-domain", *(_slug_tag(k) for k in kws[:4])] if t))[:6]
+        kws = [str(k) for k in (d.get("keywords") or []) if k and not re.match(r"^[A-Z]{2,5}[_-]\d", str(k))]
+        tags, ns_terms = extract_content_tags(title, desc, "nasa.gov", existing_tags=[*kws[:5], "raumfahrt"], max_tags=5)
         page_url = f"https://images.nasa.gov/details/{urllib.parse.quote(nid, safe='')}"
         cid = make_cid(f"nasa:{nid}")
         cards.append({
@@ -3899,7 +4166,7 @@ def _adapter_nasa(query: str, limit: int, keys: dict, *, allow_local_test: bool 
                 {"type": "text", "text": desc},
             ],
             "outgoingLinks": _adapter_link(page_url, f"NASA · {title}"),
-            "signals": {"text": {"terms": tags, "era": era}},
+            "signals": {"text": {"terms": ns_terms, "era": era}},
         })
     return cards
 
@@ -3951,7 +4218,9 @@ def _adapter_archive_audio(query: str, limit: int, keys: dict, *, allow_local_te
         # Block D: Skip Archive.org's ugly auto-generated spectrogram/waveform thumbnails unless real JPEG/Item Image cover art exists!
         has_real_cover = any(f in ("jpeg", "jpeg thumb", "item image") for f in fmt_list)
         is_lossless = any(f in ("flac", "24bit flac", "wave", "apple lossless", "aiff") for f in fmt_list)
-        tags = ["audio"] + (["lossless"] if is_lossless else []) + [t for t in (_slug_tag(s) for s in subj_list[:4]) if t and t not in ("audio", "lossless")]
+        tags, ia_terms = extract_content_tags(title, desc, "archive.org", existing_tags=[str(s) for s in subj_list[:5]], max_tags=4 if is_lossless else 5)
+        if is_lossless and "lossless" not in tags:
+            tags.append("lossless")
         cover = proxy_image_url(f"https://archive.org/services/img/{urllib.parse.quote(ident, safe='')}") if has_real_cover else ""
         item_url = f"https://archive.org/details/{urllib.parse.quote(ident, safe='')}"
         cid = make_cid(f"ia-audio:{ident}")
@@ -3992,7 +4261,7 @@ def _adapter_archive_audio(query: str, limit: int, keys: dict, *, allow_local_te
             "visibility": "public",
             "blocks": blocks,
             "outgoingLinks": _adapter_link(item_url, f"archive.org/{ident}"),
-            "signals": {"text": {"terms": tags, "era": era}},
+            "signals": {"text": {"terms": ia_terms, "era": era}},
         })
     return cards
 
@@ -4019,8 +4288,7 @@ def _adapter_musicbrainz(query: str, limit: int, keys: dict, *, allow_local_test
         labels = [clean_ws(str((li.get("label") or {}).get("name") or "")) for li in (rel.get("label-info") or []) if isinstance(li, dict)]
         labels = [l for l in labels if l]
         country = str(rel.get("country") or "").strip()
-        rel_tags = [_slug_tag(str(tg.get("name") or "")) for tg in (rel.get("tags") or []) if isinstance(tg, dict)]
-        tags = ["music"] + [t for t in rel_tags if t][:4]
+        rel_tags = [str(tg.get("name") or "") for tg in (rel.get("tags") or []) if isinstance(tg, dict) and tg.get("name")]
         body_parts = [artist]
         if labels:
             body_parts.append(labels[0])
@@ -4029,6 +4297,7 @@ def _adapter_musicbrainz(query: str, limit: int, keys: dict, *, allow_local_test
         if country:
             body_parts.append(country)
         body = " · ".join(body_parts)
+        tags, mb_terms = extract_content_tags(title, body, "musicbrainz.org", existing_tags=rel_tags[:5], max_tags=5)
         url = f"https://musicbrainz.org/release/{mbid}"
         cid = make_cid(f"mb:{mbid}")
         cards.append({
@@ -4082,7 +4351,7 @@ def _adapter_discogs(query: str, limit: int, keys: dict, *, allow_local_test: bo
         cover = proxy_image_url(str(item.get("cover_image") or item.get("thumb") or ""))
         uri = str(item.get("uri") or "").strip()
         full_url = urllib.parse.urljoin("https://www.discogs.com", uri) if uri else ""
-        tags = ["vinyl"] + [t for t in (_slug_tag(s) for s in styles) if t][:4]
+        tags, dg_terms = extract_content_tags(rel_title, f"{author} {' '.join(styles)}", "discogs.com", existing_tags=styles, max_tags=5)
         body_bits = []
         if labels:
             body_bits.append(labels[0])
@@ -4146,7 +4415,8 @@ def _adapter_freesound(query: str, limit: int, keys: dict, *, allow_local_test: 
         previews = item.get("previews") or {}
         prev_url = str(previews.get("preview-hq-mp3") or previews.get("preview-lq-mp3") or "").strip()
         desc = clean_ws(strip_html_tags(str(item.get("description") or "")))[:200]
-        tags = ["audio", "sample"] + [t for t in (_slug_tag(x) for x in (item.get("tags") or [])[:3]) if t]
+        fs_raw_tags = [str(x) for x in (item.get("tags") or [])[:5] if x]
+        tags, fs_terms = extract_content_tags(title, desc, "freesound.org", existing_tags=fs_raw_tags, max_tags=5)
         blocks: list[dict] = []
         if prev_url:
             blocks.append({
@@ -4340,15 +4610,18 @@ def _adapter_openlibrary(query: str, limit: int, keys: dict, *, allow_local_test
         era = int(doc["first_publish_year"]) if str(doc.get("first_publish_year") or "").isdigit() else None
         cover_id = doc.get("cover_i")
         cover = proxy_image_url(f"https://covers.openlibrary.org/b/id/{cover_id}-M.jpg") if cover_id else ""
-        subjs = [clean_ws(str(s)) for s in (doc.get("subject") or [])[:4]]
+        subjs = [
+            clean_ws(str(s)) for s in (doc.get("subject") or [])[:8]
+            if not re.search(r"(?:accessible\s+book|protected\s+daisy|in\s+library|lending\s+library|overdrive|internet\s+archive|large\s+type)", str(s or ""), re.I)
+        ][:5]
         ia_list = [str(x).strip() for x in (doc.get("ia") or []) if str(x).strip()]
         # Prefer non-lend-only open Archive scans (avoid *0000* lend-only scans when an open scan exists!)
         ia_list.sort(key=lambda x: (1 if "0000" in x else 0, len(x)))
         ebook_access = str(doc.get("ebook_access") or "").strip().lower()
         is_readable = bool((doc.get("public_scan_b") or ebook_access == "public") and ia_list)
         ia_id = ia_list[0] if is_readable else ""
-        tags = ["buch"] + (["volltext"] if is_readable else []) + [t for t in (_slug_tag(s) for s in subjs) if t and t not in ("buch", "volltext")][:3]
         body = f"{author}{f' · {era}' if era else ''}{f' · ' + ', '.join(subjs[:3]) if subjs else ''}"
+        tags, ol_terms = extract_content_tags(title, body, "openlibrary.org", existing_tags=subjs, max_tags=5)
         blocks: list[dict] = []
         if cover:
             blocks.append({"type": "image", "imageUrl": cover, "caption": f"Buchcover · {title}"})
@@ -4384,7 +4657,7 @@ def _adapter_openlibrary(query: str, limit: int, keys: dict, *, allow_local_test
             "visibility": "public",
             "blocks": blocks,
             "outgoingLinks": links,
-            "signals": {"text": {"terms": tags, "era": era}},
+            "signals": {"text": {"terms": ol_terms, "era": era}},
         })
     return cards
 
@@ -4405,11 +4678,17 @@ def _adapter_arxiv(query: str, limit: int, keys: dict, *, allow_local_test: bool
             ym = re.search(r"\b(19\d\d|20[0-2]\d)\b", published)
             era = int(ym.group(1)) if ym else None
             authors = []
+            cat_tags = []
             for ch in entry:
-                if _strip_ns(ch.tag) == "author":
+                stag = _strip_ns(ch.tag)
+                if stag == "author":
                     nm = clean_ws(_child_text(ch, "name"))
                     if nm:
                         authors.append(nm)
+                elif stag in ("category", "primary_category"):
+                    ct = _arxiv_cat_to_tag(ch.attrib.get("term", ""))
+                    if ct and ct not in cat_tags:
+                        cat_tags.append(ct)
             author = ", ".join(authors[:2]) + (" et al." if len(authors) > 2 else "") if authors else "arXiv"
             if not title:
                 continue
@@ -4420,12 +4699,14 @@ def _adapter_arxiv(query: str, limit: int, keys: dict, *, allow_local_test: bool
             if m_axid:
                 html_paper_url = f"https://arxiv.org/html/{m_axid.group(1)}"
                 out_links = _adapter_link(html_paper_url, f"Volltext HTML · arXiv {m_axid.group(1)}") + out_links
+            ax_tags, ax_terms = extract_content_tags(title, summary, "arxiv.org", existing_tags=cat_tags, max_tags=5)
             cards.append({
                 "id": f"ad-ax-{cid.split(':')[1]}",
                 "cid": cid,
                 "pool": "adapter",
                 "adapterId": "arxiv",
                 "isLiveAdapter": True,
+                "format": "paper",
                 "cluster": "arXiv",
                 "author": author[:48],
                 "initials": "AX",
@@ -4433,12 +4714,12 @@ def _adapter_arxiv(query: str, limit: int, keys: dict, *, allow_local_test: bool
                 "title": title[:140],
                 "body": summary[:230],
                 "meta": f"arXiv Paper{f' · {era}' if era else ''}",
-                "tags": ["paper", "forschung"],
+                "tags": ax_tags,
                 "minutesAgo": 35,
                 "visibility": "public",
                 "blocks": [{"type": "text", "text": summary[:1200] or title}],
                 "outgoingLinks": out_links,
-                "signals": {"text": {"terms": ["paper", "forschung"], "era": era}},
+                "signals": {"text": {"terms": ax_terms, "era": era}},
             })
             if len(cards) >= limit:
                 break
@@ -4467,6 +4748,8 @@ def _adapter_arxiv(query: str, limit: int, keys: dict, *, allow_local_test: bool
             abstract = clean_ws(strip_html_tags(str(it.get("abstract") or "")))[:1000]
             pub_parts = ((it.get("issued") or {}).get("date-parts") or [[]])[0]
             era = int(pub_parts[0]) if pub_parts and str(pub_parts[0]).isdigit() else None
+            cr_subjs = [clean_ws(str(s)) for s in (it.get("subject") or [])[:4] if s]
+            cr_tags, cr_terms = extract_content_tags(title, abstract, "crossref.org", existing_tags=cr_subjs, max_tags=5)
             cid = make_cid(f"crossref:{url}")
             cards.append({
                 "id": f"ad-ax-{cid.split(':')[1]}",
@@ -4474,6 +4757,7 @@ def _adapter_arxiv(query: str, limit: int, keys: dict, *, allow_local_test: bool
                 "pool": "adapter",
                 "adapterId": "arxiv",
                 "isLiveAdapter": True,
+                "format": "paper",
                 "cluster": "Forschung",
                 "author": author[:48],
                 "initials": "AX",
@@ -4481,12 +4765,12 @@ def _adapter_arxiv(query: str, limit: int, keys: dict, *, allow_local_test: bool
                 "title": title,
                 "body": (abstract[:230] if abstract else f"{author} · {it.get('publisher') or 'Paper'}"),
                 "meta": f"Paper{f' · {era}' if era else ''}",
-                "tags": ["paper", "forschung"],
+                "tags": cr_tags,
                 "minutesAgo": 35,
                 "visibility": "public",
                 "blocks": [{"type": "text", "text": abstract or f"{title} — {author}"}],
                 "outgoingLinks": _adapter_link(url, f"Paper · {title}"),
-                "signals": {"text": {"terms": ["paper", "forschung"], "era": era}},
+                "signals": {"text": {"terms": cr_terms, "era": era}},
             })
     return cards
 
@@ -4535,7 +4819,7 @@ def _adapter_bandcamp(query: str, limit: int, keys: dict, *, allow_local_test: b
             )
             cover = proxy_image_url(cover_raw) if cover_raw else ""
             raw_tag_list = it.get("tag_names") if isinstance(it.get("tag_names"), list) else []
-            tags = list(dict.fromkeys(["bandcamp", *(_slug_tag(str(t)) for t in raw_tag_list if t)]))[:6]
+            tags, bc_terms = extract_content_tags(title, f"{artist} {' '.join(str(t) for t in raw_tag_list[:6])}", "bandcamp.com", existing_tags=[str(t) for t in raw_tag_list[:6] if t], max_tags=5)
             loc = clean_ws(str(it.get("location") or ""))[:40]
             bc_type = str(it.get("type") or "").strip().lower()
             bc_id = str(it.get("id") or "").strip()
@@ -4620,7 +4904,7 @@ def _adapter_bandcamp(query: str, limit: int, keys: dict, *, allow_local_test: b
         cover = proxy_image_url(html.unescape(m_img.group(1))) if m_img else ""
         m_tags = re.search(r'<div[^>]+class=["\'][^"\']*tags[^"\']*["\'][^>]*>(.*?)</div>', blk, re.I | re.S)
         raw_tags = re.sub(r"^tags:\s*", "", clean_ws(strip_html_tags(m_tags.group(1))), flags=re.I) if m_tags else ""
-        tags = ["bandcamp"] + [t for t in (_slug_tag(x) for x in re.split(r"[,;/]+", raw_tags)) if t][:5]
+        tags, bc_h_terms = extract_content_tags(title, f"{artist} {raw_tags}", "bandcamp.com", existing_tags=re.split(r"[,;/]+", raw_tags), max_tags=5)
         m_rel = re.search(r"\b(19\d\d|20\d\d)\b", blk)
         era = int(m_rel.group(1)) if m_rel else None
         cid = make_cid(f"bandcamp:{item_url}")
@@ -4703,8 +4987,8 @@ def _adapter_nina(query: str, limit: int, keys: dict, *, allow_local_test: bool 
                     break
         audio_u = proxy_audio_url(audio_raw) if audio_raw.startswith("http") else ""
         dur = 210
-        raw_tags = [t for t in (_slug_tag(x) for x in (props.get("tags") or [])) if t][:4]
-        tags = ["nina-protocol", *raw_tags]
+        raw_tags = [str(x) for x in (props.get("tags") or []) if x][:5]
+        tags, nn_terms = extract_content_tags(title, f"{artist} {' '.join(raw_tags)}", "ninaprotocol.com", existing_tags=raw_tags, max_tags=5)
         rel_url = f"https://www.ninaprotocol.com/releases/{urllib.parse.quote(slug)}" if slug else "https://www.ninaprotocol.com"
         cid = make_cid(f"nina:{slug or title}")
         blocks: list[dict] = []
@@ -4866,7 +5150,7 @@ def _adapter_arena(query: str, limit: int, keys: dict, *, allow_local_test: bool
             continue
         cover = gallery_items[0]["imageUrl"]
         desc = clean_ws(str((ch.get("metadata") or {}).get("description") or ""))[:220] or f"Are.na Kanal von {curator} ({ch_len} Blöcke)"
-        tags, terms = extract_content_tags(title, desc, "are.na", existing_tags=["arena", "gallery", "design"])
+        tags, terms = extract_content_tags(title, desc, "are.na", existing_tags=[])
         cid = make_cid(f"arena:{slug}")
         blocks: list[dict] = []
         if len(gallery_items) >= 2:
@@ -4939,7 +5223,7 @@ def _adapter_wikimedia(query: str, limit: int, keys: dict, *, allow_local_test: 
         desc = clean_ws(strip_html_tags(str((ext.get("ImageDescription") or {}).get("value") or "")))[:220] or f"{title} ({artist})"
         ar = _clamp_aspect_ratio(ii.get("width"), ii.get("height"), 1.5)
         page_url = str(ii.get("descriptionurl") or f"https://commons.wikimedia.org/wiki/{urllib.parse.quote(str(p.get('title') or ''))}")
-        tags, terms = extract_content_tags(title, desc, "commons.wikimedia.org", existing_tags=["wikimedia", "foto"])
+        tags, terms = extract_content_tags(title, desc, "commons.wikimedia.org", existing_tags=[])
         cid = make_cid(f"wikimedia:{p.get('pageid') or title}")
         cards.append({
             "id": f"ad-wm-{cid.split(':')[1]}",
@@ -5004,7 +5288,7 @@ def _adapter_artic(query: str, limit: int, keys: dict, *, allow_local_test: bool
         ar = _clamp_aspect_ratio(thumb.get("width"), thumb.get("height"), 1.25)
         raw_terms = [str(x).lower() for x in (r.get("term_titles") or []) if x]
         body = " · ".join(x for x in (artist_full, date_disp, medium) if x)[:220]
-        tags, terms = extract_content_tags(title, body, "artic.edu", existing_tags=[*raw_terms[:4], "museum", "archiv"])
+        tags, terms = extract_content_tags(title, body, "artic.edu", existing_tags=[*raw_terms[:4], "kunst"])
         era_m = re.search(r"\b(1[5-9]\d\d|20\d\d)\b", date_disp)
         era = int(era_m.group(1)) if era_m else None
         cid = make_cid(f"artic:{aid}")
@@ -5067,7 +5351,7 @@ def _adapter_openverse(query: str, limit: int, keys: dict, *, allow_local_test: 
         landing = str(r.get("foreign_landing_url") or img_raw)
         raw_tags = [str(t.get("name") or "").lower() for t in (r.get("tags") or []) if isinstance(t, dict) and t.get("name")]
         body = f"{creator} · CC {lic}" if lic else creator
-        tags, terms = extract_content_tags(title, body, "openverse.org", existing_tags=[*raw_tags[:3], "foto"])
+        tags, terms = extract_content_tags(title, body, "openverse.org", existing_tags=raw_tags[:5])
         cid = make_cid(f"openverse:{oid or img_raw}")
         cards.append({
             "id": f"ad-ov-{cid.split(':')[1]}",
@@ -5214,7 +5498,7 @@ def _adapter_archive_video(query: str, limit: int, keys: dict, *, allow_local_te
         subj_list = [str(s).lower() for s in (subj if isinstance(subj, list) else ([subj] if subj else []))][:4]
         if not _query_matches_text(query, f"{title} {desc} {' '.join(subj_list)}"):
             continue
-        tags, terms = extract_content_tags(title, desc, "archive.org", existing_tags=[*subj_list, "film", "archiv"])
+        tags, terms = extract_content_tags(title, desc, "archive.org", existing_tags=[*subj_list, "film"])
         cid = make_cid(f"archive_video:{ident}")
         page_url = f"https://archive.org/details/{urllib.parse.quote(ident)}"
         cards.append({
@@ -5331,7 +5615,7 @@ def _adapter_peertube(query: str, limit: int, keys: dict, *, allow_local_test: b
         if not _query_matches_text(query, f"{title} {desc} {' '.join(raw_tags)}"):
             continue
         native_mp4 = _resolve_peertube_mp4_url(embed_url, uuid, allow_local_test=allow_local_test)
-        tags, terms = extract_content_tags(title, desc, "peertube", existing_tags=[*raw_tags, "video", "peertube"])
+        tags, terms = extract_content_tags(title, desc, "peertube", existing_tags=raw_tags)
         cid = make_cid(f"peertube:{uuid or embed_url}")
         vid_blk = {
             "type": "video",
@@ -5401,7 +5685,7 @@ def _adapter_dailymotion(query: str, limit: int, keys: dict, *, allow_local_test
         watch_url = str(v.get("url") or f"https://www.dailymotion.com/video/{vid}")
         embed_url = f"https://geo.dailymotion.com/player.html?video={urllib.parse.quote(vid)}"
         raw_tags = [str(t).lower() for t in (v.get("tags") or []) if t][:4]
-        tags, terms = extract_content_tags(title, owner, "dailymotion.com", existing_tags=[*raw_tags, "video"])
+        tags, terms = extract_content_tags(title, owner, "dailymotion.com", existing_tags=raw_tags)
         cid = make_cid(f"dailymotion:{vid}")
         cards.append({
             "id": f"ad-dm-{cid.split(':')[1]}",
@@ -5865,7 +6149,7 @@ def _wiby_search_cards(query: str, limit: int, *, adapter_id: str = "smallweb", 
                 lead_fallback = snippet if not _looks_like_nav_snippet(snippet) else f"Handgemachte Indie-Website auf {host} — zum Lesen öffnen."
                 snippet = lead_fallback
                 blocks = [{"type": "text", "text": lead_fallback}]
-            tags, terms = extract_content_tags(title, snippet, host, existing_tags=["smallweb", "indieweb", "essay"])
+            tags, terms = extract_content_tags(title, snippet, host, existing_tags=[])
             cid = make_cid(f"{adapter_id}:wiby:{item_url}")
             cards.append({
                 "id": f"ad-sw-{cid.split(':')[1]}",
@@ -5923,7 +6207,7 @@ def _kagi_smallweb_cards(query: str, limit: int, *, adapter_id: str = "smallweb"
         body = _trim_editorial(raw_body, 230)
         if not title:
             continue
-        tags, terms = extract_content_tags(title, body, host, existing_tags=["smallweb", "essay", *(src.get("tags") or [])])
+        tags, terms = extract_content_tags(title, body, host, existing_tags=list(src.get("tags") or []))
         cid = make_cid(f"{adapter_id}:kagi:{item_url or title}")
         src_blocks = list(src.get("blocks") or [])
         if not src_blocks:
@@ -5997,7 +6281,7 @@ def _adapter_marginalia(query: str, limit: int, keys: dict, *, allow_local_test:
             if not item_url or not title:
                 continue
             host = (urllib.parse.urlparse(item_url).hostname or "marginalia").replace("www.", "")
-            tags, terms = extract_content_tags(title, desc, host, existing_tags=["marginalia", "smallweb", "indieweb"])
+            tags, terms = extract_content_tags(title, desc, host, existing_tags=[])
             cid = make_cid(f"marginalia:{item_url}")
             cards.append({
                 "id": f"ad-mg-{cid.split(':')[1]}",
@@ -6098,7 +6382,7 @@ def _adapter_discourse(query: str, limit: int, keys: dict, *, allow_local_test: 
                         if enriched.get("media_fmt") == "video":
                             fmt = "video"
                 raw_tags = [str(t) for t in (topic.get("tags") or []) if isinstance(t, str)]
-                tags, terms = extract_content_tags(title, lead, host, existing_tags=["forum", "discourse", *raw_tags])
+                tags, terms = extract_content_tags(title, lead, host, existing_tags=raw_tags)
                 cid = make_cid(f"discourse:{host}:{tid_i}")
                 mins = _parse_minutes_ago(str(post.get("created_at") or topic.get("created_at") or ""))
                 meta_str = f"Forum · {host}" + (f" · {replies} Antworten" if replies > 0 else "")
@@ -6213,7 +6497,7 @@ def _adapter_lemmy(query: str, limit: int, keys: dict, *, allow_local_test: bool
             for mu, ml in md_links[:3]:
                 _push_lnk(mu, ml)
 
-            tags, terms = extract_content_tags(title, lead_body, host, existing_tags=["forum", "fediverse", "lemmy", comm_name.lower()])
+            tags, terms = extract_content_tags(title, lead_body, host, existing_tags=[comm_name.lower()])
             cid = make_cid(f"lemmy:{thread_url or title}")
             meta_str = f"Lemmy · !{comm_name}" + (f" · {cmts} Kommentare" if cmts > 0 else "")
             cards.append({
@@ -7010,7 +7294,7 @@ ADAPTER_HANDLERS = {
     "lemmy": _adapter_lemmy,
 }
 
-DEFAULT_ADAPTERS = ["audius", "bandcamp", "archive_audio"]
+DEFAULT_ADAPTERS = ["arxiv", "openlibrary", "wikimedia", "smallweb", "archive_audio"]
 
 
 def query_source_adapters(
@@ -12572,7 +12856,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                             m_desc = clean_ws(str(mc_obj.get("description") or ""))[:220] or f"Mixcloud · {m_auth}"
                             m_embed = f"https://player-widget.mixcloud.com/widget/iframe?hide_cover=1&light=1&feed={urllib.parse.quote(mc_key, safe='')}"
                             m_cid = make_cid(f"mixcloud:{mc_key}")
-                            tags_mc, terms_mc = extract_content_tags(m_title, m_desc, "mixcloud.com", existing_tags=["mixcloud", "dj-set", *(_slug_tag(x) for x in m_tags[:3])])
+                            tags_mc, terms_mc = extract_content_tags(m_title, m_desc, "mixcloud.com", existing_tags=m_tags[:4])
                             self._send_json({
                                 "ok": True,
                                 "card": {
@@ -12622,7 +12906,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                             m_src = re.search(r'src=["\'](https://w\.soundcloud\.com/player/\?[^"\']+)["\']', s_html)
                             s_embed = html.unescape(m_src.group(1)) if m_src else ""
                             s_cid = make_cid(f"soundcloud:{url}")
-                            s_tags, s_terms = extract_content_tags(s_title, s_desc, "soundcloud.com", existing_tags=["soundcloud", "audio"])
+                            s_tags, s_terms = extract_content_tags(s_title, s_desc, "soundcloud.com", existing_tags=[])
                             s_blks = []
                             if s_embed:
                                 s_blks.append({"type": "video", "provider": "soundcloud", "videoId": s_cid, "embedUrl": s_embed, "posterUrl": s_poster, "aspectRatio": 1.7778, "label": s_title[:64]})
@@ -12685,7 +12969,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                                 title_ch = clean_ws(str(ch.get("title") or slug))[:120]
                                 cid_ch = make_cid(f"arena:{slug}")
                                 desc_ch = clean_ws(str((ch.get("metadata") or {}).get("description") or ""))[:220] or f"Are.na Kanal von {curator} ({len(imgs)} Bilder)"
-                                tags_ch, terms_ch = extract_content_tags(title_ch, desc_ch, "are.na", existing_tags=["arena", "gallery", "design"])
+                                tags_ch, terms_ch = extract_content_tags(title_ch, desc_ch, "are.na", existing_tags=[])
                                 blks_ch = [{"type": "gallery", "items": imgs} if len(imgs) >= 2 else {"type": "image", "imageUrl": imgs[0]["imageUrl"], "caption": title_ch}, {"type": "text", "text": desc_ch}]
                                 self._send_json({
                                     "ok": True,
@@ -12732,7 +13016,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                             v_ar = _clamp_aspect_ratio(oe.get("width"), oe.get("height"), 1.7778)
                             v_dur = int(oe.get("duration") or 0)
                             v_desc = clean_ws(str(oe.get("description") or ""))[:220] or f"Vimeo · {v_auth}"
-                            v_tags, v_terms = extract_content_tags(v_title, v_desc, "vimeo.com", existing_tags=["vimeo", "video", "film"])
+                            v_tags, v_terms = extract_content_tags(v_title, v_desc, "vimeo.com", existing_tags=["film"])
                             v_cid = make_cid(f"vimeo:{vm_id}")
                             self._send_json({
                                 "ok": True,
@@ -12788,7 +13072,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                             is_short = "/shorts/" in (p_in.path or "").lower()
                             y_ar = 0.5625 if is_short else _clamp_aspect_ratio(oe.get("width"), oe.get("height"), 1.7778)
                             y_desc = f"YouTube · {y_auth}"
-                            y_tags, y_terms = extract_content_tags(y_title, y_desc, "youtube.com", existing_tags=["youtube", "video"], is_youtube=True)
+                            y_tags, y_terms = extract_content_tags(y_title, y_desc, "youtube.com", existing_tags=[], is_youtube=True)
                             y_cid = make_cid(f"youtube:{yt_id}")
                             self._send_json({
                                 "ok": True,

@@ -892,7 +892,134 @@
     return parts.join(" · ");
   }
 
-  const allKnownTags = Array.from(new Set(DATA.cards.flatMap((c) => c.tags || []))).sort();
+  // v247: Strict separation between format/platform metadata (Format filter & Sources) and actual Recipe topics!
+  const RECIPE_META_TAGS = new Set([
+    "audio", "video", "image", "images", "foto", "fotos", "photo", "photos", "text",
+    "paper", "forschung", "buch", "bücher", "book", "books", "volltext", "fulltext",
+    "audius", "bandcamp", "mixcloud", "soundcloud", "radio", "livestream", "stream",
+    "lossless", "lokal", "local", "youtube", "peertube", "dailymotion", "vimeo",
+    "discogs", "musicbrainz", "freesound", "nina-protocol", "sample", "samples", "dj-set",
+    "wikimedia", "wikipedia", "arena", "are-na", "gallery", "galerie", "smallweb",
+    "indieweb", "marginalia", "discourse", "lemmy", "fediverse", "forum",
+    "public-domain", "cc0", "open-access", "pdf", "rss", "atom", "web", "feed",
+    "news", "blog", "post", "posts", "article", "general", "uncategorized", "home",
+    "music", "musik", "track", "song", "album", "mp3", "flac", "wav", "nasa",
+    "demo", "kachel", "notiz", "hn", "hackernews", "accessible-book",
+    "protected-daisy", "in-library", "lending-library", "overdrive", "internet-archive",
+  ]);
+  const RECIPE_TOPIC_ALIASES = {
+    architecture: "architektur",
+    architectural: "architektur",
+    urbanism: "urbanismus",
+    photography: "fotografie",
+    art: "kunst",
+    arts: "kunst",
+    "fine-art": "kunst",
+    "visual-art": "kunst",
+    painting: "malerei",
+    sculpture: "skulptur",
+    literature: "literatur",
+    poetry: "lyrik",
+    philosophy: "philosophie",
+    history: "geschichte",
+    politics: "politik",
+    geopolitics: "geopolitik",
+    society: "gesellschaft",
+    economics: "wirtschaft",
+    economy: "wirtschaft",
+    democracy: "demokratie",
+    climate: "klima",
+    "climate-change": "klima",
+    ecology: "ökologie",
+    sustainability: "ökologie",
+    nature: "natur",
+    energy: "energie",
+    agriculture: "landwirtschaft",
+    nutrition: "ernährung",
+    food: "ernährung",
+    medicine: "medizin",
+    health: "medizin",
+    biology: "biologie",
+    astronomy: "astronomie",
+    space: "raumfahrt",
+    spaceflight: "raumfahrt",
+    science: "wissenschaft",
+    physics: "physik",
+    mathematics: "mathematik",
+    math: "mathematik",
+    quantum: "quanten",
+    ai: "ki",
+    "artificial-intelligence": "ki",
+    "machine-learning": "ki",
+    "deep-learning": "ki",
+    llm: "ki",
+    opensource: "open-source",
+    foss: "open-source",
+    cybersecurity: "security",
+    robotics: "robotik",
+    cybernetics: "kybernetik",
+    cinema: "film",
+    movies: "film",
+    theatre: "theater",
+    culture: "kultur",
+    typography: "typografie",
+    journalism: "medien",
+    media: "medien",
+    education: "bildung",
+    sociology: "soziologie",
+    psychology: "psychologie",
+    craft: "handwerk",
+    "sound-art": "klangkunst",
+    "field-recordings": "field-recording",
+    synthesizer: "synth",
+    classical: "klassik",
+    hiphop: "hip-hop",
+    lofi: "lo-fi",
+    postpunk: "post-punk",
+    dubtechno: "dub-techno",
+    triphop: "trip-hop",
+    scifi: "sci-fi",
+    "k-pop": "kpop",
+  };
+  const DEFAULT_TOPIC_STARTER_TAGS = [
+    "architektur", "kunst", "wissenschaft", "design", "philosophie", "geschichte",
+    "klima", "fotografie", "literatur", "gesellschaft", "film", "handwerk",
+  ];
+  function isRecipeMetaTag(rawTag) {
+    const k = String(rawTag || "").trim().toLowerCase().replace(/^#/, "");
+    return !k || RECIPE_META_TAGS.has(k);
+  }
+  function canonicalizeTopicTagClient(rawTag) {
+    let s = String(rawTag || "").trim().toLowerCase().replace(/^#/, "");
+    s = s.replace(/[^a-z0-9äöüß-]+/g, "-").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
+    if (!s) return "";
+    return RECIPE_TOPIC_ALIASES[s] || s;
+  }
+  function getKnownTopicTags(sp = null) {
+    const counts = new Map();
+    const bump = (rawTag, weight = 1) => {
+      const clean = String(rawTag || "").trim().replace(/^#/, "");
+      const low = clean.toLowerCase();
+      if (!low || low.length < 2 || isRecipeMetaTag(low)) return;
+      counts.set(low, (counts.get(low) || 0) + weight);
+    };
+    const audit = sp && state.lastSpaceAuditBySpace && state.lastSpaceAuditBySpace[sp.id];
+    for (const c of (audit && audit.visibleSummary) || []) {
+      for (const tg of c.tags || []) bump(tg, 3);
+    }
+    for (const c of DATA.cards || []) {
+      if (!c || c.isStarterGuide || c.isClearing) continue;
+      if (!IS_DEMO_BOOT && isBuiltInDemoCard(c)) continue;
+      for (const tg of c.tags || []) bump(tg, 1);
+    }
+    const ranked = Array.from(counts.entries())
+      .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+      .map(([k]) => k);
+    for (const st of DEFAULT_TOPIC_STARTER_TAGS) {
+      if (!counts.has(st)) ranked.push(st);
+    }
+    return ranked.slice(0, 120);
+  }
   const DEMO_CARD_IDS = new Set((DATA.cards || []).filter((c) => !c.isStarterGuide).map((c) => c.id));
   function isBuiltInDemoCard(card) {
     if (!card || card.isStarterGuide) return false;
@@ -1518,7 +1645,7 @@
     liveBootLoading: false,
     adapterDigLoading: false,
     coreLoop: (() => {
-      const DEFAULT_ACTIVE = ["arxiv", "openlibrary", "wikimedia", "archive_audio"];
+      const DEFAULT_ACTIVE = ["arxiv", "openlibrary", "wikimedia", "smallweb", "archive_audio"];
       try {
         const raw = JSON.parse(localStorage.getItem("feed_core_loop_v1") || "null");
         if (raw && typeof raw === "object") {
@@ -2199,7 +2326,7 @@
     const tags = {};
     for (const rawTg of pin?.tags || []) {
       const k = String(rawTg || "").toLowerCase().replace(/^#/, "").trim();
-      if (k) tags[k] = 0.55;
+      if (k && !isRecipeMetaTag(k)) tags[k] = 0.55;
     }
     return {
       tags,
@@ -2886,18 +3013,76 @@
     return { tier: 1, substanceScore: -0.35, summary: `Schnipsel · ~${sec}s`, isRawNoise: false };
   }
 
-  // ==================== V52: DETERMINISTIC LOCAL CONTENT-TAGGING, TEXT+TAG RECIPE MATCHING & SPACE SCOPING ====================
+  // ==================== V52/V247: MULTIDISCIPLINARY LOCAL CONTENT-TAGGING & BILINGUAL RECIPE MATCHING ====================
   const RECIPE_TAG_SYNONYMS = {
     drama: /\b(?:slams?|blasts?|feud|backlash|outrage|controversy|under\s+fire|fires?\s+back|clapback|scandal|skandal|shitstorm|eklat|drama|netizens?\s+(?:slam|outraged|furious))\b/i,
     "gerüchte": /\b(?:rumors?|rumours?|allegedly|unconfirmed|dating\s+rumor|leaked|gerüchte?|spekulation(?:en)?|angeblich)\b/i,
     hype: /\b(?:goes?\s+viral|breaks?\s+the\s+internet|you\s+won['’]t\s+believe|jaw-?dropping|mind-?blowing|shocks?\s+fans|clickbait|hot\s+take|hype)\b/i,
     "hot-take": /\b(?:hot\s+take|unpopular\s+opinion|slams?|blasts?|outrage|clickbait)\b/i,
+    kunst: /\b(?:kunst(?:werk|geschichte)?|malerei|skulptur|ausstellung|vernissage|fine\s+art|visual\s+art|contemporary\s+art|paintings?|sculptures?|exhibitions?|curat(?:or|ion|ed)|avant-?garde)\b/i,
+    fotografie: /\b(?:fotografie|photography|photographer|analog\s+film|35mm|leica|darkroom|gelatin\s+silver|photojournalism|street\s+photography|bildband)\b/i,
+    architektur: /(?:\b(?:architektur|architects?|architectural|städtebau|baukultur|bauwerk|facade|fassade|brutalis[mt]|pavilions?|timber\s+frame|holzbau|denkmalschutz)\b|(?<!transformer\s)(?<!neural\s)(?<!software\s)(?<!system\s)(?<!network\s)(?<!model\s)(?<!cpu\s)(?<!hardware\s)\barchitecture\b)/i,
+    urbanismus: /\b(?:urbanis[mt]|urban\s+planning|stadtplanung|stadtentwicklung|gentrifizierung|gentrification|public\s+space|öpnv|public\s+transit|wohnungsbau|housing\s+crisis)\b/i,
+    design: /\b(?:typography|typografie|swiss\s+grid|design\s+system|bauhaus|dieter\s+rams|editorial\s+design|graphic\s+design|industrial\s+design|grafikdesign|produktdesign|book\s+design)\b/i,
+    film: /\b(?:cinema|kino|filmmak(?:er|ing)|regisseur|cinematography|documentary|dokumentarfilm|screenplay|drehbuch|film\s+festival|berlinale|cannes|arthouse|criterion)\b/i,
+    theater: /\b(?:theater|theatre|bühne|inszenierung|dramaturgie|schauspiel|oper|opera|performance\s+art|tanztheater)\b/i,
+    literatur: /\b(?:literatur|literature|novels?|roman|erzählung|schriftsteller|buchkritik|literary|poet(?:ry|ik|s)?|lyrik|gedicht(?:e)?|essayistik|verlag|publishing)\b/i,
+    philosophie: /\b(?:philosoph(?:ie|y|ers?|ical|isch)|epistemolog\w*|ontolog\w*|ethik|ethics|phenomenolog\w*|phänomenolog\w*|dialectic\w*|dialektik|metaphysic\w*|existentialis\w*|frankfurt\s+school|kritische\s+theorie|žižek|zizek|benjamin|adorno|foucault|arendt|deleuze)\b/i,
+    geschichte: /\b(?:geschichte|history|histor(?:ian|ians|ical|isch|ische)|archäolog\w*|archaeolog\w*|antike|mittelalter|cold\s+war|kalter\s+krieg|colonial\w*|kolonial\w*|zeitgeschichte|oral\s+history)\b/i,
+    museum: /\b(?:museum|museen|sammlung|provenienz|provenance|restitution|kurator\w*|curatorial)\b/i,
+    kultur: /\b(?:kulturpolitik|cultural\s+policy|kulturgeschichte|subkultur|subculture|gegenkultur|counterculture|popkultur|alltagskultur)\b/i,
+    handwerk: /\b(?:handwerk|woodworking|tischlerei|keramik|ceramics|pottery|letterpress|buchdruck|bookbinding|buchbinderei|weaving|carpentry|diy|selbstbau)\b/i,
+    politik: /\b(?:politik|politics|political|parlament|parliament|bundestag|regierung|government|elections?|wahl(?:en|kampf)?|verfassung|constitution|außenpolitik|foreign\s+policy)\b/i,
+    geopolitik: /\b(?:geopoliti(?:k|cs|cal)|diplomacy|diplomatie|sanktionen|sanctions|nato|united\s+nations|vereinte\s+nationen|seegerichtshof|völkerrecht|international\s+law)\b/i,
+    gesellschaft: /\b(?:gesellschaft|society|social\s+policy|sozialpolitik|ungleichheit|inequality|gemeinwohl|commons|zivilgesellschaft|civil\s+society|demografie|gewerkschaft)\b/i,
+    wirtschaft: /\b(?:wirtschaft|economics|economy|inflation|konjunktur|arbeitsmarkt|central\s+bank|ezb|capitalism|kapitalismus|degrowth|postwachstum|genossenschaft)\b/i,
+    demokratie: /\b(?:demokratie|democracy|democratic|rechtsstaat|rule\s+of\s+law|bürgerbeteiligung|menschenrechte|human\s+rights)\b/i,
+    medien: /\b(?:medienkritik|journalismus|journalism|investigativ\w*|pressefreiheit|press\s+freedom|desinformation|disinformation)\b/i,
+    netzpolitik: /\b(?:netzpolitik|digital\s+rights|überwachung|surveillance|chatkontrolle|open\s+data|net\s+neutrality|netzneutralität|urheberrecht|interoperabilität)\b/i,
+    soziologie: /\b(?:soziolog\w*|sociolog\w*|ethnograph\w*|anthropolog\w*|habitus|sozialforschung)\b/i,
+    psychologie: /\b(?:psycholog\w*|neuroscien\w*|neurowissenschaft\w*|kognition|cognition|mental\s+health|psychoanalys\w*|attention\s+economy)\b/i,
+    bildung: /\b(?:bildung|education|pädagogik|pedagogy|universität|hochschule|curriculum|didaktik)\b/i,
+    klima: /\b(?:klima(?:wandel|schutz|krise|politik)?|climate\s+(?:change|crisis|policy|science)|co2|decarbon\w*|emissions?|ipcc|globale\s+erwärmung|global\s+warming|gletscher|glacier|permafrost)\b/i,
+    "ökologie": /\b(?:ökolog\w*|ecolog\w*|biodiversit\w*|artenvielfalt|naturschutz|conservation|rewilding|perm[ac]kultur|permaculture|kreislaufwirtschaft|circular\s+economy|nachhaltig\w*|sustainab\w*)\b/i,
+    energie: /\b(?:energiewende|renewable\s+energy|erneuerbare|photovoltaik|solar\s+power|windkraft|wärmepumpe|stromnetz|nuclear\s+fusion|kernfusion)\b/i,
+    landwirtschaft: /\b(?:landwirtschaft|agriculture|agroecolog\w*|demeter|biodynamic|bodenfruchtbarkeit|soil\s+health|bauernhof)\b/i,
+    "ernährung": /\b(?:ernährung|nutrition|fermentation|sourdough|sauerteig|gastronomie|culinary|esskultur|kochen)\b/i,
+    medizin: /\b(?:medizin|medicine|medical|clinical\s+trial|klinische\s+studie|epidemiolog\w*|public\s+health|immunolog\w*|impfstoff|vaccines?)\b/i,
+    biologie: /\b(?:biolog\w*|genetics|genetik|crispr|microbiome|mikrobiom|mycolog\w*|pilze|fungi|botany|botanik|evolution)\b/i,
+    astronomie: /\b(?:astronom\w*|astrophysic\w*|exoplanets?|telescopes?|teleskop|jwst|galaxy|galaxies|galaxie|nebula|black\s+hole|schwarzes\s+loch|supernova|cosmos|kosmos)\b/i,
+    raumfahrt: /\b(?:raumfahrt|spaceflight|spacecraft|artemis|apollo|mars\s+rover|orbital|esa|satellites?|satellit)\b/i,
+    wissenschaft: /\b(?:wissenschaft\w*|scientific|peer-?reviewed|reproducibility|reproduzierbarkeit|interdisziplinär)\b/i,
+    physik: /\b(?:physik|physics|thermodynamic\w*|electromagnet\w*|relativity|relativität|particle\s+physics|teilchenphysik|optics|optik|condensed\s+matter)\b/i,
+    quanten: /\b(?:quantum|quanten(?:computer|mechanik|physik|kryptografie)?|qubits?|entanglement|verschränkung|superconduct\w*|supraleiter)\b/i,
+    mathematik: /\b(?:mathematik|mathematics|theorems?|topology|topologie|algebra|geometry|geometrie|combinatorics|category\s+theory|stochastic)\b/i,
+    ki: /\b(?:artificial\s+intelligence|künstliche\s+intelligenz|machine\s+learning|maschinelles\s+lernen|deep\s+learning|neural\s+networks?|transformer\s+(?:model|architecture)|large\s+language\s+models?|llms?|diffusion\s+models?|reinforcement\s+learning)\b/i,
+    software: /\b(?:software\s+engineering|compilers?|databases?|datenbank|distributed\s+systems|algorithm(?:us|en|s)?|programming\s+language|type\s+system)\b/i,
+    "open-source": /\b(?:open[- ]source|free\s+software|freie\s+software|foss|agpl|gplv3|copyleft|public\s+code|activitypub)\b/i,
+    hardware: /\b(?:hardware|fpga|microcontroller|mikrocontroller|risc-?v|pcb|schaltplan|embedded\s+systems|raspberry\s+pi|esp32|right\s+to\s+repair)\b/i,
+    security: /\b(?:cybersecurity|infosec|vulnerabilit\w*|schwachstelle|zero-?day|cryptograph\w*|kryptograf\w*|post-?quantum)\b/i,
+    "local-first": /\b(?:local-?first|offline-?first|crdt|sqlite|self-?hosted|peer-?to-?peer)\b/i,
+    privacy: /\b(?:privacy|datenschutz|e2ee|end-to-end\s+encrypt|encryption|verschlüsselung)\b/i,
+    rust: /\b(?:rust|rustlang|cargo|wasm|webassembly)\b/i,
+    linux: /\b(?:linux|kernel|fedora|debian|arch\s+linux|wayland|gnome|kde)\b/i,
+    robotik: /\b(?:robotik|robotics|autonomous\s+robot|humanoid|mechatronik)\b/i,
+    kybernetik: /\b(?:kybernetik|cybernetics|systems\s+theory|systemtheorie|whole\s+earth|norbert\s+wiener)\b/i,
+    dsp: /\b(?:dsp|zero-delay|biquad|oscillator|wavetable|fft|reverb\s+algorithm|audio\s+plugin|vst3)\b/i,
+    synth: /\b(?:synth(?:esizer)?|eurorack|modular\s+synth|analog\s+synth|tape\s+saturation|tape\s+loop|sequencer)\b/i,
+    klangkunst: /\b(?:sound\s+art|klangkunst|acousmatic|electroacoustic|spatial\s+audio|ambisonic|soundscape)\b/i,
+    "field-recording": /\b(?:field\s+record(?:ing|ings)?|phonography|hydrophone|contact\s+mic)\b/i,
+    podcast: /\b(?:podcast|hörspiel|radio\s+feature|audio\s+essay)\b/i,
+    jazz: /\b(?:jazz|bebop|free\s+jazz|spiritual\s+jazz|modal\s+jazz|saxophone)\b/i,
+    klassik: /\b(?:classical\s+music|klassische\s+musik|kammermusik|chamber\s+music|symphony|sinfonie|string\s+quartet|neue\s+musik)\b/i,
+    ambient: /\b(?:ambient|drone\s+music|generative\s+music|brian\s+eno)\b/i,
+    experimental: /\b(?:experimental\s+music|musique\s+concr[eè]te|microsound|glitch\s+music|noise\s+music)\b/i,
+    "hip-hop": /\b(?:hip[\s_-]?hop|boom[\s_-]?bap|rap\s+album|beatsmith)\b/i,
+    "lo-fi": /\b(?:lo[\s_-]?fi)\b/i,
+    "post-punk": /\b(?:post[\s_-]?punk)\b/i,
+    "dub-techno": /\b(?:dub[\s_-]?techno)\b/i,
     "live-vocals": /\b(?:live\s+vocals?|unplugged|tiny\s+desk|acoustic|live\s+session|live\s+band|encore|a\s+cappella|raw\s+mic)\b/i,
     choreo: /\b(?:choreo(?:graphy)?|dance\s+practice|practice\s+room|stage\s+mix|performance\s+video)\b/i,
     backstage: /\b(?:backstage|behind\s+the\s+scenes|studio\s+diary|making\s+of|rehearsal)\b/i,
     kpop: /\b(?:k-?pop|bts|blackpink|newjeans|stray\s+kids|seventeen|aespa|le\s+sserafim|ateez|enhypen|twice|itzy|jungkook|jimin|suga|taehyung|jennie|jisoo|hybe)\b/i,
-    "local-first": /\b(?:local-?first|offline-?first|crdt|sqlite|self-?hosted|peer-?to-?peer)\b/i,
-    privacy: /\b(?:privacy|datenschutz|e2ee|end-to-end\s+encrypt|encryption|verschlüsselung)\b/i,
     "032c": /\b(?:032c|st\.?\s*agnes|joerg\s+koch)\b/i,
     balenciaga: /\b(?:balenciaga|demna|crist[oó]bal)\b/i,
     fashion: /\b(?:fashion|couture|runway|menswear|womenswear|ready-to-wear|tailoring|margiela|rick\s+owens|issey\s+miyake|dazed|anothermag|mode)\b/i,
@@ -2933,37 +3118,84 @@
     return cached;
   }
 
-  function extractLocalContentTagsJs(title, body, fallbackHost = "web") {
+  const LOCAL_TAG_STOPWORDS = new Set([
+    "the", "and", "for", "with", "from", "that", "this", "into", "about", "more", "most", "some", "many", "very",
+    "have", "been", "were", "will", "would", "could", "should", "their", "there", "these", "those", "which", "where",
+    "when", "what", "how", "why", "who", "also", "just", "only", "over", "under", "after", "before", "between",
+    "through", "without", "using", "based", "new", "first", "last", "next", "part", "episode", "chapter", "guide",
+    "review", "notes", "note", "update", "report", "study", "method", "methods", "approach", "model", "models",
+    "system", "systems", "result", "results", "analysis", "novel", "propose", "proposed", "present", "presents",
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "und", "oder", "aber",
+    "mit", "von", "vom", "für", "auf", "aus", "bei", "nach", "über", "unter", "auch", "nicht", "noch", "schon",
+    "mehr", "sehr", "hier", "dort", "dann", "wenn", "weil", "dass", "wie", "was", "wer", "warum", "wird", "sind",
+    "haben", "kann", "muss", "soll", "wird", "wurde", "waren", "seine", "ihre", "dies", "diese", "dieser", "dieses",
+    "neue", "neuen", "neuer", "ersten", "großen", "kleinen", "teil", "folge", "artikel", "beitrag", "bericht",
+    "weist", "erklärt", "zeigt", "macht", "stellt", "fordert", "warnt", "plant", "berichtet", "antrag",
+  ]);
+
+  function extractLocalContentTagsJs(title, body, fallbackHost = "") {
     const tags = [];
     const add = (t) => {
-      const s = String(t || "").toLowerCase().replace(/[^a-z0-9äöüß-]+/g, "-").replace(/^-+|-+$/g, "");
-      if (s.length >= 2 && s.length <= 22 && !tags.includes(s)) tags.push(s);
+      const s = canonicalizeTopicTagClient(t);
+      if (s.length >= 2 && s.length <= 24 && !/^\d+$/.test(s) && !isRecipeMetaTag(s) && !LOCAL_TAG_STOPWORDS.has(s) && !tags.includes(s)) {
+        tags.push(s);
+      }
     };
-    const hay = `${title || ""}\n${body || ""}`.replace(/https?:\/\/\S+/gi, " ");
+    const hay = `${title || ""}\n${(body || "").slice(0, 600)}`.replace(/https?:\/\/\S+/gi, " ");
     for (const [slug, rx] of Object.entries(RECIPE_TAG_SYNONYMS)) {
       if (rx.test(hay)) add(slug);
     }
-    const stop = new Set(["the", "and", "for", "with", "from", "that", "this", "der", "die", "das", "und", "mit", "von", "für", "über", "nach", "auch", "nicht", "rss", "web", "news", "feed", "article", "url"]);
-    const words = (title || "").toLowerCase().match(/[a-zäöüß][a-z0-9äöüß-]{2,19}/g) || [];
+    const words = (title || "").toLowerCase().match(/[a-zäöüß][a-z0-9äöüß-]{2,21}/g) || [];
+    const cap = tags.length >= 2 ? Math.min(5, tags.length + 2) : 4;
     for (const w of words) {
-      if (tags.length >= 6) break;
+      if (tags.length >= cap) break;
       const clean = w.replace(/^-+|-+$/g, "");
-      if (clean.length >= 3 && !stop.has(clean)) add(clean);
+      if (clean.length >= 3 && !LOCAL_TAG_STOPWORDS.has(clean)) add(clean);
     }
-    if (!tags.length) {
-      add(fallbackHost);
-      add("rss");
+    if (!tags.length && fallbackHost) add(fallbackHost);
+    return tags.slice(0, 5);
+  }
+
+  // v247: Quiet client-side tag hygiene for cached external/RSS/adapter cards (NEVER mutates user notes, sheets or demo cards!)
+  function hygienizeExternalCardTagsClient(card) {
+    if (!card || typeof card !== "object") return false;
+    if (card.isUserLocal || card.isForgeDoc || card.sheetDocId || card.isStarterGuide || isBuiltInDemoCard(card)) {
+      return false;
     }
-    return tags.slice(0, 6);
+    if (!card.isLiveAdapter && !card.isRssItem && !card.isWebDistilled && !card.isWebLinkStub) {
+      return false;
+    }
+    const prev = Array.isArray(card.tags) ? card.tags : [];
+    const cleaned = [];
+    for (const raw of prev) {
+      const c = canonicalizeTopicTagClient(raw);
+      if (c && c.length >= 2 && !isRecipeMetaTag(c) && !cleaned.includes(c)) {
+        cleaned.push(c);
+      }
+    }
+    if (cleaned.length < 2) {
+      const derived = extractLocalContentTagsJs(card.title || "", card.body || "", "");
+      for (const dt of derived) {
+        if (cleaned.length >= 5) break;
+        if (dt && !cleaned.includes(dt)) cleaned.push(dt);
+      }
+    }
+    const next = cleaned.slice(0, 5);
+    const same = next.length === prev.length && next.every((v, idx) => String(prev[idx] || "").toLowerCase() === v);
+    if (same || (!next.length && prev.length)) return false;
+    card.tags = next;
+    return true;
   }
 
   function evaluateCardRecipeMatch(card, tw) {
     const rawCardTags = (card.tags || []).map((t) => String(t || "").trim()).filter(Boolean);
     const cardTagExactSet = new Set(rawCardTags);
     const cardTagSet = new Set(rawCardTags.map((t) => t.toLowerCase()));
+    const cardTagCanonSet = new Set(rawCardTags.map((t) => canonicalizeTopicTagClient(t)).filter(Boolean));
     const signalTermSet = new Set(((card.signals && card.signals.text && card.signals.text.terms) || []).map((t) => String(t || "").toLowerCase()));
     const learnedTags = (state.spatialTagsByCard && state.spatialTagsByCard[card.id]) || null;
     const hay = getCardSearchHaystack(card);
+    const tagJoined = rawCardTags.join(" ").toLowerCase();
     let posTagSum = 0;
     let negTagSum = 0;
     const matchedTags = [];
@@ -2975,6 +3207,7 @@
       if (Math.abs(w) <= 0.01) continue;
       const cleanRaw = String(rawTag || "").trim();
       const tg = cleanRaw.toLowerCase();
+      const tgCanon = canonicalizeTopicTagClient(tg);
       if (!tg) continue;
       // v99: Quoted exact phrases ("Alva Noto" = case-insensitive exact phrase; 'Alva Noto' = strict case-sensitive exact phrase!)
       const mDouble = cleanRaw.match(/^"([^"]{2,48})"$/);
@@ -2999,15 +3232,15 @@
       if (isCasePrecise && cardTagExactSet.has(cleanRaw)) {
         hitVia = "exact-tag";
         effW = w;
-      } else if (cardTagSet.has(tg)) {
+      } else if (cardTagSet.has(tg) || (tgCanon && cardTagCanonSet.has(tgCanon))) {
         hitVia = "tag";
         effW = isCasePrecise ? w * 0.35 : w;
-      } else if (signalTermSet.has(tg)) {
+      } else if (signalTermSet.has(tg) || (tgCanon && signalTermSet.has(tgCanon))) {
         hitVia = "text";
         effW = w * (isCasePrecise ? 0.3 : 0.9);
       } else {
-        const synRe = RECIPE_TAG_SYNONYMS[tg];
-        if ((synRe && synRe.test(hay)) || (tg.length >= 3 && getRecipePhraseRegex(tg).test(hay))) {
+        const synRe = RECIPE_TAG_SYNONYMS[tg] || (tgCanon ? RECIPE_TAG_SYNONYMS[tgCanon] : null);
+        if ((synRe && (synRe.test(hay) || synRe.test(tagJoined))) || (tg.length >= 3 && getRecipePhraseRegex(tg).test(hay))) {
           hitVia = "text";
           effW = w * (isCasePrecise ? 0.3 : 0.85);
         }
@@ -3094,11 +3327,11 @@
     return false;
   }
 
-  // ==================== V81A: 4-CLASS CONTENT TAXONOMY, THEMATIC DENSITY & ANTI-CLUMPING FOUNDATION ====================
+  // ==================== V81A/V247: BALANCED 4-CLASS CONTENT TAXONOMY (ZERO AUDIO FORMAT BIAS) ====================
   const RANKING_CLASS_BIAS = {
-    primary: 0.28,
-    editorial: 0.22,
-    discourse: 0.0,
+    primary: 0.24,
+    editorial: 0.24,
+    discourse: 0.04,
     catalog: -0.55,
   };
 
@@ -3200,7 +3433,7 @@
       substanceDensity = contentMeta.subkind === "catalog-mb" ? 0.06 : 0.14;
     } else {
       const subNorm = clamp((Number(sub?.substanceScore || 0) + 1) / 2, 0, 1); // maps [-1..1] -> [0..1]
-      const mediaBonus = contentMeta.hasPlayableMedia ? 0.28 : contentMeta.contentClass === "primary" ? 0.2 : 0;
+      const mediaBonus = contentMeta.hasPlayableMedia ? 0.18 : contentMeta.contentClass === "primary" ? 0.18 : 0;
       const editorialBonus = contentMeta.contentClass === "editorial" ? 0.18 : 0;
       substanceDensity = clamp(subNorm * 0.65 + mediaBonus + editorialBonus, 0.1, 1);
     }
@@ -3789,9 +4022,9 @@
       if (contentMeta.contentClass === "discourse" && densityInfo.relevance >= 0.45) {
         score += 0.24;
       }
-      // Block D: Gentle lossless audio quality preference (FLAC / WAV / AIFF) without burying strong MP3/Bandcamp finds
+      // Gentle lossless tie-breaker among audio tracks without pushing audio ahead of essays/articles/visuals
       if (card.audioQuality === "lossless") {
-        score += 0.35;
+        score += 0.08;
       }
       // v217: Unified Editorial Signal-Tier prominence (promotes Old-Web Gold & rich articles, tucks thin stubs, buries link rot)
       const edTier = String(card.editorialTier || "");
@@ -4289,13 +4522,13 @@
     }
     const base = state.coreLoop && Array.isArray(state.coreLoop.activeAdapters) && state.coreLoop.activeAdapters.length
       ? state.coreLoop.activeAdapters
-      : ["audius", "bandcamp", "archive_audio"];
+      : ["arxiv", "openlibrary", "wikimedia", "smallweb", "archive_audio"];
     return base.filter((id) => id && id !== "deezer");
   }
 
   function setActiveSpaceAdapters(list, sp = activeSpace()) {
     const clean = Array.from(new Set((list || []).filter((id) => id && id !== "deezer")));
-    const finalList = clean.length ? clean : ["audius", "bandcamp", "archive_audio"];
+    const finalList = clean.length ? clean : ["arxiv", "openlibrary", "wikimedia", "smallweb", "archive_audio"];
     state.coreLoop.adaptersBySpace ||= {};
     if (sp && sp.id) state.coreLoop.adaptersBySpace[sp.id] = finalList;
     state.coreLoop.activeAdapters = finalList;
@@ -4981,6 +5214,7 @@
           continue;
         }
         DATA.cards.unshift(enriched);
+        hygienizeExternalCardTagsClient(enriched);
         hydrateCardSavedEditions(enriched);
         existingIds.add(enriched.id);
         dkeys.forEach((k) => dedupeIndex.set(k, enriched));
@@ -9623,17 +9857,24 @@
     const matchedInfo = new Map((Array.isArray(t.matchedTags) ? t.matchedTags : []).map((m) => [String(m.tag || "").toLowerCase(), m]));
     const filteredTags = rawTags.filter((tg) => {
       const k = String(tg || "").toLowerCase();
-      return k && !["rss", "web", "feed", "news"].includes(k);
+      if (!k || ["rss", "web", "feed", "news"].includes(k)) return false;
+      if (isRecipeMetaTag(k) && Math.abs(getSpaceTagWeight(sp, k)) < 0.05) return false;
+      return true;
     });
     const combinedTags = [];
     for (const m of Array.isArray(t.matchedTags) ? t.matchedTags : []) {
       const mk = String(m.tag || "");
       if (mk && !combinedTags.some((x) => x.toLowerCase() === mk.toLowerCase())) combinedTags.push(mk);
     }
-    for (const tg of filteredTags.length ? filteredTags : rawTags) {
+    for (const tg of filteredTags) {
       if (tg && !combinedTags.some((x) => x.toLowerCase() === String(tg).toLowerCase())) combinedTags.push(tg);
     }
-    const backTags = (combinedTags.length ? combinedTags : t.cluster ? [t.cluster] : []).slice(0, 5);
+    if (!combinedTags.length) {
+      for (const dt of extractLocalContentTagsJs(t.title || "", t.body || "", "")) {
+        if (dt && !combinedTags.some((x) => x.toLowerCase() === dt.toLowerCase())) combinedTags.push(dt);
+      }
+    }
+    const backTags = combinedTags.slice(0, 5);
     const tagRowsHtml = backTags
       .map((tg) => {
         const w = getSpaceTagWeight(sp, tg);
@@ -12969,9 +13210,12 @@
     if (absorbTags && !sp.collectionOnly) {
       sp.tagGroups = sp.tagGroups && sp.tagGroups.length ? sp.tagGroups : [{ name: "Fokus", tags: {} }];
       const grp = sp.tagGroups[0];
-      for (const rawTg of (card.tags || []).slice(0, 3)) {
-        const tg = String(rawTg || "").toLowerCase().replace(/^#/, "").trim();
-        if (!tg || ["hype", "drama"].includes(tg)) continue;
+      const topicTags = (card.tags || [])
+        .map((rawTg) => canonicalizeTopicTagClient(rawTg))
+        .filter((tg) => tg && !isRecipeMetaTag(tg) && !["hype", "drama", "gerüchte"].includes(tg));
+      const absorbed = topicTags.length ? topicTags : extractLocalContentTagsJs(card.title || "", card.body || "", "");
+      for (const tg of absorbed.slice(0, 3)) {
+        if (!tg || isRecipeMetaTag(tg) || ["hype", "drama", "gerüchte"].includes(tg)) continue;
         grp.tags[tg] = round2(clamp(Number(grp.tags[tg] || 0) + 0.45, -1.5, 1.5));
       }
       if (card.pool && DATA.pools[card.pool] && !(sp.sources || []).includes(card.pool)) {
@@ -15166,10 +15410,13 @@
           heroMediaHtml = `<div class="t-hero-media${singleHeroImgUrl ? " is-img-loading" : ""}" data-open-uid="${esc(t.uid)}">${singleHeroVisEl}${mediaBadgeHtml}</div>`;
         }
         const srcNormForTags = String(`${hMeta.label} ${t.cluster || ""} ${t.author || ""}`).toLowerCase().replace(/[^a-z0-9äöüß]+/g, "");
+        const isUserAuthoredTile = !!(t.isUserLocal || t.sheetDocId || t.isForgeDoc);
         const quietTagsHtml = (t.tags || [])
           .filter((tg) => {
-            const k = String(tg || "").toLowerCase().replace(/[^a-z0-9äöüß]+/g, "");
+            const rawLow = String(tg || "").trim().toLowerCase().replace(/^#/, "");
+            const k = rawLow.replace(/[^a-z0-9äöüß]+/g, "");
             if (!k || ["rss", "web", "feed", "hn", "hackernews", "news"].includes(k)) return false;
+            if (!isUserAuthoredTile && isRecipeMetaTag(rawLow)) return false;
             if (k.length >= 4 && srcNormForTags.includes(k)) return false;
             return true;
           })
@@ -19099,7 +19346,7 @@
     const pinPulledTags =
       comp && pinAlgo !== "anchor"
         ? Object.entries(comp.blendedTags || {})
-            .filter(([, w]) => Math.abs(w) >= 0.14)
+            .filter(([tg, w]) => Math.abs(w) >= 0.14 && (!isRecipeMetaTag(tg) || twLowerMap.has(String(tg).toLowerCase())))
             .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
             .slice(0, 5)
         : [];
@@ -19117,7 +19364,7 @@
         const seen = new Set();
         for (const rawT of card.tags || []) {
           const tl = String(rawT || "").trim().toLowerCase();
-          if (tl && !seen.has(tl)) {
+          if (tl && !seen.has(tl) && (!isRecipeMetaTag(tl) || twLowerMap.has(tl))) {
             seen.add(tl);
             localCnt.set(tl, (localCnt.get(tl) || 0) + 1);
           }
@@ -19340,7 +19587,7 @@
       auditBody.innerHTML = rows.join("");
     }
 
-    // 4. Live Context Radar: scan actual tags across THIS Space's visible + suppressed cards!
+    // 4. Live Context Radar: scan actual topical tags across THIS Space's visible + suppressed cards (strictly filtering format/platform boilerplate unless explicitly configured!)
     if (radarEl) {
       const tagMap = new Map();
       for (const c of audit.visibleSummary || []) {
@@ -19349,6 +19596,7 @@
           const clean = String(rawT || "").trim();
           const low = clean.toLowerCase();
           if (!low || seen.has(low)) continue;
+          if (isRecipeMetaTag(low) && !twLowerMap.has(low)) continue;
           seen.add(low);
           const cur = tagMap.get(low) || { tag: clean, count: 0, suppressed: 0 };
           cur.count += 1;
@@ -19415,10 +19663,10 @@
           })
           .join("") + moreBtnHtml;
 
-        // Enrich shared autocomplete datalist with real live tags from this Space too
+        // Enrich shared autocomplete datalist with real live topic tags from this Space & desk
         const dl = $("#known-tags-list");
         if (dl) {
-          const mergedTags = Array.from(new Set([...entries.map((e) => e.tag.replace(/^#/, "")), ...allKnownTags])).slice(0, 120);
+          const mergedTags = Array.from(new Set([...entries.map((e) => e.tag.replace(/^#/, "")), ...getKnownTopicTags(sp)])).slice(0, 120);
           dl.innerHTML = mergedTags.map((t) => `<option value="${/^["']/.test(t) ? esc(t) : `#${esc(t)}`}"></option>`).join("");
         }
       } else {
@@ -19580,10 +19828,11 @@
       .join("");
 
     $("#rd-new-tag-group").innerHTML = sp.tagGroups.map((g, gi) => `<option value="${gi}">${esc(g.name)}</option>`).join("");
-    const used = new Set(sp.tagGroups.flatMap((g) => Object.keys(g.tags || {})));
-    $("#known-tags-list").innerHTML = allKnownTags.map((t) => `<option value="#${esc(t)}"></option>`).join("");
-    $("#rd-quick-tags").innerHTML = allKnownTags
-      .filter((t) => !used.has(t))
+    const used = new Set(sp.tagGroups.flatMap((g) => Object.keys(g.tags || {}).map((k) => k.toLowerCase())));
+    const dynamicKnown = getKnownTopicTags(sp);
+    $("#known-tags-list").innerHTML = dynamicKnown.map((t) => `<option value="#${esc(t)}"></option>`).join("");
+    $("#rd-quick-tags").innerHTML = dynamicKnown
+      .filter((t) => !used.has(t.toLowerCase()))
       .slice(0, 8)
       .map((t) => `<button type="button" class="qtag-btn" data-quick-tag="${esc(t)}">+ #${esc(t)}</button>`)
       .join("");
@@ -21521,7 +21770,7 @@
       const sp = activeSpace();
       const comp = computeRamComposite(sp);
       if (comp && comp.blendedTags) {
-        const topEntries = Object.entries(comp.blendedTags).filter(([, w]) => w > 0.14).sort((a, b) => b[1] - a[1]).slice(0, 6);
+        const topEntries = Object.entries(comp.blendedTags).filter(([tg, w]) => w > 0.14 && !isRecipeMetaTag(tg)).sort((a, b) => b[1] - a[1]).slice(0, 6);
         if (topEntries.length) {
           sp.tagGroups = Array.isArray(sp.tagGroups) ? sp.tagGroups : [];
           let grp = sp.tagGroups.find((g) => g.name === "Aus Pins gelernt");
@@ -37372,7 +37621,7 @@
     const blobs = await collectBlobsForExport(persistedCards, state.forgeDocs || []);
     // NEVER leak user API keys (discogs/freesound) into backup JSON!
     const safeCoreLoop = {
-      activeAdapters: state.coreLoop?.activeAdapters || ["audius", "bandcamp", "archive_audio"],
+      activeAdapters: state.coreLoop?.activeAdapters || ["arxiv", "openlibrary", "wikimedia", "smallweb", "archive_audio"],
       dismissedBySpace: state.coreLoop?.dismissedBySpace || {},
       negSignalsBySpace: state.coreLoop?.negSignalsBySpace || {},
     };
@@ -43314,7 +43563,7 @@
       const sp = activeSpace();
       const comp = computeRamComposite(sp);
       if (comp && comp.blendedTags) {
-        const topEntries = Object.entries(comp.blendedTags).filter(([, w]) => w > 0.14).sort((a, b) => b[1] - a[1]).slice(0, 6);
+        const topEntries = Object.entries(comp.blendedTags).filter(([tg, w]) => w > 0.14 && !isRecipeMetaTag(tg)).sort((a, b) => b[1] - a[1]).slice(0, 6);
         if (topEntries.length) {
           sp.tagGroups = Array.isArray(sp.tagGroups) ? sp.tagGroups : [];
           let grp = sp.tagGroups.find((g) => g.name === "Aus Pins gelernt");
@@ -48511,6 +48760,9 @@
       let healedConflicts = 0;
       for (const c of DATA.cards) {
         hydrateCardSavedEditions(c);
+        if (hygienizeExternalCardTagsClient(c)) {
+          ENG.saveLocalCard(c, { silentTabSync: true }).catch(() => {});
+        }
         if (c && (c.isUserLocal || c.isForgeDoc || c.sheetDocId) && pruneSyntheticRelayConflicts(c)) {
           healedConflicts += 1;
           ENG.saveLocalCard(c, { silentTabSync: true }).catch(() => {});

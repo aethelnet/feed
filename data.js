@@ -78,7 +78,7 @@ window.FEED_DATA = {
       sources: ["offen"],
       liveOnly: true,
       tagGroups: [
-        { name: "Offenes Netz", tags: { web: 0.6, rss: 0.6, audio: 0.5, rust: 0.5, design: 0.4 } },
+        { name: "Offenes Netz", tags: { kultur: 0.6, wissenschaft: 0.6, design: 0.6, gesellschaft: 0.5, architektur: 0.5 } },
         { name: "Rausfiltern", tags: { hype: -1.2, drama: -1.2 } },
       ],
     },
@@ -141,7 +141,7 @@ window.FEED_DATA = {
       substancePref: 0.6,
       sources: ["werkstatt", "offen"],
       tagGroups: [
-        { name: "Audio & DSP", tags: { dsp: 1.1, audio: 0.9, rust: 0.85 } },
+        { name: "Handwerk & DSP", tags: { dsp: 1.0, rust: 0.85, handwerk: 0.75 } },
         { name: "Local-First & UI", tags: { "local-first": 0.9, design: 0.85, privacy: 0.75 } },
         { name: "Rausfiltern", tags: { hype: -1.4, "hot-take": -1.4 } },
       ],
@@ -157,8 +157,8 @@ window.FEED_DATA = {
       substancePref: 0.75,
       sources: ["archive", "werkstatt"],
       tagGroups: [
-        { name: "Bücher & Quellen", tags: { archiv: 1.15, buch: 1.0, kybernetik: 0.9, architektur: 0.85 } },
-        { name: "Audio & Technik", tags: { dsp: 0.95, synth: 0.9, audio: 0.75, magazin: 0.8 } },
+        { name: "Quellen & Ideen", tags: { archiv: 1.15, kybernetik: 0.9, architektur: 0.85, geschichte: 0.85 } },
+        { name: "Kultur & Technik", tags: { philosophie: 0.8, design: 0.8, synth: 0.75, magazin: 0.75 } },
         { name: "Rausfiltern", tags: { hype: -1.4, drama: -1.4 } },
       ],
     },
@@ -173,7 +173,7 @@ window.FEED_DATA = {
       substancePref: -0.25,
       sources: ["freunde"],
       tagGroups: [
-        { name: "Enge Freunde", tags: { freunde: 1.1, ruhe: 0.6, audio: 0.5, fotografie: 0.5 } },
+        { name: "Enge Freunde", tags: { freunde: 1.1, ruhe: 0.6, fotografie: 0.5, kultur: 0.5 } },
       ],
     },
   ],
