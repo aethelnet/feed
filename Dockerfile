@@ -10,9 +10,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # Copy only runtime files (zero external pip packages required!)
-COPY feed_server.py index.html style.css manifest.webmanifest LICENSE ./
+COPY feed_server.py seo_engine.py index.html style.css seo.css seo-bridge.js manifest.webmanifest LICENSE ./
 COPY app.js card-engine.js data.js i18n.js map-lens.js p2p.js personal-os.js qr.js sheet.js social.js sw.js ./
 COPY icon.svg icon-180.png icon-192.png icon-512.png icon-maskable-512.png ./
+COPY scripts ./scripts
 
 RUN useradd -m -u 1000 feed \
     && mkdir -p /data \

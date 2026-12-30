@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026 Niklas Herlyn
 /* Feed Offline-First Service Worker (instant Cache-First app shell; zero hang when WAN is unplugged) */
-const CACHE_NAME = "feed-shell-v249";
+const CACHE_NAME = "feed-shell-v250";
 const CRITICAL_SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -102,6 +102,12 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/")) return;
   if (url.pathname.startsWith("/s/")) return;
   if (url.pathname.startsWith("/l/")) return;
+  if (url.pathname.startsWith("/p/")) return;
+  if (url.pathname.startsWith("/t/")) return;
+  if (url.pathname.startsWith("/e/")) return;
+  if (url.pathname === "/explore" || url.pathname === "/explore/") return;
+  if (url.pathname === "/robots.txt" || url.pathname === "/sitemap.xml" || url.pathname === "/feed.xml") return;
+  if (url.pathname === "/seo.css" || url.pathname === "/seo-bridge.js") return;
   // Never intercept sw.js itself so online updates are always discovered cleanly!
   if (url.pathname.endsWith("/sw.js")) return;
 

@@ -42,6 +42,8 @@ from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from seo_engine import DEFAULT_PUBLIC_ORIGIN, SeoIndexStore
+
 APP_VERSION = "0.183.0"
 ROOT_DIR = Path(__file__).resolve().parent
 
@@ -89,6 +91,8 @@ ALLOWED_STATIC_FILES = {
     "/p2p.js": "p2p.js",
     "/personal-os.js": "personal-os.js",
     "/sw.js": "sw.js",
+    "/seo.css": "seo.css",
+    "/seo-bridge.js": "seo-bridge.js",
     "/icon.svg": "icon.svg",
     "/icon-180.png": "icon-180.png",
     "/icon-192.png": "icon-192.png",
@@ -11774,6 +11778,8 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
     public_relay = False
     no_access_log = False
     social_store: SocialStore | None = None
+    seo_store: SeoIndexStore | None = None
+    public_origin: str = DEFAULT_PUBLIC_ORIGIN
     local_media_lib: LocalMediaLibrary | None = None
     federation_manager: FederationManager | None = None
 
@@ -11791,19 +11797,85 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         # Never leak exact Python/stdlib patch version in Server header
         return "Feed"
 
+    def _get_seo_store(self) -> SeoIndexStore:
+        if self.seo_store is not None:
+            return self.seo_store
+        store = self._get_social_store()
+        return SeoIndexStore(store.db_path, public_origin=self.public_origin or DEFAULT_PUBLIC_ORIGIN)
+
+    def _send_ssr(self, status: int, ctype: str, body: bytes, extra_headers: dict[str, str], *, head_only: bool = False):
+        if ctype.startswith("text/html"):
+            self._apply_app_csp = True
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(body)
+
+    def _handle_seo_route(self, parsed, *, head_only: bool = False) -> bool:
+        path = parsed.path or "/"
+        ua_low = (self.headers.get("User-Agent") or "").lower()
+        is_bot = any(k in ua_low for k in ("bot", "crawl", "spider", "slurp", "duckduck", "bingpreview", "facebookexternalhit", "bsky"))
+
+        def _hit_and_send(res, track_path: str = ""):
+            if not head_only and track_path and res[0] == 200:
+                self._get_seo_store().record_hit(track_path, is_bot=is_bot)
+            self._send_ssr(*res, head_only=head_only)
+
+        if path == "/robots.txt":
+            self._send_ssr(*self._get_seo_store().render_robots_txt(), head_only=head_only)
+            return True
+        if path == "/sitemap.xml":
+            _hit_and_send(self._get_seo_store().render_sitemap_xml(), "/sitemap.xml")
+            return True
+        if path == "/feed.xml":
+            _hit_and_send(self._get_seo_store().render_atom_feed(), "/feed.xml")
+            return True
+        if path in ("/explore", "/explore/"):
+            _hit_and_send(self._get_seo_store().render_explore_page(), "/explore")
+            return True
+        if path.startswith("/l/"):
+            m_live = re.fullmatch(r"/l/([a-f0-9]{8,24})/?", path.lower())
+            if m_live:
+                _hit_and_send(self._get_seo_store().render_live_sheet_page(m_live.group(1)), f"/l/{m_live.group(1)}")
+                return True
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", "/explore")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+        if path.startswith("/p/"):
+            m_post = re.fullmatch(r"/p/([a-z0-9_-]{6,64})/?", path.lower())
+            pid = m_post.group(1) if m_post else ""
+            _hit_and_send(self._get_seo_store().render_post_page(pid), f"/p/{pid}" if pid else "")
+            return True
+        if path.startswith("/t/"):
+            m_topic = re.fullmatch(r"/t/([a-z0-9-]{2,80})/?", path.lower())
+            ts = m_topic.group(1) if m_topic else ""
+            _hit_and_send(self._get_seo_store().render_topic_page(ts), f"/t/{ts}" if ts else "")
+            return True
+        if path.startswith("/e/"):
+            m_entry = re.fullmatch(r"/e/([a-z0-9-]{2,96})/?", path.lower())
+            es = m_entry.group(1) if m_entry else ""
+            _hit_and_send(self._get_seo_store().render_entry_page(es), f"/e/{es}" if es else "")
+            return True
+        # IndexNow key verification file: /<key>.txt
+        if re.fullmatch(r"/[a-f0-9]{16,64}\.txt", path):
+            inow_key = self._get_seo_store().get_indexnow_key()
+            if inow_key and path == f"/{inow_key}.txt":
+                self._send_ssr(200, "text/plain; charset=utf-8", inow_key.encode("ascii"), {"Cache-Control": "public, max-age=3600"}, head_only=head_only)
+                return True
+        return False
+
     def do_HEAD(self):
         self._explicit_csp_sent = False
         self._apply_app_csp = False
         self._no_cache_sw = False
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path.startswith("/l/"):
-            m_live = re.fullmatch(r"/l/([a-f0-9]{8,24})/?", parsed.path.lower())
-            target_loc = f"/?live-sheet={m_live.group(1)}" if m_live else "/"
-            self.send_response(HTTPStatus.FOUND)
-            self.send_header("Location", target_loc)
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        if self._handle_seo_route(parsed, head_only=True):
             return
         if parsed.path.startswith("/s/"):
             m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
@@ -12098,14 +12170,7 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
         self._explicit_csp_sent = False
         self._apply_app_csp = False
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path.startswith("/l/"):
-            m_live = re.fullmatch(r"/l/([a-f0-9]{8,24})/?", parsed.path.lower())
-            target_loc = f"/?live-sheet={m_live.group(1)}" if m_live else "/"
-            self.send_response(HTTPStatus.FOUND)
-            self.send_header("Location", target_loc)
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+        if self._handle_seo_route(parsed, head_only=False):
             return
         if parsed.path.startswith("/s/"):
             m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
@@ -12587,15 +12652,6 @@ class FeedRequestHandler(SimpleHTTPRequestHandler):
                 self.send_error(HTTPStatus.BAD_REQUEST, str(exc))
             except Exception:
                 self.send_error(HTTPStatus.BAD_GATEWAY, "Image fetch failed")
-            return
-        if parsed.path.startswith("/l/"):
-            m_live = re.fullmatch(r"/l/([a-f0-9]{8,24})/?", parsed.path.lower())
-            target_loc = f"/?live-sheet={m_live.group(1)}" if m_live else "/"
-            self.send_response(HTTPStatus.FOUND)
-            self.send_header("Location", target_loc)
-            self.send_header("Cache-Control", "no-cache")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
             return
         if parsed.path.startswith("/s/"):
             m_short = re.fullmatch(r"/s/([a-f0-9]{6,24})/?", parsed.path.lower())
@@ -13358,6 +13414,11 @@ def main():
     ap.add_argument("--vault-ttl-days", type=int, default=int(os.environ.get("FEED_VAULT_TTL_DAYS", "180")), help="Auto-purge untouched E2EE device vaults after N days (0=disable, default 180)")
     ap.add_argument("--admin-delete-post", default="", help="Local operator moderation: delete one social post by ID and exit")
     ap.add_argument("--admin-purge-pub", default="", help="Local operator moderation: purge all posts/vouches/profile for a pubId and exit")
+    ap.add_argument("--public-origin", default=DEFAULT_PUBLIC_ORIGIN, help="Canonical public origin for SEO sitemaps & SSR pages (default FEED_PUBLIC_ORIGIN)")
+    ap.add_argument("--admin-blacklist-add", default="", help="Add SEO blacklist rule as KIND:PATTERN[:REASON] (kind: domain|keyword|topic|sheet_id|pub_id) and exit")
+    ap.add_argument("--admin-blacklist-remove", default="", help="Remove SEO blacklist rule as KIND:PATTERN and exit")
+    ap.add_argument("--admin-blacklist-list", action="store_true", help="List all SEO blacklist rules and exit")
+    ap.add_argument("--admin-seo-stats", action="store_true", help="Print anonymous 30-day SEO page/crawler hit stats and exit")
     ap.add_argument("--peer", action="append", default=[], help="Peer relay URL for signed Relay-to-Relay Peering (repeatable)")
     ap.add_argument("--peers", default=os.environ.get("FEED_PEERS", ""), help="Comma-separated peer relay URLs (or set FEED_PEERS)")
     ap.add_argument("--peer-sync-interval", type=float, default=float(os.environ.get("FEED_PEER_SYNC_INTERVAL", "60")), help="Periodic federation delta-sync interval in seconds (default 60)")
@@ -13369,6 +13430,7 @@ def main():
         room_ttl_days=args.room_ttl_days,
         vault_ttl_days=args.vault_ttl_days,
     )
+    seo_store = SeoIndexStore(Path(args.social_db), public_origin=args.public_origin)
     if args.admin_delete_post:
         n = store.admin_delete_post(args.admin_delete_post)
         print(json.dumps({"ok": True, "action": "admin_delete_post", "postId": args.admin_delete_post, "deleted": n}))
@@ -13376,6 +13438,26 @@ def main():
     if args.admin_purge_pub:
         res = store.admin_purge_pub(args.admin_purge_pub)
         print(json.dumps({"ok": True, "action": "admin_purge_pub", "pubId": args.admin_purge_pub, **res}))
+        return
+    if args.admin_blacklist_add:
+        parts = args.admin_blacklist_add.split(":", 2)
+        if len(parts) < 2:
+            raise SystemExit("Usage: --admin-blacklist-add KIND:PATTERN[:REASON]")
+        res = seo_store.add_blacklist(parts[0], parts[1], parts[2] if len(parts) > 2 else "")
+        print(json.dumps({"ok": True, "action": "admin_blacklist_add", **res}, ensure_ascii=False))
+        return
+    if args.admin_blacklist_remove:
+        parts = args.admin_blacklist_remove.split(":", 1)
+        if len(parts) < 2:
+            raise SystemExit("Usage: --admin-blacklist-remove KIND:PATTERN")
+        n = seo_store.remove_blacklist(parts[0], parts[1])
+        print(json.dumps({"ok": True, "action": "admin_blacklist_remove", "removed": n}, ensure_ascii=False))
+        return
+    if args.admin_blacklist_list:
+        print(json.dumps({"ok": True, "blacklist": seo_store.list_blacklist()}, ensure_ascii=False, indent=2))
+        return
+    if args.admin_seo_stats:
+        print(json.dumps({"ok": True, **seo_store.get_stats(days=30, limit=40)}, ensure_ascii=False, indent=2))
         return
 
     public_relay = bool(args.public_relay or os.environ.get("FEED_PUBLIC_RELAY", "").strip() in ("1", "true", "yes"))
@@ -13409,6 +13491,8 @@ def main():
             "public_relay": public_relay,
             "no_access_log": no_access_log,
             "social_store": store,
+            "seo_store": seo_store,
+            "public_origin": args.public_origin,
             "local_media_lib": media_lib,
             "federation_manager": fed_mgr,
         },

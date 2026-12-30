@@ -68,13 +68,17 @@ class TestLiveSheetBridgeV230(unittest.TestCase):
                 self.assertEqual(d1["path"], "/l/deadbeef12")
                 t1 = d1["updated_at"]
 
-                # 2. GET / HEAD /l/<id> redirects to /?live-sheet=<id> with NO fragment (preserving #edit=!)
+                # 2. GET / HEAD /l/<id> returns 200 OK SSR HTML with full metadata + seo-bridge.js (preserving #edit=!)
                 for meth in ("GET", "HEAD"):
                     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
                     conn.request(meth, "/l/deadbeef12")
                     r = conn.getresponse()
-                    self.assertEqual(r.status, 302)
-                    self.assertEqual(r.getheader("Location"), "/?live-sheet=deadbeef12")
+                    raw_body = r.read().decode("utf-8", errors="replace")
+                    self.assertEqual(r.status, 200)
+                    if meth == "GET":
+                        self.assertIn("Sonntag Dub", raw_body)
+                        self.assertIn("Wildfires", raw_body)
+                        self.assertIn("/seo-bridge.js", raw_body)
                     conn.close()
 
                 # 3. Wrong edit_secret is rejected with 403
